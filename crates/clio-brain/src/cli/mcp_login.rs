@@ -36,8 +36,9 @@ use super::tui::sanitize;
 pub const REDIRECT_PORT: u16 = 47823;
 /// How long Clio waits for the browser, or for the person's answer in a box.
 pub const WAIT: Duration = Duration::from_secs(300);
-/// What the listener reads of a request at most.
+/// What the listener reads of a request at most, and how long one request may take.
 const MAX_REQUEST: usize = 8192;
+const PER_REQUEST: Duration = Duration::from_secs(5);
 /// The id of a box a sign-in asks in (the chat's secret box), never a pending request's.
 pub const ASK_ID: &str = "mcp-login-";
 
@@ -254,7 +255,7 @@ fn oauth(
     }
     (person.show)(&note(name, &auth_host, address, way, &redirect), address);
     let callback = match listener {
-        Some(l) => listen(&l, (name, at), &state, wait)?,
+        Some(l) => listen(&l, (name, at), &state, (wait, PER_REQUEST))?,
         None => {
             let why = format!(
                 "Paste the whole address the browser ended on after you signed in to «{name}» (it starts with {redirect}; the page may not load): it holds the sign-in's code, which Clio uses once."
@@ -391,8 +392,24 @@ fn bridge(
             "{host} did not answer Clio's bridge in time: nothing was stored"
         ));
     }
+    // The bridge strikes what it was given from its own lines only: Clio strikes every secret of
+    // this start's input (plain and encoded) from what it says before any of it is kept.
+    let scrub = clio_vault::Scrubber::default();
+    let callback = request["callback"].as_str().unwrap_or_default();
+    for (what, s) in [
+        ("code_verifier", request["code_verifier"].as_str()),
+        ("refresh_token", request["refresh_token"].as_str()),
+        ("client_secret", request["client"]["secret"].as_str()),
+        ("code", param(callback, "code")),
+        ("callback", Some(callback)),
+    ] {
+        scrub.add(what, s.unwrap_or_default());
+    }
     let Some(v) = answer else {
-        let tail: String = ran.stderr.chars().rev().take(400).collect();
+        let mut said = scrub.scrub(&ran.stderr);
+        clio_vault::wipe(&mut ran.stderr);
+        let tail: String = said.chars().rev().take(400).collect();
+        clio_vault::wipe(&mut said);
         let tail: String = tail.chars().rev().collect();
         m::log_event(&root, name, mode, "failed", &sanitize::line(&tail));
         return Err(format!(
@@ -409,7 +426,7 @@ fn bridge(
         name,
         mode,
         "failed",
-        &sanitize::line(&format!("{kind}: {detail}")),
+        &sanitize::line(&scrub.scrub(&format!("{kind}: {detail}"))),
     );
     Err(match kind {
         "no-registration" => format!(
@@ -449,7 +466,7 @@ fn listen(
     l: &TcpListener,
     (name, at): (&str, u16),
     state: &str,
-    wait: Duration,
+    (wait, per): (Duration, Duration),
 ) -> Res<SecretValue> {
     l.set_nonblocking(true)
         .map_err(|e| format!("Clio could not listen for the sign-in: {e}"))?;
@@ -457,7 +474,8 @@ fn listen(
     while Instant::now() < until {
         match l.accept() {
             Ok((s, _)) => {
-                if let Some(q) = take(s, at, state) {
+                // Each request has until the earlier of its own time and the wait's end.
+                if let Some(q) = take(s, at, state, (Instant::now() + per).min(until)) {
                     return Ok(q);
                 }
             }
@@ -475,21 +493,27 @@ const REFUSED: &str = "not expected here";
 
 /// One request to the listener: its query string when it is the redirect (`GET /callback`, host
 /// `127.0.0.1:at`, exactly one `state`, `state`'s value), answered with a fixed page; else refused.
-fn take(mut s: TcpStream, at: u16, state: &str) -> Option<SecretValue> {
+fn take(mut s: TcpStream, at: u16, state: &str, end: Instant) -> Option<SecretValue> {
     let _ = s.set_nonblocking(false);
-    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
     let mut buf = Vec::with_capacity(MAX_REQUEST);
     let mut chunk = [0u8; 1024];
-    while buf.len() < MAX_REQUEST && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+    let whole = |b: &[u8]| b.windows(4).any(|w| w == b"\r\n\r\n");
+    while buf.len() < MAX_REQUEST && !whole(&buf) {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
         match s.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n.min(MAX_REQUEST - buf.len())]),
         }
     }
     chunk.fill(0);
-    let q = std::str::from_utf8(&buf)
-        .ok()
+    let _ = s.set_write_timeout(Some(PER_REQUEST));
+    // Only a whole request head counts.
+    let q = whole(&buf)
+        .then(|| std::str::from_utf8(&buf).ok())
+        .flatten()
         .and_then(|r| callback_query(r, at))
         .filter(|q| param(q, "state") == Some(state))
         .map(|q| SecretValue::new(q.to_owned()));
@@ -1316,12 +1340,106 @@ mod tests {
         let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let p = l.local_addr().unwrap().port();
         let t0 = Instant::now();
-        let err = listen(&l, ("notes", p), "s", Duration::from_millis(300)).unwrap_err();
+        let err = listen(
+            &l,
+            ("notes", p),
+            "s",
+            (Duration::from_millis(300), PER_REQUEST),
+        )
+        .unwrap_err();
         assert!(
             err.contains("did not come back") && err.contains("/mcp login notes"),
             "{err}"
         );
         assert!(t0.elapsed() < Duration::from_secs(30));
+    }
+
+    /// A client of the listener that sends one byte of a request every 100 ms, for `secs`.
+    fn trickle(port: u16, secs: u64) -> std::thread::JoinHandle<()> {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(secs);
+            for b in b"GET /callback?code=c&state=s HTTP/1.1\r\nX-Slow: "
+                .iter()
+                .cycle()
+            {
+                if Instant::now() > until || s.write_all(&[*b]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    }
+
+    // S-70: a client that trickles a request cannot hold the listener past its wait.
+    #[test]
+    fn a_trickling_client_does_not_hold_the_wait_past_its_end() {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p = l.local_addr().unwrap().port();
+        let slow = trickle(p, 8);
+        let t0 = Instant::now();
+        let wait = (Duration::from_millis(500), Duration::from_secs(60));
+        let err = listen(&l, ("notes", p), "s", wait).unwrap_err();
+        assert!(err.contains("did not come back"), "{err}");
+        assert!(t0.elapsed() < Duration::from_secs(4), "{:?}", t0.elapsed());
+        slow.join().unwrap();
+        // One that trickles is dropped at its own end, and the redirect behind it still counts.
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p = l.local_addr().unwrap().port();
+        let slow = trickle(p, 8);
+        let mut right = TcpStream::connect(("127.0.0.1", p)).unwrap();
+        write!(
+            right,
+            "GET /callback?code=c&state=s HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n"
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        let wait = (Duration::from_secs(60), Duration::from_millis(500));
+        let q = listen(&l, ("notes", p), "s", wait).unwrap();
+        assert_eq!(q.expose(), "code=c&state=s");
+        assert!(t0.elapsed() < Duration::from_secs(4), "{:?}", t0.elapsed());
+        let mut page = String::new();
+        let _ = right.read_to_string(&mut page);
+        assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
+        slow.join().unwrap();
+    }
+
+    // S-70: what the bridge writes to its standard error reaches the server's log only with
+    // every secret of that start's input struck out, plain and percent-encoded.
+    #[test]
+    fn the_bridges_own_words_reach_the_log_without_its_inputs_secrets() {
+        let Some(e) = bridge_env() else { return };
+        let node = e.port.node.clone();
+        // A bridge that says its input's secrets back on its standard error, and no answer.
+        const ECHO: &str = "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const r=JSON.parse(d.split('\\n')[0]);for(const s of [r.code_verifier,r.refresh_token,r.client&&r.client.secret,r.callback&&new URLSearchParams(r.callback).get('code')])if(s)console.error(s,encodeURIComponent(s));console.error('bridge-said');process.exit(1)})";
+        mcp_look::SERVE.with_borrow_mut(|s| {
+            *s = Some(Box::new(move |_, _, _| {
+                Command::new(&node)
+                    .arg("-e")
+                    .arg(ECHO)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            }))
+        });
+        let (verifier, code) = ("cv-0123456789abcdefghijklmnop", "code-0123456789abcdef");
+        let (secret, refresh) = ("cs/+=0123456789abcdef", "rt/+=0123456789abcdef");
+        let url = "https://n.example.com/mcp";
+        for req in [
+            json!({"url": url, "client": {"id": "c", "secret": secret}, "code_verifier": verifier,
+                "callback": format!("code={code}&state=s")}),
+            json!({"url": url, "client": {"id": "c", "secret": secret}, "refresh_token": refresh}),
+        ] {
+            let err = bridge(&e.port, "echo", "token", &req, &[], "auth.example.com").unwrap_err();
+            assert!(err.contains("nothing was stored"), "{err}");
+        }
+        let log = fs::read_to_string(e.root().join("logs/echo.json")).unwrap();
+        assert_eq!(log.matches("bridge-said").count(), 2, "{log}");
+        for x in [verifier, code, secret, refresh] {
+            assert!(!holds_part(&log, x), "{x}: {log}");
+        }
     }
 
     // S-70, Ruling I, with bwrap: with no seam a sign-in starts the installed bridge (the fake

@@ -1457,7 +1457,7 @@ impl ToolHost {
         }
         // An MCP server's key and tokens are Clio's own names: only the person gives them, with
         // `/mcp login` (S-70).
-        if name.starts_with("mcp-") {
+        if name.starts_with(crate::services::MCP_OWN) {
             return refuse(
                 "names starting with mcp- are an MCP server's key and tokens: only the person gives them, with /mcp login <server>; do not ask for them".into(),
             );

@@ -2059,3 +2059,23 @@ fn a_remote_proposal_tells_the_model_what_is_true_for_it() {
         r.content
     );
 }
+
+// S-70: an MCP server's key and tokens (`mcp-<server>-…`, bound to `mcp:<host>`) are never
+// declared by a local server the model proposes: once approved it would get them as variables.
+// Nothing is asked of npm and nothing is set aside.
+#[test]
+fn a_local_proposal_cannot_declare_an_mcp_servers_key_or_tokens() {
+    let Some(e) = env() else { return };
+    for name in [
+        "mcp-notes-access",
+        "mcp-notes-refresh",
+        "mcp-notes-client",
+        "mcp-x-key",
+    ] {
+        let mut a = propose_args();
+        a["secrets"][0]["name"] = json!(name);
+        let r = call(&e, "s", "c", "mcp_propose", a);
+        assert!(!r.ok && r.content.contains("mcp-"), "{name}: {r:?}");
+    }
+    assert!(waiting(&e).is_empty());
+}

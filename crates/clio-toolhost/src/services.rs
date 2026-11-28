@@ -439,6 +439,9 @@ fn tree_refused(top: &Path) -> Option<String> {
 
 /// The grants of a manifest (a service's or an MCP server's): its hosts by name, its secrets
 /// each for one of them, at most `MAX_WRITES` declared paths, and its limits within `max`.
+/// How the vault names of a remote MCP server's key and tokens start (`mcp-<server>-…`).
+pub const MCP_OWN: &str = "mcp-";
+
 pub(crate) fn check_grants(
     network: &[String],
     secrets: &[SecretUse],
@@ -479,6 +482,13 @@ pub(crate) fn check_grants(
         if !clio_vault::valid_name(&s.name) || !names.insert(&s.name) {
             return Err(format!(
                 "secrets: {:?} is not a vault name (lowercase letters, digits, '-', '_', '.'), or it is given twice",
+                one_line(&s.name)
+            ));
+        }
+        // An MCP server's key and tokens, bound to `mcp:<host>`: only Clio's bridge gets them.
+        if s.name.starts_with(MCP_OWN) {
+            return Err(format!(
+                "secrets: {:?}: names starting with {MCP_OWN} are an MCP server's key and tokens, which only the person gives (/mcp login) and only Clio's bridge gets",
                 one_line(&s.name)
             ));
         }
@@ -1180,6 +1190,23 @@ mod tests {
             reads: vec![],
             limits: DEFAULT_LIMITS,
         }
+    }
+
+    // S-70, S-69: an MCP server's key and tokens (`mcp-<server>-…`) are never a service's or a
+    // local server's secret: the manifest that names one is refused.
+    #[test]
+    fn a_manifest_cannot_name_an_mcp_servers_key_or_tokens() {
+        let mut x = m();
+        x.network = vec!["notes.example.com".into()];
+        x.secrets = vec![SecretUse {
+            name: "mcp-notes-access".into(),
+            env: "NOTES_TOKEN".into(),
+            host: "notes.example.com".into(),
+        }];
+        let err = check(&x).unwrap_err();
+        assert!(err.contains("mcp-"), "{err}");
+        x.secrets[0].name = "notes-access".into();
+        assert!(check(&x).is_ok());
     }
 
     #[test]

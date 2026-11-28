@@ -701,6 +701,18 @@ impl Runner<'_> {
         let scrub = Scrubber::default();
         let mut input = Vec::new();
         let mut prefix = String::new();
+        // A remote MCP server's key and tokens go raw on the bridge's input, never in a variable
+        // of anyone's program, whatever its manifest says.
+        if let Some(sec) = s
+            .secrets
+            .iter()
+            .find(|sec| s.export_secrets && sec.name.starts_with(sv::MCP_OWN))
+        {
+            return Err(format!(
+                "the secret {} is an MCP server's key or token: it is never given to a program as a variable",
+                sec.name
+            ));
+        }
         if !s.secrets.is_empty() {
             let Some(g) = &self.gateway else {
                 return Ok(Prepared::Wait(
@@ -1589,6 +1601,50 @@ pub(crate) mod tests {
         let p = set_aside(&d, &bad, &[]);
         assert!(register_approved(&d, &p).unwrap_err().contains("writes"));
         assert!(skills::record(&root(&d), "fourth").is_none());
+    }
+
+    // S-70, at the start itself: an MCP server's key and tokens (`mcp-<server>-…`) are never
+    // made a variable of a program, whatever approved it: only Clio's bridge gets them, raw on
+    // its input. Refused before the vault is asked.
+    #[test]
+    fn an_mcp_servers_key_or_tokens_never_become_a_variable() {
+        let Some(jail) = bwrap() else { return };
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let r = runner(&d, &jail, t.path());
+        let network = vec!["notes.example.com".to_owned()];
+        let secrets = [clio_toolhost::services::SecretUse {
+            name: "mcp-notes-access".into(),
+            env: "NOTES_TOKEN".into(),
+            host: "notes.example.com".into(),
+        }];
+        let own = t.path().join("own");
+        mkdir_private(&own).unwrap();
+        for tool in ["mcp", "service"] {
+            let got = r.prepare(&Spec {
+                tool,
+                name: "x",
+                command: "true",
+                stdin: true,
+                cwd: own.clone(),
+                home: own.clone(),
+                network: &network,
+                secrets: &secrets,
+                export_secrets: true,
+                reads: &[],
+                writes: &[],
+                own: vec![own.clone()],
+                shows: vec![],
+                env: vec![],
+                cpu_percent: 50,
+                memory_mb: 512,
+                seconds: 10,
+            });
+            let Err(e) = got else {
+                panic!("{tool}: an mcp- secret was prepared as a variable")
+            };
+            assert!(e.contains("mcp-notes-access"), "{e}");
+        }
     }
 
     // S-70, at the start itself: `"*"` is only an MCP server's, and only with nothing to take
