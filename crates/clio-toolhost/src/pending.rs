@@ -1058,6 +1058,8 @@ impl ToolHost {
     /// Bypass is on here (`bypass_here`) and `session` is one the judge flagged or did not answer
     /// for: what would wait is refused in these fixed words instead, never set aside (S-72).
     pub(crate) fn bypass_refuses(&self, state: &Path, session: &str) -> Option<&'static str> {
+        // The judge may be reading what it missed at the door: its answer ends the mark.
+        self.wait_reader(session);
         if !self.bypass_here(state) {
             None
         } else if self.is_suspect(session) {
@@ -1203,6 +1205,7 @@ impl ToolHost {
     /// Bypass or a window may act for `session` at all: never in a review, a round or a child
     /// (S-73), nor in a session the judge flagged or did not answer for (S-72).
     pub(crate) fn acts_unasked(&self, session: &str) -> bool {
+        self.wait_reader(session);
         !(self.review
             || self.writer()
             || self.unattended

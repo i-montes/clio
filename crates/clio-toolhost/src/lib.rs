@@ -30,6 +30,7 @@ pub mod grant;
 pub mod host;
 mod jobs;
 mod judge;
+mod late;
 pub mod manage;
 pub mod mcp;
 mod memory;
@@ -63,6 +64,7 @@ use sha2::{Digest, Sha256};
 
 pub use host::HostCfg;
 pub use judge::{AGENT_CONCEALS, AGENT_NOTICE, REFUSING, SUSPECT_REASON, UNJUDGED, verdict};
+pub use late::LATE;
 pub use memory::{
     BLOCK_NAMES, BLOCK_TAINTED, BlockEdit, CATEGORIES, Found, Judging, MemoryItem, MemoryPort,
     NOT_WORTH_REMEMBERING, Near, Origin, ProposalDraft, ProposalKind, Proposed, Saved, TextVerdict,
@@ -329,6 +331,8 @@ pub struct ToolHost {
     to_judge: Mutex<HashMap<String, judge::ToJudge>>,
     /// The service is stopping: a running command is stopped, and nothing new runs.
     stopping: std::sync::atomic::AtomicBool,
+    /// What the judge did not answer for at the door, and the reader that reads it later.
+    late: late::Late,
     /// Host mode: the commands that run in the background.
     jobs: jobs::Jobs,
     /// The working folder as configured (copy mode: what relative paths are under).
@@ -535,6 +539,7 @@ impl ToolHost {
             archive_get: cfg.archive_get,
             to_judge: Mutex::new(HashMap::new()),
             stopping: std::sync::atomic::AtomicBool::new(false),
+            late: late::Late::default(),
             jobs: jobs::Jobs::default(),
             work: cfg.work,
             skills: cfg.skills,
@@ -549,6 +554,14 @@ impl ToolHost {
     }
 
     /// For tests: how long the memory has to answer (10 s by default).
+    /// The reader's pauses after a reading the judge did not answer (tests; 60 s and 300 s).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_late_pause(mut self, first: Duration, then: Duration) -> Self {
+        self.late.pause = (first, then);
+        self
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn with_memory_timeout(mut self, d: Duration) -> Self {
@@ -600,6 +613,7 @@ impl ToolHost {
     /// this returns once it has; waits at most `grace`.
     pub fn stop(&self, grace: Duration) {
         self.stopping.store(true, Ordering::SeqCst);
+        self.late.ring();
         let until = std::time::Instant::now() + grace;
         while std::time::Instant::now() < until {
             if self.busy.try_lock().is_ok() {

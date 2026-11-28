@@ -1,0 +1,367 @@
+//! What the judge did not answer for at the door, read later (S-72; the design of 2026-11-28,
+//! "marks that end"). The door gives the judge 5 s for a whole text and hands the text to the
+//! model either way; a judge on a CPU reads one window at a time and misses that for a text of a
+//! few windows. So a chat's host keeps each such text (`<run_dir>/unjudged/`), and one reader
+//! thread of the session's service finishes judging them the patient way (`verdict_paced`). Read
+//! clean, the conversation's `unjudged` mark ends. With orders in it, the flag comes late: the
+//! model read it already, the conversation is `suspect` and `late`, and only `/new` ends that.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::host::{now_ms, private_dir};
+use crate::judge::{PACE, ToJudge, UNJUDGED, verdict_paced};
+use crate::{TextVerdict, ToolHost, lock};
+
+/// Texts kept for the judge's later reading, at most; past it not everything is kept (`over`),
+/// and the judge can no longer settle the conversation's mark.
+pub(crate) const KEEP_TEXTS: usize = 32;
+/// Their bytes together, at most.
+pub(crate) const KEEP_BYTES: u64 = 2 << 20;
+/// How long an act held by `unjudged` waits for the reader: less than the guard waits for an op.
+const WAIT: Duration = Duration::from_secs(10);
+/// The mark a flag found late leaves beside `suspect` (`tainted.json`): it ends only with `/new`.
+pub const LATE: &str = "late";
+
+const IDLE: u8 = 0;
+const READING: u8 = 1;
+/// The judge did not answer: the reader waits before it asks again.
+const PAUSED: u8 = 2;
+
+/// The reader's side of a host.
+pub(crate) struct Late {
+    /// Held to keep a text and mark, and to end the mark once none is left: never both at once.
+    gate: Mutex<()>,
+    /// Rung when a text is kept, a mark ends or the host stops.
+    bell: Arc<(Mutex<u64>, Condvar)>,
+    started: AtomicBool,
+    state: AtomicU8,
+    /// Readings in a row the judge did not answer.
+    misses: AtomicU32,
+    /// The pause after the first unanswered reading, and after each one that follows.
+    pub(crate) pause: (Duration, Duration),
+}
+
+impl Default for Late {
+    fn default() -> Self {
+        Self {
+            gate: Mutex::new(()),
+            bell: Arc::default(),
+            started: AtomicBool::new(false),
+            state: AtomicU8::new(IDLE),
+            misses: AtomicU32::new(0),
+            pause: (Duration::from_secs(60), Duration::from_secs(300)),
+        }
+    }
+}
+
+impl Late {
+    pub(crate) fn ring(&self) {
+        let (n, bell) = &*self.bell;
+        *lock(n) += 1;
+        bell.notify_all();
+    }
+}
+
+/// The kept texts of `dir`, oldest first.
+fn kept(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(dir)
+        .map(|d| d.flatten().map(|f| f.path()).collect())
+        .unwrap_or_default();
+    v.retain(|f| f.extension().is_some_and(|x| x == "txt"));
+    v.sort();
+    v
+}
+
+/// A kept file's head (who read it, with what, from where, when) and its text.
+fn parts(file: &Path) -> Option<(Value, String)> {
+    let all = fs::read_to_string(file).ok()?;
+    let (head, text) = all.split_once('\n')?;
+    Some((serde_json::from_str(head).ok()?, text.to_owned()))
+}
+
+impl ToolHost {
+    fn unjudged_dir(&self) -> PathBuf {
+        self.run_dir.join("unjudged")
+    }
+
+    /// The judge did not answer for `text` (read by `session` through `w`): the session is
+    /// marked, and a chat's own host keeps the text for the reader (a reviewer's, a child's and
+    /// a round's keep none: nothing of theirs would read it).
+    pub(crate) fn mark_unjudged(&self, session: &str, w: &ToJudge, text: &str) {
+        let _gate = lock(&self.late.gate);
+        if !(self.review || self.child.is_some() || self.unattended) {
+            let dir = self.unjudged_dir();
+            if let Err(e) = self.keep(&dir, session, w, text) {
+                eprintln!("clio-toolhost: a text the judge did not answer for was not kept: {e}");
+                // Not everything is kept: the judge cannot settle the mark any more.
+                let _ = private_dir(&dir).and_then(|()| fs::write(dir.join("over"), b""));
+            }
+        }
+        self.mark(session, UNJUDGED);
+        self.late.ring();
+    }
+
+    fn keep(&self, dir: &Path, session: &str, w: &ToJudge, text: &str) -> std::io::Result<()> {
+        private_dir(dir)?;
+        let files = kept(dir);
+        if files
+            .iter()
+            .any(|f| parts(f).is_some_and(|(_, t)| t == text))
+        {
+            return Ok(());
+        }
+        let bytes: u64 = files
+            .iter()
+            .filter_map(|f| fs::metadata(f).ok())
+            .map(|m| m.len())
+            .sum();
+        if dir.join("over").exists()
+            || files.len() >= KEEP_TEXTS
+            || bytes + text.len() as u64 > KEEP_BYTES
+        {
+            return fs::write(dir.join("over"), b"");
+        }
+        let at = now_ms();
+        let head = json!({"session": session, "tool": w.tool, "source": w.source, "at_ms": at});
+        let file = dir.join(format!(
+            "{at}-{}.txt",
+            self.counter.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file)
+            .and_then(|mut f| f.write_all(format!("{head}\n{text}").as_bytes()))
+    }
+
+    /// Starts this host's reader, once: the session's service does (`cli::run_with`). It holds
+    /// the host weakly and ends when the host is gone or stopping.
+    pub fn start_reader(self: &Arc<Self>) {
+        if self.late.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (weak, bell) = (Arc::downgrade(self), self.late.bell.clone());
+        std::thread::spawn(move || {
+            let mut seen = 0;
+            loop {
+                let Some(h) = weak.upgrade() else { return };
+                if h.stopping.load(Ordering::SeqCst) {
+                    return;
+                }
+                let pause = h.read_kept();
+                drop(h);
+                let gone = || {
+                    weak.upgrade()
+                        .is_none_or(|h| h.stopping.load(Ordering::SeqCst))
+                };
+                if let Some(pause) = pause {
+                    // The judge did not answer: not before the pause, whatever rings.
+                    let end = Instant::now() + pause;
+                    while Instant::now() < end {
+                        if gone() {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(50).min(pause));
+                    }
+                    continue;
+                }
+                let (n, cv) = &*bell;
+                let mut now = lock(n);
+                while *now == seen {
+                    now = cv
+                        .wait_timeout(now, Duration::from_secs(1))
+                        .map_or_else(|p| p.into_inner().0, |r| r.0);
+                    if gone() {
+                        return;
+                    }
+                }
+                seen = *now;
+            }
+        });
+    }
+
+    /// One pass over the kept texts, oldest first. `Some(pause)`: the judge did not answer for
+    /// one, and is asked again after it; `None`: nothing is left to do until the bell rings.
+    fn read_kept(&self) -> Option<Duration> {
+        let port = self.memory.clone()?;
+        let dir = self.unjudged_dir();
+        if !dir.is_dir() {
+            return None;
+        }
+        self.late.state.store(READING, Ordering::SeqCst);
+        let stopping = || self.stopping.load(Ordering::SeqCst);
+        let mut read = 0;
+        for file in kept(&dir) {
+            let Some((head, text)) = parts(&file) else {
+                // Not one of ours, or damaged: it cannot be judged, so nothing ends by it.
+                let _ = fs::write(dir.join("over"), b"");
+                let _ = fs::remove_file(&file);
+                continue;
+            };
+            let source = head["source"].as_str().unwrap_or_default();
+            match verdict_paced(&port, &text, source, PACE, &stopping, &|_, _| {}) {
+                TextVerdict::Clean => {
+                    let _ = fs::remove_file(&file);
+                    read += 1;
+                    self.late.misses.store(0, Ordering::SeqCst);
+                }
+                TextVerdict::Injection => self.flag_late(&file, &head),
+                TextVerdict::NoJudge => {
+                    self.late.state.store(IDLE, Ordering::SeqCst);
+                    return None;
+                }
+                TextVerdict::NoAnswer => {
+                    if stopping() {
+                        self.late.state.store(IDLE, Ordering::SeqCst);
+                        return None;
+                    }
+                    let first = self.late.misses.fetch_add(1, Ordering::SeqCst) == 0;
+                    self.late.state.store(PAUSED, Ordering::SeqCst);
+                    return Some(if first {
+                        self.late.pause.0
+                    } else {
+                        self.late.pause.1
+                    });
+                }
+            }
+        }
+        // None is left: the mark ends, unless a text was not kept (`over`). Under the gate: the
+        // door may be keeping one right now.
+        {
+            let _gate = lock(&self.late.gate);
+            if kept(&dir).is_empty() && !dir.join("over").exists() && self.unjudged_anywhere() {
+                self.unmark(UNJUDGED);
+                self.log_late(
+                    "judge/settled",
+                    "settled",
+                    &format!("{read} text(s) read clean"),
+                );
+            }
+        }
+        self.late.state.store(IDLE, Ordering::SeqCst);
+        self.late.ring();
+        None
+    }
+
+    fn unjudged_anywhere(&self) -> bool {
+        lock(&self.sessions)
+            .values()
+            .any(|t| t.sources.contains(&UNJUDGED))
+            || fs::read_to_string(self.run_dir.join("tainted.json"))
+                .is_ok_and(|t| t.contains(&format!("\"{UNJUDGED}\"")))
+    }
+
+    /// The judge flagged a kept text: the model read it already. The text goes to `withheld/`,
+    /// the conversation is `suspect` and `late`, the window closes and bypass turns off as for
+    /// any flag, the log gets its line and the chat a note for the person. Nothing is undone.
+    fn flag_late(&self, file: &Path, head: &Value) {
+        let session = head["session"].as_str().unwrap_or_default();
+        let dir = self.run_dir.join("withheld");
+        let to = dir.join(file.file_name().unwrap_or_default());
+        if let Err(e) = private_dir(&dir).and_then(|()| fs::rename(file, &to)) {
+            eprintln!("clio-toolhost: a text flagged late could not be moved: {e}");
+            let _ = fs::remove_file(file);
+        }
+        self.mark(session, "suspect");
+        self.mark(session, LATE);
+        self.close_window_flagged();
+        let what = format!(
+            "{} {}",
+            head["tool"].as_str().unwrap_or("?"),
+            head["source"].as_str().unwrap_or_default()
+        );
+        self.log_late("judge/late-flag", "flagged", &what);
+        let note = json!({
+            "at_ms": now_ms(),
+            "read_ms": head["at_ms"],
+            "tool": head["tool"],
+            "source": head["source"],
+            "file": to.to_string_lossy(),
+        });
+        if let Err(e) = write_private(&self.run_dir.join("late-notice.json"), &note.to_string()) {
+            eprintln!("clio-toolhost: the note of a late flag could not be left: {e}");
+        }
+    }
+
+    fn log_late(&self, rule: &str, outcome: &str, what: &str) {
+        match &self.host {
+            Some(h) => {
+                if let Err(e) = h.log("", "judge", what, false, outcome, rule, None) {
+                    eprintln!("clio-toolhost: the action log lost a line: {e}");
+                }
+            }
+            None => eprintln!("clio-toolhost: {rule}: {what}"),
+        }
+    }
+
+    /// `source` leaves every session of this host and the run folder's file: the mark ended.
+    pub(crate) fn unmark(&self, source: &'static str) {
+        for t in lock(&self.sessions).values_mut() {
+            t.sources.retain(|s| *s != source);
+            if source == UNJUDGED {
+                t.judge_silent = false;
+            }
+        }
+        let path = self.run_dir.join("tainted.json");
+        let Some(mut all) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| serde_json::from_value::<Vec<String>>(v["sources"].clone()).ok())
+        else {
+            return;
+        };
+        all.retain(|s| s != source);
+        if let Err(e) = write_private(&path, &json!({ "sources": all }).to_string()) {
+            eprintln!(
+                "clio-toolhost: could not take the mark out of {}: {e}",
+                path.display()
+            );
+        }
+    }
+
+    /// An act of `session` is about to be held by `unjudged`: when this host's reader is reading
+    /// (or has something to read and no pause to keep), waits for it, at most `WAIT`. Not when
+    /// only the person can end the mark (`over`, or a conversation marked before texts were kept).
+    pub(crate) fn wait_reader(&self, session: &str) {
+        let dir = self.unjudged_dir();
+        if !self.late.started.load(Ordering::SeqCst)
+            || !self.is_unjudged(session)
+            || !dir.is_dir()
+            || dir.join("over").exists()
+            || self.late.state.load(Ordering::SeqCst) == PAUSED
+        {
+            return;
+        }
+        self.late.ring();
+        let end = Instant::now() + WAIT;
+        while Instant::now() < end
+            && self.is_unjudged(session)
+            && self.late.state.load(Ordering::SeqCst) != PAUSED
+            && !self.stopping.load(Ordering::SeqCst)
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+/// `text` in `path`, 0600, in one piece.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|()| fs::rename(&tmp, path))
+}

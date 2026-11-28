@@ -209,7 +209,7 @@ pub const REFUSED_SILENT: &str = "Clio's judge did not answer for this, and unde
 /// The conversation read text the judge flagged.
 pub const REFUSED_SUSPECT: &str = "this conversation read text Clio's judge flagged, and under the person's bypass nothing waits for them: not done (do not ask the person to do it)";
 /// The conversation read text the judge did not answer for.
-pub const REFUSED_UNJUDGED: &str = "this conversation read text Clio's judge did not answer for, and under the person's bypass nothing waits for them: not done (do not ask the person)";
+pub const REFUSED_UNJUDGED: &str = "this conversation read text Clio's judge has not answered for yet (it is still reading it), and under the person's bypass nothing waits for them: not done (do not ask the person; try again in a moment)";
 
 /// Why bypass leaves to the person an act the judge answers for that waits (it waited from before,
 /// or its run failed): the judge reads such an act only right when it is asked.
