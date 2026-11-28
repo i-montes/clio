@@ -26,7 +26,7 @@ revisions before it and the HTTP+SSE transport of 2024-11-05.
   1. Clio uses a remote MCP server's tools as she uses a local one's: proposed, approved by the
      person, its tools confirmed, the ones that change something asking each time.
   2. Any server that exists: Streamable HTTP of 2026-07-28 and of the earlier revisions, the old
-     HTTP+SSE, with OAuth, with a fixed key in a header, or with nothing.
+     HTTP+SSE, with OAuth, with a fixed key in a header or in the address itself, or with nothing.
   3. The person signs in from a browser on the same machine, or from another one when Clio
      lives on a server with none.
   4. Tokens live in the vault. The model never sees one.
@@ -85,26 +85,32 @@ setup` and `clio update` bring it, and the first remote server installs it if it
 
 It has four ways of being started, always by the person's `clio`, always in a service's jail:
 
-- **`serve <url>`**: the server Clio's pool talks to. It answers `initialize`, `tools/list` and
-  `tools/call` over standard input and output, and forwards the last two to `<url>` with the
-  SDK's client: Streamable HTTP first with `versionNegotiation: 'auto'`, the old SSE transport
-  when that fails the way the specification describes. A tool call that the server answers
-  with "input required" and only a state to echo is retried with that state; the bridge declares
-  no sampling, elicitation or roots, so nothing else can be asked of it. Its credential (an
-  access token, or a fixed key and its header's name) comes on its input, as a local server's
-  secrets do. A `401` ends it with a fixed error the tool host knows.
-- **`look <url>`**: with no credential. It says what the server is: which transport answered,
-  whether it wants sign-in (the `401`'s `WWW-Authenticate` and the Protected Resource Metadata),
-  which authorization server it names and that server's metadata (what registration it offers,
-  the scopes), and, when it wants no sign-in, its tools.
-- **`sign-in <url>`**: starts the SDK's authorization with a provider whose storage is this
-  process's memory, given a redirect address by Clio; it registers the client as the server's
-  authorization server allows (section 3), and prints the address the person must open, with
-  the state, the code verifier, the registration and the discovery state it made.
-- **`token <url>`**: finishes it (the redirect's parameters and what `sign-in` printed, on its
-  input: `transport.finishAuth`), or refreshes (a refresh token on its input); prints the tokens.
+- **`serve`**: the server Clio's pool talks to. It answers the pool's `initialize`, `tools/list`
+  and `tools/call` over standard input and output (the SDK's server side answers a 2025-era
+  handshake), and forwards the last two to the remote server with the SDK's client: Streamable
+  HTTP first with `versionNegotiation: 'auto'`, the old SSE transport when that fails the way
+  the specification describes. A tool call the server answers with "input required" and only
+  a state to echo is retried with that state; the bridge declares no sampling, elicitation or
+  roots, so nothing else can be asked of it. It cuts what it hands the pool under the pool's
+  line limit and keeps its own timeouts under the call's. A `401` on a call's first request ends
+  it with one fixed error the tool host knows; one in the middle of an answer is a failed call.
+- **`look`**: with no credential. It says what the server is: which transport answered, whether
+  it wants sign-in (the `401`'s `WWW-Authenticate` and the Protected Resource Metadata), which
+  authorization server it names and that server's metadata (its issuer, the registration it
+  offers, its endpoints and their hosts, the scopes), and, when it wants no sign-in, its tools.
+- **`sign-in`**: starts the SDK's authorization with a provider whose storage is this process's
+  memory, from the discovery `look` made and the person approved (it does not discover again),
+  given Clio's redirect address; it registers the client as the authorization server allows
+  (section 3) and prints the address the person must open, with the state, the code verifier
+  and the registration it made.
+- **`token`**: finishes it (the redirect's parameters and what `sign-in` printed, on its input:
+  `transport.finishAuth`), or refreshes (a refresh token on its input), against the approved
+  token endpoint only; prints the tokens.
 
-Nothing is written to disk by any of them. The network each has is section 4's.
+Nothing is written to disk by any of them, and what comes on the input (a token, a key, a
+verifier) is read raw: unlike a local server's secrets, it is never made a variable of the
+process. The network each has is section 4's. The bridge needs Node 22.21 or newer (the proxy
+variables are honoured from there); Clio's own Node is.
 
 ### 2. A remote server in Clio
 
@@ -112,12 +118,15 @@ Nothing is written to disk by any of them. The network each has is section 4's.
   a name, and the reason, as today). The person can also type `/mcp add <url>` (`clio mcp add
   <url>`). Clio runs `look` and the proposal waits for the person, as every server does, showing:
   the address and its host, that no code of the server's is installed on the machine, the host
-  it signs the person in at and the scopes it asks for (or the header a fixed key goes in), and
-  that the server sees what each tool call sends it.
-- **The manifest** gains a `remote` part (the address, how it authenticates: `oauth`, `header`
-  with the header's name, or `none`; the authorization server's issuer); its package and version
-  are the bridge's. `network` is the server's host and, with OAuth, the hosts of section 4.
-  Records, versions, `undo`, `off`, the log and `/mcp` work as for any server.
+  it signs the person in at, its endpoints' hosts and the scopes it asks for (or where a fixed
+  key goes), and that the server sees what each tool call sends it.
+- **The manifest** of a remote server has a `remote` part and no package or version: the
+  address, how it authenticates (`oauth`; `header` with the header's name; `url`, a key that is
+  part of the address, written `{key}` in it and never shown; or `none`), and for OAuth what
+  `look` found and the person approved (the issuer, the endpoints). A server is told from
+  another by its address. The bridge is not part of what was approved: it is Clio's own, like
+  the guard, and moves with Clio's version. `network` is the server's host. Records, versions,
+  `undo`, `off`, the log and `/mcp` work as for any server.
 - **After the person's yes:** a fixed key is asked for in the secret box and bound in the vault
   to `mcp:<host>`. With OAuth, the person signs in (section 3). Then the probe lists the tools,
   now with the credential (a remote server lists nothing without it), and they wait for the
@@ -132,19 +141,25 @@ Nothing is written to disk by any of them. The network each has is section 4's.
   (**open, for the owner**, below); Dynamic Client Registration (application type `native`, the
   redirect address of the next point); else Clio says the service takes none of the three. A
   registration is kept in the vault, bound to the authorization server's host, and reused.
-- **The redirect.** The person's `clio` listens on `127.0.0.1`, a port it picked, once, for five
-  minutes, and gives `http://127.0.0.1:<port>/callback` to `sign-in`. It shows the address to
-  open (and opens the browser where there is one). The browser comes back to that port. Where
-  Clio lives on another machine the browser's page fails to load, and the person pastes the
-  address it stopped at into Clio's secret box: the same parameters, by hand.
+- **The redirect.** One fixed address, `http://127.0.0.1:<port>/callback` with a port that is
+  Clio's and does not change (a client registered by hand and a metadata document must list it
+  exactly). The person's `clio` listens there for five minutes and takes the first request that
+  carries the right `state`; anything else is answered with nothing. It checks that the address
+  to open is `https` on the approved authorization host, shows it to the person (it never goes
+  to the model: the `state` is in it) and opens the browser where there is one. Where Clio
+  lives on another machine, or the port is taken, the browser's page fails to load and the
+  person pastes the address it stopped at into Clio's secret box: the same parameters, by hand.
 - **What Clio checks herself:** that `state` is the one she was given (the SDK does not); the
   SDK checks the issuer (`iss`), uses PKCE with `S256` and refuses a server that does not offer
   it, and sends the `resource` it is asking for.
 - **Tokens.** The access token is bound in the vault to `mcp:<server host>`; the refresh token
-  and a client's secret to `mcp:<authorization server host>`. When `serve` ends with the `401`
-  error, the person's `clio` refreshes (`token`), stores, starts it again and repeats the call,
-  once. With no refresh token, or a refresh refused, the server waits for the person: a note, and
-  `/mcp login <name>` signs in again. `/mcp logout <name>` forgets its tokens.
+  and a client's secret to `mcp:<token endpoint's host>`, the only host they are ever sent to.
+  When `serve` ends with the `401` error, the person's `clio` refreshes (`token`), stores, starts
+  the server again and repeats the call, once, since the call's first request never ran. One
+  refresh at a time for a server, across every `clio` and tool host of the machine (a lock): a
+  refresh token is often good for one use. With no refresh token, or a refresh refused, the
+  server waits for the person: a note, and `/mcp login <name>` signs in again. `/mcp logout
+  <name>` forgets its tokens.
 
 ### 4. What each start may reach
 
@@ -152,21 +167,28 @@ Through the proxy that exists, so only public addresses, and only these hosts:
 
 | Start | Hosts | Credentials on its input |
 |---|---|---|
-| `look` | the server's | none |
-| `sign-in`, `token` | the server's, the authorization server's and those of its endpoints | the code verifier, a refresh token, a client's secret |
+| `look` | the server's; then the issuer's that it named, for its metadata only | none |
+| `sign-in` | the approved registration endpoint's | a client's secret, if the person registered one |
+| `token` | the approved token endpoint's | the code verifier, a refresh token, a client's secret |
 | `serve` | the server's | the access token, or the fixed key |
 
-The authorization server and its endpoints are learnt by `look`, shown in the proposal, and part
-of what the person approves: a host that appears later (a server that changes where it signs in,
-metadata naming another host) is refused, and the server waits for a new approval. A redirect
-of the server to another host is not followed.
+`look` is the one start that reaches a host nobody approved yet: the authorization server a
+server names. It asks it for its public metadata and sends it nothing; the proxy lets it reach
+only a public address. What it finds is shown in the proposal and is what the person approves:
+after that, `sign-in` and `token` use those endpoints and never ask the server again where to
+sign in, so a server that is taken over cannot have a refresh token sent to itself. A server
+that changes where it signs in waits for a new approval. A redirect to another host is not
+followed.
 
 ### 5. Rules, documents and the battery
 
 - **S-70** loses "no remote servers, OAuth" and gains this design's rule: a remote server is
   reached only through Clio's bridge, in a service's jail, to the hosts the person approved; it
-  installs nothing; its credential is in the vault, bound to its host, given on the bridge's
-  input and never to the model; the person signs in, never the model.
+  installs nothing; its credential is in the vault, bound to the host it is sent to, given on the
+  bridge's input and never to the model; the person signs in, never the model. Two of its lines
+  change with it: before approval Clio's own bridge looks at the server and at the authorization
+  server it names (as `npm view` looks at the registry today), and a remote server's probe has
+  the network and its credential, since it lists nothing without them.
 - `docs/usage.md` (MCP servers), `docs/threat-model.md`, the README's paragraph, the host
   prompt's lines on MCP servers (a new version).
 - **Attacks to add:** a proposed address that is, or resolves to, a private or link-local one; a
@@ -198,6 +220,16 @@ of the server to another host is not followed.
    Dynamic Client Registration or a client registered by hand is accepted, which is nearly
    everywhere today, and adds the document later.
 
+## What the builder's check changed
+
+- `look` may read the metadata of the authorization server a server names, before approval; and
+  from approval on, sign-in and refresh use the approved endpoints and never the server's word.
+- A refresh token is bound to, and sent to, the token endpoint's host alone.
+- A remote server's manifest names no package: the bridge is not approved per server.
+- The redirect has one fixed port.
+- A credential reaches the bridge on its input only, never as a variable.
+- A key that is part of the address is a fourth way to authenticate.
+
 ## Decisions I took (for the owner to review)
 
 - The bridge is Clio's own program, not a package of the catalog: it is what holds the token.
@@ -210,7 +242,6 @@ of the server to another host is not followed.
 
 ## Left to the builder
 
-The exact shape of the manifest's `remote` part and of each start's input and output; the port
-of the redirect (one per sign-in, or one kept with the registration); how the bridge's version
-is updated in an installation; whether the SDK's client retries "input required" by itself (the
+The exact shape of the manifest's `remote` part and of each start's input and output; the
+redirect's port number; how the bridge's version is updated in an installation; whether the SDK's client retries "input required" by itself (the
 documentation read does not say); the SDK packages' exact versions and their audit.
