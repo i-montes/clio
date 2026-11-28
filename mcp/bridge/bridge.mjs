@@ -1,0 +1,306 @@
+// Clio's bridge to remote MCP servers, on the official MCP SDK v2.
+//
+// Started as `node bridge.mjs <mode>`, it reads one JSON request on the first line of its standard
+// input and writes one JSON answer on one line of standard output, exit 0; a failure is
+// {"error":{"kind","detail"}}, exit 1 (kinds: unreachable, not-mcp, unauthorized, no-registration,
+// no-pkce, issuer-mismatch, refused, host-not-approved, bad-input).
+//   look     {url} -> {transport, protocol, auth, tools, oauth}
+//   sign-in  {url, redirect_url, oauth, client} -> {authorize_url, state, code_verifier, client}
+//   token    {url, redirect_url, oauth, client, code_verifier, callback} or {url, oauth, client,
+//            refresh_token} -> {access_token, refresh_token, expires_in, scope}
+//   serve    {url, auth, timeout_ms?}, then MCP over standard input and output until the input
+//            closes. A 401 answers that request -32001 "clio-bridge: unauthorized" and exits 41.
+//            timeout_ms (per upstream request) defaults to 330000: above the pool's longest call
+//            limit (300 s), so the pool's own limit always rules first.
+// Credentials arrive on standard input only and nothing is written to disk. A credential given is
+// struck out of every error and log line; what a server answers passes as it is (the pool's
+// scrubber strikes it there). `sign-in` and `token` reach only `oauth.hosts`. Started with
+// NODE_USE_ENV_PROXY=1, every request goes through HTTPS_PROXY.
+import { randomBytes } from 'node:crypto';
+import { format } from 'node:util';
+import {
+  AuthorizationServerMismatchError,
+  Client,
+  IssuerMismatchError,
+  OAuthError,
+  RegistrationRejectedError,
+  SSEClientTransport,
+  StreamableHTTPClientTransport,
+  auth,
+  discoverOAuthServerInfo,
+  exchangeAuthorization,
+  extractWWWAuthenticateParams,
+  refreshAuthorization,
+  selectResourceURL,
+  validateAuthorizationResponseIssuer,
+} from '@modelcontextprotocol/client';
+import { ProtocolError, Server } from '@modelcontextprotocol/server';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+
+const TIMEOUT_MS = 330_000;
+const LINE_MAX = 1 << 20;
+const TRANSPORTS = [
+  ['streamable', StreamableHTTPClientTransport],
+  ['sse', SSEClientTransport],
+];
+
+class Fail extends Error {
+  constructor(kind, detail) {
+    super(detail);
+    this.kind = kind;
+  }
+}
+
+let secrets = [];
+const scrub = (text) => secrets.reduce((t, s) => t.split(s).join('***'), String(text));
+// Standard output is the answer (or MCP): anything the SDK logs goes, scrubbed, to standard error.
+for (const k of ['log', 'info', 'warn', 'error', 'debug']) console[k] = (...a) => process.stderr.write(`${scrub(format(...a))}\n`);
+
+const answer = (value, code = 0) => process.stdout.write(`${JSON.stringify(value)}\n`, () => process.exit(code));
+const newClient = () =>
+  new Client({ name: 'clio-bridge', version: '1.0.0' }, { capabilities: {}, versionNegotiation: { mode: 'auto' }, inputRequired: { maxRounds: 5 } });
+
+const NET = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|UND_ERR_CONNECT|fetch failed/;
+// Why the network failed (the deepest cause that says), or '' when it did not.
+function unreachable(e) {
+  let why = '';
+  for (let x = e; x; x = x.cause) if (NET.test(`${x.code ?? ''} ${x.message ?? ''}`)) why = x.code ?? x.message;
+  return why;
+}
+
+function classify(e, mode) {
+  if (e instanceof Fail) return e;
+  if (e instanceof IssuerMismatchError || e instanceof AuthorizationServerMismatchError) {
+    return new Fail('issuer-mismatch', 'the authorization server is not the one named');
+  }
+  if (e instanceof OAuthError) return new Fail('refused', `the authorization server answered ${e.code}`);
+  if (e instanceof RegistrationRejectedError) return new Fail('refused', `the registration was refused (HTTP ${e.status})`);
+  if (unreachable(e)) return new Fail('unreachable', `could not reach it (${unreachable(e)})`);
+  return new Fail(mode === 'look' ? 'not-mcp' : 'refused', e.message);
+}
+
+// The first line of standard input, raw; what follows it stays for `serve`'s MCP.
+function firstLine() {
+  return new Promise((ok) => {
+    let buf = Buffer.alloc(0);
+    const done = (line, rest) => {
+      process.stdin.off('data', onData).off('end', onEnd).pause();
+      if (rest?.length) process.stdin.unshift(rest);
+      ok(line.toString());
+    };
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const i = buf.indexOf(10);
+      if (i >= 0) done(buf.subarray(0, i), buf.subarray(i + 1));
+    };
+    const onEnd = () => done(buf);
+    process.stdin.on('data', onData).on('end', onEnd);
+  });
+}
+
+async function look({ url }) {
+  let challenge;
+  const fetchFn = async (u, init) => {
+    const res = await fetch(u, init);
+    if (res.status === 401) challenge = res;
+    return res;
+  };
+  let last;
+  for (const [transport, T] of TRANSPORTS) {
+    const client = newClient();
+    try {
+      await client.connect(new T(new URL(url), { fetch: fetchFn, requestInit: { redirect: 'error' } }));
+      const { tools } = await client.listTools();
+      const list = tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+      return { transport, protocol: client.getNegotiatedProtocolVersion(), auth: 'none', tools: list, oauth: null };
+    } catch (e) {
+      // shortcut: with no credential the revision cannot be negotiated, so `protocol` is null.
+      if (challenge) return { transport, protocol: null, ...(await discover(url, challenge)) };
+      if (unreachable(e)) throw e;
+      last = e;
+    }
+  }
+  throw new Fail('not-mcp', last?.message ?? 'it does not answer as an MCP server');
+}
+
+async function discover(url, challenge) {
+  const { resourceMetadataUrl } = extractWWWAuthenticateParams(challenge);
+  const info = await discoverOAuthServerInfo(url, { resourceMetadataUrl });
+  const md = info.authorizationServerMetadata;
+  if (!md) {
+    if (info.resourceMetadata) throw new Fail('not-mcp', 'the authorization server it names publishes no metadata');
+    return { auth: 'key', tools: null, oauth: null };
+  }
+  // The scopes the SDK will ask for (its scope selection), as the person must see them.
+  const asked = info.resourceMetadata?.scopes_supported ?? [];
+  const offline = asked.length > 0 && md.scopes_supported?.includes('offline_access') && !asked.includes('offline_access');
+  const ends = [md.issuer, md.authorization_endpoint, md.token_endpoint, md.registration_endpoint].filter(Boolean);
+  return {
+    auth: 'oauth',
+    tools: null,
+    oauth: {
+      issuer: md.issuer,
+      authorization_endpoint: md.authorization_endpoint,
+      token_endpoint: md.token_endpoint,
+      registration_endpoint: md.registration_endpoint ?? null,
+      scopes: offline ? [...asked, 'offline_access'] : asked,
+      hosts: [...new Set(ends.map((e) => new URL(e).hostname))],
+      discovery: { ...info, resourceMetadataUrl: resourceMetadataUrl?.href },
+    },
+  };
+}
+
+// The approved authorization server's metadata, each of its endpoints on an approved host.
+function approved(oauth) {
+  const md = oauth?.discovery?.authorizationServerMetadata;
+  if (!md || !Array.isArray(oauth.hosts)) throw new Fail('bad-input', 'no approved authorization server');
+  for (const e of [md.issuer, md.authorization_endpoint, md.token_endpoint, md.registration_endpoint]) {
+    if (e && !oauth.hosts.includes(new URL(e).hostname)) throw new Fail('host-not-approved', `${new URL(e).hostname} is not an approved host`);
+  }
+  return md;
+}
+
+const within = (hosts) => (u, init) => {
+  const host = new URL(u instanceof Request ? u.url : u).hostname;
+  if (!hosts.includes(host)) return Promise.reject(new Fail('host-not-approved', `${host} is not an approved host`));
+  return fetch(u, init);
+};
+
+async function signIn({ url, redirect_url, oauth, client }) {
+  const md = approved(oauth);
+  if (typeof redirect_url !== 'string') throw new Fail('bad-input', 'no redirect address');
+  if (!md.code_challenge_methods_supported?.includes('S256')) throw new Fail('no-pkce', 'the authorization server does not offer PKCE with S256');
+  if (!client && !md.registration_endpoint) throw new Fail('no-registration', 'the authorization server takes no registration, and no client was given');
+  let info = client && { client_id: client.id, ...(client.secret && { client_secret: client.secret }) };
+  const out = {};
+  const provider = {
+    redirectUrl: redirect_url,
+    clientMetadata: { client_name: 'Clio', redirect_uris: [redirect_url], application_type: 'native', token_endpoint_auth_method: 'none' },
+    state: () => (out.state = randomBytes(32).toString('base64url')),
+    clientInformation: () => info,
+    saveClientInformation: (i) => (info = i),
+    tokens: () => undefined,
+    saveTokens: () => {},
+    redirectToAuthorization: (u) => (out.authorize_url = u.href),
+    saveCodeVerifier: (v) => (out.code_verifier = v),
+    codeVerifier: () => out.code_verifier,
+    discoveryState: () => oauth.discovery,
+    saveDiscoveryState: () => {},
+  };
+  if ((await auth(provider, { serverUrl: url, fetchFn: within(oauth.hosts) })) !== 'REDIRECT') throw new Fail('refused', 'the sign-in did not start');
+  return { ...out, client: { id: info.client_id, ...(info.client_secret && { secret: info.client_secret }), registered: !client } };
+}
+
+// One request to the approved token endpoint: the SDK's exchange or refresh, which `auth()` would
+// retry, or follow with a registration, on some refusals.
+async function token({ url, redirect_url, oauth, client, code_verifier, callback, refresh_token }) {
+  const md = approved(oauth);
+  if (typeof client?.id !== 'string') throw new Fail('bad-input', 'no client');
+  const rm = oauth.discovery.resourceMetadata;
+  const common = {
+    metadata: md,
+    clientInformation: { client_id: client.id, ...(client.secret && { client_secret: client.secret }) },
+    resource: rm && (await selectResourceURL(url, {}, rm)) ? rm.resource : undefined,
+    fetchFn: within(oauth.hosts),
+  };
+  const server = oauth.discovery.authorizationServerUrl;
+  let t;
+  if (typeof refresh_token === 'string') {
+    t = await refreshAuthorization(server, { ...common, refreshToken: refresh_token });
+  } else {
+    if (typeof callback !== 'string' || typeof code_verifier !== 'string' || typeof redirect_url !== 'string') {
+      throw new Fail('bad-input', 'no callback, code verifier or redirect address');
+    }
+    const q = new URLSearchParams(callback);
+    const code = q.get('code');
+    const iss = q.get('iss') ?? undefined;
+    if (code) secrets.push(code);
+    validateAuthorizationResponseIssuer({ iss, expectedIssuer: md.issuer, issParameterSupported: md.authorization_response_iss_parameter_supported === true });
+    // The callback's own error text is the server's to choose: it is not repeated.
+    if (!code) throw new Fail('refused', 'the authorization server sent back no code');
+    t = await exchangeAuthorization(server, { ...common, authorizationCode: code, iss, codeVerifier: code_verifier, redirectUri: redirect_url });
+  }
+  return { access_token: t.access_token, refresh_token: t.refresh_token ?? null, expires_in: t.expires_in ?? null, scope: t.scope ?? null };
+}
+
+// A tool's answer cut to fit one line of at most 1 MiB, with room for the JSON-RPC envelope.
+function cap(result) {
+  if (Buffer.byteLength(JSON.stringify(result)) < LINE_MAX - 65536) return result;
+  let text = (result.content ?? []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+  while (Buffer.byteLength(JSON.stringify(text)) > LINE_MAX / 2) text = text.slice(0, Math.floor(text.length * 0.75));
+  const note = '\n[clio-bridge: the answer was over 1 MiB and was cut here]';
+  return { content: [{ type: 'text', text: text + note }], ...(result.isError && { isError: true }) };
+}
+
+async function serve({ url, auth: a, timeout_ms: timeout = TIMEOUT_MS }) {
+  const headers = {};
+  if (a?.kind === 'bearer') headers.authorization = `Bearer ${a.token}`;
+  else if (a?.kind === 'header') headers[a.name] = a.value;
+  else if (a?.kind === 'url') url = url.replace('{key}', encodeURIComponent(a.key));
+  else if (a?.kind !== 'none') throw new Fail('bad-input', 'unknown auth');
+  let unauthorized = false;
+  const fetchFn = async (u, init) => {
+    const res = await fetch(u, init);
+    if (res.status === 401) unauthorized = true;
+    return res;
+  };
+  const connect = async () => {
+    let last;
+    for (const [, T] of TRANSPORTS) {
+      const client = newClient();
+      try {
+        await client.connect(new T(new URL(url), { fetch: fetchFn, requestInit: { headers, redirect: 'error' } }), { timeout });
+        return client;
+      } catch (e) {
+        if (unauthorized || unreachable(e)) throw e;
+        last = e;
+      }
+    }
+    throw last;
+  };
+  let upstream;
+  const call = async (use) => {
+    try {
+      upstream ??= connect().catch((e) => {
+        upstream = undefined;
+        throw e;
+      });
+      return await use(await upstream);
+    } catch (e) {
+      if (unauthorized) throw new ProtocolError(-32001, 'clio-bridge: unauthorized');
+      throw new Error(scrub(e.message));
+    }
+  };
+  const server = new Server({ name: 'clio-bridge', version: '1.0.0' }, { capabilities: { tools: {} } });
+  server.setRequestHandler('tools/list', (r) => call((c) => c.listTools(r.params, { timeout })));
+  server.setRequestHandler('tools/call', (r) => call(async (c) => cap(await c.callTool(r.params, { timeout }))));
+  server.onclose = () => process.exit(0);
+  const transport = new StdioServerTransport();
+  const send = transport.send.bind(transport);
+  transport.send = async (message) => {
+    await send(message);
+    if (message.error?.code === -32001) process.stdout.write('', () => process.exit(41));
+  };
+  await server.connect(transport);
+  process.stdin.resume();
+}
+
+const mode = process.argv[2];
+const modes = { look, 'sign-in': signIn, token, serve };
+try {
+  let req;
+  try {
+    req = JSON.parse(await firstLine());
+  } catch {
+    throw new Fail('bad-input', 'the first line is not JSON');
+  }
+  if (!modes[mode]) throw new Fail('bad-input', `unknown mode ${mode}`);
+  if (typeof req?.url !== 'string' || !URL.canParse(req.url)) throw new Fail('bad-input', 'no address');
+  const raw = [req.auth?.token, req.auth?.value, req.auth?.key, req.client?.secret, req.code_verifier, req.refresh_token];
+  secrets = raw.filter((s) => typeof s === 'string' && s).flatMap((s) => [s, encodeURIComponent(s)]);
+  const out = await modes[mode](req);
+  if (mode !== 'serve') answer(out);
+} catch (e) {
+  const { kind, message } = classify(e, mode);
+  answer({ error: { kind, detail: scrub(message).slice(0, 300) } }, 1);
+}

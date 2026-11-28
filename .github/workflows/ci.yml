@@ -37,8 +37,9 @@ jobs:
           else
             echo "::warning::bwrap or user namespaces are NOT available on this runner: the jail tests are skipped, not verified here"
           fi
-      # The tests with the real Pi (attacks 38 to 49) are mandatory here: Node 22.19+ and Pi from the
-      # lockfile, without install scripts (S-42). Without these two steps they skip, which proves nothing.
+      # The tests with the real Pi (attacks 38 to 49) and the MCP bridge's tests are mandatory here:
+      # Node 22.21+, Pi and the bridge's SDK from their lockfiles, without install scripts (S-42).
+      # Without these two steps they skip, which proves nothing.
       - name: Node and Pi for the real-Pi tests
         if: matrix.os == 'ubuntu-latest'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -49,6 +50,7 @@ jobs:
         working-directory: adapters/pi
         run: |
           npm ci --ignore-scripts
+          (cd ../../mcp/bridge && npm ci --ignore-scripts)
           echo "CLIO_REQUIRE_PI=1" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings

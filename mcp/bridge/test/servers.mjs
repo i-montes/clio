@@ -1,0 +1,298 @@
+// Test servers for the bridge, on 127.0.0.1 and ephemeral ports: MCP servers built on the SDK's
+// server package (a stateless 2026-07-28 one, a 2025-era one that wants `initialize`, an old
+// HTTP+SSE one), each open, behind a fixed key or behind OAuth; a small authorization server on
+// `node:http` (the published packages carry no example one); and helpers that run the bridge.
+import http from 'node:http';
+import { createHash, randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { Server, createMcpHandler, legacyStatelessFallback } from '@modelcontextprotocol/server';
+
+export const BRIDGE = fileURLToPath(new URL('../bridge.mjs', import.meta.url));
+export const REDIRECT = 'http://127.0.0.1:47823/callback';
+export const KEY = `key-${randomBytes(12).toString('hex')}`;
+
+function tools() {
+  const s = new Server({ name: 'test-server', version: '1.0.0' }, { capabilities: { tools: {} } });
+  const obj = { type: 'object', properties: { text: { type: 'string' } } };
+  s.setRequestHandler('tools/list', () => ({
+    tools: [
+      { name: 'echo', description: 'Says its text back', inputSchema: obj },
+      { name: 'big', description: 'Answers 2 MiB of text', inputSchema: { type: 'object' } },
+      { name: 'hang', description: 'Never answers', inputSchema: { type: 'object' } },
+    ],
+  }));
+  s.setRequestHandler('tools/call', (req) => {
+    const { name, arguments: args } = req.params;
+    if (name === 'echo') return { content: [{ type: 'text', text: `echo: ${args?.text ?? ''}` }] };
+    if (name === 'big') return { content: [{ type: 'text', text: 'x'.repeat(2 << 20) }] };
+    if (name === 'hang') return new Promise(() => {});
+    throw new Error(`no tool ${name}`);
+  });
+  return s;
+}
+
+async function listen(handler) {
+  const server = http.createServer((req, res) => {
+    handler(req, res).catch((e) => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end(String(e));
+    });
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const close = () =>
+    new Promise((ok) => {
+      server.closeAllConnections();
+      server.close(ok);
+    });
+  return { server, origin, close };
+}
+
+async function body(req) {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  return Buffer.concat(chunks);
+}
+
+const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'host']);
+async function toWeb(req, origin) {
+  const headers = Object.entries(req.headers).filter(([k]) => !HOP.has(k));
+  const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+  return new Request(origin + req.url, { method: req.method, headers, body: hasBody ? await body(req) : undefined });
+}
+
+async function fromWeb(res, response) {
+  res.writeHead(response.status, Object.fromEntries(response.headers));
+  if (response.body) for await (const chunk of response.body) res.write(chunk);
+  res.end();
+}
+
+function json(res, status, value, headers = {}) {
+  res.writeHead(status, { 'content-type': 'application/json', ...headers });
+  res.end(JSON.stringify(value));
+}
+
+// The old HTTP+SSE transport (2024-11-05): a GET opens the stream, which names where to POST.
+class SseTransport {
+  constructor(res, endpoint) {
+    this.res = res;
+    this.endpoint = endpoint;
+  }
+  async start() {
+    this.res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    this.res.write(`event: endpoint\ndata: ${this.endpoint}\n\n`);
+  }
+  async send(message) {
+    this.res.write(`event: message\ndata: ${JSON.stringify(message)}\n\n`);
+  }
+  async close() {
+    this.res.end();
+    this.onclose?.();
+  }
+}
+
+/**
+ * An MCP server: `era` is `modern` (2026-07-28 only), `legacy` (2025, `initialize`) or `sse`;
+ * `gate` is `open`, `key` (KEY as a bearer token, an `X-Api-Key` header or a `key` query
+ * parameter) or `oauth` (a token issued by `as`).
+ */
+export async function startMcp({ era, gate = 'open', as }) {
+  const modern = createMcpHandler(tools, { legacy: 'reject' });
+  const legacy = legacyStatelessFallback(tools);
+  const sessions = new Map();
+  const path = era === 'sse' ? '/sse' : '/mcp';
+  let origin;
+  const allowed = (req, url) => {
+    if (gate === 'open') return true;
+    const bearer = (req.headers.authorization ?? '').replace(/^Bearer /, '');
+    if (gate === 'key') return [bearer, req.headers['x-api-key'], url.searchParams.get('key')].includes(KEY);
+    return as.tokens.has(bearer);
+  };
+  const s = await listen(async (req, res) => {
+    const url = new URL(req.url, origin);
+    if (gate === 'oauth' && url.pathname === `/.well-known/oauth-protected-resource${path}`) {
+      return json(res, 200, { resource: `${origin}${path}`, authorization_servers: [as.issuer], scopes_supported: ['tools'] });
+    }
+    const route = era === 'sse' ? (req.method === 'GET' && url.pathname === '/sse') || (req.method === 'POST' && url.pathname === '/messages') : url.pathname === '/mcp';
+    if (!route) return json(res, url.pathname === path ? 405 : 404, { error: 'not here' });
+    if (!allowed(req, url)) {
+      const challenge = gate === 'oauth' ? `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${path}"` : 'Bearer';
+      return json(res, 401, { error: 'unauthorized' }, { 'www-authenticate': challenge });
+    }
+    if (era === 'modern') return fromWeb(res, await modern.fetch(await toWeb(req, origin)));
+    if (era === 'legacy') return fromWeb(res, await legacy(await toWeb(req, origin)));
+    if (req.method === 'GET') {
+      const id = randomBytes(8).toString('hex');
+      const t = new SseTransport(res, `/messages?sessionId=${id}${url.searchParams.has('key') ? `&key=${url.searchParams.get('key')}` : ''}`);
+      sessions.set(id, t);
+      res.on('close', () => sessions.delete(id));
+      return tools().connect(t);
+    }
+    const t = sessions.get(url.searchParams.get('sessionId'));
+    if (!t) return json(res, 404, { error: 'no session' });
+    const message = JSON.parse((await body(req)).toString());
+    res.writeHead(202).end();
+    t.onmessage?.(message);
+  });
+  origin = s.origin;
+  return { url: `${origin}${path}`, origin, close: s.close };
+}
+
+/**
+ * A small authorization server: metadata, Dynamic Client Registration (unless `registration` is
+ * false), authorize (answers at once with a redirect carrying `code`, `state` and `iss`) and a
+ * token endpoint with PKCE and refresh. `s256: false` offers only `plain`. `hits` lists every
+ * request's method and path.
+ */
+export async function startAs({ s256 = true, registration = true } = {}) {
+  const clients = new Map();
+  const codes = new Map();
+  const refresh = new Set();
+  const tokens = new Set();
+  const hits = [];
+  let origin;
+  const s = await listen(async (req, res) => {
+    const url = new URL(req.url, origin);
+    hits.push(`${req.method} ${url.pathname}`);
+    if (url.pathname === '/.well-known/oauth-authorization-server') {
+      return json(res, 200, {
+        issuer: origin,
+        authorization_endpoint: `${origin}/authorize`,
+        token_endpoint: `${origin}/token`,
+        ...(registration && { registration_endpoint: `${origin}/register` }),
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+        code_challenge_methods_supported: s256 ? ['S256'] : ['plain'],
+        token_endpoint_auth_methods_supported: ['none'],
+        scopes_supported: ['tools', 'offline_access'],
+        authorization_response_iss_parameter_supported: true,
+      });
+    }
+    if (registration && req.method === 'POST' && url.pathname === '/register') {
+      const meta = JSON.parse((await body(req)).toString());
+      const client_id = `client-${randomBytes(6).toString('hex')}`;
+      clients.set(client_id, meta);
+      return json(res, 201, { ...meta, client_id });
+    }
+    if (req.method === 'GET' && url.pathname === '/authorize') {
+      const q = url.searchParams;
+      const client = clients.get(q.get('client_id'));
+      if (!client || !client.redirect_uris.includes(q.get('redirect_uri')) || q.get('code_challenge_method') !== 'S256') {
+        return json(res, 400, { error: 'invalid_request' });
+      }
+      const code = randomBytes(12).toString('hex');
+      codes.set(code, { client: q.get('client_id'), challenge: q.get('code_challenge'), redirect: q.get('redirect_uri') });
+      const back = new URL(q.get('redirect_uri'));
+      back.search = new URLSearchParams({ code, state: q.get('state') ?? '', iss: origin }).toString();
+      res.writeHead(302, { location: back.href }).end();
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/token') {
+      const p = new URLSearchParams((await body(req)).toString());
+      let ok = false;
+      if (p.get('grant_type') === 'authorization_code') {
+        const c = codes.get(p.get('code'));
+        codes.delete(p.get('code'));
+        const challenge = createHash('sha256').update(p.get('code_verifier') ?? '').digest('base64url');
+        ok = !!c && c.client === p.get('client_id') && c.redirect === p.get('redirect_uri') && c.challenge === challenge;
+      } else if (p.get('grant_type') === 'refresh_token') {
+        ok = refresh.delete(p.get('refresh_token'));
+      }
+      if (!ok) return json(res, 400, { error: 'invalid_grant' });
+      const access_token = `at-${randomBytes(12).toString('hex')}`;
+      const refresh_token = `rt-${randomBytes(12).toString('hex')}`;
+      tokens.add(access_token);
+      refresh.add(refresh_token);
+      return json(res, 200, { access_token, token_type: 'Bearer', expires_in: 3600, refresh_token, scope: 'tools' });
+    }
+    json(res, 404, { error: 'not here' });
+  });
+  origin = s.origin;
+  return { origin, issuer: origin, tokens, hits, close: s.close };
+}
+
+/** Runs `node bridge.mjs <mode>` with one request line; resolves with its exit code, answer and output. */
+export function runBridge(mode, request) {
+  const child = spawn(process.execPath, [BRIDGE, mode], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => (stdout += d));
+  child.stderr.on('data', (d) => (stderr += d));
+  child.stdin.end(`${JSON.stringify(request)}\n`);
+  return new Promise((ok) =>
+    child.on('close', (code) => {
+      let answer;
+      try {
+        answer = JSON.parse(stdout.trim().split('\n').at(-1));
+      } catch {
+        answer = undefined;
+      }
+      ok({ code, answer, stdout, stderr });
+    }),
+  );
+}
+
+/** Starts `serve` and speaks MCP to it: `request(method, params)` resolves with the JSON-RPC answer. */
+export function serveBridge(request) {
+  const child = spawn(process.execPath, [BRIDGE, 'serve'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const lines = [];
+  const waiting = new Map();
+  let buf = '';
+  let stderr = '';
+  let nextId = 1;
+  child.stderr.on('data', (d) => (stderr += d));
+  child.stdout.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      lines.push(line);
+      const msg = JSON.parse(line);
+      waiting.get(msg.id)?.(msg);
+    }
+  });
+  const exited = new Promise((ok) => child.on('close', (code) => ok(code)));
+  child.stdin.write(`${JSON.stringify(request)}\n`);
+  return {
+    lines,
+    exited,
+    stderr: () => stderr,
+    notify(method, params) {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+    },
+    request(method, params) {
+      const id = nextId++;
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      return new Promise((ok, no) => {
+        waiting.set(id, ok);
+        exited.then((code) => no(new Error(`the bridge exited (${code}): ${stderr.slice(-500)}`)));
+      });
+    },
+    async initialize() {
+      const r = await this.request('initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'clio-test', version: '0' },
+      });
+      this.notify('notifications/initialized');
+      return r;
+    },
+    close() {
+      child.stdin.end();
+      return exited;
+    },
+    kill() {
+      child.kill();
+      return exited;
+    },
+  };
+}
+
+/** No secret in what the bridge wrote where it must not: its standard error, and any error answer. */
+export function assertClean(assert, run, secrets) {
+  const places = [run.stderr];
+  if (run.answer?.error) places.push(run.stdout);
+  for (const place of places) for (const s of secrets.filter(Boolean)) assert.ok(!place.includes(s), 'a secret leaked');
+}
