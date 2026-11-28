@@ -136,11 +136,7 @@ fn with_state<T>(root: &Path, f: impl FnOnce(&mut St) -> T) -> Res<T> {
 fn try_lock(root: &Path) -> Res<Option<fs::File>> {
     mkdir_private(root)?;
     let f = locked_file(&root.join("round.lock"))?;
-    Ok(
-        rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-            .is_ok()
-            .then_some(f),
-    )
+    Ok(crate::cli::lock_now(&f).then_some(f))
 }
 
 // ---- when ------------------------------------------------------------------------------------

@@ -820,9 +820,7 @@ pub(crate) fn remove_in(root: &Path, kind: Kind, name: &str) -> Res<String> {
         let lp = root.join("locks").join(format!("{name}.lock"));
         match fs::OpenOptions::new().write(true).open(&lp) {
             Ok(f) => {
-                if rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-                    .is_err()
-                {
+                if !crate::cli::lock_now(&f) {
                     return Err(format!("«{name}» is running now: remove it when it ends"));
                 }
                 Some(f)
@@ -1159,16 +1157,12 @@ pub fn said_no(d: &Dirs, p: &clio_toolhost::pending::Pending) -> Res<()> {
 /// The shared folder's look, one at a time across every `clio` (S-74): `None` when another holds
 /// it (`wait`: wait for it instead).
 pub(crate) fn look_lock(root: &Path, wait: bool) -> Res<Option<fs::File>> {
-    use rustix::fs::FlockOperation as Op;
     let (f, p) = look_file(root)?;
-    let op = if wait {
-        Op::LockExclusive
-    } else {
-        Op::NonBlockingLockExclusive
-    };
-    match rustix::fs::flock(&f, op) {
+    if !wait {
+        return Ok(crate::cli::lock_now(&f).then_some(f));
+    }
+    match rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive) {
         Ok(()) => Ok(Some(f)),
-        Err(e) if e == rustix::io::Errno::WOULDBLOCK => Ok(None),
         Err(e) => Err(format!("{}: {e}", p.display())),
     }
 }
@@ -1190,7 +1184,9 @@ fn look_file(root: &Path) -> Res<(fs::File, PathBuf)> {
 /// A look at the shared folder runs now, in this `clio` or another: what it sets aside is not
 /// asked before it ends, so its box holds all of them.
 pub fn looking(d: &Dirs) -> bool {
-    matches!(look_lock(&root(d), false), Ok(None))
+    // Asked again for an instant: a child of this `clio` may hold a copy of a lock just let go
+    // (`clio_toolhost::locks`), and that is not a look.
+    look_file(&root(d)).is_ok_and(|(f, _)| !crate::cli::lock_now(&f))
 }
 
 /// The shared folder looked at (S-74) with `judge` and `clean` (`ignore`: what the person said
@@ -2298,6 +2294,22 @@ description: "How to choose and propose an MCP server with mcp_propose, and how 
             .unwrap();
         assert!(looking(&d), "the child holds the lock");
         assert_eq!(open_chat(&d).1.len(), 1, "the look was skipped");
+        child.wait().unwrap();
+    }
+
+    // The same for the question "does a look run now?": a copy a child holds for an instant is
+    // not a look (the chat's box for the shared skills waited on it now and then).
+    #[test]
+    fn a_copy_a_child_holds_for_an_instant_is_not_a_look() {
+        let t = tempfile::tempdir().unwrap();
+        let d = shared_dirs(t.path());
+        let held = look_lock(&root(&d), false).unwrap().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("0.03")
+            .stdin(std::process::Stdio::from(held))
+            .spawn()
+            .unwrap();
+        assert!(!looking(&d), "taken for a look");
         child.wait().unwrap();
     }
 

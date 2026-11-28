@@ -102,16 +102,13 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Res<()> {
 /// them, so for that instant a lock a thread here just let go still looks held. A refusal is
 /// asked again for a second before it counts as someone else's.
 pub(crate) fn lock_soon(f: &std::fs::File) -> bool {
-    use rustix::fs::{FlockOperation, flock};
-    for left in (0..20).rev() {
-        if flock(f, FlockOperation::NonBlockingLockExclusive).is_ok() {
-            return true;
-        }
-        if left > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    }
-    false
+    clio_toolhost::locks::try_lock(f, false, std::time::Duration::from_secs(1))
+}
+
+/// A quick check of a lock (`clio_toolhost::locks`): exclusive, asked again for an instant, so
+/// a copy a child holds is not taken for another `clio`.
+pub(crate) fn lock_now(f: &std::fs::File) -> bool {
+    clio_toolhost::locks::try_lock(f, false, clio_toolhost::locks::INSTANT)
 }
 
 pub fn now_ms() -> i64 {
