@@ -37,8 +37,9 @@ until `/new`" and does not speak of `unjudged`.
 - **Non-goals.** Destinations the person approved staying reachable in a marked conversation (it
   comes with remote MCP servers). The `tainted` mark, which stays as it is. A mark that expires
   with time. Rounds (S-71), which read only judged text and stay so.
-- **Anti-goals.** Any way for the model, Pi or outside text to end a mark: no tool, no op of the
-  tool host's socket. A mark that ends without a line in the action log.
+- **Anti-goals.** Any way for the model, Pi or outside text to end a mark: no tool, and no op of
+  the tool host's socket that Pi can use (the one that ends marks needs the brain's token). A mark
+  that ends without a line in the action log.
 
 ## What is true today (checked in the code)
 
@@ -127,10 +128,11 @@ flagged and withheld and how many it has not answered for yet in this conversati
 where they are kept (`withheld/`, `unjudged/`), and that a yes also ends this conversation's
 marks. Then its text of today.
 
-The person's yes, before bypass turns on: the two marks end by the person's word (a record of
-the clearing in the run folder, which the running service honours: a mark set before the last
-clearing does not count, one set after it does), and the action log gets a line
-(`person/cleared-marks`). The kept texts are not deleted: the reader goes on reading them, and a
+The person's yes, before bypass turns on: the two marks end by the person's word. The brain asks
+the tool host with its token (`clear_marks`, as `closing` is asked): the service takes them out of
+its own marks and of `tainted.json`, so a mark set afterwards counts as always, and the action log
+gets a line (`person/cleared-marks`). (As built: the first draft had a record in the run folder
+that the service compared times against.) The kept texts are not deleted: the reader goes on reading them, and a
 flag it finds later is a flag found late.
 
 With bypass on already, the way is `/bypass off` and `/bypass on`: the box is the person. `/new`
@@ -191,7 +193,7 @@ Each with the attack it must stop:
 
 ## Left to the builder
 
-The wording of the box, of the notes and of the log lines; how the service records the
-clearing so that a clock set back cannot bring a mark back (a counter, not a time); how the chat
-learns the counts for the box and hears of a late flag (the guard's reply to a tool result has
-a path for notes; a reader in the background does not).
+The wording of the box, of the notes and of the log lines; how the chat learns the counts for
+the box and hears of a late flag (the guard's reply to a tool result has a path for notes; a
+reader in the background does not: as built, a note file in the run folder that the chat takes
+when it opens and after each turn).

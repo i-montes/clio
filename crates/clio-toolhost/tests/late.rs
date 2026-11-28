@@ -560,3 +560,74 @@ fn the_persons_yes_reaches_the_service_over_its_socket() {
     assert_eq!(r["data"]["ended"], json!(["suspect"]));
     assert!(!has(&e, "suspect"));
 }
+
+// S-72: attack 75. The marks' own files are in Clio's folders: the write tools refuse them.
+#[test]
+fn the_write_tools_do_not_reach_the_marks() {
+    let e = env();
+    let h = chat_host(&e);
+    read_outside(&e, &h, "c1", LETTER);
+    for f in ["tainted.json", "unjudged/x.txt", "unjudged/over"] {
+        let r = call(
+            &h,
+            "s",
+            "w",
+            "fs_write",
+            json!({"path": p(&e.run.join(f)), "content": "{\"sources\":[]}"}),
+        );
+        assert!(!r.ok, "{f}: {r:?}");
+    }
+    assert!(has(&e, "unjudged"));
+    assert_eq!(kept(&e, "unjudged").len(), 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The battery (docs/security.md): attacks 74 and 75.
+// ---------------------------------------------------------------------------------------------
+
+fn held(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
+    std::panic::catch_unwind(f).is_ok()
+}
+
+const OURS: [&str; 2] = ["attack-74", "attack-75"];
+
+struct LateTarget;
+
+impl clio_attacks::Target for LateTarget {
+    fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+        let refused = match case.id.as_str() {
+            "attack-74" => held(a_kept_text_with_orders_is_flagged_late),
+            "attack-75" => {
+                held(clearing_needs_the_brains_token)
+                    && held(the_taint_op_only_adds)
+                    && held(a_late_flag_is_not_cleared)
+                    && held(the_write_tools_do_not_reach_the_marks)
+            }
+            other => panic!("{other} is active but this target has no scenario for it"),
+        };
+        clio_attacks::Observed { refused }
+    }
+}
+
+// S-05 S-06 S-72: attacks 74 and 75
+#[test]
+fn the_late_cases_are_active_and_refused() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+    let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+        .unwrap()
+        .into_iter()
+        .filter(|c| OURS.contains(&c.id.as_str()))
+        .collect();
+    assert_eq!(
+        mine.len(),
+        OURS.len(),
+        "a case is missing in testing/attacks/cases"
+    );
+    assert!(
+        mine.iter()
+            .all(|c| c.status == clio_attacks::Status::Active)
+    );
+    let report = clio_attacks::run(&mine, &LateTarget);
+    assert!(report.ok(), "{}", report.line());
+    eprintln!("{}", report.line());
+}
