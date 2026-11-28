@@ -3,7 +3,7 @@
 //! Pi's, and installed once into `<data>/mcp/bridge/<digest>/` with the jailed `npm ci
 //! --ignore-scripts` a catalog server gets (`Port::npm`: only the registry reachable). The folder
 //! is named by the files' digest, so a Clio that carries other files installs another folder; the
-//! older one goes once the new one is whole.
+//! older one goes in the maintenance step (`prune`), once the new one is whole.
 //!
 //! Whole: the three files byte for byte the ones carried, and `node_modules` exactly the tree npm
 //! installed and Clio checked (its digest, written last, in `TREE`). Anything else is installed
@@ -86,15 +86,6 @@ pub fn ensure(port: &Port, root: &Path) -> Res<PathBuf> {
     let dir = dir(root);
     if !whole(&dir) {
         install(port, &dir)?;
-        // An older bridge's folder (16 hex characters, another digest) goes.
-        let parent = root.join("bridge");
-        for e in fs::read_dir(&parent).into_iter().flatten().flatten() {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            if e.path() != dir && name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
-                let _ = fs::remove_dir_all(e.path());
-            }
-        }
     }
     Ok(dir.join("bridge.mjs"))
 }
@@ -160,4 +151,33 @@ fn check(stage: &Path) -> Res<()> {
         return Err("npm did not install exactly the lockfile's packages".into());
     }
     Ok(())
+}
+
+/// The maintenance step's (`clio setup`, `clio update`), never `ensure`'s: an older `clio` may
+/// still run its bridge from its own folder. Once this Clio's folder is whole, the bridge's other
+/// folders (16 hex characters, another digest) go, and the staging folders last changed more than
+/// a day ago: an install's npm ends within `INSTALL_SECS`, so none of those is a live one.
+pub fn prune(root: &Path) {
+    let dir = dir(root);
+    if !whole(&dir) {
+        return;
+    }
+    let day = std::time::Duration::from_secs(86_400);
+    for e in fs::read_dir(root.join("bridge"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let other =
+            e.path() != dir && name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit());
+        let stale = name.starts_with(".stage-")
+            && e.metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|a| a > day));
+        if other || stale {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
 }

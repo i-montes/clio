@@ -484,8 +484,9 @@ impl Run<'_> {
         }
     }
 
-    /// Clio's bridge to remote MCP servers, installed once (`Port::bridge`). Without a Node it
-    /// runs on it is skipped; any other failure is a warning: the first remote server installs it.
+    /// Clio's bridge to remote MCP servers, installed once (`Port::bridge`), and the bridge's older
+    /// folders removed (`mcp_bridge::prune`). Without a Node it runs on it is skipped; any other
+    /// failure is a warning: the first remote server installs it.
     fn bridge(&mut self) -> Out {
         use clio_brain::pi::install;
         // As Pi's: the tests (and a machine that installs Pi on its own) leave npm out.
@@ -503,6 +504,8 @@ impl Run<'_> {
         self.ui.busy(&mut || {
             r = crate::cli::mcp_servers::Port::new(dirs.clone(), Some(node.path.clone()))
                 .and_then(|p| p.bridge());
+            // Only here, once this Clio's bridge is whole: an older one's folder and old stages.
+            crate::cli::mcp_bridge::prune(&crate::cli::mcp_servers::root(&dirs));
         });
         match r {
             Ok(_) => Out::Done(self.t(M::NoteDone)),

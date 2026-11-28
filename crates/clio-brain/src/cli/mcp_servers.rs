@@ -2995,12 +2995,10 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
 
     // With bwrap: the bridge is Clio's three files, written once into a folder named by their
     // digest and given its packages by `npm ci --ignore-scripts` in npm's jail; a second call
-    // installs nothing, and an older folder of the bridge goes once the new one is whole.
+    // installs nothing.
     #[test]
     fn the_bridge_is_installed_once_from_the_files_clio_carries() {
         let Some(e) = bridge_env() else { return };
-        let older = e.root().join("bridge/0123456789abcdef");
-        fs::create_dir_all(older.join("node_modules")).unwrap();
         let at = e.port.bridge().unwrap();
         let mut h = Sha256::new();
         for (name, body) in [
@@ -3032,7 +3030,6 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 "--loglevel=error"
             ]]
         );
-        assert!(!older.exists(), "the older folder is gone");
         assert_eq!(e.port.bridge().unwrap(), at);
         assert_eq!(npm_cis(&e), 1, "a second call installs nothing");
         let left: Vec<_> = fs::read_dir(e.root().join("bridge"))
@@ -3040,6 +3037,55 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             .flatten()
             .collect();
         assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    /// Another `clio`'s bridge folder (another digest, as if running from it), a staging folder
+    /// of an install under way and one a crash left two days ago.
+    fn other_bridges(e: &Env) -> [PathBuf; 3] {
+        let b = e.root().join("bridge");
+        let [other, live, stale] = [
+            b.join("0123456789abcdef"),
+            b.join(".stage-424242"),
+            b.join(".stage-7"),
+        ];
+        for d in [&other, &live, &stale] {
+            fs::create_dir_all(d.join("node_modules")).unwrap();
+        }
+        fs::write(other.join("bridge.mjs"), "// another Clio's bridge").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(2 * 86_400);
+        fs::File::open(&stale).unwrap().set_modified(old).unwrap();
+        [other, live, stale]
+    }
+
+    // With bwrap: `bridge()` installs only what is missing and leaves another version's folder
+    // (an older `clio` may still run its bridge from it) and every staging folder alone.
+    #[test]
+    fn another_bridge_folder_survives_a_plain_bridge_call() {
+        let Some(e) = bridge_env() else { return };
+        let others = other_bridges(&e);
+        e.port.bridge().unwrap();
+        e.port.bridge().unwrap();
+        for d in &others {
+            assert!(d.is_dir(), "{}", d.display());
+        }
+    }
+
+    // With bwrap: the maintenance step (`clio setup`, `clio update`) removes the bridge's other
+    // folders and the staging folders older than a day, only once the current one is whole; a
+    // staging folder of an install under way stays.
+    #[test]
+    fn the_maintenance_step_removes_older_bridges_once_the_current_is_whole() {
+        let Some(e) = bridge_env() else { return };
+        let [other, live, stale] = other_bridges(&e);
+        mcp_bridge::prune(&e.root());
+        assert!(
+            other.is_dir() && live.is_dir() && stale.is_dir(),
+            "nothing whole yet"
+        );
+        let at = e.port.bridge().unwrap();
+        mcp_bridge::prune(&e.root());
+        assert!(!other.exists() && !stale.exists());
+        assert!(live.is_dir() && at.is_file());
     }
 
     // With bwrap: a bridge whose files changed on disk (its own, a package's, its record of the
@@ -3098,7 +3144,16 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             exe: e.port.exe.clone(),
             gateway: e.port.gateway.clone(),
         };
-        let err = port.bridge().unwrap_err();
+        // A script just written can be "busy" for an instant while another test's child, forked
+        // meanwhile, still holds its descriptor: tried again.
+        let mut err = port.bridge().unwrap_err();
+        for _ in 0..50 {
+            if !err.contains("Text file busy") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            err = port.bridge().unwrap_err();
+        }
         assert!(
             err.contains("22.20.0")
                 && err.contains("22.21")
