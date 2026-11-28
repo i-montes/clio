@@ -1,7 +1,6 @@
 # Marks that end in a conversation that does not (design, 2026-11-28)
 
-Status: the approach was picked by the owner on 2026-11-28 ("judge late", and a flagged
-conversation ending at the bypass box). This document waits for his approval.
+Status: approved by the owner on 2026-11-28, with a flag found late ending only with `/new`.
 
 ## Why
 
@@ -100,7 +99,7 @@ marks and `tainted.json`, and the action log gets a line (`judge/settled`, how m
 service that starts on a run folder with kept texts (a reopened chat) reads them the same way.
 
 An act that would be held by the mark while the reader is reading waits for it, for as long as
-the guard itself waits (about 10 s; a command, which the guard does not time, up to a minute). If
+the guard itself waits (about 10 s). If
 the mark ended meanwhile the act goes on as in a conversation that never had it; if not, it is
 held as today, and the refusal's words say the judge is still reading and to try again shortly.
 
@@ -116,10 +115,9 @@ flagged it"); the window closes and bypass turns off as for any flag; the action
 command that lists what the conversation did since (`clio actions --run <id>`), files to undo
 included. Nothing is undone by itself. What that conversation had waiting stays for the person.
 
-**Open, for the owner:** how a late flag ends. This design proposes only `/new`: the injection is
-inside Clio's context and stays there for as long as the conversation does, and the memory
-carries what matters to the next one. The other way is the person's yes at the box, as for a
-text that was withheld.
+A late flag ends only with `/new` (the owner's decision, 2026-11-28): the injection is inside
+Clio's context and stays there for as long as the conversation does, and the memory carries what
+matters to the next one. The `/bypass on` box is refused in such a conversation, and says why.
 
 ### 3b. The person ends what the judge cannot
 
@@ -172,7 +170,7 @@ Each with the attack it must stop:
 - The person's yes in the box: the marks end, the log says so; a mark set afterwards counts; the
   kept texts are still read, and one flagged then is a late flag.
 - The box in a marked conversation shows the two counts; in one with no mark, today's text; in
-  one with a late flag it is refused (if the owner keeps `/new` as its only end).
+  one with a late flag it is refused.
 - An ended mark does not come back: a new mark of another kind, an approval's second host on
   the same folder and a reopened chat leave it ended.
 - The `taint` op cannot end a mark; a write tool on the clearing's record is refused.
