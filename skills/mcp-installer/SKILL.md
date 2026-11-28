@@ -51,7 +51,8 @@ by that address: `mcp_propose {"name": "notes", "url": "https://mcp.example.com/
 Signing in and the key are the person's. You never sign in for them, never ask for a token, a code,
 the address the browser stopped at or a key, and never pass one on: after approval Clio asks the
 person for the key in a box, or the person signs in with `/mcp login <name>` (`clio mcp login
-<name>` at a terminal). A call of a server that waits for that says it `needs sign-in` or `needs its
+<name>` at their own terminal). Never run `clio mcp login`, `clio mcp logout` or `clio vault` for
+them: they wait for the person, even under their bypass. A call of a server that waits for that says it `needs sign-in` or `needs its
 key`: tell the person once and go on without it. Clio renews an expired sign-in by herself.
 
 ## Choosing the package

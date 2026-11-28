@@ -834,10 +834,32 @@ pub fn open_browser(url: &str) {
     }
 }
 
+/// Why `clio mcp login` does not sign in off a terminal (Ruling O): a model's command would read
+/// its output, the address to open among it.
+pub const NOT_A_TERMINAL: &str = "clio mcp login signs in only at a terminal (its input and output): the person runs it there, or /mcp login <name> in the chat. Nothing was started";
+
+#[cfg(test)]
+thread_local! {
+    /// Whether `cli` is at a terminal, as a test sets it (`None`: as it is).
+    pub(super) static TERMINAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Standard input and output are a terminal.
+fn at_terminal() -> bool {
+    use std::io::IsTerminal;
+    #[cfg(test)]
+    if let Some(t) = TERMINAL.with(std::cell::Cell::get) {
+        return t;
+    }
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
 /// `clio mcp login <name> [--client-id <id> [--callback-port <port>]] [--no-browser]` at the
-/// terminal: the note printed, the boxes
-/// read with no echo.
+/// terminal: the note printed, the boxes read with no echo. Off a terminal, nothing (Ruling O).
 pub fn cli(d: &Dirs, words: &[&str]) -> Res<()> {
+    if !at_terminal() {
+        return Err(NOT_A_TERMINAL.into());
+    }
     let mut show = |note: &str, url: &str| {
         println!("{note}");
         open_browser(url);
@@ -1429,6 +1451,42 @@ mod tests {
             "http://127.0.0.1:8080/callback"
         );
         assert_eq!(first_line(sign)["client"]["id"], id.as_str());
+    }
+
+    // S-70, Ruling O: `clio mcp login` signs in only at a terminal (its input and output): run
+    // by a model's command its output would carry the address to open. Off one it refuses in
+    // fixed words before anything starts or is printed; `logout` needs no terminal.
+    #[test]
+    fn clio_mcp_login_refuses_off_a_terminal_and_logout_does_not() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        let d = Dirs {
+            config: r.join("config"),
+            runs: r.join("data/runs"),
+            data: r.join("data"),
+            runtime: None,
+            home: r.join("home"),
+        };
+        TERMINAL.with(|t| t.set(Some(false)));
+        let words = |l: &str| l.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        for l in [
+            "login notes",
+            "login notes --no-browser",
+            "login nope --client-id abc",
+        ] {
+            assert_eq!(
+                super::super::mcp_servers::cmd(&d, &words(l)).unwrap_err(),
+                NOT_A_TERMINAL,
+                "{l}"
+            );
+        }
+        assert!(walk(r).is_empty(), "nothing was written");
+        let err = super::super::mcp_servers::cmd(&d, &words("logout nope")).unwrap_err();
+        assert!(err.contains("there is no MCP server"), "{err}");
+        TERMINAL.with(|t| t.set(Some(true)));
+        let err = super::super::mcp_servers::cmd(&d, &words("login nope")).unwrap_err();
+        assert!(err.contains("there is no MCP server"), "{err}");
+        TERMINAL.with(|t| t.set(None));
     }
 
     // S-70, Ruling J, with the repository's bridge and its test server behind a fixed key:

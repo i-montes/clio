@@ -118,8 +118,27 @@ fn said(opt: &str) -> String {
     }
 }
 
-/// `words` read as options (`login`: the ones `login` takes), up to their end.
-fn read(words: &[&str], login: bool) -> Result<Read, String> {
+/// Whose options `read` takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    Add,
+    Login,
+    AddJson,
+}
+
+/// An authentication scheme written before a token in a header's value.
+fn scheme(word: &str) -> bool {
+    ["bearer", "basic", "token"]
+        .iter()
+        .any(|s| word.eq_ignore_ascii_case(s))
+}
+
+/// `words` read as the options of `of`, up to their end.
+fn read(words: &[&str], of: For) -> Result<Read, String> {
+    let refuse = |opt: &str| match of {
+        For::Login => LOGIN_USAGE.to_owned(),
+        _ => said(opt),
+    };
     let mut r = Read::default();
     let mut it = words.iter().copied().peekable();
     while let Some(word) = it.next() {
@@ -152,13 +171,17 @@ fn read(words: &[&str], login: bool) -> Result<Read, String> {
                 | "--scope"
                 | "--env"
         );
-        let mine = match long {
-            "--client-id" | "--callback-port" | "--client-secret" | "--oauth-client-secret" => true,
-            "--no-browser" => login,
-            _ => !login,
+        let mine = match (of, long) {
+            (For::AddJson, l) => matches!(l, "--scope" | "--client-secret"),
+            (
+                _,
+                "--client-id" | "--callback-port" | "--client-secret" | "--oauth-client-secret",
+            ) => true,
+            (For::Login, l) => l == "--no-browser",
+            (For::Add, l) => l != "--no-browser",
         };
         if !mine {
-            return Err(if login { LOGIN_USAGE.into() } else { said(opt) });
+            return Err(refuse(opt));
         }
         let value = match (takes, inline) {
             (true, Some(v)) => v,
@@ -173,22 +196,23 @@ fn read(words: &[&str], login: bool) -> Result<Read, String> {
             "--transport" => r.transport = Some(value),
             "--header" => {
                 let (name, v) = value.split_once(':').unwrap_or((&value, ""));
-                let mut given = !v.trim().is_empty();
-                // `-H Name: value` unquoted at a shell: the value is the next word.
-                if !given
-                    && value.ends_with(':')
-                    && it
-                        .peek()
-                        .is_some_and(|n| !n.starts_with('-') && !n.contains("://"))
-                {
-                    it.next();
+                let mut v = v.trim().to_owned();
+                // Unquoted at a shell, `-H Name: value` is several words: a bare `Name:` takes
+                // the next word as its value, and a value that is only a scheme (`Bearer`) the
+                // word after it too. What is taken is dropped here, never a name.
+                let free = |n: &&str| !n.starts_with('-') && !n.contains("://");
+                if v.is_empty() && value.ends_with(':') {
+                    v = it.next_if(free).unwrap_or_default().to_owned();
+                }
+                let mut given = !v.is_empty() && !scheme(&v);
+                if scheme(&v) && it.next_if(free).is_some() {
                     given = true;
                 }
-                let v = v.trim();
                 let bearer = name.trim().eq_ignore_ascii_case("authorization")
-                    && (v == "Bearer" || v.starts_with("Bearer "));
-                r.headers
-                    .push((name.trim().to_owned(), given && v != "Bearer", bearer));
+                    && v.split_whitespace()
+                        .next()
+                        .is_some_and(|w| w.eq_ignore_ascii_case("bearer"));
+                r.headers.push((name.trim().to_owned(), given, bearer));
             }
             "--url" => r.urls.push(value),
             "--bearer" => r.bearer = true,
@@ -217,7 +241,7 @@ fn read(words: &[&str], login: bool) -> Result<Read, String> {
             "--scope" => r.note(SCOPE),
             "--env" => r.env = true,
             "--no-browser" => r.no_browser = true,
-            _ => return Err(if login { LOGIN_USAGE.into() } else { said(opt) }),
+            _ => return Err(refuse(opt)),
         }
     }
     Ok(r)
@@ -231,7 +255,7 @@ pub fn parse_add<S: AsRef<str>>(words: &[S]) -> Result<Add, String> {
         Some(i) => (&words[..i], Some(&words[i + 1..])),
         None => (&words[..], None),
     };
-    let mut r = read(before, false)?;
+    let mut r = read(before, For::Add)?;
     if let Some(command) = command {
         return package(r, command);
     }
@@ -241,11 +265,12 @@ pub fn parse_add<S: AsRef<str>>(words: &[S]) -> Result<Add, String> {
     if before.is_empty() {
         return Ok(Add::Catalog { name: None });
     }
-    if let [name] = before
+    // One word, and not an option: a catalog server's name.
+    if let ([_], [name]) = (before, &r.positional[..])
         && !name.contains("://")
     {
         return Ok(Add::Catalog {
-            name: Some((*name).to_owned()),
+            name: Some(name.clone()),
         });
     }
     let (mut urls, names): (Vec<String>, Vec<String>) =
@@ -422,7 +447,7 @@ pub fn parse_add_json(name: &str, text: &str) -> Result<Add, String> {
 /// secret is asked in the box, never an argument), its redirect's port, the way back.
 pub fn parse_login<S: AsRef<str>>(words: &[S]) -> Result<Login, String> {
     let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
-    let r = read(&words, true)?;
+    let r = read(&words, For::Login)?;
     let [name] = &r.positional[..] else {
         return Err(LOGIN_USAGE.into());
     };
@@ -439,27 +464,67 @@ pub fn parse_login<S: AsRef<str>>(words: &[S]) -> Result<Login, String> {
     })
 }
 
+/// `add-json`'s words (after `add-json`): `<name> <json|->`, and around them the options Claude
+/// Code's `add-json` takes (`-s, --scope`, `--client-secret`), whose lines are returned. The name
+/// is a word of its own: an option's spelling there is refused, never read with the next word.
+pub fn add_json_words<S: AsRef<str>>(words: &[S]) -> Result<(String, String, Vec<String>), String> {
+    let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
+    let r = read(&words, For::AddJson)?;
+    match &r.positional[..] {
+        [name, json] => Ok((name.clone(), json.clone(), r.notes)),
+        _ => Err(JSON_BAD.into()),
+    }
+}
+
+impl Add {
+    /// With `notes` (fixed lines) after its own, each once.
+    pub fn noted(mut self, notes: Vec<String>) -> Self {
+        if let Add::Remote { notes: own, .. } | Add::Package { notes: own, .. } = &mut self {
+            for n in notes {
+                if !own.contains(&n) {
+                    own.push(n);
+                }
+            }
+        }
+        self
+    }
+}
+
 /// A chat's `/mcp …` line as the words a shell would give (quotes group a word); `add-json`'s
-/// entry is taken whole, as typed (a pair of single quotes around it dropped).
+/// entry typed bare is one word, as typed.
 pub fn words(line: &str) -> Result<Vec<String>, String> {
     let t = line.trim();
-    if let Some(rest) = t
-        .strip_prefix("add-json")
-        .filter(|r| r.starts_with(char::is_whitespace))
-    {
-        let rest = rest.trim_start();
-        let (name, json) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        let json = json.trim();
-        let json = json
-            .strip_prefix('\'')
-            .and_then(|j| j.strip_suffix('\''))
-            .unwrap_or(json);
-        return Ok(["add-json", name, json]
-            .into_iter()
-            .filter(|w| !w.is_empty())
-            .map(str::to_owned)
-            .collect());
+    // `add-json`'s entry typed bare (`{…}`, not in quotes): one word, from its `{` to its end.
+    if t.starts_with("add-json") {
+        let mut quote = None;
+        let mut prev = ' ';
+        for (i, c) in t.char_indices() {
+            match (quote, c) {
+                (None, '\'' | '"') => quote = Some(c),
+                (Some(q), c) if c == q => quote = None,
+                (None, '{') if prev.is_whitespace() => {
+                    let rest = &t[i..];
+                    let mut it =
+                        serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>();
+                    let end = match it.next() {
+                        Some(Ok(_)) => it.byte_offset(),
+                        _ => rest.len(),
+                    };
+                    let mut out = split(&t[..i])?;
+                    out.push(rest[..end].to_owned());
+                    out.extend(split(&rest[end..])?);
+                    return Ok(out);
+                }
+                _ => {}
+            }
+            prev = c;
+        }
     }
+    split(t)
+}
+
+/// `t` split as a shell would: whitespace between words, quotes group a word.
+fn split(t: &str) -> Result<Vec<String>, String> {
     let (mut out, mut cur, mut quote, mut any) = (vec![], String::new(), None, false);
     for c in t.chars() {
         match (quote, c) {
@@ -899,6 +964,129 @@ mod tests {
         assert_eq!(
             add("-s user sentry https://mcp.sentry.dev/mcp"),
             Ok(remote("sentry", SENTRY, Declared::Nothing, &[SCOPE]))
+        );
+    }
+
+    // S-70, fix round 1: one word that is an option is never a catalog name (the catalog's
+    // refusal would say it back, value and all).
+    #[test]
+    fn one_option_alone_is_not_a_catalog_name() {
+        for line in [
+            "--oauth-client-secret=hunter2",
+            "'--header=X-Api-Key: abc123'",
+            "--bearer",
+            "-s",
+        ] {
+            let r = add(line);
+            assert!(!matches!(r, Ok(Add::Catalog { .. })), "{line}: {r:?}");
+            let shown = format!("{r:?}");
+            assert!(
+                !shown.contains("hunter2") && !shown.contains("abc123"),
+                "{line}: {shown}"
+            );
+        }
+    }
+
+    // S-70, fix round 1: an unquoted header value of several words (`-H Authorization: Bearer
+    // tok` at a shell) is read as the quoted one: the scheme and the token are dropped, never a
+    // name; with no other word left, a server needs a name, said in fixed words.
+    #[test]
+    fn an_unquoted_header_value_of_several_words_is_dropped_whole() {
+        let quoted = add("srv https://key.example.com/mcp -H 'Authorization: Bearer tok'").unwrap();
+        for line in [
+            "srv https://key.example.com/mcp -H Authorization: Bearer tok",
+            "srv https://key.example.com/mcp -H Authorization: bearer tok",
+            "srv https://key.example.com/mcp -H Authorization:Bearer tok",
+            "srv https://key.example.com/mcp -H 'Authorization: Bearer' tok",
+            "-H Authorization: Bearer tok srv https://key.example.com/mcp",
+        ] {
+            let a = add(line).unwrap();
+            assert_eq!(a, quoted, "{line}");
+            assert!(!format!("{a:?}").contains("tok"), "{line}");
+        }
+        let a = add("srv https://key.example.com/mcp -H X-Auth: Token tok").unwrap();
+        assert_eq!(
+            a,
+            remote(
+                "srv",
+                "https://key.example.com/mcp",
+                Declared::Header("X-Auth".into()),
+                &[VALUE_NOT_USED]
+            )
+        );
+        assert!(!format!("{a:?}").contains("tok"));
+        for line in [
+            "https://key.example.com/mcp -H Authorization: Bearer tok",
+            "https://key.example.com/mcp -H Authorization: Basic tok",
+            "https://key.example.com/mcp -H X-Api-Key: tok",
+        ] {
+            let err = add(line).unwrap_err();
+            assert_eq!(err, USAGE_ADD, "{line}");
+            assert!(!err.contains("tok"));
+        }
+    }
+
+    // S-70, fix round 1: `add-json` takes Claude Code's own options around `<name> <json>`
+    // (`-s`, `--client-secret`), each with its line; the name is never read as an option's value.
+    #[test]
+    fn add_json_takes_its_own_options() {
+        let json = r#"{"url":"https://a.example.com/mcp"}"#;
+        for (words, notes) in [
+            (vec!["n", json], vec![]),
+            (vec!["n", json, "-s", "user"], vec![SCOPE]),
+            (vec!["--scope", "project", "n", json], vec![SCOPE]),
+            (vec!["n", json, "--client-secret"], vec![CLIENT_SECRET]),
+            (vec!["n", "-", "--scope=user"], vec![SCOPE]),
+        ] {
+            let (name, text, got) = add_json_words(&words).unwrap();
+            assert_eq!(name, "n", "{words:?}");
+            assert_eq!(
+                text,
+                words[words.iter().position(|w| *w == json || *w == "-").unwrap()]
+            );
+            assert_eq!(got, notes, "{words:?}");
+        }
+        for words in [
+            vec!["--client-id", "n", json],
+            vec!["n"],
+            vec!["n", json, "extra"],
+            vec!["n", json, "--bearer"],
+            vec!["n", json, "--oauth-client-secret", "hunter2"],
+        ] {
+            let err = add_json_words(&words).unwrap_err();
+            assert!(!err.contains("hunter2"), "{words:?}: {err}");
+        }
+        let a = parse_add_json("n", json).unwrap().noted(vec![SCOPE.into()]);
+        assert_eq!(
+            a,
+            remote(
+                "n",
+                "https://a.example.com/mcp",
+                Declared::Nothing,
+                &[SCOPE]
+            )
+        );
+        // In the chat: the entry bare or quoted, the options before or after it.
+        assert_eq!(
+            w(r#"add-json n {"url": "https://a.example.com/mcp"} -s user"#),
+            [
+                "add-json",
+                "n",
+                r#"{"url": "https://a.example.com/mcp"}"#,
+                "-s",
+                "user"
+            ]
+        );
+        assert_eq!(
+            w(r#"add-json -s user n '{"url":"https://a.example.com/mcp"}' --client-secret"#),
+            [
+                "add-json",
+                "-s",
+                "user",
+                "n",
+                r#"{"url":"https://a.example.com/mcp"}"#,
+                "--client-secret"
+            ]
         );
     }
 

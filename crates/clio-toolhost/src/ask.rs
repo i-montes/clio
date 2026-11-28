@@ -69,6 +69,27 @@ impl fmt::Display for Class {
 /// (`grant::bypass_judges`).
 pub const MACHINE: &str = "it acts on the machine (turning it off, its users or sudo), not on Clio, and starts nothing outside the jail";
 
+/// Why a command that signs in to an MCP server or out of it, or puts or revokes its credential in
+/// the vault, waits (Ruling O): set where the item is classified (`signs_in`); bypass never
+/// answers it and no judge is asked (`grant::bypass_judges`), as for a secret. What the model reads.
+pub const SIGNS_IN: &str = "signing in to an MCP server or out of it, and its credential in the vault, are the person's alone: they do it with /mcp login <name> or /mcp logout <name>; never run it for them, and never ask them for its address, code or token";
+
+/// A command that signs in or out (`clio mcp login|logout`, `clio vault put|revoke mcp-…`),
+/// wherever `clio` is in it: after a launcher, a path or a shell's `-c`, with quotes and
+/// backslashes dropped first (`c'l'io` is `clio`). A word match, not a parse: it errs on keeping.
+pub fn signs_in(text: &str) -> bool {
+    static SIGNS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(^|[^\w.-])clio(\s+-\S+)*\s+(mcp\s+log(in|out)($|[^\w-])|vault\s+(put|revoke)\s+mcp-)",
+        )
+        .expect("a fixed pattern")
+    });
+    let text = squash(text);
+    [text.as_str(), bare(&text).as_str()]
+        .iter()
+        .any(|t| SIGNS.is_match(t))
+}
+
 /// What makes code run outside the launcher, later or elsewhere: the service manager and D-Bus
 /// (a transient unit, `StartUnit`), the schedulers and a terminal multiplexer's server. A
 /// `control` that names one is never `MACHINE` (`HostRules::machine_only`).
@@ -1013,6 +1034,10 @@ impl HostRules {
     pub fn classify_command(&self, command: &str) -> Option<Class> {
         // As the shell reads it: a line continued with `\` is one line.
         let command = &command.replace("\\\n", "");
+        // Signing in or out is the person's (Ruling O), however it is spelled.
+        if signs_in(command) {
+            return Some(Control);
+        }
         let seen = squash(command);
         let mut outside = seen.clone();
         // A path in a window is not, by itself, a reason for `control` (S-68), unless the shell
@@ -2529,6 +2554,37 @@ mod tests {
             "clio vault put mcp-notes-access --dest mcp:notes.example.com",
         ] {
             assert_eq!(r.classify_command(c), Some(Control), "{c}");
+        }
+        // Ruling O: a command that signs in or out is the person's alone (`SIGNS_IN`), seen
+        // through the forms a command can take: a launcher, a path to the binary, a shell,
+        // quotes and backslashes.
+        for c in [
+            "clio mcp login notes",
+            "clio mcp logout notes",
+            "clio vault put mcp-notes-access --dest mcp:notes.example.com",
+            "clio vault revoke mcp-notes-refresh",
+            "systemd-run --user clio mcp login notes",
+            "/home/u/.local/bin/clio mcp login notes",
+            "~/.local/bin/clio mcp logout notes",
+            "sh -c 'clio mcp login notes'",
+            "bash -c \"cd /tmp && clio  mcp\tlogin notes\"",
+            "c'l'io mcp login notes",
+            "cl\\io mcp 'login' notes",
+            "echo y | clio mcp login notes",
+            "clio --debug mcp login notes",
+        ] {
+            assert!(signs_in(c), "{c}");
+            assert_eq!(r.classify_command(c), Some(Control), "{c}");
+            assert!(!r.machine_only(c), "{c}");
+        }
+        for c in [
+            "clio mcp list",
+            "clio mcp show notes",
+            "clio vault put github-token --dest github:api.github.com",
+            "clio vault list",
+            "clio-memory m search login",
+        ] {
+            assert!(!signs_in(c), "{c}");
         }
     }
 

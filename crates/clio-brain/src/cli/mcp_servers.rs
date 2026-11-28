@@ -1340,21 +1340,19 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             }
             return Ok(());
         }
-        ["add-json", n, json] => {
-            let mut text = String::new();
-            if *json == "-" {
+        ["add-json", rest @ ..] => {
+            let (n, mut text, notes) = mcp_args::add_json_words(rest)?;
+            if text == "-" {
+                text.clear();
                 std::io::stdin()
                     .take(MAX_JSON)
                     .read_to_string(&mut text)
                     .map_err(|e| format!("add-json: standard input did not read ({e})"))?;
-            } else {
-                text = (*json).to_owned();
             }
-            let a = mcp_args::parse_add_json(n, &text)?;
+            let a = mcp_args::parse_add_json(&n, &text)?.noted(notes);
             print(added(&Port::new(d.clone(), None)?, a, false)?);
             return Ok(());
         }
-        ["add-json", ..] => return Err(mcp_args::JSON_BAD.into()),
         ["login", rest @ ..] => return super::mcp_login::cli(d, rest),
         ["logout", n] => super::mcp_login::logout(d, n)?,
         ["logs", n] => {
@@ -1796,8 +1794,10 @@ pub fn chat_command(d: &Dirs, args: &str) -> Res<super::tui::commands::Modal> {
         ["show" | "get", n, "--schema"] => ("MCP server", show_lines(d, n, true)?),
         ["logs", n] => ("MCP server log", logs_lines(d, n)?),
         ["add", rest @ ..] => add(mcp_args::parse_add(rest)?)?,
-        ["add-json", n, json] => add(mcp_args::parse_add_json(n, json)?)?,
-        ["add-json", ..] => return Err(mcp_args::JSON_BAD.into()),
+        ["add-json", rest @ ..] => {
+            let (n, json, notes) = mcp_args::add_json_words(rest)?;
+            add(mcp_args::parse_add_json(&n, &json)?.noted(notes))?
+        }
         [verb, ..] => {
             let done = match w.as_slice() {
                 ["on", n] => set_on(d, n, true)?,
@@ -2898,6 +2898,25 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             cmd(&d, &words("add x --bogus")).unwrap_err(),
             "unknown option --bogus"
         );
+        // Fix round 1: one option alone is not a catalog name, said back value and all.
+        for one in [
+            "--oauth-client-secret=hunter2",
+            "--header=X-Api-Key: abc123",
+            "--bearer",
+        ] {
+            let err = cmd(&d, &["add".to_owned(), one.to_owned()]).unwrap_err();
+            assert!(
+                !err.contains("hunter2")
+                    && !err.contains("abc123")
+                    && !err.contains("is not in Clio's catalog"),
+                "{one}: {err}"
+            );
+        }
+        // `add-json` takes its own options (`-s`, `--client-secret`); a bad entry still says so.
+        let err = cmd(&d, &words("add-json n {} -s user")).unwrap_err();
+        assert_eq!(err, mcp_args::JSON_BAD);
+        let err = chat_command(&d, "add-json n {\"timeout\": 5} --client-secret").unwrap_err();
+        assert!(err.contains("\"timeout\" is not a field"), "{err}");
         assert_eq!(
             chat_command(
                 &d,

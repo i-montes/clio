@@ -185,7 +185,10 @@ pub fn bypass_answers(p: &Pending) -> bool {
 pub fn bypass_judges(p: &Pending) -> bool {
     match p.class {
         Class::Skill => p.tool == crate::skill_add::TOOL,
-        Class::Control => p.reason.as_deref() != Some(crate::ask::MACHINE),
+        Class::Control => !matches!(
+            p.reason.as_deref(),
+            Some(crate::ask::MACHINE | crate::ask::SIGNS_IN)
+        ),
         Class::Memory => true,
         _ => false,
     }
@@ -211,6 +214,10 @@ pub const REFUSED_SUSPECT: &str = "this conversation read text Clio's judge flag
 /// The conversation read text the judge did not answer for.
 pub const REFUSED_UNJUDGED: &str = "this conversation read text Clio's judge has not answered for yet (it is still reading it), and under the person's bypass nothing waits for them: not done (do not ask the person; try again in a moment)";
 
+/// Why bypass leaves to the person a command that signs in or out (`ask::SIGNS_IN`).
+pub const SIGN_IN_KEPT: &str =
+    "it needs you by nature: only you sign in or out (/mcp login <name>)";
+
 /// Why bypass leaves to the person an act the judge answers for that waits (it waited from before,
 /// or its run failed): the judge reads such an act only right when it is asked.
 pub const NOT_JUDGED_NOW: &str =
@@ -232,6 +239,7 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
     }
     match p.class {
         Class::Secret => Some("it needs you by nature: a secret only you can type"),
+        Class::Control if reason == Some(crate::ask::SIGNS_IN) => Some(SIGN_IN_KEPT),
         // A skill from outside the model proposed holds the judge's verdict on every file: clean,
         // bypass adds it. What the shared folder's look found nobody asked for (S-74).
         Class::Skill if p.tool == crate::skill_add::TOOL => {
@@ -939,6 +947,10 @@ mod tests {
         }
         p.reason = Some(crate::ask::MACHINE.into());
         assert_eq!(bypass_keeps(&p, c), None, "the machine's alone");
+        // Ruling O: signing in or out is the person's by nature, as a secret is: no judge.
+        p.reason = Some(crate::ask::SIGNS_IN.into());
+        assert_eq!(why(&p, c), SIGN_IN_KEPT);
+        assert!(!bypass_judges(&p) && !bypass_answers(&p) && !covers(&p));
         p.reason = None;
         p.class = Class::Memory;
         assert_eq!(why(&p, c), NOT_JUDGED_NOW);
