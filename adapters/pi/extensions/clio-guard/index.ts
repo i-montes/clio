@@ -83,7 +83,7 @@ export const HOST_USE_WHEN: Record<(typeof HOST_TOOL_NAMES)[number], string> = {
 	job_stop: "stop a command that runs in the background",
 	service_write: "propose a program that runs by itself on a schedule, with no model, for the person to approve",
 	service_status: "see Clio's services and their last runs",
-	mcp_propose: "propose an MCP server from npm (exact version) for the person to approve",
+	mcp_propose: "propose an MCP server (from npm at an exact version, or remote by its https address) for the person to approve",
 	mcp_tools: "see the MCP servers that are on and their tools",
 	mcp_call: "call a tool of an MCP server that is on",
 	service_manage: "see, run, turn off or on, take back or remove one of Clio's services",
@@ -930,8 +930,8 @@ export default function clioGuard(pi: ExtensionAPI) {
 			name: "mcp_propose",
 			label: "mcp_propose",
 			description:
-				"Propose an MCP server for the person to approve: a local npm package at an exact version, started with node and spoken to over its standard input and output. Only that: no remote (HTTP) server, no OAuth, no uvx, Docker or other command. Clio fetches npm's facts about the package and sets the proposal aside; nothing is downloaded until then: it waits for the person's approval, unless their bypass answers it (a permission window never does). Then Clio installs it, lists its tools without network or secrets, and turns it on: its read-only tools run, the others need permission. Read the mcp-installer skill first.",
-			promptSnippet: "Propose an MCP server from npm (the person approves).",
+				"Propose an MCP server for the person to approve: a local npm package at an exact version, started with node and spoken to over its standard input and output; or a remote server by its https address (url, with name and reason; no package or version), which Clio's own bridge looks at before the person decides. No uvx, Docker or other command. Clio fetches npm's facts about the package (or looks at the remote server) and sets the proposal aside; nothing is downloaded until then: it waits for the person's approval, unless their bypass answers it (a permission window never does). Then Clio installs it, lists its tools without network or secrets, and turns it on: its read-only tools run, the others need permission. A remote server's sign-in or key is the person's, never yours. Read the mcp-installer skill first.",
+			promptSnippet: "Propose an MCP server from npm, or a remote one by its address (the person approves).",
 			promptGuidelines: [
 				"mcp_propose: only when the person wants a server; read the mcp-installer skill first; an exact version, only the hosts it needs, each secret bound to one host. The person approves it (never a permission window); Clio installs it and turns it on, never you.",
 			],
@@ -947,6 +947,14 @@ export default function clioGuard(pi: ExtensionAPI) {
 					name: { ...NAME, description: "Lowercase letters, digits and single hyphens. An existing server's name proposes a new version." },
 					description: { type: "string", minLength: 20, maxLength: 1024, description: "One line: what it is for, for the person." },
 					package: { type: "string", minLength: 1, maxLength: 214, description: "The npm package: name or @scope/name, lowercase. Never a URL, a path, a git source or a tag." },
+					url: {
+						type: "string",
+						minLength: 9,
+						maxLength: 2048,
+						description: "A remote server instead of a package: its https address (a public host; no user name or password in it). Give it with name and reason only, and header or key_in_url when it takes a fixed key; never the key itself.",
+					},
+					header: { type: "string", pattern: "^[A-Za-z0-9-]{1,64}$", description: "With url: the header a fixed key goes in (like X-Api-Key). The person types the key after approving." },
+					key_in_url: { type: "boolean", description: "With url: the fixed key is part of the address, written {key} in it where it goes. The person types the key after approving." },
 					version: { type: "string", pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$", description: "The exact version, like 1.2.3. Never a range, a tag or latest." },
 					args: {
 						type: "array",
@@ -993,7 +1001,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 						additionalProperties: false,
 					},
 				},
-				// Either `catalog`, or name, description, package and version: Clio's tool host says which is missing.
+				// Either `catalog`, or name, description, package and version, or name and url: Clio's tool host says which is missing.
 				required: [],
 				additionalProperties: false,
 			},

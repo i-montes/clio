@@ -491,7 +491,7 @@ pub fn what(p: &Pending) -> String {
     }
     if let Some((name, description, manifest, _)) = pending::mcp_of(p) {
         let at = serde_json::from_str::<clio_toolhost::mcp::Manifest>(manifest)
-            .map(|m| format!(" ({}@{})", m.package, m.version))
+            .map(|m| format!(" ({})", m.source()))
             .unwrap_or_default();
         return format!("install the MCP server «{name}»{at}: {description}");
     }

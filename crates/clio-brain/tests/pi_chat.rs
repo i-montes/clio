@@ -2727,6 +2727,7 @@ fn mcp_installed(w: &World, name: &str) {
         reads: vec![],
         writes: vec![],
         limits: clio_toolhost::mcp::DEFAULT_LIMITS,
+        remote: None,
     };
     let v = root.join(format!("versions/{name}/1"));
     std::fs::create_dir_all(&v).unwrap();

@@ -7,7 +7,8 @@
 //!   them, read and write paths, limits), with npm's facts about it fetched by the person's npm
 //!   in its jail (`McpPort::npm_view`), and set aside for the person as class `mcp`. Nothing is
 //!   downloaded or run on the model's say-so; installing, probing, turning on and the tools'
-//!   modes are the person's `clio`'s alone.
+//!   modes are the person's `clio`'s alone. A remote server is proposed by its address instead
+//!   (`remote`): Clio's bridge looks at it (`McpPort::look`) and the person approves what it saw.
 //! - `mcp_tools`: the servers that are on and their tools (outside text: judged, marking).
 //! - `mcp_call`: one tool of one server. A `free` tool runs; an `ask` one, a tool that changed
 //!   since the person confirmed it, or any call of a `suspect` session is set aside (`send`)
@@ -36,6 +37,9 @@ use crate::host::{now_ms, private_dir};
 use crate::judge::one_line;
 use crate::services::{self, Limits, SecretUse};
 use crate::{DecisionOut, Request, Response, SUSPECT_REASON, ToolHost, lock, sanitize, skills};
+
+pub mod remote;
+pub use remote::{Remote, RemoteAuth};
 
 /// A server's main file in its versions folder: what the person approved.
 pub const MANIFEST: &str = "mcp.json";
@@ -135,6 +139,24 @@ pub struct Manifest {
     pub writes: Vec<String>,
     /// Processor and memory for the process; `seconds` for each call.
     pub limits: Limits,
+    /// A remote server (reached through Clio's bridge): then `package` and `version` are empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<Remote>,
+}
+
+impl Manifest {
+    /// What tells this server from another under its name: the package, or the address.
+    pub fn identity(&self) -> &str {
+        self.remote.as_ref().map_or(&self.package, |r| &r.url)
+    }
+
+    /// Where it comes from, for the person and the model: `package@version`, or the address.
+    pub fn source(&self) -> String {
+        match &self.remote {
+            Some(r) => r.url.clone(),
+            None => format!("{}@{}", self.package, self.version),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,6 +237,11 @@ pub trait McpPort: Send + Sync {
     /// person's npm in its jail with only the registry reachable. Outside text. Nothing is
     /// downloaded but this. A failure is said in fixed words; npm's own go to `name`'s log.
     fn npm_view(&self, name: &str, package: &str, version: &str) -> Result<Value, String>;
+    /// What the remote server at `url` says of itself (the bridge's `look`, with no credential),
+    /// for server `name`: run in a service's jail that reaches the address's host, then the
+    /// authorization server's host it names, for its metadata only (at most two starts). Outside
+    /// text, bounded. A failure is said in fixed words; the bridge's own go to `name`'s log.
+    fn look(&self, name: &str, url: &str) -> Result<Value, String>;
     /// Starts server `name` in its jail: only one that is on, whose tools the person confirmed
     /// and whose installed files are as they were (else it is turned off, with a notice).
     fn start(&self, name: &str) -> Result<Proc, String>;
@@ -287,6 +314,9 @@ pub fn check(m: &Manifest) -> Result<(), String> {
             skills::MIN_DESCRIPTION,
             skills::MAX_DESCRIPTION
         ));
+    }
+    if let Some(r) = &m.remote {
+        return remote::check(m, r);
     }
     if !valid_package(&m.package) {
         return Err(format!(
@@ -431,9 +461,9 @@ pub fn proposal(
     let installed = load_state(&root, &m.name).map(|s| s.package);
     if let Some(other) = now
         .as_ref()
-        .map(|n| n.package.clone())
+        .map(|n| n.identity().to_owned())
         .or(installed)
-        .filter(|p| *p != m.package)
+        .filter(|p| p != m.identity())
     {
         return Err(format!(
             "that name is the server {other}; choose another name or remove it first"
@@ -443,11 +473,15 @@ pub fn proposal(
     // proposal; exactly the same one is not.
     if now.as_ref() == Some(m) {
         return Err(format!(
-            "«{}» is installed at {}@{} already, exactly so: the person turns it on with /mcp",
-            m.name, m.package, m.version
+            "«{}» is installed at {} already, exactly so: the person turns it on with /mcp",
+            m.name,
+            m.source()
         ));
     }
     brake()?;
+    if m.remote.is_some() {
+        return remote::proposal(port, m, now.as_ref());
+    }
     let facts = port
         .npm_view(&m.name, &m.package, &m.version)
         .and_then(|v| npm_facts(&v, &m.package, &m.version, clean))?;
@@ -529,6 +563,7 @@ pub fn manifest_of(args: &Map<String, Value>) -> Result<Manifest, String> {
         reads: services::strings(args.get("reads"), "reads")?,
         writes: services::strings(args.get("writes"), "writes")?,
         limits: services::limits_of(args.get("limits"), DEFAULT_LIMITS)?,
+        remote: None,
     })
 }
 
@@ -1390,8 +1425,17 @@ impl ToolHost {
         }
         // A catalog server: Clio fills the rest from its catalog, exactly as verified.
         let catalog = args.get("catalog").map(|c| c.as_str().unwrap_or("").trim());
+        // A remote server: its address, and how a fixed key goes, if it has one.
+        let remote = catalog.is_none()
+            && args.contains_key("url")
+            && !args.contains_key("package")
+            && !args.contains_key("version");
         if let Some(k) = args.keys().find(|k| match catalog {
             Some(_) => !matches!(k.as_str(), "catalog" | "reason"),
+            None if remote => !matches!(
+                k.as_str(),
+                "name" | "description" | "url" | "header" | "key_in_url" | "reason"
+            ),
             None => !matches!(
                 k.as_str(),
                 "name"
@@ -1413,9 +1457,14 @@ impl ToolHost {
                     "{:?}: with catalog give only reason (Clio fills the rest from its catalog)",
                     one_line(k)
                 )
+            } else if remote {
+                format!(
+                    "{:?} is not a field of a remote server's proposal (name, url, reason, and description, header or key_in_url)",
+                    one_line(k)
+                )
             } else {
                 format!(
-                    "{:?} is not a field of mcp_propose; only local npm servers at an exact version are supported (no command, URL, remote server or OAuth)",
+                    "{:?} is not a field of mcp_propose: an npm server is a package at an exact version (no command), a remote one its url (no package or version)",
                     one_line(k)
                 )
             });
@@ -1429,6 +1478,7 @@ impl ToolHost {
                     crate::catalog::names()
                 )),
             },
+            None if remote => remote::manifest_of(args),
             None => manifest_of(args),
         };
         let m = match m.and_then(|m| check(&m).map(|()| m)) {
@@ -1478,13 +1528,17 @@ impl ToolHost {
         // Bypass installs it by itself when this turn ends (a window never does): said as it is.
         let text = if self.answered_later(&h.cfg.state, &p).is_some() {
             format!(
-                "set aside {}: the MCP server «{}» ({}@{}) is installed by Clio by herself when this turn ends, since the person's bypass is on. Nothing was downloaded yet. She installs it, lists its tools and turns it on, and you are told what came of it (installed, or why not) in a turn she starts by herself; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
-                p.id, m.name, m.package, m.version
+                "set aside {}: the MCP server «{}» ({}) is installed by Clio by herself when this turn ends, since the person's bypass is on. Nothing was downloaded yet. She installs it, lists its tools and turns it on, and you are told what came of it (installed, or why not) in a turn she starts by herself; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
+                p.id,
+                m.name,
+                m.source()
             )
         } else {
             format!(
-                "set aside {}: the MCP server «{}» ({}@{}) waits for the person's approval. Nothing was downloaded. If they approve (a permission window never does), Clio installs it, lists its tools and turns it on; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end.",
-                p.id, m.name, m.package, m.version
+                "set aside {}: the MCP server «{}» ({}) waits for the person's approval. Nothing was downloaded. If they approve (a permission window never does), Clio installs it, lists its tools and turns it on; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end.",
+                p.id,
+                m.name,
+                m.source()
             )
         };
         self.mcp_answer(req, true, "mcp/propose", text)

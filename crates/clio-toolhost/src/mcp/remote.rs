@@ -1,0 +1,379 @@
+//! A remote MCP server (spec `2026-11-28-remote-mcp-design.md`): proposed by its address, looked
+//! at by Clio's bridge (`McpPort::look`, no credential) and approved with what it said. Its
+//! manifest has a `remote` part and no package, version, arguments, settings, secrets or paths;
+//! `network` is its address's host. Nothing of its code is installed. The address is checked
+//! here, at the proposal (https, no user name or password, a public host name, no key in its
+//! query but the `{key}` placeholder); a stored manifest is Clio's own and is not held to that
+//! (the proxy reaches public addresses only, whatever it says).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use super::{DEFAULT_LIMITS, MAX_LIMITS, MAX_TOOLS, Manifest, McpPort, compose, tool_of};
+use crate::{services, skills};
+
+/// The address, how it authenticates, and for OAuth what `look` found and the person approved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remote {
+    /// `https://...`; with `RemoteAuth::Url`, `{key}` stands where the key goes.
+    pub url: String,
+    pub auth: RemoteAuth,
+    /// The bridge's `look`'s `oauth` object, as it was shown (`RemoteAuth::Oauth` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum RemoteAuth {
+    None,
+    Oauth,
+    /// A fixed key, sent in this header.
+    Header {
+        name: String,
+    },
+    /// A fixed key, part of the address (`{key}`).
+    Url,
+}
+
+const MAX_URL: usize = 2048;
+const MAX_SCOPES: usize = 50;
+const MAX_SCOPE: usize = 200;
+/// The issuer and the three endpoints: at most four hosts.
+const MAX_OAUTH_HOSTS: usize = 4;
+/// A query parameter whose name holds one of these carries a credential.
+const SECRET_WORDS: [&str; 9] = [
+    "key", "token", "secret", "pass", "pwd", "auth", "sig", "cred", "session",
+];
+
+const URL_PLAIN: &str = "url: one plain address of at most 2048 characters (no space, control or hidden character, no braces but {key})";
+const URL_HTTPS: &str = "url: an https:// address (a remote server is reached over https only)";
+const URL_USERINFO: &str = "url: no user name or password in the address (a key is declared with header or key_in_url, and the person types it)";
+const URL_HOST: &str = "url: its host must be a public name, lowercase (no IP address, localhost or .local or .internal name): a server on this machine or its network is not reached";
+const URL_QUERY: &str = "url: its query looks like it carries a key or token: write {key} in its place and give key_in_url: true (the person types the key after approving)";
+const URL_KEY_NEEDED: &str =
+    "url: with key_in_url the address holds {key} exactly once, after its host, where the key goes";
+const URL_KEY_UNASKED: &str =
+    "url: {key} stands for a key only with key_in_url: true (the person types it after approving)";
+const HEADER: &str = "header: the name of the header the key goes in, letters, digits and hyphens (like X-Api-Key or Authorization)";
+const OAUTH_BAD: &str = "what the server says of its sign-in does not read as Clio needs (https endpoints on the public hosts it names, plain scopes): nothing was proposed";
+const UNREADABLE: &str =
+    "Clio's bridge answered something that does not read: nothing was proposed";
+
+/// The approval box's fixed lines.
+pub const NO_CODE: &str = "No code of the server's is installed on this machine: Clio's own bridge talks to it, in a jail that reaches only the hosts named here.";
+pub const SEES: &str = "The server sees what each tool call sends it.";
+pub const APPROVING: &str = "Approving adds it: Clio lists its tools (once you have signed in or typed its key, when it needs one), and a tool that may change something asks you before each call.";
+
+/// What an address names as its host, and its port when it is not 443 (`host` or `host:port`),
+/// as `network` and the jail's hosts take it. `None`: no `scheme://host`.
+pub fn network_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let a = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let a = a.rsplit_once('@').map_or(a, |(_, h)| h);
+    let (host, port) = match a.rsplit_once(':') {
+        Some((h, p)) if !a.ends_with(']') => (h, Some(p)),
+        _ => (a, None),
+    };
+    (!host.is_empty()).then(|| match port {
+        None | Some("443") => host.to_owned(),
+        Some(p) => format!("{host}:{p}"),
+    })
+}
+
+/// A host the proxy may be given by name: public, lowercase, no IP literal (`services`' rule).
+fn public(net: &str) -> bool {
+    services::host_port(net).is_some_and(|hp| hp == net || hp == format!("{net}:443"))
+}
+
+fn valid_header(h: &str) -> bool {
+    (1..=64).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The proposal's check of an address (the model's or the person's), in fixed words. Its
+/// `network` entry.
+pub fn check_url(url: &str, key_in_url: bool) -> Result<String, String> {
+    if url.len() > MAX_URL
+        || url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || skills::hidden(c))
+    {
+        return Err(URL_PLAIN.into());
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return Err(URL_HTTPS.into());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err(URL_USERINFO.into());
+    }
+    let net = network_of(url).filter(|n| public(n)).ok_or(URL_HOST)?;
+    let after = &rest[authority.len()..];
+    let keys = url.matches("{key}").count();
+    if keys > 1 || (keys == 1) != after.contains("{key}") || (keys == 1) != key_in_url {
+        return Err(if key_in_url {
+            URL_KEY_NEEDED
+        } else {
+            URL_KEY_UNASKED
+        }
+        .into());
+    }
+    if after.replace("{key}", "").contains(['{', '}']) {
+        return Err(URL_PLAIN.into());
+    }
+    let query = after.split('#').next().and_then(|s| s.split_once('?'));
+    for pair in query.map_or("", |(_, q)| q).split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let k = k.to_ascii_lowercase();
+        if SECRET_WORDS.iter().any(|w| k.contains(w)) && !v.is_empty() && v != "{key}" {
+            return Err(URL_QUERY.into());
+        }
+    }
+    Ok(net)
+}
+
+/// The manifest a remote proposal describes (`{name, url, description?, header?, key_in_url?}`),
+/// its address checked. How it authenticates, when no key is declared, is what `look` finds.
+pub fn manifest_of(args: &Map<String, Value>) -> Result<Manifest, String> {
+    let s = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned()
+    };
+    let key_in_url = match args.get("key_in_url") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("key_in_url: true or false".into()),
+    };
+    let auth = match (args.get("header"), key_in_url) {
+        (None | Some(Value::Null), false) => RemoteAuth::None,
+        (None | Some(Value::Null), true) => RemoteAuth::Url,
+        (Some(Value::String(h)), false) if valid_header(h.trim()) => RemoteAuth::Header {
+            name: h.trim().to_owned(),
+        },
+        (Some(_), true) => return Err("give header or key_in_url, not both".into()),
+        (Some(_), false) => return Err(HEADER.into()),
+    };
+    let url = s("url");
+    let network = check_url(&url, key_in_url)?;
+    let description = match s("description") {
+        d if d.is_empty() => format!("The remote MCP server at {}.", services::host_of(&network)),
+        d => d,
+    };
+    Ok(Manifest {
+        name: s("name"),
+        description,
+        package: String::new(),
+        version: String::new(),
+        args: vec![],
+        env: BTreeMap::new(),
+        network: vec![network],
+        secrets: vec![],
+        reads: vec![],
+        writes: vec![],
+        limits: DEFAULT_LIMITS,
+        remote: Some(Remote {
+            url,
+            auth,
+            oauth: None,
+        }),
+    })
+}
+
+/// A remote manifest's own shape, after its name and description (`mcp::check`): nothing a local
+/// server has, its address's host alone in `network`, its way in whole.
+pub(super) fn check(m: &Manifest, r: &Remote) -> Result<(), String> {
+    if !m.package.is_empty()
+        || !m.version.is_empty()
+        || !m.args.is_empty()
+        || !m.env.is_empty()
+        || !m.secrets.is_empty()
+        || !m.reads.is_empty()
+        || !m.writes.is_empty()
+    {
+        return Err("a remote server has an address, not a package, version, arguments, settings, secrets or paths".into());
+    }
+    if network_of(&r.url).is_none_or(|n| m.network != [n]) {
+        return Err("network: a remote server reaches its address's host only".into());
+    }
+    let whole = match (&r.auth, &r.oauth) {
+        (RemoteAuth::Oauth, o) => o.is_some(),
+        (_, Some(_)) => false,
+        (RemoteAuth::Header { name }, None) => valid_header(name),
+        (RemoteAuth::Url, None) => r.url.contains("{key}"),
+        (RemoteAuth::None, None) => true,
+    };
+    if !whole {
+        return Err("remote: its way in is not whole (a header's name, {key} in the address, or what an OAuth server said of its sign-in, and nothing else)".into());
+    }
+    services::check_grants(&[], &[], 0, m.limits, MAX_LIMITS)
+}
+
+/// The authorization server a server named, as `look` describes it: https endpoints, each on one
+/// of the public hosts it names, plain scopes, a discovery to sign in by.
+fn check_oauth(o: &Value) -> Result<(), String> {
+    let hosts: Vec<&str> = o["hosts"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let on_hosts = |v: &Value| {
+        v.as_str()
+            .filter(|u| u.starts_with("https://"))
+            .and_then(network_of)
+            .is_some_and(|h| hosts.contains(&h.as_str()))
+    };
+    let scopes = o["scopes"].as_array();
+    let ok = !hosts.is_empty()
+        && hosts.len() <= MAX_OAUTH_HOSTS
+        && o["hosts"]
+            .as_array()
+            .is_some_and(|a| a.len() == hosts.len())
+        && hosts.iter().all(|h| public(h))
+        && ["issuer", "authorization_endpoint", "token_endpoint"]
+            .iter()
+            .all(|k| on_hosts(&o[*k]))
+        && (o["registration_endpoint"].is_null() || on_hosts(&o["registration_endpoint"]))
+        && scopes.is_some_and(|s| {
+            s.len() <= MAX_SCOPES
+                && s.iter().all(|x| {
+                    x.as_str().is_some_and(|x| {
+                        (1..=MAX_SCOPE).contains(&x.len())
+                            && x.bytes()
+                                .all(|b| (0x21..=0x7e).contains(&b) && b != b'"' && b != b'\\')
+                    })
+                })
+        })
+        && o["discovery"].is_object();
+    if ok { Ok(()) } else { Err(OAUTH_BAD.into()) }
+}
+
+/// The rest of a remote proposal, after `mcp::proposal`'s checks and brake: the bridge's `look`
+/// (outside text: nothing of it reaches the model), how it authenticates, what it said of its
+/// sign-in, checked, and the tools it listed when it wants none. The pending item's arguments.
+pub(super) fn proposal(
+    port: &dyn McpPort,
+    m: &Manifest,
+    now: Option<&Manifest>,
+) -> Result<Value, String> {
+    let Some(r) = &m.remote else {
+        return Err(UNREADABLE.into());
+    };
+    let host = m.network.first().map_or("", |n| services::host_of(n));
+    let seen = port.look(&m.name, &r.url)?;
+    let auth = match (&r.auth, seen["auth"].as_str()) {
+        (RemoteAuth::Header { .. } | RemoteAuth::Url, Some("none" | "oauth" | "key")) => {
+            r.auth.clone()
+        }
+        (_, Some("none")) => RemoteAuth::None,
+        (_, Some("oauth")) => RemoteAuth::Oauth,
+        (_, Some("key")) => {
+            return Err(format!(
+                "the server at {host} wants a fixed key: propose it again with header (the header the key goes in, like X-Api-Key) or with key_in_url and {{key}} in the address; the person types the key after approving"
+            ));
+        }
+        _ => return Err(UNREADABLE.into()),
+    };
+    let oauth = match auth {
+        RemoteAuth::Oauth => {
+            check_oauth(&seen["oauth"])?;
+            Some(seen["oauth"].clone())
+        }
+        _ => None,
+    };
+    // The names a local server's tools would keep (`tool_of`): the box shows names only.
+    let tools: Vec<String> = match auth {
+        RemoteAuth::None => seen["tools"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(tool_of)
+                    .map(|t| t.name)
+                    .take(MAX_TOOLS)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => vec![],
+    };
+    let mut m = m.clone();
+    m.remote = Some(Remote {
+        url: r.url.clone(),
+        auth,
+        oauth,
+    });
+    if now == Some(&m) {
+        return Err(format!(
+            "«{}» is installed at {} already, exactly so: the person turns it on with /mcp",
+            m.name, r.url
+        ));
+    }
+    let manifest = compose(&m);
+    Ok(json!({
+        "catalog": null,
+        "name": m.name,
+        "description": m.description,
+        "skill_md": manifest,
+        "files": [],
+        "sha256": skills::digest(&manifest, &[]),
+        "update": now.is_some(),
+        "look": {"tools": tools},
+    }))
+}
+
+/// What the approval box shows of remote server `m` (after its title), with `look`, the pending
+/// item's facts: its address and host, that none of its code is installed, where the person signs
+/// in, the hosts of the sign-in and the scopes (or where a fixed key goes), the tools it listed
+/// with no sign-in, and that it sees what each call sends it. Server words are checked names
+/// (hosts, scopes, tool names); the caller cleans each line for the screen.
+pub fn rows(m: &Manifest, look: &Value) -> Vec<String> {
+    let Some(r) = &m.remote else {
+        return vec![];
+    };
+    let host = m.network.first().map_or("", |n| services::host_of(n));
+    let mut rows = vec![format!("address: {} (host {host})", r.url), NO_CODE.into()];
+    let list = |v: &Value, sep: &str| {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(sep)
+            })
+            .unwrap_or_default()
+    };
+    match &r.auth {
+        RemoteAuth::Oauth => {
+            let o = r.oauth.clone().unwrap_or_default();
+            let at = o["authorization_endpoint"]
+                .as_str()
+                .and_then(network_of)
+                .unwrap_or_default();
+            rows.push(format!(
+                "sign-in: you sign in at {at}, with your own account, in a browser"
+            ));
+            rows.push(format!("its sign-in hosts: {}", list(&o["hosts"], ", ")));
+            rows.push(match list(&o["scopes"], " ") {
+                s if s.is_empty() => "scopes it asks for: none named".into(),
+                s => format!("scopes it asks for: {s}"),
+            });
+        }
+        RemoteAuth::Header { name } => rows.push(format!(
+            "a fixed key, which you type after approving: sent only to {host}, in its {name} header"
+        )),
+        RemoteAuth::Url => rows.push(format!(
+            "a fixed key, which you type after approving: part of the address where {{key}} stands, sent only to {host}, never shown"
+        )),
+        RemoteAuth::None => rows.push("no sign-in: it answered Clio with no credential".into()),
+    }
+    let tools = list(&look["tools"], ", ");
+    if !tools.is_empty() {
+        rows.push(format!("tools it lists (the server says): {tools}"));
+    }
+    rows.push(SEES.into());
+    rows.push(APPROVING.into());
+    rows
+}

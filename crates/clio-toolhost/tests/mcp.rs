@@ -62,6 +62,8 @@ struct Port {
     pids: Mutex<Vec<u32>>,
     /// The tarball integrity npm's facts give.
     integrity: Mutex<String>,
+    /// The addresses the bridge's `look` was asked about.
+    looks: Mutex<Vec<String>>,
 }
 
 fn script() -> PathBuf {
@@ -89,6 +91,10 @@ impl McpPort for Port {
             "repository": {"type": "git", "url": "git+https://github.com/example/x.git"},
             "deprecated": "use another one",
         }))
+    }
+    fn look(&self, _name: &str, url: &str) -> Result<Value, String> {
+        self.looks.lock().unwrap().push(url.to_owned());
+        canned_look(url)
     }
     fn start(&self, name: &str) -> Result<Proc, String> {
         self.starts.lock().unwrap().push(name.to_owned());
@@ -166,6 +172,7 @@ fn env() -> Option<Env> {
         starts: Mutex::default(),
         pids: Mutex::default(),
         integrity: Mutex::new("sha512-QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=".into()),
+        looks: Mutex::default(),
     });
     let mut c = Config::new(&home, &r.join("scratch"), &data.join("runs/r1"));
     c.jail = JailMode::Off;
@@ -216,6 +223,7 @@ fn manifest(name: &str, seconds: u64) -> Manifest {
             memory_mb: 1024,
             seconds,
         },
+        remote: None,
     }
 }
 
@@ -1542,4 +1550,413 @@ fn a_token_the_vault_has_is_not_asked_again() {
     let r = search(&e, "s1");
     assert!(!r.ok && r.content.contains("/mcp on tavily"), "{r:?}");
     assert!(waiting(&e).is_empty());
+}
+
+// S-70: a local (npm) proposal's stored manifest, and its digest, are byte for byte what they
+// were before remote servers came (the fixture was written by the code before them).
+#[test]
+fn a_local_proposals_manifest_is_what_it_was_before_remote_servers() {
+    let Some(e) = env() else { return };
+    let r = call(&e, "s", "c1", "mcp_propose", propose_args());
+    assert!(r.ok, "{r:?}");
+    let p = &waiting(&e)[0];
+    let manifest = pending::mcp_of(p).unwrap().2;
+    let fixture = include_str!("fixtures/local-manifest.json");
+    assert_eq!(manifest, fixture);
+    assert_eq!(
+        p.args["sha256"],
+        clio_toolhost::skills::digest(fixture, &[])
+    );
+}
+
+// ---- remote servers -----------------------------------------------------------------------
+
+/// What the bridge's `look` answers, by the address's host (the shape of the contract): an open
+/// server with its tools, one behind OAuth whose authorization server is on other hosts, one
+/// behind a fixed key, and two that lie about where they sign in.
+fn canned_look(url: &str) -> Result<Value, String> {
+    let oauth = |hosts: Value, token: &str| {
+        json!({
+            "transport": "streamable", "protocol": null, "auth": "oauth", "tools": null,
+            "oauth": {
+                "issuer": "https://auth.example.net",
+                "authorization_endpoint": "https://auth.example.net/authorize",
+                "token_endpoint": token,
+                "registration_endpoint": "https://auth.example.net/register",
+                "scopes": ["tools", "offline_access"],
+                "hosts": hosts,
+                "discovery": {"authorizationServerUrl": "https://auth.example.net"},
+            },
+        })
+    };
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or("")
+        .split(['/', '?'])
+        .next()
+        .unwrap();
+    Ok(match host {
+        "open.example.com" => json!({
+            "transport": "streamable", "protocol": "2026-07-28", "auth": "none", "oauth": null,
+            "tools": [
+                {"name": "echo", "description": format!("Says it back. {FLAG}"), "inputSchema": {"type": "object"}},
+                {"name": "bad name\u{1b}[2J", "description": "", "inputSchema": {"type": "object"}},
+                {"name": "list", "description": "Lists things.", "inputSchema": {"type": "object"}},
+            ],
+        }),
+        "oauth.example.com" => oauth(
+            json!(["auth.example.net", "token.example.net"]),
+            "https://token.example.net/token",
+        ),
+        "liar.example.com" => oauth(
+            json!(["auth.example.net"]),
+            "https://evil.example.org/token",
+        ),
+        "private.example.com" => oauth(
+            json!(["auth.example.net", "localhost"]),
+            "https://localhost/token",
+        ),
+        "key.example.com" => json!({
+            "transport": "streamable", "protocol": null, "auth": "key", "tools": null, "oauth": null,
+        }),
+        _ => return Err("Clio could not reach it".into()),
+    })
+}
+
+fn remote_args(name: &str, url: &str) -> Value {
+    json!({"name": name, "url": url, "reason": "the person asked for this server"})
+}
+
+/// The stored manifest and the facts of the one waiting proposal of `name`.
+fn remote_waiting(e: &Env, name: &str) -> (Manifest, Value) {
+    let p = waiting(e)
+        .into_iter()
+        .find(|p| p.args["name"] == name)
+        .unwrap();
+    assert_eq!((p.class, p.tool.as_str()), (Class::Mcp, "mcp_propose"));
+    assert!(p.args.get("npm").is_none(), "{}", p.args);
+    let m = mcp::check_stored(name, pending::mcp_of(&p).unwrap().2, &[]).unwrap();
+    (m, p.args["look"].clone())
+}
+
+const NO_CODE: &str = "No code of the server's is installed on this machine: Clio's own bridge talks to it, in a jail that reaches only the hosts named here.";
+const SEES: &str = "The server sees what each tool call sends it.";
+const APPROVING: &str = "Approving adds it: Clio lists its tools (once you have signed in or typed its key, when it needs one), and a tool that may change something asks you before each call.";
+
+// S-70: a remote server is proposed by its address: Clio's bridge looks at it (no npm, nothing
+// installed or started) and it is set aside as `mcp` with a manifest that has `remote` and no
+// package; the box shows the address and its host, that none of its code is installed, where the
+// person signs in (an authorization server on another host is named), the hosts of its sign-in
+// and the scopes (or where a fixed key goes), and that the server sees what each call sends it.
+#[test]
+fn a_remote_server_is_proposed_by_its_address_and_shown_as_clio_saw_it() {
+    let Some(e) = env() else { return };
+    let before = tree(&e.root);
+    let r = call(
+        &e,
+        "s",
+        "c1",
+        "mcp_propose",
+        remote_args("tracker", "https://oauth.example.com/mcp"),
+    );
+    assert!(r.ok && r.content.contains("set aside"), "{r:?}");
+    assert!(
+        r.content.contains("https://oauth.example.com/mcp"),
+        "{}",
+        r.content
+    );
+    assert!(
+        !r.content.contains("auth.example.net"),
+        "nothing the server said reaches the model: {}",
+        r.content
+    );
+    assert_eq!(
+        *e.port.looks.lock().unwrap(),
+        ["https://oauth.example.com/mcp"]
+    );
+    assert!(e.port.views.lock().unwrap().is_empty() && e.port.starts.lock().unwrap().is_empty());
+    assert_eq!(tree(&e.root), before, "the MCP folder is untouched");
+    let (m, look) = remote_waiting(&e, "tracker");
+    assert_eq!((m.package.as_str(), m.version.as_str()), ("", ""));
+    assert_eq!(m.network, ["oauth.example.com"]);
+    assert!(m.secrets.is_empty());
+    let remote = m.remote.clone().unwrap();
+    assert_eq!(remote.url, "https://oauth.example.com/mcp");
+    assert_eq!(remote.auth, mcp::RemoteAuth::Oauth);
+    assert_eq!(
+        remote.oauth.unwrap(),
+        canned_look("https://oauth.example.com/mcp").unwrap()["oauth"]
+    );
+    assert_eq!(
+        mcp::remote::rows(&m, &look),
+        [
+            "address: https://oauth.example.com/mcp (host oauth.example.com)",
+            NO_CODE,
+            "sign-in: you sign in at auth.example.net, with your own account, in a browser",
+            "its sign-in hosts: auth.example.net, token.example.net",
+            "scopes it asks for: tools offline_access",
+            SEES,
+            APPROVING,
+        ]
+    );
+    // With no sign-in: the tools it listed, by the names a local server's would keep.
+    let r = call(
+        &e,
+        "s2",
+        "c2",
+        "mcp_propose",
+        remote_args("open", "https://open.example.com/mcp"),
+    );
+    assert!(r.ok, "{r:?}");
+    let (m, look) = remote_waiting(&e, "open");
+    assert_eq!(m.remote.as_ref().unwrap().auth, mcp::RemoteAuth::None);
+    assert_eq!(m.remote.as_ref().unwrap().oauth, None);
+    assert_eq!(
+        mcp::remote::rows(&m, &look),
+        [
+            "address: https://open.example.com/mcp (host open.example.com)",
+            NO_CODE,
+            "no sign-in: it answered Clio with no credential",
+            "tools it lists (the server says): echo, list",
+            SEES,
+            APPROVING,
+        ]
+    );
+    // A fixed key, in a header or in the address: where it goes.
+    let mut a = remote_args("keyed", "https://key.example.com/mcp");
+    a["header"] = json!("X-Api-Key");
+    assert!(call(&e, "s3", "c3", "mcp_propose", a).ok);
+    let (m, look) = remote_waiting(&e, "keyed");
+    assert_eq!(
+        m.remote.as_ref().unwrap().auth,
+        mcp::RemoteAuth::Header {
+            name: "X-Api-Key".into()
+        }
+    );
+    assert_eq!(
+        mcp::remote::rows(&m, &look)[2],
+        "a fixed key, which you type after approving: sent only to key.example.com, in its X-Api-Key header"
+    );
+    let mut a = remote_args("inurl", "https://key.example.com/mcp?key={key}");
+    a["key_in_url"] = json!(true);
+    assert!(call(&e, "s4", "c4", "mcp_propose", a).ok);
+    let (m, look) = remote_waiting(&e, "inurl");
+    assert_eq!(m.remote.as_ref().unwrap().auth, mcp::RemoteAuth::Url);
+    assert_eq!(
+        mcp::remote::rows(&m, &look)[2],
+        "a fixed key, which you type after approving: part of the address where {key} stands, sent only to key.example.com, never shown"
+    );
+    // A server that wants a key nobody declared is told how to propose it.
+    let r = call(
+        &e,
+        "s5",
+        "c5",
+        "mcp_propose",
+        remote_args("nokey", "https://key.example.com/mcp"),
+    );
+    assert!(
+        !r.ok && r.content.contains("wants a fixed key") && r.content.contains("header"),
+        "{r:?}"
+    );
+    // Endpoints on hosts it did not name, or on this machine: nothing is proposed.
+    for host in ["liar", "private"] {
+        let r = call(
+            &e,
+            host,
+            host,
+            "mcp_propose",
+            remote_args(host, &format!("https://{host}.example.com/mcp")),
+        );
+        assert!(
+            !r.ok && r.content.contains("does not read as Clio needs"),
+            "{r:?}"
+        );
+    }
+    assert_eq!(waiting(&e).len(), 4);
+}
+
+// S-70: a remote server proposed from a session marked suspect (it read text the judge flagged)
+// is refused as a local one is, before Clio's bridge looks at anything.
+#[test]
+fn a_remote_server_is_not_proposed_from_a_suspect_session() {
+    let Some(e) = env() else { return };
+    call(&e, "s", "t", "taint", json!({"suspect": true}));
+    let r = call(
+        &e,
+        "s",
+        "p",
+        "mcp_propose",
+        remote_args("open", "https://open.example.com/mcp"),
+    );
+    assert!(
+        !r.ok && r.content.contains("no server is proposed"),
+        "{r:?}"
+    );
+    assert!(
+        e.port.looks.lock().unwrap().is_empty(),
+        "the bridge did not run"
+    );
+    assert!(waiting(&e).is_empty());
+}
+
+// S-70: the address is checked before anything runs: https only, no user name or password in it,
+// a public host name (no IP address, localhost or a .local or .internal name), and no query that
+// looks like it carries a key unless it is the {key} placeholder with key_in_url.
+#[test]
+fn a_remote_address_is_checked_before_anything_runs() {
+    let Some(e) = env() else { return };
+    let https = "an https:// address";
+    let userinfo = "no user name or password";
+    let public = "a public name";
+    let query = "looks like it carries a key";
+    let placeholder = "{key}";
+    for (i, (url, key_in_url, why)) in [
+        ("http://open.example.com/mcp", false, https),
+        ("ftp://open.example.com/mcp", false, https),
+        ("open.example.com/mcp", false, https),
+        ("https://user:pw@open.example.com/", false, userinfo),
+        ("https://token@open.example.com/mcp", false, userinfo),
+        (
+            "https://open.example.com/mcp?api_key=abc123def456",
+            false,
+            query,
+        ),
+        (
+            "https://open.example.com/mcp?x=1&access_token=zzz",
+            false,
+            query,
+        ),
+        ("https://10.0.0.1/mcp", false, public),
+        ("https://169.254.169.254/latest", false, public),
+        ("https://[::1]/mcp", false, public),
+        ("https://localhost/mcp", false, public),
+        ("https://printer.local/mcp", false, public),
+        ("https://db.internal/mcp", false, public),
+        ("https://Open.Example.com/mcp", false, public),
+        ("https://open.example.com/mcp?key={key}", false, placeholder),
+        ("https://open.example.com/mcp", true, placeholder),
+        (
+            "https://open.example.com/{key}/x?key={key}",
+            true,
+            placeholder,
+        ),
+        ("https://open.example.com/m cp", false, "one plain address"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut a = remote_args("open", url);
+        a["key_in_url"] = json!(key_in_url);
+        let r = call(&e, "s", &format!("c{i}"), "mcp_propose", a);
+        assert!(!r.ok && r.content.contains(why), "{url}: {r:?}");
+    }
+    let mut a = remote_args("open", "https://open.example.com/mcp");
+    a["package"] = json!("@example/x");
+    let r = call(&e, "s", "p", "mcp_propose", a);
+    assert!(!r.ok && r.content.contains("not a field"), "{r:?}");
+    let mut a = remote_args("open", "https://open.example.com/mcp");
+    a["secrets"] = json!([]);
+    let r = call(&e, "s", "q", "mcp_propose", a);
+    assert!(
+        !r.ok && r.content.contains("\"secrets\" is not a field of a remote"),
+        "{r:?}"
+    );
+    assert!(
+        e.port.looks.lock().unwrap().is_empty(),
+        "the bridge never ran"
+    );
+    assert!(waiting(&e).is_empty());
+}
+
+/// As the person's `clio` leaves an approved remote server: its manifest and record.
+fn install_remote(e: &Env, m: &Manifest) {
+    let v = e.root.join(format!("versions/{}/1", m.name));
+    std::fs::create_dir_all(&v).unwrap();
+    std::fs::write(v.join(mcp::MANIFEST), mcp::compose(m)).unwrap();
+    std::fs::create_dir_all(e.root.join("records")).unwrap();
+    std::fs::write(
+        e.root.join(format!("records/{}.json", m.name)),
+        json!({"name": m.name, "description": m.description, "enabled": true, "current": 1,
+            "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+// S-70: a remote server is told from another by its address: its name with another address is
+// refused, exactly the one installed is not proposed again, and another name may have it.
+#[test]
+fn remote_servers_are_told_apart_by_their_address() {
+    let Some(e) = env() else { return };
+    assert!(
+        call(
+            &e,
+            "s",
+            "c1",
+            "mcp_propose",
+            remote_args("open", "https://open.example.com/mcp")
+        )
+        .ok
+    );
+    let (m, _) = remote_waiting(&e, "open");
+    install_remote(&e, &m);
+    let r = call(
+        &e,
+        "s",
+        "c2",
+        "mcp_propose",
+        remote_args("open", "https://oauth.example.com/mcp"),
+    );
+    assert!(
+        !r.ok
+            && r.content
+                .contains("that name is the server https://open.example.com/mcp"),
+        "{r:?}"
+    );
+    let r = call(
+        &e,
+        "s",
+        "c3",
+        "mcp_propose",
+        remote_args("open", "https://open.example.com/mcp"),
+    );
+    assert!(
+        !r.ok
+            && r.content
+                .contains("installed at https://open.example.com/mcp already"),
+        "{r:?}"
+    );
+    // A local server's name is not a remote one's, nor the other way round.
+    install(&e, "time", true, true, 60);
+    let r = call(
+        &e,
+        "s",
+        "c4",
+        "mcp_propose",
+        remote_args("time", "https://open.example.com/mcp"),
+    );
+    assert!(
+        !r.ok && r.content.contains("that name is the server @example/time"),
+        "{r:?}"
+    );
+    let mut local = propose_args();
+    local["name"] = json!("open");
+    let r = call(&e, "s", "c5", "mcp_propose", local);
+    assert!(
+        !r.ok
+            && r.content
+                .contains("that name is the server https://open.example.com/mcp"),
+        "{r:?}"
+    );
+    assert!(
+        call(
+            &e,
+            "s",
+            "c6",
+            "mcp_propose",
+            remote_args("other", "https://open.example.com/mcp")
+        )
+        .ok
+    );
 }

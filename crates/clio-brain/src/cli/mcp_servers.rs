@@ -168,7 +168,7 @@ impl Port {
         mcp_bridge::ensure(self, &root(&self.dirs))
     }
 
-    fn runner(&self) -> Res<Runner<'_>> {
+    pub(super) fn runner(&self) -> Res<Runner<'_>> {
         let rt = self.dirs.need_runtime()?.to_path_buf();
         mkdir_private(&rt)?;
         Ok(Runner {
@@ -182,7 +182,7 @@ impl Port {
 
     /// Node and npm, shown read-only inside the masks: the `node` binary alone, and npm's own
     /// package folder; never the home, a folder above it, or one that holds Clio's folders.
-    fn windows(&self) -> Res<Vec<PathBuf>> {
+    pub(super) fn windows(&self) -> Res<Vec<PathBuf>> {
         tool_windows(&self.node, &self.npm, &self.dirs.home, &self.dirs.control())
     }
 
@@ -376,6 +376,12 @@ impl Port {
             ));
         }
         let mf = m::check_stored(name, manifest, &[])?;
+        if mf.remote.is_some() {
+            return Err(format!(
+                "{} is a remote server, which Clio does not run yet: nothing was installed",
+                p.id
+            ));
+        }
         let integrity = p.args["npm"]["integrity"].as_str().unwrap_or("");
         let root = root(&self.dirs);
         m::check_paths(&mf, &self.dirs.home, &self.dirs.closed(), &root)?;
@@ -854,6 +860,10 @@ impl McpPort for Port {
         serde_json::from_str(&out).map_err(|_| "npm's answer is not JSON".into())
     }
 
+    fn look(&self, name: &str, url: &str) -> Result<Value, String> {
+        super::mcp_look::look(self, name, url)
+    }
+
     fn start(&self, name: &str) -> Result<Proc, String> {
         let root = root(&self.dirs);
         if !m::is_on(&root, name) {
@@ -1293,6 +1303,15 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             print(catalog_lines(d));
             return Ok(());
         }
+        ["add", u, rest @ ..] if u.contains("://") => {
+            let p = propose_remote(&Port::new(d.clone(), None)?, &[&[*u], rest].concat())?;
+            print(proposal_rows(&p).unwrap_or_default());
+            println!(
+                "set aside {}: `clio approve {}` (or /pending in a chat) adds it",
+                p.id, p.id
+            );
+            return Ok(());
+        }
         ["add", n] => return add_cmd(d, n, yes),
         ["logs", n] => {
             print(logs_lines(d, n)?);
@@ -1588,7 +1607,47 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
     Ok(())
 }
 
-pub const FOOT: &str = "/mcp show|on|off|confirm|remove|logs <name> · show <name> --schema · allow|ask <name> <tool> · clio mcp add [<name>]";
+pub const FOOT: &str = "/mcp show|on|off|confirm|remove|logs <name> · show <name> --schema · allow|ask <name> <tool> · add <url> <name> · clio mcp add [<name>]";
+
+/// How a remote server is added by the person.
+const ADD_URL: &str = "add <url> <name> [--header <header> | --key-in-url]: a remote server by its https address (a key is typed after approving: the header it goes in, or {key} in the address)";
+
+/// `add <url> <name> [--header <h> | --key-in-url]`: the remote server the person asked for, set
+/// aside exactly as the model's proposal of it would be (Clio's bridge looks at it first).
+pub fn propose_remote(port: &Port, words: &[&str]) -> Res<Pending> {
+    let [url, name, rest @ ..] = words else {
+        return Err(ADD_URL.into());
+    };
+    let mut a = serde_json::Map::new();
+    a.insert("url".into(), (*url).into());
+    a.insert("name".into(), (*name).into());
+    match rest {
+        [] => {}
+        ["--header", h] => {
+            a.insert("header".into(), (*h).into());
+        }
+        ["--key-in-url"] => {
+            a.insert("key_in_url".into(), true.into());
+        }
+        _ => return Err(ADD_URL.into()),
+    }
+    let d = &port.dirs;
+    let mf = m::remote::manifest_of(&a)?;
+    let args = m::proposal(
+        port,
+        &mf,
+        (&d.home, &d.closed()),
+        &|t: &str| sanitize::line(t),
+        &|| Ok(()),
+    )?;
+    clio_toolhost::pending::set_aside_mcp(
+        &super::pending::state(d),
+        PERSON,
+        PERSON,
+        args,
+        "the person asked for it with /mcp add",
+    )
+}
 
 /// `/mcp [...]` in the chat: the same as `clio mcp`, in a box. A removal and a confirmation reach
 /// here only after the person said yes to them.
@@ -1599,6 +1658,16 @@ pub fn chat_command(d: &Dirs, args: &str) -> Res<super::tui::commands::Modal> {
         ["show", n] => ("MCP server", show_lines(d, n, false)?),
         ["show", n, "--schema"] => ("MCP server", show_lines(d, n, true)?),
         ["logs", n] => ("MCP server log", logs_lines(d, n)?),
+        ["add", rest @ ..] if rest.first().is_some_and(|u| u.contains("://")) => {
+            let p = propose_remote(&Port::new(d.clone(), None)?, rest)?;
+            let mut l = proposal_rows(&p).unwrap_or_default();
+            l.push(String::new());
+            l.push(format!(
+                "set aside {}: /pending (or `clio approve {}`) adds it",
+                p.id, p.id
+            ));
+            ("MCP server", l)
+        }
         [verb, ..] => {
             let done = match w.as_slice() {
                 ["on", n] => set_on(d, n, true)?,
@@ -1637,6 +1706,20 @@ pub const SEES: &str = "It sees the system's programs and settings (/usr, /etc) 
 pub fn proposal_rows(p: &Pending) -> Option<Vec<String>> {
     let (name, description, manifest, _) = clio_toolhost::pending::mcp_of(p)?;
     let mf: Manifest = serde_json::from_str(manifest).ok()?;
+    if mf.remote.is_some() {
+        let mut rows = vec![format!(
+            "{} the remote MCP server «{}»: {}",
+            if p.args["update"] == true {
+                "update"
+            } else {
+                "add"
+            },
+            sanitize::line(name),
+            sanitize::line(description)
+        )];
+        rows.extend(m::remote::rows(&mf, &p.args["look"]));
+        return Some(rows.into_iter().map(|r| sanitize::line(&r)).collect());
+    }
     let npm = &p.args["npm"];
     let s = |v: &Value| sanitize::line(v.as_str().unwrap_or(""));
     let mut rows = vec![
@@ -1761,6 +1844,7 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
+    use super::super::mcp_look;
     use super::*;
 
     const INTEGRITY: &str = "sha512-QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=";
@@ -3162,5 +3246,290 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         );
         assert!(!e.root().join("bridge").exists());
         assert!(e.argv().is_empty(), "npm did not run");
+    }
+
+    // ---- remote servers: Clio's bridge looks at them -------------------------------------
+
+    /// Node 22.21+ and the repository's bridge with its packages (`cd mcp/bridge && npm ci
+    /// --ignore-scripts`): its folder, or SKIPPED (a failure under `CLIO_REQUIRE_PI=1`).
+    fn repo_bridge(e: &Env) -> Option<PathBuf> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mcp/bridge");
+        let v = clio_brain::pi::install::node_version(&e.port.node).unwrap();
+        let why = if v < mcp_bridge::MIN_NODE {
+            format!("Node {v:?} here is older than the bridge needs")
+        } else if !dir.join("node_modules").is_dir() {
+            "mcp/bridge/node_modules is missing (cd mcp/bridge && npm ci --ignore-scripts)".into()
+        } else {
+            return Some(dir.canonicalize().unwrap());
+        };
+        assert!(
+            std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
+            "CLIO_REQUIRE_PI=1 and {why}"
+        );
+        eprintln!("SKIPPED ({why})");
+        None
+    }
+
+    /// A test server of `mcp/bridge/test/servers.mjs` (`test/fixture.mjs <kind>`), up while this
+    /// lives; `info` is the line it printed (`url`, and `key` or `issuer`).
+    struct Fixture {
+        child: std::process::Child,
+        info: Value,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn fixture(node: &Path, dir: &Path, kind: &str) -> Fixture {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(node)
+            .arg(dir.join("test/fixture.mjs"))
+            .arg(kind)
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        Fixture {
+            child,
+            info: serde_json::from_str(&line).unwrap(),
+        }
+    }
+
+    type Networks = std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>;
+
+    /// Every start of the bridge goes to `f`, its jail's hosts noted in what this returns.
+    fn seam(mut f: impl FnMut(&str) -> mcp_look::Ran + 'static) -> Networks {
+        let seen = Networks::default();
+        let noted = seen.clone();
+        mcp_look::SEAM.with_borrow_mut(|s| {
+            *s = Some(Box::new(move |network: &[String], request: &str| {
+                noted.borrow_mut().push(network.to_vec());
+                f(request)
+            }))
+        });
+        seen
+    }
+
+    /// The repository's bridge run by `node`, outside the jail: a jail never reaches the test
+    /// servers on this machine's loopback.
+    fn real_bridge(node: PathBuf, dir: &Path) -> impl FnMut(&str) -> mcp_look::Ran + 'static {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let bridge = dir.join("bridge.mjs");
+        move |request: &str| {
+            let mut c = Command::new(&node)
+                .arg(&bridge)
+                .arg("look")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            c.stdin
+                .take()
+                .unwrap()
+                .write_all(request.as_bytes())
+                .unwrap();
+            let o = c.wait_with_output().unwrap();
+            mcp_look::Ran {
+                stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+                code: o.status.code(),
+                timed_out: false,
+            }
+        }
+    }
+
+    /// The bridge answering `v` (an error with code 1).
+    fn answers(v: &Value) -> mcp_look::Ran {
+        mcp_look::Ran {
+            stdout: format!("{v}\n"),
+            stderr: String::new(),
+            code: Some(if v.get("error").is_some() { 1 } else { 0 }),
+            timed_out: false,
+        }
+    }
+
+    fn open_look() -> Value {
+        json!({"transport": "streamable", "protocol": "2026-07-28", "auth": "none", "oauth": null,
+            "tools": [{"name": "echo", "description": "Says it back.", "inputSchema": {"type": "object"}}]})
+    }
+
+    // S-70, with the repository's bridge and its test servers: `look` through the port reads a
+    // server that wants no sign-in in one start that reaches its host alone, and a server whose
+    // authorization server is on another host in two, the second reaching that host too.
+    #[test]
+    fn the_bridge_looks_at_a_remote_server_in_one_start_or_two() {
+        let Some(e) = env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        let seen = seam(real_bridge(e.port.node.clone(), &dir));
+        let open = fixture(&e.port.node, &dir, "open");
+        let url = open.info["url"].as_str().unwrap();
+        let net = m::remote::network_of(url).unwrap();
+        let a = e.port.look("open", url).unwrap();
+        assert_eq!(a["auth"], "none", "{a}");
+        assert_eq!(a["tools"][0]["name"], "echo", "{a}");
+        assert_eq!(*seen.borrow(), [vec![net.clone()]]);
+        seen.borrow_mut().clear();
+        let far = fixture(&e.port.node, &dir, "oauth-elsewhere");
+        let url = far.info["url"].as_str().unwrap();
+        let net = m::remote::network_of(url).unwrap();
+        let a = e.port.look("far", url).unwrap();
+        assert_eq!(a["auth"], "oauth", "{a}");
+        assert_eq!(a["oauth"]["issuer"], far.info["issuer"], "{a}");
+        assert_eq!(a["oauth"]["hosts"], json!(["localhost"]), "{a}");
+        assert!(a.get("issuer_host").is_none(), "{a}");
+        assert_eq!(
+            *seen.borrow(),
+            [vec![net.clone()], vec![net, "localhost".to_owned()]]
+        );
+    }
+
+    // S-70: what the bridge says when it fails is the server's (its log, never the model's):
+    // the proposal hears Clio's fixed words; a server that names yet another authorization
+    // server when asked again is refused; at most two starts.
+    #[test]
+    fn a_failed_look_is_said_in_clios_words() {
+        let Some(e) = env() else { return };
+        let err =
+            json!({"error": {"kind": "unreachable", "detail": "ECONNREFUSED said-by-the-server"}});
+        let seen = seam(move |_| answers(&err));
+        let why = e
+            .port
+            .look("gone", "https://gone.example.com/mcp")
+            .unwrap_err();
+        assert!(why.contains("could not reach gone.example.com"), "{why}");
+        assert!(!why.contains("said-by-the-server"), "{why}");
+        let log = logs_lines(e.d(), "gone").unwrap().join("\n");
+        assert!(log.contains("said-by-the-server"), "{log}");
+        assert_eq!(*seen.borrow(), [vec!["gone.example.com".to_owned()]]);
+        let named = json!({"transport": "streamable", "protocol": null, "auth": "oauth",
+            "tools": null, "oauth": null, "issuer_host": "auth.example.net"});
+        let seen = seam(move |_| answers(&named));
+        let why = e
+            .port
+            .look("liar", "https://liar.example.com/mcp")
+            .unwrap_err();
+        assert!(why.contains("another authorization server"), "{why}");
+        assert_eq!(seen.borrow().len(), 2);
+    }
+
+    // S-70: `/mcp add <url> <name>` (the person's) makes the same item the model's proposal
+    // makes, and the box shows it as a remote server; nothing runs npm, and approving it does
+    // not install anything yet.
+    #[test]
+    fn mcp_add_of_an_address_makes_the_same_item_as_a_proposal() {
+        let Some(e) = env() else { return };
+        let seen = seam(|_| answers(&open_look()));
+        let h = e.host();
+        let r = h.handle(Request {
+            id: "i".into(),
+            tool: "mcp_propose".into(),
+            args: json!({"name": "open", "url": "https://open.example.com/mcp",
+                "reason": "the person asked for it"}),
+            session: "s".into(),
+            call_id: "c".into(),
+            tainted: false,
+        });
+        assert!(r.ok, "{r:?}");
+        let st = super::super::pending::state(e.d());
+        let p1 =
+            clio_toolhost::pending::check(&st, &pending_id(&r), super::super::now_ms()).unwrap();
+        let p2 = propose_remote(&e.port, &["https://open.example.com/mcp", "open"]).unwrap();
+        assert_eq!((p1.class, p1.tool.as_str()), (p2.class, p2.tool.as_str()));
+        assert_eq!(p1.args, p2.args);
+        let rows = proposal_rows(&p2).unwrap();
+        assert_eq!(
+            rows[0],
+            "add the remote MCP server «open»: The remote MCP server at open.example.com."
+        );
+        let mf: Manifest =
+            serde_json::from_str(clio_toolhost::pending::mcp_of(&p2).unwrap().2).unwrap();
+        assert_eq!(rows[1..], m::remote::rows(&mf, &p2.args["look"]));
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("tools it lists (the server says): echo"))
+        );
+        assert_eq!(
+            *seen.borrow(),
+            [
+                vec!["open.example.com".to_owned()],
+                vec!["open.example.com".to_owned()]
+            ]
+        );
+        let err = e.port.install(&p2).unwrap_err();
+        assert!(err.contains("remote server"), "{err}");
+        assert!(e.argv().is_empty(), "npm never ran");
+        // The fixed key's options, and the address's checks.
+        let p = propose_remote(
+            &e.port,
+            &[
+                "https://open.example.com/mcp",
+                "hdr",
+                "--header",
+                "X-Api-Key",
+            ],
+        )
+        .unwrap();
+        assert!(
+            clio_toolhost::pending::mcp_of(&p)
+                .unwrap()
+                .2
+                .contains("\"X-Api-Key\"")
+        );
+        let p = propose_remote(
+            &e.port,
+            &[
+                "https://open.example.com/m?key={key}",
+                "inurl",
+                "--key-in-url",
+            ],
+        )
+        .unwrap();
+        assert!(
+            clio_toolhost::pending::mcp_of(&p)
+                .unwrap()
+                .2
+                .contains("\"kind\": \"url\"")
+        );
+        let err = propose_remote(&e.port, &["http://open.example.com/mcp", "x"]).unwrap_err();
+        assert!(err.contains("https://"), "{err}");
+        let err = propose_remote(&e.port, &["https://open.example.com/mcp"]).unwrap_err();
+        assert!(err.contains("add <url> <name>"), "{err}");
+        assert_eq!(seen.borrow().len(), 4, "a refused address is not looked at");
+    }
+
+    // S-70, with bwrap: with no seam, `look` installs the bridge (the fake npm's packages, which
+    // hold no code) and starts it in its jail: the start fails there, and is said in Clio's words
+    // with the bridge's own in the server's log.
+    #[test]
+    fn a_look_starts_the_installed_bridge_in_its_jail() {
+        let Some(e) = bridge_env() else { return };
+        let why = e
+            .port
+            .look("gone", "https://gone.example.com/mcp")
+            .unwrap_err();
+        assert!(
+            why.contains("Clio's bridge failed looking at gone.example.com"),
+            "{why}"
+        );
+        assert_eq!(npm_cis(&e), 1);
+        let log = logs_lines(e.d(), "gone").unwrap().join("\n");
+        assert!(log.contains("look  failed"), "{log}");
+        assert!(
+            !e.root().join("look").read_dir().unwrap().any(|_| true),
+            "its home is gone"
+        );
     }
 }

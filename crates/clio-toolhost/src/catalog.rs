@@ -184,6 +184,7 @@ pub fn manifest(e: &Entry, root: &Path) -> Manifest {
         reads: fill(&e.reads),
         writes: fill(&e.writes),
         limits: e.limits,
+        remote: None,
     }
 }
 

@@ -884,6 +884,7 @@ pub(super) fn mcp_ask() -> super::ask::BlockAsk {
         reads: vec![],
         writes: vec![],
         limits: clio_toolhost::mcp::DEFAULT_LIMITS,
+        remote: None,
     };
     let md = clio_toolhost::mcp::compose(&m);
     let p = clio_toolhost::pending::Pending {
@@ -997,6 +998,7 @@ fn mcp_states(out: &mut Vec<(&'static str, App)>) {
             reads: vec![],
             writes: vec![],
             limits: clio_toolhost::mcp::DEFAULT_LIMITS,
+            remote: None,
         };
         let v = root.join("versions").join(name).join("1");
         std::fs::create_dir_all(&v).unwrap();
