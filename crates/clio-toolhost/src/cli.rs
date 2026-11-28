@@ -260,6 +260,10 @@ pub fn run_with(
     } else {
         "bash in the jail; the jail"
     };
+    // A session that ended badly left its background commands' files, and this service numbers
+    // its own from 1 again. Here and not in `ToolHost::new`: an approval builds a second
+    // `ToolHost` over this folder while this service's commands run.
+    crate::jobs::remove_outputs(&cfg.run_dir);
     let host = Arc::new(ToolHost::new(cfg)?);
     match host.exec_available() {
         Ok(()) => eprintln!("clio-toolhost: exec ({where_} passed its self-test) is available"),

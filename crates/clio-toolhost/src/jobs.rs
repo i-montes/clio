@@ -437,11 +437,17 @@ impl ToolHost {
         }
         // What they wrote is raw (cleaned only when read): it does not outlive the session. A job
         // still ending cannot make its file again (it only appends to one that exists).
-        if let Err(e) = fs::remove_dir_all(self.run_dir.join("jobs"))
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!("clio-toolhost: the background commands' output could not be removed: {e}");
-        }
+        remove_outputs(&self.run_dir);
+    }
+}
+
+/// Removes what a run's background commands wrote (`<run_dir>/jobs`). Missing is fine; any other
+/// failure is said on standard error and nothing more.
+pub(crate) fn remove_outputs(run_dir: &std::path::Path) {
+    if let Err(e) = fs::remove_dir_all(run_dir.join("jobs"))
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("clio-toolhost: the background commands' output could not be removed: {e}");
     }
 }
 
