@@ -51,9 +51,11 @@ person the command to run by hand. Checked on his machine and in the code:
 
 **The leftover files.**
 
-1. *Empty the folder when the tool host starts (picked).* A tool host that starts has no job, so
-   every file there is a dead session's, raw and never to be read again: it goes, as `stop_jobs`
-   would have done. `create_new` stays.
+1. *Empty the folder when the session's tool host service starts (picked).* The service (`clio
+   toolhost`) that starts has no job, so every file there is a dead session's, raw and never to be
+   read again: it goes, as `stop_jobs` would have done. `create_new` stays. Not in `ToolHost::new`:
+   `clio approve` and an approval in the chat build a second `ToolHost` over the same folder while
+   the session's commands run, and it would delete their output.
 2. *Open with truncate instead of `create_new`.* Loses the refusal to write through a file that
    was already there.
 3. *Number after the highest file.* Keeps dead sessions' raw output on disk for no one.
@@ -69,9 +71,10 @@ it in code, since a filter on the model's words would be guesswork.
    `background: true`, and ignores `timeout`. `HOST_BASH_RULE`, `HOST_JOBS_RULE` and the argument's
    description say `max_seconds`. The tool host's own argument stays `timeout`: it is the wire
    between the extension and the host, and the bridge never touches it.
-2. **`crates/clio-toolhost`.** A host-mode tool host removes `<run_dir>/jobs` when it starts
-   (missing is fine; a failure is written to standard error and the start goes on, as today's
-   removal at the end does).
+2. **`crates/clio-toolhost`.** The service (`cli.rs`, `run_with`) removes `<run_dir>/jobs`
+   before it builds its `ToolHost` (missing is fine; a failure is written to standard error and the
+   start goes on, as today's removal at the end does). One service runs per run folder (the chat
+   holds the folder's lock; a reviewer, a subagent and a round have folders of their own).
 3. **`prompts/system/clio-host@18.md`** (`@17` stays, as every published version does). Two
    changes: `timeout` becomes `max_seconds` in the two `bash` lines, and one rule is added:
 
@@ -79,18 +82,20 @@ it in code, since a filter on the model's words would be guesswork.
    > that you can do with your tools. When a tool fails, read the error and try another way inside
    > these rules; if nothing works, say what failed and what you tried, and stop there. Only three
    > things are the person's: an approval Clio asks them for, a secret only they can type, and what
-   > needs their hands on a device.
+   > needs their hands on a device. Saying where something you started can be seen (an address to
+   > open) is not handing a step back.
 
    `HOST_PROMPT_NAME` moves to `clio-host@18`, `MANIFEST.json` and `prompts/README.md` follow.
 4. **`docs/usage.md`**: "Time limits" and "Background commands" say `max_seconds`.
 
 ## Tests
 
-- `jobs.rs`: a tool host started on a run folder that holds `jobs/j1.log` starts a background
-  command and answers with `j1`.
-- With the real Pi and the fake model (the `pi_real` tests): a `bash` call that carries
-  `timeout: 120` and no `max_seconds` reaches the tool host with no limit, in the foreground and
-  with `background: true`; one with `max_seconds: 2` is killed at 2 s.
+- `clio-toolhost`: the binary started on a run folder that holds `jobs/j1.log` says READY with
+  the folder gone, and still starts when `jobs` is a file; a second `ToolHost` built on a run
+  folder leaves a file in `jobs` alone.
+- With the real Pi and the fake model (`clio run --host`, `crates/clio-brain/tests/pi_chat.rs`): a
+  `bash` call that carries `timeout: 1` and no `max_seconds` outlives that second, in the
+  foreground and with `background: true`; one with `max_seconds: 1` is killed at 1 s.
 - `scripts/check-prompts.py` covers the new prompt file; a test checks that host sessions get
   `clio-host@18`.
 - By hand, on the owner's machine with the `claude` connector: a dev server asked in the chat is
