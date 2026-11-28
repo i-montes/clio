@@ -1746,6 +1746,21 @@ impl Session for ChatSession {
         out
     }
 
+    fn sign_in_news(&self) -> Vec<String> {
+        let calls = locked(&self.turn).calls.clone();
+        let mut servers: Vec<&str> = calls
+            .iter()
+            .filter(|(_, tool, _)| tool == "mcp_call")
+            .filter_map(|(_, _, a)| a["server"].as_str())
+            .collect();
+        servers.sort_unstable();
+        servers.dedup();
+        servers
+            .into_iter()
+            .filter_map(|s| crate::cli::mcp_login::waiting_note(&self.dirs, s))
+            .collect()
+    }
+
     fn marks(&self) -> (pending::Marks, Option<String>) {
         let m = pending::marks_of(&self.dirs, &self.id);
         (m, pending::marks_line(&self.dirs, &self.id, &m))

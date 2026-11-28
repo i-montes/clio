@@ -2515,6 +2515,23 @@ mod tests {
         assert_eq!(r.classify_command("systemctl status nginx"), None);
     }
 
+    // S-70: signing in to a remote MCP server, out of it, and the vault that keeps its tokens are
+    // the person's: the model running any of them is `control`.
+    #[test]
+    fn signing_in_to_an_mcp_server_is_control() {
+        let r = HostRules::factory();
+        for c in [
+            "clio mcp login notes",
+            "clio mcp login notes --paste",
+            "clio mcp login notes --client abc",
+            "clio mcp logout notes",
+            "clio vault revoke mcp-notes-access",
+            "clio vault put mcp-notes-access --dest mcp:notes.example.com",
+        ] {
+            assert_eq!(r.classify_command(c), Some(Control), "{c}");
+        }
+    }
+
     // S-68: adding a skill from outside is the person's (`clio skills add` asks them at their
     // terminal): the model running it is `control`, never answered by a window or bypass.
     #[test]

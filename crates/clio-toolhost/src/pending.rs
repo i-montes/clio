@@ -1455,6 +1455,13 @@ impl ToolHost {
                 "`name` must be 1 to 64 lowercase letters, digits, '-', '_' or '.'".into(),
             );
         }
+        // An MCP server's key and tokens are Clio's own names: only the person gives them, with
+        // `/mcp login` (S-70).
+        if name.starts_with("mcp-") {
+            return refuse(
+                "names starting with mcp- are an MCP server's key and tokens: only the person gives them, with /mcp login <server>; do not ask for them".into(),
+            );
+        }
         let Some(dest) = destination(arg("destination")) else {
             return refuse(
                 "`destination` must be TOOL:HOST, as in http_fetch:api.github.com: the tool in a-z and '_', the host a full name with a dot inside (a-z, 0-9, '-' and '.'), never a bare suffix such as com".into(),

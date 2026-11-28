@@ -48,6 +48,7 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
                                               services timer): the last rounds and what each told; now: one now
   clio mcp [show [--schema]|on|off|confirm|remove|logs <name> | allow|ask <name> <tool> | add [<name>]] [--yes]
   clio mcp add <url> <name> [--header <header> | --key-in-url]
+  clio mcp login <name> [--client <id>] [--paste] | logout <name>
                                               MCP servers (npm packages the model proposed and you approved):
                                               list them, confirm their tools, turn one on or off, set a tool free or ask;
                                               add: Clio's catalog, and installs one of it (the box, then its token);

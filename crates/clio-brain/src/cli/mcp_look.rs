@@ -109,7 +109,7 @@ fn once(
     if let Some(h) = issuer {
         request["issuer_host"] = json!(h);
     }
-    let ran = run(port, name, &format!("{request}\n"), network)?;
+    let ran = run(port, name, "look", &format!("{request}\n"), network)?;
     if ran.timed_out {
         m::log_event(&root, name, "look", "failed", "the bridge ran out of time");
         return Err(format!(
@@ -157,11 +157,20 @@ fn once(
     })
 }
 
-/// One start of the bridge as `look` (`jailed`), reaching `network` only, `request` on its input;
-/// its output read up to the pool's line limit.
-fn run(port: &Port, name: &str, request: &str, network: &[String]) -> Result<Ran, String> {
+/// One start of the bridge as `mode` (`look`, `sign-in`, `token`: `jailed`), reaching `network`
+/// only, `request` (a credential in it too) on its input; its output read up to the pool's line
+/// limit.
+pub(super) fn run(
+    port: &Port,
+    name: &str,
+    mode: &str,
+    request: &str,
+    network: &[String],
+) -> Result<Ran, String> {
     #[cfg(test)]
-    if let Some(r) = SEAM.with_borrow_mut(|s| s.as_mut().map(|f| f(network, request))) {
+    if mode == "look"
+        && let Some(r) = SEAM.with_borrow_mut(|s| s.as_mut().map(|f| f(network, request)))
+    {
         return Ok(r);
     }
     let home = root(&port.dirs).join("look").join(format!(
@@ -177,24 +186,29 @@ fn run(port: &Port, name: &str, request: &str, network: &[String]) -> Result<Ran
             mut input,
             proxy,
             ..
-        } = jailed(port, name, "look", &home, network, &[], limits)?
+        } = jailed(port, name, mode, &home, network, &[], limits)?
         else {
             return Err("the bridge's jail could not be prepared".to_owned());
         };
         job.job.max_output = m::MAX_LINE;
         input.extend_from_slice(request.as_bytes());
+        #[cfg(test)]
+        if let Some(child) = SERVE.with_borrow_mut(|s| s.as_mut().map(|f| f(&job, network, &input)))
+        {
+            drop(proxy);
+            return Ok(seamed(child, &input));
+        }
         let out = port.jail.run_service(&job, input, &|| false);
         drop(proxy);
-        out.map(|(o, _)| o)
+        out.map(|(o, _)| Ran {
+            stdout: o.stdout,
+            stderr: o.stderr,
+            code: o.exit_code,
+            timed_out: o.timed_out,
+        })
     })();
     let _ = fs::remove_dir_all(&home);
-    let o = out?;
-    Ok(Ran {
-        stdout: o.stdout,
-        stderr: o.stderr,
-        code: o.exit_code,
-        timed_out: o.timed_out,
-    })
+    out
 }
 
 /// Clio's installed bridge as `mode`, prepared in a service's jail (`Port::spawn`'s Node flags and
@@ -245,17 +259,33 @@ fn jailed(
     })
 }
 
-/// A start of the bridge as `serve`: what the jail would run, the hosts it reaches, and its first
-/// line, to the process.
+/// A start of the bridge as `serve` (or `sign-in`, `token`): what the jail would run, the hosts
+/// it reaches, and its input, to the process.
 #[cfg(test)]
 type Serve = Box<dyn FnMut(&clio_node::ServiceRun, &[String], &[u8]) -> std::process::Child>;
 
 #[cfg(test)]
 thread_local! {
-    /// Tests: the process of each `serve` start, instead of the jail's (the repository's bridge
-    /// against test servers on loopback). What the jail would run, and the first line, are the
-    /// production code's: only the launch is replaced.
+    /// Tests: the process of each `serve`, `sign-in` and `token` start, instead of the jail's
+    /// (the repository's bridge against test servers on loopback). What the jail would run, and
+    /// what goes on its input, are the production code's: only the launch is replaced.
     pub static SERVE: std::cell::RefCell<Option<Serve>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: what a one-shot start launched by `SERVE` printed, `input` given to it.
+#[cfg(test)]
+fn seamed(mut child: std::process::Child, input: &[u8]) -> Ran {
+    use std::io::Write;
+    if let Some(mut i) = child.stdin.take() {
+        let _ = i.write_all(input);
+    }
+    let o = child.wait_with_output().unwrap_or_else(|e| panic!("{e}"));
+    Ran {
+        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+        code: o.status.code(),
+        timed_out: false,
+    }
 }
 
 /// Remote server `mf` started: Clio's bridge as `serve` in its jail (`jailed`), `home` its own,
@@ -331,10 +361,6 @@ fn probe(port: &Port, mf: &Manifest) -> Result<Vec<Tool>, String> {
         .map(|s| s.tools.clone())
 }
 
-/// Why a remote server stays off when the bridge could not list its tools with the key typed.
-const KEY_PROBE_FAILED: &str =
-    "off: Clio could not list its tools with its key (/mcp logs says why)";
-
 /// Approved remote server `mf` (`manifest`, its text as shown): registered on with the tools the
 /// bridge's probe lists with its credential, or, while the vault lacks that credential, off
 /// (`needs its key`, `needs sign-in`) with no tools and nothing started. A probe that fails
@@ -351,9 +377,24 @@ pub fn install(port: &Port, mf: &Manifest, manifest: &str) -> Result<String, Str
             "that name is the server {other}; choose another name or remove it first: nothing was added"
         ));
     }
-    let missing = remote::credential(mf)
-        .filter(|c| !super::vault::allows(&port.dirs, &c.name, "mcp", &c.host))
-        .map(|_| remote::needs(mf));
+    // A vault that cannot answer is not one that lacks it: nothing is added until it can tell.
+    let missing = match remote::credential(mf)
+        .map(|c| super::vault::lets(&port.dirs, &c.name, "mcp", &c.host))
+    {
+        Some(Err(why)) => {
+            return Err(format!(
+                "the remote MCP server «{}» ({url}) was not added: Clio cannot tell whether its {} is in the vault ({why}): start it (clio vault start) and approve it again. Nothing was registered",
+                mf.name,
+                if remote::needs(mf) == remote::NEEDS_SIGN_IN {
+                    "sign-in"
+                } else {
+                    "key"
+                }
+            ));
+        }
+        Some(Ok(false)) => Some(remote::needs(mf)),
+        Some(Ok(true)) | None => None,
+    };
     let tools = match missing {
         Some(_) => vec![],
         None => probe(port, mf).map_err(|e| {
@@ -479,6 +520,19 @@ pub fn key_waiting(d: &Dirs, p: &Pending) -> Option<Manifest> {
 /// with it and it is turned on; else it stays off, the bridge's words in its log. What the model
 /// is told besides.
 pub fn key_given(port: &Port, mf: &Manifest) -> String {
+    let name = &mf.name;
+    match turn_on(port, mf, remote::KEY_FAILED) {
+        Some(on) => format!("; {on}: call it again"),
+        None => format!(
+            "; but Clio's bridge could not list the tools of «{name}» with it (/mcp logs {name} says why): it stays off"
+        ),
+    }
+}
+
+/// Remote server `mf`, its credential in the vault now: the bridge lists its tools with it, they
+/// are saved and it is turned on (`Some`: what is said of it); else it is off for `failed`, the
+/// bridge's words in its log only.
+pub(super) fn turn_on(port: &Port, mf: &Manifest, failed: &str) -> Option<String> {
     let (d, name) = (&port.dirs, &mf.name);
     let root = root(d);
     let done = probe(port, mf).and_then(|tools| {
@@ -496,14 +550,12 @@ pub fn key_given(port: &Port, mf: &Manifest) -> String {
             let tools = m::load_state(&root, name)
                 .map(|s| s.tools)
                 .unwrap_or_default();
-            format!("; {}: call it again", on_text(mf, &tools))
+            Some(on_text(mf, &tools))
         }
         Err(e) => {
             m::log_event(&root, name, "probe", "failed", &e);
-            let _ = set_on_by(d, name, false, KEY_PROBE_FAILED);
-            format!(
-                "; but Clio's bridge could not list the tools of «{name}» with it (/mcp logs {name} says why): it stays off"
-            )
+            let _ = set_on_by(d, name, false, failed);
+            None
         }
     }
 }

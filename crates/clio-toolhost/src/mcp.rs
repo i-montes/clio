@@ -1629,6 +1629,19 @@ impl ToolHost {
         // A copy turned off, removed or updated meanwhile stops before anything else.
         prune(&self.mcp_pool.servers, &root);
         if !is_on(&root, server) {
+            // A remote server that waits for the person's sign-in or key: fixed words.
+            if let Some(line) = current_manifest(&root, server)
+                .filter(|m| m.remote.is_some())
+                .and(record(&root, server))
+                .and_then(|r| remote::waits_line(server, r["off"].as_str()?))
+            {
+                return self.mcp_answer(
+                    req,
+                    false,
+                    "mcp/sign-in",
+                    format!("mcp_call failed: {line}"),
+                );
+            }
             if let Some(line) = self.mcp_token(req, &root, server) {
                 return self.mcp_answer(
                     req,

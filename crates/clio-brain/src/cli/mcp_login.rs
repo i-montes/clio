@@ -1,0 +1,1385 @@
+//! Signing in to a remote MCP server, the person's alone (spec `2026-11-28-remote-mcp-design.md`,
+//! sections 3 and 4): `/mcp login <name>` in the chat, `clio mcp login <name>` at the terminal.
+//! Never the model's: no tool reaches here, the address to open goes to the person's screen only
+//! (never the conversation, the session or the action log), and nothing the authorization server
+//! says reaches the person but in Clio's own words.
+//!
+//! An OAuth server: Clio's bridge `sign-in` (reaching the approved registration endpoint's host
+//! only, or nothing when the client is the person's or a registration is kept) gives the address
+//! to open, the `state` and the code verifier, which live in this process's memory only; the
+//! person's browser comes back to `http://127.0.0.1:47823/callback` (Clio listens there, five
+//! minutes, for the one request with that `state`), or the person pastes the address it stopped
+//! at; Clio checks the `state` herself, then the bridge's `token` (reaching the approved token
+//! endpoint's host only) redeems the code. The tokens and the registration go to the vault:
+//! `mcp-<name>-access` bound to `mcp:<address's host>`, `mcp-<name>-refresh` and `mcp-<name>-client`
+//! (id and secret, one value) to `mcp:<token endpoint's host>`. Then the bridge lists the tools
+//! with the token and the server turns on. A fixed key (Ruling J) is asked for again in the secret
+//! box, in place of the one kept. `logout` forgets them.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use clio_toolhost::mcp::remote::{self, RemoteAuth};
+use clio_toolhost::mcp::{self as m, Manifest};
+use clio_toolhost::services::host_of;
+use clio_vault::SecretValue;
+use serde_json::{Value, json};
+
+use super::Res;
+use super::home::Dirs;
+use super::mcp_servers::{Port, root, set_on_by};
+use super::tui::sanitize;
+
+/// The redirect's port: Clio's, fixed (a client registered by hand lists the address exactly).
+pub const REDIRECT_PORT: u16 = 47823;
+/// How long Clio waits for the browser, or for the person's answer in a box.
+pub const WAIT: Duration = Duration::from_secs(300);
+/// What the listener reads of a request at most.
+const MAX_REQUEST: usize = 8192;
+/// The id of a box a sign-in asks in (the chat's secret box), never a pending request's.
+pub const ASK_ID: &str = "mcp-login-";
+
+/// The address the authorization server sends the browser back to.
+pub fn redirect_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/callback")
+}
+
+/// How the redirect comes back: to Clio's listener, or pasted by the person (a browser on another
+/// machine, or the port taken).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Listen,
+    Pasted,
+}
+
+/// What a box asks: a name, where the value goes, and why (the secret box's three rows).
+pub type Asked<'a> = (&'a str, &'a str, &'a str);
+
+/// The person's side of a sign-in: `show` puts a note (with the address to open) on their screen
+/// and opens it in the browser where there is one; `ask` asks them in the secret box (`None`: they
+/// declined, or typed nothing).
+pub struct Person<'a> {
+    pub show: &'a mut dyn FnMut(&str, &str),
+    pub ask: &'a mut dyn FnMut(Asked<'_>) -> Option<SecretValue>,
+}
+
+const USAGE: &str = "login <name> [--client <id>] [--paste]: sign in to a remote server (--client: a client you registered there yourself, its secret asked in the box; --paste: paste the address the browser stops at)";
+
+/// `login <name> [--client <id>] [--paste]`: the server, the client's id the person registered
+/// (its secret is asked in the box, never an argument), the way back.
+pub fn parse<'a>(words: &[&'a str]) -> Res<(&'a str, Option<&'a str>, Way)> {
+    let (mut client, mut way) = (None, Way::Listen);
+    let [name, rest @ ..] = words else {
+        return Err(USAGE.into());
+    };
+    let mut it = rest.iter();
+    while let Some(w) = it.next() {
+        match *w {
+            "--paste" => way = Way::Pasted,
+            "--client" => client = Some(*it.next().ok_or(USAGE)?),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok((name, client, way))
+}
+
+/// `words` (`parse`) signed in through `person`: what the person is told.
+pub fn run(d: &Dirs, words: &[&str], person: &mut Person) -> Res<String> {
+    let (name, client, way) = parse(words)?;
+    login(&Port::new(d.clone(), None)?, name, client, way, person)
+}
+
+/// The person signs in to remote server `name` (`client`: the id of one they registered there,
+/// else the kept registration, else Dynamic Client Registration), or types its fixed key again;
+/// the tokens or the key go to the vault and the server turns on once the bridge lists its tools
+/// with them. What the person is told.
+pub fn login(
+    port: &Port,
+    name: &str,
+    client: Option<&str>,
+    way: Way,
+    person: &mut Person,
+) -> Res<String> {
+    login_at(port, name, client, way, person, (REDIRECT_PORT, WAIT))
+}
+
+/// `login`, listening on `127.0.0.1:at` (`0`: a port the system picks) for `wait`.
+pub(super) fn login_at(
+    port: &Port,
+    name: &str,
+    client: Option<&str>,
+    way: Way,
+    person: &mut Person,
+    (at, wait): (u16, Duration),
+) -> Res<String> {
+    let mf = m::current_manifest(&root(&port.dirs), name)
+        .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
+    let r = mf
+        .remote
+        .as_ref()
+        .ok_or_else(|| format!("«{name}» is not a remote server: it has no sign-in"))?;
+    // What comes of it is kept there: an answer that could not be kept is not asked for.
+    super::vault::open_now(&port.dirs)?;
+    match (&r.auth, client) {
+        (RemoteAuth::None, _) => Err(format!("«{name}» signs in with nothing")),
+        (RemoteAuth::Oauth, _) => oauth(port, &mf, client, way, person, (at, wait)),
+        (_, Some(_)) => Err(format!("«{name}» signs in with a fixed key, not a client")),
+        (_, None) => key(port, &mf, person),
+    }
+}
+
+/// Ruling J: the fixed key of `mf`, asked for in the box, in place of the one the vault keeps.
+fn key(port: &Port, mf: &Manifest, person: &mut Person) -> Res<String> {
+    let name = &mf.name;
+    let c = remote::credential(mf).ok_or("it has no key")?;
+    let dest = format!("mcp:{}", c.host);
+    let why = format!(
+        "The key of the remote MCP server «{name}»: it is sent only to {}, never shown to Clio's model. It takes the place of the one kept.",
+        c.host
+    );
+    let v = (person.ask)((&c.name, &dest, &why))
+        .filter(|v| !v.expose().is_empty())
+        .ok_or("no key was typed: nothing changed")?;
+    super::vault::replace(&port.dirs, &c.name, &dest, &v)?;
+    act(
+        &port.dirs,
+        "mcp_login",
+        &format!("{name} (hosts: {})", c.host),
+    );
+    Ok(
+        match super::mcp_look::turn_on(port, mf, remote::KEY_FAILED) {
+            Some(on) => format!("its key is in the vault: {on}"),
+            None => format!(
+                "its key is in the vault, but Clio's bridge could not list the tools of «{name}» with it (/mcp logs {name} says why): it stays off; /mcp login {name} gives another"
+            ),
+        },
+    )
+}
+
+/// An OAuth server's sign-in, end to end.
+fn oauth(
+    port: &Port,
+    mf: &Manifest,
+    given: Option<&str>,
+    way: Way,
+    person: &mut Person,
+    (at, wait): (u16, Duration),
+) -> Res<String> {
+    let (d, name) = (&port.dirs, mf.name.as_str());
+    let r = mf.remote.as_ref().ok_or("it is not a remote server")?;
+    let o = r.oauth.as_ref().ok_or(NOT_APPROVED)?;
+    let end = |k: &str| o[k].as_str().filter(|e| !e.is_empty());
+    let (authorize, token_end) = end("authorization_endpoint")
+        .zip(end("token_endpoint"))
+        .ok_or(NOT_APPROVED)?;
+    let token_net = remote::network_of(token_end).ok_or(NOT_APPROVED)?;
+    let token_host = host_of(&token_net).to_owned();
+    let auth_host = remote::network_of(authorize).unwrap_or_default();
+    let server_host = host_of(mf.network.first().ok_or(NOT_APPROVED)?).to_owned();
+    let client_name = remote::vault_name(name, "client");
+    // The client: the one the person registered, else the registration kept, else none (the
+    // bridge registers one).
+    let (client, kept) = match given {
+        Some(id) => {
+            let why = format!(
+                "The secret of the client {id} you registered at {auth_host} for «{name}», if it has one (Esc: it has none). It is sent only to {token_host}."
+            );
+            let secret =
+                (person.ask)((&format!("client {id}"), &format!("mcp:{token_host}"), &why))
+                    .filter(|s| !s.expose().is_empty());
+            let mut c = json!({ "id": id });
+            if let Some(s) = &secret {
+                c["secret"] = json!(s.expose());
+            }
+            (c, false)
+        }
+        None => match super::vault::value(d, &client_name, "mcp", &token_host)? {
+            Some(v) => (
+                serde_json::from_str::<Value>(v.expose())
+                    .ok()
+                    .filter(|c| c["id"].is_string())
+                    .unwrap_or(Value::Null),
+                true,
+            ),
+            None => (Value::Null, false),
+        },
+    };
+    // The port first: one that is taken is said before anything starts.
+    let listener = match way {
+        Way::Listen => Some(bind(name, at)?),
+        Way::Pasted => None,
+    };
+    let at = listener
+        .as_ref()
+        .and_then(|l| l.local_addr().ok())
+        .map_or(at, |a| a.port());
+    let redirect = redirect_url(at);
+    // A registration reaches the approved registration endpoint's host; with a client, nothing.
+    let network: Vec<String> = if client.is_null() {
+        end("registration_endpoint")
+            .and_then(remote::network_of)
+            .into_iter()
+            .collect()
+    } else {
+        vec![]
+    };
+    let kept = kept && !client.is_null();
+    let req = json!({"url": r.url, "redirect_url": redirect, "oauth": o, "client": client});
+    let signed = bridge(port, name, "sign-in", &req, &network, &auth_host)?;
+    let state = signed["state"].as_str().unwrap_or_default().to_owned();
+    let verifier = SecretValue::new(signed["code_verifier"].as_str().unwrap_or_default().into());
+    let client = signed["client"].clone();
+    let address = signed["authorize_url"].as_str().unwrap_or_default();
+    // The address to open is the approved authorization endpoint's, exactly (scheme, host, port,
+    // path), with its parameters: anything else is not shown.
+    let base = |u: &str| u.split(['?', '#']).next().unwrap_or("").to_owned();
+    if state.is_empty()
+        || verifier.expose().is_empty()
+        || !client["id"].is_string()
+        || base(address) != base(authorize)
+        || !address[base(address).len()..].starts_with('?')
+    {
+        m::log_event(
+            &root(d),
+            name,
+            "sign-in",
+            "refused",
+            &sanitize::line(&format!("its address to open is not on {auth_host}")),
+        );
+        return Err(format!(
+            "Clio's bridge gave an address to open that is not the authorization endpoint you approved ({auth_host}): nothing was shown and nothing was stored"
+        ));
+    }
+    (person.show)(&note(name, &auth_host, address, way, &redirect), address);
+    let callback = match listener {
+        Some(l) => listen(&l, (name, at), &state, wait)?,
+        None => {
+            let why = format!(
+                "Paste the whole address the browser ended on after you signed in to «{name}» (it starts with {redirect}; the page may not load): it holds the sign-in's code, which Clio uses once."
+            );
+            let v = (person.ask)((
+                "the address the browser stopped at",
+                &format!("Clio's sign-in to «{name}», once (it is not kept)"),
+                &why,
+            ))
+            .ok_or("nothing was pasted: nothing was stored")?;
+            pasted(&v, &redirect, &state)?
+        }
+    };
+    if param(callback.expose(), "code").is_none_or(str::is_empty) {
+        return Err(format!(
+            "the sign-in at {auth_host} did not finish (no code came back: it may have been declined): nothing was stored"
+        ));
+    }
+    let req = json!({"url": r.url, "redirect_url": redirect, "oauth": o, "client": client,
+        "code_verifier": verifier.expose(), "callback": callback.expose()});
+    let tokens = bridge(
+        port,
+        name,
+        "token",
+        &req,
+        std::slice::from_ref(&token_net),
+        &token_host,
+    )?;
+    let secret = |k: &str| {
+        tokens[k]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(|t| SecretValue::new(t.to_owned()))
+    };
+    let access = secret("access_token")
+        .ok_or_else(|| format!("{token_host} gave no access token: nothing was stored"))?;
+    let keep = |what: &str, host: &str, v: &SecretValue| {
+        super::vault::replace(
+            d,
+            &remote::vault_name(name, what),
+            &format!("mcp:{host}"),
+            v,
+        )
+    };
+    let stored = (|| {
+        keep("access", &server_host, &access)?;
+        match secret("refresh_token") {
+            Some(t) => keep("refresh", &token_host, &t)?,
+            None => {
+                super::vault::forget(d, &remote::vault_name(name, "refresh"))?;
+            }
+        }
+        if !kept {
+            let mut c = json!({ "id": client["id"] });
+            if let Some(s) = client["secret"].as_str() {
+                c["secret"] = json!(s);
+            }
+            keep("client", &token_host, &SecretValue::new(c.to_string()))?;
+        }
+        Ok::<_, String>(())
+    })();
+    stored.map_err(|e| {
+        format!("the vault did not keep what the sign-in gave ({e}): sign in again")
+    })?;
+    let mut hosts = vec![server_host];
+    hosts.extend(
+        o["hosts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+    hosts.sort();
+    hosts.dedup();
+    act(
+        d,
+        "mcp_login",
+        &format!("{name} (hosts: {})", hosts.join(", ")),
+    );
+    Ok(
+        match super::mcp_look::turn_on(port, mf, remote::SIGN_IN_FAILED) {
+            Some(on) => format!("signed in, and the tokens are in the vault: {on}"),
+            None => format!(
+                "signed in, and the tokens are in the vault, but Clio's bridge could not list the tools of «{name}» with them (/mcp logs {name} says why): it stays off; /mcp login {name} signs in again"
+            ),
+        },
+    )
+}
+
+const NOT_APPROVED: &str =
+    "what was approved of its sign-in does not read: remove it and propose it again";
+
+/// The note with the address to open: on the person's screen only.
+fn note(name: &str, host: &str, address: &str, way: Way, redirect: &str) -> String {
+    let address = sanitize::line(address);
+    match way {
+        Way::Listen => format!(
+            "Sign in to «{name}» at {host}: open this address (Clio opened your browser where it could). Clio waits {} minutes for the browser to come back to {redirect}; with the browser on another machine: /mcp login {name} --paste.\n{address}",
+            WAIT.as_secs() / 60
+        ),
+        Way::Pasted => format!(
+            "Sign in to «{name}» at {host}: open this address in a browser, and paste in the box the whole address it ends on (it starts with {redirect}; the page may not load).\n{address}"
+        ),
+    }
+}
+
+/// One start of the bridge as `mode` (`sign-in`, `token`), reaching `network` only, `request` on
+/// its input; its answer. Its failure in Clio's words (`host`: the one it reached), its own (and
+/// the authorization server's) in the server's log, cleaned.
+fn bridge(
+    port: &Port,
+    name: &str,
+    mode: &str,
+    request: &Value,
+    network: &[String],
+    host: &str,
+) -> Res<Value> {
+    let root = root(&port.dirs);
+    let mut line = format!("{request}\n");
+    let ran = super::mcp_look::run(port, name, mode, &line, network);
+    clio_vault::wipe(&mut line);
+    let mut ran = ran?;
+    let answer: Option<Value> = ran
+        .stdout
+        .lines()
+        .last()
+        .and_then(|l| serde_json::from_str(l).ok())
+        .filter(Value::is_object);
+    clio_vault::wipe(&mut ran.stdout);
+    if ran.timed_out {
+        m::log_event(&root, name, mode, "failed", "the bridge ran out of time");
+        return Err(format!(
+            "{host} did not answer Clio's bridge in time: nothing was stored"
+        ));
+    }
+    let Some(v) = answer else {
+        let tail: String = ran.stderr.chars().rev().take(400).collect();
+        let tail: String = tail.chars().rev().collect();
+        m::log_event(&root, name, mode, "failed", &sanitize::line(&tail));
+        return Err(format!(
+            "Clio's bridge failed signing in to «{name}»: nothing was stored (/mcp logs {name} says why)"
+        ));
+    };
+    if ran.code == Some(0) && v.get("error").is_none() {
+        return Ok(v);
+    }
+    let kind = v["error"]["kind"].as_str().unwrap_or("");
+    let detail = v["error"]["detail"].as_str().unwrap_or("");
+    m::log_event(
+        &root,
+        name,
+        mode,
+        "failed",
+        &sanitize::line(&format!("{kind}: {detail}")),
+    );
+    Err(match kind {
+        "no-registration" => format!(
+            "«{name}» signs in at {host}, which takes no registration from Clio: register a client there yourself, with the redirect address {}, and sign in with /mcp login {name} --client <its id> (its secret, if it has one, is asked in the box)",
+            redirect_url(REDIRECT_PORT)
+        ),
+        "no-pkce" => format!(
+            "{host} does not offer PKCE with S256, which Clio needs to sign in: nothing was stored"
+        ),
+        "host-not-approved" | "issuer-mismatch" => format!(
+            "the authorization server is not the one you approved for «{name}» (another host or issuer): nothing was sent and nothing was stored; if it moved, remove the server and propose it again"
+        ),
+        "unreachable" => format!("Clio could not reach {host}: nothing was stored"),
+        "refused" => {
+            format!("{host} refused the sign-in: nothing was stored (/mcp logs {name} says why)")
+        }
+        _ => format!(
+            "Clio's bridge could not sign in to «{name}»: nothing was stored (/mcp logs {name} says why)"
+        ),
+    })
+}
+
+/// Clio's listener on `127.0.0.1:at`, or why not (the port taken: the pasted way).
+fn bind(name: &str, at: u16) -> Res<TcpListener> {
+    TcpListener::bind(("127.0.0.1", at)).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AddrInUse => format!(
+            "Clio's sign-in address 127.0.0.1:{at} is taken (another sign-in, or another program): sign in with /mcp login {name} --paste and paste the address the browser stops at; nothing was started"
+        ),
+        _ => format!("Clio could not listen on 127.0.0.1:{at} ({e}): sign in with /mcp login {name} --paste"),
+    })
+}
+
+/// The first request to `l` (`127.0.0.1:at`, for server `name`) that is `GET /callback` with exactly `state`, within
+/// `wait`: its query string. Anything else is refused and the wait goes on; nothing of a request
+/// is logged.
+fn listen(
+    l: &TcpListener,
+    (name, at): (&str, u16),
+    state: &str,
+    wait: Duration,
+) -> Res<SecretValue> {
+    l.set_nonblocking(true)
+        .map_err(|e| format!("Clio could not listen for the sign-in: {e}"))?;
+    let until = Instant::now() + wait;
+    while Instant::now() < until {
+        match l.accept() {
+            Ok((s, _)) => {
+                if let Some(q) = take(s, at, state) {
+                    return Ok(q);
+                }
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    Err(format!(
+        "the browser did not come back within {} minutes: nothing was stored; /mcp login {name} again (--paste with the browser on another machine)",
+        wait.as_secs().div_ceil(60)
+    ))
+}
+
+const PAGE: &str = "<!doctype html><meta charset=utf-8><title>Clio</title><p>Clio has your sign-in. You can close this tab.</p>";
+const REFUSED: &str = "not expected here";
+
+/// One request to the listener: its query string when it is the redirect (`GET /callback`, host
+/// `127.0.0.1:at`, exactly one `state`, `state`'s value), answered with a fixed page; else refused.
+fn take(mut s: TcpStream, at: u16, state: &str) -> Option<SecretValue> {
+    let _ = s.set_nonblocking(false);
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut buf = Vec::with_capacity(MAX_REQUEST);
+    let mut chunk = [0u8; 1024];
+    while buf.len() < MAX_REQUEST && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n.min(MAX_REQUEST - buf.len())]),
+        }
+    }
+    chunk.fill(0);
+    let q = std::str::from_utf8(&buf)
+        .ok()
+        .and_then(|r| callback_query(r, at))
+        .filter(|q| param(q, "state") == Some(state))
+        .map(|q| SecretValue::new(q.to_owned()));
+    buf.fill(0);
+    let (status, body, kind) = match q {
+        Some(_) => ("200 OK", PAGE, "text/html; charset=utf-8"),
+        None => ("400 Bad Request", REFUSED, "text/plain"),
+    };
+    let _ = write!(
+        s,
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    q
+}
+
+/// The query of a whole request `GET /callback?<query> HTTP/1.x` whose `Host` is `127.0.0.1:at`.
+fn callback_query(req: &str, at: u16) -> Option<&str> {
+    let head = req.split("\r\n\r\n").next()?;
+    let mut lines = head.split("\r\n");
+    let (target, version) = lines.next()?.strip_prefix("GET ")?.rsplit_once(' ')?;
+    let host = format!("127.0.0.1:{at}");
+    let host_ok = lines.any(|l| {
+        l.split_once(':')
+            .is_some_and(|(k, v)| k.eq_ignore_ascii_case("host") && v.trim() == host)
+    });
+    (version.starts_with("HTTP/1.") && host_ok)
+        .then(|| target.strip_prefix("/callback?"))
+        .flatten()
+}
+
+/// The address the person pasted (`v`), when it is the redirect with exactly `state`: its query.
+fn pasted(v: &SecretValue, redirect: &str, state: &str) -> Res<SecretValue> {
+    let q = v
+        .expose()
+        .trim()
+        .strip_prefix(redirect)
+        .and_then(|r| r.strip_prefix('?'))
+        .map(|q| q.split('#').next().unwrap_or(""))
+        .ok_or_else(|| {
+            format!("that is not the address the browser stopped at (it starts with {redirect}): nothing was stored")
+        })?;
+    if param(q, "state") != Some(state) {
+        return Err(
+            "that address is not of this sign-in (its state is another): nothing was stored".into(),
+        );
+    }
+    Ok(SecretValue::new(q.to_owned()))
+}
+
+/// The value of `key` in query `q`, when it is there exactly once.
+fn param<'a>(q: &'a str, key: &str) -> Option<&'a str> {
+    let mut it = q
+        .split('&')
+        .filter_map(|p| p.split_once('='))
+        .filter(|(k, _)| *k == key)
+        .map(|(_, v)| v);
+    let v = it.next()?;
+    it.next().is_none().then_some(v)
+}
+
+/// The person forgets what remote server `name` signs in with (its tokens and registration, or its
+/// key): it is off until `/mcp login` again. What they are told.
+pub fn logout(d: &Dirs, name: &str) -> Res<String> {
+    let mf = m::current_manifest(&root(d), name)
+        .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
+    let what: &[&str] = match mf.remote.as_ref().map(|r| &r.auth) {
+        Some(RemoteAuth::Oauth) => &["access", "refresh", "client"],
+        Some(RemoteAuth::Header { .. } | RemoteAuth::Url) => &["key"],
+        _ => return Err(format!("«{name}» signs in with nothing")),
+    };
+    for w in what {
+        super::vault::forget(d, &remote::vault_name(name, w))?;
+    }
+    set_on_by(d, name, false, remote::needs(&mf))?;
+    m::log_event(&root(d), name, "logout", "ok", "");
+    act(d, "mcp_logout", name);
+    Ok(format!(
+        "«{name}» is signed out: the vault forgot its {}, and it is off until /mcp login {name}",
+        if what.len() == 1 {
+            "key"
+        } else {
+            "tokens and registration"
+        }
+    ))
+}
+
+/// The action log's line of the person's sign-in or sign-out: the server and hosts, never an
+/// address or a code.
+fn act(d: &Dirs, tool: &str, what: &str) {
+    if let Err(e) = clio_toolhost::host::log_line(
+        &super::pending::state(d),
+        "person",
+        "person",
+        tool,
+        what,
+        tool == "mcp_login",
+        "done",
+        "mcp/login",
+        None,
+    ) {
+        eprintln!("clio: the action log lost a line: {e}");
+    }
+}
+
+/// The chat's note at a turn's end when the conversation called remote server `server` and it
+/// waits for the person's sign-in or key (`/mcp login`); `None` else.
+pub fn waiting_note(d: &Dirs, server: &str) -> Option<String> {
+    let root = root(d);
+    m::current_manifest(&root, server)?.remote?;
+    let off = super::skills::record(&root, server)?.off?;
+    Some(match remote::waits(&off)? {
+        remote::NEEDS_SIGN_IN => format!(
+            "«{server}» needs you to sign in before Clio can use it: /mcp login {server} (the address to open is shown here, never to Clio's model)"
+        ),
+        _ => format!(
+            "«{server}» needs its key before Clio can use it: /mcp login {server} asks for it in the secret box"
+        ),
+    })
+}
+
+/// Opens `url` in the person's browser where there is one (a desktop session, or macOS); a failure
+/// is no error: the address is on the screen.
+pub fn open_browser(url: &str) {
+    use std::process::{Command, Stdio};
+    let desktop =
+        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let opener = match () {
+        _ if cfg!(target_os = "macos") => "open",
+        _ if desktop => "xdg-open",
+        _ => return,
+    };
+    if let Ok(mut c) = Command::new(opener)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        std::thread::spawn(move || c.wait());
+    }
+}
+
+/// `clio mcp login <name> [--client <id>] [--paste]` at the terminal: the note printed, the boxes
+/// read with no echo.
+pub fn cli(d: &Dirs, words: &[&str]) -> Res<()> {
+    let mut show = |note: &str, url: &str| {
+        println!("{note}");
+        open_browser(url);
+    };
+    let mut ask = |(what, dest, why): Asked| {
+        println!("{}", sanitize::line(why));
+        super::vault::read_secret(&format!("{what} for {dest} (not shown; empty: none)"))
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(SecretValue::new)
+    };
+    let done = run(
+        d,
+        words,
+        &mut Person {
+            show: &mut show,
+            ask: &mut ask,
+        },
+    )?;
+    println!("{}", sanitize::multiline(&done));
+    Ok(())
+}
+
+/// `/mcp login ...` in the chat, on a worker: the note goes to the chat (`note`), each box is the
+/// chat's secret box (`ask`: its id, the box, and the answer awaited), answered within `WAIT`.
+pub fn chat(
+    d: &Dirs,
+    words: &str,
+    note: &dyn Fn(String),
+    ask: &dyn Fn(&str, Asked) -> Option<Answer>,
+) -> Res<String> {
+    let w: Vec<&str> = words.split_whitespace().collect();
+    let mut show = |n: &str, url: &str| {
+        note(n.to_owned());
+        open_browser(url);
+    };
+    let mut ask = |a: Asked| {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = format!(
+            "{ASK_ID}{}",
+            N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        );
+        ask(&id, a)?.recv_timeout(WAIT).ok().flatten()
+    };
+    run(
+        d,
+        w.get(1..).unwrap_or_default(),
+        &mut Person {
+            show: &mut show,
+            ask: &mut ask,
+        },
+    )
+}
+
+/// Where a sign-in waits for the person's answer in a chat's box.
+pub type Answer = std::sync::mpsc::Receiver<Option<SecretValue>>;
+
+/// What a chat's box answered goes to the sign-in waiting for it.
+pub type Replies = std::sync::Arc<
+    std::sync::Mutex<std::collections::HashMap<String, Sender<Option<SecretValue>>>>,
+>;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::cell::RefCell;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::rc::Rc;
+
+    use clio_toolhost::mcp::McpPort;
+
+    use super::super::mcp_look;
+    use super::super::mcp_servers::tests::{
+        Env, add_remote, asked_for, bridge_env, env, fixture, holds_part, mcp_call, npm_cis,
+        real_bridge, remote_manifest, repo_bridge, vault_up, walk,
+    };
+    use super::super::skills;
+    use super::super::vault;
+    use super::*;
+
+    /// What one start of the bridge was given by the production code: its mode, what the jail
+    /// would run (its command and variables), the hosts it reaches, and its input.
+    #[derive(Clone, Debug)]
+    struct Start {
+        mode: String,
+        command: String,
+        env: String,
+        network: Vec<String>,
+        input: String,
+    }
+
+    type Starts = Rc<RefCell<Vec<Start>>>;
+
+    /// Every `sign-in`, `token` and `serve` start runs the repository's bridge outside the jail (a
+    /// jail never reaches the test servers on loopback), each noted in what this returns: through
+    /// `proxy` (the fixture's, which takes every host to this machine) when it reaches a
+    /// host, through a proxy that is not there when it reaches none, so that a request it makes
+    /// fails as it would in its jail.
+    fn launch(node: PathBuf, dir: &Path, proxy: &Value) -> Starts {
+        let seen = Starts::default();
+        let noted = seen.clone();
+        let bridge = dir.join("bridge.mjs");
+        let proxy = proxy.as_str().map(str::to_owned);
+        mcp_look::SERVE.with_borrow_mut(|s| {
+            *s = Some(Box::new(move |job, network, input| {
+                let cmd = job.job.command.trim_end_matches('\'');
+                let mode = ["sign-in", "token", "serve"]
+                    .into_iter()
+                    .find(|m| cmd.ends_with(&format!(" {m}")))
+                    .unwrap();
+                let via = if network.is_empty() {
+                    Some("http://127.0.0.1:9".to_owned())
+                } else {
+                    proxy.clone()
+                };
+                let mut c = Command::new(&node);
+                c.env_remove("NO_PROXY").env_remove("no_proxy");
+                if let Some(p) = via {
+                    c.env("NODE_USE_ENV_PROXY", "1")
+                        .env("HTTP_PROXY", &p)
+                        .env("HTTPS_PROXY", &p);
+                }
+                noted.borrow_mut().push(Start {
+                    mode: mode.into(),
+                    command: job.job.command.clone(),
+                    env: format!("{:?}", job.env),
+                    network: network.to_vec(),
+                    input: String::from_utf8_lossy(input).into_owned(),
+                });
+                c.arg("--no-warnings")
+                    .arg(&bridge)
+                    .arg(mode)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            }))
+        });
+        seen
+    }
+
+    /// The "browser": a GET of `url` (http; every host of the test servers is on this machine's
+    /// loopback): its status line, and where it sends the browser next.
+    fn get(url: &str) -> (String, Option<String>) {
+        let rest = url.strip_prefix("http://").unwrap();
+        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let port: u16 = authority.rsplit_once(':').unwrap().1.parse().unwrap();
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        let status = out.lines().next().unwrap_or("").to_owned();
+        let location = out.lines().take_while(|l| !l.is_empty()).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("location")
+                .then(|| v.trim().to_owned())
+        });
+        (status, location)
+    }
+
+    /// OAuth server `name` of test server `srv` (a fixture's line), approved with what the
+    /// repository's bridge's `look` says of it (a second look with its issuer's host, as Clio's).
+    fn oauth_manifest(e: &Env, dir: &Path, name: &str, srv: &Value) -> Manifest {
+        let url = srv["url"].as_str().unwrap();
+        let mut look = real_bridge(e.port.node.clone(), dir, &srv["proxy"]);
+        let mut said = |req: Value| -> Value {
+            let ran = look(&format!("{req}\n"));
+            serde_json::from_str(ran.stdout.lines().last().unwrap()).unwrap()
+        };
+        let mut v = said(json!({ "url": url }));
+        if let Some(h) = v["issuer_host"].as_str().map(str::to_owned) {
+            v = said(json!({"url": url, "issuer_host": h}));
+        }
+        assert!(v["oauth"].is_object(), "{v}");
+        let mut mf = remote_manifest(name, url, RemoteAuth::Oauth, 30);
+        mf.remote.as_mut().unwrap().oauth = Some(v["oauth"].clone());
+        mf
+    }
+
+    fn off(e: &Env, name: &str) -> Option<String> {
+        skills::record(&e.root(), name).and_then(|r| r.off)
+    }
+
+    fn first_line(s: &Start) -> Value {
+        serde_json::from_str(s.input.lines().next().unwrap()).unwrap()
+    }
+
+    // S-70, with the repository's bridge and its test servers (the authorization server on
+    // another host): an OAuth server approved is `needs sign-in`; the model calling it hears
+    // fixed words and the person, at the turn's end, how to sign in. `/mcp login`: the bridge's
+    // `sign-in` reaches the registration endpoint's host only, the address to open is shown to
+    // the person (and to nothing else), Clio's listener refuses a request with another state or
+    // path and takes the browser's, the bridge's `token` reaches the token endpoint's host only,
+    // the tokens go to the vault under their names and hosts, and the server turns on with its
+    // tools. The code verifier and the code are on `token`'s input only, the tokens in the vault
+    // only (and the access token on `serve`'s input): never in what a jail would run, a file of
+    // Clio's, a log, what the person is told or the action log, which has the sign-in's line. A
+    // second sign-in reuses the registration kept (its `sign-in` reaches no host), and `logout`
+    // forgets all three.
+    #[test]
+    fn the_person_signs_in_once_and_the_tokens_go_to_the_vault() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        let mf = oauth_manifest(&e, &dir, "notes", &srv.info);
+        let o = mf.remote.as_ref().unwrap().oauth.clone().unwrap();
+        let net = |k: &str| remote::network_of(o[k].as_str().unwrap()).unwrap();
+        let said = add_remote(&e, &mf).unwrap();
+        assert!(said.contains(remote::NEEDS_SIGN_IN), "{said}");
+        let r = e
+            .host()
+            .handle(mcp_call("notes", "echo", json!({"text": "hi"})));
+        assert!(
+            !r.ok
+                && r.content.contains("`/mcp login notes`")
+                && r.content.contains("Do not ask them"),
+            "{r:?}"
+        );
+        let note = waiting_note(e.d(), "notes").unwrap();
+        assert!(note.contains("/mcp login notes"), "{note}");
+
+        let starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shown = RefCell::new(Vec::<(String, String)>::new());
+        let mut show = |note: &str, address: &str| {
+            shown
+                .borrow_mut()
+                .push((note.to_owned(), address.to_owned()));
+            let (address, tx) = (address.to_owned(), tx.clone());
+            std::thread::spawn(move || {
+                let back = get(&address).1.unwrap();
+                let state = back.split("state=").nth(1).unwrap().split('&').next();
+                let wrong = back.replace(&format!("state={}", state.unwrap()), "state=other");
+                let statuses = [
+                    get(&wrong).0,
+                    get(&back.replace("/callback?", "/elsewhere?")).0,
+                    get(&back).0,
+                ];
+                tx.send((statuses, back)).unwrap();
+            });
+        };
+        let mut ask = |a: Asked| -> Option<SecretValue> { panic!("nothing is asked: {a:?}") };
+        let said = login_at(
+            &e.port,
+            "notes",
+            None,
+            Way::Listen,
+            &mut Person {
+                show: &mut show,
+                ask: &mut ask,
+            },
+            (0, Duration::from_secs(120)),
+        )
+        .unwrap();
+        let (statuses, back) = rx.recv().unwrap();
+        assert!(statuses[0].contains(" 400 "), "{statuses:?}");
+        assert!(statuses[1].contains(" 400 "), "{statuses:?}");
+        assert!(statuses[2].contains(" 200 "), "{statuses:?}");
+        assert!(
+            said.contains("signed in") && said.contains("is added and on"),
+            "{said}"
+        );
+        assert_eq!(off(&e, "notes"), None);
+        let tools = m::load_state(&e.root(), "notes").unwrap().tools;
+        assert!(tools.iter().any(|t| t.name == "echo"), "{tools:?}");
+        {
+            let (note, address) = &shown.borrow()[0];
+            assert!(address.starts_with(o["authorization_endpoint"].as_str().unwrap()));
+            assert!(
+                note.contains(address.as_str()) && note.contains("--paste"),
+                "{note}"
+            );
+        }
+        // Each start reached what it may, and nothing else.
+        let s = starts.borrow().clone();
+        let modes: Vec<&str> = s.iter().map(|s| s.mode.as_str()).collect();
+        assert_eq!(modes, ["sign-in", "token", "serve"]);
+        assert_eq!(s[0].network, [net("registration_endpoint")]);
+        assert_eq!(s[1].network, [net("token_endpoint")]);
+        assert_eq!(s[2].network, mf.network);
+        // The vault: each under its name, bound to its host only.
+        let got = |w: &str, host: &str| {
+            vault::value(e.d(), &remote::vault_name("notes", w), "mcp", host).unwrap()
+        };
+        let access = got("access", "127.0.0.1").unwrap().expose().to_owned();
+        let refresh = got("refresh", "localhost").unwrap().expose().to_owned();
+        let client: Value =
+            serde_json::from_str(got("client", "localhost").unwrap().expose()).unwrap();
+        assert!(got("access", "localhost").is_none());
+        assert!(got("refresh", "127.0.0.1").is_none());
+        assert!(client["id"].as_str().unwrap().starts_with("client-"));
+        assert!(access.starts_with("at-") && refresh.starts_with("rt-"));
+        let token_req = first_line(&s[1]);
+        let verifier = token_req["code_verifier"].as_str().unwrap().to_owned();
+        let code = param(token_req["callback"].as_str().unwrap(), "code")
+            .unwrap()
+            .to_owned();
+        assert!(back.contains(&code));
+        // Where each is, and is not.
+        assert_eq!(s[1].input.matches(verifier.as_str()).count(), 1);
+        assert_eq!(s[1].input.matches(code.as_str()).count(), 1);
+        assert_eq!(s[2].input.matches(access.as_str()).count(), 1);
+        let secrets = [&access, &refresh, &verifier, &code];
+        for st in &s {
+            for x in secrets {
+                assert!(!holds_part(&st.command, x), "{} command", st.mode);
+                assert!(!holds_part(&st.env, x), "{} variables", st.mode);
+            }
+            assert!(
+                !st.command.contains("read -r"),
+                "nothing becomes a variable"
+            );
+        }
+        assert!(!holds_part(&s[0].input, &verifier));
+        let (note, _) = shown.borrow()[0].clone();
+        for x in secrets {
+            assert!(!holds_part(&said, x) && !holds_part(&note, x));
+            for f in walk(&e.d().data) {
+                let text = String::from_utf8_lossy(&fs::read(&f).unwrap_or_default()).into_owned();
+                assert!(!holds_part(&text, x), "{}", f.display());
+            }
+        }
+        // The action log: the sign-in, its server and hosts; no address, no state, no code.
+        let log =
+            fs::read_to_string(super::super::pending::state(e.d()).join("actions.jsonl")).unwrap();
+        let line = log.lines().find(|l| l.contains("mcp_login")).unwrap();
+        assert!(
+            line.contains("notes (hosts: 127.0.0.1, localhost)"),
+            "{line}"
+        );
+        assert!(!line.contains("authorize") && !line.contains("state") && !line.contains(&code));
+
+        // Again, the address pasted this time: the registration kept is used, and `sign-in`
+        // reaches no host (a request of it would fail).
+        let port: u16 = back["http://127.0.0.1:".len()..]
+            .split('/')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let before = starts.borrow().len();
+        let address = RefCell::new(String::new());
+        let mut show = |_: &str, a: &str| *address.borrow_mut() = a.to_owned();
+        let mut ask = |a: Asked| {
+            assert_eq!(a.0, "the address the browser stopped at");
+            Some(SecretValue::new(get(&address.borrow()).1.unwrap()))
+        };
+        let said = login_at(
+            &e.port,
+            "notes",
+            None,
+            Way::Pasted,
+            &mut Person {
+                show: &mut show,
+                ask: &mut ask,
+            },
+            (port, Duration::from_secs(5)),
+        )
+        .unwrap();
+        assert!(said.contains("is added and on"), "{said}");
+        let s = starts.borrow()[before..].to_vec();
+        assert_eq!(s[0].mode, "sign-in");
+        assert!(s[0].network.is_empty(), "{:?}", s[0].network);
+        assert_eq!(first_line(&s[0])["client"]["id"], client["id"]);
+        let again = got("access", "127.0.0.1").unwrap().expose().to_owned();
+        assert_ne!(again, access);
+
+        // Signed out: all three forgotten, off until the next sign-in.
+        let said = logout(e.d(), "notes").unwrap();
+        assert!(said.contains("signed out"), "{said}");
+        for (w, host) in [
+            ("access", "127.0.0.1"),
+            ("refresh", "localhost"),
+            ("client", "localhost"),
+        ] {
+            let name = remote::vault_name("notes", w);
+            assert_eq!(vault::lets(e.d(), &name, "mcp", host), Ok(false), "{w}");
+        }
+        assert_eq!(off(&e, "notes").as_deref(), Some(remote::NEEDS_SIGN_IN));
+        assert!(e.port.start("notes").is_err());
+    }
+
+    // S-70, with the repository's bridge and an authorization server that takes no registration:
+    // with no client the person hears how to give one; `--client <id>` (its secret typed in the
+    // box) is used instead of registering, and `sign-in` reaches no host. The pasted address of
+    // another sign-in (another state) is refused and its code never redeemed; the right one
+    // signs in, and the client's secret is on the bridge's input and in the vault only. An
+    // address to open that is not the approved authorization endpoint is refused before it is
+    // shown.
+    #[test]
+    fn the_persons_client_and_the_pasted_address_sign_in_and_another_state_is_refused() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-by-hand");
+        let id = srv.info["client"]["id"].as_str().unwrap().to_owned();
+        let secret = srv.info["client"]["secret"].as_str().unwrap().to_owned();
+        let mf = oauth_manifest(&e, &dir, "byhand", &srv.info);
+        add_remote(&e, &mf).unwrap();
+        let starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        let mut show = |_: &str, _: &str| panic!("nothing is shown");
+        let mut ask = |a: Asked| -> Option<SecretValue> { panic!("nothing is asked: {a:?}") };
+        let mut person = Person {
+            show: &mut show,
+            ask: &mut ask,
+        };
+        let err = login_at(
+            &e.port,
+            "byhand",
+            None,
+            Way::Listen,
+            &mut person,
+            (0, Duration::from_secs(5)),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("takes no registration")
+                && err.contains("--client <its id>")
+                && err.contains("http://127.0.0.1:47823/callback"),
+            "{err}"
+        );
+
+        let address = RefCell::new(String::new());
+        let pasted_state = RefCell::new("state=other");
+        let mut show = |_: &str, a: &str| *address.borrow_mut() = a.to_owned();
+        let mut ask = |a: Asked| {
+            if a.0 == format!("client {id}") {
+                return Some(SecretValue::new(secret.clone()));
+            }
+            let back = get(&address.borrow()).1.unwrap();
+            Some(SecretValue::new(
+                back.replace("state=", *pasted_state.borrow()),
+            ))
+        };
+        let mut person = Person {
+            show: &mut show,
+            ask: &mut ask,
+        };
+        let err = login_at(
+            &e.port,
+            "byhand",
+            Some(&id),
+            Way::Pasted,
+            &mut person,
+            (1, Duration::from_secs(5)),
+        )
+        .unwrap_err();
+        assert!(err.contains("its state is another"), "{err}");
+        assert!(starts.borrow().iter().all(|s| s.mode != "token"));
+        let access = remote::vault_name("byhand", "access");
+        assert_eq!(vault::lets(e.d(), &access, "mcp", "127.0.0.1"), Ok(false));
+
+        *pasted_state.borrow_mut() = "state=";
+        let said = login_at(
+            &e.port,
+            "byhand",
+            Some(&id),
+            Way::Pasted,
+            &mut person,
+            (1, Duration::from_secs(5)),
+        )
+        .unwrap();
+        assert!(said.contains("is added and on"), "{said}");
+        let s = starts.borrow().clone();
+        let signs: Vec<&Start> = s.iter().filter(|s| s.mode == "sign-in").collect();
+        assert!(signs.iter().all(|s| s.network.is_empty()));
+        let last = signs.last().unwrap();
+        assert_eq!(
+            first_line(last)["client"],
+            json!({"id": id, "secret": secret})
+        );
+        for st in &s {
+            assert!(!holds_part(&st.command, &secret) && !holds_part(&st.env, &secret));
+        }
+        let kept = vault::value(
+            e.d(),
+            &remote::vault_name("byhand", "client"),
+            "mcp",
+            "127.0.0.1",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(kept.expose()).unwrap(),
+            json!({"id": id, "secret": secret})
+        );
+        assert!(!holds_part(&said, &secret));
+        for f in walk(&e.d().data) {
+            let text = String::from_utf8_lossy(&fs::read(&f).unwrap_or_default()).into_owned();
+            assert!(!holds_part(&text, &secret), "{}", f.display());
+        }
+
+        // An address to open on another endpoint than the one approved: never shown.
+        let mut liar = oauth_manifest(&e, &dir, "liar", &srv.info);
+        liar.remote.as_mut().unwrap().oauth.as_mut().unwrap()["authorization_endpoint"] =
+            json!("http://127.0.0.1:1/authorize");
+        add_remote(&e, &liar).unwrap();
+        let tokens = starts.borrow().iter().filter(|s| s.mode == "token").count();
+        let mut show = |_: &str, _: &str| panic!("nothing is shown");
+        let mut ask =
+            |a: Asked| (a.0 == format!("client {id}")).then(|| SecretValue::new(secret.clone()));
+        let err = login_at(
+            &e.port,
+            "liar",
+            Some(&id),
+            Way::Listen,
+            &mut Person {
+                show: &mut show,
+                ask: &mut ask,
+            },
+            (0, Duration::from_secs(5)),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("not the authorization endpoint you approved"),
+            "{err}"
+        );
+        assert_eq!(
+            starts.borrow().iter().filter(|s| s.mode == "token").count(),
+            tokens
+        );
+        let access = remote::vault_name("liar", "access");
+        assert_eq!(vault::lets(e.d(), &access, "mcp", "127.0.0.1"), Ok(false));
+    }
+
+    // S-70, Ruling J, with the repository's bridge and its test server behind a fixed key:
+    // `/mcp login` asks for the key in the box and keeps it in place of the one the vault had;
+    // a wrong one leaves the server off saying how to give another, the right one turns it on,
+    // and `logout` forgets it.
+    #[test]
+    fn mcp_login_asks_for_a_fixed_key_again_and_logout_forgets_it() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "key");
+        let key = srv.info["key"].as_str().unwrap().to_owned();
+        let url = srv.info["url"].as_str().unwrap();
+        let header = RemoteAuth::Header {
+            name: "X-Api-Key".into(),
+        };
+        let mf = remote_manifest("hdr", url, header, 30);
+        add_remote(&e, &mf).unwrap();
+        assert_eq!(asked_for(&e, "hdr").len(), 1);
+        let _starts = launch(e.port.node.clone(), &dir, &Value::Null);
+        let typed = RefCell::new("wrong-key-0123456789abcdef".to_owned());
+        let mut show = |_: &str, _: &str| panic!("nothing is shown");
+        let mut ask = |a: Asked| {
+            assert_eq!((a.0, a.1), ("mcp-hdr-key", "mcp:127.0.0.1"));
+            Some(SecretValue::new(typed.borrow().clone()))
+        };
+        let mut person = Person {
+            show: &mut show,
+            ask: &mut ask,
+        };
+        let said = login(&e.port, "hdr", None, Way::Listen, &mut person).unwrap();
+        assert!(
+            said.contains("could not list the tools") && said.contains("/mcp login hdr"),
+            "{said}"
+        );
+        assert_eq!(off(&e, "hdr").as_deref(), Some(remote::KEY_FAILED));
+        assert!(
+            waiting_note(e.d(), "hdr")
+                .unwrap()
+                .contains("/mcp login hdr")
+        );
+        *typed.borrow_mut() = key.clone();
+        let said = login(&e.port, "hdr", None, Way::Listen, &mut person).unwrap();
+        assert!(said.contains("is added and on"), "{said}");
+        assert_eq!(off(&e, "hdr"), None);
+        assert!(!holds_part(&said, &key));
+        let said = logout(e.d(), "hdr").unwrap();
+        assert!(said.contains("forgot its key"), "{said}");
+        assert_eq!(
+            vault::lets(e.d(), "mcp-hdr-key", "mcp", "127.0.0.1"),
+            Ok(false)
+        );
+        assert_eq!(off(&e, "hdr").as_deref(), Some(remote::NEEDS_KEY));
+    }
+
+    // S-70: a vault that is locked or not running cannot tell whether a remote server's key or
+    // sign-in is there: nothing is added and nobody is asked (a key may be in it already) until
+    // it can; then the same approval adds it, off, asking for the key it lacks.
+    #[test]
+    fn a_remote_server_is_not_added_while_the_vault_cannot_tell() {
+        let Some(e) = env() else { return };
+        let keyed = remote_manifest(
+            "keyed",
+            "https://keyed.example.com/mcp",
+            RemoteAuth::Header {
+                name: "Authorization".into(),
+            },
+            30,
+        );
+        let signs = remote_manifest(
+            "signs",
+            "https://signs.example.com/mcp",
+            RemoteAuth::Oauth,
+            30,
+        );
+        for (mf, what) in [(&keyed, "key"), (&signs, "sign-in")] {
+            let err = add_remote(&e, mf).unwrap_err();
+            assert!(
+                err.contains(&format!("cannot tell whether its {what} is in the vault"))
+                    && err.contains("not running")
+                    && err.contains("approve it again"),
+                "{err}"
+            );
+            assert!(m::current_manifest(&e.root(), &mf.name).is_none());
+            assert!(asked_for(&e, &mf.name).is_empty());
+        }
+        vault_up(&e);
+        let said = add_remote(&e, &keyed).unwrap();
+        assert!(said.contains(remote::NEEDS_KEY), "{said}");
+        assert_eq!(asked_for(&e, "keyed").len(), 1);
+    }
+
+    // S-70: the redirect is Clio's fixed address; a port that is taken offers the pasted way
+    // before anything starts; the listener takes only `GET /callback` to 127.0.0.1:<port> with
+    // exactly the sign-in's state, and the pasted address only the redirect with it; nobody
+    // coming back ends the wait.
+    #[test]
+    fn the_redirect_is_fixed_and_only_the_redirect_with_its_state_counts() {
+        assert_eq!(
+            redirect_url(REDIRECT_PORT),
+            "http://127.0.0.1:47823/callback"
+        );
+        assert_eq!(WAIT, Duration::from_secs(300));
+        let held = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p = held.local_addr().unwrap().port();
+        let err = bind("notes", p).unwrap_err();
+        assert!(
+            err.contains("is taken") && err.contains("/mcp login notes --paste"),
+            "{err}"
+        );
+        let req = |line: &str, host: &str| format!("{line}\r\nHost: {host}\r\nAccept: */*\r\n\r\n");
+        let h = format!("127.0.0.1:{p}");
+        assert_eq!(
+            callback_query(&req("GET /callback?code=c&state=s HTTP/1.1", &h), p),
+            Some("code=c&state=s")
+        );
+        let local = format!("localhost:{p}");
+        for (line, host) in [
+            ("POST /callback?code=c&state=s HTTP/1.1", h.as_str()),
+            ("GET /elsewhere?code=c&state=s HTTP/1.1", &h),
+            ("GET /callback HTTP/1.1", &h),
+            ("GET /callback?code=c&state=s HTTP/1.1", "evil.example.com"),
+            ("GET /callback?code=c&state=s HTTP/1.1", &local),
+        ] {
+            assert_eq!(callback_query(&req(line, host), p), None, "{line} {host}");
+        }
+        assert_eq!(param("state=a&code=c", "state"), Some("a"));
+        assert_eq!(param("state=a&code=c&state=b", "state"), None);
+        assert_eq!(param("code=c", "state"), None);
+        let r = redirect_url(REDIRECT_PORT);
+        let v = SecretValue::new(format!(" {r}?code=c&state=s#x\n"));
+        assert_eq!(pasted(&v, &r, "s").unwrap().expose(), "code=c&state=s");
+        for bad in [
+            format!("{r}?code=c&state=t"),
+            format!("{r}?code=c&state=s&state=t"),
+            format!("{r}?code=c"),
+            "http://127.0.0.1:9/callback?code=c&state=s".to_owned(),
+            "code=c&state=s".to_owned(),
+        ] {
+            assert!(
+                pasted(&SecretValue::new(bad.clone()), &r, "s").is_err(),
+                "{bad}"
+            );
+        }
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p = l.local_addr().unwrap().port();
+        let t0 = Instant::now();
+        let err = listen(&l, ("notes", p), "s", Duration::from_millis(300)).unwrap_err();
+        assert!(
+            err.contains("did not come back") && err.contains("/mcp login notes"),
+            "{err}"
+        );
+        assert!(t0.elapsed() < Duration::from_secs(30));
+    }
+
+    // S-70, Ruling I, with bwrap: with no seam a sign-in starts the installed bridge (the fake
+    // npm's packages, which hold no code) as `sign-in` in its jail, and a refresh as `token`:
+    // each start fails there, the person hears Clio's words, the bridge's own are in the
+    // server's log, and nothing is stored.
+    #[test]
+    fn a_sign_in_and_a_token_start_the_installed_bridge_in_its_jail() {
+        let Some(e) = bridge_env() else { return };
+        vault_up(&e);
+        let mf = remote_manifest(
+            "jailed",
+            "https://jailed.example.com/mcp",
+            RemoteAuth::Oauth,
+            30,
+        );
+        add_remote(&e, &mf).unwrap();
+        let mut show = |_: &str, _: &str| panic!("nothing is shown");
+        let mut ask = |a: Asked| -> Option<SecretValue> { panic!("nothing is asked: {a:?}") };
+        let err = login_at(
+            &e.port,
+            "jailed",
+            None,
+            Way::Pasted,
+            &mut Person {
+                show: &mut show,
+                ask: &mut ask,
+            },
+            (REDIRECT_PORT, Duration::from_secs(5)),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("Clio's bridge failed signing in to «jailed»"),
+            "{err}"
+        );
+        assert_eq!(npm_cis(&e), 1);
+        let req = json!({"url": "https://jailed.example.com/mcp", "oauth": {}, "client": {"id": "c"},
+            "refresh_token": "rt-not-a-real-one-0123456789"});
+        let err = bridge(
+            &e.port,
+            "jailed",
+            "token",
+            &req,
+            &["auth.example.com".into()],
+            "auth.example.com",
+        )
+        .unwrap_err();
+        assert!(err.contains("nothing was stored"), "{err}");
+        let log = fs::read_to_string(e.root().join("logs/jailed.json")).unwrap();
+        assert!(
+            log.contains("\"sign-in\"") && log.contains("\"token\""),
+            "{log}"
+        );
+        assert!(!log.contains("rt-not-a-real-one"));
+        let access = remote::vault_name("jailed", "access");
+        assert_eq!(
+            vault::lets(e.d(), &access, "mcp", "jailed.example.com"),
+            Ok(false)
+        );
+    }
+}

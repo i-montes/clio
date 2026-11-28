@@ -167,6 +167,33 @@ fn bad_names_destinations_and_reasons_are_refused_before_the_vault_is_asked() {
     }
 }
 
+// S-70: an MCP server's key and tokens (`mcp-<server>-key|access|refresh|client`) are the
+// person's to give with `/mcp login`: the model cannot ask for one under that name, whatever the
+// destination, and nothing is set aside.
+#[test]
+fn the_model_cannot_ask_for_an_mcp_servers_key_or_tokens() {
+    let e = env();
+    serve(&e, true);
+    for (name, dest) in [
+        ("mcp-notes-access", "mcp:notes.example.com"),
+        ("mcp-notes-refresh", "http_fetch:auth.example.com"),
+        ("mcp-notes-client", "mcp:auth.example.com"),
+        ("mcp-keyed-key", "mcp:keyed.example.com"),
+    ] {
+        let r = ask(
+            &e,
+            "s1",
+            json!({"name": name, "destination": dest, "why": "to sign in"}),
+        );
+        assert!(
+            !r.ok && r.content.contains("/mcp login"),
+            "{name}: {}",
+            r.content
+        );
+    }
+    assert!(pending::list(&e.state).is_empty());
+}
+
 #[test]
 fn a_stopped_or_locked_vault_and_a_name_it_has_are_refused_at_request_time() {
     let e = env();

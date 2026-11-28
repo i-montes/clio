@@ -76,9 +76,37 @@ pub const SEES: &str = "The server sees what each tool call sends it.";
 pub const APPROVING: &str = "Approving adds it: Clio lists its tools (once you have signed in or typed its key, when it needs one), and a tool that may change something asks you before each call.";
 
 /// Why an approved remote server is off while the vault lacks what it signs in with: its record's
-/// reason, as `/mcp` and the model read it. Nothing starts until it is there.
-pub const NEEDS_KEY: &str = "needs its key";
-pub const NEEDS_SIGN_IN: &str = "needs sign-in";
+/// reason, as `/mcp` and the model read it. Nothing starts until it is there; `/mcp login` (the
+/// person's) is the way, also after a key request was declined or expired.
+pub const NEEDS_KEY: &str = "needs its key (/mcp login gives it)";
+pub const NEEDS_SIGN_IN: &str = "needs sign-in (/mcp login)";
+/// Why it is off when the bridge could not list its tools with the credential the person gave
+/// (kept in the vault): `/mcp login` gives another.
+pub const KEY_FAILED: &str = "off: Clio could not list its tools with its key (/mcp logs says why; /mcp login gives it again)";
+pub const SIGN_IN_FAILED: &str = "off: Clio could not list its tools after the sign-in (/mcp logs says why; /mcp login signs in again)";
+
+/// What a remote server off for `off` waits for from the person (`NEEDS_SIGN_IN` or `NEEDS_KEY`),
+/// which only `/mcp login` gives; `None`: something else.
+pub fn waits(off: &str) -> Option<&'static str> {
+    match off {
+        NEEDS_SIGN_IN | SIGN_IN_FAILED => Some(NEEDS_SIGN_IN),
+        NEEDS_KEY | KEY_FAILED => Some(NEEDS_KEY),
+        _ => None,
+    }
+}
+
+/// The model's fixed words for a call of remote server `server`, off for `off`, that waits for the
+/// person (`waits`): nothing of the server's, no address, no code.
+pub fn waits_line(server: &str, off: &str) -> Option<String> {
+    Some(match waits(off)? {
+        NEEDS_SIGN_IN => format!(
+            "«{server}» needs the person to sign in, which only they can do: they sign in with `/mcp login {server}` (Clio tells them when this turn ends). Do not ask them for an address, a code or a token; go on without it."
+        ),
+        _ => format!(
+            "«{server}» needs its key, which only the person types: they give it with `/mcp login {server}` (Clio tells them when this turn ends). Do not ask them for it; go on without it."
+        ),
+    })
+}
 
 /// The vault's name of what server `name` signs in with: `mcp-<name>-<what>` (`key` and `access`,
 /// bound to `mcp:<its address's host>`; `refresh` and `client`, to `mcp:<its token endpoint's

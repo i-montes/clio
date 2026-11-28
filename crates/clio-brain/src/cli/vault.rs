@@ -512,12 +512,70 @@ pub fn has_model_key(dirs: &Dirs, c: &Connector) -> bool {
 
 /// Whether the running, open vault lets `tool` send secret `name` to `host`.
 pub fn allows(dirs: &Dirs, name: &str, tool: &str, host: &str) -> bool {
-    paths(dirs).is_ok_and(|p| {
-        VaultClient::new(&p.gateway)
-            .with_timeout(Duration::from_secs(2))
-            .check(name, tool, Some(host), "")
-            .is_ok()
-    })
+    lets(dirs, name, tool, host).unwrap_or(false)
+}
+
+/// `allows`, telling a vault that cannot answer (locked, not running: why, in Clio's words) from
+/// one that answers no (no such secret, or not for that host).
+pub fn lets(dirs: &Dirs, name: &str, tool: &str, host: &str) -> Res<bool> {
+    let p = paths(dirs).map_err(|_| "the vault is not running".to_owned())?;
+    match VaultClient::new(&p.gateway)
+        .with_timeout(Duration::from_secs(2))
+        .check(name, tool, Some(host), "")
+    {
+        Ok(()) => Ok(true),
+        Err(VaultError::Locked) => Err("the vault is locked".into()),
+        Err(VaultError::Io(_)) => Err("the vault is not running".into()),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The value of secret `name` as the vault gives it to `tool` for `host` (the person's own `clio`,
+/// on the gateway's socket); `None` when it has none for that host.
+pub fn value(dirs: &Dirs, name: &str, tool: &str, host: &str) -> Res<Option<SecretValue>> {
+    let p = paths(dirs).map_err(|_| "the vault is not running".to_owned())?;
+    match VaultClient::new(&p.gateway)
+        .with_timeout(Duration::from_secs(5))
+        .resolve(name, tool, host, "")
+    {
+        Ok(v) => Ok(Some(v)),
+        Err(VaultError::Locked) => Err("the vault is locked: clio vault start".into()),
+        Err(VaultError::Io(_)) => Err("the vault is not running: clio vault start".into()),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Forgets secret `name` the vault's own way (`clio vault revoke`, from this process): it is never
+/// given again. Whether there was one.
+pub fn forget(dirs: &Dirs, name: &str) -> Res<bool> {
+    let c = VaultClient::new(&paths(dirs)?.person).with_timeout(Duration::from_secs(10));
+    let r = c
+        .call(&Request::Revoke { name: name.into() })
+        .map_err(|_| "the vault is not running: clio vault start".to_owned())?;
+    match r.error.as_deref() {
+        None if r.ok => Ok(true),
+        Some("NotFound") => Ok(false),
+        Some("Locked") => Err("the vault is locked: clio vault start".into()),
+        _ => Err(format!("the vault did not forget {name}")),
+    }
+}
+
+/// Puts `value` in the vault as `name`, for `dest` only, in place of one of that name: the old one
+/// is forgotten first (`forget`), then the new one stored from this process (`put`'s way, on the
+/// person's socket). For the names that are Clio's own (`mcp-<server>-...`), never a model's.
+pub fn replace(dirs: &Dirs, name: &str, dest: &str, value: &SecretValue) -> Res<()> {
+    let d = Dest::parse(dest).ok_or_else(|| format!("{dest} is not TOOL:DOMAIN"))?;
+    forget(dirs, name)?;
+    VaultClient::new(&paths(dirs)?.person)
+        .with_timeout(Duration::from_secs(10))
+        .put(name, value, Kind::ApiKey, vec![d])
+        .map_err(|e| match e {
+            VaultError::Locked => "the vault is locked: clio vault start".into(),
+            VaultError::InvalidValue => {
+                "that is too short to be a secret: nothing was stored".into()
+            }
+            other => format!("the vault did not store it: {other}"),
+        })
 }
 
 pub fn run(dirs: &Dirs, mut args: Vec<String>) -> Res<()> {

@@ -1297,7 +1297,8 @@ pub fn confirm_ask(d: &Dirs, name: &str) -> Res<super::tui::app::Confirm> {
     Ok(c)
 }
 
-/// `clio mcp [list|show|on|off|confirm|allow|ask|remove|logs]`. The person's: never the model's.
+/// `clio mcp [list|show|on|off|confirm|allow|ask|remove|logs|login|logout]`. The person's: never
+/// the model's.
 pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
     let w: Vec<&str> = args.iter().map(String::as_str).collect();
     let yes = w.contains(&"--yes");
@@ -1335,6 +1336,8 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             return Ok(());
         }
         ["add", n] => return add_cmd(d, n, yes),
+        ["login", rest @ ..] => return super::mcp_login::cli(d, rest),
+        ["logout", n] => super::mcp_login::logout(d, n)?,
         ["logs", n] => {
             print(logs_lines(d, n)?);
             return Ok(());
@@ -1643,7 +1646,7 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
     Ok(())
 }
 
-pub const FOOT: &str = "/mcp show|on|off|confirm|remove|logs <name> · show <name> --schema · allow|ask <name> <tool> · add <url> <name> · clio mcp add [<name>]";
+pub const FOOT: &str = "/mcp show|on|off|confirm|remove|logs|login|logout <name> · show <name> --schema · allow|ask <name> <tool> · add <url> <name> · login <name> --paste|--client <id> · clio mcp add [<name>]";
 
 /// How a remote server is added by the person.
 const ADD_URL: &str = "add <url> <name> [--header <header> | --key-in-url]: a remote server by its https address (a key is typed after approving: the header it goes in, or {key} in the address)";
@@ -1726,6 +1729,7 @@ pub fn chat_command(d: &Dirs, args: &str) -> Res<super::tui::commands::Modal> {
                 ["ask", n, t] => set_mode(d, n, t, Mode::Ask)?,
                 ["confirm", n, shown, "--yes"] => confirm(d, n, shown)?,
                 ["remove", n, "--yes"] => remove(d, n)?,
+                ["logout", n] => super::mcp_login::logout(d, n)?,
                 _ => return Err(format!("/mcp: unknown {verb:?}; {FOOT}")),
             };
             let mut l: Vec<String> = sanitize::multiline(&done)
@@ -1881,7 +1885,7 @@ pub fn proposal_rows(p: &Pending) -> Option<Vec<String>> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
     use std::time::Instant;
@@ -2015,16 +2019,16 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         }
     }
 
-    struct Env {
-        t: TempDir,
-        port: Arc<Port>,
+    pub(crate) struct Env {
+        pub(crate) t: TempDir,
+        pub(crate) port: Arc<Port>,
     }
 
     impl Env {
-        fn d(&self) -> &Dirs {
+        pub(crate) fn d(&self) -> &Dirs {
             &self.port.dirs
         }
-        fn root(&self) -> PathBuf {
+        pub(crate) fn root(&self) -> PathBuf {
             root(self.d())
         }
         /// What the fake npm does next: the server's mode, and more.
@@ -2036,7 +2040,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             }
             fs::write(self.t.path().join("npm/bin/config.json"), c.to_string()).unwrap();
         }
-        fn argv(&self) -> Vec<Vec<String>> {
+        pub(crate) fn argv(&self) -> Vec<Vec<String>> {
             fs::read_to_string(self.root().join("npm-cache/argv.log"))
                 .unwrap_or_default()
                 .lines()
@@ -2044,7 +2048,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 .collect()
         }
         /// A host-mode tool host with this port, as a chat's.
-        fn host(&self) -> ToolHost {
+        pub(crate) fn host(&self) -> ToolHost {
             let d = self.d();
             let mut c = Config::new(
                 &d.home,
@@ -2065,7 +2069,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         }
     }
 
-    fn env() -> Option<Env> {
+    pub(crate) fn env() -> Option<Env> {
         let (jail, node) = jail()?;
         let t = tmp();
         let r = t.path();
@@ -2466,7 +2470,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         assert!(!all.contains(KEY));
     }
 
-    fn walk(d: &Path) -> Vec<PathBuf> {
+    pub(crate) fn walk(d: &Path) -> Vec<PathBuf> {
         let mut out = vec![];
         for e in fs::read_dir(d).into_iter().flatten().flatten() {
             let p = e.path();
@@ -3108,7 +3112,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     }
 
     /// `env()`, when its Node is one the bridge runs on (22.21 or newer).
-    fn bridge_env() -> Option<Env> {
+    pub(crate) fn bridge_env() -> Option<Env> {
         let e = env()?;
         let v = clio_brain::pi::install::node_version(&e.port.node).unwrap();
         if v < mcp_bridge::MIN_NODE {
@@ -3123,7 +3127,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     }
 
     /// The `npm ci` runs so far.
-    fn npm_cis(e: &Env) -> usize {
+    pub(crate) fn npm_cis(e: &Env) -> usize {
         e.argv().iter().filter(|a| a[0] == "ci").count()
     }
 
@@ -3302,7 +3306,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
 
     /// Node 22.21+ and the repository's bridge with its packages (`cd mcp/bridge && npm ci
     /// --ignore-scripts`): its folder, or SKIPPED (a failure under `CLIO_REQUIRE_PI=1`).
-    fn repo_bridge(e: &Env) -> Option<PathBuf> {
+    pub(crate) fn repo_bridge(e: &Env) -> Option<PathBuf> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mcp/bridge");
         let v = clio_brain::pi::install::node_version(&e.port.node).unwrap();
         let why = if v < mcp_bridge::MIN_NODE {
@@ -3322,9 +3326,9 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
 
     /// A test server of `mcp/bridge/test/servers.mjs` (`test/fixture.mjs <kind>`), up while this
     /// lives; `info` is the line it printed (`url`, and `key` or `issuer`).
-    struct Fixture {
+    pub(crate) struct Fixture {
         child: std::process::Child,
-        info: Value,
+        pub(crate) info: Value,
     }
 
     impl Drop for Fixture {
@@ -3334,7 +3338,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         }
     }
 
-    fn fixture(node: &Path, dir: &Path, kind: &str) -> Fixture {
+    pub(crate) fn fixture(node: &Path, dir: &Path, kind: &str) -> Fixture {
         use std::io::BufRead;
         use std::process::{Command, Stdio};
         let mut child = Command::new(node)
@@ -3374,7 +3378,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     /// The repository's bridge run by `node`, outside the jail: a jail never reaches the test
     /// servers on this machine's loopback.
     /// With `proxy` (a fixture's): every request goes through it, as through Clio's proxy.
-    fn real_bridge(
+    pub(crate) fn real_bridge(
         node: PathBuf,
         dir: &Path,
         proxy: &Value,
@@ -3636,7 +3640,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
 
     /// A vault on this test's sockets (unlocked, empty): the gateway the jail's runner reads
     /// from, and the person's socket the secret box stores through.
-    fn vault_up(e: &Env) {
+    pub(crate) fn vault_up(e: &Env) {
         let rt = e.d().runtime.clone().unwrap();
         let (v, _) =
             Vault::init(None, "correct horse battery staple", Arc::new(SystemClock)).unwrap();
@@ -3652,7 +3656,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     /// A remote server's manifest with its address stored as it is (a test server on loopback:
     /// the proposal's address rule is not a stored manifest's, Ruling B), a call limit of
     /// `seconds`.
-    fn remote_manifest(
+    pub(crate) fn remote_manifest(
         name: &str,
         url: &str,
         auth: m::remote::RemoteAuth,
@@ -3688,7 +3692,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
 
     /// `mf` set aside as a remote proposal of session `s` would be, and approved by the person:
     /// what they are told (`after_install` included).
-    fn add_remote(e: &Env, mf: &Manifest) -> Res<String> {
+    pub(crate) fn add_remote(e: &Env, mf: &Manifest) -> Res<String> {
         let st = super::super::pending::state(e.d());
         let manifest = m::compose(mf);
         let args = json!({"catalog": null, "name": mf.name, "description": mf.description,
@@ -3704,7 +3708,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     }
 
     /// The secret requests waiting for server `name`.
-    fn asked_for(e: &Env, name: &str) -> Vec<Pending> {
+    pub(crate) fn asked_for(e: &Env, name: &str) -> Vec<Pending> {
         clio_toolhost::pending::list(&super::super::pending::state(e.d()))
             .into_iter()
             .filter(|p| {
@@ -3767,13 +3771,13 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     }
 
     /// Whether `hay` holds any 8 characters in a row of `key`.
-    fn holds_part(hay: &str, key: &str) -> bool {
+    pub(crate) fn holds_part(hay: &str, key: &str) -> bool {
         key.as_bytes()
             .windows(8)
             .any(|w| hay.contains(std::str::from_utf8(w).unwrap()))
     }
 
-    fn mcp_call(server: &str, tool: &str, arguments: Value) -> Request {
+    pub(crate) fn mcp_call(server: &str, tool: &str, arguments: Value) -> Request {
         Request {
             id: "i".into(),
             tool: "mcp_call".into(),

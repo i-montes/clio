@@ -1122,3 +1122,13 @@ fn mouse_on_and_off() {
         "{s}"
     );
 }
+
+// S-70: `/mcp login` runs on a worker of its own (it may wait minutes for the browser, and the
+// chat never freezes); `/mcp logout` is one of `/mcp`'s quick ones.
+#[test]
+fn mcp_login_goes_to_a_worker_and_logout_to_the_mcp_box() {
+    let (_, cmds) = run(open(), "/mcp login notes --paste");
+    assert_eq!(cmds, vec![Cmd::McpLogin("login notes --paste".into())]);
+    let (_, cmds) = run(open(), "/mcp logout notes");
+    assert_eq!(cmds, vec![Cmd::Mcp("logout notes".into())]);
+}

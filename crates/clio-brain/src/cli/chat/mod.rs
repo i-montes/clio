@@ -180,6 +180,11 @@ pub trait Session: Send + Sync {
     fn granted_news(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The remote MCP servers the last turn called that wait for the person's sign-in or key
+    /// (`/mcp login`): one note each, for the person's screen only.
+    fn sign_in_news(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// A permission window that ended (`w`, with `acts`): its record goes with the next turn Clio
     /// starts by herself, as data, with her request to sum it up for the person, if this
     /// conversation may tell it (`pending::may_tell`). Whether it was queued.

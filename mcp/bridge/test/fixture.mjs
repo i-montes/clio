@@ -5,19 +5,26 @@
 //   key              the same behind KEY (a bearer token, an X-Api-Key header or a `key` parameter)
 //   oauth            the same behind OAuth, its authorization server on the same host (127.0.0.1)
 //   oauth-elsewhere  the same, its authorization server calling itself `auth.example.com`
+//   oauth-localhost  the same, its authorization server calling itself `localhost` (another
+//                    host, and one the SDK sends tokens to over http)
+//   oauth-by-hand    the same as oauth, its authorization server taking no registration but a
+//                    client registered by hand ({"client": {"id", "secret"}} in the line)
 // `proxy` is an HTTP proxy that tunnels every CONNECT to the same port on 127.0.0.1: a bridge
-// started with NODE_USE_ENV_PROXY=1 and HTTP_PROXY=<proxy> reaches `auth.example.com` there.
+// started with NODE_USE_ENV_PROXY=1 and HTTP_PROXY=<proxy> reaches `auth.example.com` (or
+// `localhost`) there.
 import http from 'node:http';
 import net from 'node:net';
 import { KEY, startAs, startMcp } from './servers.mjs';
 
 const kind = process.argv[2];
-const gate = { open: 'open', key: 'key', oauth: 'oauth', 'oauth-elsewhere': 'oauth' }[kind];
+const gate = { open: 'open', key: 'key', oauth: 'oauth', 'oauth-elsewhere': 'oauth', 'oauth-localhost': 'oauth', 'oauth-by-hand': 'oauth' }[kind];
 if (!gate) {
   process.stderr.write(`unknown kind ${kind}\n`);
   process.exit(2);
 }
-const as = gate === 'oauth' ? await startAs({ host: kind === 'oauth' ? '127.0.0.1' : 'auth.example.com' }) : undefined;
+const byHand = kind === 'oauth-by-hand' ? { id: 'client-by-hand', secret: 'cs-by-hand-0123456789abcdef' } : undefined;
+const host = { 'oauth-elsewhere': 'auth.example.com', 'oauth-localhost': 'localhost' }[kind] ?? '127.0.0.1';
+const as = gate === 'oauth' ? await startAs({ host, registration: !byHand, byHand }) : undefined;
 const s = await startMcp({ era: 'modern', gate, as });
 // Undici's proxy agent tunnels every request, http too, with CONNECT.
 const proxy = http.createServer((req, res) => res.writeHead(405).end());
@@ -32,6 +39,6 @@ proxy.on('connect', (req, sock, head) => {
   sock.on('error', () => up.destroy());
 });
 await new Promise((ok) => proxy.listen(0, '127.0.0.1', ok));
-const info = { url: s.url, proxy: `http://127.0.0.1:${proxy.address().port}`, ...(gate === 'key' && { key: KEY }), ...(as && { issuer: as.issuer }) };
+const info = { url: s.url, proxy: `http://127.0.0.1:${proxy.address().port}`, ...(gate === 'key' && { key: KEY }), ...(as && { issuer: as.issuer }), ...(byHand && { client: byHand }) };
 process.stdout.write(`${JSON.stringify(info)}\n`);
 process.stdin.on('end', () => process.exit(0)).resume();

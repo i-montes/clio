@@ -163,11 +163,13 @@ export async function startRedirect(to) {
  * A small authorization server: metadata, Dynamic Client Registration (unless `registration` is
  * false), authorize (answers at once with a redirect carrying `code`, `state` and `iss`) and a
  * token endpoint with PKCE and refresh. `s256: false` offers only `plain`. `host` is the name it
- * calls itself by (`localhost`: another host than the MCP servers' `127.0.0.1`). `hits` lists
- * every request's method and path.
+ * calls itself by (`localhost`: another host than the MCP servers' `127.0.0.1`). `byHand`
+ * (`{id, secret}`) is a client the person registered there themselves, for any loopback
+ * `http://127.0.0.1:<port>/callback`. `hits` lists every request's method and path.
  */
-export async function startAs({ s256 = true, registration = true, host = '127.0.0.1' } = {}) {
+export async function startAs({ s256 = true, registration = true, host = '127.0.0.1', byHand } = {}) {
   const clients = new Map();
+  if (byHand) clients.set(byHand.id, { byHand: true, redirect_uris: [] });
   const codes = new Map();
   const refresh = new Set();
   const tokens = new Set();
@@ -199,7 +201,9 @@ export async function startAs({ s256 = true, registration = true, host = '127.0.
     if (req.method === 'GET' && url.pathname === '/authorize') {
       const q = url.searchParams;
       const client = clients.get(q.get('client_id'));
-      if (!client || !client.redirect_uris.includes(q.get('redirect_uri')) || q.get('code_challenge_method') !== 'S256') {
+      const loopback = /^http:\/\/127\.0\.0\.1:\d+\/callback$/.test(q.get('redirect_uri') ?? '');
+      const redirectOk = client?.byHand ? loopback : client?.redirect_uris.includes(q.get('redirect_uri'));
+      if (!client || !redirectOk || q.get('code_challenge_method') !== 'S256') {
         return json(res, 400, { error: 'invalid_request' });
       }
       const code = randomBytes(12).toString('hex');

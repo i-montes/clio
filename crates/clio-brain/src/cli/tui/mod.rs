@@ -237,6 +237,7 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
         closing: Arc::default(),
         answered: AtomicBool::new(false),
         quick: Arc::default(),
+        logins: Arc::default(),
     };
     let cwd = std::env::current_dir()
         .map(|p| p.display().to_string())
@@ -514,6 +515,8 @@ struct Ctx {
     /// Answers that only write (a block, a skill, a service, a secret) still at work: quitting
     /// waits for them, so none is left claimed and half done.
     quick: Arc<AtomicUsize>,
+    /// The sign-ins (`/mcp login`) waiting for the person's answer in a secret box, by its id.
+    logins: super::mcp_login::Replies,
 }
 
 /// One quick answer at work, counted in `Ctx::quick` until dropped (a panic too).
@@ -1402,6 +1405,10 @@ impl Ctx {
                         let result = session
                             .run_prompt(&text, &cancel, &mut forward)
                             .map_err(|e| e.to_string());
+                        // A remote server the turn called waits for the person's sign-in.
+                        for n in session.sign_in_news() {
+                            let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
+                        }
                         // What the turn changed, before it settles: the judge's review asks.
                         if let Some(w) = session.last_work() {
                             let _ = tx.send(Input::Bg(Bg::TurnWork(Box::new(w))));
@@ -1524,6 +1531,17 @@ impl Ctx {
                     },
                     |r| Bg::GrantSaid(r.and_then(|x| x)),
                 );
+            }
+            // A sign-in's box: its answer goes to the sign-in, on its worker, and nowhere else.
+            Cmd::ChatSecret { id, value, .. } if id.starts_with(super::mcp_login::ASK_ID) => {
+                let reply = self.logins.lock().ok().and_then(|mut l| l.remove(&id));
+                if let Some(r) = reply {
+                    let v = value.map(|b| {
+                        Arc::try_unwrap(b.0)
+                            .unwrap_or_else(|a| clio_vault::SecretValue::new(a.expose().to_owned()))
+                    });
+                    let _ = r.send(v);
+                }
             }
             Cmd::ChatSecret { id, name, value } => {
                 let yes = value.is_some();
@@ -1651,6 +1669,29 @@ impl Ctx {
                 move |d, _| super::mcp_servers::confirm_ask(d, &name),
                 |r| Bg::Confirm(r.and_then(|x| x).map(Box::new)),
             ),
+            // The address to open goes to the chat's notes (the person's screen), never to Pi.
+            Cmd::McpLogin(args) => {
+                let logins = self.logins.clone();
+                self.spawn(
+                    move |d, tx| {
+                        let note = |n: String| {
+                            let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
+                        };
+                        let ask = |id: &str, (what, dest, why): super::mcp_login::Asked| {
+                            let (r, waits) = std::sync::mpsc::channel();
+                            logins.lock().ok()?.insert(id.to_owned(), r);
+                            let ask = (what.to_owned(), dest.to_owned(), why.to_owned());
+                            let _ = tx.send(Input::Bg(Bg::ChatSecrets(
+                                vec![(id.to_owned(), ask)],
+                                false,
+                            )));
+                            Some(waits)
+                        };
+                        super::mcp_login::chat(d, &args, &note, &ask)
+                    },
+                    |r| Bg::Granted(r.and_then(|x| x)),
+                );
+            }
             Cmd::ReviewStop => {
                 if let Ok(c) = self.review_cancel.lock() {
                     c.cancel();

@@ -234,6 +234,9 @@ pub enum Cmd {
     Mcp(String),
     /// `/mcp confirm <name>`: its tools are read, then asked about (`Action::ConfirmMcp`).
     McpConfirm(String),
+    /// `/mcp login ...`: the person signs in to a remote server, on a worker (it may wait for the
+    /// browser for minutes); its boxes are the secret box (`mcp_login::ASK_ID`).
+    McpLogin(String),
     /// `/review stop`.
     ReviewStop,
     /// The automatic turn that gives a review's findings to the model (as data), and the

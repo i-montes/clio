@@ -15,6 +15,7 @@ pub mod jev;
 pub mod manage;
 pub mod mcp;
 pub mod mcp_bridge;
+pub mod mcp_login;
 pub mod mcp_look;
 pub mod mcp_servers;
 pub mod memory;
