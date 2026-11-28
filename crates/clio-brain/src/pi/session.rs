@@ -76,8 +76,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@17";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@17.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@18";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@18.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@1";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@1.md");
@@ -923,12 +923,15 @@ mod tests {
     // person to do a step because of a permission; nothing else changed.
     #[test]
     fn the_host_prompt_only_changes_what_bypass_leaves_to_the_person() {
-        let was = std::fs::read_to_string(format!(
-            "{}/../../prompts/system/clio-host@16.md",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap();
-        let n: Vec<&str> = HOST_PROMPT.lines().collect();
+        let old = |f: &str| {
+            std::fs::read_to_string(format!(
+                "{}/../../prompts/system/{f}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap()
+        };
+        let (new, was) = (old("clio-host@17.md"), old("clio-host@16.md"));
+        let n: Vec<&str> = new.lines().collect();
         let w: Vec<&str> = was.lines().collect();
         assert_eq!(
             (n.len(), n[0], w[0]),
@@ -951,6 +954,35 @@ mod tests {
         assert!(
             !HOST_PROMPT.contains("bypass or not") && !HOST_PROMPT.contains("nor bypass writes")
         );
+    }
+
+    // `clio-host@18` is `@17` with the bash limit renamed and one rule added; nothing else changed.
+    #[test]
+    fn the_host_prompt_names_max_seconds_and_keeps_the_work_with_clio() {
+        let was = std::fs::read_to_string(format!(
+            "{}/../../prompts/system/clio-host@17.md",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let rule = "- Do the work yourself. Never tell the person to run a command, open a program or finish a step that you can do with your tools. When a tool fails, read the error and try another way inside these rules; if nothing works, say what failed and what you tried, and stop there. Only three things are the person's: an approval Clio asks them for, a secret only they can type, and what needs their hands on a device. Saying where something you started can be seen (an address to open) is not handing a step back.";
+        let mut n: Vec<&str> = HOST_PROMPT.lines().collect();
+        let w: Vec<&str> = was.lines().collect();
+        assert_eq!((n[0], w[0]), ("version: 18", "version: 17"));
+        let at = n
+            .iter()
+            .position(|l| *l == rule)
+            .expect("the rule, word for word");
+        assert!(n[at - 1].starts_with("- Ask the person only when the doubt is real"));
+        n.remove(at);
+        let changed: Vec<usize> = (1..n.len()).filter(|&j| n[j] != w[j]).collect();
+        assert_eq!((n.len(), changed.len()), (w.len(), 1), "{changed:?}");
+        assert_eq!(
+            n[changed[0]],
+            w[changed[0]]
+                .replace("a `timeout` (seconds)", "`max_seconds` (seconds)")
+                .replace("`timeout`", "`max_seconds`")
+        );
+        assert!(!HOST_PROMPT.contains("timeout"));
     }
 
     // S-68: `clio-agent@29` and `clio-host@13` are `@28` and `@12` with one line more in Skills,
