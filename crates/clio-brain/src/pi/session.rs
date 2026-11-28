@@ -623,7 +623,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 30\n"));
-        assert!(HOST_PROMPT.starts_with("version: 17\n"));
+        assert!(HOST_PROMPT.starts_with("version: 18\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
