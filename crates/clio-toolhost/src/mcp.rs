@@ -1580,7 +1580,13 @@ impl ToolHost {
             let Some(s) = load_state(&root, &n) else {
                 continue;
             };
-            out.push(format!("server «{n}» ({}@{}):", s.package, s.version));
+            // A remote server is its address (`State::package`), with no version.
+            let from = if s.version.is_empty() {
+                s.package.clone()
+            } else {
+                format!("{}@{}", s.package, s.version)
+            };
+            out.push(format!("server «{n}» ({from}):"));
             for t in &s.tools {
                 let mode = match (t.mode, t.flagged) {
                     (_, true) => "ask: it changed since the person confirmed it",

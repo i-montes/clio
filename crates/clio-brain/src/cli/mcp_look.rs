@@ -1,22 +1,42 @@
-//! `McpPort::look` (spec `2026-11-28-remote-mcp-design.md`, section 4; Ruling F): Clio's bridge
-//! started as `look`, with no credential, in a service's jail whose only hosts are the address's,
-//! then, when the server signs in at another host, once more with that host too, for its metadata
-//! only. A start's hosts are fixed before it starts, so the first start names that host and does
-//! not reach it. What the bridge prints is the server's (outside text): read up to a bound, never
-//! an instruction; its failures reach the model in Clio's fixed words, the bridge's own in the
+//! Clio's bridge to remote MCP servers, each start of it, and a remote server once approved (spec
+//! `2026-11-28-remote-mcp-design.md`, sections 2 and 4). Every start is `jailed`: Clio's installed
+//! bridge in a service's jail, reaching the hosts given only, a credential read from the vault as
+//! any server's secret (bound to `mcp:<host>`) and left raw on its input, never an argument or a
+//! variable.
+//!
+//! - `look` (`McpPort::look`; Ruling F): with no credential, in a jail whose only hosts are the
+//!   address's, then, when the server signs in at another host, once more with that host too, for
+//!   its metadata only. A start's hosts are fixed before it starts, so the first start names that
+//!   host and does not reach it.
+//! - `serve` (`McpPort::start`, and the probe): the server the pool talks to, reaching the
+//!   address's host only; the first line of its input is the `serve` request with the credential,
+//!   then the pool's messages. The credential is in the process's scrubber: a tool that says it
+//!   back has it struck out.
+//! - `install`: an approved remote server is registered and on once the bridge listed its tools
+//!   with its credential (`probe`); a probe that fails registers nothing. With no credential in
+//!   the vault it is registered off (`needs its key`, `needs sign-in`) and nothing starts; a fixed
+//!   key is asked for in the secret box (`ask_key`), and once the person typed it `key_given`
+//!   probes and turns it on.
+//!
+//! What the bridge prints is the server's (outside text): read up to a bound, never an
+//! instruction; its failures reach the model in Clio's fixed words, the bridge's own in the
 //! server's log.
 
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use clio_toolhost::mcp::{self as m, remote};
-use clio_toolhost::services::host_of;
+use clio_toolhost::mcp::remote::{self, Remote, RemoteAuth};
+use clio_toolhost::mcp::{self as m, Manifest, Mode, Proc, State, Tool};
+use clio_toolhost::pending::Pending;
+use clio_toolhost::services::{SecretUse, host_of};
 use serde_json::{Value, json};
 
-use super::mcp_servers::{Port, root};
+use super::home::Dirs;
+use super::mcp_servers::{Port, RUN_BUDGET_SECS, data_dir, probe_limit, root, set_on_by};
 use super::mkdir_private;
 use super::services::{Prepared, Spec, quote};
+use super::skills::{self, Kind};
 use super::tui::sanitize;
 
 /// One start's time.
@@ -137,59 +157,27 @@ fn once(
     })
 }
 
-/// One start of the bridge as `look` in a service's jail (`Port::spawn`'s Node flags and proxy
-/// variable), reaching `network` only, `request` on its input; its output read up to the pool's
-/// line limit.
+/// One start of the bridge as `look` (`jailed`), reaching `network` only, `request` on its input;
+/// its output read up to the pool's line limit.
 fn run(port: &Port, name: &str, request: &str, network: &[String]) -> Result<Ran, String> {
     #[cfg(test)]
     if let Some(r) = SEAM.with_borrow_mut(|s| s.as_mut().map(|f| f(network, request))) {
         return Ok(r);
     }
-    let root = root(&port.dirs);
-    let bridge = port.bridge().map_err(|e| {
-        m::log_event(&root, name, "bridge", "failed", &sanitize::line(&e));
-        format!("Clio's bridge to remote servers could not be put in place; see /mcp logs {name}")
-    })?;
-    let dir = bridge.parent().unwrap_or(Path::new("/")).to_path_buf();
-    let home = root.join("look").join(format!(
+    let home = root(&port.dirs).join("look").join(format!(
         "{name}-{}-{}",
         std::process::id(),
         LOOKS.fetch_add(1, Ordering::SeqCst)
     ));
     let _ = fs::remove_dir_all(&home);
-    mkdir_private(&home)?;
     let out = (|| {
-        let command = format!(
-            "exec {} --disable-wasm-trap-handler {} look",
-            quote(&port.node.display().to_string()),
-            quote(&bridge.display().to_string())
-        );
-        let mut shows = vec![dir.clone()];
-        shows.extend(port.windows()?);
-        let spec = Spec {
-            tool: "mcp",
-            name,
-            command: &command,
-            stdin: true,
-            cwd: dir.clone(),
-            home: home.clone(),
-            network,
-            secrets: &[],
-            reads: &[],
-            writes: &[],
-            own: vec![home.clone()],
-            shows,
-            env: vec![("NODE_USE_ENV_PROXY".into(), "1".into())],
-            cpu_percent: 100,
-            memory_mb: m::DEFAULT_LIMITS.memory_mb,
-            seconds: LOOK_SECS,
-        };
+        let limits = (100, m::DEFAULT_LIMITS.memory_mb, LOOK_SECS);
         let Prepared::Ready {
             mut job,
             mut input,
             proxy,
             ..
-        } = port.runner()?.prepare(&spec)?
+        } = jailed(port, name, "look", &home, network, &[], limits)?
         else {
             return Err("the bridge's jail could not be prepared".to_owned());
         };
@@ -207,4 +195,315 @@ fn run(port: &Port, name: &str, request: &str, network: &[String]) -> Result<Ran
         code: o.exit_code,
         timed_out: o.timed_out,
     })
+}
+
+/// Clio's installed bridge as `mode`, prepared in a service's jail (`Port::spawn`'s Node flags and
+/// proxy variable): `home` its own (made here), reaching `network` only, `secrets` from the vault
+/// as any server's (each bound to `mcp:<host>`, allowed to every host of the start) on its input,
+/// raw, never a variable; `(cpu_percent, memory_mb, seconds)`.
+fn jailed(
+    port: &Port,
+    name: &str,
+    mode: &str,
+    home: &Path,
+    network: &[String],
+    secrets: &[SecretUse],
+    (cpu_percent, memory_mb, seconds): (u32, u64, u64),
+) -> Result<Prepared, String> {
+    let root = root(&port.dirs);
+    let bridge = port.bridge().map_err(|e| {
+        m::log_event(&root, name, "bridge", "failed", &sanitize::line(&e));
+        format!("Clio's bridge to remote servers could not be put in place; see /mcp logs {name}")
+    })?;
+    let dir = bridge.parent().unwrap_or(Path::new("/")).to_path_buf();
+    mkdir_private(home)?;
+    let command = format!(
+        "exec {} --disable-wasm-trap-handler {} {mode}",
+        quote(&port.node.display().to_string()),
+        quote(&bridge.display().to_string())
+    );
+    let mut shows = vec![dir.clone()];
+    shows.extend(port.windows()?);
+    port.runner()?.prepare(&Spec {
+        tool: "mcp",
+        name,
+        command: &command,
+        stdin: true,
+        cwd: dir,
+        home: home.to_path_buf(),
+        network,
+        secrets,
+        export_secrets: false,
+        reads: &[],
+        writes: &[],
+        own: vec![home.to_path_buf()],
+        shows,
+        env: vec![("NODE_USE_ENV_PROXY".into(), "1".into())],
+        cpu_percent,
+        memory_mb,
+        seconds,
+    })
+}
+
+/// A start of the bridge as `serve`: what the jail would run, the hosts it reaches, and its first
+/// line, to the process.
+#[cfg(test)]
+type Serve = Box<dyn FnMut(&clio_node::ServiceRun, &[String], &[u8]) -> std::process::Child>;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the process of each `serve` start, instead of the jail's (the repository's bridge
+    /// against test servers on loopback). What the jail would run, and the first line, are the
+    /// production code's: only the launch is replaced.
+    pub static SERVE: std::cell::RefCell<Option<Serve>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Remote server `mf` started: Clio's bridge as `serve` in its jail (`jailed`), `home` its own,
+/// reaching its address's host only, with the limits it was approved with; its first input line
+/// the `serve` request, with the credential the vault gave (none with no sign-in), then the
+/// pool's messages. The credential is in the process's scrubber. With no credential the vault
+/// lets go to that host, it does not start: `needs its key` or `needs sign-in`.
+pub fn serve(port: &Port, mf: &Manifest, home: &Path) -> Result<Proc, String> {
+    let r = mf.remote.as_ref().ok_or("it is not a remote server")?;
+    let secrets: Vec<SecretUse> = remote::credential(mf).into_iter().collect();
+    let limits = (mf.limits.cpu_percent, mf.limits.memory_mb, RUN_BUDGET_SECS);
+    let (job, mut input, scrub, proxy) =
+        match jailed(port, &mf.name, "serve", home, &mf.network, &secrets, limits)? {
+            Prepared::Ready {
+                job,
+                input,
+                scrub,
+                proxy,
+            } => (job, input, scrub, proxy),
+            // The vault lacks it, or does not let it go to this host (`Runner::prepare`'s words).
+            Prepared::Wait(why) if why.starts_with("waiting for the secret") => {
+                return Err(remote::needs(mf).into());
+            }
+            Prepared::Wait(why) => return Err(why),
+        };
+    let request = request_line(r, &input);
+    input.fill(0);
+    let keep = proxy.map(|p| Box::new(p) as Box<dyn Send>);
+    #[cfg(test)]
+    if let Some(child) =
+        SERVE.with_borrow_mut(|s| s.as_mut().map(|f| f(&job, &mf.network, &request)))
+    {
+        return Ok(Proc {
+            child,
+            keep,
+            scrub,
+            input: request,
+        });
+    }
+    let (child, _) = port.jail.spawn_service(&job)?;
+    Ok(Proc {
+        child,
+        keep,
+        scrub,
+        input: request,
+    })
+}
+
+/// The `serve` request, one line: the address (with `{key}` in it for a key that is part of it)
+/// and how it signs in, with `input`'s credential (the vault's value, NUL-terminated; none with no
+/// sign-in).
+fn request_line(r: &Remote, input: &[u8]) -> Vec<u8> {
+    let raw = input.strip_suffix(&[0]).unwrap_or(input);
+    let cred = std::str::from_utf8(raw).unwrap_or("");
+    let auth = match &r.auth {
+        RemoteAuth::None => json!({"kind": "none"}),
+        RemoteAuth::Oauth => json!({"kind": "bearer", "token": cred}),
+        RemoteAuth::Header { name } => json!({"kind": "header", "name": name, "value": cred}),
+        RemoteAuth::Url => json!({"kind": "url", "key": cred}),
+    };
+    let mut line = serde_json::to_vec(&json!({"url": r.url, "auth": auth})).unwrap_or_default();
+    line.push(b'\n');
+    line
+}
+
+/// The bridge started as `serve` for remote server `mf` with its credential, and asked for its
+/// tools (`initialize` and `tools/list`, as a local server's probe), within the probe's time.
+/// Why not: the bridge's own words, its credential struck out, for the server's log only.
+fn probe(port: &Port, mf: &Manifest) -> Result<Vec<Tool>, String> {
+    let home = data_dir(&root(&port.dirs), &mf.name);
+    serve(port, mf, &home)
+        .and_then(|p| m::Server::start(p, probe_limit(mf.limits.seconds)))
+        .map(|s| s.tools.clone())
+}
+
+/// Why a remote server stays off when the bridge could not list its tools with the key typed.
+const KEY_PROBE_FAILED: &str =
+    "off: Clio could not list its tools with its key (/mcp logs says why)";
+
+/// Approved remote server `mf` (`manifest`, its text as shown): registered on with the tools the
+/// bridge's probe lists with its credential, or, while the vault lacks that credential, off
+/// (`needs its key`, `needs sign-in`) with no tools and nothing started. A probe that fails
+/// registers nothing: Clio's words here, the bridge's in the server's log. What the person is
+/// told.
+pub fn install(port: &Port, mf: &Manifest, manifest: &str) -> Result<String, String> {
+    let root = root(&port.dirs);
+    let url = mf.identity();
+    if let Some(other) = m::current_manifest(&root, &mf.name)
+        .map(|c| c.identity().to_owned())
+        .filter(|o| o != url)
+    {
+        return Err(format!(
+            "that name is the server {other}; choose another name or remove it first: nothing was added"
+        ));
+    }
+    let missing = remote::credential(mf)
+        .filter(|c| !super::vault::allows(&port.dirs, &c.name, "mcp", &c.host))
+        .map(|_| remote::needs(mf));
+    let tools = match missing {
+        Some(_) => vec![],
+        None => probe(port, mf).map_err(|e| {
+            m::log_event(&root, &mf.name, "probe", "failed", &e);
+            format!(
+                "the remote MCP server «{}» ({url}) was not added: Clio's bridge could not list its tools (/mcp logs {} says why). Nothing was registered",
+                mf.name, mf.name
+            )
+        })?,
+    };
+    let st = State {
+        name: mf.name.clone(),
+        // What tells it from another server under its name (`Manifest::identity`).
+        package: url.to_owned(),
+        version: String::new(),
+        entry: String::new(),
+        tree: String::new(),
+        integrity: String::new(),
+        packages: 0,
+        lock: String::new(),
+        confirmed: true,
+        tools: m::first_modes(tools, &[]),
+    };
+    {
+        let _l = m::lock_root(&root)?;
+        m::save_state(&root, &st)?;
+    }
+    skills::register_in(
+        &root,
+        Kind::Mcp,
+        &skills::New {
+            name: &mf.name,
+            description: &mf.description,
+            skill_md: manifest,
+            files: &[],
+            by: "person",
+            verdict: "approved",
+        },
+    )?;
+    if let Some(why) = missing {
+        set_on_by(&port.dirs, &mf.name, false, why)?;
+        m::log_event(&root, &mf.name, "install", "ok", why);
+        return Ok(format!(
+            "the remote MCP server «{}» ({url}) is added, and off until {}: nothing of it runs until then ({why})",
+            mf.name,
+            if why == remote::NEEDS_SIGN_IN {
+                "the person signs in"
+            } else {
+                "its key is in the vault"
+            }
+        ));
+    }
+    m::log_event(&root, &mf.name, "install", "ok", "");
+    Ok(on_text(mf, &st.tools))
+}
+
+fn on_text(mf: &Manifest, tools: &[Tool]) -> String {
+    format!(
+        "the remote MCP server «{}» ({}) is added and on; it offers {} tool{} ({} run without asking: they only read; every other call asks): /mcp show {} lists them",
+        mf.name,
+        mf.identity(),
+        tools.len(),
+        if tools.len() == 1 { "" } else { "s" },
+        tools.iter().filter(|t| t.mode == Mode::Free).count(),
+        mf.name
+    )
+}
+
+/// After the person's yes added `p` (`text`: what came of it): a remote server off for its key
+/// leaves the request for it, in the secret box of the session that proposed it (the person's
+/// own, for `/mcp add`), with Clio's words only. `None`: not such a server.
+pub fn ask_key(d: &Dirs, p: &Pending, text: &str) -> Option<String> {
+    let mf = clio_toolhost::pending::mcp_of(p)
+        .and_then(|(_, _, manifest, _)| serde_json::from_str::<Manifest>(manifest).ok())
+        .filter(|mf| mf.remote.is_some())?;
+    let c = remote::credential(&mf).filter(|_| off_for(d, &mf.name, remote::NEEDS_KEY))?;
+    let why = format!(
+        "The remote MCP server «{}» needs its key to turn on: it is sent only to {}, never shown to Clio's model.",
+        mf.name, c.host
+    );
+    let asked = clio_toolhost::pending::request_server_secret(
+        &super::pending::state(d),
+        (&p.run, &p.session),
+        &mf.name,
+        (&c.name, &c.host),
+        &why,
+    );
+    Some(match asked {
+        Ok(r) => format!(
+            "{text}\nthe person is asked for its key {} now ({})",
+            c.name, r.id
+        ),
+        Err(e) => format!(
+            "{text}\nbut the person could not be asked for its key {}: {}",
+            c.name,
+            sanitize::line(&e)
+        ),
+    })
+}
+
+fn off_for(d: &Dirs, name: &str, why: &str) -> bool {
+    skills::record(&root(d), name)
+        .and_then(|r| r.off)
+        .as_deref()
+        == Some(why)
+}
+
+/// The remote server secret request `p` (answered) is for: one installed, off for exactly that
+/// key (`mcp-<name>-key`, bound to `mcp:<its host>`). `None`: another request.
+pub fn key_waiting(d: &Dirs, p: &Pending) -> Option<Manifest> {
+    let (name, dest, _) = clio_toolhost::pending::secret_of(p)?;
+    let server = p.args["server"].as_str()?;
+    let mf = m::current_manifest(&root(d), server)?;
+    let c = remote::credential(&mf)?;
+    (p.tool == clio_toolhost::pending::TOKEN_TOOL
+        && c.name == name
+        && format!("mcp:{}", c.host) == dest
+        && off_for(d, server, remote::NEEDS_KEY))
+    .then_some(mf)
+}
+
+/// The key of remote server `mf` (`key_waiting`) is in the vault now: the bridge lists its tools
+/// with it and it is turned on; else it stays off, the bridge's words in its log. What the model
+/// is told besides.
+pub fn key_given(port: &Port, mf: &Manifest) -> String {
+    let (d, name) = (&port.dirs, &mf.name);
+    let root = root(d);
+    let done = probe(port, mf).and_then(|tools| {
+        {
+            let _l = m::lock_root(&root)?;
+            let mut st = m::load_state(&root, name).ok_or("its state does not read")?;
+            st.tools = m::first_modes(tools, &[]);
+            m::save_state(&root, &st)?;
+        }
+        set_on_by(d, name, true, "")
+    });
+    match done {
+        Ok(_) => {
+            m::log_event(&root, name, "probe", "ok", "");
+            let tools = m::load_state(&root, name)
+                .map(|s| s.tools)
+                .unwrap_or_default();
+            format!("; {}: call it again", on_text(mf, &tools))
+        }
+        Err(e) => {
+            m::log_event(&root, name, "probe", "failed", &e);
+            let _ = set_on_by(d, name, false, KEY_PROBE_FAILED);
+            format!(
+                "; but Clio's bridge could not list the tools of «{name}» with it (/mcp logs {name} says why): it stays off"
+            )
+        }
+    }
 }

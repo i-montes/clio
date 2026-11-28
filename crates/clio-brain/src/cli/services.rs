@@ -541,6 +541,7 @@ impl<'a> Runner<'a> {
             home: self.dirs.home.clone(),
             network: &m.network,
             secrets: &m.secrets,
+            export_secrets: true,
             reads: &m.reads,
             writes: &m.writes,
             own: vec![state.clone()],
@@ -623,6 +624,10 @@ pub struct Spec<'s> {
     pub home: PathBuf,
     pub network: &'s [String],
     pub secrets: &'s [sv::SecretUse],
+    /// Its secrets read into their variables (every program but Clio's bridge). `false`: they
+    /// stay on its standard input only, raw and NUL-terminated (`Prepared::Ready.input`), for a
+    /// program that reads them itself; never a variable.
+    pub export_secrets: bool,
     pub reads: &'s [String],
     pub writes: &'s [String],
     /// Clio's folders it may write (the first is `$CLIO_STATE_DIR`): private, existing.
@@ -728,10 +733,12 @@ impl Runner<'_> {
                         scrub.add(&sec.name, v.expose());
                         input.extend_from_slice(v.expose().as_bytes());
                         input.push(0);
-                        prefix.push_str(&format!(
-                            "IFS= read -r -d '' {e} || exit 75; export {e}; ",
-                            e = sec.env
-                        ));
+                        if s.export_secrets {
+                            prefix.push_str(&format!(
+                                "IFS= read -r -d '' {e} || exit 75; export {e}; ",
+                                e = sec.env
+                            ));
+                        }
                     }
                     Err(e) => {
                         input.fill(0);
@@ -1610,6 +1617,7 @@ pub(crate) mod tests {
                 home: own.clone(),
                 network: &any,
                 secrets: &[],
+                export_secrets: true,
                 reads,
                 writes: &[],
                 own: vec![own],

@@ -54,7 +54,7 @@ const NPM_BUSY: &str = "npm is busy with another proposal or an install: try aga
 /// An installed tree with more entries than this is refused.
 const MAX_ENTRIES: usize = 50_000;
 /// A long-lived server's processor-time budget, per process when no scope starts.
-const RUN_BUDGET_SECS: u64 = 3600;
+pub(super) const RUN_BUDGET_SECS: u64 = 3600;
 
 static NPM_RUNS: AtomicU32 = AtomicU32::new(0);
 
@@ -66,7 +66,7 @@ fn tree_dir(root: &Path, name: &str, version: &str) -> PathBuf {
     root.join("servers").join(name).join(version)
 }
 
-fn data_dir(root: &Path, name: &str) -> PathBuf {
+pub(super) fn data_dir(root: &Path, name: &str) -> PathBuf {
     root.join("data").join(name)
 }
 
@@ -257,6 +257,7 @@ impl Port {
             home: home.clone(),
             network: &network,
             secrets: &[],
+            export_secrets: true,
             reads: &[],
             writes: &[],
             own,
@@ -333,6 +334,7 @@ impl Port {
             home: home.to_path_buf(),
             network: if probe { &none } else { &mf.network },
             secrets: if probe { &[] } else { &mf.secrets },
+            export_secrets: true,
             reads: if probe { &none } else { &mf.reads },
             writes: if probe { &none } else { &mf.writes },
             own: vec![home.to_path_buf()],
@@ -377,10 +379,7 @@ impl Port {
         }
         let mf = m::check_stored(name, manifest, &[])?;
         if mf.remote.is_some() {
-            return Err(format!(
-                "{} is a remote server, which Clio does not run yet: nothing was installed",
-                p.id
-            ));
+            return super::mcp_look::install(self, &mf, manifest);
         }
         let integrity = p.args["npm"]["integrity"].as_str().unwrap_or("");
         let root = root(&self.dirs);
@@ -675,7 +674,7 @@ fn hosts_text(network: &[String]) -> String {
 }
 
 /// A probe's time: at least `PROBE`, whatever a call's limit (`seconds`) says.
-fn probe_limit(seconds: u64) -> Duration {
+pub(super) fn probe_limit(seconds: u64) -> Duration {
     PROBE.max(Duration::from_secs(seconds))
 }
 
@@ -871,8 +870,12 @@ impl McpPort for Port {
         }
         let mf = m::current_manifest(&root, name).ok_or("its approved manifest does not read")?;
         let st = m::load_state(&root, name).ok_or("its state does not read")?;
-        if st.package != mf.package || st.version != mf.version {
+        if st.package != mf.identity() || st.version != mf.version {
             return Err("what is installed is not what was approved".into());
+        }
+        // Nothing of a remote server's is installed: Clio's bridge, checked whole at each start.
+        if mf.remote.is_some() {
+            return super::mcp_look::serve(self, &mf, &data_dir(&root, name));
         }
         // Before each start: the files as they were installed, or it does not start, and it is
         // turned off.
@@ -971,8 +974,11 @@ pub fn list_lines(d: &Dirs) -> Vec<String> {
         out.push(format!(
             "{n}  {}  {}  hosts: {}",
             state_word(&root, &n),
-            st.as_ref()
-                .map_or("?".into(), |s| format!("{}@{}", s.package, s.version)),
+            match (&st, &mf) {
+                (_, Some(m)) if m.remote.is_some() => m.source(),
+                (Some(s), _) => format!("{}@{}", s.package, s.version),
+                _ => "?".into(),
+            },
             mf.as_ref()
                 .map(|m| hosts_text(&m.network))
                 .unwrap_or_default()
@@ -1010,9 +1016,19 @@ pub fn show_lines(d: &Dirs, name: &str, schema: bool) -> Res<Vec<String>> {
     let mut out = vec![
         format!("«{name}»: {}", mf.description),
         format!("state: {}", state_word(&root, name)),
-        format!("package: {}@{}", mf.package, mf.version),
-        format!("hosts: {}", hosts_text(&mf.network)),
     ];
+    // A remote server: its address (`{key}` as it is written, never the key), host and sign-in.
+    match &mf.remote {
+        Some(r) => out.extend([
+            format!("address: {}", r.url),
+            format!("host: {}", hosts_text(&mf.network)),
+            format!("sign-in: {}", m::remote::sign_in_text(&mf)),
+        ]),
+        None => out.extend([
+            format!("package: {}@{}", mf.package, mf.version),
+            format!("hosts: {}", hosts_text(&mf.network)),
+        ]),
+    }
     for s in &mf.secrets {
         out.push(format!(
             "secret {} as ${}, only to {}",
@@ -1030,8 +1046,10 @@ pub fn show_lines(d: &Dirs, name: &str, schema: bool) -> Res<Vec<String>> {
         mf.limits.cpu_percent, mf.limits.memory_mb, mf.limits.seconds
     ));
     if let Some(s) = &st {
-        out.push(format!("integrity: {}", s.integrity));
-        out.push(format!("entry: {}", s.entry));
+        if mf.remote.is_none() {
+            out.push(format!("integrity: {}", s.integrity));
+            out.push(format!("entry: {}", s.entry));
+        }
         out.push(format!("tools ({}):", s.tools.len()));
         for t in &s.tools {
             out.push(tool_line(t));
@@ -1210,13 +1228,17 @@ pub fn confirm_rows(d: &Dirs, name: &str) -> Res<(Vec<(super::tui::ask::Part, St
         ),
         (
             Part::Label,
-            format!(
-                "package: {}@{} · {} package{} installed in all (it and its dependencies)",
-                st.package,
-                st.version,
-                st.packages,
-                if st.packages == 1 { "" } else { "s" }
-            ),
+            if mf.as_ref().is_some_and(|m| m.remote.is_some()) {
+                format!("address: {} (a remote server)", st.package)
+            } else {
+                format!(
+                    "package: {}@{} · {} package{} installed in all (it and its dependencies)",
+                    st.package,
+                    st.version,
+                    st.packages,
+                    if st.packages == 1 { "" } else { "s" }
+                )
+            },
         ),
         (
             Part::Label,
@@ -1501,6 +1523,17 @@ fn waits_for_token(d: &Dirs, name: &str) -> bool {
 /// Token request `p` was answered with a value the vault took: its server turns on when each of
 /// its secrets may now reach its host. What the model is told besides.
 pub fn token_given(d: &Dirs, p: &Pending) -> String {
+    // A remote server's key: the bridge lists its tools with it, and it turns on.
+    if let Some(mf) = super::mcp_look::key_waiting(d, p) {
+        return match Port::new(d.clone(), None) {
+            Ok(port) => super::mcp_look::key_given(&port, &mf),
+            Err(e) => format!(
+                "; but «{}» stays off: Clio's bridge could not be started ({})",
+                mf.name,
+                sanitize::line(&e)
+            ),
+        };
+    }
     let Some(e) = token_entry(d, p).filter(|e| waits_for_token(d, &e.name)) else {
         return String::new();
     };
@@ -1529,6 +1562,9 @@ pub fn token_declined(d: &Dirs, p: &Pending) {
 /// the session that proposed it (`p`'s), the same request a call of it leaves. The person's own
 /// `clio mcp add` and the setup ask for it themselves (`finish_catalog`).
 pub fn after_install(d: &Dirs, p: &Pending, text: String) -> String {
+    if let Some(asked) = super::mcp_look::ask_key(d, p, &text) {
+        return asked;
+    }
     let root = root(d);
     // `install` checked the manifest against what was shown.
     let Some(e) = clio_toolhost::pending::mcp_of(p)
@@ -3519,8 +3555,6 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 vec!["open.example.com".to_owned()]
             ]
         );
-        let err = e.port.install(&p2).unwrap_err();
-        assert!(err.contains("remote server"), "{err}");
         assert!(e.argv().is_empty(), "npm never ran");
         // The fixed key's options, and the address's checks.
         let p = propose_remote(
@@ -3596,5 +3630,400 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             !e.root().join("look").read_dir().unwrap().any(|_| true),
             "its home is gone"
         );
+    }
+
+    // ---- remote servers: running through the bridge ---------------------------------------
+
+    /// A vault on this test's sockets (unlocked, empty): the gateway the jail's runner reads
+    /// from, and the person's socket the secret box stores through.
+    fn vault_up(e: &Env) {
+        let rt = e.d().runtime.clone().unwrap();
+        let (v, _) =
+            Vault::init(None, "correct horse battery staple", Arc::new(SystemClock)).unwrap();
+        let (g, p) = (rt.join("vault-gateway.sock"), rt.join("vault-person.sock"));
+        let person = p.clone();
+        std::thread::spawn(move || clio_vault::server::serve(Arc::new(v), &g, &p));
+        let end = Instant::now() + Duration::from_secs(5);
+        while !person.exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A remote server's manifest with its address stored as it is (a test server on loopback:
+    /// the proposal's address rule is not a stored manifest's, Ruling B), a call limit of
+    /// `seconds`.
+    fn remote_manifest(
+        name: &str,
+        url: &str,
+        auth: m::remote::RemoteAuth,
+        seconds: u64,
+    ) -> Manifest {
+        let mut limits = m::DEFAULT_LIMITS;
+        limits.seconds = seconds;
+        let oauth = (auth == m::remote::RemoteAuth::Oauth).then(|| {
+            json!({"issuer": "https://auth.example.com", "hosts": ["auth.example.com"],
+                "authorization_endpoint": "https://auth.example.com/authorize",
+                "token_endpoint": "https://auth.example.com/token", "registration_endpoint": null,
+                "scopes": [], "discovery": {}})
+        });
+        Manifest {
+            name: name.into(),
+            description: format!("The remote test server {name}."),
+            package: String::new(),
+            version: String::new(),
+            args: vec![],
+            env: Default::default(),
+            network: vec![m::remote::network_of(url).unwrap()],
+            secrets: vec![],
+            reads: vec![],
+            writes: vec![],
+            limits,
+            remote: Some(m::remote::Remote {
+                url: url.into(),
+                auth,
+                oauth,
+            }),
+        }
+    }
+
+    /// `mf` set aside as a remote proposal of session `s` would be, and approved by the person:
+    /// what they are told (`after_install` included).
+    fn add_remote(e: &Env, mf: &Manifest) -> Res<String> {
+        let st = super::super::pending::state(e.d());
+        let manifest = m::compose(mf);
+        let args = json!({"catalog": null, "name": mf.name, "description": mf.description,
+            "skill_md": manifest, "files": [], "sha256": clio_toolhost::skills::digest(&manifest, &[]),
+            "update": false, "look": {"tools": []}});
+        let p = clio_toolhost::pending::set_aside_mcp(&st, "r1", "s", args, "the tests").unwrap();
+        let mut said = String::new();
+        clio_toolhost::pending::approve_mcp(&st, &p.id, (super::super::now_ms(), None), |p| {
+            said = after_install(e.d(), p, e.port.install(p)?);
+            Ok(said.clone())
+        })?;
+        Ok(said)
+    }
+
+    /// The secret requests waiting for server `name`.
+    fn asked_for(e: &Env, name: &str) -> Vec<Pending> {
+        clio_toolhost::pending::list(&super::super::pending::state(e.d()))
+            .into_iter()
+            .filter(|p| {
+                p.tool == clio_toolhost::pending::TOKEN_TOOL
+                    && p.args["server"] == name
+                    && p.state == clio_toolhost::pending::State::Waiting
+            })
+            .collect()
+    }
+
+    /// What one `serve` start was given by the production code (what the jail would run, the
+    /// hosts it reaches, its first input line) and what its process holds in `/proc`.
+    #[derive(Clone, Debug)]
+    struct Served {
+        command: String,
+        env: Vec<(String, String)>,
+        network: Vec<String>,
+        first: String,
+        cmdline: String,
+        environ: String,
+    }
+
+    type Serves = std::rc::Rc<std::cell::RefCell<Vec<Served>>>;
+
+    /// Every `serve` start runs the repository's bridge with `node`, outside the jail (a jail
+    /// never reaches the test servers on loopback): each noted in what this returns.
+    fn serve_seam(node: PathBuf, dir: &Path) -> Serves {
+        use std::process::{Command, Stdio};
+        let seen = Serves::default();
+        let noted = seen.clone();
+        let bridge = dir.join("bridge.mjs");
+        mcp_look::SERVE.with_borrow_mut(|s| {
+            *s = Some(Box::new(move |job, network, first| {
+                let child = Command::new(&node)
+                    .arg("--no-warnings")
+                    .arg(&bridge)
+                    .arg("serve")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let read = |f: &str| {
+                    fs::read(format!("/proc/{}/{f}", child.id()))
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        .unwrap()
+                };
+                noted.borrow_mut().push(Served {
+                    command: job.job.command.clone(),
+                    env: job.env.clone(),
+                    network: network.to_vec(),
+                    first: String::from_utf8_lossy(first).into_owned(),
+                    cmdline: read("cmdline"),
+                    environ: read("environ"),
+                });
+                child
+            }))
+        });
+        seen
+    }
+
+    /// Whether `hay` holds any 8 characters in a row of `key`.
+    fn holds_part(hay: &str, key: &str) -> bool {
+        key.as_bytes()
+            .windows(8)
+            .any(|w| hay.contains(std::str::from_utf8(w).unwrap()))
+    }
+
+    fn mcp_call(server: &str, tool: &str, arguments: Value) -> Request {
+        Request {
+            id: "i".into(),
+            tool: "mcp_call".into(),
+            args: json!({"server": server, "tool": tool, "arguments": arguments}),
+            session: "s".into(),
+            call_id: "c".into(),
+            tainted: false,
+        }
+    }
+
+    // S-70, with the repository's bridge and its test server behind a fixed key, in a header
+    // and in the address: approved with no key in the vault, it is `needs its key` and nothing
+    // starts; the key is asked for in the secret box, and once typed the bridge lists the tools
+    // with it and a call through the tool host's pool returns the tool's answer. The key is in
+    // the first line of the bridge's input only: never in what the jail would run (its arguments
+    // and variables, as the production code builds them), the bridge's own /proc, the manifest,
+    // the store, `/mcp show` or the log; a tool that says it back has it struck out.
+    #[test]
+    fn a_remote_server_runs_with_its_key_from_the_vault_on_the_bridges_input_only() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "key");
+        let key = srv.info["key"].as_str().unwrap().to_owned();
+        let url = srv.info["url"].as_str().unwrap();
+        let served = serve_seam(e.port.node.clone(), &dir);
+        let st = super::super::pending::state(e.d());
+        for (name, url, auth, way) in [
+            (
+                "hdr",
+                url.to_owned(),
+                m::remote::RemoteAuth::Header {
+                    name: "X-Api-Key".into(),
+                },
+                r#""auth":{"kind":"header","name":"X-Api-Key","value":"#,
+            ),
+            (
+                "inurl",
+                format!("{url}?key={{key}}"),
+                m::remote::RemoteAuth::Url,
+                r#""kind":"url""#,
+            ),
+        ] {
+            let mf = remote_manifest(name, &url, auth, 30);
+            let said = add_remote(&e, &mf).unwrap();
+            assert!(said.contains(m::remote::NEEDS_KEY), "{said}");
+            assert_eq!(state_word(&e.root(), name), m::remote::NEEDS_KEY);
+            assert!(e.port.start(name).is_err());
+            let before = served.borrow().len();
+            assert_eq!(before, if name == "hdr" { 0 } else { 3 }, "nothing started");
+            // The secret box asks for it: its vault name, bound to the address's host.
+            let asked = asked_for(&e, name);
+            assert_eq!(asked.len(), 1, "{said}");
+            let (n, dest, _) = clio_toolhost::pending::secret_of(&asked[0]).unwrap();
+            assert_eq!(
+                (n, dest),
+                (format!("mcp-{name}-key").as_str(), "mcp:127.0.0.1")
+            );
+            let value = clio_vault::SecretValue::new(key.clone());
+            let p = clio_toolhost::pending::answer_secret(
+                &st,
+                &asked[0].id,
+                super::super::now_ms(),
+                |_| super::super::vault::store_requested(e.d(), n, dest, &value),
+            )
+            .unwrap();
+            let waiting = mcp_look::key_waiting(e.d(), &p).unwrap();
+            let note = mcp_look::key_given(&e.port, &waiting);
+            assert!(note.contains("is added and on"), "{note}");
+            assert_eq!(state_word(&e.root(), name), "on");
+            let tools = m::load_state(&e.root(), name).unwrap().tools;
+            assert!(tools.iter().any(|t| t.name == "echo"), "{tools:?}");
+            // The probe's start: its address's host only; the key on its first line, once.
+            let s = served.borrow()[before].clone();
+            assert_eq!(s.network, mf.network);
+            assert!(
+                s.first.starts_with(r#"{"#) && s.first.ends_with('\n'),
+                "{s:?}"
+            );
+            assert!(s.first.contains(way), "{}", s.first.replace(&key, "KEY"));
+            assert_eq!(s.first.matches(key.as_str()).count(), 1);
+            assert!(s.command.contains("bridge.mjs") && s.command.contains("serve"));
+            assert!(
+                !s.command.contains("read -r"),
+                "nothing is read into a variable"
+            );
+            for (what, hay) in [
+                ("arguments", s.command.as_str()),
+                ("variables", &format!("{:?}", s.env)),
+                ("/proc cmdline", &s.cmdline),
+                ("/proc environ", &s.environ),
+            ] {
+                assert!(!holds_part(hay, &key), "the key in its {what}");
+            }
+            // Through the tool host's pool.
+            set_mode(e.d(), name, "echo", Mode::Free).unwrap();
+            let r = e
+                .host()
+                .handle(mcp_call(name, "echo", json!({"text": "hello"})));
+            assert!(r.ok && r.content.contains("echo: hello"), "{r:?}");
+            // What a tool says of the key is struck out (the pool's scrubber holds it).
+            let proc = e.port.start(name).unwrap();
+            let mut s = m::Server::start(proc, Duration::from_secs(60)).unwrap();
+            let (echo, _) = s
+                .call("echo", &json!({"text": key}), Duration::from_secs(30))
+                .unwrap();
+            assert!(
+                echo.starts_with("echo: ") && !holds_part(&echo, &key),
+                "{echo}"
+            );
+            drop(s);
+            // `/mcp show`: the address as it is written, its host, how it signs in; never the key.
+            let shown = show_lines(e.d(), name, true).unwrap().join("\n");
+            assert!(shown.contains(&format!("address: {url}")), "{shown}");
+            assert!(shown.contains("host: 127.0.0.1"), "{shown}");
+            assert!(shown.contains("sign-in: a fixed key"), "{shown}");
+            assert!(!holds_part(&shown, &key), "{shown}");
+            assert!(!holds_part(&list_lines(e.d()).join("\n"), &key));
+        }
+        // Nowhere it is kept: manifests, records, state, logs, the pending store.
+        for d in [e.root(), st] {
+            for f in walk(&d) {
+                let text = String::from_utf8_lossy(&fs::read(&f).unwrap_or_default()).into_owned();
+                assert!(!holds_part(&text, &key), "{}", f.display());
+            }
+        }
+    }
+
+    // S-70, with the repository's bridge: a server with no sign-in is probed at approval (its
+    // host only, nothing on its input but the address) and turned on; a call it never answers
+    // ends at the call's limit (the manifest's, not the bridge's own longer one), the bridge is
+    // stopped, and the next call works.
+    #[test]
+    fn an_open_remote_server_runs_with_no_credential_and_a_silent_call_ends_at_its_limit() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        let srv = fixture(&e.port.node, &dir, "open");
+        let url = srv.info["url"].as_str().unwrap();
+        let served = serve_seam(e.port.node.clone(), &dir);
+        let mf = remote_manifest("open", url, m::remote::RemoteAuth::None, 10);
+        let said = add_remote(&e, &mf).unwrap();
+        assert!(said.contains("is added and on"), "{said}");
+        assert!(asked_for(&e, "open").is_empty());
+        {
+            let s = served.borrow();
+            assert_eq!(s.len(), 1);
+            assert_eq!(s[0].network, mf.network);
+            assert_eq!(
+                s[0].first,
+                format!("{}\n", json!({"url": url, "auth": {"kind": "none"}}))
+            );
+        }
+        for t in ["echo", "hang"] {
+            set_mode(e.d(), "open", t, Mode::Free).unwrap();
+        }
+        let h = e.host();
+        let t0 = Instant::now();
+        let r = h.handle(mcp_call("open", "hang", json!({})));
+        assert!(
+            !r.ok && r.content.contains("did not answer within its time limit"),
+            "{r:?}"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(120),
+            "{:?}",
+            t0.elapsed()
+        );
+        let r = h.handle(mcp_call("open", "echo", json!({"text": "again"})));
+        assert!(r.ok && r.content.contains("echo: again"), "{r:?}");
+        assert_eq!(
+            served.borrow().len(),
+            3,
+            "the probe, the first start, a new one"
+        );
+    }
+
+    // S-70: a remote server whose credential the vault lacks is added off with a fixed reason,
+    // and nothing of it starts (not even the bridge is installed): a fixed key is `needs its
+    // key`, asked for in the secret box; an OAuth server with no access token is `needs
+    // sign-in`, which nobody but the person does (and nothing is asked here).
+    #[test]
+    fn a_remote_server_without_its_credential_needs_it_and_starts_nothing() {
+        let Some(e) = env() else { return };
+        vault_up(&e);
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        let n = starts.clone();
+        mcp_look::SERVE.with_borrow_mut(|s| {
+            *s = Some(Box::new(move |_, _, _| {
+                n.set(n.get() + 1);
+                std::process::Command::new("true").spawn().unwrap()
+            }))
+        });
+        let keyed = remote_manifest(
+            "keyed",
+            "https://keyed.example.com/mcp",
+            m::remote::RemoteAuth::Header {
+                name: "Authorization".into(),
+            },
+            30,
+        );
+        let signs = remote_manifest(
+            "signs",
+            "https://signs.example.com/mcp",
+            m::remote::RemoteAuth::Oauth,
+            30,
+        );
+        for (mf, why) in [
+            (&keyed, m::remote::NEEDS_KEY),
+            (&signs, m::remote::NEEDS_SIGN_IN),
+        ] {
+            let said = add_remote(&e, mf).unwrap();
+            assert!(said.contains(why), "{said}");
+            assert_eq!(state_word(&e.root(), &mf.name), why);
+            let err = e.port.start(&mf.name).err().unwrap();
+            assert!(err.contains("is not on"), "{err}");
+        }
+        assert_eq!(asked_for(&e, "keyed").len(), 1);
+        assert!(asked_for(&e, "signs").is_empty());
+        assert_eq!(starts.get(), 0);
+        assert!(e.argv().is_empty(), "the bridge was not even installed");
+        // Turned on by hand, it still does not start without it.
+        skills::set_enabled_in(&e.root(), Kind::Mcp, "keyed", true, "").unwrap();
+        let err = e.port.start("keyed").err().unwrap();
+        assert_eq!(err, m::remote::NEEDS_KEY);
+        assert_eq!(starts.get(), 0);
+    }
+
+    // S-70, with bwrap: with no seam, an approved remote server's probe installs the bridge (the
+    // fake npm's packages, which hold no code) and starts it as `serve` in its jail: the start
+    // fails there, nothing is registered, the person hears Clio's words and the bridge's own
+    // are in the server's log.
+    #[test]
+    fn a_remote_servers_probe_starts_the_installed_bridge_in_its_jail() {
+        let Some(e) = bridge_env() else { return };
+        let mf = remote_manifest(
+            "gone",
+            "https://gone.example.com/mcp",
+            m::remote::RemoteAuth::None,
+            10,
+        );
+        let err = add_remote(&e, &mf).unwrap_err();
+        assert!(
+            err.contains("«gone» (https://gone.example.com/mcp) was not added")
+                && err.contains("Nothing was registered"),
+            "{err}"
+        );
+        assert_eq!(npm_cis(&e), 1);
+        assert!(m::current_manifest(&e.root(), "gone").is_none());
+        assert!(m::load_state(&e.root(), "gone").is_none());
+        let log = logs_lines(e.d(), "gone").unwrap().join("\n");
+        assert!(log.contains("probe  failed"), "{log}");
     }
 }

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{DEFAULT_LIMITS, MAX_LIMITS, MAX_TOOLS, Manifest, McpPort, compose, tool_of};
+use crate::services::SecretUse;
 use crate::{services, skills};
 
 /// The address, how it authenticates, and for OAuth what `look` found and the person approved.
@@ -73,6 +74,63 @@ pub const NO_CODE: &str = "No code of the server's is installed on this machine:
 pub const NOT_LOOKED: &str = "Clio has not looked at this server: it answers only with its key. Its tools are listed once you give the key.";
 pub const SEES: &str = "The server sees what each tool call sends it.";
 pub const APPROVING: &str = "Approving adds it: Clio lists its tools (once you have signed in or typed its key, when it needs one), and a tool that may change something asks you before each call.";
+
+/// Why an approved remote server is off while the vault lacks what it signs in with: its record's
+/// reason, as `/mcp` and the model read it. Nothing starts until it is there.
+pub const NEEDS_KEY: &str = "needs its key";
+pub const NEEDS_SIGN_IN: &str = "needs sign-in";
+
+/// The vault's name of what server `name` signs in with: `mcp-<name>-<what>` (`key` and `access`,
+/// bound to `mcp:<its address's host>`; `refresh` and `client`, to `mcp:<its token endpoint's
+/// host>`).
+pub fn vault_name(name: &str, what: &str) -> String {
+    format!("mcp-{name}-{what}")
+}
+
+/// What remote server `m` sends its host, from the vault: its fixed key (`mcp-<name>-key`) or its
+/// access token (`mcp-<name>-access`), bound to `mcp:<its address's host>`; `None` with no sign-in.
+/// It goes on the bridge's input, raw, never in a variable (`env` is empty).
+pub fn credential(m: &Manifest) -> Option<SecretUse> {
+    let what = match m.remote.as_ref()?.auth {
+        RemoteAuth::None => return None,
+        RemoteAuth::Oauth => "access",
+        RemoteAuth::Header { .. } | RemoteAuth::Url => "key",
+    };
+    Some(SecretUse {
+        name: vault_name(&m.name, what),
+        env: String::new(),
+        host: services::host_of(m.network.first()?).to_owned(),
+    })
+}
+
+/// Why remote server `m` does not start while its credential is not in the vault.
+pub fn needs(m: &Manifest) -> &'static str {
+    match m.remote.as_ref().map(|r| &r.auth) {
+        Some(RemoteAuth::Oauth) => NEEDS_SIGN_IN,
+        _ => NEEDS_KEY,
+    }
+}
+
+/// How remote server `m` signs in, for `/mcp show`: never a credential.
+pub fn sign_in_text(m: &Manifest) -> String {
+    let host = m.network.first().map_or("", |n| services::host_of(n));
+    match m.remote.as_ref().map(|r| (&r.auth, &r.oauth)) {
+        Some((RemoteAuth::Oauth, o)) => format!(
+            "OAuth: you sign in at {}",
+            o.as_ref()
+                .and_then(|o| o["authorization_endpoint"].as_str())
+                .and_then(network_of)
+                .unwrap_or_default()
+        ),
+        Some((RemoteAuth::Header { name }, _)) => {
+            format!("a fixed key, sent only to {host} in its {name} header")
+        }
+        Some((RemoteAuth::Url, _)) => {
+            format!("a fixed key, part of the address where {{key}} stands, sent only to {host}")
+        }
+        _ => "none (it answers with no credential)".into(),
+    }
+}
 
 /// What an address names as its host, and its port when it is not 443 (`host` or `host:port`),
 /// as `network` and the jail's hosts take it. `None`: no `scheme://host`.

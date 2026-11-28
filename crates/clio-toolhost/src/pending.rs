@@ -297,10 +297,25 @@ pub fn request_token(
     e: &crate::catalog::Entry,
     s: &crate::catalog::Secret,
 ) -> Result<Pending, String> {
+    let why = crate::catalog::token_why(e, s);
+    request_server_secret(state, (run, session), &e.name, (&s.name, &s.host), &why)
+}
+
+/// Leaves, for `session` of `run`, the request for secret `name` of MCP server `server`, bound to
+/// `mcp:<host>`, with `why` (Clio's words, never the model's or a server's): one waits per secret
+/// (this session's is kept; another's gives way to it). A catalog server's token and a remote
+/// server's key alike.
+pub fn request_server_secret(
+    state: &Path,
+    (run, session): (&str, &str),
+    server: &str,
+    (name, host): (&str, &str),
+    why: &str,
+) -> Result<Pending, String> {
     for o in list(state) {
         if o.tool == TOKEN_TOOL
             && o.state == State::Waiting
-            && o.args["name"] == s.name.as_str()
+            && o.args["name"] == name
             && (o.run != run || o.session != session)
         {
             let _ = reject(state, &o.id);
@@ -314,13 +329,13 @@ pub fn request_token(
             class: Class::Secret,
             tool: TOKEN_TOOL.into(),
             args: json!({
-                "name": s.name,
-                "destination": format!("mcp:{}", s.host),
-                "why": crate::catalog::token_why(e, s),
-                "server": e.name,
+                "name": name,
+                "destination": format!("mcp:{host}"),
+                "why": why,
+                "server": server,
             }),
             hash: String::new(),
-            what: s.name.clone(),
+            what: name.to_owned(),
             run: run.to_owned(),
             session: session.to_owned(),
             created_ms: now,
