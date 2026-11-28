@@ -34,3 +34,30 @@ pub fn try_lock(f: &File, shared: bool, patience: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    // A child holds a copy of the lock for a while (its standard input is the lock's file):
+    // a plain try is refused at once, a patient one gets the lock when the child lets go.
+    // Wide margins on purpose: a slow machine must not fail this.
+    #[test]
+    fn a_patient_try_gets_the_lock_a_child_held_for_an_instant() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("x.lock");
+        let held = File::create(&path).unwrap();
+        flock(&held, FlockOperation::LockExclusive).unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("0.3")
+            .stdin(std::process::Stdio::from(held))
+            .spawn()
+            .unwrap();
+        let mine = File::open(&path).unwrap();
+        assert!(!try_lock(&mine, false, Duration::ZERO), "held by the child");
+        assert!(!try_lock(&mine, true, Duration::ZERO), "shared too");
+        assert!(try_lock(&mine, false, Duration::from_secs(20)));
+        child.wait().unwrap();
+    }
+}
