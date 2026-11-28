@@ -4,7 +4,10 @@
 // input and writes one JSON answer on one line of standard output, exit 0; a failure is
 // {"error":{"kind","detail"}}, exit 1 (kinds: unreachable, not-mcp, unauthorized, no-registration,
 // no-pkce, issuer-mismatch, refused, host-not-approved, bad-input).
-//   look     {url} -> {transport, protocol, auth, tools, oauth}
+//   look     {url, issuer_host?} -> {transport, protocol, auth, tools, oauth}; an authorization
+//            server on a host that is neither the server's nor `issuer_host` is not reached: the
+//            answer names it ({..., oauth: null, issuer_host}) for a second start that may reach it,
+//            and a second start whose server names yet another host is `issuer-mismatch`.
 //   sign-in  {url, redirect_url, oauth, client} -> {authorize_url, state, code_verifier, client}
 //   token    {url, redirect_url, oauth, client, code_verifier, callback} or {url, oauth, client,
 //            refresh_token} -> {access_token, refresh_token, expires_in, scope}
@@ -30,7 +33,8 @@ import {
   SSEClientTransport,
   StreamableHTTPClientTransport,
   auth,
-  discoverOAuthServerInfo,
+  discoverAuthorizationServerMetadata,
+  discoverOAuthProtectedResourceMetadata,
   exchangeAuthorization,
   extractWWWAuthenticateParams,
   refreshAuthorization,
@@ -117,7 +121,8 @@ function watched() {
 }
 const ELSEWHERE = 'it redirects to another host, which is not followed';
 
-async function look({ url }) {
+async function look({ url, issuer_host: issuerHost }) {
+  if (issuerHost !== undefined && typeof issuerHost !== 'string') throw new Fail('bad-input', 'issuer_host is a host name');
   const seen = watched();
   let last;
   for (const [transport, T] of TRANSPORTS) {
@@ -129,7 +134,7 @@ async function look({ url }) {
       return { transport, protocol: client.getNegotiatedProtocolVersion(), auth: 'none', tools: list, oauth: null };
     } catch (e) {
       // shortcut: with no credential the revision cannot be negotiated, so `protocol` is null.
-      if (seen.challenge) return { transport, protocol: null, ...(await discover(url, seen.challenge)) };
+      if (seen.challenge) return { transport, protocol: null, ...(await discover(url, seen.challenge, issuerHost)) };
       if (seen.elsewhere) throw new Fail('refused', ELSEWHERE);
       if (unreachable(e)) throw e;
       last = e;
@@ -138,10 +143,24 @@ async function look({ url }) {
   throw new Fail('not-mcp', last?.message ?? 'it does not answer as an MCP server');
 }
 
-async function discover(url, challenge) {
+// The SDK's discoverOAuthServerInfo, with the authorization server's host checked before it is
+// reached: this start's hosts were fixed before it started.
+async function discover(url, challenge, issuerHost) {
   const { resourceMetadataUrl } = extractWWWAuthenticateParams(challenge);
-  const info = await discoverOAuthServerInfo(url, { resourceMetadataUrl });
-  const md = info.authorizationServerMetadata;
+  let resourceMetadata;
+  try {
+    resourceMetadata = await discoverOAuthProtectedResourceMetadata(url, { resourceMetadataUrl });
+  } catch (e) {
+    if (e instanceof TypeError) throw e;
+  }
+  const authorizationServerUrl = resourceMetadata?.authorization_servers?.[0] ?? String(new URL('/', url));
+  const host = new URL(authorizationServerUrl).hostname;
+  if (issuerHost ? host !== issuerHost : host !== new URL(url).hostname) {
+    if (issuerHost) throw new Fail('issuer-mismatch', 'the server names another authorization server than the first time');
+    return { auth: 'oauth', tools: null, oauth: null, issuer_host: host };
+  }
+  const md = await discoverAuthorizationServerMetadata(authorizationServerUrl);
+  const info = { authorizationServerUrl, authorizationServerMetadata: md, resourceMetadata };
   if (!md) {
     if (info.resourceMetadata) throw new Fail('not-mcp', 'the authorization server it names publishes no metadata');
     return { auth: 'key', tools: null, oauth: null };

@@ -162,10 +162,11 @@ export async function startRedirect(to) {
 /**
  * A small authorization server: metadata, Dynamic Client Registration (unless `registration` is
  * false), authorize (answers at once with a redirect carrying `code`, `state` and `iss`) and a
- * token endpoint with PKCE and refresh. `s256: false` offers only `plain`. `hits` lists every
- * request's method and path.
+ * token endpoint with PKCE and refresh. `s256: false` offers only `plain`. `host` is the name it
+ * calls itself by (`localhost`: another host than the MCP servers' `127.0.0.1`). `hits` lists
+ * every request's method and path.
  */
-export async function startAs({ s256 = true, registration = true } = {}) {
+export async function startAs({ s256 = true, registration = true, host = '127.0.0.1' } = {}) {
   const clients = new Map();
   const codes = new Map();
   const refresh = new Set();
@@ -228,7 +229,7 @@ export async function startAs({ s256 = true, registration = true } = {}) {
     }
     json(res, 404, { error: 'not here' });
   });
-  origin = s.origin;
+  origin = s.origin.replace('127.0.0.1', host);
   return { origin, issuer: origin, tokens, hits, close: s.close };
 }
 

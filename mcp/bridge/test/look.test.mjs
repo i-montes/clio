@@ -70,6 +70,43 @@ test('look: a server behind OAuth names its authorization server and its hosts',
   assert.equal(typeof a.oauth.discovery, 'object');
 });
 
+// Ruling F: a start's hosts are fixed before it starts, so an authorization server on another
+// host is only named in a first pass, and read in a second one that may reach it.
+async function elsewhere(t) {
+  const as = await startAs({ host: 'localhost' });
+  t.after(as.close);
+  const s = await startMcp({ era: 'modern', gate: 'oauth', as });
+  t.after(s.close);
+  return { as, s };
+}
+
+test('look: an authorization server on another host is named, not reached', T, async (t) => {
+  const { as, s } = await elsewhere(t);
+  const r = await runBridge('look', { url: s.url });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.answer, { transport: 'streamable', protocol: null, auth: 'oauth', tools: null, oauth: null, issuer_host: 'localhost' });
+  assert.deepEqual(as.hits, []);
+});
+
+test('look: given its host, a second pass reads the authorization server', T, async (t) => {
+  const { as, s } = await elsewhere(t);
+  const r = await runBridge('look', { url: s.url, issuer_host: 'localhost' });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.answer.auth, 'oauth');
+  assert.equal(r.answer.oauth.issuer, as.issuer);
+  assert.equal(r.answer.oauth.token_endpoint, `${as.origin}/token`);
+  assert.deepEqual(r.answer.oauth.hosts, ['localhost']);
+  assert.equal(r.answer.issuer_host, undefined);
+});
+
+test('look: a second pass whose server names yet another host is `issuer-mismatch`', T, async (t) => {
+  const { as, s } = await elsewhere(t);
+  const r = await runBridge('look', { url: s.url, issuer_host: 'auth.example.com' });
+  assert.equal(r.code, 1);
+  assert.equal(r.answer.error.kind, 'issuer-mismatch');
+  assert.deepEqual(as.hits, []);
+});
+
 test('look: no server there is `unreachable`', T, async () => {
   const s = await startMcp({ era: 'modern' });
   await s.close();
