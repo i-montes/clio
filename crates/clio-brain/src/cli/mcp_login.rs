@@ -18,6 +18,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -374,11 +375,23 @@ fn bridge(
     network: &[String],
     host: &str,
 ) -> Res<Value> {
+    bridge_said(port, name, mode, request, network, host).map_err(|(_, words)| words)
+}
+
+/// `bridge`, a failure with the bridge's kind of it too (`timeout`; empty when it gave no answer).
+fn bridge_said(
+    port: &Port,
+    name: &str,
+    mode: &str,
+    request: &Value,
+    network: &[String],
+    host: &str,
+) -> Result<Value, (String, String)> {
     let root = root(&port.dirs);
     let mut line = format!("{request}\n");
     let ran = super::mcp_look::run(port, name, mode, &line, network);
     clio_vault::wipe(&mut line);
-    let mut ran = ran?;
+    let mut ran = ran.map_err(|e| (String::new(), e))?;
     let answer: Option<Value> = ran
         .stdout
         .lines()
@@ -388,8 +401,9 @@ fn bridge(
     clio_vault::wipe(&mut ran.stdout);
     if ran.timed_out {
         m::log_event(&root, name, mode, "failed", "the bridge ran out of time");
-        return Err(format!(
-            "{host} did not answer Clio's bridge in time: nothing was stored"
+        return Err((
+            "timeout".into(),
+            format!("{host} did not answer Clio's bridge in time: nothing was stored"),
         ));
     }
     // The bridge strikes what it was given from its own lines only: Clio strikes every secret of
@@ -412,8 +426,11 @@ fn bridge(
         clio_vault::wipe(&mut said);
         let tail: String = tail.chars().rev().collect();
         m::log_event(&root, name, mode, "failed", &sanitize::line(&tail));
-        return Err(format!(
-            "Clio's bridge failed signing in to «{name}»: nothing was stored (/mcp logs {name} says why)"
+        return Err((
+            String::new(),
+            format!(
+                "Clio's bridge failed signing in to «{name}»: nothing was stored (/mcp logs {name} says why)"
+            ),
         ));
     };
     if ran.code == Some(0) && v.get("error").is_none() {
@@ -428,7 +445,7 @@ fn bridge(
         "failed",
         &sanitize::line(&scrub.scrub(&format!("{kind}: {detail}"))),
     );
-    Err(match kind {
+    let words = match kind {
         "no-registration" => format!(
             "«{name}» signs in at {host}, which takes no registration from Clio: register a client there yourself, with the redirect address {}, and sign in with /mcp login {name} --client <its id> (its secret, if it has one, is asked in the box)",
             redirect_url(REDIRECT_PORT)
@@ -446,7 +463,8 @@ fn bridge(
         _ => format!(
             "Clio's bridge could not sign in to «{name}»: nothing was stored (/mcp logs {name} says why)"
         ),
-    })
+    };
+    Err((kind.to_owned(), words))
 }
 
 /// Clio's listener on `127.0.0.1:at`, or why not (the port taken: the pasted way).
@@ -575,6 +593,143 @@ fn param<'a>(q: &'a str, key: &str) -> Option<&'a str> {
     it.next().is_none().then_some(v)
 }
 
+/// How long a renewal waits for another one's to end: longer than a `token` start may take.
+const RENEWAL_WAIT: Duration = Duration::from_secs(super::mcp_look::LOOK_SECS + 30);
+
+/// The server of remote server `name` refused the credential its copy started with (`since`: its
+/// marker then, `mcp_look::mark`). An OAuth server's sign-in is renewed with the refresh token the
+/// vault keeps (the bridge's `token`, reaching the approved token endpoint's host only, nothing
+/// discovered again), one renewal at a time across the machine (`<mcp>/locks/<name>.refresh`): a
+/// refresh token is often good for one use, and another `clio` that renewed it meanwhile (or the
+/// person, signing in again) is enough. A new refresh token takes the old one's place; with none,
+/// the old one stays. With no refresh token, or a renewal refused or not kept, it waits for the
+/// person's sign-in (`needs sign-in`: the turn's note tells them); a fixed key has nothing to
+/// renew and waits for the person's (`KEY_FAILED`). The authorization server's words go to the
+/// server's log only, struck and cleaned. `Err`: Clio's words.
+pub fn refresh(port: &Port, name: &str, since: &str) -> Res<()> {
+    let (d, root) = (&port.dirs, root(&port.dirs));
+    let mf = m::current_manifest(&root, name)
+        .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
+    let auth = mf
+        .remote
+        .as_ref()
+        .map(|r| r.auth.clone())
+        .ok_or("it is not a remote server: it has no sign-in")?;
+    let _lock = renewal_lock(&root, name)?;
+    if super::mcp_look::mark(&root, name) != since {
+        return Ok(());
+    }
+    match auth {
+        RemoteAuth::Oauth => renew(port, &mf),
+        RemoteAuth::None => Err(format!("«{name}» signs in with nothing")),
+        RemoteAuth::Header { .. } | RemoteAuth::Url => Err(waits(
+            d,
+            name,
+            remote::KEY_FAILED,
+            "its server refused its key",
+        )),
+    }
+}
+
+/// `<mcp>/locks/<name>.refresh`, taken: waiting for another renewal of `name`, `RENEWAL_WAIT` at
+/// most.
+fn renewal_lock(root: &Path, name: &str) -> Res<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = root.join("locks");
+    super::mkdir_private(&dir)?;
+    let p = dir.join(format!("{name}.refresh"));
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&p)
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    if clio_toolhost::locks::try_lock(&f, false, RENEWAL_WAIT) {
+        Ok(f)
+    } else {
+        Err(format!(
+            "another renewal of its sign-in did not end within {} s",
+            RENEWAL_WAIT.as_secs()
+        ))
+    }
+}
+
+/// `refresh` of OAuth server `mf`, under its lock.
+fn renew(port: &Port, mf: &Manifest) -> Res<()> {
+    let (d, name) = (&port.dirs, mf.name.as_str());
+    let r = mf.remote.as_ref().ok_or("it is not a remote server")?;
+    let o = r.oauth.as_ref().ok_or(NOT_APPROVED)?;
+    let token_net = o["token_endpoint"]
+        .as_str()
+        .and_then(remote::network_of)
+        .ok_or(NOT_APPROVED)?;
+    let token_host = host_of(&token_net).to_owned();
+    let server_host = host_of(mf.network.first().ok_or(NOT_APPROVED)?).to_owned();
+    let signed_out = |why: &str| Err(waits(d, name, remote::NEEDS_SIGN_IN, why));
+    let kept =
+        |what: &str| super::vault::value(d, &remote::vault_name(name, what), "mcp", &token_host);
+    let Some(refresh) = kept("refresh")? else {
+        return signed_out("no refresh token is kept");
+    };
+    let Some(client) = kept("client")?
+        .and_then(|v| serde_json::from_str::<Value>(v.expose()).ok())
+        .filter(|c| c["id"].is_string())
+    else {
+        return signed_out("no registration is kept");
+    };
+    let req =
+        json!({"url": r.url, "oauth": o, "client": client, "refresh_token": refresh.expose()});
+    let net = std::slice::from_ref(&token_net);
+    let tokens = match bridge_said(port, name, "token", &req, net, &token_host) {
+        Ok(t) => t,
+        // Not reached, or no answer: the sign-in may be good still, and the next call tries again.
+        Err((kind, _)) if matches!(kind.as_str(), "" | "timeout" | "unreachable") => {
+            return Err(format!(
+                "Clio could not renew its sign-in at {token_host} now (/mcp logs {name} says why)"
+            ));
+        }
+        Err(_) => return signed_out("its sign-in could not be renewed"),
+    };
+    let secret = |k: &str| {
+        tokens[k]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(|t| SecretValue::new(t.to_owned()))
+    };
+    let Some(access) = secret("access_token") else {
+        return signed_out("the renewal gave no access token");
+    };
+    // Each forgotten before it is put: a failure leaves it waiting for a sign-in, never half signed in.
+    let keep = |what: &str, host: &str, v: &SecretValue| {
+        super::vault::replace(
+            d,
+            &remote::vault_name(name, what),
+            &format!("mcp:{host}"),
+            v,
+        )
+    };
+    let stored = keep("access", &server_host, &access).and_then(|()| {
+        secret("refresh_token").map_or(Ok(()), |t| keep("refresh", &token_host, &t))
+    });
+    if let Err(e) = stored {
+        return signed_out(&format!("the vault did not keep the renewed sign-in: {e}"));
+    }
+    super::mcp_look::credential_changed(&root(d), name)?;
+    m::log_event(&root(d), name, "refresh", "ok", "");
+    Ok(())
+}
+
+/// Remote server `name` waits for the person (`off`: `needs sign-in`, or its key refused): turned
+/// off, `why` in its log; the turn's note tells the person how (`waiting_note`). Clio's words.
+fn waits(d: &Dirs, name: &str, off: &str, why: &str) -> String {
+    m::log_event(&root(d), name, "refresh", "refused", why);
+    if let Err(e) = set_on_by(d, name, false, off) {
+        m::log_event(&root(d), name, "off", "failed", &e);
+    }
+    format!("it waits for the person (/mcp login {name})")
+}
+
 /// The person forgets what remote server `name` signs in with (its tokens and registration, or its
 /// key): it is off until `/mcp login` again. What they are told.
 pub fn logout(d: &Dirs, name: &str) -> Res<String> {
@@ -588,6 +743,8 @@ pub fn logout(d: &Dirs, name: &str) -> Res<String> {
     for w in what {
         super::vault::forget(d, &remote::vault_name(name, w))?;
     }
+    // Best effort: turned off below, a running copy stops anyway.
+    let _ = super::mcp_look::credential_changed(&root(d), name);
     set_on_by(d, name, false, remote::needs(&mf))?;
     m::log_event(&root(d), name, "logout", "ok", "");
     act(d, "mcp_logout", name);
@@ -1498,6 +1655,232 @@ mod tests {
         assert_eq!(
             vault::lets(e.d(), &access, "mcp", "jailed.example.com"),
             Ok(false)
+        );
+    }
+
+    /// The person signs in to OAuth server `name` (approved, waiting), the address pasted.
+    fn sign_in(e: &Env, name: &str) -> String {
+        let address = RefCell::new(String::new());
+        let mut show = |_: &str, a: &str| *address.borrow_mut() = a.to_owned();
+        let mut ask = |_: Asked| Some(SecretValue::new(get(&address.borrow()).1.unwrap()));
+        login_at(
+            &e.port,
+            name,
+            None,
+            Way::Pasted,
+            &mut Person {
+                show: &mut show,
+                ask: &mut ask,
+            },
+            (REDIRECT_PORT, Duration::from_secs(5)),
+        )
+        .unwrap()
+    }
+
+    /// Every tool of `name` runs without asking (a sign-in lists them again, each asking).
+    fn free(e: &Env, name: &str) {
+        let root = e.root();
+        let _l = m::lock_root(&root).unwrap();
+        let mut st = m::load_state(&root, name).unwrap();
+        for t in &mut st.tools {
+            t.mode = m::Mode::Free;
+        }
+        m::save_state(&root, &st).unwrap();
+    }
+
+    fn modes(s: &[Start]) -> Vec<&str> {
+        s.iter().map(|s| s.mode.as_str()).collect()
+    }
+
+    fn mark(e: &Env, name: &str) -> String {
+        m::load_state(&e.root(), name).unwrap().tree
+    }
+
+    // S-70, with the repository's bridge and its test servers: when the access token expired, the
+    // bridge's unauthorized answer makes Clio renew the sign-in once (`token` with the refresh
+    // token on its input, reaching the token endpoint's host only), store the new tokens (a new
+    // refresh token in place of the old one), start the server again and repeat the call, whose
+    // answer the model gets. A new sign-in reaches the copy already running (Ruling M): it starts
+    // again before the next call, with nothing renewed. A refused renewal leaves the server
+    // waiting for the person's sign-in, the model told in fixed words to go on without it and the
+    // person how to sign in; nothing starts again. No token is in what a jail would run, a file
+    // of Clio's or what the model reads.
+    #[test]
+    fn an_expired_token_is_renewed_once_and_a_refused_renewal_waits_for_the_person() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let mut srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        let mf = oauth_manifest(&e, &dir, "notes", &srv.info);
+        let o = mf.remote.as_ref().unwrap().oauth.clone().unwrap();
+        add_remote(&e, &mf).unwrap();
+        let starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        assert!(sign_in(&e, "notes").contains("is added and on"));
+        free(&e, "notes");
+        let h = e.host();
+        let echo = || h.handle(mcp_call("notes", "echo", json!({"text": "hi"})));
+        assert!(echo().ok);
+        let got = |w: &str, host: &str| {
+            vault::value(e.d(), &remote::vault_name("notes", w), "mcp", host)
+                .unwrap()
+                .unwrap()
+                .expose()
+                .to_owned()
+        };
+        let (access, refresh) = (got("access", "127.0.0.1"), got("refresh", "localhost"));
+        let before = (starts.borrow().len(), mark(&e, "notes"));
+
+        srv.tell("expire");
+        let r = echo();
+        assert!(r.ok && r.content.contains("echo: hi"), "{r:?}");
+        let s = starts.borrow()[before.0..].to_vec();
+        assert_eq!(modes(&s), ["token", "serve"], "one renewal, one restart");
+        assert_eq!(
+            s[0].network,
+            [remote::network_of(o["token_endpoint"].as_str().unwrap()).unwrap()]
+        );
+        let req = first_line(&s[0]);
+        assert_eq!(req["refresh_token"], refresh.as_str());
+        assert!(req.get("code_verifier").is_none() && req.get("callback").is_none());
+        let (access2, refresh2) = (got("access", "127.0.0.1"), got("refresh", "localhost"));
+        assert!(
+            access2 != access && refresh2 != refresh,
+            "renewed and rotated"
+        );
+        assert_eq!(s[1].input.matches(access2.as_str()).count(), 1);
+        assert_ne!(mark(&e, "notes"), before.1);
+        let secrets = [&access, &refresh, &access2, &refresh2];
+        for st in starts.borrow().iter() {
+            for x in secrets {
+                assert!(
+                    !holds_part(&st.command, x) && !holds_part(&st.env, x),
+                    "{}",
+                    st.mode
+                );
+            }
+        }
+        for x in secrets {
+            assert!(!holds_part(&r.content, x));
+            for f in walk(&e.d().data) {
+                let text = String::from_utf8_lossy(&fs::read(&f).unwrap_or_default()).into_owned();
+                assert!(!holds_part(&text, x), "{}", f.display());
+            }
+        }
+        assert!(echo().ok);
+
+        // Ruling M: the person signs in again; the copy running starts again before the next
+        // call, with the new token, and nothing is renewed.
+        assert!(sign_in(&e, "notes").contains("is added and on"));
+        free(&e, "notes");
+        let n = starts.borrow().len();
+        assert!(echo().ok);
+        let s = starts.borrow()[n..].to_vec();
+        assert_eq!(modes(&s), ["serve"]);
+        let access3 = got("access", "127.0.0.1");
+        assert_eq!(s[0].input.matches(access3.as_str()).count(), 1);
+
+        // Refused: the server waits for the person's sign-in.
+        srv.tell("expire");
+        srv.tell("refuse-refresh");
+        let n = starts.borrow().len();
+        let r = echo();
+        let words = remote::waits_line("notes", remote::NEEDS_SIGN_IN).unwrap();
+        assert!(!r.ok && r.content.contains(&words), "{r:?}");
+        assert!(!r.content.contains("invalid_grant"), "{}", r.content);
+        assert_eq!(
+            modes(&starts.borrow()[n..]),
+            ["token"],
+            "nothing starts again"
+        );
+        assert_eq!(off(&e, "notes").as_deref(), Some(remote::NEEDS_SIGN_IN));
+        assert!(
+            waiting_note(e.d(), "notes")
+                .unwrap()
+                .contains("/mcp login notes")
+        );
+    }
+
+    // S-70: two `clio` renewing one server's sign-in at once (two ports on one data folder, in
+    // two threads): one renews, the other waits for the refresh lock, sees the credential changed
+    // since its copy was refused, and renews nothing; both say it is renewed.
+    #[test]
+    fn two_renewals_at_once_renew_once() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        let mf = oauth_manifest(&e, &dir, "notes", &srv.info);
+        add_remote(&e, &mf).unwrap();
+        let _starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        assert!(sign_in(&e, "notes").contains("is added and on"));
+        let since = mark(&e, "notes");
+        let go = std::sync::Barrier::new(2);
+        let renew = || {
+            let port = Port {
+                dirs: e.d().clone(),
+                jail: e.port.jail.clone(),
+                node: e.port.node.clone(),
+                npm: e.port.npm.clone(),
+                exe: e.port.exe.clone(),
+                gateway: e.port.gateway.clone(),
+            };
+            let starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+            go.wait();
+            let done = port.refresh("notes", &since);
+            let tokens = starts.borrow().iter().filter(|s| s.mode == "token").count();
+            (done, tokens)
+        };
+        let (a, b) = std::thread::scope(|s| {
+            let a = s.spawn(renew);
+            let b = s.spawn(renew);
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_eq!((&a.0, &b.0), (&Ok(()), &Ok(())));
+        assert_eq!(a.1 + b.1, 1, "one renewal");
+        assert_eq!(off(&e, "notes"), None);
+        assert_ne!(mark(&e, "notes"), since);
+    }
+
+    // S-70: a fixed key the server refuses has nothing to renew: the server is off saying how the
+    // person gives it again, the model hears fixed words, and nothing is repeated.
+    #[test]
+    fn a_refused_fixed_key_waits_for_the_persons_key() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let mut srv = fixture(&e.port.node, &dir, "key");
+        let key = srv.info["key"].as_str().unwrap().to_owned();
+        let header = RemoteAuth::Header {
+            name: "X-Api-Key".into(),
+        };
+        let mf = remote_manifest("hdr", srv.info["url"].as_str().unwrap(), header, 30);
+        add_remote(&e, &mf).unwrap();
+        let starts = launch(e.port.node.clone(), &dir, &Value::Null);
+        let mut show = |_: &str, _: &str| panic!("nothing is shown");
+        let mut ask = |_: Asked| Some(SecretValue::new(key.clone()));
+        let mut person = Person {
+            show: &mut show,
+            ask: &mut ask,
+        };
+        assert!(login(&e.port, "hdr", None, Way::Listen, &mut person).is_ok());
+        free(&e, "hdr");
+        let h = e.host();
+        let echo = || h.handle(mcp_call("hdr", "echo", json!({"text": "hi"})));
+        assert!(echo().ok);
+        srv.tell("expire");
+        let n = starts.borrow().len();
+        let r = echo();
+        let words = remote::waits_line("hdr", remote::NEEDS_KEY).unwrap();
+        assert!(!r.ok && r.content.contains(&words), "{r:?}");
+        assert!(
+            starts.borrow()[n..].is_empty(),
+            "nothing renewed or repeated"
+        );
+        assert_eq!(off(&e, "hdr").as_deref(), Some(remote::KEY_FAILED));
+        assert!(
+            waiting_note(e.d(), "hdr")
+                .unwrap()
+                .contains("/mcp login hdr")
         );
     }
 }

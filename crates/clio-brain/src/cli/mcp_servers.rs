@@ -863,6 +863,10 @@ impl McpPort for Port {
         super::mcp_look::look(self, name, url)
     }
 
+    fn refresh(&self, name: &str, since: &str) -> Result<(), String> {
+        super::mcp_login::refresh(self, name, since)
+    }
+
     fn start(&self, name: &str) -> Result<Proc, String> {
         let root = root(&self.dirs);
         if !m::is_on(&root, name) {
@@ -3328,7 +3332,21 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     /// lives; `info` is the line it printed (`url`, and `key` or `issuer`).
     pub(crate) struct Fixture {
         child: std::process::Child,
+        out: std::io::BufReader<std::process::ChildStdout>,
         pub(crate) info: Value,
+    }
+
+    impl Fixture {
+        /// Changes the test server (`expire`, `refuse-refresh`: `test/fixture.mjs`), once it said so.
+        pub(crate) fn tell(&mut self, what: &str) {
+            use std::io::{BufRead, Write};
+            let input = self.child.stdin.as_mut().unwrap();
+            writeln!(input, "{what}").unwrap();
+            input.flush().unwrap();
+            let mut ok = String::new();
+            self.out.read_line(&mut ok).unwrap();
+            assert_eq!(ok.trim(), "ok", "{what}");
+        }
     }
 
     impl Drop for Fixture {
@@ -3351,11 +3369,11 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             .spawn()
             .unwrap();
         let mut line = String::new();
-        std::io::BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        out.read_line(&mut line).unwrap();
         Fixture {
             child,
+            out,
             info: serde_json::from_str(&line).unwrap(),
         }
     }

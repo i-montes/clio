@@ -64,6 +64,11 @@ struct Port {
     integrity: Mutex<String>,
     /// The addresses the bridge's `look` was asked about.
     looks: Mutex<Vec<String>>,
+    /// Each renewal of a sign-in asked for: the server, and the marker its refused copy started with.
+    refreshes: Mutex<Vec<(String, String)>>,
+    /// A renewal is refused: the server then waits for the person's sign-in, as the person's
+    /// `clio` leaves it.
+    refuse: Mutex<bool>,
 }
 
 fn script() -> PathBuf {
@@ -109,6 +114,10 @@ impl McpPort for Port {
             .arg(&self.node)
             .arg(script())
             .arg(mode_of(name))
+            .env(
+                "FAKE_RENEWED",
+                mcp::load_state(&self.root, name).map_or(String::new(), |s| s.tree),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -123,6 +132,25 @@ impl McpPort for Port {
             scrub,
             input: format!("{KEY}\0").into_bytes(),
         })
+    }
+    fn refresh(&self, name: &str, since: &str) -> Result<(), String> {
+        self.refreshes
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), since.to_owned()));
+        if *self.refuse.lock().unwrap() {
+            let p = self.root.join(format!("records/{name}.json"));
+            let mut r: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+            r["enabled"] = json!(false);
+            r["off"] = json!(mcp::remote::NEEDS_SIGN_IN);
+            std::fs::write(&p, r.to_string()).unwrap();
+            return Err("its sign-in could not be renewed".into());
+        }
+        // A new credential stored: the server's marker moves.
+        let _l = mcp::lock_root(&self.root)?;
+        let mut st = mcp::load_state(&self.root, name).unwrap();
+        st.tree.push('r');
+        mcp::save_state(&self.root, &st)
     }
 }
 
@@ -173,6 +201,8 @@ fn env() -> Option<Env> {
         pids: Mutex::default(),
         integrity: Mutex::new("sha512-QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=".into()),
         looks: Mutex::default(),
+        refreshes: Mutex::default(),
+        refuse: Mutex::new(false),
     });
     let mut c = Config::new(&home, &r.join("scratch"), &data.join("runs/r1"));
     c.jail = JailMode::Off;
@@ -2078,4 +2108,202 @@ fn a_local_proposal_cannot_declare_an_mcp_servers_key_or_tokens() {
         assert!(!r.ok && r.content.contains("mcp-"), "{name}: {r:?}");
     }
     assert!(waiting(&e).is_empty());
+}
+
+/// As the person's `clio` leaves an approved remote server, on, its tools confirmed, signed in
+/// (nothing renewed yet: its marker is empty).
+fn remote_on(e: &Env, name: &str) {
+    let url = format!("https://oauth.example.com/{name}");
+    let mut m = manifest(name, 30);
+    m.package = String::new();
+    m.version = String::new();
+    m.secrets = vec![];
+    m.network = vec!["oauth.example.com".into()];
+    m.remote = Some(mcp::Remote {
+        url: url.clone(),
+        auth: mcp::RemoteAuth::Oauth,
+        oauth: Some(canned_look("https://oauth.example.com/mcp").unwrap()["oauth"].clone()),
+    });
+    install_remote(e, &m);
+    let st = State {
+        name: name.into(),
+        package: url,
+        version: String::new(),
+        entry: String::new(),
+        tree: String::new(),
+        integrity: String::new(),
+        packages: 0,
+        lock: String::new(),
+        confirmed: true,
+        tools: confirmed_tools(),
+    };
+    let _l = mcp::lock_root(&e.root).unwrap();
+    mcp::save_state(&e.root, &st).unwrap();
+    assert!(mcp::current_manifest(&e.root, name).is_some(), "{name}");
+}
+
+fn echo(e: &Env, server: &str, c: &str) -> Response {
+    call(
+        e,
+        "s",
+        c,
+        "mcp_call",
+        json!({"server": server, "tool": "echo", "arguments": {"text": "hi"}}),
+    )
+}
+
+fn refreshes(e: &Env) -> Vec<(String, String)> {
+    e.port.refreshes.lock().unwrap().clone()
+}
+
+fn starts(e: &Env) -> usize {
+    e.port.starts.lock().unwrap().len()
+}
+
+// S-70: a remote server's call answered with Clio's bridge's unauthorized error (its first
+// request refused: nothing of it ran) renews the sign-in once, through the port, with the marker
+// of the copy that was refused; the server starts again (it has the new token only on a new
+// start) and the same call runs once more: its answer is the second try's. A refusal at the
+// start (the tool list) is the same. The next call uses the new copy: nothing renewed again.
+#[test]
+fn an_expired_token_is_renewed_once_and_the_call_repeated() {
+    let Some(e) = env() else { return };
+    remote_on(&e, "expired");
+    let r = echo(&e, "expired", "c1");
+    assert!(r.ok && r.content.contains("echo: hi"), "{r:?}");
+    assert_eq!(refreshes(&e), [("expired".to_owned(), String::new())]);
+    assert_eq!(starts(&e), 2, "one start, one restart");
+    let r = echo(&e, "expired", "c2");
+    assert!(r.ok, "{r:?}");
+    assert_eq!((refreshes(&e).len(), starts(&e)), (1, 2));
+    // Refused at its start.
+    remote_on(&e, "expired-list");
+    let r = echo(&e, "expired-list", "c3");
+    assert!(r.ok && r.content.contains("echo: hi"), "{r:?}");
+    assert_eq!(refreshes(&e)[1], ("expired-list".to_owned(), String::new()));
+    assert_eq!(starts(&e), 4);
+    let logs = std::fs::read_to_string(e.root.join("logs/expired.json")).unwrap();
+    assert!(!logs.contains(KEY), "{logs}");
+}
+
+// S-70: a call the person approved (an `ask` tool) whose token expired is renewed once and runs
+// once more exactly as it was shown.
+#[test]
+fn an_approved_call_is_repeated_as_it_was_shown() {
+    let Some(e) = env() else { return };
+    remote_on(&e, "expired");
+    let r = call(
+        &e,
+        "s",
+        "c1",
+        "mcp_call",
+        json!({"server": "expired", "tool": "write_note", "arguments": {"text": "buy milk"}}),
+    );
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    let p = waiting(&e).pop().unwrap();
+    let done = e.host.approve(&p.id, p.created_ms + 1).unwrap();
+    match &done.state {
+        pending::State::Done { output_tail, .. } => {
+            assert!(output_tail.contains("wrote buy milk"), "{output_tail}");
+        }
+        s => panic!("{s:?}"),
+    }
+    assert_eq!((refreshes(&e).len(), starts(&e)), (1, 2));
+}
+
+// S-70: one renewal a call at most: a server that refuses the renewed credential too fails the
+// call in fixed words (no third try, no second renewal); the next call renews once again.
+#[test]
+fn a_refusal_after_the_renewal_is_a_failed_call() {
+    let Some(e) = env() else { return };
+    remote_on(&e, "refusing");
+    let r = echo(&e, "refusing", "c1");
+    assert!(!r.ok, "{r:?}");
+    assert!(
+        r.content.contains(
+            "the remote server «refusing» refused its credential again after Clio renewed it"
+        ),
+        "{}",
+        r.content
+    );
+    assert_eq!((refreshes(&e).len(), starts(&e)), (1, 2));
+    assert!(!echo(&e, "refusing", "c2").ok);
+    assert_eq!((refreshes(&e).len(), starts(&e)), (2, 4));
+}
+
+// S-70: a renewal refused (or no refresh token): the server waits for the person's sign-in, the
+// model is told in fixed words to go on without it, and nothing starts again; the next call hears
+// the same and starts nothing.
+#[test]
+fn a_refused_renewal_leaves_the_server_waiting_for_the_persons_sign_in() {
+    let Some(e) = env() else { return };
+    remote_on(&e, "expired");
+    *e.port.refuse.lock().unwrap() = true;
+    let r = echo(&e, "expired", "c1");
+    assert!(!r.ok, "{r:?}");
+    let words = mcp::remote::waits_line("expired", mcp::remote::NEEDS_SIGN_IN).unwrap();
+    assert!(r.content.contains(&words), "{}", r.content);
+    assert!(r.content.contains("go on without it"));
+    assert_eq!((refreshes(&e).len(), starts(&e)), (1, 1));
+    let r = echo(&e, "expired", "c2");
+    assert!(!r.ok && r.content.contains(&words), "{r:?}");
+    assert_eq!((refreshes(&e).len(), starts(&e)), (1, 1));
+}
+
+// S-70: two calls of a server whose token expired, at once: one renews, the other waits for the
+// server and uses the renewed copy.
+#[test]
+fn two_calls_at_once_renew_once() {
+    let Some(e) = env() else { return };
+    remote_on(&e, "expired");
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| echo(&e, "expired", "c1"));
+        let b = s.spawn(|| echo(&e, "expired", "c2"));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert!(a.ok && b.ok, "{a:?} {b:?}");
+    assert_eq!((refreshes(&e).len(), starts(&e)), (1, 2));
+}
+
+// S-70: a refusal in the middle of an answer (the bridge's other error), a server's own error,
+// and a local server that answers with the bridge's words are failed calls as before: nothing is
+// renewed and nothing repeated.
+#[test]
+fn only_the_bridges_refusal_of_a_remote_servers_first_request_is_renewed() {
+    let Some(e) = env() else { return };
+    remote_on(&e, "midway");
+    let r = echo(&e, "midway", "c1");
+    assert!(!r.ok && r.content.contains("middle of the answer"), "{r:?}");
+    assert_eq!((refreshes(&e).len(), starts(&e)), (0, 1));
+    // A local (npm) server: never renewed.
+    install(&e, "refusing", true, true, 30);
+    let r = echo(&e, "refusing", "c2");
+    assert!(
+        !r.ok
+            && r.content.contains(
+                "the server «refusing» failed and was stopped: it answered with an error: clio-bridge: unauthorized"
+            ),
+        "{r:?}"
+    );
+    assert_eq!((refreshes(&e).len(), starts(&e)), (0, 2));
+}
+
+// S-70 (Ruling M): a new credential stored for a remote server (a sign-in again, a new key, a
+// renewal by another `clio`) moves its marker, and a copy running in the pool starts again before
+// the next call, with nothing renewed.
+#[test]
+fn a_new_credential_reaches_a_copy_already_running() {
+    let Some(e) = env() else { return };
+    remote_on(&e, "time");
+    assert!(echo(&e, "time", "c1").ok);
+    assert!(echo(&e, "time", "c2").ok);
+    assert_eq!(starts(&e), 1);
+    {
+        let _l = mcp::lock_root(&e.root).unwrap();
+        let mut st = mcp::load_state(&e.root, "time").unwrap();
+        st.tree = "1".into();
+        mcp::save_state(&e.root, &st).unwrap();
+    }
+    assert!(echo(&e, "time", "c3").ok);
+    assert_eq!((refreshes(&e).len(), starts(&e)), (0, 2));
 }

@@ -12,6 +12,8 @@
 // `proxy` is an HTTP proxy that tunnels every CONNECT to the same port on 127.0.0.1: a bridge
 // started with NODE_USE_ENV_PROXY=1 and HTTP_PROXY=<proxy> reaches `auth.example.com` (or
 // `localhost`) there.
+// A line on its input changes it, and it answers `ok`: `expire` (every access token given so far,
+// or the key, is refused from now on), `refuse-refresh` (every refresh token given so far is).
 import http from 'node:http';
 import net from 'node:net';
 import { KEY, startAs, startMcp } from './servers.mjs';
@@ -41,4 +43,15 @@ proxy.on('connect', (req, sock, head) => {
 await new Promise((ok) => proxy.listen(0, '127.0.0.1', ok));
 const info = { url: s.url, proxy: `http://127.0.0.1:${proxy.address().port}`, ...(gate === 'key' && { key: KEY }), ...(as && { issuer: as.issuer }), ...(byHand && { client: byHand }) };
 process.stdout.write(`${JSON.stringify(info)}\n`);
+let said = '';
+process.stdin.on('data', (d) => {
+  said += d;
+  for (let i = said.indexOf('\n'); i >= 0; i = said.indexOf('\n')) {
+    const what = said.slice(0, i).trim();
+    said = said.slice(i + 1);
+    if (what === 'expire') as ? as.tokens.clear() : (s.refuse.all = true);
+    if (what === 'refuse-refresh') as?.refresh.clear();
+    process.stdout.write('ok\n');
+  }
+});
 process.stdin.on('end', () => process.exit(0)).resume();

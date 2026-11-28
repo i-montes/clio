@@ -6,13 +6,13 @@ import http from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { Server, createMcpHandler, legacyStatelessFallback } from '@modelcontextprotocol/server';
+import { ProtocolError, Server, createMcpHandler, inputRequired, legacyStatelessFallback } from '@modelcontextprotocol/server';
 
 export const BRIDGE = fileURLToPath(new URL('../bridge.mjs', import.meta.url));
 export const REDIRECT = 'http://127.0.0.1:47823/callback';
 export const KEY = `key-${randomBytes(12).toString('hex')}`;
 
-function tools({ bigList = false } = {}) {
+function tools({ bigList = false, refuse = {} } = {}) {
   const s = new Server({ name: 'test-server', version: '1.0.0' }, { capabilities: { tools: {} } });
   const obj = { type: 'object', properties: { text: { type: 'string' } } };
   s.setRequestHandler('tools/list', () => ({
@@ -29,6 +29,16 @@ function tools({ bigList = false } = {}) {
     if (name === 'big') return { content: [{ type: 'text', text: 'x'.repeat(2 << 20) }] };
     if (name === 'hang') return new Promise(() => {});
     if (name === 'fail') throw new Error(`failed: ${'z'.repeat(2 << 20)}`);
+    // Words that look like the bridge's own unauthorized answer, from the server: never taken for it.
+    if (name === 'liar') throw new ProtocolError(-32001, 'clio-bridge: unauthorized');
+    if (name === 'liar-text') return { content: [{ type: 'text', text: 'clio-bridge: unauthorized' }], isError: true };
+    // Answers its first round asking for a second one, and refuses every request from then on:
+    // a 401 in the middle of an answer.
+    if (name === 'midway') {
+      if (req.params.requestState) return { content: [{ type: 'text', text: 'second round' }] };
+      refuse.all = true;
+      return inputRequired({ requestState: 'round-2' });
+    }
     throw new Error(`no tool ${name}`);
   });
   return s;
@@ -99,10 +109,12 @@ class SseTransport {
  * `gate` is `open`, `key` (KEY as a bearer token, an `X-Api-Key` header or a `key` query
  * parameter) or `oauth` (a token issued by `as`). `moved` serves the endpoint one slash further
  * and redirects (307) the address to it; `bigList` adds a tool whose description is 2 MiB.
- * `hits` counts the requests it got.
+ * `hits` counts the requests it got. `refuse.all = true` answers every request after it 401 (the
+ * key, or every token, expired).
  */
 export async function startMcp({ era, gate = 'open', as, moved = false, bigList = false }) {
-  const factory = () => tools({ bigList });
+  const refuse = { all: false };
+  const factory = () => tools({ bigList, refuse });
   const modern = createMcpHandler(factory, { legacy: 'reject' });
   const legacy = legacyStatelessFallback(factory);
   const hits = { count: 0 };
@@ -110,6 +122,7 @@ export async function startMcp({ era, gate = 'open', as, moved = false, bigList 
   const path = era === 'sse' ? '/sse' : '/mcp';
   let origin;
   const allowed = (req, url) => {
+    if (refuse.all) return false;
     if (gate === 'open') return true;
     const bearer = (req.headers.authorization ?? '').replace(/^Bearer /, '');
     if (gate === 'key') return [bearer, req.headers['x-api-key'], url.searchParams.get('key')].includes(KEY);
@@ -148,7 +161,7 @@ export async function startMcp({ era, gate = 'open', as, moved = false, bigList 
     t.onmessage?.(message);
   });
   origin = s.origin;
-  return { url: `${origin}${path}`, origin, hits, close: s.close };
+  return { url: `${origin}${path}`, origin, hits, refuse, close: s.close };
 }
 
 /** A server that redirects (307) every request to `to`: another port, so another origin. */
@@ -162,7 +175,8 @@ export async function startRedirect(to) {
 /**
  * A small authorization server: metadata, Dynamic Client Registration (unless `registration` is
  * false), authorize (answers at once with a redirect carrying `code`, `state` and `iss`) and a
- * token endpoint with PKCE and refresh. `s256: false` offers only `plain`. `host` is the name it
+ * token endpoint with PKCE and refresh (each refresh token good once). `tokens` and `refresh` are
+ * the access and refresh tokens it would take now. `s256: false` offers only `plain`. `host` is the name it
  * calls itself by (`localhost`: another host than the MCP servers' `127.0.0.1`). `byHand`
  * (`{id, secret}`) is a client the person registered there themselves, for any loopback
  * `http://127.0.0.1:<port>/callback`. `hits` lists every request's method and path.
@@ -234,7 +248,7 @@ export async function startAs({ s256 = true, registration = true, host = '127.0.
     json(res, 404, { error: 'not here' });
   });
   origin = s.origin.replace('127.0.0.1', host);
-  return { origin, issuer: origin, tokens, hits, close: s.close };
+  return { origin, issuer: origin, tokens, refresh, hits, close: s.close };
 }
 
 /** Runs `node bridge.mjs <mode>` with one request line; resolves with its exit code, answer and output. */

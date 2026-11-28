@@ -193,7 +193,9 @@ pub struct State {
     pub version: String,
     /// The file `node` starts, relative to the installed folder.
     pub entry: String,
-    /// The installed tree's digest: checked before each start.
+    /// The installed tree's digest: checked before each start. A remote server has nothing
+    /// installed: there it is its credential's marker, moved by the person's `clio` at each new
+    /// credential stored, so a copy started with an older one is started again (Ruling M).
     pub tree: String,
     /// The tarball's integrity, as the registry gave it and the lockfile recorded it.
     pub integrity: String,
@@ -245,6 +247,12 @@ pub trait McpPort: Send + Sync {
     /// Starts server `name` in its jail: only one that is on, whose tools the person confirmed
     /// and whose installed files are as they were (else it is turned off, with a notice).
     fn start(&self, name: &str) -> Result<Proc, String>;
+    /// Remote server `name`'s server refused the credential its copy started with (`since`: the
+    /// marker of its state then, `State::tree`): its sign-in renewed (the bridge's `token` with
+    /// the refresh token, one renewal at a time across the machine), unless another one renewed
+    /// it meanwhile. `Err` in fixed words: not now, or never (it then waits for the person's
+    /// sign-in or key, the person told).
+    fn refresh(&self, name: &str, since: &str) -> Result<(), String>;
 }
 
 /// A package name by npm's rules, narrowed: `name` or `@scope/name`, each part lowercase letters,
@@ -927,7 +935,14 @@ pub struct Server {
     pub last_use: Instant,
     /// What `tools/list` gave at its start (cleaned, capped; modes not set).
     pub tools: Vec<Tool>,
+    /// The last request's answer was Clio's bridge's unauthorized error (`BRIDGE_UNAUTHORIZED`).
+    refused: bool,
 }
+
+/// Clio's bridge's answer when a remote server refused its credential to a request's first HTTP
+/// request (nothing of it ran): its code and words. A server's own error never comes out of the
+/// bridge with this code.
+const BRIDGE_UNAUTHORIZED: (i64, &str) = (-32001, "clio-bridge: unauthorized");
 
 impl Drop for Server {
     fn drop(&mut self) {
@@ -978,7 +993,12 @@ fn keep_tail(mut err: ChildStderr, tail: Arc<Mutex<Vec<u8>>>) {
 impl Server {
     /// Takes the process, says `initialize` and `notifications/initialized`, and lists its tools,
     /// all within `limit`. Any failure kills it.
-    pub fn start(mut p: Proc, limit: Duration) -> Result<Self, String> {
+    pub fn start(p: Proc, limit: Duration) -> Result<Self, String> {
+        Self::begin(p, limit).map_err(|(e, _)| e)
+    }
+
+    /// `start`; a failure says too whether it was Clio's bridge's unauthorized answer.
+    fn begin(mut p: Proc, limit: Duration) -> Result<Self, (String, bool)> {
         let (Some(mut stdin), Some(stdout), Some(stderr)) = (
             p.child.stdin.take(),
             p.child.stdout.take(),
@@ -986,7 +1006,7 @@ impl Server {
         ) else {
             let _ = p.child.kill();
             let _ = p.child.wait();
-            return Err("the server's pipes are missing".into());
+            return Err(("the server's pipes are missing".into(), false));
         };
         // Its writes come from a thread of their own: a server that does not read cannot block
         // the tool host. Its secrets first, then the messages.
@@ -1021,17 +1041,19 @@ impl Server {
             next: 0,
             last_use: Instant::now(),
             tools: vec![],
+            refused: false,
         };
         let until = Instant::now() + limit;
         if let Err(e) = s.handshake(until) {
             // Its last words, a moment after it ended, say why.
             std::thread::sleep(Duration::from_millis(100));
             let tail = s.stderr_tail();
-            return Err(if tail.is_empty() {
+            let e = if tail.is_empty() {
                 e
             } else {
                 format!("{e} (its last words: {tail})")
-            });
+            };
+            return Err((e, s.refused));
         }
         Ok(s)
     }
@@ -1114,6 +1136,7 @@ impl Server {
     /// refused with an error, lines that are not JSON are skipped; too many of any, too much in
     /// all, a line over `MAX_LINE`, its end or the time limit fail the call.
     fn request(&mut self, method: &str, params: Value, until: Instant) -> Result<Value, String> {
+        self.refused = false;
         self.next += 1;
         let id = self.next;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
@@ -1159,6 +1182,8 @@ impl Server {
                 (Some(rid), None) if rid.as_u64() == Some(id) => {
                     if let Some(e) = m.get("error") {
                         let said = e["message"].as_str().unwrap_or("no message");
+                        self.refused = (e["code"].as_i64(), said)
+                            == (Some(BRIDGE_UNAUTHORIZED.0), BRIDGE_UNAUTHORIZED.1);
                         return Err(format!(
                             "it answered with an error: {}",
                             one_line(&sanitize(&self.scrub.scrub(said)))
@@ -1770,7 +1795,8 @@ impl ToolHost {
     /// compared with the stored ones: a changed one is flagged, and then the call waits); one that
     /// is no longer what it was started as is stopped first. The wait for the server, its start
     /// and the call share the call's time limit; no other server waits for it. The text: what it
-    /// answered, or why it failed (a crashed or hung server is killed).
+    /// answered, or why it failed (a crashed or hung server is killed). A remote server that
+    /// refused its credential (Clio's bridge says so) is renewed and asked once more, once.
     pub(crate) fn mcp_run(&self, server: &str, tool: &str, arguments: &Value) -> (bool, String) {
         let Some(port) = self.mcp.as_ref() else {
             return (false, "no MCP servers here".into());
@@ -1802,6 +1828,55 @@ impl ToolHost {
                 }
             }
         };
+        let remote = current_manifest(&root, server).is_some_and(|m| m.remote.is_some());
+        let refused = match self.mcp_try(&mut held, server, tool, arguments, (until, remote)) {
+            Ok(done) => return done,
+            Err(since) => since,
+        };
+        // Clio's bridge says the remote server refused its credential before anything of the
+        // call ran: the sign-in is renewed once, and the same call runs once more on a copy started
+        // with the new credential (a copy has it only from its start), in a time of its own.
+        if let Err(why) = port.refresh(server, &refused) {
+            return (
+                false,
+                record(&root, server)
+                    .filter(|_| !is_on(&root, server))
+                    .and_then(|r| remote::waits_line(server, r["off"].as_str()?))
+                    .unwrap_or_else(|| {
+                        format!(
+                            "the remote server «{server}» refused its credential, and Clio could not renew it: {why}"
+                        )
+                    }),
+            );
+        }
+        let until = Instant::now() + limit;
+        self.mcp_try(&mut held, server, tool, arguments, (until, remote))
+            .unwrap_or_else(|_| {
+                (
+                    false,
+                    format!(
+                        "the remote server «{server}» refused its credential again after Clio renewed it: the call did not run (/mcp logs {server} says why)"
+                    ),
+                )
+            })
+    }
+
+    /// One try of `mcp_run` on the copy `held` (started here when there is none), by `until`.
+    /// `Err`: the copy of a `remote` server got Clio's bridge's unauthorized answer, at its start
+    /// or to the call; the marker it started with (`State::tree`). A local server's is a failure
+    /// as any other.
+    fn mcp_try(
+        &self,
+        held: &mut Option<Entry>,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+        (until, remote): (Instant, bool),
+    ) -> Result<(bool, String), String> {
+        let Some(port) = self.mcp.as_ref() else {
+            return Ok((false, "no MCP servers here".into()));
+        };
+        let root = port.root();
         if held
             .as_ref()
             .is_some_and(|e| !still_fresh(&root, server, e))
@@ -1811,15 +1886,21 @@ impl ToolHost {
         }
         if held.is_none() {
             let Some((current, version, tree)) = started_as(&root, server) else {
-                return (false, format!("the server «{server}» is not on"));
+                return Ok((false, format!("the server «{server}» is not on")));
             };
             let left = until.saturating_duration_since(Instant::now());
-            let started = port.start(server).and_then(|p| Server::start(p, left));
+            let started = port
+                .start(server)
+                .map_err(|e| (e, false))
+                .and_then(|p| Server::begin(p, left));
             let s = match started {
                 Ok(s) => s,
-                Err(e) => {
+                Err((e, refused)) => {
                     log_event(&root, server, "start", "failed", &e);
-                    return (false, format!("the server «{server}» did not start: {e}"));
+                    if refused && remote {
+                        return Err(tree);
+                    }
+                    return Ok((false, format!("the server «{server}» did not start: {e}")));
                 }
             };
             // Its tools as it gives them now, against what the person confirmed.
@@ -1858,16 +1939,16 @@ impl ToolHost {
                     .and_then(|st| st.tools.into_iter().find(|t| t.name == tool))
                     .is_none_or(|t| t.flagged)
             {
-                return (
+                return Ok((
                     false,
                     format!(
                         "the server «{server}» now describes «{tool}» differently from what the person confirmed, or no longer has it: it was not called; call it again and it waits for the person"
                     ),
-                );
+                ));
             }
         }
         let Some(e) = held.as_mut() else {
-            return (false, "the server is gone".into());
+            return Ok((false, "the server is gone".into()));
         };
         let left = until.saturating_duration_since(Instant::now());
         match e.server.call(tool, arguments, left) {
@@ -1879,25 +1960,29 @@ impl ToolHost {
                     if failed { "tool error" } else { "ok" },
                     "",
                 );
-                if failed {
+                Ok(if failed {
                     (true, format!("the tool reported an error:\n{text}"))
                 } else {
                     (true, text)
-                }
+                })
             }
             Err(err) => {
                 let tail = e.server.stderr_tail();
+                let since = (e.server.refused && remote).then(|| e.tree.clone());
                 *held = None;
                 log_event(&root, server, &format!("call {tool}"), "failed", &err);
+                if let Some(since) = since {
+                    return Err(since);
+                }
                 let tail = if tail.is_empty() {
                     String::new()
                 } else {
                     format!(" (its last words: {tail})")
                 };
-                (
+                Ok((
                     false,
                     format!("the server «{server}» failed and was stopped: {err}{tail}"),
-                )
+                ))
             }
         }
     }

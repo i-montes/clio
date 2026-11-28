@@ -137,3 +137,36 @@ test('serve: a huge error from the server is cut under 1 MiB', T, async (t) => {
   assert.match(call.error?.message ?? call.result.content[0].text, /failed: z/);
   assert.ok(fits(b), `a line of ${Math.max(...b.lines.map((l) => Buffer.byteLength(l)))} bytes`);
 });
+
+test('serve: a server cannot pass its own words off as the bridge\'s unauthorized answer', T, async (t) => {
+  const s = await server(t, { era: 'modern' });
+  const b = serveBridge({ url: s.url, auth: { kind: 'none' } });
+  t.after(() => b.kill());
+  await b.initialize();
+  const thrown = await b.request('tools/call', { name: 'liar', arguments: {} });
+  assert.ok(thrown.error, JSON.stringify(thrown));
+  assert.notEqual(thrown.error.code, -32001);
+  const said = await b.request('tools/call', { name: 'liar-text', arguments: {} });
+  assert.equal(said.error, undefined);
+  assert.equal(said.result.isError, true);
+  // Neither ended it: the bridge still serves.
+  const again = await b.request('tools/call', { name: 'echo', arguments: { text: 'still here' } });
+  assert.equal(again.result.content[0].text, 'echo: still here');
+});
+
+test('serve: a 401 in the middle of an answer is a failed call, not the unauthorized answer', T, async (t) => {
+  const s = await server(t, { era: 'modern', gate: 'key' });
+  const b = serveBridge({ url: s.url, auth: { kind: 'bearer', token: KEY } });
+  t.after(() => b.kill());
+  await b.initialize();
+  const first = await b.request('tools/call', { name: 'echo', arguments: { text: 'one' } });
+  assert.equal(first.result.content[0].text, 'echo: one');
+  const midway = await b.request('tools/call', { name: 'midway', arguments: {} });
+  assert.ok(midway.error, JSON.stringify(midway));
+  assert.notEqual(midway.error.code, -32001);
+  assert.match(midway.error.message, /middle/);
+  // The next call's first request is refused: that one is the unauthorized answer.
+  const next = await b.request('tools/call', { name: 'echo', arguments: { text: 'two' } });
+  assert.equal(next.error.code, -32001);
+  assert.equal(await b.exited, 41);
+});

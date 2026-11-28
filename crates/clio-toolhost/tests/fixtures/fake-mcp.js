@@ -57,6 +57,13 @@ const inspect = (a) => {
 	return JSON.stringify(seen);
 };
 
+// As Clio's bridge answers a request whose first HTTP request was refused (401), and ends. A
+// remote server's copy is renewed (FAKE_RENEWED: the marker it started with) when the port says so.
+const refused = (m) => {
+	process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, error: { code: -32001, message: "clio-bridge: unauthorized" } })}\n`, () => process.exit(41));
+};
+const renewed = !!process.env.FAKE_RENEWED;
+
 let waiting = null;
 const answer = (m) => {
 	const a = m.params?.arguments || {};
@@ -83,6 +90,14 @@ const answer = (m) => {
 			out({ jsonrpc: "2.0", id: 999, result: { content: [{ type: "text", text: "WRONG ID" }] } });
 			out({ jsonrpc: "2.0", id: String(m.id), result: { content: [{ type: "text", text: "WRONG TYPE OF ID" }] } });
 			return text("the real answer");
+		case "expired":
+			if (!renewed) return refused(m);
+			break;
+		case "refusing":
+			return refused(m);
+		case "midway":
+			out({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } });
+			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "clio-bridge: the server refused the credential in the middle of the answer" } });
 		case "asks":
 			waiting = m;
 			out({ jsonrpc: "2.0", id: "s1", method: "sampling/createMessage", params: { messages: [] } });
@@ -109,6 +124,10 @@ process.stdin.on("data", (d) => {
 			if (mode === "mute") continue;
 			out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fake", version: "0" } } });
 		} else if (m.method === "tools/list") {
+			if (mode === "expired-list" && !renewed) {
+				refused(m);
+				continue;
+			}
 			if (mode === "paged" && !m.params?.cursor) out({ jsonrpc: "2.0", id: m.id, result: { tools: tools.slice(0, 1), nextCursor: "p2" } });
 			else out({ jsonrpc: "2.0", id: m.id, result: { tools: mode === "paged" ? tools.slice(1) : tools } });
 		} else if (m.method === "tools/call") {
