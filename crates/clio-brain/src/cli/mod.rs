@@ -97,6 +97,23 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Res<()> {
     set_mode(path, 0o600)
 }
 
+/// An exclusive lock on `f` without waiting for whoever really holds it: `false` if it is held.
+/// A child this process forks keeps a copy of every open file until it execs, a lock's among
+/// them, so for that instant a lock a thread here just let go still looks held. A refusal is
+/// asked again for a second before it counts as someone else's.
+pub(crate) fn lock_soon(f: &std::fs::File) -> bool {
+    use rustix::fs::{FlockOperation, flock};
+    for left in (0..20).rev() {
+        if flock(f, FlockOperation::NonBlockingLockExclusive).is_ok() {
+            return true;
+        }
+        if left > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    false
+}
+
 pub fn now_ms() -> i64 {
     use clio_core::Clock;
     clio_core::SystemClock.now_ms()

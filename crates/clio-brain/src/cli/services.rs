@@ -400,7 +400,7 @@ impl<'a> Runner<'a> {
             .mode(0o600)
             .open(&lp)
             .map_err(|e| io_err(&lp, &e))?;
-        if rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
+        if !crate::cli::lock_soon(&lock) {
             return Ok(None);
         }
         if let Some(now) = due_at
@@ -2362,6 +2362,36 @@ pub(crate) mod tests {
         assert_eq!(x.outcome, "ok");
         // It ran meanwhile: no longer due when its lock is taken again.
         assert!(r.run_checked("busy", "timer", Some(now)).unwrap().is_none());
+    }
+
+    // S-69: a child this `clio` forks keeps a copy of every open file until it execs, a
+    // service's lock among them: a run that starts in that instant is not skipped as busy.
+    #[test]
+    fn a_run_gets_its_lock_past_the_copy_a_child_holds_for_an_instant() {
+        let Some(jail) = bwrap() else { return };
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let r = runner(&d, &jail, t.path());
+        approve(&d, &manifest("busy", "true"), &[]);
+        let locks = root(&d).join("locks");
+        mkdir_private(&locks).unwrap();
+        let held = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(locks.join("busy.lock"))
+            .unwrap();
+        rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
+        // The lock goes to a child as its standard input: only the child holds it, for a fifth
+        // of a second.
+        let mut child = std::process::Command::new("sleep")
+            .arg("0.2")
+            .stdin(std::process::Stdio::from(held))
+            .spawn()
+            .unwrap();
+        let x = r.run_checked("busy", "timer", Some(now_ms())).unwrap();
+        assert_eq!(x.map(|x| x.outcome), Some("ok".into()), "skipped as busy");
+        child.wait().unwrap();
     }
 
     /// A stand-in for `systemd-run` in `dir`: logs its arguments; `ok` exits 0 without running

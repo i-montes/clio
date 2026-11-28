@@ -1160,15 +1160,7 @@ pub fn said_no(d: &Dirs, p: &clio_toolhost::pending::Pending) -> Res<()> {
 /// it (`wait`: wait for it instead).
 pub(crate) fn look_lock(root: &Path, wait: bool) -> Res<Option<fs::File>> {
     use rustix::fs::FlockOperation as Op;
-    mkdir_private(root)?;
-    let p = root.join(".shared.lock");
-    let f = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(&p)
-        .map_err(|e| io_err(&p, &e))?;
+    let (f, p) = look_file(root)?;
     let op = if wait {
         Op::LockExclusive
     } else {
@@ -1179,6 +1171,20 @@ pub(crate) fn look_lock(root: &Path, wait: bool) -> Res<Option<fs::File>> {
         Err(e) if e == rustix::io::Errno::WOULDBLOCK => Ok(None),
         Err(e) => Err(format!("{}: {e}", p.display())),
     }
+}
+
+/// The file the look's lock is taken on, and its path.
+fn look_file(root: &Path) -> Res<(fs::File, PathBuf)> {
+    mkdir_private(root)?;
+    let p = root.join(".shared.lock");
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&p)
+        .map_err(|e| io_err(&p, &e))?;
+    Ok((f, p))
 }
 
 /// A look at the shared folder runs now, in this `clio` or another: what it sets aside is not
@@ -1333,9 +1339,11 @@ pub fn shared_open(d: &Dirs) -> Vec<String> {
 }
 
 fn shared_open_with(d: &Dirs, io: Look) -> Vec<String> {
-    let _held = match look_lock(&root(d), false) {
-        Ok(Some(f)) => f,
-        Ok(None) => return vec![],
+    // Not waiting for another look, but past a copy of the lock a child of this `clio` holds
+    // for an instant (`lock_soon`): the look runs beside the chat, a second costs it nothing.
+    let _held = match look_file(&root(d)) {
+        Ok((f, _)) if crate::cli::lock_soon(&f) => f,
+        Ok(_) => return vec![],
         Err(e) => return vec![format!("shared skills: {e}")],
     };
     let st = super::pending::state(d);
@@ -2267,6 +2275,30 @@ description: "How to choose and propose an MCP server with mcp_propose, and how 
         let (notes, waiting, _) = open_chat(&d);
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(waiting.len(), 2);
+    }
+
+    // A child this `clio` forks keeps a copy of every open file until it execs, the look's lock
+    // among them: a look that starts in that instant is not taken for another clio's and skipped.
+    // (A look of these tests failed that way now and then, when another test forked a program.)
+    #[test]
+    fn a_look_gets_its_lock_past_the_copy_a_child_holds_for_an_instant() {
+        let t = tempfile::tempdir().unwrap();
+        let d = shared_dirs(t.path());
+        put(
+            &d.home.join(".agents/skills/hi/SKILL.md"),
+            &shared_md("hi", "Say hi."),
+        );
+        let held = look_lock(&root(&d), false).unwrap().unwrap();
+        // The lock goes to a child as its standard input: this process holds no copy after the
+        // line, the child does for a fifth of a second.
+        let mut child = std::process::Command::new("sleep")
+            .arg("0.2")
+            .stdin(std::process::Stdio::from(held))
+            .spawn()
+            .unwrap();
+        assert!(looking(&d), "the child holds the lock");
+        assert_eq!(open_chat(&d).1.len(), 1, "the look was skipped");
+        child.wait().unwrap();
     }
 
     // S-74: a chat that opens sets aside what is new in the shared folder for its box, and the
