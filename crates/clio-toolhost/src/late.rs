@@ -10,7 +10,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,9 @@ pub(crate) const KEEP_TEXTS: usize = 32;
 pub(crate) const KEEP_BYTES: u64 = 2 << 20;
 /// How long an act held by `unjudged` waits for the reader: less than the guard waits for an op.
 const WAIT: Duration = Duration::from_secs(10);
+/// The mark beside `suspect` when it came from another agent's instruction file that hides what
+/// it asks to run (S-77): a list's flag, on a file Clio read under a notice.
+pub const CONCEALS: &str = "conceals";
 /// The mark a flag found late leaves beside `suspect` (`tainted.json`): it ends only with `/new`.
 pub const LATE: &str = "late";
 
@@ -47,6 +50,11 @@ pub(crate) struct Late {
     misses: AtomicU32,
     /// The pause after the first unanswered reading, and after each one that follows.
     pub(crate) pause: (Duration, Duration),
+    /// How long an act waits for the reader (`WAIT`).
+    pub(crate) wait: Duration,
+    /// Passes of the reader over the kept texts, and acts that waited for it.
+    pub(crate) passes: AtomicU64,
+    pub(crate) waits: AtomicU64,
 }
 
 impl Default for Late {
@@ -58,6 +66,9 @@ impl Default for Late {
             state: AtomicU8::new(IDLE),
             misses: AtomicU32::new(0),
             pause: (Duration::from_secs(60), Duration::from_secs(300)),
+            wait: WAIT,
+            passes: AtomicU64::new(0),
+            waits: AtomicU64::new(0),
         }
     }
 }
@@ -99,6 +110,11 @@ impl ToolHost {
         let _gate = lock(&self.late.gate);
         if !(self.review || self.child.is_some() || self.unattended) {
             let dir = self.unjudged_dir();
+            // Marked before any text was kept (an older Clio, or a text that could not be kept):
+            // those texts are nobody's to read, so the judge cannot settle this mark.
+            if !dir.is_dir() && self.marked(UNJUDGED) {
+                let _ = private_dir(&dir).and_then(|()| fs::write(dir.join("over"), b""));
+            }
             if let Err(e) = self.keep(&dir, session, w, text) {
                 eprintln!("clio-toolhost: a text the judge did not answer for was not kept: {e}");
                 // Not everything is kept: the judge cannot settle the mark any more.
@@ -106,6 +122,13 @@ impl ToolHost {
             }
         }
         self.mark(session, UNJUDGED);
+        // The reader is about to read: an act that comes before it wakes waits for it too.
+        if self.late.started.load(Ordering::SeqCst) {
+            let _ =
+                self.late
+                    .state
+                    .compare_exchange(IDLE, READING, Ordering::SeqCst, Ordering::SeqCst);
+        }
         self.late.ring();
     }
 
@@ -151,12 +174,13 @@ impl ToolHost {
         }
         let (weak, bell) = (Arc::downgrade(self), self.late.bell.clone());
         std::thread::spawn(move || {
-            let mut seen = 0;
             loop {
                 let Some(h) = weak.upgrade() else { return };
                 if h.stopping.load(Ordering::SeqCst) {
                     return;
                 }
+                // What rang before this pass is answered by it; what rings during it, by the next.
+                let seen = *lock(&bell.0);
                 let pause = h.read_kept();
                 drop(h);
                 let gone = || {
@@ -184,7 +208,6 @@ impl ToolHost {
                         return;
                     }
                 }
-                seen = *now;
             }
         });
     }
@@ -197,9 +220,10 @@ impl ToolHost {
         if !dir.is_dir() {
             return None;
         }
+        self.late.passes.fetch_add(1, Ordering::SeqCst);
         self.late.state.store(READING, Ordering::SeqCst);
         let stopping = || self.stopping.load(Ordering::SeqCst);
-        let mut read = 0;
+        let (mut read, mut flagged) = (0, 0);
         for file in kept(&dir) {
             let Some((head, text)) = parts(&file) else {
                 // Not one of ours, or damaged: it cannot be judged, so nothing ends by it.
@@ -214,7 +238,10 @@ impl ToolHost {
                     read += 1;
                     self.late.misses.store(0, Ordering::SeqCst);
                 }
-                TextVerdict::Injection => self.flag_late(&file, &head),
+                TextVerdict::Injection => {
+                    self.flag_late(&file, &head);
+                    flagged += 1;
+                }
                 TextVerdict::NoJudge => {
                     self.late.state.store(IDLE, Ordering::SeqCst);
                     return None;
@@ -243,12 +270,11 @@ impl ToolHost {
                 self.log_late(
                     "judge/settled",
                     "settled",
-                    &format!("{read} text(s) read clean"),
+                    &format!("{read} text(s) read clean, {flagged} flagged"),
                 );
             }
         }
         self.late.state.store(IDLE, Ordering::SeqCst);
-        self.late.ring();
         None
     }
 
@@ -264,6 +290,8 @@ impl ToolHost {
     /// the conversation is `suspect` and `late`, the window closes and bypass turns off as for
     /// any flag, the log gets its line and the chat a note for the person. Nothing is undone.
     fn flag_late(&self, file: &Path, head: &Value) {
+        // Under the gate: the person's yes must not end `suspect` between the two marks.
+        let _gate = lock(&self.late.gate);
         let session = head["session"].as_str().unwrap_or_default();
         let dir = self.run_dir.join("withheld");
         let to = dir.join(file.file_name().unwrap_or_default());
@@ -312,6 +340,8 @@ impl ToolHost {
             }
         }
         let path = self.run_dir.join("tainted.json");
+        // One writer at a time, in this process or another's host on the same run folder.
+        let _held = taint_lock(&self.run_dir);
         let Some(mut all) = fs::read_to_string(&path)
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -332,20 +362,19 @@ impl ToolHost {
     /// (or has something to read and no pause to keep), waits for it, at most `WAIT`. Not when
     /// only the person can end the mark (`over`, or a conversation marked before texts were kept).
     pub(crate) fn wait_reader(&self, session: &str) {
-        let dir = self.unjudged_dir();
+        let reading = || self.late.state.load(Ordering::SeqCst) == READING;
         if !self.late.started.load(Ordering::SeqCst)
+            || !reading()
             || !self.is_unjudged(session)
-            || !dir.is_dir()
-            || dir.join("over").exists()
-            || self.late.state.load(Ordering::SeqCst) == PAUSED
+            || self.unjudged_dir().join("over").exists()
         {
             return;
         }
-        self.late.ring();
-        let end = Instant::now() + WAIT;
+        self.late.waits.fetch_add(1, Ordering::SeqCst);
+        let end = Instant::now() + self.late.wait;
         while Instant::now() < end
+            && reading()
             && self.is_unjudged(session)
-            && self.late.state.load(Ordering::SeqCst) != PAUSED
             && !self.stopping.load(Ordering::SeqCst)
         {
             std::thread::sleep(Duration::from_millis(25));
@@ -363,7 +392,8 @@ impl ToolHost {
                 .is_ok_and(|t| t.contains(&format!("\"{source}\"")))
     }
 
-    /// The judge flagged text this conversation had already read (`flag_late`).
+    /// The judge flagged text this conversation had already read (`flag_late`), or an act of
+    /// Clio's own under bypass: only `/new` ends that.
     pub(crate) fn is_late(&self) -> bool {
         self.marked(LATE)
     }
@@ -387,28 +417,28 @@ impl ToolHost {
                 tainted,
             );
         }
+        // Under the gate: a flag found late right now is seen here, or lands after.
+        let gate = lock(&self.late.gate);
         if self.is_late() {
+            drop(gate);
             return self.refuse(
                 &req.id,
                 "clear-marks",
-                "the judge flagged text this conversation had already read: only /new ends that"
+                "the judge flagged text Clio had already read, or an act of her own: only /new ends that"
                     .into(),
                 tainted,
             );
         }
-        let ended: Vec<&'static str> = {
-            let _gate = lock(&self.late.gate);
-            let ended: Vec<&'static str> = ["suspect", UNJUDGED]
-                .into_iter()
-                .filter(|m| self.marked(m))
-                .collect();
-            for m in &ended {
-                self.unmark(m);
-            }
-            // The texts not kept are the person's word now: the judge settles what comes later.
-            let _ = fs::remove_file(self.unjudged_dir().join("over"));
-            ended
-        };
+        let ended: Vec<&'static str> = ["suspect", UNJUDGED, CONCEALS]
+            .into_iter()
+            .filter(|m| self.marked(m))
+            .collect();
+        for m in &ended {
+            self.unmark(m);
+        }
+        // The texts not kept are the person's word now: the judge settles what comes later.
+        let _ = fs::remove_file(self.unjudged_dir().join("over"));
+        drop(gate);
         if !ended.is_empty() {
             self.log_late("person/cleared-marks", "cleared", &ended.join(", "));
         }
@@ -427,6 +457,21 @@ impl ToolHost {
             external: false,
         }
     }
+}
+
+/// The lock of `<run_dir>/tainted.json`: `record_taint` and `unmark` both read, change and
+/// replace the file, and neither may lose what the other wrote. `None`: it could not be taken,
+/// and the write goes on as before there was one.
+pub(crate) fn taint_lock(run_dir: &Path) -> Option<fs::File> {
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(run_dir.join("tainted.lock"))
+        .ok()?;
+    rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive).ok()?;
+    Some(f)
 }
 
 /// `text` in `path`, 0600, in one piece.

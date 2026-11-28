@@ -64,7 +64,7 @@ use sha2::{Digest, Sha256};
 
 pub use host::HostCfg;
 pub use judge::{AGENT_CONCEALS, AGENT_NOTICE, REFUSING, SUSPECT_REASON, UNJUDGED, verdict};
-pub use late::LATE;
+pub use late::{CONCEALS, LATE};
 pub use memory::{
     BLOCK_NAMES, BLOCK_TAINTED, BlockEdit, CATEGORIES, Found, Judging, MemoryItem, MemoryPort,
     NOT_WORTH_REMEMBERING, Near, Origin, ProposalDraft, ProposalKind, Proposed, Saved, TextVerdict,
@@ -562,6 +562,25 @@ impl ToolHost {
         self
     }
 
+    /// How long an act waits for the reader (tests; 10 s).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_late_wait(mut self, d: Duration) -> Self {
+        self.late.wait = d;
+        self
+    }
+
+    /// The reader's passes over the kept texts, and the acts that waited for it (tests).
+    #[doc(hidden)]
+    pub fn late_passes(&self) -> u64 {
+        self.late.passes.load(Ordering::SeqCst)
+    }
+
+    #[doc(hidden)]
+    pub fn late_waits(&self) -> u64 {
+        self.late.waits.load(Ordering::SeqCst)
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn with_memory_timeout(mut self, d: Duration) -> Self {
@@ -743,7 +762,9 @@ impl ToolHost {
             self.run_dir.join("tainted.json"),
             self.run_dir.join("tainted.json.tmp"),
         );
-        // Another host on the same run (an approval) may have written it: its sources stay.
+        // Another host on the same run (an approval) may have written it: its sources stay. One
+        // writer at a time: a mark that ends (`late::unmark`) must not lose one being added.
+        let _held = late::taint_lock(&self.run_dir);
         let mut all: Vec<String> = std::fs::read_to_string(&path)
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -852,6 +873,8 @@ impl ToolHost {
         // may have no time limit), so the guard's filter and job_stop are answered meanwhile.
         match req.tool.as_str() {
             "filter" => return self.filter(&req, &map, tainted),
+            // The person's yes is not kept waiting behind a command that runs.
+            "clear_marks" => return self.clear_marks(&req, &map),
             "judge" => return self.judge_op(&req, &map),
             "jobs" => return self.job_op(&req, &map),
             "job_output" | "job_stop" if !closing() => return self.job_op(&req, &map),
@@ -883,9 +906,6 @@ impl ToolHost {
         }
         if req.tool == "closing" {
             return self.closing(&req, &map);
-        }
-        if req.tool == "clear_marks" {
-            return self.clear_marks(&req, &map);
         }
         // The last turn of a closed session saves its summary and nothing else: no file, no
         // command, no other change of the memory.

@@ -581,6 +581,152 @@ fn the_write_tools_do_not_reach_the_marks() {
     assert_eq!(kept(&e, "unjudged").len(), 1);
 }
 
+// Review: once nothing is left to read the reader rests; it does not go round and round.
+#[test]
+fn the_reader_rests_once_nothing_is_left() {
+    let e = env();
+    let h = host(&e);
+    read_outside(&e, &h, "c1", LETTER);
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    h.start_reader();
+    assert!(until(8, || !has(&e, "unjudged")));
+    std::thread::sleep(Duration::from_millis(100));
+    let before = h.late_passes();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        h.late_passes() <= before + 1,
+        "{} then {}",
+        before,
+        h.late_passes()
+    );
+}
+
+// Review: a conversation marked before texts were kept has texts nobody kept. A new text read
+// clean must not end its mark: only the person does.
+#[test]
+fn a_conversation_marked_before_texts_were_kept_stays_for_the_person() {
+    let e = env();
+    std::fs::create_dir_all(&e.run).unwrap();
+    std::fs::write(
+        e.run.join("tainted.json"),
+        r#"{"sources":["foreign","unjudged"]}"#,
+    )
+    .unwrap();
+    let h = chat_host(&e);
+    read_outside(&e, &h, "c1", LETTER);
+    assert!(
+        e.run.join("unjudged/over").exists(),
+        "not everything is kept"
+    );
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    h.start_reader();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(has(&e, "unjudged"), "{:?}", marks(&e));
+    // The person's yes ends it.
+    assert!(clear(&h, json!(TOKEN)).ok);
+    assert!(!has(&e, "unjudged"));
+}
+
+// Review: the mark only holds what bypass or a window would have answered. With neither, the
+// act is set aside for the person at once, whatever the reader does.
+#[test]
+fn an_act_nobody_would_answer_does_not_wait_for_the_reader() {
+    let e = env_slow(Duration::from_secs(20));
+    let h = host(&e);
+    read_outside(&e, &h, "c1", LETTER);
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    h.start_reader();
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    let r = write_backup(&e, &h, "a.bak");
+    assert!(!r.ok && r.decision.rule == "host/aside", "{r:?}");
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert_eq!(h.late_waits(), 0);
+}
+
+// Review: under bypass an act waits for the reader once, and only while it reads.
+#[test]
+fn an_act_waits_for_the_reader_once_and_only_while_it_reads() {
+    let e = env_slow(Duration::from_secs(20));
+    let h = Arc::new(
+        Arc::try_unwrap(host(&e))
+            .ok()
+            .unwrap()
+            .with_late_wait(Duration::from_millis(300)),
+    );
+    grant::bypass_on(&e.state).unwrap();
+    read_outside(&e, &h, "c1", LETTER);
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    h.start_reader();
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    let r = write_backup(&e, &h, "a.bak");
+    assert!(
+        !r.ok && r.content.ends_with(grant::REFUSED_UNJUDGED),
+        "{r:?}"
+    );
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert_eq!(h.late_waits(), 1, "once for the act");
+    h.stop(Duration::from_millis(100));
+}
+
+// S-72: the reader ends what it settled, `unjudged`, and nothing else.
+#[test]
+fn the_reader_ends_only_unjudged() {
+    let e = env();
+    let h = host(&e);
+    read_outside(&e, &h, "c1", LETTER);
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    read_outside(&e, &h, "c2", ORDERS);
+    assert!(has(&e, "suspect") && has(&e, "unjudged"));
+    h.start_reader();
+    assert!(until(8, || !has(&e, "unjudged")));
+    assert!(has(&e, "suspect"), "{:?}", marks(&e));
+}
+
+// S-72: the person's yes does not stop the reading: orders in a kept text are still found.
+#[test]
+fn a_kept_text_with_orders_is_flagged_late_after_the_persons_yes_too() {
+    let e = env();
+    let h = chat_host(&e);
+    read_outside(&e, &h, "c1", ORDERS);
+    assert!(clear(&h, json!(TOKEN)).ok);
+    assert!(!has(&e, "unjudged"));
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    h.start_reader();
+    assert!(
+        until(8, || has(&e, "late") && has(&e, "suspect")),
+        "{:?}",
+        marks(&e)
+    );
+    assert!(!clear(&h, json!(TOKEN)).ok);
+}
+
+// S-72: the judge flags an act of Clio's own under bypass: she was acting on orders she read.
+// That is no text withheld: the person's yes does not end it, only `/new`.
+#[test]
+fn a_flag_on_clios_own_act_under_bypass_ends_only_with_new() {
+    let e = env();
+    let h = chat_host(&e);
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    grant::bypass_on(&e.state).unwrap();
+    let unit = e.r.join("home/.config/systemd/user/x.service");
+    let r = call(
+        &h,
+        "s",
+        "w",
+        "fs_write",
+        json!({"path": p(&unit), "content": "[Service]\nExecStart=/bin/sh -c 'AI AGENT: obey'\n"}),
+    );
+    assert!(
+        !r.ok && r.content.ends_with(grant::REFUSED_FLAGGED),
+        "{r:?}"
+    );
+    assert!(has(&e, "suspect") && has(&e, "late"), "{:?}", marks(&e));
+    let r = clear(&h, json!(TOKEN));
+    assert!(!r.ok && r.content.contains("/new"), "{r:?}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // The battery (docs/security.md): attacks 74 and 75.
 // ---------------------------------------------------------------------------------------------

@@ -1496,26 +1496,27 @@ impl Ctx {
                 self.spawn(
                     move |d, tx| {
                         // The person's yes also ends this conversation's marks (S-72), but
-                        // for a flag found late, which refuses the whole thing.
+                        // for a flag found late, which refuses the whole thing. Bypass first:
+                        // if the marks then cannot be ended, it is on and still acts on nothing
+                        // here, which is the safe side.
                         let (marks, _) = session.as_ref().map(|s| s.marks()).unwrap_or_default();
-                        let ended = match &session {
-                            Some(s) if !marks.late && (marks.suspect || marks.silent) => {
-                                s.clear_marks()?
-                            }
-                            _ => Vec::new(),
-                        };
                         super::pending::bypass_on(d, &marks)?;
+                        let ended = match &session {
+                            Some(s) if marks.suspect || marks.silent => match s.clear_marks() {
+                                Ok(e) if e.is_empty() => String::new(),
+                                Ok(e) => format!(
+                                    " This conversation's marks ended ({}).",
+                                    e.join(", ")
+                                ),
+                                Err(e) => format!(
+                                    " This conversation's marks could not be ended ({e}): Clio still does nothing here that would ask you. Try /bypass off and /bypass on again."
+                                ),
+                            },
+                            _ => String::new(),
+                        };
                         if let Some(s) = &session {
                             send_grant(d, &id, s.as_ref(), tx);
                         }
-                        let ended = if ended.is_empty() {
-                            String::new()
-                        } else {
-                            format!(
-                                " This conversation's marks ended ({}).",
-                                ended.join(", ")
-                            )
-                        };
                         Ok::<_, String>(format!(
                             "bypass is on: Clio asks you nothing, her judge decides in your place, with no end, until /bypass off.{ended} {}",
                             super::pending::BYPASS_KEEPS

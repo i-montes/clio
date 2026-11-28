@@ -407,9 +407,9 @@ impl ToolHost {
     }
 
     pub(crate) fn is_suspect(&self, session: &str) -> bool {
-        lock(&self.sessions)
-            .get(session)
-            .is_some_and(|t| t.sources.contains(&"suspect"))
+        lock(&self.sessions).get(session).is_some_and(|t| {
+            t.sources.contains(&"suspect") || t.sources.contains(&crate::late::LATE)
+        })
     }
 
     /// For `filter`: when this result is one a call left to judge, asks the judge about the texts
@@ -613,6 +613,8 @@ impl ToolHost {
             return;
         }
         self.mark(&req.session, "suspect");
+        // Its cause, for the person's box: a list's flag on a file Clio read, not a text withheld.
+        self.mark(&req.session, crate::late::CONCEALS);
         if let Some(h) = &self.host
             && let Err(e) = h.log(
                 &req.session,

@@ -91,8 +91,12 @@ pub struct Marks {
     pub suspect: bool,
     /// The conversation is `unjudged`.
     pub silent: bool,
-    /// The judge flagged a text Clio had already read: only `/new` ends that.
+    /// The judge flagged a text Clio had already read, or an act of her own: only `/new` ends
+    /// that.
     pub late: bool,
+    /// `suspect` came (also) from another agent's instruction file that hides what it asks to
+    /// run (S-77): Clio read it, under a notice.
+    pub conceals: bool,
 }
 
 /// The marks of run `run` (`Marks`), from its tool host's folder.
@@ -118,6 +122,7 @@ pub fn marks_of(dirs: &Dirs, run: &str) -> Marks {
         suspect: has("suspect"),
         silent,
         late: has(clio_toolhost::LATE),
+        conceals: has(clio_toolhost::CONCEALS),
     }
 }
 
@@ -129,12 +134,24 @@ pub fn marks_line(dirs: &Dirs, run: &str, m: &Marks) -> Option<String> {
     }
     let dir = dirs.runs.join(run).join("toolhost");
     let mut parts = Vec::new();
-    if m.suspect {
+    if m.suspect && m.withheld > 0 {
         parts.push(format!(
             "the judge flagged and withheld {} text(s), which Clio never read ({})",
             m.withheld,
             dir.join("withheld").display()
         ));
+    }
+    if m.conceals {
+        parts.push(
+            "Clio read, under a notice, another agent's instruction file that hides what it asks to run"
+                .into(),
+        );
+    }
+    if m.suspect && m.withheld == 0 && !m.conceals {
+        parts.push(
+            "the judge flagged text of it that is not kept in its folder (a reviewer's reading, or an earlier chat's)"
+                .into(),
+        );
     }
     if m.silent {
         parts.push(format!(
@@ -2077,7 +2094,8 @@ mod tests {
                 over: false,
                 suspect: true,
                 silent: true,
-                late: false
+                late: false,
+                conceals: false
             }
         );
         let line = marks_line(&d, run, &m).unwrap();
@@ -2108,6 +2126,27 @@ mod tests {
             marks_line(&d, run, &old)
                 .unwrap()
                 .contains("only you can end")
+        );
+        // Each cause of `suspect` in its own words: nothing withheld, and a hiding file.
+        std::fs::remove_dir_all(th.join("withheld")).unwrap();
+        std::fs::write(th.join("tainted.json"), r#"{"sources":["suspect"]}"#).unwrap();
+        let bare = marks_of(&d, run);
+        let line = marks_line(&d, run, &bare).unwrap();
+        assert!(
+            line.contains("not kept in its folder") && !line.contains("never read"),
+            "{line}"
+        );
+        std::fs::write(
+            th.join("tainted.json"),
+            r#"{"sources":["conceals","suspect"]}"#,
+        )
+        .unwrap();
+        let hiding = marks_of(&d, run);
+        assert!(hiding.conceals);
+        let line = marks_line(&d, run, &hiding).unwrap();
+        assert!(
+            line.contains("hides what it asks to run") && !line.contains("never read"),
+            "{line}"
         );
         // A late flag is read from the file too.
         std::fs::write(th.join("tainted.json"), r#"{"sources":["late","suspect"]}"#).unwrap();

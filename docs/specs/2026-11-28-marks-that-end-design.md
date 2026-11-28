@@ -179,6 +179,20 @@ Each with the attack it must stop:
 - A reviewer, a subagent and a round keep no text; a round withholds what the judge does not
   answer for, as today.
 
+## What the review of the built branch changed
+
+- An act waits for the reader only when bypass or a window would have answered it, only while the
+  reader is reading, and once: the first build waited twice, and with nobody to answer.
+- A conversation marked before texts were kept gets `over` the first time a text is kept in it:
+  the first build forgot those texts and let one clean reading end the mark.
+- The person's yes ends `suspect` whatever its cause but one: when the judge flags an act of
+  Clio's own under bypass the conversation is `late` too, since she acted on orders she read. A
+  hiding instruction file of another agent (S-77) is marked `conceals`, and the box says so
+  instead of "which Clio never read".
+- The run folder's mark file has a lock of its own (`tainted.lock`), so a mark that ends cannot
+  lose one being added; the reader rests once nothing is left; `clear_marks` is answered while a
+  command runs; bypass turns on before the marks are ended, so a failure leaves the safe side.
+
 ## Decisions I took (for the owner to review)
 
 - A reader in the background, not a second try when an act is held: the judge that missed 5 s
