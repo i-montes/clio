@@ -74,6 +74,15 @@ revisions before it and the HTTP+SSE transport of 2024-11-05.
    the answer itself, and keeps tokens in files of its own: in Clio's jail neither works, and
    the tokens would live outside the vault.
 
+4. **Pi's own MCP (considered on 2026-11-28, rejected).** Pi 1.4.0 has MCP built in: local
+   servers, remote ones over HTTP, OAuth. Clio starts Pi with `--no-mcp`. With it, the tokens
+   (`~/.pi/agent/mcp-auth.json`) and the network to every server would live in Pi's jail, next to
+   the model and to whatever runs there (Claude Code, with the `claude` connector); the calls
+   would not pass the tool host (approval, the judge at the door, marks, the action log); and its
+   sign-in listens inside the jail's own network, where the person's browser does not reach. It
+   has more (resources, tool search) and somebody else keeps it; the bridge is the same official
+   client outside Pi's jail, with the token in the vault. The owner confirmed the bridge.
+
 ## Design
 
 ### 1. The bridge
@@ -205,6 +214,31 @@ followed.
   a redirect to another host; a tool result that carries the token back (struck out); a model
   that asks for the token or for the sign-in to be done for it; an answer to the redirect with
   another `state`.
+
+### 6. The same words as Claude Code and Codex (the owner, 2026-11-28)
+
+A person who copies a line from a server's own instructions (`claude mcp add …`, `codex mcp add
+…`, an `mcpServers` entry) types the same thing to Clio. Clio adapts what would break her rules,
+and says so in fixed words; she does not invent names of her own where theirs exist.
+
+| Theirs | Clio |
+|---|---|
+| `mcp add <name> <url>` (Claude Code), `mcp add <name> --url <url>` (Codex) | both; the address is the argument that starts `https://`, in either order |
+| `-t, --transport http\|sse` | accepted; the bridge finds the transport by itself. `stdio` with an address is refused |
+| `-H, --header "Name: value"` | the header's **name** is kept; a value is never an argument for Clio: it is not stored, a line says so, and the box asks for it. One header |
+| `--bearer-token-env-var <VAR>` (Codex) | `--bearer`: the key goes as `Authorization: Bearer <key>` and the box asks for the token alone. The variable's name is accepted and not read |
+| `--client-id <id>`, `--client-secret` (Claude Code); `--oauth-client-id`, `--oauth-client-secret` (Codex) | on `login` (and remembered from `add` for it): the id is an argument, the secret is asked in the box, never an argument |
+| `--callback-port <port>` | only with a client registered by hand, whose redirect was registered with that port; otherwise 47823 |
+| `mcp login <name>`, `mcp logout <name>`; `--no-browser` (Codex) | the same; `--no-browser` is the pasted way |
+| `mcp list`, `mcp get <name>`, `mcp remove <name>` | the same (`show` stays as another name of `get`) |
+| `mcp add <name> -- npx -y <package>@<version> [args]` | makes the proposal `mcp_propose` makes for that package, pinned, with no network and no secrets. No exact version, another command or `-e KEY=value`: fixed words (Clio in the chat proposes one with its hosts and its secrets bound) |
+| `mcp add-json <name> <json\|->` | the same entry (`type`, `url`, `headers`; or `command`, `args`), read as the flags above |
+| `-s, --scope` | accepted and not used: Clio keeps one list, the person's |
+
+`/mcp …` in the chat takes the same words as `clio mcp …`. `mcp_propose` takes `type` and
+`bearer` as well. Not taken: tool names as `mcp__<server>__<tool>` (Clio's model calls
+`mcp_tools` and `mcp_call`, which is where each tool's mode, free or ask, is held), more than
+one header, importing another agent's settings.
 
 ## Tests
 

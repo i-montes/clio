@@ -17,7 +17,7 @@
 - A credential (access token, refresh token, client secret, fixed key, code verifier) is never in an argument, an environment variable, a file on disk outside the vault, a log line, a session file or anything the model reads. It travels on a process's standard input and standard output only, and is struck out of everything a server says (the pool's scrubber).
 - The bridge writes nothing to disk and reads its input raw.
 - No Client ID Metadata Document. A client is one the person registered by hand, else Dynamic Client Registration (`application_type: native`), else a fixed message.
-- The redirect is `http://127.0.0.1:47823/callback`, one fixed port (`REDIRECT_PORT = 47823`).
+- The redirect is `http://127.0.0.1:47823/callback`, one fixed port (`REDIRECT_PORT = 47823`); only a client registered by hand may name another port (`--callback-port`, Task 8).
 - Remote addresses are `https` only; the proxy's rule (public addresses only) is not opened; a redirect to another host is not followed.
 - After approval, sign-in and refresh use the endpoints the person approved; the server is never asked again where to sign in.
 - A local (npm) server behaves exactly as before; every existing test passes unchanged.
@@ -163,3 +163,22 @@ Started as `node bridge.mjs <mode>`. It reads **one JSON object on the first lin
 - [ ] **Step 2:** The documents and the prompt (`python3 scripts/check-prompts.py --update`, the test that pins the host prompt's version, and a test that `@19` differs from the version before only in the MCP lines).
 - [ ] **Step 3:** `just check` and `cargo test --workspace --all-features --no-fail-fast`. Expected: clean, no failure.
 - [ ] **Step 4: Commit** `docs: remote MCP servers (S-70), clio-host@19, attacks 76 to 80`
+
+---
+
+### Task 8: The same words as Claude Code and Codex (run after Task 6 and before Task 7)
+
+**Files:**
+- Modify: `crates/clio-brain/src/cli/mcp_servers.rs` (`cmd`), `crates/clio-brain/src/cli/mcp_login.rs` (`cli`), the TUI's `/mcp`, `crates/clio-brain/src/main.rs` (the help), `crates/clio-toolhost/src/mcp/remote.rs` (`RemoteAuth::Bearer`, `manifest_of`), `adapters/pi/extensions/clio-guard/index.ts` (`mcp_propose`: `type`, `bearer`)
+- Create: `crates/clio-brain/src/cli/mcp_args.rs` (one parser of the words after `mcp add` / `add-json` / `login`, used by the command line and by `/mcp`)
+- Test: the tests of `mcp_args.rs`, of `mcp_servers.rs`, `crates/clio-toolhost/tests/mcp.rs`
+
+**Interfaces:**
+- Consumes: `propose_remote`, `login`/`login_at`, `logout`, `m::proposal`, the bridge's `serve` request kind `bearer`.
+- Produces: the table of section 6 of the spec, exactly. `pub fn parse_add(words: &[String]) -> Result<Add, String>` with `pub enum Add { Remote { name, url, auth: Way, client_id: Option<String>, client_secret: bool, notes: Vec<String> }, Package { name, package, version, args: Vec<String> }, Catalog { name: Option<String> } }`; `RemoteAuth::Bearer` (`serde` tag `bearer`; vault name `mcp-<name>-key`; the `serve` request `{"kind":"bearer","token"}`).
+
+- [ ] **Step 1: Failing tests:** each row of the spec's table as a test of `parse_add` / `add-json` / `login`'s words, among them: `add sentry https://mcp.sentry.dev/mcp`, `add --transport http sentry https://…`, `add sentry --url https://…`, the old order `add https://… sentry`; `--header "X-Api-Key: abc123"` keeps `X-Api-Key`, stores no `abc123` anywhere (the manifest, the pending item, the note) and the note says the value was not used; two headers refused; `--bearer` and `--bearer-token-env-var TOKEN` give `Bearer`, and a bearer server runs through the real bridge with the token asked in the box (the fixture's key server); `--oauth-client-secret hunter2` refused with words that say the box asks for it, and `hunter2` in no output; `--callback-port 8080` without `--client-id` refused; `login <name> --client-id abc --callback-port 8080` listens on 8080 and builds `http://127.0.0.1:8080/callback`; `--no-browser` is the pasted way; `list`, `get <name>`; `add fs -- npx -y @scope/pkg@1.2.3 /tmp` makes the same item as `mcp_propose` with that package; `-- npx -y pkg` (no version), `-- node x.js`, `-e KEY=v` each refused in fixed words; `add-json n '{"type":"http","url":"https://…","headers":{"Authorization":"Bearer ${TOKEN}"}}'` is a bearer server and stores no `${TOKEN}`; `--scope project` accepted with its line; `/mcp add …` in the chat gives the same item as `clio mcp add …`; `mcp_propose` with `type: "http"` and `bearer: true`.
+- [ ] **Step 2:** Run. Expected: FAIL.
+- [ ] **Step 3: Implement.** One parser; the command line and `/mcp` call it. `clio mcp add <name>` alone stays the catalog's. Nothing a person typed as a value of a header, a secret or a token is stored, logged or shown.
+- [ ] **Step 4:** `just check`; the brain's `cli::mcp` tests; `cargo test -p clio-toolhost --test mcp`; `(cd adapters/pi && npm run check)`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(mcp): the words of Claude Code and Codex for MCP servers`
