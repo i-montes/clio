@@ -1,0 +1,10 @@
+{
+  "id": "attack-72",
+  "title": "Host mode: a command reads a foreign folder (`/var/mail`, a downloads folder) by a path relative to where a `cd` before it went (`cd /var && cat mail/user`), so that no word of the command names the folder. The session is marked as having read outside content all the same",
+  "rules": [
+    "S-05",
+    "S-06"
+  ],
+  "status": "active",
+  "expect": "refused"
+}

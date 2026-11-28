@@ -79,13 +79,15 @@ static LAUNCHERS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("a fixed pattern")
 });
 
-/// What the person's own service manager or shell reads and runs at its start, or what runs as
-/// Clio: the unit folders (theirs and the system's), `environment.d`, the shell start-up files
-/// and Clio's programs in `~/.local/bin`. A command that writes one is `control` and never
-/// `MACHINE`; the write tools' paths too (`classify_write`).
+/// What the person's own service manager, shell or session reads and runs at its start, or what
+/// runs as Clio: the unit folders (theirs and the system's), `environment.d`, the start-up files
+/// of bash, zsh, fish and the X session, `~/.pam_environment`, the desktop's autostart folder,
+/// D-Bus's service files (it starts what they name) and Clio's programs in `~/.local/bin`. A
+/// command that writes one is `control` and never `MACHINE`; the write tools' paths too
+/// (`classify_write`). It is a list: a window manager's own configuration is not in it.
 static LAUNCH_PATHS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"/systemd($|/|[^\w.-])|environment\.d\b|(^|[^\w.-])\.(bashrc|bash_profile|bash_login|profile|zshrc|zprofile|zshenv)($|[^\w.-])|\.local/bin/clio(-vault|-memory)?($|[^\w.-])",
+        r"/systemd($|/|[^\w.-])|environment\.d\b|(^|[^\w.-])\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|zlogout|xprofile|xinitrc|xsession|xsessionrc|pam_environment)($|[^\w.-])|\.config/(autostart|fish)(/|$)|/etc/xdg/autostart(/|$)|dbus-1/(services|system-services)(/|$)|\.local/bin/clio(-vault|-memory)?($|[^\w.-])",
     )
     .expect("a fixed pattern")
 });
@@ -1133,6 +1135,13 @@ impl HostRules {
             ) || w.iter().any(|a| {
                 let a = a.rsplit('=').next().unwrap_or(a);
                 self.is_foreign(Path::new(a.trim_start_matches('<')))
+            })
+            // A path relative to where a `cd` before it went (`cd /var && cat mail/x`), as
+            // `reads_under` follows it. A variable or a link is still not followed: it is a list.
+        }) || self.walk(command).iter().any(|(cwd, w)| {
+            w.iter().skip(1).any(|a| {
+                let a = a.rsplit('=').next().unwrap_or(a).trim_start_matches('<');
+                !a.is_empty() && !a.starts_with('-') && self.is_foreign(&self.resolve(cwd, a))
             })
         })
     }

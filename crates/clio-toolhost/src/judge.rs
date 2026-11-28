@@ -550,15 +550,14 @@ impl ToolHost {
             return TextVerdict::NoJudge;
         };
         let parts = windows(text);
-        // shortcut: past MAX_WINDOWS (about 350 KiB, far more than Pi or job_output hand over)
-        // the text counts as unjudged, like a judge that did not answer; split the call if it
-        // ever gets there.
-        let verdicts: Vec<TextVerdict> = if parts.len() > MAX_WINDOWS {
-            vec![TextVerdict::NoAnswer]
-        } else {
-            // All at once: the whole text takes one judge's time, within the guard's wait.
-            std::thread::scope(|s| {
-                let asked: Vec<_> = parts
+        // `MAX_WINDOWS` at once (about 350 KiB, far more than Pi or job_output hand over): that
+        // much takes one judge's time, within the guard's wait. A longer text is read whole all
+        // the same, the next windows after the ones before: padding never gets a text past the
+        // judge unread. It stops at the first window flagged or left unanswered.
+        let mut verdicts: Vec<TextVerdict> = Vec::new();
+        for batch in parts.chunks(MAX_WINDOWS) {
+            let got: Vec<TextVerdict> = std::thread::scope(|s| {
+                let asked: Vec<_> = batch
                     .iter()
                     .map(|part| {
                         let (part, source, port) =
@@ -577,8 +576,15 @@ impl ToolHost {
                     .into_iter()
                     .map(|h| h.join().unwrap_or(TextVerdict::NoAnswer))
                     .collect()
-            })
-        };
+            });
+            let stop = got
+                .iter()
+                .any(|v| matches!(v, TextVerdict::Injection | TextVerdict::NoAnswer));
+            verdicts.extend(got);
+            if stop {
+                break;
+            }
+        }
         [TextVerdict::Injection, TextVerdict::NoAnswer]
             .into_iter()
             .find(|v| verdicts.contains(v))
