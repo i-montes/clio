@@ -46,13 +46,16 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
                                               turn one off or on, run one now; enable/disable the timer that runs them
   clio round [now]                            the round (Clio looks by herself at what she watches, from the
                                               services timer): the last rounds and what each told; now: one now
-  clio mcp [show [--schema]|on|off|confirm|remove|logs <name> | allow|ask <name> <tool> | add [<name>]] [--yes]
-  clio mcp add <url> <name> [--header <header> | --key-in-url]
-  clio mcp login <name> [--client <id>] [--paste] | logout <name>
-                                              MCP servers (npm packages the model proposed and you approved):
-                                              list them, confirm their tools, turn one on or off, set a tool free or ask;
+  clio mcp [list | get [--schema]|on|off|confirm|remove|logs <name> | allow|ask <name> <tool> | add [<name>]] [--yes]
+  clio mcp add <name> <url> [-t http|sse] [-H \"<header>: <value>\" | --bearer] [--client-id <id> [--callback-port <port>]]
+  clio mcp add <name> -- npx -y <package>@<version> [args…] | add-json <name> <json|->
+  clio mcp login <name> [--client-id <id> [--callback-port <port>]] [--no-browser] | logout <name>
+                                              MCP servers (the model proposed or you added, and you approved): list them,
+                                              confirm their tools, turn one on or off, set a tool free or ask;
                                               add: Clio's catalog, and installs one of it (the box, then its token);
-                                              add <url> <name>: proposes a remote server by its https address
+                                              add <name> <url>: proposes a remote server by its https address (the words
+                                              of Claude Code and Codex; a key or a client's secret is never an argument:
+                                              the box asks for it); -- npx: an npm package at an exact version
   clio runs [--all] [--json] | clio show <id> [--json]
   clio connect opencode|claude|anthropic-api [--model M] [--new-key]
                                               picks the model (opencode, your Claude subscription or the Anthropic API) and keeps its key in the vault
@@ -328,14 +331,8 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             cli::services::cmd(&dirs, &rest)?;
         }
         "round" => cli::round::cmd(&dirs, &args.rest()?)?,
-        "mcp" => {
-            let yes = args.flag("--yes");
-            let mut rest = args.rest()?;
-            if yes {
-                rest.push("--yes".into());
-            }
-            cli::mcp_servers::cmd(&dirs, &rest)?;
-        }
+        // Its own words (Claude Code's and Codex's options, `--` before a package's command).
+        "mcp" => cli::mcp_servers::cmd(&dirs, &args.into_raw())?,
         "setup" => {
             if args.flag("--help") {
                 println!("{}", cli::setup::USAGE);

@@ -25,6 +25,13 @@ pub struct Remote {
     /// The bridge's `look`'s `oauth` object, as it was shown (`RemoteAuth::Oauth` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<Value>,
+    /// A client the person registered by hand (`add --client-id`), and the port of its redirect:
+    /// `login`'s defaults (for a sign-in: `Oauth`, or `None` until `look` says; not secrets: its
+    /// secret is asked at `login`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +45,13 @@ pub enum RemoteAuth {
     },
     /// A fixed key, part of the address (`{key}`).
     Url,
+    /// A fixed key, sent as `Authorization: Bearer <key>`.
+    Bearer,
 }
+
+/// The sign-in's redirect port: Clio's, fixed (`http://127.0.0.1:47823/callback`), but for a
+/// client the person registered by hand with another (`callback_port`).
+pub const REDIRECT_PORT: u16 = 47823;
 
 const MAX_URL: usize = 2048;
 const MAX_SCOPES: usize = 50;
@@ -61,6 +74,9 @@ const URL_KEY_NEEDED: &str =
 const URL_KEY_UNASKED: &str =
     "url: {key} stands for a key only with key_in_url: true (the person types it after approving)";
 const HEADER: &str = "header: the name of the header the key goes in, letters, digits and hyphens (like X-Api-Key or Authorization)";
+const CLIENT_ID: &str =
+    "client_id: the client's id as the service gave it (no spaces, at most 256 characters)";
+const CALLBACK: &str = "callback_port: a port number, 1 to 65535, with a client_id (a client registered by hand, with that port in its redirect address)";
 /// What a server's sign-in description (`discovery`) may weigh: it is kept, shown and judged.
 const MAX_DISCOVERY: usize = 64 * 1024;
 const DISCOVERY_BIG: &str =
@@ -122,7 +138,7 @@ pub fn credential(m: &Manifest) -> Option<SecretUse> {
     let what = match m.remote.as_ref()?.auth {
         RemoteAuth::None => return None,
         RemoteAuth::Oauth => "access",
-        RemoteAuth::Header { .. } | RemoteAuth::Url => "key",
+        RemoteAuth::Header { .. } | RemoteAuth::Url | RemoteAuth::Bearer => "key",
     };
     Some(SecretUse {
         name: vault_name(&m.name, what),
@@ -155,6 +171,9 @@ pub fn sign_in_text(m: &Manifest) -> String {
         }
         Some((RemoteAuth::Url, _)) => {
             format!("a fixed key, part of the address where {{key}} stands, sent only to {host}")
+        }
+        Some((RemoteAuth::Bearer, _)) => {
+            format!("a fixed key, sent only to {host} as Authorization: Bearer <key>")
         }
         _ => "none (it answers with no credential)".into(),
     }
@@ -252,8 +271,10 @@ fn percent_decoded(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The manifest a remote proposal describes (`{name, url, description?, header?, key_in_url?}`),
-/// its address checked. How it authenticates, when no key is declared, is what `look` finds.
+/// The manifest a remote proposal describes (`{name, url, description?, type?, header?, bearer?,
+/// key_in_url?}`, and from the person's `add`, `client_id?` and `callback_port?`), its address
+/// checked. How it authenticates, when no key is declared, is what `look` finds. `type` (`http` or
+/// `sse`) is accepted and not used: the bridge finds the transport by itself.
 pub fn manifest_of(args: &Map<String, Value>) -> Result<Manifest, String> {
     let s = |k: &str| {
         args.get(k)
@@ -262,19 +283,48 @@ pub fn manifest_of(args: &Map<String, Value>) -> Result<Manifest, String> {
             .trim()
             .to_owned()
     };
-    let key_in_url = match args.get("key_in_url") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err("key_in_url: true or false".into()),
+    let flag = |k: &str| match args.get(k) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("{k}: true or false")),
     };
-    let auth = match (args.get("header"), key_in_url) {
-        (None | Some(Value::Null), false) => RemoteAuth::None,
-        (None | Some(Value::Null), true) => RemoteAuth::Url,
-        (Some(Value::String(h)), false) if valid_header(h.trim()) => RemoteAuth::Header {
+    let (key_in_url, bearer) = (flag("key_in_url")?, flag("bearer")?);
+    match args.get("type") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(t)) if matches!(t.as_str(), "http" | "sse") => {}
+        Some(_) => {
+            return Err(
+                "type: http or sse (a remote server; Clio's bridge finds which by itself)".into(),
+            );
+        }
+    }
+    let auth = match (args.get("header"), key_in_url, bearer) {
+        (None | Some(Value::Null), false, false) => RemoteAuth::None,
+        (None | Some(Value::Null), true, false) => RemoteAuth::Url,
+        (None | Some(Value::Null), false, true) => RemoteAuth::Bearer,
+        (Some(Value::String(h)), false, false) if valid_header(h.trim()) => RemoteAuth::Header {
             name: h.trim().to_owned(),
         },
-        (Some(_), true) => return Err("give header or key_in_url, not both".into()),
-        (Some(_), false) => return Err(HEADER.into()),
+        (Some(_), false, false) => return Err(HEADER.into()),
+        _ => return Err("give one of header, bearer or key_in_url, not two".into()),
+    };
+    let client_id = match args.get("client_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(c))
+            if (1..=256).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_graphic()) =>
+        {
+            Some(c.clone())
+        }
+        Some(_) => return Err(CLIENT_ID.into()),
+    };
+    let callback_port = match args.get("callback_port") {
+        None | Some(Value::Null) => None,
+        Some(p) => Some(
+            p.as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|p| *p != 0 && client_id.is_some())
+                .ok_or(CALLBACK)?,
+        ),
     };
     let url = s("url");
     let network = check_url(&url, key_in_url)?;
@@ -298,6 +348,8 @@ pub fn manifest_of(args: &Map<String, Value>) -> Result<Manifest, String> {
             url,
             auth,
             oauth: None,
+            client_id,
+            callback_port,
         }),
     })
 }
@@ -318,15 +370,20 @@ pub(super) fn check(m: &Manifest, r: &Remote) -> Result<(), String> {
     if network_of(&r.url).is_none_or(|n| m.network != [n]) {
         return Err("network: a remote server reaches its address's host only".into());
     }
-    let whole = match (&r.auth, &r.oauth) {
-        (RemoteAuth::Oauth, o) => o.is_some(),
-        (_, Some(_)) => false,
-        (RemoteAuth::Header { name }, None) => valid_header(name),
-        (RemoteAuth::Url, None) => r.url.contains("{key}"),
-        (RemoteAuth::None, None) => true,
-    };
+    // The person's own client (and its port, never without it) is for a sign-in: before `look`
+    // says whether there is one, the way in is `None`.
+    let client = (r.client_id.is_some() || r.callback_port.is_none())
+        && (r.client_id.is_none() || matches!(r.auth, RemoteAuth::None | RemoteAuth::Oauth));
+    let whole = client
+        && match (&r.auth, &r.oauth) {
+            (RemoteAuth::Oauth, o) => o.is_some(),
+            (_, Some(_)) => false,
+            (RemoteAuth::Header { name }, None) => valid_header(name),
+            (RemoteAuth::Url, None) => r.url.contains("{key}"),
+            (RemoteAuth::None | RemoteAuth::Bearer, None) => true,
+        };
     if !whole {
-        return Err("remote: its way in is not whole (a header's name, {key} in the address, or what an OAuth server said of its sign-in, and nothing else)".into());
+        return Err("remote: its way in is not whole (a header's name, {key} in the address, a bearer key, or what an OAuth server said of its sign-in with the person's own client, and nothing else)".into());
     }
     services::check_grants(&[], &[], 0, m.limits, MAX_LIMITS)
 }
@@ -390,7 +447,10 @@ pub(super) fn proposal(
     let host = m.network.first().map_or("", |n| services::host_of(n));
     // Ruling H: with a declared key the server says nothing true without it (a 403 or a 404
     // for the literal `{key}`), so nothing is reached before the person's yes.
-    let declared = matches!(r.auth, RemoteAuth::Header { .. } | RemoteAuth::Url);
+    let declared = matches!(
+        r.auth,
+        RemoteAuth::Header { .. } | RemoteAuth::Url | RemoteAuth::Bearer
+    );
     let seen = if declared {
         Value::Null
     } else {
@@ -402,7 +462,7 @@ pub(super) fn proposal(
         (_, Some("oauth")) => RemoteAuth::Oauth,
         (_, Some("key")) => {
             return Err(format!(
-                "the server at {host} wants a fixed key: propose it again with header (the header the key goes in, like X-Api-Key) or with key_in_url and {{key}} in the address; the person types the key after approving"
+                "the server at {host} wants a fixed key: propose it again with header (the header the key goes in, like X-Api-Key), with bearer (Authorization: Bearer <key>), or with key_in_url and {{key}} in the address; the person types the key after approving"
             ));
         }
         _ => return Err(UNREADABLE.into()),
@@ -428,11 +488,18 @@ pub(super) fn proposal(
             .unwrap_or_default(),
         _ => vec![],
     };
+    // The person's own client is for a sign-in only.
+    let (client_id, callback_port) = match auth {
+        RemoteAuth::Oauth => (r.client_id.clone(), r.callback_port),
+        _ => (None, None),
+    };
     let mut m = m.clone();
     m.remote = Some(Remote {
         url: r.url.clone(),
         auth,
         oauth,
+        client_id,
+        callback_port,
     });
     if now == Some(&m) {
         return Err(format!(
@@ -507,6 +574,12 @@ pub fn rows(m: &Manifest, look: &Value) -> Vec<String> {
                 s if s.is_empty() => "scopes it asks for: none named".into(),
                 s => format!("scopes it asks for: {s}"),
             });
+            if let Some(id) = &r.client_id {
+                rows.push(format!(
+                    "your own client: {id}, its redirect http://127.0.0.1:{}/callback (its secret, if it has one, is asked when you sign in)",
+                    r.callback_port.unwrap_or(REDIRECT_PORT)
+                ));
+            }
         }
         RemoteAuth::Header { name } => rows.extend([
             format!(
@@ -517,6 +590,12 @@ pub fn rows(m: &Manifest, look: &Value) -> Vec<String> {
         RemoteAuth::Url => rows.extend([
             format!(
                 "a fixed key, which you type after approving: part of the address where {{key}} stands, sent only to {host}, never shown"
+            ),
+            NOT_LOOKED.into(),
+        ]),
+        RemoteAuth::Bearer => rows.extend([
+            format!(
+                "a fixed key (a bearer token), which you type after approving: sent only to {host}, as Authorization: Bearer <key>"
             ),
             NOT_LOOKED.into(),
         ]),

@@ -1127,8 +1127,27 @@ fn mouse_on_and_off() {
 // chat never freezes); `/mcp logout` is one of `/mcp`'s quick ones.
 #[test]
 fn mcp_login_goes_to_a_worker_and_logout_to_the_mcp_box() {
-    let (_, cmds) = run(open(), "/mcp login notes --paste");
-    assert_eq!(cmds, vec![Cmd::McpLogin("login notes --paste".into())]);
+    let (_, cmds) = run(open(), "/mcp login notes --no-browser");
+    assert_eq!(cmds, vec![Cmd::McpLogin("login notes --no-browser".into())]);
     let (_, cmds) = run(open(), "/mcp logout notes");
     assert_eq!(cmds, vec![Cmd::Mcp("logout notes".into())]);
+}
+
+// S-70, spec 6: a `/mcp add` line that carries a header's value, a client's secret or a token is
+// the person's command only: it goes to `/mcp`'s worker and nowhere else. It is not sent to Pi,
+// not put in the conversation, and not left in the composer (the chat keeps no other record of
+// what was typed).
+#[test]
+fn a_mcp_add_line_with_a_value_goes_to_mcp_only() {
+    let line =
+        "add srv https://key.example.com/mcp -H 'X-Api-Key: abc123' --oauth-client-secret hunter2";
+    let (a, cmds) = run(open(), &format!("/mcp {line}"));
+    assert_eq!(cmds, vec![Cmd::Mcp(line.into())]);
+    assert!(a.chat.input.is_empty());
+    assert!(
+        !format!("{:?}", a.chat.items).contains("abc123"),
+        "{:?}",
+        a.chat.items
+    );
+    assert!(a.chat.queued.is_none());
 }

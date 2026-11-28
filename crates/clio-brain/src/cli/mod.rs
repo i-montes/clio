@@ -14,6 +14,7 @@ pub mod jail;
 pub mod jev;
 pub mod manage;
 pub mod mcp;
+pub mod mcp_args;
 pub mod mcp_bridge;
 pub mod mcp_login;
 pub mod mcp_look;

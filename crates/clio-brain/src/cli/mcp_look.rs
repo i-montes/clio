@@ -342,7 +342,7 @@ fn request_line(r: &Remote, input: &[u8]) -> Vec<u8> {
     let cred = std::str::from_utf8(raw).unwrap_or("");
     let auth = match &r.auth {
         RemoteAuth::None => json!({"kind": "none"}),
-        RemoteAuth::Oauth => json!({"kind": "bearer", "token": cred}),
+        RemoteAuth::Oauth | RemoteAuth::Bearer => json!({"kind": "bearer", "token": cred}),
         RemoteAuth::Header { name } => json!({"kind": "header", "name": name, "value": cred}),
         RemoteAuth::Url => json!({"kind": "url", "key": cred}),
     };

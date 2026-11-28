@@ -220,8 +220,8 @@ pub const COMMANDS: &[Command] = &[
     c(
         "mcp",
         &[],
-        "[show | on | off | confirm | remove | logs | login | logout <name> | allow | ask <name> <tool>]",
-        "MCP servers you approved: list them, confirm their tools, turn one on or off, sign in",
+        "[get | on | off | confirm | remove | logs | login | logout <name> | allow | ask <name> <tool> | add <name> <url>]",
+        "MCP servers: list them, add one (the words of Claude Code and Codex), confirm their tools, turn one on or off, sign in",
         false,
         Run::Mcp,
     ),

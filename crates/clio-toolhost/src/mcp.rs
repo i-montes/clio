@@ -1484,7 +1484,14 @@ impl ToolHost {
             Some(_) => !matches!(k.as_str(), "catalog" | "reason"),
             None if remote => !matches!(
                 k.as_str(),
-                "name" | "description" | "url" | "header" | "key_in_url" | "reason"
+                "name"
+                    | "description"
+                    | "url"
+                    | "type"
+                    | "header"
+                    | "bearer"
+                    | "key_in_url"
+                    | "reason"
             ),
             None => !matches!(
                 k.as_str(),
@@ -1509,7 +1516,7 @@ impl ToolHost {
                 )
             } else if remote {
                 format!(
-                    "{:?} is not a field of a remote server's proposal (name, url, reason, and description, header or key_in_url)",
+                    "{:?} is not a field of a remote server's proposal (name, url, reason, and description, type, header, bearer or key_in_url)",
                     one_line(k)
                 )
             } else {

@@ -2522,8 +2522,8 @@ mod tests {
         let r = HostRules::factory();
         for c in [
             "clio mcp login notes",
-            "clio mcp login notes --paste",
-            "clio mcp login notes --client abc",
+            "clio mcp login notes --no-browser",
+            "clio mcp login notes --client-id abc",
             "clio mcp logout notes",
             "clio vault revoke mcp-notes-access",
             "clio vault put mcp-notes-access --dest mcp:notes.example.com",

@@ -33,6 +33,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::home::Dirs;
+use super::mcp_args::{self, Add, Declared};
 use super::mcp_bridge;
 use super::services::{Prepared, Runner, Spec, quote};
 use super::skills::{self, Kind};
@@ -1305,9 +1306,13 @@ pub fn confirm_ask(d: &Dirs, name: &str) -> Res<super::tui::app::Confirm> {
 /// `clio mcp [list|show|on|off|confirm|allow|ask|remove|logs|login|logout]`. The person's: never
 /// the model's.
 pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
-    let w: Vec<&str> = args.iter().map(String::as_str).collect();
-    let yes = w.contains(&"--yes");
-    let w: Vec<&str> = w.into_iter().filter(|a| *a != "--yes").collect();
+    // `--yes` is Clio's, not a package's argument after `--`.
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let yes = args[..end].iter().any(|a| a == "--yes");
+    let w: Vec<&str> = (args.iter().enumerate())
+        .filter(|(i, a)| *i >= end || *a != "--yes")
+        .map(|(_, a)| a.as_str())
+        .collect();
     let print = |v: Vec<String>| {
         for l in v {
             println!("{l}");
@@ -1319,28 +1324,37 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             println!("\n{FOOT}");
             return Ok(());
         }
-        ["show", n] => {
+        ["show" | "get", n] => {
             print(show_lines(d, n, false)?);
             return Ok(());
         }
-        ["show", n, "--schema"] => {
+        ["show" | "get", n, "--schema"] => {
             print(show_lines(d, n, true)?);
             return Ok(());
         }
-        ["add"] => {
-            print(catalog_lines(d));
+        ["add", rest @ ..] => {
+            match mcp_args::parse_add(rest)? {
+                Add::Catalog { name: None } => print(catalog_lines(d)),
+                Add::Catalog { name: Some(n) } => return add_cmd(d, &n, yes),
+                a => print(added(&Port::new(d.clone(), None)?, a, false)?),
+            }
             return Ok(());
         }
-        ["add", u, rest @ ..] if u.contains("://") => {
-            let p = propose_remote(&Port::new(d.clone(), None)?, &[&[*u], rest].concat())?;
-            print(proposal_rows(&p).unwrap_or_default());
-            println!(
-                "set aside {}: `clio approve {}` (or /pending in a chat) adds it",
-                p.id, p.id
-            );
+        ["add-json", n, json] => {
+            let mut text = String::new();
+            if *json == "-" {
+                std::io::stdin()
+                    .take(MAX_JSON)
+                    .read_to_string(&mut text)
+                    .map_err(|e| format!("add-json: standard input did not read ({e})"))?;
+            } else {
+                text = (*json).to_owned();
+            }
+            let a = mcp_args::parse_add_json(n, &text)?;
+            print(added(&Port::new(d.clone(), None)?, a, false)?);
             return Ok(());
         }
-        ["add", n] => return add_cmd(d, n, yes),
+        ["add-json", ..] => return Err(mcp_args::JSON_BAD.into()),
         ["login", rest @ ..] => return super::mcp_login::cli(d, rest),
         ["logout", n] => super::mcp_login::logout(d, n)?,
         ["logs", n] => {
@@ -1651,32 +1665,68 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
     Ok(())
 }
 
-pub const FOOT: &str = "/mcp show|on|off|confirm|remove|logs|login|logout <name> · show <name> --schema · allow|ask <name> <tool> · add <url> <name> · login <name> --paste|--client <id> · clio mcp add [<name>]";
+pub const FOOT: &str = "/mcp list · get|on|off|confirm|remove|logs|login|logout <name> · get <name> --schema · allow|ask <name> <tool> · add <name> <url> [-H <header> | --bearer] [--client-id <id>] · add <name> -- npx -y <package>@<version> · add-json <name> <json> · login <name> [--client-id <id>] [--no-browser] · clio mcp add [<name>]";
 
-/// How a remote server is added by the person.
-const ADD_URL: &str = "add <url> <name> [--header <header> | --key-in-url]: a remote server by its https address (a key is typed after approving: the header it goes in, or {key} in the address)";
+/// What `add-json -` reads of standard input at most.
+const MAX_JSON: u64 = 64 * 1024;
 
-/// `add <url> <name> [--header <h> | --key-in-url]`: the remote server the person asked for, set
-/// aside exactly as the model's proposal of it would be (Clio's bridge looks at it first).
-pub fn propose_remote(port: &Port, words: &[&str]) -> Res<Pending> {
-    let [url, name, rest @ ..] = words else {
-        return Err(ADD_URL.into());
+/// `add`'s words (or `add-json`'s entry) that are not the catalog's, set aside exactly as the
+/// model's `mcp_propose` of that server would be (a remote server: Clio's bridge looks at it first,
+/// unless a key is declared; a package: npm's facts), and the person's fixed lines. Nothing the
+/// person typed as a value reaches here (`mcp_args` dropped it).
+pub fn propose_add(port: &Port, a: Add) -> Res<(Pending, Vec<String>)> {
+    let mut args = serde_json::Map::new();
+    let (mf, notes) = match a {
+        Add::Catalog { .. } => return Err(mcp_args::USAGE_ADD.into()),
+        Add::Remote {
+            name,
+            url,
+            auth,
+            client_id,
+            callback_port,
+            notes,
+        } => {
+            args.insert("name".into(), name.into());
+            args.insert("url".into(), url.into());
+            match auth {
+                Declared::Nothing => {}
+                Declared::Header(h) => {
+                    args.insert("header".into(), h.into());
+                }
+                Declared::Bearer => {
+                    args.insert("bearer".into(), true.into());
+                }
+                Declared::KeyInUrl => {
+                    args.insert("key_in_url".into(), true.into());
+                }
+            }
+            if let Some(c) = client_id {
+                args.insert("client_id".into(), c.into());
+            }
+            if let Some(p) = callback_port {
+                args.insert("callback_port".into(), p.into());
+            }
+            (m::remote::manifest_of(&args)?, notes)
+        }
+        Add::Package {
+            name,
+            package,
+            version,
+            args: a,
+            notes,
+        } => {
+            args.insert("name".into(), name.into());
+            args.insert(
+                "description".into(),
+                format!("The MCP server of the npm package {package}.").into(),
+            );
+            args.insert("package".into(), package.into());
+            args.insert("version".into(), version.into());
+            args.insert("args".into(), a.into());
+            (m::manifest_of(&args)?, notes)
+        }
     };
-    let mut a = serde_json::Map::new();
-    a.insert("url".into(), (*url).into());
-    a.insert("name".into(), (*name).into());
-    match rest {
-        [] => {}
-        ["--header", h] => {
-            a.insert("header".into(), (*h).into());
-        }
-        ["--key-in-url"] => {
-            a.insert("key_in_url".into(), true.into());
-        }
-        _ => return Err(ADD_URL.into()),
-    }
     let d = &port.dirs;
-    let mf = m::remote::manifest_of(&a)?;
     // As `mcp_propose`: nothing shaped like a secret reaches the manifest on disk (a key is typed
     // after approving, into the vault).
     let scrub = clio_vault::Scrubber::default();
@@ -1698,34 +1748,56 @@ pub fn propose_remote(port: &Port, words: &[&str]) -> Res<Pending> {
         &|t: &str| sanitize::line(t),
         &|| Ok(()),
     )?;
-    clio_toolhost::pending::set_aside_mcp(
+    let p = clio_toolhost::pending::set_aside_mcp(
         &super::pending::state(d),
         PERSON,
         PERSON,
         args,
         "the person asked for it with /mcp add",
-    )
+    )?;
+    Ok((p, notes))
+}
+
+/// What `add` set aside, as the person reads it (`chat`: in a box): the approval's rows, the
+/// fixed lines of what was typed and not used, and how to approve it.
+fn added(port: &Port, a: Add, chat: bool) -> Res<Vec<String>> {
+    let (p, notes) = propose_add(port, a)?;
+    let mut l = proposal_rows(&p).unwrap_or_default();
+    l.extend(notes);
+    if chat {
+        l.push(String::new());
+        l.push(format!(
+            "set aside {}: /pending (or `clio approve {}`) adds it",
+            p.id, p.id
+        ));
+    } else {
+        l.push(format!(
+            "set aside {}: `clio approve {}` (or /pending in a chat) adds it",
+            p.id, p.id
+        ));
+    }
+    Ok(l)
 }
 
 /// `/mcp [...]` in the chat: the same as `clio mcp`, in a box. A removal and a confirmation reach
 /// here only after the person said yes to them.
 pub fn chat_command(d: &Dirs, args: &str) -> Res<super::tui::commands::Modal> {
-    let w: Vec<&str> = args.split_whitespace().collect();
+    let words = mcp_args::words(args)?;
+    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    let add = |a: Add| match a {
+        Add::Catalog { .. } => {
+            Err("/mcp: Clio's catalog is added at a terminal: clio mcp add [<name>]".to_owned())
+        }
+        a => Ok(("MCP server", added(&Port::new(d.clone(), None)?, a, true)?)),
+    };
     let (title, lines) = match w.as_slice() {
         [] | ["list"] => ("MCP servers", list_lines(d)),
-        ["show", n] => ("MCP server", show_lines(d, n, false)?),
-        ["show", n, "--schema"] => ("MCP server", show_lines(d, n, true)?),
+        ["show" | "get", n] => ("MCP server", show_lines(d, n, false)?),
+        ["show" | "get", n, "--schema"] => ("MCP server", show_lines(d, n, true)?),
         ["logs", n] => ("MCP server log", logs_lines(d, n)?),
-        ["add", rest @ ..] if rest.first().is_some_and(|u| u.contains("://")) => {
-            let p = propose_remote(&Port::new(d.clone(), None)?, rest)?;
-            let mut l = proposal_rows(&p).unwrap_or_default();
-            l.push(String::new());
-            l.push(format!(
-                "set aside {}: /pending (or `clio approve {}`) adds it",
-                p.id, p.id
-            ));
-            ("MCP server", l)
-        }
+        ["add", rest @ ..] => add(mcp_args::parse_add(rest)?)?,
+        ["add-json", n, json] => add(mcp_args::parse_add_json(n, json)?)?,
+        ["add-json", ..] => return Err(mcp_args::JSON_BAD.into()),
         [verb, ..] => {
             let done = match w.as_slice() {
                 ["on", n] => set_on(d, n, true)?,
@@ -2794,6 +2866,48 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         }
     }
 
+    // S-70, spec 6, row 8: `mcp list`, `mcp get <name>` (`show` stays another name of it) and
+    // `mcp remove <name>`, at the terminal and in the chat; a bad `add` says the words it takes.
+    #[test]
+    fn list_get_and_remove_are_the_same_words() {
+        let t = tmp();
+        let r = t.path();
+        let d = Dirs {
+            config: r.join("config"),
+            runs: r.join("data/runs"),
+            data: r.join("data"),
+            runtime: None,
+            home: r.join("home"),
+        };
+        let words = |l: &str| l.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let nope = "there is no MCP server «nope»";
+        for l in [
+            "get nope",
+            "show nope",
+            "get nope --schema",
+            "remove nope --yes",
+        ] {
+            assert_eq!(cmd(&d, &words(l)).unwrap_err(), nope, "{l}");
+        }
+        assert!(cmd(&d, &words("list")).is_ok());
+        for l in ["get nope", "show nope --schema"] {
+            assert_eq!(chat_command(&d, l).unwrap_err(), nope, "{l}");
+        }
+        assert_eq!(chat_command(&d, "list").unwrap().title, "MCP servers");
+        assert_eq!(
+            cmd(&d, &words("add x --bogus")).unwrap_err(),
+            "unknown option --bogus"
+        );
+        assert_eq!(
+            chat_command(
+                &d,
+                "add x https://a.example.com -H 'A: abc123' -H 'B: def456'"
+            )
+            .unwrap_err(),
+            mcp_args::ONE_HEADER
+        );
+    }
+
     // S-70: confirming refuses a tool list that changed since it was shown; the box says what
     // "runs without asking" means, and each tool's mode in plain words.
     #[test]
@@ -3527,9 +3641,15 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         }
     }
 
-    // S-70: `/mcp add <url> <name>` (the person's) makes the same item the model's proposal
-    // makes, and the box shows it as a remote server; nothing runs npm, and approving it does
-    // not install anything yet.
+    /// `add`'s words, as a chat's `/mcp add …` line (after `add`), proposed through `port`.
+    fn person_add(port: &Port, line: &str) -> Res<(Pending, Vec<String>)> {
+        propose_add(port, mcp_args::parse_add(&mcp_args::words(line)?)?)
+    }
+
+    // S-70, spec 6: `mcp add <name> <url>` (the person's, Claude Code's and Codex's words, and
+    // Clio's old `add <url> <name>`) makes the same item the model's proposal makes, at the
+    // terminal and in the chat alike, and the box shows it as a remote server; nothing runs npm,
+    // and approving it does not install anything yet.
     #[test]
     fn mcp_add_of_an_address_makes_the_same_item_as_a_proposal() {
         let Some(e) = env() else { return };
@@ -3557,9 +3677,21 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             exe: e.port.exe.clone(),
             gateway: None,
         };
-        let p2 = propose_remote(&person, &["https://open.example.com/mcp", "open"]).unwrap();
+        // At the terminal (the shell's words) and in the chat (the line, split as a shell would).
+        let argv: Vec<String> = [
+            "open",
+            "--transport",
+            "http",
+            "https://open.example.com/mcp",
+        ]
+        .map(str::to_owned)
+        .into();
+        let (p2, notes) = propose_add(&person, mcp_args::parse_add(&argv).unwrap()).unwrap();
+        assert!(notes.is_empty());
         assert_eq!((p1.class, p1.tool.as_str()), (p2.class, p2.tool.as_str()));
         assert_eq!(p1.args, p2.args);
+        let (p3, _) = person_add(&person, "https://open.example.com/mcp open").unwrap();
+        assert_eq!(p1.args, p3.args);
         let rows = proposal_rows(&p2).unwrap();
         assert_eq!(
             rows[0],
@@ -3576,19 +3708,27 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             *seen.borrow(),
             [
                 vec!["open.example.com".to_owned()],
-                vec!["open.example.com".to_owned()]
+                vec!["open.example.com".to_owned()],
+                vec!["open.example.com".to_owned()],
             ]
         );
         assert!(e.argv().is_empty(), "npm never ran");
-        // The fixed key's options, and the address's checks.
-        let p = propose_remote(
+        // The fixed key's options, and the address's checks. A header's value typed as an
+        // argument is not used: its name is kept, a line says so, and the value is nowhere.
+        let (p, notes) = person_add(
             &person,
-            &[
-                "https://open.example.com/mcp",
-                "hdr",
-                "--header",
-                "X-Api-Key",
-            ],
+            "hdr https://open.example.com/mcp -H 'X-Api-Key: abc123'",
+        )
+        .unwrap();
+        let manifest = clio_toolhost::pending::mcp_of(&p).unwrap().2.to_owned();
+        assert!(manifest.contains("\"X-Api-Key\""), "{manifest}");
+        assert_eq!(notes, [mcp_args::VALUE_NOT_USED]);
+        let rows = proposal_rows(&p).unwrap().join("\n");
+        assert!(rows.contains("in its X-Api-Key header"), "{rows}");
+        // Clio's old form, a header's name alone.
+        let (p, _) = person_add(
+            &person,
+            "https://open.example.com/mcp hdr2 --header X-Api-Key",
         )
         .unwrap();
         assert!(
@@ -3597,13 +3737,9 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 .2
                 .contains("\"X-Api-Key\"")
         );
-        let p = propose_remote(
+        let (p, _) = person_add(
             &person,
-            &[
-                "https://open.example.com/m?key={key}",
-                "inurl",
-                "--key-in-url",
-            ],
+            "https://open.example.com/m?key={key} inurl --key-in-url",
         )
         .unwrap();
         assert!(
@@ -3612,25 +3748,132 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 .2
                 .contains("\"kind\": \"url\"")
         );
-        let err = propose_remote(&e.port, &["http://open.example.com/mcp", "x"]).unwrap_err();
-        assert!(err.contains("https://"), "{err}");
-        let err = propose_remote(&e.port, &["https://open.example.com/mcp"]).unwrap_err();
-        assert!(err.contains("add <url> <name>"), "{err}");
-        // Something shaped like a secret in the address is refused here too, before any look.
-        let err = propose_remote(
+        // A bearer server, by its flag or by Codex's variable (whose name is not read), or by an
+        // `Authorization: Bearer` header in an `mcpServers` entry: the token's `${…}` is nowhere.
+        for line in [
+            "bear https://open.example.com/mcp --bearer",
+            "bear2 --url https://open.example.com/mcp --bearer-token-env-var TOKEN",
+        ] {
+            let (p, _) = person_add(&person, line).unwrap();
+            assert!(
+                clio_toolhost::pending::mcp_of(&p)
+                    .unwrap()
+                    .2
+                    .contains("\"kind\": \"bearer\""),
+                "{line}"
+            );
+        }
+        let (p, notes) = propose_add(
             &person,
-            &[
-                "https://open.example.com/ghp_abcdefghijklmnopqrstuvwxyz0123456789/mcp",
-                "leak",
-            ],
+            mcp_args::parse_add_json(
+                "bear3",
+                r#"{"type":"http","url":"https://open.example.com/mcp","headers":{"Authorization":"Bearer ${TOKEN}"}}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            clio_toolhost::pending::mcp_of(&p)
+                .unwrap()
+                .2
+                .contains("\"kind\": \"bearer\"")
+        );
+        assert_eq!(notes, [mcp_args::VALUE_NOT_USED]);
+        // A client registered by hand, at `add`: its id and port are `login`'s, its secret never
+        // an argument (a line says so; the value is nowhere).
+        let (p, notes) = person_add(
+            &person,
+            "oa https://open.example.com/mcp --client-id abc --callback-port 8080 --oauth-client-secret hunter2",
+        )
+        .unwrap();
+        assert_eq!(notes, [mcp_args::CLIENT_SECRET]);
+        assert!(!format!("{p:?}").contains("hunter2"));
+        let err = person_add(&e.port, "x http://open.example.com/mcp").unwrap_err();
+        assert!(err.contains("https://"), "{err}");
+        let err = person_add(&e.port, "https://open.example.com/mcp").unwrap_err();
+        assert!(err.contains("add <name> <https://address>"), "{err}");
+        // Something shaped like a secret in the address is refused here too, before any look.
+        let err = person_add(
+            &person,
+            "https://open.example.com/ghp_abcdefghijklmnopqrstuvwxyz0123456789/mcp leak",
         )
         .unwrap_err();
         assert!(err.contains("shaped like a secret"), "{err}");
         assert_eq!(
             seen.borrow().len(),
-            2,
+            4,
             "a declared key and a refused address are not looked at"
         );
+        // What a person typed as a value is in no file Clio keeps: the pending store, the data.
+        for d in [super::super::pending::state(e.d()), e.d().data.clone()] {
+            for f in walk(&d) {
+                let text = String::from_utf8_lossy(&fs::read(&f).unwrap_or_default()).into_owned();
+                for v in ["abc123", "hunter2", "${TOKEN}"] {
+                    assert!(!text.contains(v), "{v} in {}", f.display());
+                }
+            }
+        }
+    }
+
+    // S-70, spec 6: `mcp add <name> -- npx -y <package>@<version> [args]` (the person's) makes
+    // the same item the model's `mcp_propose` makes for that package: pinned, no network, no
+    // secrets, npm's facts. Anything else is refused in fixed words before npm runs.
+    #[test]
+    fn a_package_added_by_the_person_is_the_same_item_as_the_models() {
+        let Some(e) = env() else { return };
+        let h = e.host();
+        let r = h.handle(Request {
+            id: "i".into(),
+            tool: "mcp_propose".into(),
+            args: json!({"name": "fs", "description": "The MCP server of the npm package @scope/pkg.",
+                "package": "@scope/pkg", "version": "1.2.3", "args": ["/tmp"],
+                "reason": "the person asked for it"}),
+            session: "s".into(),
+            call_id: "c".into(),
+            tainted: false,
+        });
+        assert!(r.ok, "{r:?}");
+        let st = super::super::pending::state(e.d());
+        let p1 =
+            clio_toolhost::pending::check(&st, &pending_id(&r), super::super::now_ms()).unwrap();
+        let person = Port {
+            dirs: e.d().clone(),
+            jail: e.port.jail.clone(),
+            node: e.port.node.clone(),
+            npm: e.port.npm.clone(),
+            exe: e.port.exe.clone(),
+            gateway: None,
+        };
+        let (p2, notes) = person_add(&person, "fs -- npx -y @scope/pkg@1.2.3 /tmp").unwrap();
+        assert!(notes.is_empty());
+        assert_eq!((p1.class, p1.tool.as_str()), (p2.class, p2.tool.as_str()));
+        assert_eq!(p1.args, p2.args);
+        let mf: Manifest =
+            serde_json::from_str(clio_toolhost::pending::mcp_of(&p2).unwrap().2).unwrap();
+        assert!(mf.network.is_empty() && mf.secrets.is_empty() && mf.env.is_empty());
+        let (p3, _) = propose_add(
+            &person,
+            mcp_args::parse_add_json(
+                "fs",
+                r#"{"command":"npx","args":["-y","@scope/pkg@1.2.3","/tmp"]}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(p1.args, p3.args);
+        let npm = e.argv().len();
+        for line in [
+            "fs -- npx -y @scope/pkg",
+            "fs -- node x.js",
+            "fs -e KEY=v -- npx -y @scope/pkg@1.2.3",
+        ] {
+            assert_eq!(
+                person_add(&person, line).unwrap_err(),
+                mcp_args::PACKAGE_ONLY,
+                "{line}"
+            );
+        }
+        assert_eq!(e.argv().len(), npm, "npm did not run for a refusal");
     }
 
     // S-70, with bwrap: with no seam, `look` installs the bridge (the fake npm's packages, which
@@ -3706,6 +3949,8 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 url: url.into(),
                 auth,
                 oauth,
+                client_id: None,
+                callback_port: None,
             }),
         }
     }
@@ -3808,8 +4053,8 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         }
     }
 
-    // S-70, with the repository's bridge and its test server behind a fixed key, in a header
-    // and in the address: approved with no key in the vault, it is `needs its key` and nothing
+    // S-70, with the repository's bridge and its test server behind a fixed key, in a header,
+    // as a bearer token (spec 6: `--bearer`) and in the address: approved with no key in the vault, it is `needs its key` and nothing
     // starts; the key is asked for in the secret box, and once typed the bridge lists the tools
     // with it and a call through the tool host's pool returns the tool's answer. The key is in
     // the first line of the bridge's input only: never in what the jail would run (its arguments
@@ -3825,7 +4070,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let url = srv.info["url"].as_str().unwrap();
         let served = serve_seam(e.port.node.clone(), &dir);
         let st = super::super::pending::state(e.d());
-        for (name, url, auth, way) in [
+        for (i, (name, url, auth, way)) in [
             (
                 "hdr",
                 url.to_owned(),
@@ -3840,14 +4085,23 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 m::remote::RemoteAuth::Url,
                 r#""kind":"url""#,
             ),
-        ] {
+            (
+                "bearer",
+                url.to_owned(),
+                m::remote::RemoteAuth::Bearer,
+                r#""auth":{"kind":"bearer","token":"#,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let mf = remote_manifest(name, &url, auth, 30);
             let said = add_remote(&e, &mf).unwrap();
             assert!(said.contains(m::remote::NEEDS_KEY), "{said}");
             assert_eq!(state_word(&e.root(), name), m::remote::NEEDS_KEY);
             assert!(e.port.start(name).is_err());
             let before = served.borrow().len();
-            assert_eq!(before, if name == "hdr" { 0 } else { 3 }, "nothing started");
+            assert_eq!(before, 3 * i, "nothing started");
             // The secret box asks for it: its vault name, bound to the address's host.
             let asked = asked_for(&e, name);
             assert_eq!(asked.len(), 1, "{said}");

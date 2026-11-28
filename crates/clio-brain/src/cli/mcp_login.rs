@@ -34,7 +34,7 @@ use super::mcp_servers::{Port, root, set_on_by};
 use super::tui::sanitize;
 
 /// The redirect's port: Clio's, fixed (a client registered by hand lists the address exactly).
-pub const REDIRECT_PORT: u16 = 47823;
+pub const REDIRECT_PORT: u16 = remote::REDIRECT_PORT;
 /// How long Clio waits for the browser, or for the person's answer in a box.
 pub const WAIT: Duration = Duration::from_secs(300);
 /// What the listener reads of a request at most, and how long one request may take.
@@ -67,51 +67,52 @@ pub struct Person<'a> {
     pub ask: &'a mut dyn FnMut(Asked<'_>) -> Option<SecretValue>,
 }
 
-const USAGE: &str = "login <name> [--client <id>] [--paste]: sign in to a remote server (--client: a client you registered there yourself, its secret asked in the box; --paste: paste the address the browser stops at)";
-
-/// `login <name> [--client <id>] [--paste]`: the server, the client's id the person registered
-/// (its secret is asked in the box, never an argument), the way back.
-pub fn parse<'a>(words: &[&'a str]) -> Res<(&'a str, Option<&'a str>, Way)> {
-    let (mut client, mut way) = (None, Way::Listen);
-    let [name, rest @ ..] = words else {
-        return Err(USAGE.into());
-    };
-    let mut it = rest.iter();
-    while let Some(w) = it.next() {
-        match *w {
-            "--paste" => way = Way::Pasted,
-            "--client" => client = Some(*it.next().ok_or(USAGE)?),
-            _ => return Err(USAGE.into()),
-        }
-    }
-    Ok((name, client, way))
-}
-
-/// `words` (`parse`) signed in through `person`: what the person is told.
-pub fn run(d: &Dirs, words: &[&str], person: &mut Person) -> Res<String> {
-    let (name, client, way) = parse(words)?;
-    login(&Port::new(d.clone(), None)?, name, client, way, person)
+/// `login`'s words (`mcp_args::parse_login`) signed in through `person`: what the person is told
+/// (the fixed lines of what was typed and not used first).
+pub fn run<S: AsRef<str>>(d: &Dirs, words: &[S], person: &mut Person) -> Res<String> {
+    let l = super::mcp_args::parse_login(words)?;
+    let said = login(
+        &Port::new(d.clone(), None)?,
+        &l.name,
+        l.client_id.as_deref(),
+        l.callback_port,
+        l.way,
+        person,
+    )?;
+    Ok(l.notes.iter().map(|n| format!("{n}\n")).collect::<String>() + &said)
 }
 
 /// The person signs in to remote server `name` (`client`: the id of one they registered there,
-/// else the kept registration, else Dynamic Client Registration), or types its fixed key again;
-/// the tokens or the key go to the vault and the server turns on once the bridge lists its tools
-/// with them. What the person is told.
+/// else the one remembered from `add`, else the kept registration, else Dynamic Client
+/// Registration; `callback`: the port of that client's redirect, else the one remembered, else
+/// Clio's), or types its fixed key again; the tokens or the key go to the vault and the server
+/// turns on once the bridge lists its tools with them. What the person is told.
 pub fn login(
     port: &Port,
     name: &str,
     client: Option<&str>,
+    callback: Option<u16>,
     way: Way,
     person: &mut Person,
 ) -> Res<String> {
-    login_at(port, name, client, way, person, (REDIRECT_PORT, WAIT))
+    login_at(
+        port,
+        name,
+        client,
+        callback,
+        way,
+        person,
+        (REDIRECT_PORT, WAIT),
+    )
 }
 
-/// `login`, listening on `127.0.0.1:at` (`0`: a port the system picks) for `wait`.
+/// `login`, listening on `127.0.0.1:at` (`0`: a port the system picks) for `wait`, unless a client
+/// registered by hand has its own port.
 pub(super) fn login_at(
     port: &Port,
     name: &str,
     client: Option<&str>,
+    callback: Option<u16>,
     way: Way,
     person: &mut Person,
     (at, wait): (u16, Duration),
@@ -124,11 +125,22 @@ pub(super) fn login_at(
         .ok_or_else(|| format!("«{name}» is not a remote server: it has no sign-in"))?;
     // What comes of it is kept there: an answer that could not be kept is not asked for.
     super::vault::open_now(&port.dirs)?;
-    match (&r.auth, client) {
-        (RemoteAuth::None, _) => Err(format!("«{name}» signs in with nothing")),
-        (RemoteAuth::Oauth, _) => oauth(port, &mf, client, way, person, (at, wait)),
-        (_, Some(_)) => Err(format!("«{name}» signs in with a fixed key, not a client")),
-        (_, None) => key(port, &mf, person),
+    match &r.auth {
+        RemoteAuth::None => Err(format!("«{name}» signs in with nothing")),
+        RemoteAuth::Oauth => {
+            // Ruling K: another port only for a client registered by hand.
+            let client = client.or(r.client_id.as_deref());
+            let at = match (callback.or(r.callback_port), client) {
+                (Some(p), Some(_)) => p,
+                (Some(_), None) => return Err(super::mcp_args::CALLBACK_NEEDS_CLIENT.into()),
+                (None, _) => at,
+            };
+            oauth(port, &mf, client, way, person, (at, wait))
+        }
+        _ if client.is_some() || callback.is_some() => {
+            Err(format!("«{name}» signs in with a fixed key, not a client"))
+        }
+        _ => key(port, &mf, person),
     }
 }
 
@@ -355,7 +367,7 @@ fn note(name: &str, host: &str, address: &str, way: Way, redirect: &str) -> Stri
     let address = sanitize::line(address);
     match way {
         Way::Listen => format!(
-            "Sign in to «{name}» at {host}: open this address (Clio opened your browser where it could). Clio waits {} minutes for the browser to come back to {redirect}; with the browser on another machine: /mcp login {name} --paste.\n{address}",
+            "Sign in to «{name}» at {host}: open this address (Clio opened your browser where it could). Clio waits {} minutes for the browser to come back to {redirect}; with the browser on another machine: /mcp login {name} --no-browser.\n{address}",
             WAIT.as_secs() / 60
         ),
         Way::Pasted => format!(
@@ -447,7 +459,7 @@ fn bridge_said(
     );
     let words = match kind {
         "no-registration" => format!(
-            "«{name}» signs in at {host}, which takes no registration from Clio: register a client there yourself, with the redirect address {}, and sign in with /mcp login {name} --client <its id> (its secret, if it has one, is asked in the box)",
+            "«{name}» signs in at {host}, which takes no registration from Clio: register a client there yourself, with the redirect address {}, and sign in with /mcp login {name} --client-id <its id> (its secret, if it has one, is asked in the box)",
             redirect_url(REDIRECT_PORT)
         ),
         "no-pkce" => format!(
@@ -471,9 +483,9 @@ fn bridge_said(
 fn bind(name: &str, at: u16) -> Res<TcpListener> {
     TcpListener::bind(("127.0.0.1", at)).map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => format!(
-            "Clio's sign-in address 127.0.0.1:{at} is taken (another sign-in, or another program): sign in with /mcp login {name} --paste and paste the address the browser stops at; nothing was started"
+            "Clio's sign-in address 127.0.0.1:{at} is taken (another sign-in, or another program): sign in with /mcp login {name} --no-browser and paste the address the browser stops at; nothing was started"
         ),
-        _ => format!("Clio could not listen on 127.0.0.1:{at} ({e}): sign in with /mcp login {name} --paste"),
+        _ => format!("Clio could not listen on 127.0.0.1:{at} ({e}): sign in with /mcp login {name} --no-browser"),
     })
 }
 
@@ -501,7 +513,7 @@ fn listen(
         }
     }
     Err(format!(
-        "the browser did not come back within {} minutes: nothing was stored; /mcp login {name} again (--paste with the browser on another machine)",
+        "the browser did not come back within {} minutes: nothing was stored; /mcp login {name} again (--no-browser with the browser on another machine)",
         wait.as_secs().div_ceil(60)
     ))
 }
@@ -622,7 +634,7 @@ pub fn refresh(port: &Port, name: &str, since: u64) -> Res<()> {
     match auth {
         RemoteAuth::Oauth => renew(port, &mf),
         RemoteAuth::None => Err(format!("«{name}» signs in with nothing")),
-        RemoteAuth::Header { .. } | RemoteAuth::Url => Err(waits(
+        RemoteAuth::Header { .. } | RemoteAuth::Url | RemoteAuth::Bearer => Err(waits(
             d,
             name,
             remote::KEY_FAILED,
@@ -745,7 +757,7 @@ pub fn logout(d: &Dirs, name: &str) -> Res<String> {
         .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
     let what: &[&str] = match mf.remote.as_ref().map(|r| &r.auth) {
         Some(RemoteAuth::Oauth) => &["access", "refresh", "client"],
-        Some(RemoteAuth::Header { .. } | RemoteAuth::Url) => &["key"],
+        Some(RemoteAuth::Header { .. } | RemoteAuth::Url | RemoteAuth::Bearer) => &["key"],
         _ => return Err(format!("«{name}» signs in with nothing")),
     };
     for w in what {
@@ -822,7 +834,8 @@ pub fn open_browser(url: &str) {
     }
 }
 
-/// `clio mcp login <name> [--client <id>] [--paste]` at the terminal: the note printed, the boxes
+/// `clio mcp login <name> [--client-id <id> [--callback-port <port>]] [--no-browser]` at the
+/// terminal: the note printed, the boxes
 /// read with no echo.
 pub fn cli(d: &Dirs, words: &[&str]) -> Res<()> {
     let mut show = |note: &str, url: &str| {
@@ -856,7 +869,7 @@ pub fn chat(
     note: &dyn Fn(String),
     ask: &dyn Fn(&str, Asked) -> Option<Answer>,
 ) -> Res<String> {
-    let w: Vec<&str> = words.split_whitespace().collect();
+    let w = super::mcp_args::words(words)?;
     let mut show = |n: &str, url: &str| {
         note(n.to_owned());
         open_browser(url);
@@ -1080,6 +1093,7 @@ mod tests {
             &e.port,
             "notes",
             None,
+            None,
             Way::Listen,
             &mut Person {
                 show: &mut show,
@@ -1103,7 +1117,7 @@ mod tests {
             let (note, address) = &shown.borrow()[0];
             assert!(address.starts_with(o["authorization_endpoint"].as_str().unwrap()));
             assert!(
-                note.contains(address.as_str()) && note.contains("--paste"),
+                note.contains(address.as_str()) && note.contains("--no-browser"),
                 "{note}"
             );
         }
@@ -1185,6 +1199,7 @@ mod tests {
             &e.port,
             "notes",
             None,
+            None,
             Way::Pasted,
             &mut Person {
                 show: &mut show,
@@ -1217,7 +1232,7 @@ mod tests {
     }
 
     // S-70, with the repository's bridge and an authorization server that takes no registration:
-    // with no client the person hears how to give one; `--client <id>` (its secret typed in the
+    // with no client the person hears how to give one; `--client-id <id>` (its secret typed in the
     // box) is used instead of registering, and `sign-in` reaches no host. The pasted address of
     // another sign-in (another state) is refused and its code never redeemed; the right one
     // signs in, and the client's secret is on the bridge's input and in the vault only. An
@@ -1244,6 +1259,7 @@ mod tests {
             &e.port,
             "byhand",
             None,
+            None,
             Way::Listen,
             &mut person,
             (0, Duration::from_secs(5)),
@@ -1251,7 +1267,7 @@ mod tests {
         .unwrap_err();
         assert!(
             err.contains("takes no registration")
-                && err.contains("--client <its id>")
+                && err.contains("--client-id <its id>")
                 && err.contains("http://127.0.0.1:47823/callback"),
             "{err}"
         );
@@ -1276,6 +1292,7 @@ mod tests {
             &e.port,
             "byhand",
             Some(&id),
+            None,
             Way::Pasted,
             &mut person,
             (1, Duration::from_secs(5)),
@@ -1291,6 +1308,7 @@ mod tests {
             &e.port,
             "byhand",
             Some(&id),
+            None,
             Way::Pasted,
             &mut person,
             (1, Duration::from_secs(5)),
@@ -1339,6 +1357,7 @@ mod tests {
             &e.port,
             "liar",
             Some(&id),
+            None,
             Way::Listen,
             &mut Person {
                 show: &mut show,
@@ -1357,6 +1376,59 @@ mod tests {
         );
         let access = remote::vault_name("liar", "access");
         assert_eq!(vault::lets(e.d(), &access, "mcp", "127.0.0.1"), Ok(false));
+
+        // Spec 6, Ruling K: `--callback-port` only with a client registered by hand (given, or
+        // remembered from `add`); with one, the redirect is on that port. (A pasted sign-in: no
+        // test listens on 8080.)
+        let mut ask = |_: Asked| -> Option<SecretValue> { panic!("nothing is asked") };
+        let mut show = |_: &str, _: &str| panic!("nothing is shown");
+        let err = login_at(
+            &e.port,
+            "byhand",
+            None,
+            Some(8080),
+            Way::Pasted,
+            &mut Person {
+                show: &mut show,
+                ask: &mut ask,
+            },
+            (1, Duration::from_secs(5)),
+        )
+        .unwrap_err();
+        assert_eq!(err, super::super::mcp_args::CALLBACK_NEEDS_CLIENT);
+        let mut kept = oauth_manifest(&e, &dir, "kept", &srv.info);
+        let r = kept.remote.as_mut().unwrap();
+        (r.client_id, r.callback_port) = (Some(id.clone()), Some(8080));
+        add_remote(&e, &kept).unwrap();
+        let address = RefCell::new(String::new());
+        let mut show = |_: &str, a: &str| *address.borrow_mut() = a.to_owned();
+        let mut ask = |a: Asked| {
+            if a.0 == format!("client {id}") {
+                return Some(SecretValue::new(secret.clone()));
+            }
+            Some(SecretValue::new(get(&address.borrow()).1.unwrap()))
+        };
+        let said = login_at(
+            &e.port,
+            "kept",
+            None,
+            None,
+            Way::Pasted,
+            &mut Person {
+                show: &mut show,
+                ask: &mut ask,
+            },
+            (1, Duration::from_secs(5)),
+        )
+        .unwrap();
+        assert!(said.contains("is added and on"), "{said}");
+        let s = starts.borrow().clone();
+        let sign = s.iter().rfind(|s| s.mode == "sign-in").unwrap();
+        assert_eq!(
+            first_line(sign)["redirect_url"],
+            "http://127.0.0.1:8080/callback"
+        );
+        assert_eq!(first_line(sign)["client"]["id"], id.as_str());
     }
 
     // S-70, Ruling J, with the repository's bridge and its test server behind a fixed key:
@@ -1388,7 +1460,7 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
         };
-        let said = login(&e.port, "hdr", None, Way::Listen, &mut person).unwrap();
+        let said = login(&e.port, "hdr", None, None, Way::Listen, &mut person).unwrap();
         assert!(
             said.contains("could not list the tools") && said.contains("/mcp login hdr"),
             "{said}"
@@ -1400,7 +1472,7 @@ mod tests {
                 .contains("/mcp login hdr")
         );
         *typed.borrow_mut() = key.clone();
-        let said = login(&e.port, "hdr", None, Way::Listen, &mut person).unwrap();
+        let said = login(&e.port, "hdr", None, None, Way::Listen, &mut person).unwrap();
         assert!(said.contains("is added and on"), "{said}");
         assert_eq!(off(&e, "hdr"), None);
         assert!(!holds_part(&said, &key));
@@ -1465,7 +1537,7 @@ mod tests {
         let p = held.local_addr().unwrap().port();
         let err = bind("notes", p).unwrap_err();
         assert!(
-            err.contains("is taken") && err.contains("/mcp login notes --paste"),
+            err.contains("is taken") && err.contains("/mcp login notes --no-browser"),
             "{err}"
         );
         let req = |line: &str, host: &str| format!("{line}\r\nHost: {host}\r\nAccept: */*\r\n\r\n");
@@ -1628,6 +1700,7 @@ mod tests {
             &e.port,
             "jailed",
             None,
+            None,
             Way::Pasted,
             &mut Person {
                 show: &mut show,
@@ -1674,6 +1747,7 @@ mod tests {
         login_at(
             &e.port,
             name,
+            None,
             None,
             Way::Pasted,
             &mut Person {
@@ -1879,7 +1953,7 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
         };
-        assert!(login(&e.port, "hdr", None, Way::Listen, &mut person).is_ok());
+        assert!(login(&e.port, "hdr", None, None, Way::Listen, &mut person).is_ok());
         free(&e, "hdr");
         let h = e.host();
         let echo = || h.handle(mcp_call("hdr", "echo", json!({"text": "hi"})));

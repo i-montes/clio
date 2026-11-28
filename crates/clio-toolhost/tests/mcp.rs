@@ -1743,6 +1743,18 @@ fn a_remote_server_is_proposed_by_its_address_and_shown_as_clio_saw_it() {
             APPROVING,
         ]
     );
+    // Spec 6, Ruling N: a client the person registered by hand (`add --client-id`, with its
+    // port) is kept for `login` and shown; its secret is never in the manifest.
+    let mut own = m.clone();
+    let r = own.remote.as_mut().unwrap();
+    (r.client_id, r.callback_port) = (Some("abc".into()), Some(8080));
+    mcp::check(&own).unwrap();
+    assert_eq!(
+        mcp::remote::rows(&own, &look)[5],
+        "your own client: abc, its redirect http://127.0.0.1:8080/callback (its secret, if it has one, is asked when you sign in)"
+    );
+    own.remote.as_mut().unwrap().client_id = None;
+    assert!(mcp::check(&own).unwrap_err().contains("not whole"));
     // With no sign-in: the tools it listed, by the names a local server's would keep.
     let r = call(
         &e,
@@ -1804,6 +1816,45 @@ fn a_remote_server_is_proposed_by_its_address_and_shown_as_clio_saw_it() {
             NOT_LOOKED,
         ]
     );
+    // Spec 6: `type` (http or sse) is accepted and not used; `bearer`: the key goes as
+    // `Authorization: Bearer <key>`, typed by the person; its vault name is a key's.
+    let mut a = remote_args("bear", "https://key.example.com/v2/mcp");
+    a["type"] = json!("http");
+    a["bearer"] = json!(true);
+    let r = call(&e, "s6", "c6", "mcp_propose", a);
+    assert!(r.ok, "{r:?}");
+    let (m, look) = remote_waiting(&e, "bear");
+    assert_eq!(m.remote.as_ref().unwrap().auth, mcp::RemoteAuth::Bearer);
+    assert!(mcp::compose(&m).contains(r#""kind": "bearer""#));
+    assert_eq!(
+        mcp::remote::rows(&m, &look)[2..4],
+        [
+            "a fixed key (a bearer token), which you type after approving: sent only to key.example.com, as Authorization: Bearer <key>",
+            NOT_LOOKED,
+        ]
+    );
+    assert_eq!(
+        mcp::remote::credential(&m).map(|c| (c.name, c.host)),
+        Some(("mcp-bear-key".to_owned(), "key.example.com".to_owned()))
+    );
+    for (k, v, why) in [
+        ("type", json!("stdio"), "type: http or sse"),
+        ("type", json!(1), "type: http or sse"),
+        ("bearer", json!("yes"), "bearer: true or false"),
+    ] {
+        let mut a = remote_args("bad", "https://key.example.com/mcp");
+        a[k] = v;
+        let r = call(&e, "s7", "c7", "mcp_propose", a);
+        assert!(!r.ok && r.content.contains(why), "{r:?}");
+    }
+    let mut a = remote_args("both", "https://key.example.com/mcp");
+    a["bearer"] = json!(true);
+    a["header"] = json!("X-Api-Key");
+    let r = call(&e, "s8", "c8", "mcp_propose", a);
+    assert!(
+        !r.ok && r.content.contains("one of header, bearer or key_in_url"),
+        "{r:?}"
+    );
     assert_eq!(
         e.port.looks.lock().unwrap().len(),
         looked,
@@ -1844,7 +1895,7 @@ fn a_remote_server_is_proposed_by_its_address_and_shown_as_clio_saw_it() {
         remote_args("huge", "https://huge.example.com/mcp"),
     );
     assert!(!r.ok && r.content.contains("over 64 KiB"), "{r:?}");
-    assert_eq!(waiting(&e).len(), 4);
+    assert_eq!(waiting(&e).len(), 5);
 }
 
 // S-70: a remote server proposed from a session marked suspect (it read text the judge flagged)
@@ -2127,6 +2178,8 @@ fn remote_on(e: &Env, name: &str) {
         url: url.clone(),
         auth: mcp::RemoteAuth::Oauth,
         oauth: Some(canned_look("https://oauth.example.com/mcp").unwrap()["oauth"].clone()),
+        client_id: None,
+        callback_port: None,
     });
     install_remote(e, &m);
     let st = State {

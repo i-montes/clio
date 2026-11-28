@@ -930,10 +930,10 @@ export default function clioGuard(pi: ExtensionAPI) {
 			name: "mcp_propose",
 			label: "mcp_propose",
 			description:
-				"Propose an MCP server for the person to approve. Either a local npm package at an exact version, started with node and spoken to over its standard input and output: Clio fetches npm's facts and, once approved, installs it, lists its tools without network or secrets and turns it on. Or a remote server by its https address (url, with name and reason; header or key_in_url when it takes a fixed key): no code of it runs here, Clio's own bridge reaches it; once approved, the person gives its key or signs in (never you: you never ask for, see or pass a key or a sign-in), and Clio lists its tools. No uvx, Docker or other command. It waits for the person's approval, unless their bypass answers it (a permission window never does); read-only tools then run, the others need permission. Read the mcp-installer skill first.",
+				"Propose an MCP server for the person to approve. Either a local npm package at an exact version, started with node and spoken to over its standard input and output: Clio fetches npm's facts and, once approved, installs it, lists its tools without network or secrets and turns it on. Or a remote server by its https address (url, with name and reason; header, bearer or key_in_url when it takes a fixed key): no code of it runs here, Clio's own bridge reaches it; once approved, the person gives its key or signs in (never you: you never ask for, see or pass a key or a sign-in), and Clio lists its tools. No uvx, Docker or other command. It waits for the person's approval, unless their bypass answers it (a permission window never does); read-only tools then run, the others need permission. Read the mcp-installer skill first.",
 			promptSnippet: "Propose an MCP server from npm, or a remote one by its address (the person approves).",
 			promptGuidelines: [
-				"mcp_propose: only when the person wants a server; read the mcp-installer skill first; an npm package at an exact version, only the hosts it needs, each secret bound to one host; or a remote server by its https url (header or key_in_url for a fixed key, never the key itself). The person approves it (never a permission window) and gives a remote server's key or sign-in to Clio, never to you; Clio adds it, never you.",
+				"mcp_propose: only when the person wants a server; read the mcp-installer skill first; an npm package at an exact version, only the hosts it needs, each secret bound to one host; or a remote server by its https url (header, bearer or key_in_url for a fixed key, never the key itself). The person approves it (never a permission window) and gives a remote server's key or sign-in to Clio, never to you; Clio adds it, never you.",
 			],
 			parameters: {
 				type: "object",
@@ -951,9 +951,11 @@ export default function clioGuard(pi: ExtensionAPI) {
 						type: "string",
 						minLength: 9,
 						maxLength: 2048,
-						description: "A remote server instead of a package: its https address (a public host; no user name or password in it). Give it with name and reason only, and header or key_in_url when it takes a fixed key; never the key itself.",
+						description: "A remote server instead of a package: its https address (a public host; no user name or password in it). Give it with name and reason (type if its instructions name one), and header, bearer or key_in_url when it takes a fixed key; never the key itself.",
 					},
+					type: { type: "string", enum: ["http", "sse"], description: "With url: the transport its instructions name. Accepted and not used: Clio's bridge finds it by itself." },
 					header: { type: "string", pattern: "^[A-Za-z0-9-]{1,64}$", description: "With url: the header a fixed key goes in (like X-Api-Key). The person types the key after approving." },
+					bearer: { type: "boolean", description: "With url: the fixed key goes as Authorization: Bearer <key> (a token). The person types it after approving." },
 					key_in_url: { type: "boolean", description: "With url: the fixed key is part of the address, written {key} in it where it goes. The person types the key after approving." },
 					version: { type: "string", pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$", description: "The exact version, like 1.2.3. Never a range, a tag or latest." },
 					args: {
