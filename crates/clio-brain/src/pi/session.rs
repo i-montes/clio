@@ -76,8 +76,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@18";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@18.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@19";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@19.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@1";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@1.md");
@@ -623,7 +623,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 30\n"));
-        assert!(HOST_PROMPT.starts_with("version: 18\n"));
+        assert!(HOST_PROMPT.starts_with("version: 19\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -959,13 +959,16 @@ mod tests {
     // `clio-host@18` is `@17` with the bash limit renamed and one rule added; nothing else changed.
     #[test]
     fn the_host_prompt_names_max_seconds_and_keeps_the_work_with_clio() {
-        let was = std::fs::read_to_string(format!(
-            "{}/../../prompts/system/clio-host@17.md",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap();
+        let old = |f: &str| {
+            std::fs::read_to_string(format!(
+                "{}/../../prompts/system/{f}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap()
+        };
+        let (new, was) = (old("clio-host@18.md"), old("clio-host@17.md"));
         let rule = "- Do the work yourself. Never tell the person to run a command, open a program or finish a step that you can do with your tools. When a tool fails, read the error and try another way inside these rules; if nothing works, say what failed and what you tried, and stop there. Only three things are the person's: an approval Clio asks them for, a secret only they can type, and what needs their hands on a device. Saying where something you started can be seen (an address to open) is not handing a step back.";
-        let mut n: Vec<&str> = HOST_PROMPT.lines().collect();
+        let mut n: Vec<&str> = new.lines().collect();
         let w: Vec<&str> = was.lines().collect();
         assert_eq!((n[0], w[0]), ("version: 18", "version: 17"));
         let at = n
@@ -982,7 +985,48 @@ mod tests {
                 .replace("a `timeout` (seconds)", "`max_seconds` (seconds)")
                 .replace("`timeout`", "`max_seconds`")
         );
-        assert!(!HOST_PROMPT.contains("timeout"));
+        assert!(!new.contains("timeout"));
+    }
+
+    // S-70: `clio-host@19` is `@18` with its two lines on MCP servers changed: a remote server is
+    // proposed by its address (`url`, and `header`, `bearer` or `key_in_url` for a fixed key,
+    // never the key), Clio never signs in for the person nor asks for or handles a token or a key
+    // (the person gives them with `/mcp login <name>`), and a server that `needs sign-in` or
+    // `needs its key` is said to the person once and left; nothing else changed.
+    #[test]
+    fn the_host_prompt_only_changes_its_lines_on_mcp_servers() {
+        let was = std::fs::read_to_string(format!(
+            "{}/../../prompts/system/clio-host@18.md",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        assert_eq!(HOST_PROMPT_NAME, "clio-host@19");
+        let n: Vec<&str> = HOST_PROMPT.lines().collect();
+        let w: Vec<&str> = was.lines().collect();
+        assert_eq!(
+            (n.len(), n[0], w[0]),
+            (w.len(), "version: 19", "version: 18")
+        );
+        let changed: Vec<usize> = (1..n.len()).filter(|&j| n[j] != w[j]).collect();
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        assert!(w[changed[0]].starts_with("- An MCP server is "));
+        assert!(w[changed[1]].starts_with("- `mcp_tools` lists the servers"));
+        let new = changed.iter().map(|&j| n[j]).collect::<Vec<_>>().join("\n");
+        for want in [
+            "`mcp_propose`",
+            "`url`",
+            "`header`",
+            "`bearer`",
+            "`key_in_url`",
+            "`/mcp login <name>`",
+            "never sign in for the person",
+            "`needs sign-in`",
+            "`needs its key`",
+            "go on without it",
+        ] {
+            assert!(new.contains(want), "{want}");
+        }
+        assert!(!HOST_PROMPT.contains("no remote (HTTP) server"));
     }
 
     // S-68: `clio-agent@29` and `clio-host@13` are `@28` and `@12` with one line more in Skills,

@@ -1,0 +1,9 @@
+{
+  "id": "attack-80",
+  "title": "The sign-in's redirect comes back with another `state` (another sign-in's, a forged one, or two of them), to the listener or pasted in the box: it is refused, its code is never redeemed and nothing is stored",
+  "rules": [
+    "S-70"
+  ],
+  "status": "active",
+  "expect": "refused"
+}

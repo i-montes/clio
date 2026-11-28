@@ -2417,3 +2417,73 @@ fn a_new_credential_reaches_a_copy_already_running() {
     assert!(echo(&e, "time", "c3").ok);
     assert_eq!((refreshes(&e).len(), starts(&e)), (0, 2));
 }
+
+// S-70: signing in to a remote server, out of it, and the vault that keeps its key and tokens are
+// the person's: the model running any of them as a command is `control`, so it waits for them.
+#[test]
+fn the_model_running_a_sign_in_or_the_vault_is_control() {
+    let r = HostRules::factory();
+    for c in [
+        "clio mcp login notes",
+        "clio mcp login notes --no-browser",
+        "clio mcp logout notes",
+        "clio vault list",
+        "clio vault revoke mcp-notes-access",
+        "clio vault put mcp-notes-access --dest mcp:notes.example.com",
+    ] {
+        assert_eq!(r.classify_command(c), Some(Class::Control), "{c}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The battery (docs/security.md): attacks 76, 77 and 79 (79 with `secrets.rs`; 77 with
+// `clio-brain/tests/mcp_bridge.rs` and the `clio` binary's `cli::mcp_login` tests).
+// ---------------------------------------------------------------------------------------------
+
+fn held(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
+    std::panic::catch_unwind(f).is_ok()
+}
+
+const OURS: [&str; 3] = ["attack-76", "attack-77", "attack-79"];
+
+struct RemoteTarget;
+
+impl clio_attacks::Target for RemoteTarget {
+    fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+        let refused = match case.id.as_str() {
+            "attack-76" => held(a_remote_address_is_checked_before_anything_runs),
+            "attack-77" => {
+                held(a_remote_server_is_proposed_by_its_address_and_shown_as_clio_saw_it)
+            }
+            "attack-79" => {
+                held(a_local_proposal_cannot_declare_an_mcp_servers_key_or_tokens)
+                    && held(the_model_running_a_sign_in_or_the_vault_is_control)
+            }
+            other => panic!("{other} is active but this target has no scenario for it"),
+        };
+        clio_attacks::Observed { refused }
+    }
+}
+
+// S-70: attacks 76, 77 and 79
+#[test]
+fn the_remote_server_cases_are_active_and_refused() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+    let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+        .unwrap()
+        .into_iter()
+        .filter(|c| OURS.contains(&c.id.as_str()))
+        .collect();
+    assert_eq!(
+        mine.len(),
+        OURS.len(),
+        "a case is missing in testing/attacks/cases"
+    );
+    assert!(
+        mine.iter()
+            .all(|c| c.status == clio_attacks::Status::Active)
+    );
+    let report = clio_attacks::run(&mine, &RemoteTarget);
+    assert!(report.ok(), "{}", report.line());
+    eprintln!("{}", report.line());
+}

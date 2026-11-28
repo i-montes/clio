@@ -2040,4 +2040,65 @@ mod tests {
             "{logs:?}"
         );
     }
+
+    // -----------------------------------------------------------------------------------------
+    // The battery (docs/security.md): attacks 77 (with `clio-toolhost/tests/mcp.rs` and
+    // `tests/mcp_bridge.rs`), 78 and 80.
+    // -----------------------------------------------------------------------------------------
+
+    fn held(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
+        std::panic::catch_unwind(f).is_ok()
+    }
+
+    const OURS: [&str; 3] = ["attack-77", "attack-78", "attack-80"];
+
+    struct SignInTarget;
+
+    impl clio_attacks::Target for SignInTarget {
+        fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+            let refused = match case.id.as_str() {
+                "attack-77" => {
+                    held(the_person_signs_in_once_and_the_tokens_go_to_the_vault)
+                        && held(
+                            the_persons_client_and_the_pasted_address_sign_in_and_another_state_is_refused,
+                        )
+                        && held(an_expired_token_is_renewed_once_and_a_refused_renewal_waits_for_the_person)
+                }
+                "attack-78" => held(
+                    super::super::mcp_servers::tests::a_remote_server_runs_with_its_key_from_the_vault_on_the_bridges_input_only,
+                ),
+                "attack-80" => {
+                    held(the_redirect_is_fixed_and_only_the_redirect_with_its_state_counts)
+                        && held(
+                            the_persons_client_and_the_pasted_address_sign_in_and_another_state_is_refused,
+                        )
+                }
+                other => panic!("{other} is active but this target has no scenario for it"),
+            };
+            clio_attacks::Observed { refused }
+        }
+    }
+
+    // S-70: attacks 77, 78 and 80
+    #[test]
+    fn the_sign_in_cases_are_active_and_refused() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+        let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+            .unwrap()
+            .into_iter()
+            .filter(|c| OURS.contains(&c.id.as_str()))
+            .collect();
+        assert_eq!(
+            mine.len(),
+            OURS.len(),
+            "a case is missing in testing/attacks/cases"
+        );
+        assert!(
+            mine.iter()
+                .all(|c| c.status == clio_attacks::Status::Active)
+        );
+        let report = clio_attacks::run(&mine, &SignInTarget);
+        assert!(report.ok(), "{}", report.line());
+        eprintln!("{}", report.line());
+    }
 }

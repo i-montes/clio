@@ -4061,7 +4061,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     // and variables, as the production code builds them), the bridge's own /proc, the manifest,
     // the store, `/mcp show` or the log; a tool that says it back has it struck out.
     #[test]
-    fn a_remote_server_runs_with_its_key_from_the_vault_on_the_bridges_input_only() {
+    pub(crate) fn a_remote_server_runs_with_its_key_from_the_vault_on_the_bridges_input_only() {
         let Some(e) = bridge_env() else { return };
         let Some(dir) = repo_bridge(&e) else { return };
         vault_up(&e);

@@ -5,10 +5,11 @@ description: "How to choose and propose an MCP server with mcp_propose, and how 
 
 # Proposing and using an MCP server
 
-An MCP server is someone else's program that gives you more tools. Clio runs only local ones: an
-npm package at an exact version, started with `node`, spoken to over its standard input and
-output, in a jail. Remote (HTTP) servers, OAuth, `uvx`, Docker and any other command are not
-supported yet: if the person wants one of those, say so plainly and propose nothing. MCP servers
+An MCP server is someone else's program that gives you more tools. Clio takes two kinds: a local
+one, an npm package at an exact version, started with `node`, spoken to over its standard input
+and output, in a jail; and a remote one, reached at its `https` address by Clio's own bridge, in a
+jail too, with none of the server's code on this machine. `uvx`, Docker and any other command are
+not supported: if the person wants one of those, say so plainly and propose nothing. MCP servers
 exist only in a chat on the person's own machine (host mode).
 
 ## Clio's catalog first
@@ -25,7 +26,33 @@ exact version, with the hosts, secrets, paths and limits that worked:
 When the person wants one of these, propose it with `mcp_propose {"catalog": "<name>", "reason":
 "..."}` and nothing else: Clio fills the rest with the catalog's values, and the person approves it
 in the same box. The person can also install one themselves with `clio mcp add <name>` (`clio mcp
-add` lists the catalog). For anything else, choose a package as below.
+add` lists the catalog). For a service that publishes an address, see the next section; for
+anything else, choose a package as below.
+
+## A remote server
+
+When the service gives an address (`https://mcp.example.com/mcp`) instead of a package, propose it
+by that address: `mcp_propose {"name": "notes", "url": "https://mcp.example.com/mcp", "reason":
+"..."}`, with a `description` if you like. No `package`, `version`, `args`, `env`, `network` or
+`secrets`: the bridge reaches the address's host, and the authorization server the server names
+(before approval only for its public metadata, after it only the endpoints the person approved).
+
+- The address must be `https` with a public host name: no IP address, `localhost`, `.local` or
+  `.internal` name, no user name or password, no `#`, and no query that looks like it carries a key.
+- With no key declared, the bridge looks at the server before the person is asked: whether it
+  wants a sign-in, where, and which scopes, or, when it wants none, its tools. The person approves
+  what it saw.
+- When the server takes a fixed key (its instructions say to send a header or a token), say where
+  it goes, never the key itself: `header` with the header's name (`"X-Api-Key"`), `bearer: true`
+  for `Authorization: Bearer <key>`, or `key_in_url: true` with `{key}` written in the address
+  where the key goes. Only one of the three. Clio then does not look at the server before approval.
+- `type` (`http` or `sse`) is accepted and not needed: the bridge finds the transport by itself.
+
+Signing in and the key are the person's. You never sign in for them, never ask for a token, a code,
+the address the browser stopped at or a key, and never pass one on: after approval Clio asks the
+person for the key in a box, or the person signs in with `/mcp login <name>` (`clio mcp login
+<name>` at a terminal). A call of a server that waits for that says it `needs sign-in` or `needs its
+key`: tell the person once and go on without it. Clio renews an expired sign-in by herself.
 
 ## Choosing the package
 
@@ -80,9 +107,13 @@ the package says of its repository and license, the hosts, each secret and every
 reach, the paths, the arguments and settings, the limits, and that this is someone else's code
 that will hold those credentials. If they approve, Clio installs exactly that version with no
 install scripts, starts it once without network or secrets and with an empty home to list its
-tools, and keeps it off until the person has read the whole tool list and confirmed it (`/mcp
-confirm <name>`). A tool the server says only reads starts as "runs without asking"; every other
-asks each time. The result comes by itself, later: do not propose it again meanwhile. If it
+tools, and turns it on. For a remote server the box shows the address and its host, that none of
+its code is installed, where the person signs in, the hosts of its sign-in and the scopes it asks
+for (or where a fixed key goes), and that the server sees what each tool call sends it; once
+approved (and signed in, or its key given), Clio lists its tools with its credential and turns it
+on. A tool the server says only reads starts as "runs without asking"; every other asks each time.
+The person may read the whole tool list (`/mcp confirm <name>`) and choose which tools ask (`/mcp
+allow`, `/mcp ask`). The result comes by itself, later: do not propose it again meanwhile. If it
 failed, you hear only at which step; the person reads why with `/mcp logs <name>`.
 
 At most 6 proposals an hour in a session, one npm at a time (if npm is busy, try again in a

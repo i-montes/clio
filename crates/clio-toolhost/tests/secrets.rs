@@ -337,3 +337,41 @@ fn background_commands_exist_only_in_host_mode() {
         assert!(!r.ok, "{tool}: {}", r.content);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The battery (docs/security.md): attack 79, with `mcp.rs`.
+// ---------------------------------------------------------------------------------------------
+
+struct SecretTarget;
+
+impl clio_attacks::Target for SecretTarget {
+    fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+        let refused = match case.id.as_str() {
+            "attack-79" => {
+                std::panic::catch_unwind(the_model_cannot_ask_for_an_mcp_servers_key_or_tokens)
+                    .is_ok()
+            }
+            other => panic!("{other} is active but this target has no scenario for it"),
+        };
+        clio_attacks::Observed { refused }
+    }
+}
+
+// S-70: attack 79
+#[test]
+fn the_model_asking_for_a_remote_servers_token_is_active_and_refused() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+    let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.id == "attack-79")
+        .collect();
+    assert_eq!(
+        mine.len(),
+        1,
+        "attack-79 is missing in testing/attacks/cases"
+    );
+    assert_eq!(mine[0].status, clio_attacks::Status::Active);
+    let report = clio_attacks::run(&mine, &SecretTarget);
+    assert!(report.ok(), "{}", report.line());
+}

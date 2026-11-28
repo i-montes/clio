@@ -196,14 +196,16 @@ export async function startAs({ s256 = true, registration = true, host = '127.0.
   const tokens = new Set();
   const hits = [];
   let origin;
+  // Where its metadata says to sign in and get tokens; `move` points them at another host.
+  let at;
   const s = await listen(async (req, res) => {
     const url = new URL(req.url, origin);
     hits.push(`${req.method} ${url.pathname}`);
     if (url.pathname === '/.well-known/oauth-authorization-server') {
       return json(res, 200, {
         issuer: origin,
-        authorization_endpoint: `${origin}/authorize`,
-        token_endpoint: `${origin}/token`,
+        authorization_endpoint: `${at ?? origin}/authorize`,
+        token_endpoint: `${at ?? origin}/token`,
         ...(registration && { registration_endpoint: `${origin}/register` }),
         response_types_supported: ['code'],
         grant_types_supported: ['authorization_code', 'refresh_token'],
@@ -255,7 +257,7 @@ export async function startAs({ s256 = true, registration = true, host = '127.0.
     json(res, 404, { error: 'not here' });
   });
   origin = s.origin.replace('127.0.0.1', host);
-  return { origin, issuer: origin, tokens, refresh, hits, close: s.close };
+  return { origin, issuer: origin, tokens, refresh, hits, move: (o) => (at = o), close: s.close };
 }
 
 /** Runs `node bridge.mjs <mode>` with one request line; resolves with its exit code, answer and output. */

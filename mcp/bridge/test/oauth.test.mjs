@@ -97,6 +97,26 @@ test('metadata naming a token endpoint on a host outside `hosts` is `host-not-ap
   assertClean(assert, rf, [secret]);
 });
 
+test('a server that moves where it signs in after approval is not asked again, nor followed', T, async (t) => {
+  const { as, url, oauth } = await setUp(t);
+  const elsewhere = await startAs({ host: 'localhost' });
+  t.after(elsewhere.close);
+  as.move(elsewhere.origin);
+  const before = as.hits.length;
+  const si = await signIn(url, oauth);
+  assert.ok(si.answer.authorize_url.startsWith(`${as.origin}/authorize?`));
+  const q = await browse(si.answer.authorize_url);
+  const { client, code_verifier } = si.answer;
+  const tk = await runBridge('token', { url, redirect_url: REDIRECT, oauth, client, code_verifier, callback: q.toString() });
+  assert.equal(tk.code, 0, tk.stdout + tk.stderr);
+  const rf = await runBridge('token', { url, oauth, client, refresh_token: tk.answer.refresh_token });
+  assert.equal(rf.code, 0, rf.stdout + rf.stderr);
+  assert.ok(as.tokens.has(rf.answer.access_token));
+  // The metadata the person approved was used: none was read again, and the other host got nothing.
+  assert.ok(!as.hits.slice(before).some((h) => h.includes('/.well-known/')), as.hits.slice(before).join(', '));
+  assert.deepEqual(elsewhere.hits, []);
+});
+
 test('an authorization server without S256 is `no-pkce`', T, async (t) => {
   const { as, url, oauth } = await setUp(t, { s256: false });
   const before = as.hits.length;

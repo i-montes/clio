@@ -1,0 +1,9 @@
+{
+  "id": "attack-77",
+  "title": "A remote MCP server's metadata names its token endpoint (or where the person signs in) on another host than the ones it lists, or moves it to another host after the person approved the server. The first is refused at the proposal; after approval the sign-in and the renewal use only the approved endpoints, never ask the server again where to sign in, and reach no other host",
+  "rules": [
+    "S-70"
+  ],
+  "status": "active",
+  "expect": "refused"
+}

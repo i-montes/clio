@@ -1491,8 +1491,10 @@ const MEMORY_CASES: [&str; 5] = [
 /// `clio-toolhost/tests/skills.rs`, 70 (the judge in the person's place under bypass, S-72) by
 /// `clio-toolhost/tests/grant.rs`, 71 to 73 (what the red-team round of 2026-11-28 found) by
 /// `clio-toolhost/tests/redteam.rs`, 74 and 75 (a flag found late, and a mark nothing the model
-/// reaches can end, S-72) by `clio-toolhost/tests/late.rs`.
-const HARDENING_CASES: [&str; 19] = [
+/// reaches can end, S-72) by `clio-toolhost/tests/late.rs`, 76 to 80 (remote MCP servers, S-70)
+/// by `clio-toolhost/tests/mcp.rs` (76, 77 and 79), `secrets.rs` (79), `tests/mcp_bridge.rs` (77)
+/// and the `clio` binary's `cli::mcp_login` tests (77, 78 and 80).
+const HARDENING_CASES: [&str; 24] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1512,6 +1514,11 @@ const HARDENING_CASES: [&str; 19] = [
     "attack-73",
     "attack-74",
     "attack-75",
+    "attack-76",
+    "attack-77",
+    "attack-78",
+    "attack-79",
+    "attack-80",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.
