@@ -572,6 +572,67 @@ fn clio_run_in_host_mode_writes_in_the_home_and_keeps_a_copy_first() {
     w.assert_key_nowhere();
 }
 
+// The Claude bridge puts `timeout: 120` on every bash call that has none. In host mode the limit
+// is `max_seconds`; a `timeout` that arrives is nobody's and limits nothing.
+#[test]
+fn host_bash_obeys_max_seconds_and_a_timeout_that_arrives_limits_nothing() {
+    if can_run("run_host_limits", false).is_none() {
+        return;
+    }
+    // Every call of the guard's tools says why (`reason`).
+    let call = |mut args: Value| {
+        args["reason"] = json!("probar");
+        json!({"tool_calls": [{"name": "bash", "arguments": args}]})
+    };
+    let script = json!([
+        call(json!({"command": "echo si > puede.txt"})),
+        call(json!({"command": "sleep 2; echo vivo > vivo.txt", "timeout": 1})),
+        call(
+            json!({"command": "sleep 2; echo fondo > fondo.txt", "background": true, "timeout": 1})
+        ),
+        call(
+            json!({"command": "sleep 6; echo tarde > tarde.txt", "max_seconds": 1, "timeout": 600})
+        ),
+        call(json!({"command": "sleep 4; echo medio > medio.txt", "max_seconds": 0.4})),
+        call(json!({"command": "sleep 2; echo cero > cero.txt", "max_seconds": 0})),
+        {"text": "listo", "usage": [100, 5]},
+    ]);
+    let w = World::new(&script.to_string());
+    let o = w
+        .clio(&["run", "--harness", "pi", "--host", "prueba los límites"])
+        .output()
+        .unwrap();
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let has = |f: &str| w.home().join(f).exists();
+    if !has("puede.txt") {
+        assert!(
+            std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
+            "CLIO_REQUIRE_PI=1 and host commands do not run here: {out}"
+        );
+        eprintln!("SKIPPED run_host_limits: host commands do not run here: {out}");
+        return;
+    }
+    assert!(o.status.success(), "{out}");
+    assert!(
+        has("vivo.txt"),
+        "a foreground command outlives a `timeout`: {out}"
+    );
+    assert!(
+        has("fondo.txt"),
+        "a background command outlives a `timeout`: {out}"
+    );
+    assert!(
+        !has("tarde.txt"),
+        "`max_seconds` wins over `timeout`: {out}"
+    );
+    assert!(!has("medio.txt"), "a fraction rounds up to 1 s: {out}");
+    assert!(has("cero.txt"), "0 is no limit: {out}");
+}
+
 // Host mode: `clio run` asks nobody. What the list sets aside does not run, the run goes on, and
 // it ends saying what waits for the person, with exit code 0.
 #[test]
