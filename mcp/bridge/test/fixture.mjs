@@ -1,19 +1,37 @@
 // Starts one test server of servers.mjs for a test outside Node (Clio's Rust tests):
-// `node test/fixture.mjs <kind>` prints one JSON line, {"url"} (and "key" or "issuer"), and stays
-// up until its standard input closes. Kinds:
+// `node test/fixture.mjs <kind>` prints one JSON line, {"url", "proxy"} (and "key" or "issuer"),
+// and stays up until its standard input closes. Kinds:
 //   open             a 2026-07-28 server with no sign-in
 //   key              the same behind KEY (a bearer token, an X-Api-Key header or a `key` parameter)
 //   oauth            the same behind OAuth, its authorization server on the same host (127.0.0.1)
-//   oauth-elsewhere  the same, its authorization server on another host (`localhost`)
+//   oauth-elsewhere  the same, its authorization server calling itself `auth.example.com`
+// `proxy` is an HTTP proxy that tunnels every CONNECT to the same port on 127.0.0.1: a bridge
+// started with NODE_USE_ENV_PROXY=1 and HTTP_PROXY=<proxy> reaches `auth.example.com` there.
+import http from 'node:http';
+import net from 'node:net';
 import { KEY, startAs, startMcp } from './servers.mjs';
 
 const kind = process.argv[2];
-const as = kind === 'oauth' || kind === 'oauth-elsewhere' ? await startAs({ host: kind === 'oauth' ? '127.0.0.1' : 'localhost' }) : undefined;
 const gate = { open: 'open', key: 'key', oauth: 'oauth', 'oauth-elsewhere': 'oauth' }[kind];
 if (!gate) {
   process.stderr.write(`unknown kind ${kind}\n`);
   process.exit(2);
 }
+const as = gate === 'oauth' ? await startAs({ host: kind === 'oauth' ? '127.0.0.1' : 'auth.example.com' }) : undefined;
 const s = await startMcp({ era: 'modern', gate, as });
-process.stdout.write(`${JSON.stringify({ url: s.url, ...(gate === 'key' && { key: KEY }), ...(as && { issuer: as.issuer }) })}\n`);
+// Undici's proxy agent tunnels every request, http too, with CONNECT.
+const proxy = http.createServer((req, res) => res.writeHead(405).end());
+proxy.on('connect', (req, sock, head) => {
+  const up = net.connect(Number(req.url.split(':').pop()), '127.0.0.1', () => {
+    sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    up.write(head);
+    up.pipe(sock);
+    sock.pipe(up);
+  });
+  up.on('error', () => sock.destroy());
+  sock.on('error', () => up.destroy());
+});
+await new Promise((ok) => proxy.listen(0, '127.0.0.1', ok));
+const info = { url: s.url, proxy: `http://127.0.0.1:${proxy.address().port}`, ...(gate === 'key' && { key: KEY }), ...(as && { issuer: as.issuer }) };
+process.stdout.write(`${JSON.stringify(info)}\n`);
 process.stdin.on('end', () => process.exit(0)).resume();

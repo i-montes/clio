@@ -1633,6 +1633,20 @@ pub fn propose_remote(port: &Port, words: &[&str]) -> Res<Pending> {
     }
     let d = &port.dirs;
     let mf = m::remote::manifest_of(&a)?;
+    // As `mcp_propose`: nothing shaped like a secret reaches the manifest on disk (a key is typed
+    // after approving, into the vault).
+    let scrub = clio_vault::Scrubber::default();
+    let vault = port
+        .gateway
+        .as_ref()
+        .map(|g| clio_vault::VaultClient::new(g).with_timeout(Duration::from_secs(5)));
+    m::secret_free(&mf, &|t| {
+        let t = scrub.scrub(&clio_toolhost::sanitize(t));
+        match &vault {
+            Some(v) => v.scrub(&t).ok(),
+            None => Some(t),
+        }
+    })?;
     let args = m::proposal(
         port,
         &mf,
@@ -3323,12 +3337,26 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
 
     /// The repository's bridge run by `node`, outside the jail: a jail never reaches the test
     /// servers on this machine's loopback.
-    fn real_bridge(node: PathBuf, dir: &Path) -> impl FnMut(&str) -> mcp_look::Ran + 'static {
+    /// With `proxy` (a fixture's): every request goes through it, as through Clio's proxy.
+    fn real_bridge(
+        node: PathBuf,
+        dir: &Path,
+        proxy: &Value,
+    ) -> impl FnMut(&str) -> mcp_look::Ran + 'static {
         use std::io::Write;
         use std::process::{Command, Stdio};
         let bridge = dir.join("bridge.mjs");
+        let proxy = proxy.as_str().map(str::to_owned);
         move |request: &str| {
-            let mut c = Command::new(&node)
+            let mut c = Command::new(&node);
+            if let Some(p) = &proxy {
+                c.env("NODE_USE_ENV_PROXY", "1")
+                    .env("HTTP_PROXY", p)
+                    .env_remove("NO_PROXY")
+                    .env_remove("no_proxy");
+            }
+            let mut c = c
+                .arg("--no-warnings")
                 .arg(&bridge)
                 .arg("look")
                 .stdin(Stdio::piped())
@@ -3368,31 +3396,32 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
 
     // S-70, with the repository's bridge and its test servers: `look` through the port reads a
     // server that wants no sign-in in one start that reaches its host alone, and a server whose
-    // authorization server is on another host in two, the second reaching that host too.
+    // authorization server is on another (public) host in two, the second reaching that host
+    // too, through the fixture's proxy as through Clio's.
     #[test]
     fn the_bridge_looks_at_a_remote_server_in_one_start_or_two() {
         let Some(e) = env() else { return };
         let Some(dir) = repo_bridge(&e) else { return };
-        let seen = seam(real_bridge(e.port.node.clone(), &dir));
         let open = fixture(&e.port.node, &dir, "open");
+        let seen = seam(real_bridge(e.port.node.clone(), &dir, &Value::Null));
         let url = open.info["url"].as_str().unwrap();
         let net = m::remote::network_of(url).unwrap();
         let a = e.port.look("open", url).unwrap();
         assert_eq!(a["auth"], "none", "{a}");
         assert_eq!(a["tools"][0]["name"], "echo", "{a}");
         assert_eq!(*seen.borrow(), [vec![net.clone()]]);
-        seen.borrow_mut().clear();
         let far = fixture(&e.port.node, &dir, "oauth-elsewhere");
+        let seen = seam(real_bridge(e.port.node.clone(), &dir, &far.info["proxy"]));
         let url = far.info["url"].as_str().unwrap();
         let net = m::remote::network_of(url).unwrap();
         let a = e.port.look("far", url).unwrap();
         assert_eq!(a["auth"], "oauth", "{a}");
         assert_eq!(a["oauth"]["issuer"], far.info["issuer"], "{a}");
-        assert_eq!(a["oauth"]["hosts"], json!(["localhost"]), "{a}");
+        assert_eq!(a["oauth"]["hosts"], json!(["auth.example.com"]), "{a}");
         assert!(a.get("issuer_host").is_none(), "{a}");
         assert_eq!(
             *seen.borrow(),
-            [vec![net.clone()], vec![net, "localhost".to_owned()]]
+            [vec![net.clone()], vec![net, "auth.example.com".to_owned()]]
         );
     }
 
@@ -3423,6 +3452,19 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             .unwrap_err();
         assert!(why.contains("another authorization server"), "{why}");
         assert_eq!(seen.borrow().len(), 2);
+        // The host it signs in at is the server's word: held to the address's rule before a
+        // second start may reach it.
+        for host in ["169.254.169.254", "localhost", "0x7f.0x1", "10.0.0.1"] {
+            let named = json!({"transport": "streamable", "protocol": null, "auth": "oauth",
+                "tools": null, "oauth": null, "issuer_host": host});
+            let seen = seam(move |_| answers(&named));
+            let why = e
+                .port
+                .look("odd", "https://odd.example.com/mcp")
+                .unwrap_err();
+            assert!(why.contains("not a public name"), "{host}: {why}");
+            assert_eq!(seen.borrow().len(), 1, "{host}");
+        }
     }
 
     // S-70: `/mcp add <url> <name>` (the person's) makes the same item the model's proposal
@@ -3446,7 +3488,16 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let st = super::super::pending::state(e.d());
         let p1 =
             clio_toolhost::pending::check(&st, &pending_id(&r), super::super::now_ms()).unwrap();
-        let p2 = propose_remote(&e.port, &["https://open.example.com/mcp", "open"]).unwrap();
+        // The person's own `clio`, with no vault running here (its filter: the shapes alone).
+        let person = Port {
+            dirs: e.d().clone(),
+            jail: e.port.jail.clone(),
+            node: e.port.node.clone(),
+            npm: e.port.npm.clone(),
+            exe: e.port.exe.clone(),
+            gateway: None,
+        };
+        let p2 = propose_remote(&person, &["https://open.example.com/mcp", "open"]).unwrap();
         assert_eq!((p1.class, p1.tool.as_str()), (p2.class, p2.tool.as_str()));
         assert_eq!(p1.args, p2.args);
         let rows = proposal_rows(&p2).unwrap();
@@ -3473,7 +3524,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         assert!(e.argv().is_empty(), "npm never ran");
         // The fixed key's options, and the address's checks.
         let p = propose_remote(
-            &e.port,
+            &person,
             &[
                 "https://open.example.com/mcp",
                 "hdr",
@@ -3489,7 +3540,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 .contains("\"X-Api-Key\"")
         );
         let p = propose_remote(
-            &e.port,
+            &person,
             &[
                 "https://open.example.com/m?key={key}",
                 "inurl",
@@ -3507,7 +3558,21 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         assert!(err.contains("https://"), "{err}");
         let err = propose_remote(&e.port, &["https://open.example.com/mcp"]).unwrap_err();
         assert!(err.contains("add <url> <name>"), "{err}");
-        assert_eq!(seen.borrow().len(), 4, "a refused address is not looked at");
+        // Something shaped like a secret in the address is refused here too, before any look.
+        let err = propose_remote(
+            &person,
+            &[
+                "https://open.example.com/ghp_abcdefghijklmnopqrstuvwxyz0123456789/mcp",
+                "leak",
+            ],
+        )
+        .unwrap_err();
+        assert!(err.contains("shaped like a secret"), "{err}");
+        assert_eq!(
+            seen.borrow().len(),
+            2,
+            "a declared key and a refused address are not looked at"
+        );
     }
 
     // S-70, with bwrap: with no seam, `look` installs the bridge (the fake npm's packages, which

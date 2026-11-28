@@ -508,6 +508,21 @@ pub fn proposal(
     }))
 }
 
+/// The manifest holds nothing shaped like a secret and no hidden character, by `try_clean` (the
+/// vault's filter; `None`: it could not filter): a server's secrets come from the vault by name,
+/// and a key is typed by the person, never written in the manifest. The model's proposal and the
+/// person's alike.
+pub fn secret_free(m: &Manifest, try_clean: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    let manifest = compose(m);
+    match try_clean(&manifest) {
+        None => Err("the vault could not filter the text".into()),
+        Some(c) if c != manifest || count_masks(&c) > count_masks(&manifest) => Err(
+            "it holds something shaped like a secret, or a hidden character: a server's secrets come from the vault by name (declare them in secrets)".into(),
+        ),
+        Some(_) => Ok(()),
+    }
+}
+
 /// The manifest's text: what is shown, approved, hashed and installed.
 pub fn compose(m: &Manifest) -> String {
     format!("{}\n", serde_json::to_string_pretty(m).unwrap_or_default())
@@ -1485,15 +1500,8 @@ impl ToolHost {
             Ok(m) => m,
             Err(why) => return fail(&why),
         };
-        let manifest = compose(&m);
-        match self.try_clean(&manifest) {
-            None => return fail("the vault could not filter the text"),
-            Some(c) if c != manifest || count_masks(&c) > count_masks(&manifest) => {
-                return fail(
-                    "it holds something shaped like a secret, or a hidden character: a server's secrets come from the vault by name (declare them in secrets)",
-                );
-            }
-            Some(_) => {}
+        if let Err(why) = secret_free(&m, &|t| self.try_clean(t)) {
+            return fail(&why);
         }
         // The brake, counted before npm runs.
         let brake = || {
@@ -1526,7 +1534,10 @@ impl ToolHost {
             Err(e) => return fail(&format!("it could not be set aside ({e})")),
         };
         // Bypass installs it by itself when this turn ends (a window never does): said as it is.
-        let text = if self.answered_later(&h.cfg.state, &p).is_some() {
+        let later = self.answered_later(&h.cfg.state, &p).is_some();
+        let text = if m.remote.is_some() {
+            remote::told(&p.id, &m, later)
+        } else if later {
             format!(
                 "set aside {}: the MCP server «{}» ({}) is installed by Clio by herself when this turn ends, since the person's bypass is on. Nothing was downloaded yet. She installs it, lists its tools and turns it on, and you are told what came of it (installed, or why not) in a turn she starts by herself; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
                 p.id,

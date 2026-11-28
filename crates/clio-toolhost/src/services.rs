@@ -268,6 +268,11 @@ pub fn host_port(h: &str) -> Option<String> {
         && labels
             .last()
             .is_some_and(|l| l.bytes().any(|b| b.is_ascii_lowercase()))
+        // A URL parser reads a last label of `0x` and hex digits as a number: an IPv4 address.
+        && !labels.last().is_some_and(|l| {
+            l.strip_prefix("0x")
+                .is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
         && !matches!(
             labels.last(),
             Some(&("localhost" | "local" | "internal" | "arpa"))
@@ -1305,9 +1310,15 @@ mod tests {
             "metadata.google.internal",
             "1.0.0.127.in-addr.arpa",
             "x.localhost:5432",
+            // An IPv4 address whose last part a URL parser reads as a number (S-70).
+            "169.254.169.0xfe",
+            "10.0.0.0xa",
+            "0x7f.0x1",
+            "a.0x",
         ] {
             assert_eq!(host_port(local), None, "{local}");
         }
+        assert!(host_port("api.0xyz").is_some());
         assert!(host_port("local.example.com").is_some());
         // An old manifest (no `reads`) reads back as written; one with `reads` keeps them.
         assert!(!compose(&m()).contains("reads"));

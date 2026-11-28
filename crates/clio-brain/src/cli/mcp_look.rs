@@ -53,14 +53,17 @@ pub fn look(port: &Port, name: &str, url: &str) -> Result<Value, String> {
     else {
         return Ok(first);
     };
-    // A name the proxy is given as it is (it reaches public addresses only).
-    if issuer.is_empty()
-        || issuer.len() > 253
-        || !issuer
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-    {
-        return Err(UNREADABLE.into());
+    // The server picks it: the address's own rule (a public name, no IP address, no name of this
+    // machine or its network) before any start may reach it.
+    if !remote::public(issuer) {
+        m::log_event(
+            &root(&port.dirs),
+            name,
+            "look",
+            "refused",
+            &sanitize::line(&format!("it signs in at {issuer}")),
+        );
+        return Err(NOT_PUBLIC.into());
     }
     let second = once(port, name, url, Some(issuer), &[server, issuer.to_owned()])?;
     if second.get("issuer_host").is_some() {
@@ -69,8 +72,7 @@ pub fn look(port: &Port, name: &str, url: &str) -> Result<Value, String> {
     Ok(second)
 }
 
-const UNREADABLE: &str =
-    "Clio's bridge answered something that does not read: nothing was proposed";
+const NOT_PUBLIC: &str = "the server signs in at a host that is not a public name (an IP address, or a name of this machine or its network): nothing was proposed";
 const MISMATCH: &str =
     "the server named another authorization server when it was asked again: nothing was proposed";
 

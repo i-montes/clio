@@ -49,6 +49,7 @@ const SECRET_WORDS: [&str; 9] = [
     "key", "token", "secret", "pass", "pwd", "auth", "sig", "cred", "session",
 ];
 
+const URL_FRAGMENT: &str = "url: no fragment (#...) in the address: a server never sees it, and a key is never written there";
 const URL_PLAIN: &str = "url: one plain address of at most 2048 characters (no space, control or hidden character, no braces but {key})";
 const URL_HTTPS: &str = "url: an https:// address (a remote server is reached over https only)";
 const URL_USERINFO: &str = "url: no user name or password in the address (a key is declared with header or key_in_url, and the person types it)";
@@ -59,12 +60,17 @@ const URL_KEY_NEEDED: &str =
 const URL_KEY_UNASKED: &str =
     "url: {key} stands for a key only with key_in_url: true (the person types it after approving)";
 const HEADER: &str = "header: the name of the header the key goes in, letters, digits and hyphens (like X-Api-Key or Authorization)";
+/// What a server's sign-in description (`discovery`) may weigh: it is kept, shown and judged.
+const MAX_DISCOVERY: usize = 64 * 1024;
+const DISCOVERY_BIG: &str =
+    "what the server says of its sign-in is over 64 KiB: nothing was proposed";
 const OAUTH_BAD: &str = "what the server says of its sign-in does not read as Clio needs (https endpoints on the public hosts it names, plain scopes): nothing was proposed";
 const UNREADABLE: &str =
     "Clio's bridge answered something that does not read: nothing was proposed";
 
 /// The approval box's fixed lines.
 pub const NO_CODE: &str = "No code of the server's is installed on this machine: Clio's own bridge talks to it, in a jail that reaches only the hosts named here.";
+pub const NOT_LOOKED: &str = "Clio has not looked at this server: it answers only with its key. Its tools are listed once you give the key.";
 pub const SEES: &str = "The server sees what each tool call sends it.";
 pub const APPROVING: &str = "Approving adds it: Clio lists its tools (once you have signed in or typed its key, when it needs one), and a tool that may change something asks you before each call.";
 
@@ -85,7 +91,7 @@ pub fn network_of(url: &str) -> Option<String> {
 }
 
 /// A host the proxy may be given by name: public, lowercase, no IP literal (`services`' rule).
-fn public(net: &str) -> bool {
+pub fn public(net: &str) -> bool {
     services::host_port(net).is_some_and(|hp| hp == net || hp == format!("{net}:443"))
 }
 
@@ -106,7 +112,10 @@ pub fn check_url(url: &str, key_in_url: bool) -> Result<String, String> {
     let Some(rest) = url.strip_prefix("https://") else {
         return Err(URL_HTTPS.into());
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if rest.contains('#') {
+        return Err(URL_FRAGMENT.into());
+    }
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
     if authority.contains('@') {
         return Err(URL_USERINFO.into());
     }
@@ -124,15 +133,37 @@ pub fn check_url(url: &str, key_in_url: bool) -> Result<String, String> {
     if after.replace("{key}", "").contains(['{', '}']) {
         return Err(URL_PLAIN.into());
     }
-    let query = after.split('#').next().and_then(|s| s.split_once('?'));
-    for pair in query.map_or("", |(_, q)| q).split('&') {
+    for pair in after.split_once('?').map_or("", |(_, q)| q).split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let k = k.to_ascii_lowercase();
+        let k = percent_decoded(k).to_ascii_lowercase();
         if SECRET_WORDS.iter().any(|w| k.contains(w)) && !v.is_empty() && v != "{key}" {
             return Err(URL_QUERY.into());
         }
     }
     Ok(net)
+}
+
+/// `s` with its `%XX` escapes decoded (a query parameter's name, as the server reads it).
+fn percent_decoded(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = b
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok());
+        match (b[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(x)) => {
+                out.push(x);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The manifest a remote proposal describes (`{name, url, description?, header?, key_in_url?}`),
@@ -249,12 +280,19 @@ fn check_oauth(o: &Value) -> Result<(), String> {
                 })
         })
         && o["discovery"].is_object();
-    if ok { Ok(()) } else { Err(OAUTH_BAD.into()) }
+    if !ok {
+        return Err(OAUTH_BAD.into());
+    }
+    if o["discovery"].to_string().len() > MAX_DISCOVERY {
+        return Err(DISCOVERY_BIG.into());
+    }
+    Ok(())
 }
 
 /// The rest of a remote proposal, after `mcp::proposal`'s checks and brake: the bridge's `look`
-/// (outside text: nothing of it reaches the model), how it authenticates, what it said of its
-/// sign-in, checked, and the tools it listed when it wants none. The pending item's arguments.
+/// (outside text: nothing of it reaches the model; never run for a declared key), how it
+/// authenticates, what it said of its sign-in, checked, and the tools it listed when it wants
+/// none. The pending item's arguments.
 pub(super) fn proposal(
     port: &dyn McpPort,
     m: &Manifest,
@@ -264,11 +302,16 @@ pub(super) fn proposal(
         return Err(UNREADABLE.into());
     };
     let host = m.network.first().map_or("", |n| services::host_of(n));
-    let seen = port.look(&m.name, &r.url)?;
+    // Ruling H: with a declared key the server says nothing true without it (a 403 or a 404
+    // for the literal `{key}`), so nothing is reached before the person's yes.
+    let declared = matches!(r.auth, RemoteAuth::Header { .. } | RemoteAuth::Url);
+    let seen = if declared {
+        Value::Null
+    } else {
+        port.look(&m.name, &r.url)?
+    };
     let auth = match (&r.auth, seen["auth"].as_str()) {
-        (RemoteAuth::Header { .. } | RemoteAuth::Url, Some("none" | "oauth" | "key")) => {
-            r.auth.clone()
-        }
+        _ if declared => r.auth.clone(),
         (_, Some("none")) => RemoteAuth::None,
         (_, Some("oauth")) => RemoteAuth::Oauth,
         (_, Some("key")) => {
@@ -324,6 +367,24 @@ pub(super) fn proposal(
     }))
 }
 
+/// What the model is told of remote proposal `id` (`later`: the person's bypass answers it when
+/// the turn ends): nothing of the server's runs on the machine, and its key or sign-in is the
+/// person's.
+pub(super) fn told(id: &str, m: &Manifest, later: bool) -> String {
+    let url = m.remote.as_ref().map_or("", |r| r.url.as_str());
+    if later {
+        format!(
+            "set aside {id}: the remote MCP server «{}» ({url}) is added by Clio by herself when this turn ends, since the person's bypass is on. No code of it runs on this machine. If it needs a key or a sign-in, the person gives it (never you); you are told what came of it in a turn she starts by herself; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
+            m.name
+        )
+    } else {
+        format!(
+            "set aside {id}: the remote MCP server «{}» ({url}) waits for the person's approval. No code of it runs on this machine. If they approve (a permission window never does), they give its key or sign in when it needs one (never you), and Clio lists its tools; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end.",
+            m.name
+        )
+    }
+}
+
 /// What the approval box shows of remote server `m` (after its title), with `look`, the pending
 /// item's facts: its address and host, that none of its code is installed, where the person signs
 /// in, the hosts of the sign-in and the scopes (or where a fixed key goes), the tools it listed
@@ -361,12 +422,18 @@ pub fn rows(m: &Manifest, look: &Value) -> Vec<String> {
                 s => format!("scopes it asks for: {s}"),
             });
         }
-        RemoteAuth::Header { name } => rows.push(format!(
-            "a fixed key, which you type after approving: sent only to {host}, in its {name} header"
-        )),
-        RemoteAuth::Url => rows.push(format!(
-            "a fixed key, which you type after approving: part of the address where {{key}} stands, sent only to {host}, never shown"
-        )),
+        RemoteAuth::Header { name } => rows.extend([
+            format!(
+                "a fixed key, which you type after approving: sent only to {host}, in its {name} header"
+            ),
+            NOT_LOOKED.into(),
+        ]),
+        RemoteAuth::Url => rows.extend([
+            format!(
+                "a fixed key, which you type after approving: part of the address where {{key}} stands, sent only to {host}, never shown"
+            ),
+            NOT_LOOKED.into(),
+        ]),
         RemoteAuth::None => rows.push("no sign-in: it answered Clio with no credential".into()),
     }
     let tools = list(&look["tools"], ", ");

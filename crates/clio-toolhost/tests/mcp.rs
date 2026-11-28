@@ -1617,6 +1617,14 @@ fn canned_look(url: &str) -> Result<Value, String> {
             json!(["auth.example.net", "localhost"]),
             "https://localhost/token",
         ),
+        "huge.example.com" => {
+            let mut v = oauth(
+                json!(["auth.example.net", "token.example.net"]),
+                "https://token.example.net/token",
+            );
+            v["oauth"]["discovery"]["pad"] = json!("x".repeat(70_000));
+            v
+        }
         "key.example.com" => json!({
             "transport": "streamable", "protocol": null, "auth": "key", "tools": null, "oauth": null,
         }),
@@ -1642,6 +1650,7 @@ fn remote_waiting(e: &Env, name: &str) -> (Manifest, Value) {
 
 const NO_CODE: &str = "No code of the server's is installed on this machine: Clio's own bridge talks to it, in a jail that reaches only the hosts named here.";
 const SEES: &str = "The server sees what each tool call sends it.";
+const NOT_LOOKED: &str = "Clio has not looked at this server: it answers only with its key. Its tools are listed once you give the key.";
 const APPROVING: &str = "Approving adds it: Clio lists its tools (once you have signed in or typed its key, when it needs one), and a tool that may change something asks you before each call.";
 
 // S-70: a remote server is proposed by its address: Clio's bridge looks at it (no npm, nothing
@@ -1723,7 +1732,9 @@ fn a_remote_server_is_proposed_by_its_address_and_shown_as_clio_saw_it() {
             APPROVING,
         ]
     );
-    // A fixed key, in a header or in the address: where it goes.
+    // Ruling H: a declared fixed key, in a header or in the address: nothing is looked at
+    // before the person's yes (without the key the server says nothing true); the box says so.
+    let looked = e.port.looks.lock().unwrap().len();
     let mut a = remote_args("keyed", "https://key.example.com/mcp");
     a["header"] = json!("X-Api-Key");
     assert!(call(&e, "s3", "c3", "mcp_propose", a).ok);
@@ -1734,18 +1745,35 @@ fn a_remote_server_is_proposed_by_its_address_and_shown_as_clio_saw_it() {
             name: "X-Api-Key".into()
         }
     );
+    assert_eq!(m.remote.as_ref().unwrap().oauth, None);
+    assert_eq!(m.network, ["key.example.com"]);
     assert_eq!(
-        mcp::remote::rows(&m, &look)[2],
-        "a fixed key, which you type after approving: sent only to key.example.com, in its X-Api-Key header"
+        mcp::remote::rows(&m, &look),
+        [
+            "address: https://key.example.com/mcp (host key.example.com)",
+            NO_CODE,
+            "a fixed key, which you type after approving: sent only to key.example.com, in its X-Api-Key header",
+            NOT_LOOKED,
+            SEES,
+            APPROVING,
+        ]
     );
-    let mut a = remote_args("inurl", "https://key.example.com/mcp?key={key}");
+    let mut a = remote_args("inurl", "https://unknown.example.com/mcp?key={key}");
     a["key_in_url"] = json!(true);
     assert!(call(&e, "s4", "c4", "mcp_propose", a).ok);
     let (m, look) = remote_waiting(&e, "inurl");
     assert_eq!(m.remote.as_ref().unwrap().auth, mcp::RemoteAuth::Url);
     assert_eq!(
-        mcp::remote::rows(&m, &look)[2],
-        "a fixed key, which you type after approving: part of the address where {key} stands, sent only to key.example.com, never shown"
+        mcp::remote::rows(&m, &look)[2..4],
+        [
+            "a fixed key, which you type after approving: part of the address where {key} stands, sent only to unknown.example.com, never shown",
+            NOT_LOOKED,
+        ]
+    );
+    assert_eq!(
+        e.port.looks.lock().unwrap().len(),
+        looked,
+        "no look for a declared key"
     );
     // A server that wants a key nobody declared is told how to propose it.
     let r = call(
@@ -1773,6 +1801,15 @@ fn a_remote_server_is_proposed_by_its_address_and_shown_as_clio_saw_it() {
             "{r:?}"
         );
     }
+    // What it says of its sign-in is kept and judged: not without bounds.
+    let r = call(
+        &e,
+        "huge",
+        "huge",
+        "mcp_propose",
+        remote_args("huge", "https://huge.example.com/mcp"),
+    );
+    assert!(!r.ok && r.content.contains("over 64 KiB"), "{r:?}");
     assert_eq!(waiting(&e).len(), 4);
 }
 
@@ -1834,6 +1871,20 @@ fn a_remote_address_is_checked_before_anything_runs() {
         ("https://printer.local/mcp", false, public),
         ("https://db.internal/mcp", false, public),
         ("https://Open.Example.com/mcp", false, public),
+        ("https://169.254.169.0xfe/latest", false, public),
+        ("https://10.0.0.0xa/mcp", false, public),
+        ("https://0x7f.0x1/mcp", false, public),
+        (
+            "https://open.example.com/mcp#access_token=abc123",
+            false,
+            "no fragment",
+        ),
+        ("https://open.example.com/mcp?%74oken=abc123", false, query),
+        (
+            "https://open.example.com/mcp?api%5Fkey=abc123",
+            false,
+            query,
+        ),
         ("https://open.example.com/mcp?key={key}", false, placeholder),
         ("https://open.example.com/mcp", true, placeholder),
         (
@@ -1958,5 +2009,53 @@ fn remote_servers_are_told_apart_by_their_address() {
             remote_args("other", "https://open.example.com/mcp")
         )
         .ok
+    );
+}
+
+// S-70: what the model hears of a remote proposal is true for it: no code of it runs on the
+// machine, the person approves, and the key or the sign-in is the person's, never the model's.
+#[test]
+fn a_remote_proposal_tells_the_model_what_is_true_for_it() {
+    let Some(e) = env() else { return };
+    let r = call(
+        &e,
+        "s",
+        "c1",
+        "mcp_propose",
+        remote_args("open", "https://open.example.com/mcp"),
+    );
+    assert!(r.ok, "{r:?}");
+    let id = r
+        .content
+        .split_whitespace()
+        .nth(2)
+        .unwrap()
+        .trim_end_matches(':');
+    assert_eq!(
+        r.content,
+        format!(
+            "set aside {id}: the remote MCP server «open» (https://open.example.com/mcp) waits for the person's approval. No code of it runs on this machine. If they approve (a permission window never does), they give its key or sign in when it needs one (never you), and Clio lists its tools; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end."
+        )
+    );
+    clio_toolhost::grant::bypass_on(&e.data.join("host")).unwrap();
+    let r = call(
+        &e,
+        "s",
+        "c2",
+        "mcp_propose",
+        remote_args("other", "https://open.example.com/mcp"),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(
+        !r.content.contains("npm") && !r.content.contains("install"),
+        "{}",
+        r.content
+    );
+    assert!(
+        r.content.contains("since the person's bypass is on")
+            && r.content.contains("never you")
+            && r.content.contains("in a turn she starts by herself"),
+        "{}",
+        r.content
     );
 }
