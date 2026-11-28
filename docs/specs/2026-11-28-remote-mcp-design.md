@@ -132,6 +132,14 @@ variables are honoured from there); Clio's own Node is.
   now with the credential (a remote server lists nothing without it), and they wait for the
   person's confirmation, each `ask` until then, exactly as today.
 - **Using it:** `mcp_call` as today. What a tool answers is outside text as today.
+- **By herself.** Clio finds a server, looks at it, proposes it, installs the bridge if it is
+  missing and lists the tools without the person doing any of it; under the person's bypass the
+  proposal is answered as a local server's is today (Clio adds it herself when the turn ends,
+  and says so). One thing is the person's by nature, once per server, as a secret is: signing in
+  with their own account in a browser, or typing a fixed key. Clio asks for it in a box when the
+  turn ends (bypass does not answer it, as it does not answer a secret) and goes on with what
+  does not need it; afterwards she renews the tokens alone. A server with no sign-in needs
+  nothing of the person under bypass.
 
 ### 3. Signing in
 
