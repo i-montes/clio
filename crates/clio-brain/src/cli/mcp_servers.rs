@@ -33,6 +33,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::home::Dirs;
+use super::mcp_bridge;
 use super::services::{Prepared, Runner, Spec, quote};
 use super::skills::{self, Kind};
 use super::tui::sanitize;
@@ -42,7 +43,7 @@ use super::{Res, io_err, mkdir_private, write_private};
 pub const OFF_CHANGED: &str = "off: its installed files changed after it was approved";
 /// npm's time for the facts, and for an install.
 const VIEW_SECS: u64 = 60;
-const INSTALL_SECS: u64 = 300;
+pub(super) const INSTALL_SECS: u64 = 300;
 /// What is read of npm's answer.
 const NPM_OUTPUT: usize = 1 << 20;
 /// A probe: its start and the tool list, at least this long (a first start of Node and a large
@@ -161,6 +162,12 @@ impl Port {
         })
     }
 
+    /// Clio's bridge to remote MCP servers, installed (`<data>/mcp/bridge/<digest>/bridge.mjs`):
+    /// put in place first when it is missing or not whole (`mcp_bridge`).
+    pub fn bridge(&self) -> Res<PathBuf> {
+        mcp_bridge::ensure(self, &root(&self.dirs))
+    }
+
     fn runner(&self) -> Res<Runner<'_>> {
         let rt = self.dirs.need_runtime()?.to_path_buf();
         mkdir_private(&rt)?;
@@ -183,7 +190,7 @@ impl Port {
     /// cache in Clio's data, the network only to the registry, no scripts; one at a time on the
     /// machine (`wait` for it, or `NPM_BUSY`). Its standard output (cut at `NPM_OUTPUT`), or why
     /// it failed: npm's own words, for the server's log, never for the model.
-    fn npm(
+    pub(super) fn npm(
         &self,
         args: &[&str],
         cwd: Option<&Path>,
@@ -667,9 +674,8 @@ fn probe_limit(seconds: u64) -> Duration {
 }
 
 /// The lockfile npm wrote: the package at exactly the approved version and integrity, and every
-/// package a tarball from the registry with an integrity (no git, no link, no file, no URL); one
-/// bundled in its parent's tarball (`inBundle`) has neither and is covered by its parent's. How
-/// many packages it holds.
+/// package a tarball from the registry with an integrity (`registry_lock`). How many packages it
+/// holds.
 fn check_lock(
     stage: &Path,
     package: &str,
@@ -677,6 +683,25 @@ fn check_lock(
     integrity: &str,
     shipped: Option<&str>,
 ) -> Res<usize> {
+    let (lock, n) = registry_lock(stage, shipped)?;
+    let me = &lock["packages"]
+        .get(format!("node_modules/{package}"))
+        .ok_or_else(|| format!("npm did not install {package}"))?;
+    if me["version"] != version || me["integrity"] != integrity {
+        return Err(format!(
+            "npm installed {package} {} with integrity {}, not {version} with {integrity}: not installed",
+            sanitize::line(me["version"].as_str().unwrap_or("?")),
+            sanitize::line(me["integrity"].as_str().unwrap_or("none"))
+        ));
+    }
+    Ok(n)
+}
+
+/// `stage`'s lockfile, exactly the one Clio ships when there is one (`shipped`), every package in
+/// it a tarball from the registry with an integrity (no git, no link, no file, no URL); one
+/// bundled in its parent's tarball (`inBundle`) has neither and is covered by its parent's. The
+/// lockfile, and how many packages it holds.
+pub(super) fn registry_lock(stage: &Path, shipped: Option<&str>) -> Res<(Value, usize)> {
     let p = stage.join("package-lock.json");
     let lock: Value = serde_json::from_str(&fs::read_to_string(&p).map_err(|e| io_err(&p, &e))?)
         .map_err(|e| format!("package-lock.json: {e}"))?;
@@ -692,16 +717,6 @@ fn check_lock(
             != Some(&lock["packages"])
     {
         return Err("the installed tree is not the one Clio's catalog ships: not installed".into());
-    }
-    let me = &pkgs
-        .get(&format!("node_modules/{package}"))
-        .ok_or_else(|| format!("npm did not install {package}"))?;
-    if me["version"] != version || me["integrity"] != integrity {
-        return Err(format!(
-            "npm installed {package} {} with integrity {}, not {version} with {integrity}: not installed",
-            sanitize::line(me["version"].as_str().unwrap_or("?")),
-            sanitize::line(me["integrity"].as_str().unwrap_or("none"))
-        ));
     }
     let registry = format!("https://{}/", m::REGISTRY);
     let mut n = 0;
@@ -721,7 +736,7 @@ fn check_lock(
             ));
         }
     }
-    Ok(n)
+    Ok((lock, n))
 }
 
 /// What a server's jail shows of Node and npm (S-70): the `node` binary alone (it needs no other
@@ -1782,6 +1797,19 @@ if (args[0] === "view") {
 if (conf.fail) {
   console.error(`npm error ${conf.fail}`);
   process.exit(1);
+}
+if (args[0] === "ci") {
+  // As npm ci: exactly the lockfile's packages, recorded in `node_modules/.package-lock.json`.
+  const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+  const pkgs = {};
+  for (const [k, v] of Object.entries(lock.packages)) {
+    if (!k) continue;
+    fs.mkdirSync(k, { recursive: true });
+    fs.writeFileSync(path.join(k, "package.json"), JSON.stringify({ name: k.split("node_modules/").pop(), version: v.version }));
+    pkgs[k] = v;
+  }
+  fs.writeFileSync(path.join("node_modules", ".package-lock.json"), JSON.stringify({ name: lock.name, lockfileVersion: 3, requires: true, packages: pkgs }));
+  process.exit(0);
 }
 const dir = path.join("node_modules", name);
 fs.mkdirSync(dir, { recursive: true });
@@ -2943,5 +2971,141 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             "required": ["url"]});
         assert_eq!(argument_names(&schema), "url*, wait");
         assert_eq!(argument_names(&json!({"type": "object"})), "none");
+    }
+
+    /// `env()`, when its Node is one the bridge runs on (22.21 or newer).
+    fn bridge_env() -> Option<Env> {
+        let e = env()?;
+        let v = clio_brain::pi::install::node_version(&e.port.node).unwrap();
+        if v < mcp_bridge::MIN_NODE {
+            assert!(
+                std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
+                "CLIO_REQUIRE_PI=1 and Node {v:?} is older than the bridge needs"
+            );
+            eprintln!("SKIPPED (Node {v:?} here is older than the bridge needs)");
+            return None;
+        }
+        Some(e)
+    }
+
+    /// The `npm ci` runs so far.
+    fn npm_cis(e: &Env) -> usize {
+        e.argv().iter().filter(|a| a[0] == "ci").count()
+    }
+
+    // With bwrap: the bridge is Clio's three files, written once into a folder named by their
+    // digest and given its packages by `npm ci --ignore-scripts` in npm's jail; a second call
+    // installs nothing, and an older folder of the bridge goes once the new one is whole.
+    #[test]
+    fn the_bridge_is_installed_once_from_the_files_clio_carries() {
+        let Some(e) = bridge_env() else { return };
+        let older = e.root().join("bridge/0123456789abcdef");
+        fs::create_dir_all(older.join("node_modules")).unwrap();
+        let at = e.port.bridge().unwrap();
+        let mut h = Sha256::new();
+        for (name, body) in [
+            ("bridge.mjs", mcp_bridge::BRIDGE_MJS),
+            ("package.json", mcp_bridge::PACKAGE_JSON),
+            ("package-lock.json", mcp_bridge::PACKAGE_LOCK),
+        ] {
+            h.update(format!("{name}\0{}\0", body.len()));
+            h.update(body);
+            let dir = at.parent().unwrap();
+            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), body, "{name}");
+        }
+        let hex: String = h.finalize()[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(at, e.root().join("bridge").join(hex).join("bridge.mjs"));
+        assert!(
+            at.with_file_name("node_modules/@modelcontextprotocol/client/package.json")
+                .is_file()
+        );
+        assert_eq!(
+            e.argv(),
+            [[
+                "ci",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+                "--loglevel=error"
+            ]]
+        );
+        assert!(!older.exists(), "the older folder is gone");
+        assert_eq!(e.port.bridge().unwrap(), at);
+        assert_eq!(npm_cis(&e), 1, "a second call installs nothing");
+        let left: Vec<_> = fs::read_dir(e.root().join("bridge"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    // With bwrap: a bridge whose files changed on disk (its own, a package's, its record of the
+    // tree, or one left half made) is never run: it is installed again. A failed install leaves
+    // no folder that looks whole, and no staging one.
+    #[test]
+    fn a_changed_bridge_tree_is_installed_again() {
+        let Some(e) = bridge_env() else { return };
+        let at = e.port.bridge().unwrap();
+        let dir = at.parent().unwrap().to_path_buf();
+        let edits = [
+            "bridge.mjs",
+            "package-lock.json",
+            "node_modules/@modelcontextprotocol/client/package.json",
+            "node_modules/.package-lock.json",
+            mcp_bridge::TREE,
+        ];
+        for (n, edit) in edits.iter().enumerate() {
+            fs::write(dir.join(edit), "edited on disk").unwrap();
+            assert_eq!(e.port.bridge().unwrap(), at, "{edit}");
+            assert_ne!(
+                fs::read_to_string(dir.join(edit)).unwrap(),
+                "edited on disk"
+            );
+            assert_eq!(fs::read_to_string(&at).unwrap(), mcp_bridge::BRIDGE_MJS);
+            assert_eq!(npm_cis(&e), n + 2, "{edit}");
+        }
+        // As a crash before its record of the tree was written.
+        fs::remove_file(dir.join(mcp_bridge::TREE)).unwrap();
+        e.port.bridge().unwrap();
+        assert_eq!(npm_cis(&e), edits.len() + 2);
+        fs::remove_dir_all(&dir).unwrap();
+        e.npm_conf(json!({"fail": "E500 the registry is down"}));
+        let err = e.port.bridge().unwrap_err();
+        assert!(err.contains("npm ci"), "{err}");
+        assert_eq!(
+            fs::read_dir(e.root().join("bridge")).unwrap().count(),
+            0,
+            "nothing is left"
+        );
+    }
+
+    // The bridge needs Node 22.21 or newer: with an older one it says which Node it found and
+    // which it needs, and installs nothing.
+    #[test]
+    fn the_bridge_needs_node_22_21() {
+        let Some(e) = env() else { return };
+        let old = e.t.path().join("old-node");
+        fs::write(&old, "#!/bin/sh\necho v22.20.0\n").unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+        let port = Port {
+            dirs: e.d().clone(),
+            jail: e.port.jail.clone(),
+            node: old.clone(),
+            npm: e.port.npm.clone(),
+            exe: e.port.exe.clone(),
+            gateway: e.port.gateway.clone(),
+        };
+        let err = port.bridge().unwrap_err();
+        assert!(
+            err.contains("22.20.0")
+                && err.contains("22.21")
+                && err.contains(&old.display().to_string()),
+            "{err}"
+        );
+        assert!(!e.root().join("bridge").exists());
+        assert!(e.argv().is_empty(), "npm did not run");
     }
 }

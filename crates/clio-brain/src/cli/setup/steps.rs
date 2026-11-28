@@ -35,6 +35,8 @@ pub enum Step {
     /// The servers of Clio's MCP catalog the person ticked; on an update, what the catalog has
     /// newer.
     Mcp,
+    /// Clio's bridge to remote MCP servers.
+    Bridge,
     Doctor,
     StopVault,
     RemoveTimer,
@@ -59,6 +61,7 @@ impl Step {
             Self::Timer => M::StTimer,
             Self::Skills => M::StSkills,
             Self::Mcp => M::StMcp,
+            Self::Bridge => M::StBridge,
             Self::Doctor => M::StDoctor,
             Self::StopVault => M::StStopVault,
             Self::RemoveTimer => M::StRemoveTimer,
@@ -85,15 +88,16 @@ impl Action {
         use Step::*;
         match self {
             Self::Install => vec![
-                Folders, System, Node, Pi, Memory, Vault, Model, Judge, Timer, Skills, Mcp, Doctor,
+                Folders, System, Node, Pi, Memory, Vault, Model, Judge, Timer, Skills, Mcp, Bridge,
+                Doctor,
             ],
             // The vault and the model too: an install left half done (a skipped passphrase, a
             // failed run, a reboot that stopped the vault) is finished by running it again.
             Self::Update => vec![
-                Binaries, Node, Pi, Memory, Vault, Model, Skills, Mcp, Timer, Doctor,
+                Binaries, Node, Pi, Memory, Vault, Model, Skills, Mcp, Bridge, Timer, Doctor,
             ],
             Self::Repair => vec![
-                Folders, System, Node, Pi, Memory, Vault, Model, Timer, Skills, Mcp, Doctor,
+                Folders, System, Node, Pi, Memory, Vault, Model, Timer, Skills, Mcp, Bridge, Doctor,
             ],
             Self::RemoveKeep => vec![StopVault, RemoveTimer, RemoveNodePi, RemoveBinaries],
             Self::RemoveAll => vec![
@@ -264,6 +268,7 @@ impl Run<'_> {
                 .map(|()| Out::Done(self.t(M::NoteDone)))
                 .map_err(Fail::Other),
             Step::Mcp => Ok(self.mcp(i)),
+            Step::Bridge => Ok(self.bridge()),
             Step::Doctor => Ok(self.doctor()),
             Step::StopVault => {
                 // Without a runtime folder no vault of this home can be running.
@@ -476,6 +481,32 @@ impl Run<'_> {
             Out::Done(all.join(", "))
         } else {
             Out::Warn(all.join("; "))
+        }
+    }
+
+    /// Clio's bridge to remote MCP servers, installed once (`Port::bridge`). Without a Node it
+    /// runs on it is skipped; any other failure is a warning: the first remote server installs it.
+    fn bridge(&mut self) -> Out {
+        use clio_brain::pi::install;
+        // As Pi's: the tests (and a machine that installs Pi on its own) leave npm out.
+        if std::env::var_os("CLIO_SKIP_PI_INSTALL").is_some() {
+            return Out::Skip("CLIO_SKIP_PI_INSTALL".into());
+        }
+        let node = install::find_node(&crate::cli::pi::node_path(&self.dirs))
+            .ok()
+            .filter(|n| n.version >= crate::cli::mcp_bridge::MIN_NODE);
+        let Some(node) = node else {
+            return Out::Skip(self.t(M::NoteBridgeNoNode));
+        };
+        let dirs = self.dirs.clone();
+        let mut r: Res<PathBuf> = Err(String::new());
+        self.ui.busy(&mut || {
+            r = crate::cli::mcp_servers::Port::new(dirs.clone(), Some(node.path.clone()))
+                .and_then(|p| p.bridge());
+        });
+        match r {
+            Ok(_) => Out::Done(self.t(M::NoteDone)),
+            Err(_) => Out::Warn(self.t(M::NoteBridgeLater)),
         }
     }
 

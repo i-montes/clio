@@ -114,6 +114,7 @@ table! {
     StTimer: "Temporizador de servicios", "Services timer";
     StSkills: "Skills incluidas", "Shipped skills";
     StMcp: "Servidores MCP", "MCP servers";
+    StBridge: "Puente a servidores MCP remotos", "Bridge to remote MCP servers";
     StDoctor: "Revisión final", "Final check";
     StBinaries: "clio y clio-vault", "clio and clio-vault";
     StStopVault: "Detener el baúl", "Stop the vault";
@@ -156,6 +157,8 @@ table! {
     NoteModelLater: "búsqueda por significado: se completará más tarde", "search by meaning: finishes later";
     NoteTimerLater: "más tarde: no hay sesión de systemd para tu usuario", "later: there is no systemd session for your user";
     NoteNone: "ninguno", "none";
+    NoteBridgeNoNode: "omitido: no hay Node 22.21 o más nuevo", "skipped: there is no Node 22.21 or newer";
+    NoteBridgeLater: "más tarde: el primer servidor remoto lo instala", "later: the first remote server installs it";
     NoteMcpLater: "{}: termina más tarde (clio mcp add {})", "{}: finishes later (clio mcp add {})";
     NoteMcpToken: "{}: apagado hasta tener su token (el chat lo pide; también clio mcp add {})", "{}: off until it has its token (the chat asks for it; clio mcp add {} too)";
     NoteMcpNewer: "{} tiene una versión nueva en el catálogo, {}: clio mcp add {}", "{} has a newer version in the catalog, {}: clio mcp add {}";

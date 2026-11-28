@@ -84,18 +84,7 @@ pub fn find_node(path_var: &str) -> Result<NodeInfo, PiError> {
             "could not find Node on the PATH. Pi needs it (22.19 or newer): install it (for example with your package manager or mise) and try again".into(),
         )
     })?;
-    let out = Command::new(&path)
-        .arg("--version")
-        .output()
-        .map_err(|e| PiError::Node(format!("could not run {}: {e}", path.display())))?;
-    let raw = String::from_utf8_lossy(&out.stdout);
-    let version = parse_node_version(&raw).ok_or_else(|| {
-        PiError::Node(format!(
-            "{} --version gave something unexpected: {}",
-            path.display(),
-            text::line(&raw, 40)
-        ))
-    })?;
+    let version = node_version(&path)?;
     if version < MIN_NODE {
         return Err(PiError::Node(format!(
             "Node {}.{}.{} is too old: Pi needs 22.19 or newer. Update Node (mise, nvm or your package manager)",
@@ -103,6 +92,22 @@ pub fn find_node(path_var: &str) -> Result<NodeInfo, PiError> {
         )));
     }
     Ok(NodeInfo { path, version })
+}
+
+/// The version `node --version` says, of the Node at `path`.
+pub fn node_version(path: &Path) -> Result<(u32, u32, u32), PiError> {
+    let out = Command::new(path)
+        .arg("--version")
+        .output()
+        .map_err(|e| PiError::Node(format!("could not run {}: {e}", path.display())))?;
+    let raw = String::from_utf8_lossy(&out.stdout);
+    parse_node_version(&raw).ok_or_else(|| {
+        PiError::Node(format!(
+            "{} --version gave something unexpected: {}",
+            path.display(),
+            text::line(&raw, 40)
+        ))
+    })
 }
 
 #[derive(Debug, Clone)]

@@ -64,9 +64,10 @@ const JAILED_DATA: &[&[&str]] = &[
 /// Folders that hold the person's own files or what others wrote, not what Clio or the model
 /// wrote: the copy of a project, the agent's scratch and the originals `apply` saved (in a run
 /// and in a deleted conversation's run), the private Node the installer unpacked (nodejs.org's
-/// files, checked against the SHA-256 the binary pins), and what npm installed for Pi or an MCP
-/// server, live or removed (each package checked against its lockfile's integrity when
-/// installed; a server's tree is hashed again before each start). From the data folder's root
+/// files, checked against the SHA-256 the binary pins), and what npm installed for Pi, an MCP
+/// server (live or removed) or Clio's bridge to remote ones (each package checked against its
+/// lockfile's integrity when installed; a server's tree, and the bridge's, is hashed again before
+/// each start). From the data folder's root
 /// only: the same names in a skill or anywhere else are read. `*` is any name, `#` a version
 /// folder or an install's staging one (Pi's own `agent`, `sessions` and `home` are not).
 const NOT_CLIO_OUTPUT: &[&[&str]] = &[
@@ -80,6 +81,7 @@ const NOT_CLIO_OUTPUT: &[&[&str]] = &[
     &["pi", "#", "node_modules"],
     &["mcp", "servers", "*", "#", "node_modules"],
     &["mcp", "removed", "*", "servers", "#", "node_modules"],
+    &["mcp", "bridge", "*", "node_modules"],
 ];
 
 /// Trees that others wrote and that are checked another way: Chromium (`browsers`: the archive
@@ -1083,6 +1085,7 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     for (level, msg, hint) in super::pi::checks(dirs) {
         o.say(level, msg, hint);
     }
+    o.say(Level::Pass, super::mcp_bridge::status(dirs), None);
     t.next(&o, Some("the jail's self-test"));
     jail_lines(&mut o);
     t.next(&o, Some("Pi's jail"));
@@ -1476,6 +1479,31 @@ mod tests {
                 "{f}: {roots:?}"
             );
         }
+    }
+
+    // The packages npm installed for Clio's bridge (or its staging folder) are left out; the
+    // bridge's own files beside them, and its record of the tree, are read.
+    #[test]
+    fn the_bridges_packages_are_not_read_for_key_shapes() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        let left = [
+            "mcp/bridge/0123456789abcdef/node_modules/x",
+            "mcp/bridge/.stage-7/node_modules/x",
+        ];
+        let read = [
+            "mcp/bridge/0123456789abcdef/bridge.mjs",
+            "mcp/bridge/0123456789abcdef/node_modules.sha256",
+        ];
+        for f in left.iter().chain(&read) {
+            let p = data.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
+        }
+        let mut found = (0, Vec::new(), 0);
+        audit_walk(&data, &data, 0, &Scrubber::default(), &mut found);
+        found.1.sort();
+        assert_eq!(found.1, read.map(|f| data.join(f)));
     }
 
     // A trash with deleted conversations in it is private all through (S-23), even when the
