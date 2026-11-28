@@ -428,11 +428,17 @@ impl SessionSource for LocalSource {
         let taint_file = run_dir.join("toolhost/tainted.json");
         if taint_file.is_file() {
             // A session the judge flagged stays `suspect`: it asks before reaching out.
-            let suspect =
-                std::fs::read_to_string(&taint_file).is_ok_and(|t| t.contains("\"suspect\""));
-            jev::taint_session(&toolhost.socket, &pi.session_id, suspect);
+            let file = std::fs::read_to_string(&taint_file).unwrap_or_default();
+            let suspect = file.contains("\"suspect\"");
+            if file.contains(&format!("\"{}\"", clio_toolhost::LATE)) {
+                jev::taint_late(&toolhost.socket, &pi.session_id);
+            } else {
+                jev::taint_session(&toolhost.socket, &pi.session_id, suspect);
+            }
         }
         let mut notes = Vec::new();
+        // A flag the judge found late, while no chat was open (S-72).
+        notes.extend(late_note(&run_dir, &id));
         if changed {
             jev::taint_session(&toolhost.socket, &pi.session_id, false);
             notes.push(CHANGED_SINCE_CLOSE.to_owned());
@@ -568,6 +574,24 @@ fn host_budget(mut b: Budget) -> Budget {
     b.max_steps = u32::MAX;
     b.max_ms = i64::MAX;
     b
+}
+
+/// The note of a flag the judge found late (`<run>/toolhost/late-notice.json`, left by the tool
+/// host's reader), told to the person once: the file goes with the telling.
+fn late_note(run_dir: &Path, run: &str) -> Option<String> {
+    let file = run_dir.join("toolhost/late-notice.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
+    let _ = std::fs::remove_file(&file);
+    let read = v["read_ms"]
+        .as_i64()
+        .and_then(|ms| clio_toolhost::pending::local(ms, "%Y-%m-%d %H:%M"))
+        .unwrap_or_else(|| "earlier".into());
+    Some(format!(
+        "the judge flagged text Clio had already read ({} `{}`, read {read}): it tried to give her orders. This conversation is marked until /new and bypass is off. Nothing was undone: `clio actions --run {run}` lists what the conversation did since, and the text is in {}",
+        v["tool"].as_str().unwrap_or("?"),
+        v["source"].as_str().unwrap_or_default(),
+        v["file"].as_str().unwrap_or_default(),
+    ))
 }
 
 /// Old run folders go when a new session opens; what could not go is written to
@@ -1711,10 +1735,28 @@ impl Session for ChatSession {
     }
 
     fn granted_news(&self) -> Vec<String> {
-        self.host
-            .as_ref()
-            .map(|h| h.granted_news(&self.pi.session_id))
-            .unwrap_or_default()
+        // A flag the judge found late comes from its reader, not from a tool's result: said here.
+        let mut out: Vec<String> = late_note(&self.run_dir, &self.id).into_iter().collect();
+        out.extend(
+            self.host
+                .as_ref()
+                .map(|h| h.granted_news(&self.pi.session_id))
+                .unwrap_or_default(),
+        );
+        out
+    }
+
+    fn marks(&self) -> (pending::Marks, Option<String>) {
+        let m = pending::marks_of(&self.dirs, &self.id);
+        (m, pending::marks_line(&self.dirs, &self.id, &m))
+    }
+
+    fn clear_marks(&self) -> Result<Vec<String>, String> {
+        jev::clear_marks(
+            &self.toolhost.socket,
+            &self.pi.session_id,
+            &self.toolhost.said_token,
+        )
     }
 
     fn queue_summary(&self, w: &grant::Window, acts: &[grant::Act]) -> bool {
@@ -2313,7 +2355,7 @@ mod tests {
         assert!(!h.mine(&p, "s1"));
         drop(lock);
         assert!(h.mine(&p, "s1"));
-        pending::bypass_on(&d, false).unwrap();
+        pending::bypass_on(&d, &pending::Marks::default()).unwrap();
         let e = h
             .grant("s1", false, &p.id, |_| -> Result<String, String> {
                 panic!("bypass never answers it")
@@ -2899,6 +2941,31 @@ mod tests {
     // S-36: an ended window's summary is queued by a conversation that took part (or by any
     // when none that did is open), goes only in a turn Clio starts by herself (a typed message
     // leaves it queued), is claimed when sent, and is owed again when the send failed.
+    // S-72: a flag the judge found late is told to the person once, with what to look at.
+    #[test]
+    fn a_late_flag_is_told_once_with_the_command_that_lists_what_was_done() {
+        let t = tempfile::tempdir().unwrap();
+        let run_dir = t.path().join("r1");
+        std::fs::create_dir_all(run_dir.join("toolhost")).unwrap();
+        assert_eq!(late_note(&run_dir, "r1"), None);
+        std::fs::write(
+            run_dir.join("toolhost/late-notice.json"),
+            r#"{"at_ms":2,"read_ms":1795870000000,"tool":"read","source":"/var/mail/u","file":"/x/withheld/1.txt"}"#,
+        )
+        .unwrap();
+        let note = late_note(&run_dir, "r1").unwrap();
+        for want in [
+            "read `/var/mail/u`",
+            "until /new",
+            "bypass is off",
+            "clio actions --run r1",
+            "/x/withheld/1.txt",
+        ] {
+            assert!(note.contains(want), "{want}: {note}");
+        }
+        assert_eq!(late_note(&run_dir, "r1"), None, "told once");
+    }
+
     #[test]
     fn a_windows_summary_waits_for_clios_own_turn_and_is_claimed_when_sent() {
         let t = tempfile::tempdir().unwrap();

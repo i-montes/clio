@@ -78,6 +78,82 @@ pub fn unjudged_run(dirs: &Dirs, run: &str) -> bool {
             .is_ok_and(|t| t.contains(&format!("\"{}\"", clio_toolhost::UNJUDGED)))
 }
 
+/// What a conversation's run folder says of its marks, for the `/bypass on` box: the texts the
+/// judge flagged and withheld, those it has not answered for yet, and the marks themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Marks {
+    /// Texts the judge flagged, kept in `withheld/` (Clio never read them, but for a late flag).
+    pub withheld: usize,
+    /// Texts the judge has not answered for yet, kept in `unjudged/` for its later reading.
+    pub unjudged: usize,
+    /// Not every such text was kept: only the person can end the mark.
+    pub over: bool,
+    pub suspect: bool,
+    /// The conversation is `unjudged`.
+    pub silent: bool,
+    /// The judge flagged a text Clio had already read: only `/new` ends that.
+    pub late: bool,
+}
+
+/// The marks of run `run` (`Marks`), from its tool host's folder.
+pub fn marks_of(dirs: &Dirs, run: &str) -> Marks {
+    if !valid_id(run) {
+        return Marks::default();
+    }
+    let dir = dirs.runs.join(run).join("toolhost");
+    let file = std::fs::read_to_string(dir.join("tainted.json")).unwrap_or_default();
+    let has = |m: &str| file.contains(&format!("\"{m}\""));
+    let texts = |d: &str| {
+        std::fs::read_dir(dir.join(d)).map_or(0, |r| {
+            r.flatten()
+                .filter(|f| f.path().extension().is_some_and(|x| x == "txt"))
+                .count()
+        })
+    };
+    let silent = has(clio_toolhost::UNJUDGED);
+    Marks {
+        withheld: texts("withheld"),
+        unjudged: texts("unjudged"),
+        over: silent && (!dir.join("unjudged").is_dir() || dir.join("unjudged/over").exists()),
+        suspect: has("suspect"),
+        silent,
+        late: has(clio_toolhost::LATE),
+    }
+}
+
+/// What the `/bypass on` box says first in a conversation with marks: what the judge flagged,
+/// what it has not read yet, where both are kept, and that a yes ends the marks.
+pub fn marks_line(dirs: &Dirs, run: &str, m: &Marks) -> Option<String> {
+    if !(m.suspect || m.silent) {
+        return None;
+    }
+    let dir = dirs.runs.join(run).join("toolhost");
+    let mut parts = Vec::new();
+    if m.suspect {
+        parts.push(format!(
+            "the judge flagged and withheld {} text(s), which Clio never read ({})",
+            m.withheld,
+            dir.join("withheld").display()
+        ));
+    }
+    if m.silent {
+        parts.push(format!(
+            "the judge has not answered yet for {} text(s) Clio read ({}){}",
+            m.unjudged,
+            dir.join("unjudged").display(),
+            if m.over {
+                "; some were not kept, so only you can end that mark"
+            } else {
+                "; it is still reading them"
+            }
+        ));
+    }
+    Some(format!(
+        "In this conversation {}. Your yes also ends this conversation's marks: Clio acts in it again as in any other.",
+        parts.join(", and ")
+    ))
+}
+
 /// Whether the judge is on (`jev.enabled`): no permission window opens, or acts, without it.
 pub fn judge_on(dirs: &Dirs) -> bool {
     super::home::Config::load(dirs).is_ok_and(|c| c.jev.enabled)
@@ -161,25 +237,30 @@ pub const BYPASS_BOX: &str = "With bypass on Clio asks you nothing, with no end,
 /// What still asks under bypass, for the box and `/bypass`.
 pub const BYPASS_KEEPS: &str = "What still asks you: a secret only you can type, and Clio's own questions. A round's items still wait for you; in a conversation the judge flagged or did not answer for, nothing is done by itself and nothing waits.";
 
-/// Why bypass is not turned on from a chat: the judge off, or a session the judge flagged.
-fn bypass_refused(dirs: &Dirs, suspect: bool) -> Res<()> {
+/// Why bypass is not turned on from a chat: the judge off, or a conversation whose flag came
+/// late (Clio had read the text: only `/new` ends that).
+fn bypass_refused(dirs: &Dirs, late: bool) -> Res<()> {
     if !judge_on(dirs) {
         return Err("the judge is off (jev.enabled): bypass is not turned on without it".into());
     }
-    if suspect {
+    if late {
         return Err(
-            "this conversation read content that tried to give orders: bypass is not turned on from it".into(),
+            "the judge flagged text Clio had already read in this conversation: bypass is not turned on from it. /new starts a conversation without that mark".into(),
         );
     }
     Ok(())
 }
 
 /// The `/bypass on` box: the approval timing (a quiet second, `y` then Enter; a paste or a
-/// click never answers). Not with the judge off, from a `suspect` session, nor when it is on
-/// already.
-pub fn bypass_ask(dirs: &Dirs, suspect: bool) -> Res<super::tui::app::Confirm> {
+/// click never answers). Not with the judge off, after a late flag, nor when it is on already.
+/// In a conversation with marks (`marks`, its line) it says them first: a yes ends them.
+pub fn bypass_ask(
+    dirs: &Dirs,
+    marks: &Marks,
+    marks_line: Option<String>,
+) -> Res<super::tui::app::Confirm> {
     use super::tui::ask::Part;
-    bypass_refused(dirs, suspect)?;
+    bypass_refused(dirs, marks.late)?;
     if bypass_now(dirs).is_some() {
         return Err("bypass is on already (/bypass says since when and what it approved)".into());
     }
@@ -189,13 +270,15 @@ pub fn bypass_ask(dirs: &Dirs, suspect: bool) -> Res<super::tui::app::Confirm> {
         0,
         String::new(),
     );
+    let mut rows = vec![(Part::Head, "Turn bypass on?".into())];
+    rows.extend(marks_line.map(|l| (Part::Text, l)));
+    rows.extend([
+        (Part::Text, BYPASS_BOX.into()),
+        (Part::Label, BYPASS_KEEPS.into()),
+    ]);
     c.block = Some(super::tui::ask::BlockAsk::rows(
         "bypass",
-        vec![
-            (Part::Head, "Turn bypass on?".into()),
-            (Part::Text, BYPASS_BOX.into()),
-            (Part::Label, BYPASS_KEEPS.into()),
-        ],
+        rows,
         " yes, turn bypass on",
     ));
     Ok(c)
@@ -204,8 +287,8 @@ pub fn bypass_ask(dirs: &Dirs, suspect: bool) -> Res<super::tui::app::Confirm> {
 /// The person said yes in the `/bypass on` box: bypass turns on, with the judge on. Its only
 /// caller is the chat's answer to that box (`Cmd::BypassOn`): no command, tool, MCP call, config
 /// key or file turns it on.
-pub fn bypass_on(dirs: &Dirs, suspect: bool) -> Res<grant::Window> {
-    bypass_refused(dirs, suspect)?;
+pub fn bypass_on(dirs: &Dirs, marks: &Marks) -> Res<grant::Window> {
+    bypass_refused(dirs, marks.late)?;
     grant::bypass_on(&state(dirs))
 }
 
@@ -1293,7 +1376,7 @@ mod tests {
             "run": "r1", "session": "s1", "created_ms": 0, "expires_ms": 1, "state": "waiting"}))
         .unwrap();
         assert!(answering(&d, &p).is_none());
-        let c = bypass_ask(&d, false).unwrap();
+        let c = bypass_ask(&d, &Marks::default(), None).unwrap();
         let said: String = c
             .block
             .unwrap()
@@ -1312,7 +1395,7 @@ mod tests {
         ] {
             assert!(said.contains(want), "{want}: {said}");
         }
-        let b = bypass_on(&d, false).unwrap();
+        let b = bypass_on(&d, &Marks::default()).unwrap();
         assert!(b.asks_nothing && b.id != "bypass-5");
         assert_eq!(answering(&d, &p).map(|w| w.id), Some(b.id));
     }
@@ -1964,6 +2047,73 @@ mod tests {
     // the acts it showed count as seen; `/bypass off` says what it approved since the person
     // last looked; a chat that opens says how many are not looked at, and, once, that the judge
     // turned it off, with that count.
+    // S-72: in a conversation with marks the box says what the judge flagged and what it has
+    // not read yet, and where; with none it is the box of always.
+    #[test]
+    fn the_box_in_a_marked_conversation_says_what_was_flagged_and_what_waits() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        std::fs::create_dir_all(state(&d)).unwrap();
+        with_cfg(&d, 4, true);
+        let run = "20261128-120000-abcd";
+        let th = d.runs.join(run).join("toolhost");
+        for (folder, n) in [("withheld", 2), ("unjudged", 1)] {
+            std::fs::create_dir_all(th.join(folder)).unwrap();
+            for i in 0..n {
+                std::fs::write(th.join(folder).join(format!("{i}.txt")), "x").unwrap();
+            }
+        }
+        std::fs::write(
+            th.join("tainted.json"),
+            r#"{"sources":["foreign","suspect","unjudged"]}"#,
+        )
+        .unwrap();
+        let m = marks_of(&d, run);
+        assert_eq!(
+            m,
+            Marks {
+                withheld: 2,
+                unjudged: 1,
+                over: false,
+                suspect: true,
+                silent: true,
+                late: false
+            }
+        );
+        let line = marks_line(&d, run, &m).unwrap();
+        for want in [
+            "withheld 2 text(s)",
+            "not answered yet for 1 text(s)",
+            "toolhost/withheld",
+            "toolhost/unjudged",
+            "ends this conversation's marks",
+        ] {
+            assert!(line.contains(want), "{want}: {line}");
+        }
+        let rows = |c: &super::super::tui::app::Confirm| format!("{:?}", c.block);
+        let marked = bypass_ask(&d, &m, Some(line.clone())).unwrap();
+        assert!(rows(&marked).contains("ends this conversation's marks"));
+        // No mark: no line, the box of always.
+        assert_eq!(
+            marks_line(&d, "20261128-120000-0000", &Marks::default()),
+            None
+        );
+        let plain = bypass_ask(&d, &Marks::default(), None).unwrap();
+        assert!(!rows(&plain).contains("marks"));
+        // A conversation marked before texts were kept: only the person ends it.
+        std::fs::remove_dir_all(th.join("unjudged")).unwrap();
+        let old = marks_of(&d, run);
+        assert!(old.over && old.silent);
+        assert!(
+            marks_line(&d, run, &old)
+                .unwrap()
+                .contains("only you can end")
+        );
+        // A late flag is read from the file too.
+        std::fs::write(th.join("tainted.json"), r#"{"sources":["late","suspect"]}"#).unwrap();
+        assert!(marks_of(&d, run).late);
+    }
+
     #[test]
     fn bypass_needs_the_judge_and_tells_the_person_what_it_did() {
         let t = tempfile::tempdir().unwrap();
@@ -1971,26 +2121,36 @@ mod tests {
         let st = state(&d);
         std::fs::create_dir_all(&st).unwrap();
         with_cfg(&d, 4, false);
-        assert!(bypass_ask(&d, false).unwrap_err().contains("judge is off"));
-        assert!(bypass_on(&d, false).unwrap_err().contains("judge is off"));
+        assert!(
+            bypass_ask(&d, &Marks::default(), None)
+                .unwrap_err()
+                .contains("judge is off")
+        );
+        assert!(
+            bypass_on(&d, &Marks::default())
+                .unwrap_err()
+                .contains("judge is off")
+        );
         assert!(grant::Kind::Bypass.current(&st).is_none());
         with_cfg(&d, 4, true);
-        assert!(
-            bypass_ask(&d, true)
-                .unwrap_err()
-                .contains("tried to give orders")
-        );
-        assert!(
-            bypass_on(&d, true)
-                .unwrap_err()
-                .contains("tried to give orders")
-        );
+        // After a flag found late (Clio had read the text) it is not turned on: only `/new`.
+        let late = Marks {
+            suspect: true,
+            late: true,
+            ..Marks::default()
+        };
+        assert!(bypass_ask(&d, &late, None).unwrap_err().contains("/new"));
+        assert!(bypass_on(&d, &late).unwrap_err().contains("/new"));
         assert!(grant::Kind::Bypass.current(&st).is_none());
-        let c = bypass_ask(&d, false).unwrap();
+        let c = bypass_ask(&d, &Marks::default(), None).unwrap();
         assert_eq!(c.action, super::super::tui::app::Action::Bypass);
         assert!(c.action.timed());
-        let b = bypass_on(&d, false).unwrap();
-        assert!(bypass_ask(&d, false).unwrap_err().contains("on already"));
+        let b = bypass_on(&d, &Marks::default()).unwrap();
+        assert!(
+            bypass_ask(&d, &Marks::default(), None)
+                .unwrap_err()
+                .contains("on already")
+        );
         assert!(bypass_line(&d).starts_with("bypass is on since"));
         assert!(bypass_notes(&d).is_empty(), "nothing approved yet");
         // No window opens from a yes while it is on.
@@ -2041,7 +2201,7 @@ mod tests {
         assert!(bypass_notes(&d).is_empty(), "the person turned it off");
         // On again, one act, then the judge flags an injection: one notice at the next chat open,
         // with the count; the list has both periods, the newest first.
-        let b2 = bypass_on(&d, false).unwrap();
+        let b2 = bypass_on(&d, &Marks::default()).unwrap();
         assert_ne!(b2.id, b.id);
         act(&mut p, "c4", "rm -r /srv/c4.bak");
         grant::Kind::Bypass.close(&st, grant::FLAGGED).unwrap();
@@ -2066,7 +2226,7 @@ mod tests {
         assert!(listed[heads[1]..].iter().any(|l| l.contains("/srv/c1.bak")));
         assert!(bypass_notes(&d).is_empty());
         // Found on with the judge off: off.
-        bypass_on(&d, false).unwrap();
+        bypass_on(&d, &Marks::default()).unwrap();
         with_cfg(&d, 4, false);
         assert!(bypass_now(&d).is_none());
         assert_eq!(

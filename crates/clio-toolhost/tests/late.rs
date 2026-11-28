@@ -528,3 +528,35 @@ fn clearing_an_over_conversation_lets_the_reader_end_later_marks() {
     e.judge.mode.store(ANSWERS, Ordering::SeqCst);
     assert!(until(15, || !has(&e, "unjudged")), "{:?}", marks(&e));
 }
+
+// S-72: the brain's yes travels the service's socket as any op, and only with its token.
+#[test]
+fn the_persons_yes_reaches_the_service_over_its_socket() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let h = chat_host(&e);
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    read_outside(&e, &h, "c1", ORDERS);
+    assert!(has(&e, "suspect"));
+    let dir = e.r.join("sock");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let server = clio_toolhost::Server::start(h.clone(), &dir).unwrap();
+    let ask = |args: Value| -> Value {
+        let mut s = std::os::unix::net::UnixStream::connect(server.path()).unwrap();
+        let req = json!({"id": "clear", "tool": "clear_marks", "args": args, "session": "s", "call_id": "clear"});
+        writeln!(s, "{req}").unwrap();
+        let mut out = String::new();
+        BufReader::new(s).read_line(&mut out).unwrap();
+        serde_json::from_str(&out).unwrap()
+    };
+    // As a jailed Pi could ask: no token, nothing ends.
+    assert_eq!(ask(json!({}))["ok"], false);
+    assert!(has(&e, "suspect"));
+    // As the brain asks.
+    let r = ask(json!({ "token": TOKEN }));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["data"]["ended"], json!(["suspect"]));
+    assert!(!has(&e, "suspect"));
+}

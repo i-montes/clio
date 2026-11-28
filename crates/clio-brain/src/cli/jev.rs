@@ -296,6 +296,23 @@ pub fn taint_session(socket: &Path, session: &str, suspect: bool) -> bool {
     taint_with(socket, session, &args)
 }
 
+/// A reopened conversation whose flag came late (Clio had read the text) is marked so again:
+/// only `/new` ends that.
+pub fn taint_late(socket: &Path, session: &str) -> bool {
+    taint_with(socket, session, &json!({"suspect": true, "late": true}))
+}
+
+/// The person's yes in the `/bypass on` box: the tool host ends this conversation's `suspect`
+/// and `unjudged` marks (`clear_marks`, with the brain's `token`). Which ended, or why not.
+pub fn clear_marks(socket: &Path, session: &str, token: &str) -> Result<Vec<String>, String> {
+    let req = json!({"id": "clear", "tool": "clear_marks", "args": {"token": token}, "session": session, "call_id": "clear"});
+    let r = ask_host(socket, &req).ok_or("the tool host did not answer")?;
+    if r["ok"] != true {
+        return Err(r["content"].as_str().unwrap_or("refused").to_owned());
+    }
+    Ok(serde_json::from_value(r["data"]["ended"].clone()).unwrap_or_default())
+}
+
 /// A reviewer of `session` ended `suspect`: the session is marked so now, and the permission
 /// window closes for every conversation.
 pub fn flag_session(socket: &Path, session: &str) -> bool {
