@@ -12,6 +12,8 @@ pub enum Key {
     Char(char),
     Ctrl(char),
     Alt(KeyCode),
+    /// Shift and a key that is not text (Shift-Enter), where the terminal tells them apart.
+    Shift(KeyCode),
     /// Ctrl and a key that is not a letter (Ctrl-←, Ctrl-Home).
     CtrlCode(KeyCode),
     Code(KeyCode),
@@ -21,21 +23,28 @@ impl Key {
     pub fn matches(self, k: &KeyEvent) -> bool {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match self {
             Self::Char(c) => k.code == KeyCode::Char(c) && !ctrl && !alt,
             Self::Ctrl(c) => {
                 ctrl && matches!(k.code, KeyCode::Char(x) if x.eq_ignore_ascii_case(&c))
             }
             Self::Alt(code) => alt && !ctrl && k.code == code,
+            Self::Shift(code) => shift && !ctrl && !alt && k.code == code,
             Self::CtrlCode(code) => ctrl && !alt && k.code == code,
-            Self::Code(code) => k.code == code && !ctrl && !alt,
+            // Shift+Enter is a key of its own (a new line), never Enter; elsewhere Shift is
+            // not looked at (most terminals do not report it).
+            Self::Code(code) => {
+                let shift_enter = shift && code == KeyCode::Enter;
+                k.code == code && !ctrl && !alt && !shift_enter
+            }
         }
     }
 }
 
 /// The key the person pressed, or `None` for what is not one: a release, or a modifier or lock
 /// key alone. A terminal left in the kitty protocol's "report all keys" mode (by another program;
-/// the TUI asks for the legacy mode, but not every terminal listens) sends those, and sends
+/// the TUI asks only to tell keys apart, but not every terminal listens) sends those, and sends
 /// Shift+a as `a` with SHIFT: a shifted ASCII lowercase letter is its capital here. Shifted
 /// symbols are not guessed: they depend on the layout.
 pub fn person_key(mut k: KeyEvent) -> Option<KeyEvent> {
@@ -135,7 +144,7 @@ const fn b(
     }
 }
 
-use Key::{Alt, Char, Code, Ctrl, CtrlCode};
+use Key::{Alt, Char, Code, Ctrl, CtrlCode, Shift};
 
 const CTRL_F: Key = Ctrl('f');
 const CTRL_B: Key = Ctrl('b');
@@ -246,7 +255,7 @@ const NEW_RUN: &[Bind] = &[
     ),
     b(&[ENTER], Act::Open, "Enter", "launch", true),
     b(
-        &[Alt(KeyCode::Enter), Ctrl('j')],
+        &[Shift(KeyCode::Enter), Alt(KeyCode::Enter), Ctrl('j')],
         Act::Newline,
         "Alt-Enter",
         "new line",
@@ -750,7 +759,7 @@ macro_rules! chat_keys {
     () => {
         [
             b(
-                &[Alt(KeyCode::Enter), Ctrl('j')],
+                &[Shift(KeyCode::Enter), Alt(KeyCode::Enter), Ctrl('j')],
                 Act::Newline,
                 "Alt-Enter",
                 "new line",
@@ -1010,6 +1019,18 @@ mod tests {
     }
 
     #[test]
+    fn shift_enter_is_a_new_line_where_text_takes_one_and_enter_stays_enter() {
+        let shifted = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        let plain = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        for ctx in [Ctx::Chat, Ctx::ChatRun, Ctx::NewRun] {
+            assert_eq!(lookup(ctx, &shifted), Some(Act::Newline), "{ctx:?}");
+            assert_eq!(lookup(ctx, &plain), Some(Act::Open), "{ctx:?}");
+        }
+        // Elsewhere Shift+Enter is not Enter either: it does nothing rather than open or launch.
+        assert!(!ENTER.matches(&shifted) && ENTER.matches(&plain));
+    }
+
+    #[test]
     fn no_key_is_bound_twice_on_the_same_screen() {
         for ctx in ALL {
             let mut seen: BTreeMap<String, (&str, Act)> = BTreeMap::new();
@@ -1131,6 +1152,7 @@ mod tests {
             Key::Char(c) => c.to_string(),
             Key::Ctrl(c) => format!("Ctrl-{}", c.to_ascii_uppercase()),
             Key::Alt(c) => format!("Alt-{}", code(c)),
+            Key::Shift(c) => format!("Shift-{}", code(c)),
             Key::CtrlCode(c) => format!("Ctrl-{}", code(c)),
             Key::Code(c) => code(c),
         }

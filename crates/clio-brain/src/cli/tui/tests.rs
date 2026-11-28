@@ -2126,10 +2126,11 @@ fn ctrl_c_twice_always_quits_and_so_does_quit() {
     }
 }
 
-// The terminal is put in the keyboard's legacy mode while Clio runs (on the screen it was on
-// and on the alternate one), and both are popped when it is given back; modifyOtherKeys is off.
+// The terminal is asked to tell keys apart while Clio runs (kitty's protocol, its first flag
+// alone: Shift+Enter is not Enter, and text still arrives as text), on the screen it was on and
+// on the alternate one, and both are popped when it is given back; modifyOtherKeys is off.
 #[test]
-fn taking_the_terminal_asks_for_legacy_keys_and_giving_it_back_pops_them() {
+fn taking_the_terminal_asks_to_tell_keys_apart_and_giving_it_back_pops_that() {
     let (mut on, mut off) = (Vec::new(), Vec::new());
     super::take(&mut on, false).unwrap();
     super::give_back(&mut off).unwrap();
@@ -2141,8 +2142,8 @@ fn taking_the_terminal_asks_for_legacy_keys_and_giving_it_back_pops_them() {
     // xterm's modifyOtherKeys off, once, and nothing about it at exit.
     assert_eq!(on.matches("\x1b[>4;0m").count(), 1, "{on:?}");
     assert!(!off.contains("\x1b[>4"), "{off:?}");
-    assert_eq!(on.matches("\x1b[>0u").count(), 2, "{on:?}");
-    assert!(on.find("\x1b[>0u").unwrap() < alt && on.rfind("\x1b[>0u").unwrap() > alt);
+    assert_eq!(on.matches("\x1b[>1u").count(), 2, "{on:?}");
+    assert!(on.find("\x1b[>1u").unwrap() < alt && on.rfind("\x1b[>1u").unwrap() > alt);
     assert!(!on.contains("\x1b[?1000h"), "no mouse unless asked: {on:?}");
     let alt = off.find("\x1b[?1049l").unwrap();
     assert_eq!(off.matches("\x1b[<1u").count(), 2, "{off:?}");

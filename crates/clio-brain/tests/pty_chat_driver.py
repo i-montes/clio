@@ -307,6 +307,19 @@ elif scenario == "one_turn":
     send(fd, CTRL_C)
     out["code"] = wait_exit(fd, pid)
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "shift_enter":
+    # A terminal that tells keys apart sends Shift+Enter as `CSI 13;2u`: a new line, not a send.
+    out["opened"] = open_new_chat(fd)
+    type_text(fd, "uno")
+    send(fd, b"\x1b[13;2u")
+    type_text(fd, "dos")
+    out["two_lines"] = wait_screen(fd, "dos", 10)
+    send(fd, ENTER)
+    out["answered"] = wait_screen(fd, cfg["answer"], 60) and idle(fd)
+    if not out["answered"]:
+        out["screen"] = screen()
+    send(fd, CTRL_C)
+    out["code"] = wait_exit(fd, pid)
 elif scenario == "reopen_turn":
     # Reopen the session listed as cfg "row" (the first after "new session") for one more turn.
     out["selector"] = open_drawer(fd)

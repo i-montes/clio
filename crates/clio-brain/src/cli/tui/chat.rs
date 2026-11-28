@@ -2188,6 +2188,23 @@ mod tests {
         assert!(c.items.is_empty());
     }
 
+    // A terminal that tells keys apart (kitty's protocol) says Shift+Enter is not Enter.
+    #[test]
+    fn shift_enter_adds_a_line_and_sends_nothing() {
+        let (app, cmds) = press(
+            typed(open_chat(), "hola"),
+            KeyCode::Enter,
+            KeyModifiers::SHIFT,
+        );
+        assert!(cmds.is_empty() && !app.chat.running, "{cmds:?}");
+        assert_eq!(app.chat.input, "hola\n");
+        let (_, cmds) = press(typed(app, "y más"), KeyCode::Enter, KeyModifiers::NONE);
+        assert!(
+            matches!(&cmds[..], [Cmd::ChatSend { text, .. }] if text == "hola\ny más"),
+            "{cmds:?}"
+        );
+    }
+
     #[test]
     fn enter_sends_then_steers_esc_aborts_then_leaves_and_ctrl_c_quits() {
         let none = KeyModifiers::NONE;
