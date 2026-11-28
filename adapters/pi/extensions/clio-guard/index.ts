@@ -391,6 +391,8 @@ export default function clioGuard(pi: ExtensionAPI) {
 		...bash,
 		...(HOST
 			? {
+					// Pi's own description ends offering its `timeout`: here the model is told `max_seconds` only.
+					description: bash.description.replace(" Optionally provide a timeout in seconds.", ""),
 					parameters: {
 						...bash.parameters,
 						properties: { ...hostBashProperties, max_seconds: HOST_MAX_SECONDS, network: NETWORK, ...(REVIEW || WRITER ? {} : { background: BACKGROUND }) },

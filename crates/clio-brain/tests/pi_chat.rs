@@ -597,7 +597,7 @@ fn host_bash_obeys_max_seconds_and_a_timeout_that_arrives_limits_nothing() {
         call(json!({"command": "sleep 2; echo cero > cero.txt", "max_seconds": 0})),
         {"text": "listo", "usage": [100, 5]},
     ]);
-    let w = World::new(&script.to_string());
+    let w = World::new_with(&script.to_string(), &["--log-body"]);
     let o = w
         .clio(&["run", "--harness", "pi", "--host", "prueba los límites"])
         .output()
@@ -631,6 +631,21 @@ fn host_bash_obeys_max_seconds_and_a_timeout_that_arrives_limits_nothing() {
     );
     assert!(!has("medio.txt"), "a fraction rounds up to 1 s: {out}");
     assert!(has("cero.txt"), "0 is no limit: {out}");
+    // What the model is told about bash: `max_seconds`, and `timeout` nowhere (not in Pi's own
+    // description either), or it would send the one that limits nothing.
+    let reqs = w._provider.requests();
+    let bash = reqs[0]["body"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| &t["function"])
+        .find(|f| f["name"] == "bash")
+        .unwrap();
+    assert!(
+        bash["parameters"]["properties"]["max_seconds"].is_object(),
+        "{bash}"
+    );
+    assert!(!bash.to_string().contains("timeout"), "{bash}");
 }
 
 // Host mode: `clio run` asks nobody. What the list sets aside does not run, the run goes on, and
