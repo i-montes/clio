@@ -170,3 +170,28 @@ test('serve: a 401 in the middle of an answer is a failed call, not the unauthor
   assert.equal(next.error.code, -32001);
   assert.equal(await b.exited, 41);
 });
+
+test('serve: behind a same-host redirect, a refused token is still the unauthorized answer', T, async (t) => {
+  const s = await server(t, { era: 'modern', gate: 'key', moved: true });
+  const b = serveBridge({ url: s.url, auth: { kind: 'bearer', token: KEY } });
+  t.after(() => b.kill());
+  await b.initialize();
+  const list = await b.request('tools/list', {});
+  assert.ok(list.result, JSON.stringify(list));
+  s.refuse.all = true;
+  const next = await b.request('tools/call', { name: 'echo', arguments: { text: 'two' } });
+  assert.equal(next.error?.code, -32001, JSON.stringify(next));
+  assert.equal(await b.exited, 41);
+});
+
+test('serve: a stream refused beside a call whose request got no answer is not the unauthorized answer', T, async (t) => {
+  const s = await server(t, { era: 'legacy', streamRefused: true, dropCalls: true });
+  const b = serveBridge({ url: s.url, auth: { kind: 'none' } });
+  t.after(() => b.kill());
+  await b.initialize();
+  // The call is the bridge's first use of the server: it connects, and the stream opens, then.
+  const call = await b.request('tools/call', { name: 'echo', arguments: { text: 'once' } });
+  assert.ok(s.hits.gets > 0, 'a stream was opened beside the calls');
+  assert.ok(call.error, JSON.stringify(call));
+  assert.notEqual(call.error.code, -32001);
+});

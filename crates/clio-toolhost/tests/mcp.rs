@@ -65,7 +65,7 @@ struct Port {
     /// The addresses the bridge's `look` was asked about.
     looks: Mutex<Vec<String>>,
     /// Each renewal of a sign-in asked for: the server, and the marker its refused copy started with.
-    refreshes: Mutex<Vec<(String, String)>>,
+    refreshes: Mutex<Vec<(String, u64)>>,
     /// A renewal is refused: the server then waits for the person's sign-in, as the person's
     /// `clio` leaves it.
     refuse: Mutex<bool>,
@@ -116,7 +116,9 @@ impl McpPort for Port {
             .arg(mode_of(name))
             .env(
                 "FAKE_RENEWED",
-                mcp::load_state(&self.root, name).map_or(String::new(), |s| s.tree),
+                mcp::load_state(&self.root, name)
+                    .filter(|s| s.credential > 0)
+                    .map_or(String::new(), |s| s.credential.to_string()),
             )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -133,11 +135,11 @@ impl McpPort for Port {
             input: format!("{KEY}\0").into_bytes(),
         })
     }
-    fn refresh(&self, name: &str, since: &str) -> Result<(), String> {
+    fn refresh(&self, name: &str, since: u64) -> Result<(), String> {
         self.refreshes
             .lock()
             .unwrap()
-            .push((name.to_owned(), since.to_owned()));
+            .push((name.to_owned(), since));
         if *self.refuse.lock().unwrap() {
             let p = self.root.join(format!("records/{name}.json"));
             let mut r: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
@@ -149,7 +151,7 @@ impl McpPort for Port {
         // A new credential stored: the server's marker moves.
         let _l = mcp::lock_root(&self.root)?;
         let mut st = mcp::load_state(&self.root, name).unwrap();
-        st.tree.push('r');
+        st.credential += 1;
         mcp::save_state(&self.root, &st)
     }
 }
@@ -307,6 +309,7 @@ fn install(e: &Env, name: &str, on: bool, confirmed: bool, seconds: u64) {
         lock: String::new(),
         confirmed,
         tools: confirmed_tools(),
+        credential: 0,
     };
     let _l = mcp::lock_root(&e.root).unwrap();
     mcp::save_state(&e.root, &st).unwrap();
@@ -1455,6 +1458,7 @@ fn install_catalog(e: &Env, off: &str) {
         lock: String::new(),
         confirmed: true,
         tools: vec![tool("tavily_search", "Search the web.", true)],
+        credential: 0,
     };
     let _l = mcp::lock_root(&e.root).unwrap();
     mcp::save_state(&e.root, &st).unwrap();
@@ -2136,6 +2140,7 @@ fn remote_on(e: &Env, name: &str) {
         lock: String::new(),
         confirmed: true,
         tools: confirmed_tools(),
+        credential: 0,
     };
     let _l = mcp::lock_root(&e.root).unwrap();
     mcp::save_state(&e.root, &st).unwrap();
@@ -2152,7 +2157,7 @@ fn echo(e: &Env, server: &str, c: &str) -> Response {
     )
 }
 
-fn refreshes(e: &Env) -> Vec<(String, String)> {
+fn refreshes(e: &Env) -> Vec<(String, u64)> {
     e.port.refreshes.lock().unwrap().clone()
 }
 
@@ -2171,7 +2176,7 @@ fn an_expired_token_is_renewed_once_and_the_call_repeated() {
     remote_on(&e, "expired");
     let r = echo(&e, "expired", "c1");
     assert!(r.ok && r.content.contains("echo: hi"), "{r:?}");
-    assert_eq!(refreshes(&e), [("expired".to_owned(), String::new())]);
+    assert_eq!(refreshes(&e), [("expired".to_owned(), 0)]);
     assert_eq!(starts(&e), 2, "one start, one restart");
     let r = echo(&e, "expired", "c2");
     assert!(r.ok, "{r:?}");
@@ -2180,7 +2185,7 @@ fn an_expired_token_is_renewed_once_and_the_call_repeated() {
     remote_on(&e, "expired-list");
     let r = echo(&e, "expired-list", "c3");
     assert!(r.ok && r.content.contains("echo: hi"), "{r:?}");
-    assert_eq!(refreshes(&e)[1], ("expired-list".to_owned(), String::new()));
+    assert_eq!(refreshes(&e)[1], ("expired-list".to_owned(), 0));
     assert_eq!(starts(&e), 4);
     let logs = std::fs::read_to_string(e.root.join("logs/expired.json")).unwrap();
     assert!(!logs.contains(KEY), "{logs}");
@@ -2288,6 +2293,58 @@ fn only_the_bridges_refusal_of_a_remote_servers_first_request_is_renewed() {
     assert_eq!((refreshes(&e).len(), starts(&e)), (0, 2));
 }
 
+// S-70: a local server's state file is what it was before remote servers' credential marker
+// (Ruling M), byte for byte; a remote server's carries the marker once it moved.
+#[test]
+fn a_local_servers_state_file_is_what_it_was_before_the_credential_marker() {
+    let Some(e) = env() else { return };
+    install(&e, "time", true, true, 60);
+    // `State` as it was, field for field.
+    #[derive(serde::Serialize)]
+    struct Before<'a> {
+        name: &'a str,
+        package: &'a str,
+        version: &'a str,
+        entry: &'a str,
+        tree: &'a str,
+        integrity: &'a str,
+        packages: usize,
+        lock: &'a str,
+        confirmed: bool,
+        tools: &'a [Tool],
+    }
+    let st = mcp::load_state(&e.root, "time").unwrap();
+    let before = Before {
+        name: &st.name,
+        package: &st.package,
+        version: &st.version,
+        entry: &st.entry,
+        tree: &st.tree,
+        integrity: &st.integrity,
+        packages: st.packages,
+        lock: &st.lock,
+        confirmed: st.confirmed,
+        tools: &st.tools,
+    };
+    let file = std::fs::read_to_string(e.root.join("state/time.json")).unwrap();
+    assert_eq!(file, serde_json::to_string_pretty(&before).unwrap());
+    remote_on(&e, "remote");
+    assert!(
+        !std::fs::read_to_string(e.root.join("state/remote.json"))
+            .unwrap()
+            .contains("credential")
+    );
+    {
+        let _l = mcp::lock_root(&e.root).unwrap();
+        let mut st = mcp::load_state(&e.root, "remote").unwrap();
+        st.credential = 2;
+        mcp::save_state(&e.root, &st).unwrap();
+    }
+    let file = std::fs::read_to_string(e.root.join("state/remote.json")).unwrap();
+    assert!(file.ends_with("  ],\n  \"credential\": 2\n}"), "{file}");
+    assert_eq!(mcp::load_state(&e.root, "remote").unwrap().credential, 2);
+}
+
 // S-70 (Ruling M): a new credential stored for a remote server (a sign-in again, a new key, a
 // renewal by another `clio`) moves its marker, and a copy running in the pool starts again before
 // the next call, with nothing renewed.
@@ -2301,7 +2358,7 @@ fn a_new_credential_reaches_a_copy_already_running() {
     {
         let _l = mcp::lock_root(&e.root).unwrap();
         let mut st = mcp::load_state(&e.root, "time").unwrap();
-        st.tree = "1".into();
+        st.credential = 1;
         mcp::save_state(&e.root, &st).unwrap();
     }
     assert!(echo(&e, "time", "c3").ok);

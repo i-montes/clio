@@ -492,6 +492,7 @@ impl Port {
             // a later change is measured against (a changed one asks again).
             confirmed: true,
             tools: vec![],
+            credential: 0,
         };
         // The probe: no secrets, no network, an empty home of its own (never the data of a
         // version before it); only `initialize` and `tools/list`.
@@ -863,7 +864,7 @@ impl McpPort for Port {
         super::mcp_look::look(self, name, url)
     }
 
-    fn refresh(&self, name: &str, since: &str) -> Result<(), String> {
+    fn refresh(&self, name: &str, since: u64) -> Result<(), String> {
         super::mcp_login::refresh(self, name, since)
     }
 
@@ -2831,6 +2832,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             lock: String::new(),
             confirmed: false,
             tools: m::first_modes(seen, &[]),
+            credential: 0,
         };
         {
             let _l = m::lock_root(&root).unwrap();

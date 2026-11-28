@@ -71,7 +71,7 @@ const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'host']);
 async function toWeb(req, origin) {
   const headers = Object.entries(req.headers).filter(([k]) => !HOP.has(k));
   const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
-  return new Request(origin + req.url, { method: req.method, headers, body: hasBody ? await body(req) : undefined });
+  return new Request(origin + req.url, { method: req.method, headers, body: hasBody ? (req.clioBody ?? (await body(req))) : undefined });
 }
 
 async function fromWeb(res, response) {
@@ -110,14 +110,15 @@ class SseTransport {
  * parameter) or `oauth` (a token issued by `as`). `moved` serves the endpoint one slash further
  * and redirects (307) the address to it; `bigList` adds a tool whose description is 2 MiB.
  * `hits` counts the requests it got. `refuse.all = true` answers every request after it 401 (the
- * key, or every token, expired).
+ * key, or every token, expired). `streamRefused` answers every GET (a stream beside the calls)
+ * 401, and `dropCalls` drops a `tools/call`'s connection without answering; `gets` counts the GETs.
  */
-export async function startMcp({ era, gate = 'open', as, moved = false, bigList = false }) {
+export async function startMcp({ era, gate = 'open', as, moved = false, bigList = false, streamRefused = false, dropCalls = false }) {
   const refuse = { all: false };
   const factory = () => tools({ bigList, refuse });
   const modern = createMcpHandler(factory, { legacy: 'reject' });
   const legacy = legacyStatelessFallback(factory);
-  const hits = { count: 0 };
+  const hits = { count: 0, gets: 0 };
   const sessions = new Map();
   const path = era === 'sse' ? '/sse' : '/mcp';
   let origin;
@@ -131,6 +132,12 @@ export async function startMcp({ era, gate = 'open', as, moved = false, bigList 
   const s = await listen(async (req, res) => {
     hits.count++;
     const url = new URL(req.url, origin);
+    if (req.method === 'GET') hits.gets++;
+    if (streamRefused && req.method === 'GET') return json(res, 401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer' });
+    if (dropCalls && req.method === 'POST') {
+      req.clioBody = await body(req);
+      if (req.clioBody.includes('"tools/call"')) return req.socket.destroy();
+    }
     if (moved && url.pathname === path) {
       res.writeHead(307, { location: `${path}/${url.search}` }).end();
       return;

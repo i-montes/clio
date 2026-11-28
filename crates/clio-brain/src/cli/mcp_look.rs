@@ -417,6 +417,7 @@ pub fn install(port: &Port, mf: &Manifest, manifest: &str) -> Result<String, Str
         lock: String::new(),
         confirmed: true,
         tools: m::first_modes(tools, &[]),
+        credential: 0,
     };
     {
         let _l = m::lock_root(&root)?;
@@ -540,7 +541,7 @@ pub(super) fn turn_on(port: &Port, mf: &Manifest, failed: &str) -> Option<String
             let _l = m::lock_root(&root)?;
             let mut st = m::load_state(&root, name).ok_or("its state does not read")?;
             st.tools = m::first_modes(tools, &[]);
-            st.tree = next_mark(&st.tree);
+            st.credential += 1;
             m::save_state(&root, &st)?;
         }
         set_on_by(d, name, true, "")
@@ -561,24 +562,17 @@ pub(super) fn turn_on(port: &Port, mf: &Manifest, failed: &str) -> Option<String
     }
 }
 
-/// A remote server's credential marker (Ruling M): its state's `tree`, which holds nothing else
-/// for a server with nothing installed, moved at each new credential stored (a sign-in, a key, a
-/// renewal); the pool starts a copy again when it moved since the copy started, and a renewal
-/// knows by it that another one came first.
-pub(super) fn mark(root: &Path, name: &str) -> String {
-    m::load_state(root, name)
-        .map(|s| s.tree)
-        .unwrap_or_default()
-}
-
-fn next_mark(mark: &str) -> String {
-    (mark.parse::<u64>().unwrap_or(0) + 1).to_string()
+/// A remote server's credential marker (Ruling M, `State::credential`), moved at each new
+/// credential stored (a sign-in, a key, a renewal, a sign-out): the pool starts a copy again when
+/// it moved since the copy started, and a renewal knows by it that another one came first.
+pub(super) fn mark(root: &Path, name: &str) -> u64 {
+    m::load_state(root, name).map_or(0, |s| s.credential)
 }
 
 /// A new credential of remote server `name` is in the vault (or none is): its marker moves.
 pub(super) fn credential_changed(root: &Path, name: &str) -> Result<(), String> {
     let _l = m::lock_root(root)?;
     let mut st = m::load_state(root, name).ok_or("its state does not read")?;
-    st.tree = next_mark(&st.tree);
+    st.credential += 1;
     m::save_state(root, &st)
 }

@@ -193,9 +193,7 @@ pub struct State {
     pub version: String,
     /// The file `node` starts, relative to the installed folder.
     pub entry: String,
-    /// The installed tree's digest: checked before each start. A remote server has nothing
-    /// installed: there it is its credential's marker, moved by the person's `clio` at each new
-    /// credential stored, so a copy started with an older one is started again (Ruling M).
+    /// The installed tree's digest: checked before each start.
     pub tree: String,
     /// The tarball's integrity, as the registry gave it and the lockfile recorded it.
     pub integrity: String,
@@ -208,6 +206,15 @@ pub struct State {
     /// The person confirmed the tool list: only then can it be turned on.
     pub confirmed: bool,
     pub tools: Vec<Tool>,
+    /// A remote server's credential marker: moved by the person's `clio` at each new credential
+    /// stored (a sign-in, a key, a renewal, a sign-out), so a copy started with an older one is
+    /// started again (Ruling M). A local server's is 0, and not written.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub credential: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One line of a server's log (`<mcp>/logs/<name>.json`): never arguments, never results.
@@ -248,11 +255,11 @@ pub trait McpPort: Send + Sync {
     /// and whose installed files are as they were (else it is turned off, with a notice).
     fn start(&self, name: &str) -> Result<Proc, String>;
     /// Remote server `name`'s server refused the credential its copy started with (`since`: the
-    /// marker of its state then, `State::tree`): its sign-in renewed (the bridge's `token` with
+    /// marker of its state then, `State::credential`): its sign-in renewed (the bridge's `token` with
     /// the refresh token, one renewal at a time across the machine), unless another one renewed
     /// it meanwhile. `Err` in fixed words: not now, or never (it then waits for the person's
     /// sign-in or key, the person told).
-    fn refresh(&self, name: &str, since: &str) -> Result<(), String>;
+    fn refresh(&self, name: &str, since: u64) -> Result<(), String>;
 }
 
 /// A package name by npm's rules, narrowed: `name` or `@scope/name`, each part lowercase letters,
@@ -1275,12 +1282,14 @@ fn tool_of(t: &Value) -> Option<Tool> {
 }
 
 /// A started server, and what it was started as: when its record's version, its installed
-/// version or its tree's digest is no longer this, or it is off, it is stopped.
+/// version, its tree's digest or its credential's marker is no longer this, or it is off, it is
+/// stopped.
 pub(crate) struct Entry {
     server: Server,
     current: u64,
     version: String,
     tree: String,
+    credential: u64,
 }
 
 /// One server's place in the pool: a call holds it (never the whole pool) while it starts or
@@ -1295,21 +1304,22 @@ pub(crate) struct Pool {
     proposals: Mutex<HashMap<String, Vec<Instant>>>,
 }
 
-/// What `name` would start as now: its record's version, the installed version and digest, if it
-/// is on.
-fn started_as(root: &Path, name: &str) -> Option<(u64, String, String)> {
+/// What `name` would start as now: its record's version, the installed version and digest, and
+/// its credential's marker, if it is on.
+fn started_as(root: &Path, name: &str) -> Option<(u64, String, String, u64)> {
     if !is_on(root, name) {
         return None;
     }
     let current = record(root, name)?["current"].as_u64()?;
     let st = load_state(root, name)?;
-    Some((current, st.version, st.tree))
+    Some((current, st.version, st.tree, st.credential))
 }
 
 fn still_fresh(root: &Path, name: &str, e: &Entry) -> bool {
     e.server.last_use.elapsed() < IDLE
-        && started_as(root, name)
-            .is_some_and(|(c, v, t)| c == e.current && v == e.version && t == e.tree)
+        && started_as(root, name).is_some_and(|(c, v, t, k)| {
+            c == e.current && v == e.version && t == e.tree && k == e.credential
+        })
 }
 
 /// Stops the servers that sat idle or are no longer what they were started as (off, not
@@ -1796,7 +1806,10 @@ impl ToolHost {
     /// is no longer what it was started as is stopped first. The wait for the server, its start
     /// and the call share the call's time limit; no other server waits for it. The text: what it
     /// answered, or why it failed (a crashed or hung server is killed). A remote server that
-    /// refused its credential (Clio's bridge says so) is renewed and asked once more, once.
+    /// refused its credential (Clio's bridge says so) has its sign-in renewed (up to the renewal
+    /// lock's wait, 90 s, and a `token` start's 60 s, past the call's limit) and the call runs once
+    /// more on a new copy, in a time limit of its own: such a call can last about twice its limit
+    /// and those.
     pub(crate) fn mcp_run(&self, server: &str, tool: &str, arguments: &Value) -> (bool, String) {
         let Some(port) = self.mcp.as_ref() else {
             return (false, "no MCP servers here".into());
@@ -1829,14 +1842,14 @@ impl ToolHost {
             }
         };
         let remote = current_manifest(&root, server).is_some_and(|m| m.remote.is_some());
-        let refused = match self.mcp_try(&mut held, server, tool, arguments, (until, remote)) {
+        let since = match self.mcp_try(&mut held, server, tool, arguments, (until, remote)) {
             Ok(done) => return done,
             Err(since) => since,
         };
         // Clio's bridge says the remote server refused its credential before anything of the
         // call ran: the sign-in is renewed once, and the same call runs once more on a copy started
         // with the new credential (a copy has it only from its start), in a time of its own.
-        if let Err(why) = port.refresh(server, &refused) {
+        if let Err(why) = port.refresh(server, since) {
             return (
                 false,
                 record(&root, server)
@@ -1863,8 +1876,8 @@ impl ToolHost {
 
     /// One try of `mcp_run` on the copy `held` (started here when there is none), by `until`.
     /// `Err`: the copy of a `remote` server got Clio's bridge's unauthorized answer, at its start
-    /// or to the call; the marker it started with (`State::tree`). A local server's is a failure
-    /// as any other.
+    /// or to the call; the credential's marker it started with. A local server's is a failure as
+    /// any other.
     fn mcp_try(
         &self,
         held: &mut Option<Entry>,
@@ -1872,7 +1885,7 @@ impl ToolHost {
         tool: &str,
         arguments: &Value,
         (until, remote): (Instant, bool),
-    ) -> Result<(bool, String), String> {
+    ) -> Result<(bool, String), u64> {
         let Some(port) = self.mcp.as_ref() else {
             return Ok((false, "no MCP servers here".into()));
         };
@@ -1885,7 +1898,7 @@ impl ToolHost {
             log_event(&root, server, "stop", "ok", "no longer what was started");
         }
         if held.is_none() {
-            let Some((current, version, tree)) = started_as(&root, server) else {
+            let Some((current, version, tree, credential)) = started_as(&root, server) else {
                 return Ok((false, format!("the server «{server}» is not on")));
             };
             let left = until.saturating_duration_since(Instant::now());
@@ -1898,7 +1911,7 @@ impl ToolHost {
                 Err((e, refused)) => {
                     log_event(&root, server, "start", "failed", &e);
                     if refused && remote {
-                        return Err(tree);
+                        return Err(credential);
                     }
                     return Ok((false, format!("the server «{server}» did not start: {e}")));
                 }
@@ -1933,6 +1946,7 @@ impl ToolHost {
                 current,
                 version,
                 tree,
+                credential,
             });
             if changed
                 && load_state(&root, server)
@@ -1968,7 +1982,7 @@ impl ToolHost {
             }
             Err(err) => {
                 let tail = e.server.stderr_tail();
-                let since = (e.server.refused && remote).then(|| e.tree.clone());
+                let since = (e.server.refused && remote).then_some(e.credential);
                 *held = None;
                 log_event(&root, server, &format!("call {tool}"), "failed", &err);
                 if let Some(since) = since {

@@ -1399,6 +1399,7 @@ fn mcp_confirm_lists_every_tool_waits_in_line_and_keeps_the_timing_rule() {
         lock: String::new(),
         confirmed: false,
         tools: clio_toolhost::mcp::first_modes(tools, &[]),
+        credential: 0,
     };
     {
         let _l = clio_toolhost::mcp::lock_root(&root).unwrap();

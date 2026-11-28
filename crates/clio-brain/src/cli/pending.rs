@@ -1601,6 +1601,7 @@ mod tests {
             lock: String::new(),
             confirmed: true,
             tools: vec![],
+            credential: 0,
         };
         {
             let _l = clio_toolhost::mcp::lock_root(&root).unwrap();

@@ -109,8 +109,10 @@ function firstLine() {
 // A fetch that notes a 401 (and keeps it) and a redirect out of the request's origin. The SDK's
 // default redirect policy follows a redirect only within the origin, with the same headers, and
 // hands any other back unfollowed: so a credential never leaves for another host. For `serve`,
-// `first` follows a call's own first request (a POST, never a stream opened beside it): `waiting`,
-// `sent`, then `ran` once the server answered it with anything but 401.
+// `first` follows a call: unset while connecting (any 401 then is `refused`: nothing of the call
+// ran), then `waiting` for the call's own first request (a POST, never a stream opened beside it;
+// a same-origin redirect of it hands the mark to the redirected one), `sent`, and `refused` when
+// that request's answer is 401, `ran` when it is anything else.
 function watched() {
   const seen = { challenge: undefined, elsewhere: false, first: undefined };
   seen.fetch = async (u, init) => {
@@ -119,8 +121,10 @@ function watched() {
     if (first) seen.first = 'sent';
     const res = await fetch(u, init);
     const to = res.status >= 300 && res.status < 400 && res.headers.get('location');
-    if (res.status === 401) seen.challenge = res;
-    else if (first) seen.first = 'ran';
+    if (res.status === 401) {
+      seen.challenge = res;
+      if (first || seen.first === undefined) seen.first = 'refused';
+    } else if (first) seen.first = to ? 'waiting' : 'ran';
     if (to && new URL(to, String(u)).origin !== new URL(String(u)).origin) seen.elsewhere = true;
     return res;
   };
@@ -316,9 +320,10 @@ async function serve({ url, auth: a, timeout_ms: timeout = TIMEOUT_MS }) {
       return await use(client);
     } catch (e) {
       // A 401 while connecting or to the call's own first request: nothing of the call ran, and
-      // the pool may renew the credential and ask again. One later in the answer is a failure.
-      if (seen.challenge && seen.first !== 'ran') throw new ProtocolError(-32001, 'clio-bridge: unauthorized');
-      if (seen.challenge) throw new Error('clio-bridge: the server refused the credential in the middle of the answer');
+      // the pool may renew the credential and ask again. One later in the answer is a failure, and
+      // so is a refused stream beside a request that got no answer (it may have run).
+      if (seen.first === 'refused') throw new ProtocolError(-32001, 'clio-bridge: unauthorized');
+      if (seen.challenge && seen.first === 'ran') throw new Error('clio-bridge: the server refused the credential in the middle of the answer');
       if (seen.elsewhere) throw new Error(`clio-bridge: ${ELSEWHERE}`);
       // Scrubbed before it is cut, so no credential is left half in the text.
       throw new Error(scrub(e.message).slice(0, 4096));

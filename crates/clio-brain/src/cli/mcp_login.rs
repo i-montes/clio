@@ -606,7 +606,7 @@ const RENEWAL_WAIT: Duration = Duration::from_secs(super::mcp_look::LOOK_SECS + 
 /// person's sign-in (`needs sign-in`: the turn's note tells them); a fixed key has nothing to
 /// renew and waits for the person's (`KEY_FAILED`). The authorization server's words go to the
 /// server's log only, struck and cleaned. `Err`: Clio's words.
-pub fn refresh(port: &Port, name: &str, since: &str) -> Res<()> {
+pub fn refresh(port: &Port, name: &str, since: u64) -> Res<()> {
     let (d, root) = (&port.dirs, root(&port.dirs));
     let mf = m::current_manifest(&root, name)
         .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
@@ -615,7 +615,7 @@ pub fn refresh(port: &Port, name: &str, since: &str) -> Res<()> {
         .as_ref()
         .map(|r| r.auth.clone())
         .ok_or("it is not a remote server: it has no sign-in")?;
-    let _lock = renewal_lock(&root, name)?;
+    let _lock = renewal_lock(&root, name).map_err(|e| not_now(&root, name, &e))?;
     if super::mcp_look::mark(&root, name) != since {
         return Ok(());
     }
@@ -666,9 +666,12 @@ fn renew(port: &Port, mf: &Manifest) -> Res<()> {
         .ok_or(NOT_APPROVED)?;
     let token_host = host_of(&token_net).to_owned();
     let server_host = host_of(mf.network.first().ok_or(NOT_APPROVED)?).to_owned();
+    let root = root(d);
     let signed_out = |why: &str| Err(waits(d, name, remote::NEEDS_SIGN_IN, why));
-    let kept =
-        |what: &str| super::vault::value(d, &remote::vault_name(name, what), "mcp", &token_host);
+    let kept = |what: &str| {
+        super::vault::value(d, &remote::vault_name(name, what), "mcp", &token_host)
+            .map_err(|e| not_now(&root, name, &e))
+    };
     let Some(refresh) = kept("refresh")? else {
         return signed_out("no refresh token is kept");
     };
@@ -685,9 +688,7 @@ fn renew(port: &Port, mf: &Manifest) -> Res<()> {
         Ok(t) => t,
         // Not reached, or no answer: the sign-in may be good still, and the next call tries again.
         Err((kind, _)) if matches!(kind.as_str(), "" | "timeout" | "unreachable") => {
-            return Err(format!(
-                "Clio could not renew its sign-in at {token_host} now (/mcp logs {name} says why)"
-            ));
+            return Err(not_now(&root, name, "the token endpoint did not answer"));
         }
         Err(_) => return signed_out("its sign-in could not be renewed"),
     };
@@ -715,9 +716,16 @@ fn renew(port: &Port, mf: &Manifest) -> Res<()> {
     if let Err(e) = stored {
         return signed_out(&format!("the vault did not keep the renewed sign-in: {e}"));
     }
-    super::mcp_look::credential_changed(&root(d), name)?;
-    m::log_event(&root(d), name, "refresh", "ok", "");
+    super::mcp_look::credential_changed(&root, name).map_err(|e| not_now(&root, name, &e))?;
+    m::log_event(&root, name, "refresh", "ok", "");
     Ok(())
+}
+
+/// A renewal that could not be done now (the vault, the lock's file, the state, the network):
+/// `detail` to the server's log, cleaned; Clio's fixed words to the caller (the model reads them).
+fn not_now(root: &Path, name: &str, detail: &str) -> String {
+    m::log_event(root, name, "refresh", "failed", &sanitize::line(detail));
+    format!("Clio could not renew the sign-in of «{name}» now (/mcp logs {name} says why)")
 }
 
 /// Remote server `name` waits for the person (`off`: `needs sign-in`, or its key refused): turned
@@ -1692,8 +1700,8 @@ mod tests {
         s.iter().map(|s| s.mode.as_str()).collect()
     }
 
-    fn mark(e: &Env, name: &str) -> String {
-        m::load_state(&e.root(), name).unwrap().tree
+    fn mark(e: &Env, name: &str) -> u64 {
+        m::load_state(&e.root(), name).unwrap().credential
     }
 
     // S-70, with the repository's bridge and its test servers: when the access token expired, the
@@ -1826,7 +1834,7 @@ mod tests {
             };
             let starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
             go.wait();
-            let done = port.refresh("notes", &since);
+            let done = port.refresh("notes", since);
             let tokens = starts.borrow().iter().filter(|s| s.mode == "token").count();
             (done, tokens)
         };
@@ -1838,7 +1846,16 @@ mod tests {
         assert_eq!((&a.0, &b.0), (&Ok(()), &Ok(())));
         assert_eq!(a.1 + b.1, 1, "one renewal");
         assert_eq!(off(&e, "notes"), None);
-        assert_ne!(mark(&e, "notes"), since);
+        assert_eq!(mark(&e, "notes"), since + 1, "moved once");
+        // Renewed, but its state no longer reads: Clio's words alone.
+        fs::remove_file(e.root().join("state/notes.json")).unwrap();
+        let _starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        assert_eq!(e.port.refresh("notes", 0), Err(not_now("notes")));
+        assert!(
+            m::events(&e.root(), "notes")
+                .iter()
+                .any(|l| l.why.contains("its state does not read"))
+        );
     }
 
     // S-70: a fixed key the server refuses has nothing to renew: the server is off saying how the
@@ -1881,6 +1898,72 @@ mod tests {
             waiting_note(e.d(), "hdr")
                 .unwrap()
                 .contains("/mcp login hdr")
+        );
+    }
+
+    /// What `refresh` says when it cannot renew now: Clio's words alone.
+    fn not_now(name: &str) -> String {
+        format!("Clio could not renew the sign-in of «{name}» now (/mcp logs {name} says why)")
+    }
+
+    // S-70: a renewal that cannot be done now (the vault not running, the refresh lock's file not
+    // usable) says so in Clio's fixed words alone: no path, no error of the system's or the
+    // vault's, which go to the server's log.
+    #[test]
+    fn a_renewal_that_cannot_be_done_now_says_only_fixed_words() {
+        let Some(e) = env() else { return };
+        let mf = remote_manifest(
+            "notes",
+            "https://notes.example.com/mcp",
+            RemoteAuth::Oauth,
+            30,
+        );
+        let root = e.root();
+        let manifest = m::compose(&mf);
+        skills::register_in(
+            &root,
+            skills::Kind::Mcp,
+            &skills::New {
+                name: "notes",
+                description: &mf.description,
+                skill_md: &manifest,
+                files: &[],
+                by: "person",
+                verdict: "approved",
+            },
+        )
+        .unwrap();
+        {
+            let _l = m::lock_root(&root).unwrap();
+            m::save_state(
+                &root,
+                &m::State {
+                    name: "notes".into(),
+                    package: mf.identity().into(),
+                    version: String::new(),
+                    entry: String::new(),
+                    tree: String::new(),
+                    integrity: String::new(),
+                    packages: 0,
+                    lock: String::new(),
+                    confirmed: true,
+                    tools: vec![],
+                    credential: 0,
+                },
+            )
+            .unwrap();
+        }
+        // No vault running.
+        assert_eq!(e.port.refresh("notes", 0), Err(not_now("notes")));
+        // The lock's file is a folder.
+        let _ = fs::remove_file(root.join("locks/notes.refresh"));
+        fs::create_dir_all(root.join("locks/notes.refresh")).unwrap();
+        assert_eq!(e.port.refresh("notes", 0), Err(not_now("notes")));
+        let logs = m::events(&root, "notes");
+        assert!(
+            logs.iter()
+                .any(|l| l.what == "refresh" && l.why.contains("notes.refresh")),
+            "{logs:?}"
         );
     }
 }

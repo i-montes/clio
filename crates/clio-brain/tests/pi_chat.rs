@@ -779,6 +779,7 @@ fn tavily_waiting(w: &World) -> PathBuf {
         lock: String::new(),
         confirmed: true,
         tools: vec![],
+        credential: 0,
     };
     mcp::save_state(&root, &st).unwrap();
     root
@@ -2762,6 +2763,7 @@ fn mcp_installed(w: &World, name: &str) {
             mode: clio_toolhost::mcp::Mode::Free,
             flagged: false,
         }],
+        credential: 0,
     };
     let _l = clio_toolhost::mcp::lock_root(&root).unwrap();
     clio_toolhost::mcp::save_state(&root, &st).unwrap();
