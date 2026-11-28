@@ -884,6 +884,9 @@ impl ToolHost {
         if req.tool == "closing" {
             return self.closing(&req, &map);
         }
+        if req.tool == "clear_marks" {
+            return self.clear_marks(&req, &map);
+        }
         // The last turn of a closed session saves its summary and nothing else: no file, no
         // command, no other change of the memory.
         if req.tool != "memory_session_summary" && closing() {
@@ -1329,6 +1332,11 @@ impl ToolHost {
             if req.args.get("flagged").and_then(Value::as_bool) == Some(true) {
                 self.close_window_flagged();
             }
+        }
+        // A reopened conversation whose flag came late (`late`) stays so: only `/new` ends it.
+        if req.args.get("late").and_then(Value::as_bool) == Some(true) {
+            self.mark(&req.session, "suspect");
+            self.mark(&req.session, late::LATE);
         }
         Response {
             id: req.id.clone(),

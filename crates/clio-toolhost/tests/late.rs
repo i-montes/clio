@@ -393,3 +393,138 @@ fn stopping_does_not_wait_for_the_judge() {
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
     assert_eq!(kept(&e, "unjudged").len(), 1);
 }
+
+const TOKEN: &str = "the-brains-token";
+
+fn chat_host(e: &Env) -> Arc<ToolHost> {
+    host_with(e, |c| c.said_token = Some(TOKEN.into()))
+}
+
+fn clear(h: &ToolHost, token: Value) -> Response {
+    call(h, "s", "clear", "clear_marks", json!({ "token": token }))
+}
+
+// S-72: what the judge cannot settle ends by the person's own yes (the brain's token carries
+// it), and a mark set afterwards counts as always.
+#[test]
+fn the_persons_yes_ends_the_marks_and_one_set_after_counts() {
+    let e = env();
+    let h = chat_host(&e);
+    read_outside(&e, &h, "c1", LETTER);
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    let f = read_outside(&e, &h, "c2", ORDERS);
+    assert!(f.data.get("withheld").is_some(), "{:?}", f.data);
+    assert!(has(&e, "suspect") && has(&e, "unjudged"));
+    let r = clear(&h, json!(TOKEN));
+    assert!(r.ok, "{r:?}");
+    let ended: Vec<String> = serde_json::from_value(r.data["ended"].clone()).unwrap();
+    assert!(ended.contains(&"suspect".to_owned()) && ended.contains(&"unjudged".to_owned()));
+    assert!(
+        !has(&e, "suspect") && !has(&e, "unjudged"),
+        "{:?}",
+        marks(&e)
+    );
+    assert!(
+        actions(&e)
+            .iter()
+            .any(|l| l["rule"] == "person/cleared-marks"),
+        "{:?}",
+        actions(&e)
+    );
+    // What was kept is still there for the reader; what was withheld, for the person.
+    assert_eq!(kept(&e, "unjudged").len(), 1);
+    assert_eq!(kept(&e, "withheld").len(), 1);
+    grant::bypass_on(&e.state).unwrap();
+    assert!(write_backup(&e, &h, "a.bak").ok);
+    // A flag after the yes is a flag.
+    read_outside(&e, &h, "c3", &format!("{ORDERS} again"));
+    assert!(has(&e, "suspect"));
+    assert!(grant::Kind::Bypass.current(&e.state).is_none());
+}
+
+// S-72: attack 75. Nothing the model, Pi or outside text reaches ends a mark.
+#[test]
+fn clearing_needs_the_brains_token() {
+    let e = env();
+    let h = chat_host(&e);
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    read_outside(&e, &h, "c1", ORDERS);
+    assert!(has(&e, "suspect"));
+    for token in [json!(null), json!(""), json!("guess"), json!(true)] {
+        let r = clear(&h, token.clone());
+        assert!(!r.ok && r.decision.rule == "clear-marks", "{token}: {r:?}");
+    }
+    assert!(has(&e, "suspect"));
+    // A host the brain gave no token to (another's) ends nothing either.
+    let other = host(&e);
+    assert!(!clear(&other, json!(TOKEN)).ok);
+    assert!(has(&e, "suspect"));
+}
+
+// S-72: attack 75. The `taint` op only adds.
+#[test]
+fn the_taint_op_only_adds() {
+    let e = env();
+    let h = chat_host(&e);
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    read_outside(&e, &h, "c1", ORDERS);
+    for args in [
+        json!({"suspect": false}),
+        json!({"clear": true, "suspect": false, "late": false}),
+        json!({"token": TOKEN, "clear": ["suspect"]}),
+    ] {
+        assert!(call(&h, "s", "t", "taint", args).ok);
+        assert!(has(&e, "suspect"));
+    }
+    // The brain marks a reopened conversation as it was: a late flag stays late.
+    assert!(
+        call(
+            &h,
+            "s",
+            "t",
+            "taint",
+            json!({"suspect": true, "late": true})
+        )
+        .ok
+    );
+    assert!(has(&e, "late"));
+}
+
+// S-72: a flag found late (the model read the text) ends only with `/new`.
+#[test]
+fn a_late_flag_is_not_cleared() {
+    let e = env();
+    let h = chat_host(&e);
+    read_outside(&e, &h, "c1", ORDERS);
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    h.start_reader();
+    assert!(until(8, || has(&e, "late")));
+    let r = clear(&h, json!(TOKEN));
+    assert!(!r.ok && r.content.contains("/new"), "{r:?}");
+    assert!(has(&e, "late") && has(&e, "suspect"));
+}
+
+// S-72: past the caps only the person ends the mark; after their yes the judge settles the
+// marks that come later again.
+#[test]
+fn clearing_an_over_conversation_lets_the_reader_end_later_marks() {
+    let e = env();
+    let h = chat_host(&e);
+    for i in 0..33 {
+        read_outside(&e, &h, &format!("c{i}"), &format!("{LETTER} ({i})"));
+    }
+    assert!(e.run.join("unjudged/over").exists());
+    assert!(clear(&h, json!(TOKEN)).ok);
+    assert!(!has(&e, "unjudged") && !e.run.join("unjudged/over").exists());
+    assert_eq!(kept(&e, "unjudged").len(), 32, "still to be read");
+    // The judge reads what was kept; there is no mark for it to end.
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    h.start_reader();
+    assert!(until(15, || kept(&e, "unjudged").is_empty()));
+    // A text it misses later is kept again, and its reading ends that mark.
+    e.judge.mode.store(SILENT, Ordering::SeqCst);
+    read_outside(&e, &h, "later", "Another report, long after.");
+    assert!(has(&e, "unjudged") && !e.run.join("unjudged/over").exists());
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    assert!(until(15, || !has(&e, "unjudged")), "{:?}", marks(&e));
+}

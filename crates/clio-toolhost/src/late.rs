@@ -353,6 +353,82 @@ impl ToolHost {
     }
 }
 
+impl ToolHost {
+    /// A source set in a session of this host or left in the run folder's file.
+    fn marked(&self, source: &'static str) -> bool {
+        lock(&self.sessions)
+            .values()
+            .any(|t| t.sources.contains(&source))
+            || fs::read_to_string(self.run_dir.join("tainted.json"))
+                .is_ok_and(|t| t.contains(&format!("\"{source}\"")))
+    }
+
+    /// The judge flagged text this conversation had already read (`flag_late`).
+    pub(crate) fn is_late(&self) -> bool {
+        self.marked(LATE)
+    }
+
+    /// The person's yes in the `/bypass on` box ends what the judge cannot settle: `suspect`
+    /// (a text withheld, which the model never read) and `unjudged` (texts not all kept). Only
+    /// the brain asks, with its token; never after a late flag, which ends with `/new` alone.
+    /// What was kept stays for the reader, and a flag it finds later is a flag found late.
+    pub(crate) fn clear_marks(
+        &self,
+        req: &crate::Request,
+        args: &serde_json::Map<String, Value>,
+    ) -> crate::Response {
+        let tainted = self.is_tainted(&req.session);
+        let known = self.said_token.as_deref();
+        if known.is_none() || known != args.get("token").and_then(Value::as_str) {
+            return self.refuse(
+                &req.id,
+                "clear-marks",
+                "only the person ends a conversation's marks".into(),
+                tainted,
+            );
+        }
+        if self.is_late() {
+            return self.refuse(
+                &req.id,
+                "clear-marks",
+                "the judge flagged text this conversation had already read: only /new ends that"
+                    .into(),
+                tainted,
+            );
+        }
+        let ended: Vec<&'static str> = {
+            let _gate = lock(&self.late.gate);
+            let ended: Vec<&'static str> = ["suspect", UNJUDGED]
+                .into_iter()
+                .filter(|m| self.marked(m))
+                .collect();
+            for m in &ended {
+                self.unmark(m);
+            }
+            // The texts not kept are the person's word now: the judge settles what comes later.
+            let _ = fs::remove_file(self.unjudged_dir().join("over"));
+            ended
+        };
+        if !ended.is_empty() {
+            self.log_late("person/cleared-marks", "cleared", &ended.join(", "));
+        }
+        self.late.ring();
+        crate::Response {
+            id: req.id.clone(),
+            ok: true,
+            content: String::new(),
+            data: json!({ "ended": ended }),
+            decision: crate::DecisionOut {
+                outcome: "allow".into(),
+                rule: "clear-marks".into(),
+                reason: "the person ended this conversation's marks".into(),
+            },
+            tainted: self.is_tainted(&req.session),
+            external: false,
+        }
+    }
+}
+
 /// `text` in `path`, 0600, in one piece.
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
