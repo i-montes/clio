@@ -2,7 +2,8 @@
 
 Status: asked by the owner on 2026-11-28 ("remote MCP servers", "an OAuth client for MCP",
 third parties' servers too, "compatible with everything that already exists"); the approach, a
-bridge, was picked by him the same day. This document waits for his approval.
+bridge, was picked by him the same day, and its last open point (no public address for Clio's
+identity) settled. He asked for the plan next, and for its execution by subagents.
 
 ## Why
 
@@ -144,10 +145,10 @@ variables are honoured from there); Clio's own Node is.
 ### 3. Signing in
 
 - **Who the client is.** In the order the specification gives: a client the person registered
-  with the service themselves (they type its id, and its secret into the vault); a Client ID
-  Metadata Document when the authorization server takes one and Clio has one published
-  (**open, for the owner**, below); Dynamic Client Registration (application type `native`, the
-  redirect address of the next point); else Clio says the service takes none of the three. A
+  with the service themselves (they type its id, and its secret into the vault); else Dynamic
+  Client Registration (application type `native`, the redirect address of the next point);
+  else Clio says the service takes neither. No Client ID Metadata Document: Clio has no public
+  address of her own (the owner's decision, below). A
   registration is kept in the vault, bound to the authorization server's host, and reused.
 - **The redirect.** One fixed address, `http://127.0.0.1:<port>/callback` with a port that is
   Clio's and does not change (a client registered by hand and a metadata document must list it
@@ -220,13 +221,15 @@ followed.
 - Each attack of section 5.
 - By hand, by the owner: his own Worker, and one third party's server.
 
-## Open, for the owner
+## Decided by the owner
 
-1. **A Client ID Metadata Document needs a public HTTPS address that stays** (it is the client's
-   id). Clio is one program on many machines, so it is one document, published by the project:
-   on a domain of the owner's or on the repository's pages. Without one, Clio signs in where
-   Dynamic Client Registration or a client registered by hand is accepted, which is nearly
-   everywhere today, and adds the document later.
+- **No Client ID Metadata Document** (2026-11-28). Clio is a public program that anyone runs:
+  it has no public address of its own to be its identity, and is not tied to one of the
+  owner's. Clio names herself to an authorization server with a client the person registered by
+  hand, or with Dynamic Client Registration; where a service takes neither, Clio says so. The
+  cost, accepted: the specification of 2026-07-28 prefers the document and calls Dynamic Client
+  Registration deprecated, so a service that one day takes only the document will not work
+  until this is looked at again.
 
 ## What the builder's check changed
 
