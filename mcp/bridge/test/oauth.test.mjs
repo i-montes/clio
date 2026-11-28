@@ -34,6 +34,8 @@ test('sign-in with Dynamic Client Registration, token, serve with it, refresh', 
   const si = await signIn(url, oauth);
   const { authorize_url, state, code_verifier, client } = si.answer;
   assert.ok(authorize_url.startsWith(`${as.origin}/authorize?`));
+  // The scopes asked for are exactly the ones the person was shown and approved.
+  assert.equal(new URL(authorize_url).searchParams.get('scope'), oauth.scopes.join(' '));
   assert.ok(state.length >= 16);
   assert.ok(code_verifier.length >= 43);
   assert.equal(client.registered, true);

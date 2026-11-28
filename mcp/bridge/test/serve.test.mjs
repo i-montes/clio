@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KEY, startMcp, serveBridge } from './servers.mjs';
+import { KEY, startMcp, startRedirect, serveBridge } from './servers.mjs';
 
 const T = { timeout: 60_000 };
 
@@ -13,6 +13,14 @@ async function server(t, opts) {
 // Answers Clio's 2025-era `initialize`, lists and calls a tool, ends when its input closes.
 async function roundTrip(request, secret) {
   const b = serveBridge(request);
+  try {
+    await talk(b, secret);
+  } finally {
+    b.kill();
+  }
+}
+
+async function talk(b, secret) {
   const init = await b.initialize();
   assert.equal(init.result.protocolVersion, '2025-06-18');
   assert.deepEqual(init.result.capabilities.tools !== undefined, true);
@@ -87,4 +95,45 @@ test('serve: a server that never answers ends the call within the timeout', T, a
   // And the bridge still serves.
   const again = await b.request('tools/call', { name: 'echo', arguments: { text: 'still here' } });
   assert.equal(again.result.content[0].text, 'echo: still here');
+});
+
+const fits = (b) => b.lines.every((l) => Buffer.byteLength(l) <= 1 << 20);
+
+test('serve: a same-host redirect is followed, with the credential', T, async (t) => {
+  const s = await server(t, { era: 'modern', gate: 'key', moved: true });
+  await roundTrip({ url: s.url, auth: { kind: 'bearer', token: KEY } }, KEY);
+});
+
+test('serve: a redirect to another host is not followed, and the credential never reaches it', T, async (t) => {
+  const target = await server(t, { era: 'modern', gate: 'key' });
+  const r = await startRedirect(target.url);
+  t.after(r.close);
+  const b = serveBridge({ url: r.url, auth: { kind: 'bearer', token: KEY } });
+  t.after(() => b.kill());
+  await b.initialize();
+  const list = await b.request('tools/list', {});
+  assert.notEqual(list.error?.code, -32001);
+  assert.match(list.error.message, /redirect/i);
+  assert.equal(target.hits.count, 0);
+  for (const place of [...b.lines, b.stderr()]) assert.ok(!place.includes(KEY), 'the credential leaked');
+});
+
+test('serve: a tool list over 1 MiB is an error, on a line under 1 MiB', T, async (t) => {
+  const s = await server(t, { era: 'modern', bigList: true });
+  const b = serveBridge({ url: s.url, auth: { kind: 'none' } });
+  t.after(() => b.kill());
+  await b.initialize();
+  const list = await b.request('tools/list', {});
+  assert.match(list.error.message, /1 MiB/);
+  assert.ok(fits(b));
+});
+
+test('serve: a huge error from the server is cut under 1 MiB', T, async (t) => {
+  const s = await server(t, { era: 'modern' });
+  const b = serveBridge({ url: s.url, auth: { kind: 'none' } });
+  t.after(() => b.kill());
+  await b.initialize();
+  const call = await b.request('tools/call', { name: 'fail', arguments: {} });
+  assert.match(call.error?.message ?? call.result.content[0].text, /failed: z/);
+  assert.ok(fits(b), `a line of ${Math.max(...b.lines.map((l) => Buffer.byteLength(l)))} bytes`);
 });

@@ -12,7 +12,7 @@ export const BRIDGE = fileURLToPath(new URL('../bridge.mjs', import.meta.url));
 export const REDIRECT = 'http://127.0.0.1:47823/callback';
 export const KEY = `key-${randomBytes(12).toString('hex')}`;
 
-function tools() {
+function tools({ bigList = false } = {}) {
   const s = new Server({ name: 'test-server', version: '1.0.0' }, { capabilities: { tools: {} } });
   const obj = { type: 'object', properties: { text: { type: 'string' } } };
   s.setRequestHandler('tools/list', () => ({
@@ -20,6 +20,7 @@ function tools() {
       { name: 'echo', description: 'Says its text back', inputSchema: obj },
       { name: 'big', description: 'Answers 2 MiB of text', inputSchema: { type: 'object' } },
       { name: 'hang', description: 'Never answers', inputSchema: { type: 'object' } },
+      ...(bigList ? [{ name: 'pad', description: 'y'.repeat(2 << 20), inputSchema: { type: 'object' } }] : []),
     ],
   }));
   s.setRequestHandler('tools/call', (req) => {
@@ -27,6 +28,7 @@ function tools() {
     if (name === 'echo') return { content: [{ type: 'text', text: `echo: ${args?.text ?? ''}` }] };
     if (name === 'big') return { content: [{ type: 'text', text: 'x'.repeat(2 << 20) }] };
     if (name === 'hang') return new Promise(() => {});
+    if (name === 'fail') throw new Error(`failed: ${'z'.repeat(2 << 20)}`);
     throw new Error(`no tool ${name}`);
   });
   return s;
@@ -95,11 +97,15 @@ class SseTransport {
 /**
  * An MCP server: `era` is `modern` (2026-07-28 only), `legacy` (2025, `initialize`) or `sse`;
  * `gate` is `open`, `key` (KEY as a bearer token, an `X-Api-Key` header or a `key` query
- * parameter) or `oauth` (a token issued by `as`).
+ * parameter) or `oauth` (a token issued by `as`). `moved` serves the endpoint one slash further
+ * and redirects (307) the address to it; `bigList` adds a tool whose description is 2 MiB.
+ * `hits` counts the requests it got.
  */
-export async function startMcp({ era, gate = 'open', as }) {
-  const modern = createMcpHandler(tools, { legacy: 'reject' });
-  const legacy = legacyStatelessFallback(tools);
+export async function startMcp({ era, gate = 'open', as, moved = false, bigList = false }) {
+  const factory = () => tools({ bigList });
+  const modern = createMcpHandler(factory, { legacy: 'reject' });
+  const legacy = legacyStatelessFallback(factory);
+  const hits = { count: 0 };
   const sessions = new Map();
   const path = era === 'sse' ? '/sse' : '/mcp';
   let origin;
@@ -110,7 +116,13 @@ export async function startMcp({ era, gate = 'open', as }) {
     return as.tokens.has(bearer);
   };
   const s = await listen(async (req, res) => {
+    hits.count++;
     const url = new URL(req.url, origin);
+    if (moved && url.pathname === path) {
+      res.writeHead(307, { location: `${path}/${url.search}` }).end();
+      return;
+    }
+    if (moved && url.pathname === `${path}/`) url.pathname = path;
     if (gate === 'oauth' && url.pathname === `/.well-known/oauth-protected-resource${path}`) {
       return json(res, 200, { resource: `${origin}${path}`, authorization_servers: [as.issuer], scopes_supported: ['tools'] });
     }
@@ -127,7 +139,7 @@ export async function startMcp({ era, gate = 'open', as }) {
       const t = new SseTransport(res, `/messages?sessionId=${id}${url.searchParams.has('key') ? `&key=${url.searchParams.get('key')}` : ''}`);
       sessions.set(id, t);
       res.on('close', () => sessions.delete(id));
-      return tools().connect(t);
+      return factory().connect(t);
     }
     const t = sessions.get(url.searchParams.get('sessionId'));
     if (!t) return json(res, 404, { error: 'no session' });
@@ -136,7 +148,15 @@ export async function startMcp({ era, gate = 'open', as }) {
     t.onmessage?.(message);
   });
   origin = s.origin;
-  return { url: `${origin}${path}`, origin, close: s.close };
+  return { url: `${origin}${path}`, origin, hits, close: s.close };
+}
+
+/** A server that redirects (307) every request to `to`: another port, so another origin. */
+export async function startRedirect(to) {
+  const s = await listen(async (req, res) => {
+    res.writeHead(307, { location: to }).end();
+  });
+  return { url: `${s.origin}/mcp`, close: s.close };
 }
 
 /**

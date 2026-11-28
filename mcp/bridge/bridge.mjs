@@ -12,6 +12,9 @@
 //            closes. A 401 answers that request -32001 "clio-bridge: unauthorized" and exits 41.
 //            timeout_ms (per upstream request) defaults to 330000: above the pool's longest call
 //            limit (300 s), so the pool's own limit always rules first.
+//            No line it writes passes 1 MiB: a longer tool answer keeps its text, cut, with a note;
+//            a longer tool list is an error; an error passed on is cut to 4 KiB. A redirect is
+//            followed only within the address's origin.
 // Credentials arrive on standard input only and nothing is written to disk. A credential given is
 // struck out of every error and log line; what a server answers passes as it is (the pool's
 // scrubber strikes it there). `sign-in` and `token` reach only `oauth.hosts`. Started with
@@ -98,24 +101,36 @@ function firstLine() {
   });
 }
 
-async function look({ url }) {
-  let challenge;
-  const fetchFn = async (u, init) => {
+// A fetch that notes a 401 (and keeps it) and a redirect out of the request's origin. The SDK's
+// default redirect policy follows a redirect only within the origin, with the same headers, and
+// hands any other back unfollowed: so a credential never leaves for another host.
+function watched() {
+  const seen = { challenge: undefined, elsewhere: false };
+  seen.fetch = async (u, init) => {
     const res = await fetch(u, init);
-    if (res.status === 401) challenge = res;
+    const to = res.status >= 300 && res.status < 400 && res.headers.get('location');
+    if (res.status === 401) seen.challenge = res;
+    if (to && new URL(to, String(u)).origin !== new URL(String(u)).origin) seen.elsewhere = true;
     return res;
   };
+  return seen;
+}
+const ELSEWHERE = 'it redirects to another host, which is not followed';
+
+async function look({ url }) {
+  const seen = watched();
   let last;
   for (const [transport, T] of TRANSPORTS) {
     const client = newClient();
     try {
-      await client.connect(new T(new URL(url), { fetch: fetchFn, requestInit: { redirect: 'error' } }));
+      await client.connect(new T(new URL(url), { fetch: seen.fetch }));
       const { tools } = await client.listTools();
       const list = tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
       return { transport, protocol: client.getNegotiatedProtocolVersion(), auth: 'none', tools: list, oauth: null };
     } catch (e) {
       // shortcut: with no credential the revision cannot be negotiated, so `protocol` is null.
-      if (challenge) return { transport, protocol: null, ...(await discover(url, challenge)) };
+      if (seen.challenge) return { transport, protocol: null, ...(await discover(url, seen.challenge)) };
+      if (seen.elsewhere) throw new Fail('refused', ELSEWHERE);
       if (unreachable(e)) throw e;
       last = e;
     }
@@ -175,7 +190,14 @@ async function signIn({ url, redirect_url, oauth, client }) {
   const out = {};
   const provider = {
     redirectUrl: redirect_url,
-    clientMetadata: { client_name: 'Clio', redirect_uris: [redirect_url], application_type: 'native', token_endpoint_auth_method: 'none' },
+    // `grant_types` with `refresh_token` makes the SDK ask for `offline_access` where offered, as `look` shows.
+    clientMetadata: {
+      client_name: 'Clio',
+      redirect_uris: [redirect_url],
+      application_type: 'native',
+      grant_types: ['authorization_code', 'refresh_token'],
+      token_endpoint_auth_method: 'none',
+    },
     state: () => (out.state = randomBytes(32).toString('base64url')),
     clientInformation: () => info,
     saveClientInformation: (i) => (info = i),
@@ -238,21 +260,16 @@ async function serve({ url, auth: a, timeout_ms: timeout = TIMEOUT_MS }) {
   else if (a?.kind === 'header') headers[a.name] = a.value;
   else if (a?.kind === 'url') url = url.replace('{key}', encodeURIComponent(a.key));
   else if (a?.kind !== 'none') throw new Fail('bad-input', 'unknown auth');
-  let unauthorized = false;
-  const fetchFn = async (u, init) => {
-    const res = await fetch(u, init);
-    if (res.status === 401) unauthorized = true;
-    return res;
-  };
+  const seen = watched();
   const connect = async () => {
     let last;
     for (const [, T] of TRANSPORTS) {
       const client = newClient();
       try {
-        await client.connect(new T(new URL(url), { fetch: fetchFn, requestInit: { headers, redirect: 'error' } }), { timeout });
+        await client.connect(new T(new URL(url), { fetch: seen.fetch, requestInit: { headers } }), { timeout });
         return client;
       } catch (e) {
-        if (unauthorized || unreachable(e)) throw e;
+        if (seen.challenge || seen.elsewhere || unreachable(e)) throw e;
         last = e;
       }
     }
@@ -267,12 +284,20 @@ async function serve({ url, auth: a, timeout_ms: timeout = TIMEOUT_MS }) {
       });
       return await use(await upstream);
     } catch (e) {
-      if (unauthorized) throw new ProtocolError(-32001, 'clio-bridge: unauthorized');
-      throw new Error(scrub(e.message));
+      if (seen.challenge) throw new ProtocolError(-32001, 'clio-bridge: unauthorized');
+      if (seen.elsewhere) throw new Error(`clio-bridge: ${ELSEWHERE}`);
+      // Scrubbed before it is cut, so no credential is left half in the text.
+      throw new Error(scrub(e.message).slice(0, 4096));
     }
   };
   const server = new Server({ name: 'clio-bridge', version: '1.0.0' }, { capabilities: { tools: {} } });
-  server.setRequestHandler('tools/list', (r) => call((c) => c.listTools(r.params, { timeout })));
+  server.setRequestHandler('tools/list', (r) =>
+    call(async (c) => {
+      const list = await c.listTools(r.params, { timeout });
+      if (Buffer.byteLength(JSON.stringify(list)) >= LINE_MAX - 65536) throw new Error('clio-bridge: the tool list is over 1 MiB');
+      return list;
+    }),
+  );
   server.setRequestHandler('tools/call', (r) => call(async (c) => cap(await c.callTool(r.params, { timeout }))));
   server.onclose = () => process.exit(0);
   const transport = new StdioServerTransport();

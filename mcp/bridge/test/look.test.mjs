@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startAs, startMcp, runBridge } from './servers.mjs';
+import { startAs, startMcp, startRedirect, runBridge } from './servers.mjs';
 
 const T = { timeout: 60_000 };
 const NAMES = ['echo', 'big', 'hang'];
@@ -91,4 +91,22 @@ test('look: a request without an address is `bad-input`', T, async () => {
   const r = await runBridge('look', {});
   assert.equal(r.code, 1);
   assert.equal(r.answer.error.kind, 'bad-input');
+});
+
+test('look: an address that redirects on the same host is followed', T, async (t) => {
+  const a = await look(t, { era: 'modern', moved: true });
+  assert.equal(a.transport, 'streamable');
+  assert.equal(a.auth, 'none');
+  assert.deepEqual(a.tools.map((x) => x.name), NAMES);
+});
+
+test('look: a redirect to another host is `refused` and not followed', T, async (t) => {
+  const target = await startMcp({ era: 'modern' });
+  t.after(target.close);
+  const r = await startRedirect(target.url);
+  t.after(r.close);
+  const out = await runBridge('look', { url: r.url });
+  assert.equal(out.code, 1);
+  assert.equal(out.answer.error.kind, 'refused');
+  assert.equal(target.hits.count, 0);
 });
