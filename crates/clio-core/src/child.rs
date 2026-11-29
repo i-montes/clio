@@ -15,15 +15,21 @@ const SETSID: [&str; 2] = ["/usr/bin/setsid", "/bin/setsid"];
 /// Whether a terminal interface of Clio (the chat, the installer's screens) holds the terminal.
 static HELD: AtomicBool = AtomicBool::new(false);
 
-/// Said by the terminal interface when it takes the terminal (`true`) and gives it back.
+/// Said by the terminal interface when it takes the terminal (`true`) and gives it back. While
+/// it is held, a program started with `spawn` or `status` gets the null device for a standard
+/// output or error the caller did not set, not the terminal.
 pub fn terminal_held(held: bool) {
     HELD.store(held, Ordering::SeqCst);
 }
 
 /// A program for Clio to start: [`command`] or [`command_foreground`]. The builder methods are
 /// `std::process::Command`'s; `spawn`, `output` and `status` first check, as `execvp` would with
-/// the child's `PATH`, that the program is there and can be run, so a missing one fails to start
-/// with the same error as without `setsid(1)` in front, and nothing is started.
+/// the child's `PATH`, that the program is there and can be run, so a missing one (or one without
+/// the execute bit, or a folder) fails to start with the same error as without `setsid(1)` in
+/// front, and nothing is started. Two cases differ, as `setsid(1)`'s own `execvp` decides them: a
+/// script whose interpreter is missing starts and exits 127, and an executable file with neither
+/// `#!` nor a binary header is run by `/bin/sh` (glibc's fallback) instead of failing with "Exec
+/// format error".
 pub struct Command {
     inner: std::process::Command,
     program: OsString,
@@ -33,6 +39,8 @@ pub struct Command {
     path: Option<Option<OsString>>,
     cleared: bool,
     cwd: Option<PathBuf>,
+    /// Whether the caller set the standard output, and the standard error.
+    outputs_set: [bool; 2],
 }
 
 /// A `Command` for `program`, in a session (and a process group) of its own, its standard input
@@ -71,6 +79,7 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
         path: None,
         cleared: false,
         cwd: None,
+        outputs_set: [false; 2],
     }
 }
 
@@ -94,6 +103,7 @@ pub fn command_foreground(program: impl AsRef<OsStr>) -> Command {
         path: None,
         cleared: false,
         cwd: None,
+        outputs_set: [false; 2],
     }
 }
 
@@ -159,17 +169,20 @@ impl Command {
     }
 
     pub fn stdout(&mut self, s: impl Into<Stdio>) -> &mut Self {
+        self.outputs_set[0] = true;
         self.inner.stdout(s);
         self
     }
 
     pub fn stderr(&mut self, s: impl Into<Stdio>) -> &mut Self {
+        self.outputs_set[1] = true;
         self.inner.stderr(s);
         self
     }
 
     pub fn spawn(&mut self) -> io::Result<Child> {
         self.runnable()?;
+        self.outputs();
         self.inner.spawn()
     }
 
@@ -180,7 +193,29 @@ impl Command {
 
     pub fn status(&mut self) -> io::Result<ExitStatus> {
         self.runnable()?;
+        self.outputs();
         self.inner.status()
+    }
+
+    /// For `spawn` and `status` (`output` pipes what the caller did not set): while a terminal
+    /// interface of Clio holds the terminal, a standard output or error the caller did not set is
+    /// the null device, since a program in another session could still read or flush the
+    /// terminal through it; otherwise it is inherited, as by default.
+    fn outputs(&mut self) {
+        let held = HELD.load(Ordering::SeqCst);
+        let unset = || {
+            if held {
+                Stdio::null()
+            } else {
+                Stdio::inherit()
+            }
+        };
+        if !self.outputs_set[0] {
+            self.inner.stdout(unset());
+        }
+        if !self.outputs_set[1] {
+            self.inner.stderr(unset());
+        }
     }
 
     /// `execvp`'s answer for the program, with the child's `PATH` and folder: `ENOENT` when no
@@ -239,19 +274,56 @@ pub mod testing {
     /// Runs this test binary's test `name` again with a terminal of its own as its controlling
     /// terminal (Python's `pty.fork`), `CLIO_TTY_CHILD` set, and gives what it printed; `None`
     /// (a SKIPPED line) without `python3`. The child, seeing `CLIO_TTY_CHILD`, checks that
-    /// `/dev/tty` opens for itself, then starts the programs under test.
-    #[allow(clippy::disallowed_methods)]
+    /// `/dev/tty` opens for itself, then starts the programs under test. Past 60 s the child and
+    /// every process under it are killed, and what it printed so far comes back with a line
+    /// that says so: a test that hangs there fails instead.
     pub fn in_a_terminal(name: &str) -> Option<String> {
-        const RUN: &str = "import os, pty, sys\n\
-pid, fd = pty.fork()\n\
-if pid == 0:\n    os.execv(sys.argv[1], sys.argv[1:])\n\
-out = b''\n\
-while True:\n    try:\n        d = os.read(fd, 65536)\n    except OSError:\n        break\n    if not d:\n        break\n    out += d\n\
-os.waitpid(pid, 0)\n\
-sys.stdout.write(out.decode('utf8', 'replace'))\n";
+        within(name, std::time::Duration::from_secs(60))
+    }
+
+    /// [`in_a_terminal`] with `deadline` in place of its 60 s.
+    #[allow(clippy::disallowed_methods)]
+    pub(crate) fn within(name: &str, deadline: std::time::Duration) -> Option<String> {
+        const RUN: &str = r#"import os, pty, select, signal, subprocess, sys, time
+end = time.monotonic() + float(sys.argv[1])
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[2], sys.argv[2:])
+out = b''
+while True:
+    left = end - time.monotonic()
+    if left <= 0 or not select.select([fd], [], [], left)[0]:
+        ps = subprocess.run(['ps', '-A', '-o', 'pid=', '-o', 'ppid='],
+                            capture_output=True, text=True).stdout.split()
+        kids = {}
+        for p, pp in zip(ps[::2], ps[1::2]):
+            kids.setdefault(int(pp), []).append(int(p))
+        todo, tree = [pid], []
+        while todo:
+            p = todo.pop()
+            tree.append(p)
+            todo += kids.get(p, [])
+        for p in tree:
+            try:
+                os.kill(p, signal.SIGKILL)
+            except OSError:
+                pass
+        out += ('\nin_a_terminal: past the deadline (%s s), killed %s\n' % (sys.argv[1], tree)).encode()
+        break
+    try:
+        d = os.read(fd, 65536)
+    except OSError:
+        break
+    if not d:
+        break
+    out += d
+os.waitpid(pid, 0)
+sys.stdout.write(out.decode('utf8', 'replace'))
+"#;
         let exe = std::env::current_exe().ok()?;
         let Ok(o) = std::process::Command::new("python3")
             .args(["-I", "-c", RUN])
+            .arg(deadline.as_secs().to_string())
             .arg(exe)
             .args(["--exact", name, "--nocapture", "--test-threads=1"])
             .env("CLIO_TTY_CHILD", "1")
@@ -279,6 +351,18 @@ mod tests {
     use super::testing::*;
     use super::*;
 
+    /// Whether [`command`] gives a session here (Linux, `setsid(1)` found); if not, a SKIPPED
+    /// line saying that `what` was not tested.
+    fn sessions(what: &str) -> bool {
+        let yes = cfg!(target_os = "linux") && SETSID.iter().any(|p| Path::new(p).is_file());
+        if !yes {
+            eprintln!(
+                "SKIPPED ({what}: not tested, a child here gets only a process group of its own, not a session: not Linux, or no setsid(1))"
+            );
+        }
+        yes
+    }
+
     // The CI failure's door: a child that has the chat's terminal can take the person's keys.
     // Run inside a terminal of its own, a child built here cannot open it.
     #[test]
@@ -294,7 +378,7 @@ mod tests {
             return;
         };
         assert!(out.contains("1 passed"), "{out}");
-        if cfg!(target_os = "linux") && SETSID.iter().any(|p| Path::new(p).is_file()) {
+        if sessions("the child cannot open the terminal") {
             assert!(
                 out.contains("CHILD-NO-TTY") && !out.contains("CHILD-OPENED"),
                 "{out}"
@@ -322,6 +406,10 @@ for what in ('flush', 'mode'):
 "#;
         if std::env::var_os("CLIO_TTY_CHILD").is_some() {
             assert!(has_terminal(), "the test has no terminal to try with");
+            // In a process group only, the child gets `SIGTTOU` and stops: nothing to run.
+            if !sessions("the child cannot flush or change the terminal") {
+                return;
+            }
             let o = command("python3").args(["-I", "-c", TRY]).output().unwrap();
             print!("{}", String::from_utf8_lossy(&o.stdout));
             return;
@@ -331,11 +419,86 @@ for what in ('flush', 'mode'):
             return;
         };
         assert!(out.contains("1 passed"), "{out}");
-        if cfg!(target_os = "linux") && SETSID.iter().any(|p| Path::new(p).is_file()) {
+        if sessions("the child cannot flush or change the terminal") {
             assert!(
                 out.contains("CHILD flush open ENXIO") && out.contains("CHILD mode open ENXIO"),
                 "{out}"
             );
+        }
+    }
+
+    // A child in another session that has the terminal as its output could still read or flush
+    // it there: while a terminal interface holds it, an output the caller did not set is the
+    // null device, by `status` and by `spawn`. Without one, the output is still the terminal.
+    // `HELD` is one flag for the whole process: it is set only in the child, which runs this test
+    // alone.
+    #[test]
+    fn under_a_held_terminal_a_child_does_not_get_it_as_its_output() {
+        if std::env::var_os("CLIO_TTY_CHILD").is_some() {
+            let d = tempfile::tempdir().unwrap();
+            let f = d.path().join("fds");
+            const FDS: &str =
+                "r=; test -t 1 && r=\"$r 1\"; test -t 2 && r=\"$r 2\"; echo \"[${r# }]\" > \"$0\"";
+            for held in [true, false] {
+                terminal_held(held);
+                let mut c = command("sh");
+                c.args(["-c", FDS]).arg(&f);
+                c.status().unwrap();
+                let by_status = std::fs::read_to_string(&f).unwrap();
+                c.spawn().unwrap().wait().unwrap();
+                let by_spawn = std::fs::read_to_string(&f).unwrap();
+                terminal_held(false);
+                println!(
+                    "held={held} status={} spawn={}",
+                    by_status.trim(),
+                    by_spawn.trim()
+                );
+            }
+            return;
+        }
+        let name = "child::tests::under_a_held_terminal_a_child_does_not_get_it_as_its_output";
+        let Some(out) = in_a_terminal(name) else {
+            return;
+        };
+        assert!(out.contains("1 passed"), "{out}");
+        assert!(out.contains("held=true status=[] spawn=[]"), "{out}");
+        assert!(out.contains("held=false status=[1 2] spawn=[1 2]"), "{out}");
+    }
+
+    // A test that never ends in its terminal (here a program it waits for stops itself, as one
+    // in a background group does on `SIGTTOU`) is ended at the deadline: what it printed comes
+    // back, and what it started is killed.
+    #[test]
+    fn a_test_in_a_terminal_that_never_ends_is_ended_at_the_deadline() {
+        if std::env::var_os("CLIO_TTY_CHILD").is_some() {
+            let _ = command("sh")
+                .args(["-c", "echo STOPPING $$; kill -STOP $$"])
+                .status();
+            return;
+        }
+        let name = "child::tests::a_test_in_a_terminal_that_never_ends_is_ended_at_the_deadline";
+        let Some(out) = within(name, std::time::Duration::from_secs(5)) else {
+            return;
+        };
+        assert!(
+            !out.contains("1 passed") && out.contains("deadline"),
+            "{out}"
+        );
+        let pid = out
+            .lines()
+            .find_map(|l| l.split("STOPPING ").nth(1).map(str::trim))
+            .unwrap_or_else(|| panic!("{out}"));
+        let gone = || {
+            !command("sh")
+                .args(["-c", "kill -0 \"$0\" 2>/dev/null", pid])
+                .status()
+                .unwrap()
+                .success()
+        };
+        let t = std::time::Instant::now();
+        while !gone() {
+            assert!(t.elapsed().as_secs() < 10, "{pid} still runs: {out}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
 
@@ -345,20 +508,21 @@ for what in ('flush', 'mode'):
         String::from_utf8_lossy(&o.stdout).into_owned()
     }
 
+    // The group from `ps` (Linux and macOS); the session from `/proc` (Linux only, empty elsewhere).
     #[test]
     fn a_child_leads_a_session_and_a_group_of_its_own_with_an_empty_input() {
-        let script = "read -r line; echo \"in=$line\"; \
-            echo \"$(cut -d' ' -f6 /proc/$$/stat) $(cut -d' ' -f5 /proc/$$/stat) $$\"";
+        let script = "read -r line; echo \"in=$line\"; echo $(ps -o pgid= -p $$) $$; \
+            cut -d' ' -f6 /proc/$$/stat 2>/dev/null";
         let mut c = command("sh");
         c.args(["-c", script]);
         let out = seen(&mut c);
         let mut lines = out.lines();
         assert_eq!(lines.next(), Some("in="), "{out}");
         let ids: Vec<&str> = lines.next().unwrap_or("").split(' ').collect();
-        assert_eq!(ids.len(), 3, "{out}");
-        assert_eq!(ids[1], ids[2], "its own process group: {out}");
-        if cfg!(target_os = "linux") && SETSID.iter().any(|p| Path::new(p).is_file()) {
-            assert_eq!(ids[0], ids[2], "its own session: {out}");
+        assert_eq!(ids.len(), 2, "{out}");
+        assert_eq!(ids[0], ids[1], "its own process group: {out}");
+        if sessions("its own session") {
+            assert_eq!(lines.next(), Some(ids[1]), "its own session: {out}");
         }
     }
 

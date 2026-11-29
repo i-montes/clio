@@ -195,9 +195,10 @@ impl Guard {
     /// `mouse`: the chat takes clicks and the wheel (selecting text then needs Shift).
     pub(crate) fn enter(mouse: bool) -> Res<(Self, Terminal<CrosstermBackend<Stdout>>)> {
         let e = |x: std::io::Error| format!("terminal: {x}");
-        // From now on every child Clio starts is in a session of its own (`child`).
-        clio_core::child::terminal_held(true);
         enable_raw_mode().map_err(e)?;
+        // From now on every child Clio starts is in a session of its own, its outputs not the
+        // terminal (`child`); set only once the terminal is held, so a failure leaves it unset.
+        clio_core::child::terminal_held(true);
         IN_TUI.store(true, Ordering::SeqCst);
         let guard = Self;
         let mut out = std::io::stdout();
