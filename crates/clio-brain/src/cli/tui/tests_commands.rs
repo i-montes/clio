@@ -518,7 +518,8 @@ fn what_the_model_writes_is_never_a_command() {
         vec![
             Cmd::LoadSessions,
             Cmd::CheckApprovals {
-                session: "sid".into()
+                session: "sid".into(),
+                n: 1,
             }
         ]
     );

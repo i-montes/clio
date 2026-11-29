@@ -200,6 +200,8 @@ pub enum Cmd {
     /// is queued. `Bg::Approvals` says what was found.
     CheckApprovals {
         session: String,
+        /// Which check this is (`Approvals::asked`): its answer carries it back.
+        n: u64,
     },
     /// The action log of one run (a host session).
     LoadActions {
@@ -330,10 +332,11 @@ pub enum Bg {
     CapSet(Result<u64, String>),
     /// This session's actions waiting, and how many of other sessions wait too.
     Pending(Result<Waiting, String>),
-    /// What `Cmd::CheckApprovals` found: how many wait.
+    /// What `Cmd::CheckApprovals` number `n` found: how many wait.
     Approvals {
         session: String,
         waiting: usize,
+        n: u64,
     },
     /// The permission window as read now: when it ends (wall clock, ms), the hours a yes is
     /// worth, whether the session is `suspect` (its boxes open no window) and whether the judge
@@ -1606,8 +1609,12 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             vec![]
         }
-        Bg::Approvals { session, waiting } => {
-            super::approvals::checked(app, &session, waiting);
+        Bg::Approvals {
+            session,
+            waiting,
+            n,
+        } => {
+            super::approvals::checked(app, &session, waiting, n);
             vec![]
         }
         Bg::Grant {

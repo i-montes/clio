@@ -2004,7 +2004,7 @@ impl Ctx {
                     Bg::Pending,
                 );
             }
-            Cmd::CheckApprovals { session } => {
+            Cmd::CheckApprovals { session, n } => {
                 let Some(s) = self.current_chat() else {
                     return;
                 };
@@ -2036,6 +2036,7 @@ impl Ctx {
                         Bg::Approvals {
                             session,
                             waiting: waiting.len(),
+                            n,
                         }
                     },
                     |r| r.unwrap_or_else(|e| Bg::Done(Err(e))),

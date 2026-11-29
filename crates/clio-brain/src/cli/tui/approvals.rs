@@ -22,6 +22,8 @@ pub struct Approvals {
     /// A check was asked (`Cmd::CheckApprovals`) and its answer (`Bg::Approvals`) is not in yet:
     /// what it finds (boxes, the window, the mark) arrives from its own thread until then.
     pub checking: bool,
+    /// The number of the last check asked (`Cmd::CheckApprovals`): only its answer counts.
+    pub asked: u64,
     /// What waits for the person in this session, as of the last check, less what was answered
     /// since: the status line.
     pub waiting: usize,
@@ -126,18 +128,21 @@ pub fn check(app: &mut App) -> Vec<Cmd> {
     let a = &mut app.chat.approvals;
     a.check = false;
     a.checking = true;
+    a.asked += 1;
     a.last_ms = Some(app.now_ms);
     if ended {
         a.grant_ends = None;
     }
     vec![Cmd::CheckApprovals {
         session: app.chat.session_id.clone(),
+        n: a.asked,
     }]
 }
 
-/// What the check found: `waiting` items in all.
-pub fn checked(app: &mut App, session: &str, waiting: usize) {
-    if session == app.chat.session_id {
+/// What check `n` found: `waiting` items in all. Only the last check's answer counts: an older
+/// one says nothing of what a newer check finds.
+pub fn checked(app: &mut App, session: &str, waiting: usize, n: u64) {
+    if session == app.chat.session_id && n == app.chat.approvals.asked {
         app.chat.approvals.waiting = waiting;
         app.chat.approvals.checking = false;
     }
@@ -361,6 +366,7 @@ mod tests {
         Input::Bg(Bg::Approvals {
             session: "sid".into(),
             waiting,
+            n: 0,
         })
     }
 
@@ -519,7 +525,8 @@ mod tests {
         a.chat.running = false;
         let (_, cmds) = feed(a, vec![key(KeyCode::Down)]);
         assert!(cmds.contains(&Cmd::CheckApprovals {
-            session: "sid".into()
+            session: "sid".into(),
+            n: 1,
         }));
     }
 
@@ -535,7 +542,8 @@ mod tests {
         a.chat.running = false;
         let (_, cmds) = feed(a, vec![key(KeyCode::Down)]);
         assert!(cmds.contains(&Cmd::CheckApprovals {
-            session: "sid".into()
+            session: "sid".into(),
+            n: 1,
         }));
         // The runtime sends the end on the wall clock; the chat's clock counts from its start.
         let mut a = idle();

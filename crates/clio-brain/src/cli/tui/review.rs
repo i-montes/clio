@@ -349,6 +349,12 @@ pub fn ended(app: &mut App, session: &str, result: Result<Box<Reviewed>, String>
             return;
         }
     };
+    // A reviewer that ended suspect flagged the conversation (the runtime did): nothing goes on
+    // by itself in it, before the next check says so too.
+    if rv.marked == Some(true) {
+        app.chat.approvals.suspect = true;
+    }
+    let r = &mut app.chat.review;
     let u = &mut r.usage;
     u.input += rv.usage.input;
     u.output += rv.usage.output;

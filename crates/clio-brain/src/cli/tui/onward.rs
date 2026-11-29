@@ -64,10 +64,11 @@ pub fn arm(app: &mut App, s: &RunSummary) {
     };
 }
 
-/// The model's last text asks the person something: its last paragraph, past a list of options
-/// after it, holds a question mark (`¿Sigo?`, `Delete it? (y/n)`, `Shall I? 🙂`). A question in
-/// an earlier paragraph, with statements after it, is not one.
+/// The model's last text asks the person something: the last paragraph of its prose (`prose`),
+/// past a list of options after it, holds a question mark (`¿Sigo?`, `Delete it? (y/n)`,
+/// `Shall I? 🙂`). A question in an earlier paragraph, with statements after it, is not one.
 fn asks(text: &str) -> bool {
+    let text = prose(text);
     let option = |l: &str| {
         let l = l.trim_start();
         ["- ", "* ", "• "].iter().any(|b| l.starts_with(b))
@@ -87,6 +88,34 @@ fn asks(text: &str) -> bool {
         .is_some_and(|p| p.contains(['?', '¿', '？']))
 }
 
+/// The model's text with only its prose: no fenced code block, no inline code, and no word that
+/// is an address or an identifier (`https://example.com/a?q=1`, `is_ok?`), whose `?` asks nothing.
+fn prose(text: &str) -> String {
+    let code_word = |w: &str| {
+        let core = w.trim_matches(|c: char| "\"'«»“”‘’()<>[]{},.;:!*_~".contains(c));
+        let body = core.trim_end_matches(['?', '？']);
+        core.contains("://")
+            || body.contains(['?', '？'])
+            || (body.len() < core.len() && (body.contains('_') || body.contains("::")))
+    };
+    // Between ``` fences is code, and between backticks in the rest.
+    let outside: String = text
+        .split("```")
+        .step_by(2)
+        .flat_map(|p| p.split('`').step_by(2))
+        .collect();
+    outside
+        .lines()
+        .map(|l| {
+            l.split(' ')
+                .filter(|w| !code_word(w))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The chat is idle and nothing waits for the person: the onward turn goes, or, at the bound,
 /// the chat says so once. What else Clio starts by herself (the approvals', a window's summary,
 /// a review's findings) goes first; a message being typed, a box, a menu or a notice holds it.
@@ -99,6 +128,7 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
         || chat_waits(app)
         || a.check
         || a.checking
+        || c.review.running.is_some()
         || a.waiting > 0
         || a.answered
         || a.acted
@@ -140,7 +170,9 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
 pub fn started(app: &mut App, why: Why, started: bool) {
     let c = &mut app.chat;
     if !started {
+        // What made it refuse shows now, not at the next periodic check.
         c.running = false;
+        c.approvals.check = true;
         return;
     }
     c.onward.turns += 1;
@@ -161,9 +193,10 @@ mod tests {
     use crossterm::event::KeyCode;
 
     use super::super::app::{App, Bg, Cmd, Input};
-    use super::super::tests::{ch, feed, key};
+    use super::super::tests::{ch, key};
     use super::super::tests_ask::{OPTIONS, secrets, select};
     use super::super::tests_review::idle;
+    use super::super::tests_review::{PASSES, reviewed};
     use super::*;
 
     /// What outside text put in the model's list: it must never reach a request.
@@ -196,6 +229,7 @@ mod tests {
         Input::Bg(Bg::Approvals {
             session: "sid".into(),
             waiting,
+            n: 0,
         })
     }
 
@@ -217,6 +251,30 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// `tests::feed`, where a check's answer built with `n: 0` (`found`) answers the last check
+    /// the chat asked, as the runtime's does.
+    fn feed(mut a: App, inputs: Vec<Input>) -> (App, Vec<Cmd>) {
+        let mut cmds = vec![];
+        for i in inputs {
+            let i = match i {
+                Input::Bg(Bg::Approvals {
+                    session,
+                    waiting,
+                    n: 0,
+                }) => Input::Bg(Bg::Approvals {
+                    session,
+                    waiting,
+                    n: a.chat.approvals.asked,
+                }),
+                i => i,
+            };
+            let (b, more) = super::super::tests::feed(a, vec![i]);
+            a = b;
+            cmds.extend(more);
+        }
+        (a, cmds)
     }
 
     /// The clock's tick the event loop puts at the head of every batch of inputs.
@@ -383,6 +441,91 @@ mod tests {
         assert_eq!(notes(&a).last(), Some(&note(1)));
     }
 
+    // S-05: a review of the last turn runs: nothing goes on until it ended, so its findings, or
+    // its mark, come first. Ended clean, the turn goes; ended suspect, none.
+    #[test]
+    fn the_review_goes_first() {
+        let running = || {
+            let mut a = listed(idle());
+            a.chat.review.running = Some(1);
+            a
+        };
+        let (a, cmds) = feed(running(), vec![settle("working", None), tick(), found(0)]);
+        assert!(onward(&cmds).is_empty(), "while it runs: {cmds:?}");
+        let (_, cmds) = feed(a, vec![reviewed(PASSES, Some(false)), tick()]);
+        assert_eq!(onward(&cmds), vec![Why::Checklist], "{cmds:?}");
+        let (a, _) = feed(running(), vec![settle("working", None), tick(), found(0)]);
+        let (_, cmds) = feed(a, vec![reviewed(PASSES, Some(true)), tick(), found(0)]);
+        assert!(
+            onward(&cmds).is_empty(),
+            "it left the session suspect: {cmds:?}"
+        );
+    }
+
+    // An answer is tied to the check that asked it: an older check's answer does not end a newer
+    // one (nor set what waits); the last one's does.
+    #[test]
+    fn a_stale_answer_does_not_end_the_check() {
+        let mut a = listed(idle());
+        a.chat.approvals.check = true;
+        let (mut a, cmds) = feed(a, vec![tick()]);
+        assert!(cmds.contains(&Cmd::CheckApprovals {
+            session: "sid".into(),
+            n: 1
+        }));
+        a.chat.approvals.check = true;
+        let (a, cmds) = feed(a, vec![tick()]);
+        assert!(cmds.contains(&Cmd::CheckApprovals {
+            session: "sid".into(),
+            n: 2
+        }));
+        let answer = |waiting, n| {
+            Input::Bg(Bg::Approvals {
+                session: "sid".into(),
+                waiting,
+                n,
+            })
+        };
+        let (a, _) = feed(a, vec![answer(3, 1)]);
+        assert!(a.chat.approvals.checking, "check 2 is still out");
+        assert_eq!(a.chat.approvals.waiting, 0, "the old count is not taken");
+        let (a, _) = feed(a, vec![answer(1, 2)]);
+        assert!(!a.chat.approvals.checking);
+        assert_eq!(a.chat.approvals.waiting, 1);
+    }
+
+    // A refused turn asks what waits again at once: the box that made it refuse shows now, not
+    // at the next periodic check.
+    #[test]
+    fn a_refused_turn_asks_the_check_again() {
+        let (a, _) = feed(
+            listed(idle()),
+            vec![settle("working", None), tick(), found(0)],
+        );
+        let (_, cmds) = feed(a, vec![said(Why::Checklist, false)]);
+        assert!(
+            cmds.iter().any(|c| matches!(c, Cmd::CheckApprovals { .. })),
+            "{cmds:?}"
+        );
+    }
+
+    // A "?" inside code (inline or fenced), an address or an identifier is not a question: only
+    // the prose outside them decides.
+    #[test]
+    fn a_question_mark_in_code_or_an_address_is_not_a_question() {
+        for text in [
+            "Next I check `x?` in the parser.",
+            "Done; the loop now reads:\n\n```rust\nlet v = parse(s)?;\nlet w = maybe()?;\n```",
+            "The docs are at https://example.com/a?q=1",
+            "The page moved to <https://example.com/b?x=2&y=3>.",
+            "It now calls is_ok? on the result.",
+            "It now calls 'is_ok?' on the result.",
+        ] {
+            let (_, cmds) = turn_ends(listed(idle()), text);
+            assert_eq!(onward(&cmds), vec![Why::Checklist], "{text:?}");
+        }
+    }
+
     // A question in an earlier paragraph, with statements after it, still goes on.
     #[test]
     fn a_question_before_statements_still_goes_on() {
@@ -505,6 +648,16 @@ mod tests {
                 "it asks, then options",
                 open(),
                 text("Which one should I keep?\n\n- the old one\n- the new one\n- both"),
+            ),
+            (
+                "it asks, then a code block",
+                open(),
+                text("Shall I run this?\n\n```sh\ncargo test --all\n```"),
+            ),
+            (
+                "it asks after inline code",
+                open(),
+                text("`cargo test` passes. Shall I push?"),
             ),
             (
                 "it asks, then numbered options",
@@ -682,8 +835,9 @@ mod tests {
         }
     }
 
-    // S-55, S-47, S-05: attack 83 is active and refused; its scenarios are pure, so it runs on
-    // every machine.
+    // S-55, S-47, S-05: attack 83 is active and refused. Its scenarios need no Pi, model or
+    // network (the chat's pure `update`, and the conversation's own side on files in a temporary
+    // folder), so it runs on every machine.
     #[test]
     fn the_carry_on_case_is_active_and_refused() {
         let dir =

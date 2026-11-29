@@ -453,6 +453,7 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
             Input::Bg(Bg::Approvals {
                 session: "sid".into(),
                 waiting: 1,
+                n: 0,
             }),
         ],
     );

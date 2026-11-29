@@ -453,7 +453,10 @@ fn a_context_over_the_cap_is_compacted_when_the_turn_ends() {
         ))],
     );
     // Idle again: now whether to ask about what waits is checked.
-    assert_eq!(cmds, vec![check()]);
+    assert!(
+        matches!(cmds.as_slice(), [Cmd::CheckApprovals { session, .. }] if session == "sid"),
+        "{cmds:?}"
+    );
     assert!(!a.chat.compacting && !a.chat.auto_compact);
     let n = last_note(&a);
     assert!(
@@ -586,5 +589,6 @@ fn nothing_is_compacted_by_itself_while_something_waits() {
 fn check() -> Cmd {
     Cmd::CheckApprovals {
         session: "sid".into(),
+        n: 1,
     }
 }
