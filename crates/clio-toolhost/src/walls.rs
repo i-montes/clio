@@ -535,7 +535,7 @@ fn agent_pure(w: &[String]) -> bool {
 }
 
 /// The folders a command's `PATH` holds when a credential client runs (the launcher's).
-const SYSTEM_PATH: [&str; 6] = [
+pub(crate) const SYSTEM_PATH: [&str; 6] = [
     "/usr/local/sbin",
     "/usr/local/bin",
     "/usr/sbin",

@@ -38,6 +38,7 @@ pub mod mcp;
 mod memory;
 mod ops;
 pub mod pending;
+pub mod programs;
 mod sanitize;
 mod server;
 pub mod services;
