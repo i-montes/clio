@@ -346,12 +346,15 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
   for the anti-loop now reads "the same call again and again with nothing changed between (the
   anti-loop): Clio tells the model to take another way, by herself when she may go on alone, else
   when you say \"go on\"". The runtime also refuses an onward turn while a cap's stop is kept (a cap
-  hands control back). A turn whose last paragraph (past a list of options) holds a question mark,
-  or that failed at the provider, arms nothing. The chat sends the turn only once the check after
+  hands control back). A turn whose prose holds a question mark anywhere
+  (the final review's I1: first only its last paragraph, past a list of options, counted, and a
+  list of questions or a question before a closing line went on over the person), or that failed
+  at the provider, arms nothing. The chat sends the turn only once the check after
   the turn has answered, and shows its line and counts it only once the runtime said yes.
   It also waits for a review of the last turn to end (none after a reviewer that ended suspect);
-  a check's answer counts only when it is the last check's; a `?` inside code or in the middle of a
-  word or an address is not a question (one that ends a name or an address is).
+  a check's answer counts only when it is the last check's; a `?` inside code, in a blockquote line or
+  in the middle of a word or an address is not a question (one that ends a name or an address is,
+  as are `？`, `؟` and `¿`); a rhetorical question holds the turn too, and the person says one word.
 - **The identity (part 2).** What the `claude` connector's model receives was observed by hand
   (2026-11-29), with Pi 1.4.0, pi-claude-agent-sdk 0.9.2 and its bundled Claude Code 2.1.326, a
   made-up token, the fake provider and no network (a user and network namespace): Pi was given

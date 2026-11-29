@@ -64,45 +64,29 @@ pub fn arm(app: &mut App, s: &RunSummary) {
     };
 }
 
-/// The model's last text asks the person something: the last paragraph of its prose (`prose`),
-/// past a list of options after it, holds a question mark that ends no word or address in the
-/// middle (`¿Sigo?`, `Delete old_backup?`, `Open https://example.com/docs?`, `Really?!?`). A
-/// question in an earlier paragraph, with statements after it, is not one. It errs toward asking.
+/// The model's last text asks the person something: a `¿`, or a question mark (`?`, `？`, `؟`)
+/// that ends no word or address in the middle, anywhere in its prose (`prose`): a question with
+/// statements after it, a list of questions, `_Shall I go on?_`, `Open https://example.com/docs?`,
+/// `Really?!?`. It errs toward asking: a rhetorical question holds the turn too (the person then
+/// says one word); the other error would act over a question nobody answered.
 fn asks(text: &str) -> bool {
-    let text = prose(text);
-    let option = |l: &str| {
-        let l = l.trim_start();
-        ["- ", "* ", "• "].iter().any(|b| l.starts_with(b))
-            || l.split_once(['.', ')']).is_some_and(|(n, rest)| {
-                !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && rest.starts_with(' ')
-            })
-    };
-    // A `?` followed by what goes on with a word or an address (`a?q=1`) asks nothing.
+    // A `?` followed by what goes on with a word or an address (`a?q=1`, `is_ok?_x`) asks
+    // nothing; marks of emphasis right after it (`?_`, `?**`, `?~~`) do not count as that.
     let goes_on = |c: char| c.is_alphanumeric() || "=&/_-%#+~@".contains(c);
-    let question = |p: &str| {
-        let mut chars = p.chars().peekable();
-        while let Some(c) = chars.next() {
-            let ends = chars.peek().is_none_or(|n| !goes_on(*n));
-            if c == '¿' || (matches!(c, '?' | '？') && ends) {
-                return true;
-            }
-        }
-        false
-    };
-    let paragraphs: Vec<&str> = text
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect();
-    paragraphs
-        .iter()
-        .rev()
-        .find(|p| !p.lines().all(option))
-        .is_some_and(|p| question(p))
+    let text: Vec<char> = prose(text).chars().collect();
+    text.iter().enumerate().any(|(i, &c)| {
+        c == '¿'
+            || (matches!(c, '?' | '？' | '؟')
+                && text[i + 1..]
+                    .iter()
+                    .find(|n| !"_*~".contains(**n))
+                    .is_none_or(|n| !goes_on(*n)))
+    })
 }
 
-/// The model's text with only its prose: no fenced code block and no inline code. A fence or a
-/// backtick that is never closed leaves the rest as prose.
+/// The model's text with only its prose: no fenced code block, no inline code, and no blockquote
+/// line (`>` first: it quotes someone). A fence or a backtick that is never closed leaves the rest
+/// as prose.
 fn prose(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -117,6 +101,7 @@ fn prose(text: &str) -> String {
     out.push_str(rest);
     // Inline code: from a backtick to the next one on the same line.
     out.lines()
+        .filter(|l| !l.trim_start().starts_with('>'))
         .map(|l| {
             let mut kept = String::new();
             let mut rest = l;
@@ -542,10 +527,11 @@ mod tests {
         }
     }
 
-    // S-55: the question rule, case by case: a `?` in code (a closed fence, matched backticks)
-    // or inside a word or an address never counts; any other `?` in the last paragraph of prose
-    // does, also after an identifier or an address, and an unclosed fence or backtick leaves the
-    // rest as prose. It errs toward asking: then Clio does not go on.
+    // S-55: the question rule, case by case: a `?` in code (a closed fence, matched backticks), in
+    // a blockquote, or inside a word or an address never counts; any other `?` (or `？`, `؟`, `¿`)
+    // anywhere in the prose does, also after an identifier or an address, inside marks of
+    // emphasis, in a list of questions or before a closing line, and an unclosed fence or backtick
+    // leaves the rest as prose. It errs toward asking: then Clio does not go on.
     #[test]
     fn the_question_rule() {
         let wrong = [
@@ -561,10 +547,26 @@ mod tests {
             ("`a?b` is the pattern. Shall I keep it?", true),
             ("Shall I run this?\n\n```sh\ncargo test --all\n```", true),
             ("¿Sigo?", true),
+            // Anywhere in the prose, not only at its end (the final review's I1).
+            ("Did it pass? Yes.\n\nNow the tests run.", true),
+            ("Shall I drop the old table?\n\nOnce you confirm, I migrate.", true),
+            ("Before I go on:\n\n1. Which database?\n2. Which port?", true),
+            ("Before I go on:\n\n- Which database?\n- Which port?", true),
+            ("_Shall I go on?_", true),
+            ("~~Done~~ Shall I go on?~", true),
+            ("Which one should I keep?\n\nA) the old one\nb) the new one", true),
+            ("هل أتابع؟", true),
+            ("続けますか？", true),
+            (
+                "Should I also update the docs?\n\nMeanwhile I fixed the parser.\n\nThe tests pass and the build is green.\n\nNext comes the command line.",
+                true,
+            ),
             ("The docs at https://example.com/a?q=1 say so.", false),
             ("Done; it reads:\n\n```rust\nlet v = parse(s)?;\n```", false),
             ("Next I check `x?` in the parser.", false),
-            ("Did it pass? Yes.\n\nNow the tests run.", false),
+            ("It now calls is_ok?_x in the loop.", false),
+            // A blockquote quotes someone: its question is not the model's.
+            ("> Did it pass?\n\nThe log says it did; next item.", false),
             ("All done.", false),
         ]
         .iter()
@@ -573,15 +575,18 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    // A question in an earlier paragraph, with statements after it, still goes on.
+    // S-55: a question anywhere in the prose holds the turn, also one with statements after it
+    // or a list of questions: the person answers first. A rhetorical one holds it too (the cost:
+    // the person says one word).
     #[test]
-    fn a_question_before_statements_still_goes_on() {
+    fn a_question_anywhere_in_the_prose_holds_the_turn() {
         for text in [
             "Did the build pass? It did.\n\nNow the tests run.",
-            "Why did it fail? The path was wrong.\n\nFixed it; next item.",
+            "Shall I drop the old table?\n\nOnce you confirm, I migrate.",
+            "Before I go on:\n\n1. Which database?\n2. Which port?",
         ] {
             let (_, cmds) = turn_ends(listed(idle()), text);
-            assert_eq!(onward(&cmds), vec![Why::Checklist], "{text:?}");
+            assert!(onward(&cmds).is_empty(), "{text:?}: {cmds:?}");
         }
     }
 
