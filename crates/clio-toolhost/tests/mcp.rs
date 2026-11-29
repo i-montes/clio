@@ -227,6 +227,8 @@ fn env_with(node: PathBuf) -> Env {
     c.jail = JailMode::Off;
     c.memory = Some(judge.clone() as Arc<dyn MemoryPort>);
     c.mcp = Some(port.clone() as Arc<dyn McpPort>);
+    // Beside `mcp`: `mcp_manage` reads it.
+    c.skills = Some(data.join("skills"));
     // A chat: a person is there to be asked (MCP servers exist only in one).
     c.secrets = Some(pending::SecretCfg {
         state: data.join("host"),
@@ -1473,6 +1475,103 @@ fn a_slow_server_blocks_no_other_server_nor_the_close() {
             "{r:?}"
         );
     });
+}
+
+/// `mcp_manage status` of `name`, as the model asks it.
+fn status(e: &Env, name: &str) -> String {
+    let r = call(
+        e,
+        "s",
+        "st",
+        "mcp_manage",
+        json!({"name": name, "action": "status", "reason": "to see it"}),
+    );
+    assert!(r.ok, "{r:?}");
+    r.content
+}
+
+/// The pid an `once` server answered with.
+fn pid_in(r: &Response) -> String {
+    r.content
+        .split("pid ")
+        .nth(1)
+        .unwrap()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect()
+}
+
+#[test]
+fn status_says_whether_the_process_runs() {
+    let Some(e) = env() else { return };
+    install(&e, "time", true, true, 60);
+    install(&e, "once", true, true, 60);
+    let s = status(&e, "time");
+    assert!(
+        s.contains("time [on] version 1 · @example/time@1.0.0\n  process: not running; the next call starts it\n"),
+        "{s}"
+    );
+    assert!(echo(&e, "time", "c1").ok);
+    let s = status(&e, "time");
+    assert!(
+        s.contains("process: running, idle 0 min (stopped after 10)"),
+        "{s}"
+    );
+    let r = echo(&e, "once", "c2");
+    assert!(r.ok, "{r:?}");
+    let pid = pid_in(&r);
+    let end = Instant::now() + Duration::from_secs(30);
+    while !ended(&pid) {
+        assert!(Instant::now() < end, "the copy never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let s = status(&e, "once");
+    assert!(
+        s.contains("process: ended (exit code 0); the next call starts it"),
+        "{s}"
+    );
+    // Reading the status started nothing.
+    assert_eq!(starts(&e), 2);
+}
+
+#[test]
+fn status_says_a_call_is_running() {
+    let Some(e) = env() else { return };
+    install(&e, "silent", true, true, 10);
+    std::thread::scope(|sc| {
+        let slow = sc.spawn(|| echo(&e, "silent", "c1"));
+        // The slot is held from before the start: once it started, a call holds it.
+        let end = Instant::now() + Duration::from_secs(10);
+        while !e.port.starts.lock().unwrap().iter().any(|s| s == "silent") {
+            assert!(Instant::now() < end, "the slow server never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let t = Instant::now();
+        let s = status(&e, "silent");
+        assert!(s.contains("process: a call is running"), "{s}");
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        let r = slow.join().unwrap();
+        assert!(
+            !r.ok && r.content.contains("no answer within its 10 s limit"),
+            "{r:?}"
+        );
+    });
+}
+
+#[test]
+fn a_remote_servers_status_shows_its_address() {
+    let e = proposals_env();
+    remote_on(&e, "remote");
+    let s = status(&e, "remote");
+    assert!(
+        s.starts_with("remote [on] version 1 · https://oauth.example.com/remote\n"),
+        "{s}"
+    );
+    assert!(!s.contains("remote@"), "{s}");
+    // Off, no call starts it, and the line does not say one would.
+    set_record(&e, "remote", |r| r["enabled"] = json!(false));
+    let s = status(&e, "remote");
+    assert!(s.contains("\n  process: not running\n"), "{s}");
 }
 
 // S-70: `mcp_propose` has a brake: at most 6 an hour in a session, counted before npm runs.

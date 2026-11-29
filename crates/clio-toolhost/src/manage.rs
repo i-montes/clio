@@ -451,10 +451,17 @@ impl ToolHost {
                         "{n} [{}] version {}{}",
                         state_word(&r),
                         r["current"],
-                        st.as_ref().map_or_else(String::new, |s| format!(
-                            " · {}@{}",
-                            s.package, s.version
-                        ))
+                        // A remote server's package is its address, with no version.
+                        st.as_ref()
+                            .map_or_else(String::new, |s| if s.version.is_empty() {
+                                format!(" · {}", s.package)
+                            } else {
+                                format!(" · {}@{}", s.package, s.version)
+                            })
+                    ));
+                    out.push(format!(
+                        "  {}",
+                        self.mcp_pool.process_line(&n, mcp::is_on(root, &n))
                     ));
                     for t in st.iter().flat_map(|s| &s.tools) {
                         out.push(format!(

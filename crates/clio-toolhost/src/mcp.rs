@@ -1615,6 +1615,35 @@ impl Pool {
         });
     }
 
+    /// Whether this chat's copy of `name` runs, in fixed words: read without waiting for a call
+    /// (it holds the slot) and without starting, stopping or touching the copy. `starts`: the
+    /// next call would start it (the server is on).
+    pub(crate) fn process_line(&self, name: &str, starts: bool) -> String {
+        let next = if starts {
+            "; the next call starts it"
+        } else {
+            ""
+        };
+        // The pool stays locked while the slot is tried: `prune`, which takes both, cannot hold
+        // the slot meanwhile and pass for a call.
+        let servers = lock(&self.servers);
+        let mut held = match servers.get(name).map(|s| s.try_lock()) {
+            None => return format!("process: not running{next}"),
+            Some(Ok(g)) => g,
+            Some(Err(TryLockError::Poisoned(p))) => p.into_inner(),
+            Some(Err(TryLockError::WouldBlock)) => return "process: a call is running".into(),
+        };
+        match held.as_mut().map(|e| (e.server.ended(), e.server.last_use)) {
+            None => format!("process: not running{next}"),
+            Some((Some(c), _)) => format!("process: ended ({}){next}", exit_words(c)),
+            Some((None, used)) => format!(
+                "process: running, idle {} min (stopped after {})",
+                used.elapsed().as_secs() / 60,
+                IDLE.as_secs() / 60
+            ),
+        }
+    }
+
     /// A proposal of `session` now, if it is under `PROPOSALS_PER_HOUR` in the last hour.
     fn may_propose(&self, session: &str) -> bool {
         let mut all = lock(&self.proposals);
@@ -2554,6 +2583,47 @@ mod tests {
         let r = s.request("tools/call", json!({}), Instant::now());
         assert_eq!(r, Err(Ended::Limit(0)));
         assert_eq!((s.phase, s.stages), (Phase::Handed, false));
+    }
+
+    // Its idle minutes from the copy's last use (set back here, never waited for), and how a
+    // copy a signal ended reads.
+    #[test]
+    fn the_process_line_counts_idle_minutes_and_says_a_signal() {
+        let pool = Pool::default();
+        let mut s = bridge("touch \"$UP\"; exec sleep 100");
+        s.last_use = Instant::now()
+            .checked_sub(Duration::from_secs(7 * 60 + 5))
+            .unwrap();
+        lock(&pool.servers).insert(
+            "x".into(),
+            Arc::new(Mutex::new(Some(Entry {
+                server: s,
+                current: 1,
+                package: String::new(),
+                version: String::new(),
+                tree: String::new(),
+                credential: 0,
+            }))),
+        );
+        assert_eq!(
+            pool.process_line("x", true),
+            "process: running, idle 7 min (stopped after 10)"
+        );
+        let slot = lock(&pool.servers)["x"].clone();
+        let mut g = lock(&slot);
+        let s = &mut g.as_mut().unwrap().server;
+        s.child.kill().unwrap();
+        s.child.wait().unwrap();
+        drop(g);
+        assert_eq!(
+            pool.process_line("x", true),
+            "process: ended (signal 9); the next call starts it"
+        );
+        assert_eq!(pool.process_line("x", false), "process: ended (signal 9)");
+        assert_eq!(
+            pool.process_line("y", true),
+            "process: not running; the next call starts it"
+        );
     }
 
     #[test]
