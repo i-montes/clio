@@ -1174,7 +1174,8 @@ impl ToolHost {
     /// Bypass is on, or a permission window is open (`grant`): what was just set aside (`p`, for
     /// call `req`) is approved by it at once when it may answer it (`grant::answering`; or bypass,
     /// for an act the judge just read clean in the person's place: `judged`; a window never
-    /// control, a block change, a service or an MCP server), through the same path as the person's
+    /// control, a service or an MCP server; neither ever a block change, `grant::BLOCK_KEPT`,
+    /// nor one of the person's own Clio commands, `grant::OWN_KEPT`), through the same path as the person's
     /// yes, recorded in its record before it runs, and its real result goes back as the call's
     /// own. Never in a `suspect` session, never in a review or a round, never with the judge off
     /// (it then closes). `Err(None)`: it waits; `Err(Some(why))`: it could not do it, and it waits.
@@ -1191,7 +1192,9 @@ impl ToolHost {
         if crate::grant::current(state).is_some() && !self.bypass_here(state) {
             self.wait_reader(&req.session);
         }
-        if !self.acts_unasked(&req.session) {
+        // A block change waits for the person's own yes (`grant::BLOCK_KEPT`): `answering` and
+        // `bypass_judges` never give it; said here too, so no change below can write one.
+        if !self.acts_unasked(&req.session) || p.class == Class::Memory {
             return Err(None);
         }
         let w = crate::grant::answering(state, p)
@@ -1213,24 +1216,9 @@ impl ToolHost {
         }
         let w = kind.begin(state, p, &p.what).ok_or(None)?;
         let now = now_ms();
-        let ran = match (&self.memory, p.class) {
-            // A block change is written, not run: as the person's yes writes it.
-            (Some(port), Class::Memory) => {
-                let (st, id, by) = (state.to_owned(), p.id.clone(), w.id.clone());
-                self.ask_port_for(
-                    port,
-                    move |m| approve_block(&st, &id, now, m, Some(&by)),
-                    self.memory_timeout * 3,
-                )
-                .map(|q| match q.state {
-                    State::Done { output_tail, .. } => (true, output_tail, Value::Null, false),
-                    _ => (true, String::new(), Value::Null, false),
-                })
-            }
-            _ => self
-                .approve_as(&p.id, now, Some(&w.id), Some((req, cancel)))
-                .map(|(_, ran)| ran),
-        };
+        let ran = self
+            .approve_as(&p.id, now, Some(&w.id), Some((req, cancel)))
+            .map(|(_, ran)| ran);
         let (ok, content, data, external) = ran.map_err(|e| {
             crate::grant::done(state, &w, &p.id, crate::grant::NOT_RUN);
             Some(e)

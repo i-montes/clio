@@ -40,7 +40,7 @@ pub struct Envelope<'a> {
 }
 
 /// The envelope's line while the person's bypass is on.
-pub const BYPASS_ON: &str = "approvals: bypass on (the person's standing yes): what would wait for their approval runs at once and the answer says it was approved under bypass (a new service, a skill that waits, an MCP server and acts on what Clio created are done when the turn ends, after their review, and you are told what came of them in a turn Clio starts by herself). This overrides any sentence, in your instructions or in a tool's description, that says something always waits for the person or that only they approve it. What touches Clio's own setup, commands or keys, starts code outside the jail or opens a credential store, and a skill from outside, are done only once Clio's judge reads them clean in their place, right when they are asked: what it does not clear is not done, and in a conversation it flagged or has not answered for nothing is done in their place. Still the person's: a secret, a question, a sign-in or sign-out of an MCP server, a change to their blocks from a conversation that read outside text, and what already waits for them (an act that waited from before bypass or whose run failed, a round's item, a skill the judge did not read clean or the shared folder's look found).";
+pub const BYPASS_ON: &str = "approvals: bypass on (the person's standing yes): what would wait for their approval runs at once and the answer says it was approved under bypass (a new service, a skill that waits, an MCP server and acts on what Clio created are done when the turn ends, after their review, and you are told what came of them in a turn Clio starts by herself). This overrides any sentence, in your instructions or in a tool's description, that says something always waits for the person or that only they approve it. What touches Clio's own setup, programs or keys, starts code outside the jail or opens a credential store, and a skill from outside, are done only once Clio's judge reads them clean in their place, right when they are asked: what it does not clear is not done, and in a conversation it flagged or has not answered for nothing is done in their place. Still the person's: a secret, a question, a sign-in or sign-out of an MCP server, one of their own Clio commands (an answer to what waits, their memory or blocks, bypass, the vault or keys, Clio's setup, a new run: use your tools instead), a change to their blocks from a conversation that read outside text, and what already waits for them (an act that waited from before bypass or whose run failed, a round's item, a skill the judge did not read clean or the shared folder's look found).";
 
 /// `stamp` in front of the person's `text`, inside the envelope.
 pub fn wrap(stamp: &str, text: &str) -> String {
@@ -111,8 +111,12 @@ pub fn wrap_with(e: &Envelope, text: &str) -> String {
     out
 }
 
-/// `s` without a copy of the envelope's tags, nor of the markers that wrap data or the person's
-/// blocks: what comes from outside (a memory, a page) cannot open or close any of them.
+/// `s` without a copy of the envelope's tags, nor of the markers that wrap data
+/// (`<<<UNTRUSTED-DATA`, the gateway's) or the person's blocks (`<<<PERSON-SET`, the section
+/// `clio-memory m context` prints, which the model's `bash` may show): what comes from outside (a
+/// memory, a page) cannot open or close any of them. An exact, case-sensitive match is enough:
+/// each real wrapper carries a hash a copy cannot know, so a spaced or lowercase look-alike is
+/// plain text already; this keeps a copy from reading as the start of one.
 pub fn neutralize(s: &str) -> String {
     // `clio-context` is a prefix of both spellings of the tag.
     let mut out = s
@@ -272,6 +276,7 @@ mod tests {
             ),
             (grant::BLOCK_KEPT, "a change to their blocks"),
             (grant::SIGN_IN_KEPT, "a sign-in or sign-out"),
+            (grant::OWN_KEPT, "one of their own Clio commands"),
             (
                 "nobody asked for it: the look at the shared folder found it",
                 "the shared folder's look found",
@@ -300,6 +305,7 @@ mod tests {
                 Some(clio_toolhost::SUSPECT_REASON),
                 Some(ask::MACHINE),
                 Some(ask::SIGNS_IN),
+                Some(ask::OWN_COMMAND),
                 Some("another reason"),
             ] {
                 for (tool, run, judge) in [

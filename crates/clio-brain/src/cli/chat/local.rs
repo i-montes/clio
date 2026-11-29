@@ -3669,9 +3669,9 @@ pub(crate) mod tests {
 
     // S-72: the chat's bypass answers what waited from before it was turned on, control on the
     // machine, and records each with a fixed outcome; never, by itself, what the judge answers
-    // for only as it is asked (control without the machine's mark, a block change: the tool host
-    // does those inline), a secret, a suspect session's item, one of a session whose judge did
-    // not answer, or a round's; `granted_news`
+    // for only as it is asked (control without the machine's mark: the tool host does those
+    // inline), a block change from a marked session (only the person's yes writes it), a secret,
+    // a suspect session's item, one of a session whose judge did not answer, or a round's; `granted_news`
     // says what the tool host did under it; the judge off turns it off at the next act.
     #[test]
     fn the_chats_bypass_answers_what_waits_but_never_clios_own_guards() {

@@ -189,6 +189,7 @@ pub fn bypass_judges(p: &Pending) -> bool {
         Class::Control => {
             p.reason.as_deref() != Some(crate::ask::MACHINE)
                 && !crate::ask::signs_in_reason(p.reason.as_deref())
+                && !crate::ask::own_reason(p.reason.as_deref())
         }
         _ => false,
     }
@@ -217,9 +218,13 @@ pub const REFUSED_UNJUDGED: &str = "this conversation read text Clio's judge has
 /// Why bypass leaves to the person a command that signs in or out (`ask::SIGNS_IN`).
 pub const SIGN_IN_KEPT: &str = "it needs you by nature: a sign-in is never a command (the model asks with mcp_manage, action sign-in, and Clio opens it on your screen), and signing out stays yours";
 
+/// Why bypass leaves to the person a command that names one of their own Clio commands
+/// (`ask::OWN_COMMAND`). Read by the person in the box and by the model after "leaves this to them".
+pub const OWN_KEPT: &str = "the person's own Clio commands (an answer to what waits, their memory or blocks, bypass, the vault or keys, Clio's setup, a new run) are theirs alone, never the judge's: Clio does the rest with her tools";
+
 /// Why bypass leaves to the person a change to their blocks asked from a conversation that read
 /// outside text: the blocks lead every session's instructions, so only the person writes them.
-pub const BLOCK_KEPT: &str = "a change to your blocks from a conversation that read outside text is yours alone: they lead Clio's instructions in every session";
+pub const BLOCK_KEPT: &str = "a change to the person's blocks from a conversation that read outside text is theirs alone: the blocks lead Clio's instructions in every session";
 
 /// Why bypass leaves to the person an act the judge answers for that waits (it waited from before,
 /// or its run failed): the judge reads such an act only right when it is asked.
@@ -246,6 +251,7 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
         // a line the judge read clean would still lead every future prompt (S-09).
         Class::Memory => Some(BLOCK_KEPT),
         Class::Control if crate::ask::signs_in_reason(reason) => Some(SIGN_IN_KEPT),
+        Class::Control if crate::ask::own_reason(reason) => Some(OWN_KEPT),
         // A skill from outside the model proposed holds the judge's verdict on every file: clean,
         // bypass adds it. What the shared folder's look found nobody asked for (S-74).
         Class::Skill if p.tool == crate::skill_add::TOOL => {
@@ -864,6 +870,34 @@ mod tests {
         close(st, "closed by you").unwrap();
         assert!(summary_due(st).is_none());
     }
+    // S-72: what bypass keeps for the person is read by them in the box ("bypass leaves it to
+    // you: …") and by the model ("leaves this to them: …"): the words name the person, never
+    // "you", so they read right for both.
+    #[test]
+    fn the_kept_reasons_read_right_for_the_person_and_the_model() {
+        assert_eq!(
+            BLOCK_KEPT,
+            "a change to the person's blocks from a conversation that read outside text is theirs alone: the blocks lead Clio's instructions in every session"
+        );
+        assert_eq!(
+            OWN_KEPT,
+            "the person's own Clio commands (an answer to what waits, their memory or blocks, bypass, the vault or keys, Clio's setup, a new run) are theirs alone, never the judge's: Clio does the rest with her tools"
+        );
+        assert_eq!(
+            crate::ask::OWN_COMMAND,
+            "it is one of the person's own Clio commands (an answer to what waits, their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds): never a command of yours; use your tools for these (memory_block_edit, service_manage, mcp_manage, skill_manage, skill_add), and what is the person's waits for them"
+        );
+        for kept in [BLOCK_KEPT, OWN_KEPT] {
+            let words: Vec<&str> = kept
+                .split(|c: char| !c.is_alphanumeric() && c != '\'')
+                .collect();
+            assert!(
+                !words.iter().any(|w| matches!(*w, "you" | "your" | "yours")),
+                "{kept}"
+            );
+        }
+    }
+
     // S-72: bypass answers by itself each class a window does and what a window never does
     // (control on the machine, a service, an MCP server, `on` of what the person turned off, a
     // changed tool, what waited from before); what would change Clio's own guards (control
@@ -972,6 +1006,10 @@ mod tests {
             SIGN_IN_KEPT.contains("mcp_manage") && !SIGN_IN_KEPT.contains("/mcp login"),
             "{SIGN_IN_KEPT}"
         );
+        // S-72: the person's own Clio commands are theirs by nature, as a sign-in is: no judge.
+        p.reason = Some(crate::ask::OWN_COMMAND.into());
+        assert_eq!(why(&p, c), OWN_KEPT);
+        assert!(!bypass_judges(&p) && !bypass_answers(&p) && !covers(&p));
         p.reason = None;
         p.class = Class::Memory;
         assert_eq!(why(&p, c), BLOCK_KEPT);

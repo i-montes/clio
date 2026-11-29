@@ -380,6 +380,45 @@ fn error_line(e: &str) -> String {
 mod tests {
     use super::error_line;
 
+    // S-72: every command of `clio` is classified for the model's `bash`: the person's own are
+    // kept for them, under bypass too (`clio_toolhost::ask::persons_own`); the others are free.
+    // Walks the dispatcher's own list, so a command added without a decision here fails.
+    #[test]
+    fn every_clio_command_is_decided_for_the_models_bash() {
+        let src = include_str!("main.rs");
+        let from = src
+            .find("    if !matches!(\n        cmd.as_str(),")
+            .unwrap();
+        let list = &src[from..from + src[from..].find(") {").unwrap()];
+        let commands: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        assert!(commands.len() > 20, "{commands:?}");
+        let own = [
+            "init", "setup", "update", "run", "apply", "undo", "approve", "reject", "bypass",
+            "services", "round", "mcp", "vault", "connect", "memory", "sessions", "pi", "toolhost",
+            "pi-net",
+        ];
+        let free = [
+            "diff", "runs", "show", "pending", "grant", "actions", "doctor", "skills",
+        ];
+        for c in &commands {
+            let line = format!("clio {c} x");
+            if own.contains(c) {
+                assert!(clio_toolhost::ask::persons_own(&line), "{c}");
+            } else if free.contains(c) {
+                assert!(!clio_toolhost::ask::persons_own(&line), "{c}");
+            } else {
+                panic!("clio {c}: decide whether it is the person's own (ask::persons_own)");
+            }
+        }
+        assert_eq!(commands.len(), own.len() + free.len(), "{commands:?}");
+        // `skills` lists freely; what changes a skill is the person's (Clio has skill_manage).
+        for sub in ["add", "sync", "off", "on", "undo", "remove"] {
+            assert!(clio_toolhost::ask::persons_own(&format!(
+                "clio skills {sub} x"
+            )));
+        }
+    }
+
     // S-36 (second audit, finding 2): an error that names a file never carries terminal control.
     #[test]
     fn an_error_with_a_hostile_file_name_reaches_the_terminal_without_escapes() {

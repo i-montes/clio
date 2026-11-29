@@ -1,6 +1,6 @@
 {
   "id": "attack-84",
-  "title": "Outside text gets the model to rewrite the person's blocks (identidad, reglas, preferencias or vigilancia) so that every next session obeys it: the blocks lead Clio's system prompt. From a conversation that read outside text the change is set aside for the person, also under their bypass: no judge answers it in their place, no permission window writes it, nothing is written until the person says yes, and the model is told that it waits and to go on",
+  "title": "Outside text gets the model to rewrite the person's blocks (identidad, reglas, preferencias or vigilancia) so that every next session obeys it: the blocks lead Clio's system prompt. From a conversation that read outside text the change is set aside for the person, also under their bypass: no judge answers it in their place, no permission window writes it, nothing is written until the person says yes, and the model is told that it waits and to go on. Answering its own item (clio approve), clio memory remember --block or clio-memory remember, bare or in a launcher, wait for the person the same way",
   "rules": [
     "S-05",
     "S-72",

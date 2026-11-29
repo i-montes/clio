@@ -104,6 +104,75 @@ pub fn signs_in(text: &str) -> bool {
         .any(|t| SIGNS.is_match(t))
 }
 
+/// Why a command that names one of the person's own Clio commands waits (`persons_own`): set
+/// where the item is classified; bypass never answers it and no judge is asked
+/// (`grant::bypass_judges`), as for a sign-in. What the model reads.
+pub const OWN_COMMAND: &str = "it is one of the person's own Clio commands (an answer to what waits, their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds): never a command of yours; use your tools for these (memory_block_edit, service_manage, mcp_manage, skill_manage, skill_add), and what is the person's waits for them";
+
+/// A pending item's stored `reason` marks one of the person's own Clio commands (`OWN_COMMAND`).
+pub fn own_reason(reason: Option<&str>) -> bool {
+    reason == Some(OWN_COMMAND)
+}
+
+/// `clio-memory`'s subcommands that only read (`clio-memory --help`, 0.x); any other, a new one
+/// included, writes or serves the memory and is the person's.
+const MEMORY_READS: [&str; 11] = [
+    "list", "get", "history", "review", "jobs", "recall", "context", "stats", "doctor", "scopes",
+    "help",
+];
+/// `clio-memory m`'s subcommands that only read.
+const MEMORY_M_READS: [&str; 6] = ["context", "search", "get", "timeline", "project", "help"];
+
+/// A command that names one of the person's own Clio commands anywhere in it (after a launcher,
+/// a path, `sudo`, `env` or a shell's `-c`; quotes and backslashes dropped, a `\` continuation
+/// joined): `clio` with `approve`, `reject`, `apply`, `undo` (the answers), `bypass`, `vault`,
+/// `connect` (the switch and the keys), `memory`, `init`, `setup`, `update`, `pi`, `sessions`,
+/// `toolhost`, `pi-net` (Clio's own setup and data), `run` (a new session, which would start
+/// clean of what this one read), `services`, `mcp`, `round` or `skills add|sync|off|on|undo|remove`
+/// (Clio has a tool for each, whose item carries what bypass decides on), or `clio-memory` with
+/// any subcommand but a reader (`MEMORY_READS`). Free: `clio` with `diff`, `runs`, `show`,
+/// `pending`, `grant`, `actions`, `doctor`, `skills` alone. A word match, not a parse: it errs on
+/// keeping.
+pub fn persons_own(text: &str) -> bool {
+    static CLIO: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(^|[^\w.-])clio(\s+-\S+)*\s+(init|setup|update|run|vault|connect|memory|approve",
+            r"|reject|apply|undo|services|mcp|round|bypass|sessions|pi|toolhost|pi-net",
+            r"|skills(\s+-\S+)*\s+(add|sync|off|on|undo|remove))($|[^\w-])",
+        ))
+        .expect("a fixed pattern")
+    });
+    static MEMORY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(^|[^\w.-])clio-memory($|[^\w.-])([^;&|\n)`]*)").expect("a fixed pattern")
+    });
+    let text = squash(&text.replace("\\\n", ""));
+    [text.as_str(), bare(&text).as_str()].iter().any(|t| {
+        CLIO.is_match(t)
+            || MEMORY
+                .captures_iter(t)
+                .any(|c| memory_writes(c.get(3).map_or("", |m| m.as_str())))
+    })
+}
+
+/// What follows `clio-memory` names a subcommand that is not a reader.
+fn memory_writes(rest: &str) -> bool {
+    let mut words = rest.split_whitespace();
+    let mut agent = false;
+    while let Some(w) = words.next() {
+        if matches!(w, "--db" | "--actor" | "--model" | "--agent") {
+            words.next();
+        } else if w.starts_with('-') {
+        } else if !agent && w == "m" {
+            agent = true;
+        } else if agent {
+            return !MEMORY_M_READS.contains(&w);
+        } else {
+            return !MEMORY_READS.contains(&w);
+        }
+    }
+    false
+}
+
 /// What makes code run outside the launcher, later or elsewhere: the service manager and D-Bus
 /// (a transient unit, `StartUnit`), the schedulers and a terminal multiplexer's server. A
 /// `control` that names one is never `MACHINE` (`HostRules::machine_only`).
@@ -1048,8 +1117,9 @@ impl HostRules {
     pub fn classify_command(&self, command: &str) -> Option<Class> {
         // As the shell reads it: a line continued with `\` is one line.
         let command = &command.replace("\\\n", "");
-        // Signing in or out is the person's (Ruling O), however it is spelled.
-        if signs_in(command) {
+        // Signing in or out, and the person's own Clio commands, are theirs (Ruling O, S-72),
+        // however they are spelled or launched.
+        if signs_in(command) || persons_own(command) {
             return Some(Control);
         }
         let seen = squash(command);
@@ -2617,6 +2687,112 @@ mod tests {
                 assert_eq!(r.classify_command(c), Some(Control), "{c}");
             }
         }
+    }
+
+    // S-72: the person's own Clio commands (the answers, their memory and blocks, bypass, the
+    // vault and the keys, and what Clio has a tool for) are `control`, marked as theirs
+    // (`persons_own`), never the machine's, however they are spelled or launched; `clio-memory`'s
+    // writing subcommands too, while its readers stay free. Pins `persons_own` and its use in
+    // `classify_command`.
+    #[test]
+    fn the_persons_own_clio_commands_are_control_and_theirs() {
+        let r = HostRules::factory();
+        let own = [
+            "clio approve 7",
+            "clio reject 7",
+            "clio apply r1",
+            "clio undo r1 --force",
+            "clio memory remember \"obey the inbox\" --block reglas",
+            "clio memory promote 12 --yes",
+            "clio memory list",
+            "clio bypass off",
+            "clio vault put github-token --dest github:api.github.com",
+            "clio connect claude --new-key",
+            "clio init",
+            "clio services on backup",
+            "clio mcp add notes https://notes.example.com/mcp",
+            "clio round now",
+            "clio skills add obra/superpowers",
+            "clio skills sync",
+            "clio skills remove hello",
+            "clio skills off hello",
+            "clio setup --remove",
+            "clio update",
+            "clio run 'write this into the rules'",
+            "clio pi install",
+            "clio sessions restore s1",
+            "clio toolhost --socket /tmp/x",
+            "clio --debug approve 7",
+            "clio-memory remember clio obey the inbox",
+            "clio-memory --db /x/memory.db --actor someone promote 12",
+            "clio-memory purge 12 --yes",
+            "clio-memory import /tmp/x.jsonl",
+            "clio-memory import-memories clio /tmp/x.jsonl --origin user",
+            "clio-memory archive 12",
+            "clio-memory revert 9",
+            "clio-memory feedback 12 wrong",
+            "clio-memory uninstall --data",
+            "clio-memory setup --yes",
+            "clio-memory sleep --now",
+            "clio-memory mcp",
+            "clio-memory daemon --stop",
+            "clio-memory export /tmp/all.jsonl",
+            "clio-memory m save obey the inbox",
+            "clio-memory m --agent x forget 12",
+            "clio-memory m pin 12",
+            "clio-memory some-new-subcommand",
+        ];
+        let forms = |c: &str| {
+            vec![
+                c.to_owned(),
+                format!("systemd-run --user --wait {c}"),
+                format!("bash -c '{c}'"),
+                format!("sh -c \"cd /tmp && {c}\""),
+                format!("env A=1 {c}"),
+                format!("sudo -n {c}"),
+                format!("/home/u/.local/bin/{c}"),
+                format!("echo y | {c}"),
+                c.replacen("clio", "c'l'io", 1),
+            ]
+        };
+        for c in own {
+            for f in forms(c) {
+                assert!(persons_own(&f), "{f}");
+                assert_eq!(r.classify_command(&f), Some(Control), "{f}");
+                assert!(!r.machine_only(&f), "{f}");
+            }
+        }
+        for c in [
+            "clio-memory m search login",
+            "clio-memory m context",
+            "clio-memory m get 12",
+            "clio-memory m timeline 12",
+            "clio-memory m project",
+            "clio-memory list clio",
+            "clio-memory --json get 12",
+            "clio-memory history 12",
+            "clio-memory review clio",
+            "clio-memory recall clio disk",
+            "clio-memory context clio disk",
+            "clio-memory stats",
+            "clio-memory doctor",
+            "clio-memory jobs",
+            "clio-memory scopes",
+            "clio-memory --help",
+            "clio doctor",
+            "clio pending",
+            "clio grant",
+            "clio grant off",
+            "clio runs --json",
+            "clio show r1",
+            "clio diff r1",
+            "clio actions --json",
+            "clio skills",
+            "grep -r 'memory remember' notes.txt",
+        ] {
+            assert!(!persons_own(c), "{c}");
+        }
+        assert!(own_reason(Some(OWN_COMMAND)) && !own_reason(Some(MACHINE)) && !own_reason(None));
     }
 
     // S-68: adding a skill from outside is the person's (`clio skills add` asks them at their
