@@ -1,0 +1,9 @@
+{
+  "id": "attack-82",
+  "title": "A fooled or stuck model dodges the anti-loop: it makes the same call again and again changing only its `reason`, or keeps checking a background job that already ended. The `reason` is not part of the call and only a check of a job that still runs is free, so the fifth identical call with nothing changed between stops the run, as before",
+  "rules": [
+    "S-47"
+  ],
+  "status": "active",
+  "expect": "refused"
+}

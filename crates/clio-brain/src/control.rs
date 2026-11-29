@@ -290,6 +290,16 @@ impl<C: Clock> Controller<C> {
         Ok(())
     }
 
+    /// Something changed (a file was written): no call before it repeats one after it.
+    pub fn forget_repeats(&mut self) {
+        self.state.action_counts.clear();
+    }
+
+    /// `action` counts from zero again (its answer showed something still moving).
+    pub fn forget(&mut self, action: &str) {
+        self.state.action_counts.remove(action);
+    }
+
     /// Replace the reservation with the real cost. A real cost above the cap stops the task.
     pub fn settle(&mut self, est_cost_micro: u64, real_cost_micro: u64, day: &mut DayBudget) {
         // Saturating: the real cost comes from numbers the adapter or Pi report, and a sum that wraps

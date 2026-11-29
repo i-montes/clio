@@ -662,6 +662,51 @@ fn host_bash_obeys_max_seconds_and_a_timeout_that_arrives_limits_nothing() {
     assert!(!bash.to_string().contains("timeout"), "{bash}");
 }
 
+// S-47: the guard passes `running` from the host to Clio's anti-loop, so checking a background
+// job that still runs six times is no loop (the fifth identical call would stop the run); the
+// model still reads only the host's text.
+#[test]
+fn a_job_that_still_runs_is_checked_again_without_stopping_the_run() {
+    if can_run("run_job_polls", false).is_none() {
+        return;
+    }
+    let call = |name: &str, mut args: Value| {
+        args["reason"] = json!("probar");
+        json!({"tool_calls": [{"name": name, "arguments": args}]})
+    };
+    let mut script = vec![call(
+        "bash",
+        json!({"command": "echo si > puede.txt; sleep 60", "background": true}),
+    )];
+    script.extend((0..6).map(|_| call("job_output", json!({"id": "j1"}))));
+    script.push(json!({"text": "listo", "usage": [100, 5]}));
+    let w = World::new_with(&json!(script).to_string(), &["--log-body"]);
+    let o = w
+        .clio(&["run", "--harness", "pi", "--host", "mira el trabajo"])
+        .output()
+        .unwrap();
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    if !w.home().join("puede.txt").exists() {
+        assert!(
+            std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
+            "CLIO_REQUIRE_PI=1 and host commands do not run here: {out}"
+        );
+        eprintln!("SKIPPED run_job_polls: host commands do not run here: {out}");
+        return;
+    }
+    assert!(o.status.success(), "{out}");
+    assert!(!out.contains("repeated too many times"), "{out}");
+    let reqs = w._provider.requests();
+    assert_eq!(reqs.len(), 8, "{out}");
+    let last = reqs[7]["body"].to_string();
+    assert_eq!(last.matches("[j1 still runs]").count(), 6, "{last}");
+    assert!(!last.contains("\"running\""), "{last}");
+}
+
 // Host mode: `clio run` asks nobody. What the list sets aside does not run, the run goes on, and
 // it ends saying what waits for the person, with exit code 0.
 #[test]
