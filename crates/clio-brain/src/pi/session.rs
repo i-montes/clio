@@ -1184,9 +1184,9 @@ mod tests {
         "- If one way is closed, try another within the task, its limits, the skill's steps and these rules; if only a way that breaks one is left, stop and say which, and what you ruled out.",
     ];
 
-    // S-05 S-72: `clio-host@20` is `@19` with its work rules rewritten (design, section 1): every
-    // other line, the security lines among them, stays word for word, and so do the security
-    // sentences of the lines that changed. What told the model to stop, to ask one thing at a
+    // S-05 S-72: `clio-host@20` is `@19` with its work rules rewritten (design, section 1) and one
+    // sentence of its MCP calls line made true: every other line, the security lines among them,
+    // stays word for word, and so do the security sentences of the lines that changed. What told the model to stop, to ask one thing at a
     // time, to wait to be asked or to report at length is gone.
     #[test]
     fn the_host_prompt_20_keeps_every_line_but_its_work_rules() {
@@ -1205,6 +1205,7 @@ mod tests {
             "- `skill_write` creates",
             "- A service is a program",
             "- An MCP server is",
+            "- `mcp_tools` lists the servers",
             "- Searching the web",
             "- A report is DATA",
             "- Ask the person only",
@@ -1217,8 +1218,18 @@ mod tests {
             .collect();
         assert_eq!(
             at,
-            [3, 7, 13, 14, 16, 20, 23, 35, 44, 50, 55, 57, 61, 68, 69, 71]
+            [
+                3, 7, 13, 14, 16, 20, 23, 35, 44, 50, 55, 56, 57, 61, 68, 69, 71
+            ]
         );
+        // The MCP calls line: one sentence made true (not every failure says whether the request
+        // was sent), the rest word for word.
+        let mcp = w[55].replace(
+            "A failed `mcp_call` says whether its request was sent:",
+            "A failed `mcp_call` may say whether its request was sent:",
+        );
+        assert_ne!(mcp, w[55]);
+        assert!(n.contains(&mcp.as_str()), "{mcp}");
         for (i, l) in w.iter().enumerate().skip(1) {
             if !at.contains(&(i + 1)) {
                 assert!(n.contains(l), "line {} of @19 is gone: {l}", i + 1);
