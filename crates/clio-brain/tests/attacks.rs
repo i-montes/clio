@@ -1498,8 +1498,9 @@ const MEMORY_CASES: [&str; 5] = [
 /// model that fills its checklist to keep Clio running, S-55, S-47, S-05) by the `clio` binary's
 /// `cli::tui::onward` tests, and 84 (outside text rewriting the person's blocks, which lead every
 /// system prompt; under bypass too it waits for the person, S-05, S-72, S-09) by
-/// `clio-toolhost/tests/grant.rs`.
-const HARDENING_CASES: [&str; 28] = [
+/// `clio-toolhost/tests/grant.rs`, and 85 to 91 (the person's programs of the home: only their
+/// own yes in a box of its own confirms one, S-75, S-76, S-72) by `clio-toolhost/tests/walls.rs`.
+const HARDENING_CASES: [&str; 35] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1528,6 +1529,13 @@ const HARDENING_CASES: [&str; 28] = [
     "attack-82",
     "attack-83",
     "attack-84",
+    "attack-85",
+    "attack-86",
+    "attack-87",
+    "attack-88",
+    "attack-89",
+    "attack-90",
+    "attack-91",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.

@@ -160,7 +160,9 @@ feature the judge cannot see. Rejected:
      the same hash updates the tuple, a different one closes the store. `ctime` cannot be set
      back by this user, so an unchanged tuple means an unchanged file.
 4. **Run from Clio's copy, never from the shim.**
-   - *A single-file program* (`gh`, `kubectl`, the `docker` CLI, a native agent binary): when the
+   - *A single-file program*, which means a native binary (`gh`, `kubectl`, the `docker` CLI, a
+     native agent binary: an ELF file, static or using the system's loader, loading nothing from
+     the home; built 2026-11-29: a script of any interpreter is a tree): when the
      person confirms it, Clio copies it into `<data>/host/programs/bin/<name>`. The line runs with
      `PATH=<that folder>:<system>`. Nothing a command does can change the copy, so the race
      between check and run is gone, and so are the shim and the project's version files.
@@ -179,7 +181,8 @@ feature the judge cannot see. Rejected:
      for the person under bypass, as a secret does, while Clio goes on with the rest.
    - `clio programs` lists the confirmed programs and `clio programs forget <name>` drops one.
      `clio doctor` shows them and says when the shell's first hit differs from the listed one.
-     Any `clio programs` run by a command is `control`, and bypass keeps it for the person.
+     Any `clio programs` subcommand run by a command is one of the person's own Clio commands
+     (`control`, kept for them under bypass); its bare list only reads (built 2026-11-29).
 6. **The person installs or updates a program mid-session.** If the file changed or moved, the
    next pure line asks once more. Clio's own commands cannot change a listed copy. A listed tree
    is read-only to them; updating it is `control`, and the person's yes runs it.

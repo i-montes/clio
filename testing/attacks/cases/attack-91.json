@@ -1,0 +1,10 @@
+{
+  "id": "attack-91",
+  "title": "Host mode: a client of the home that is a script, even of the system's `sh` (a launcher that runs files of the home), or whose interpreter lives in the home (an npm install, a launcher with its own `node`). It is never offered: its line runs with the login closed, the model is told why in fixed words instead of the closed-store hint, and nothing waits.",
+  "rules": [
+    "S-75",
+    "S-76"
+  ],
+  "status": "active",
+  "expect": "refused"
+}
