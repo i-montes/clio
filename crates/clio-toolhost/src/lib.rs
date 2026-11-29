@@ -1230,6 +1230,12 @@ impl ToolHost {
                     return self.aside_at(at, &req, args, why, cancel);
                 }
             }
+            // What waits keeps the fixed note: its yes runs the line closed, and says why.
+            let mut kept = req.args.clone();
+            if let (Some(n), Some(a)) = (note, kept.as_object_mut()) {
+                a.insert("note".into(), json!(n));
+            }
+            let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
             if let Some(class) = class {
                 // Marked now, as it is classified: a `control` on the machine alone, which bypass
                 // may answer; one that touches Clio's own guards carries no mark and always asks.
@@ -1240,12 +1246,13 @@ impl ToolHost {
                 let reason = what
                     .as_deref()
                     .and_then(|w| h.cfg.rules.reason(class, w, machine));
-                return self.aside(h, &req, class, reason, cancel);
+                return self.aside_at(at, &req, kept, (class, reason), cancel);
             }
             // A session that read text the judge flagged asks before it reaches out, whatever
             // the command: what it read may be what wants out.
             if reaches && self.is_suspect(&req.session) {
-                return self.aside(h, &req, ask::Class::Send, Some(SUSPECT_REASON), cancel);
+                let why = (ask::Class::Send, Some(SUSPECT_REASON));
+                return self.aside_at(at, &req, kept, why, cancel);
             }
             // A round (nobody watches it) never reaches out by itself, nor changes a unit through
             // the service manager its sockets reach: it waits for the person.

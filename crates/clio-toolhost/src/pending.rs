@@ -1490,6 +1490,24 @@ impl ToolHost {
         // program: it is asked about by itself, as with a system client.
         if let (Some(then), Some(seen)) = (program_then(&p), program_of(&p)) {
             let said = crate::programs::confirmed_not_run(&seen.name, then);
+            // Nothing runs, so no run logs it: the yes is logged here.
+            let what = format!(
+                "the person confirmed the program «{}»",
+                self.clean(&seen.name)
+            );
+            if let Err(e) = log_line(
+                state,
+                &p.run,
+                &p.session,
+                &p.tool,
+                &what,
+                false,
+                "confirmed",
+                rule,
+                None,
+            ) {
+                eprintln!("clio-toolhost: the action log lost a line: {e}");
+            }
             p.state = State::Done {
                 exit_code: None,
                 output_tail: said.clone(),
@@ -1535,9 +1553,18 @@ impl ToolHost {
             ),
         };
         // It did not run (its line before could not be logged): it still waits.
-        let ran = ran.inspect_err(|_| {
+        let mut ran = ran.inspect_err(|_| {
             let _ = fs::remove_file(dir(state).join(format!("{id}.ran")));
         })?;
+        // A tree's or a refused client's line ran closed: the fixed note set aside with it says
+        // why, in place of `HINT`'s steps (only these words: a `note` of the model's gives none).
+        if let Some(n) = [crate::walls::TREE, crate::programs::REFUSED]
+            .into_iter()
+            .find(|n| p.args["note"] == *n)
+        {
+            let hint = format!("\n{}", crate::walls::HINT);
+            ran.1 = format!("{}\n{n}", ran.1.replace(&hint, ""));
+        }
         p.state = State::Done {
             exit_code: ran.2.get("exit_code").and_then(Value::as_i64),
             output_tail: tail(&ran.1),

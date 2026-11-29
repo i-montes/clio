@@ -570,7 +570,7 @@ fn elf(f: &File) -> Option<Elf> {
         loads
             .iter()
             .find(|(_, v, n)| a >= *v && a - v < *n)
-            .map(|(o, v, _)| o + (a - v))
+            .and_then(|(o, v, _)| o.checked_add(a - v))
     };
     if place(vaddr) != Some(off) {
         return None;
@@ -1714,6 +1714,12 @@ pub(crate) mod tests {
             !single(&file("lying", &lying)),
             "offset and address disagree"
         );
+        // A `PT_LOAD` whose file offset is near the top: its place for the dynamic section
+        // overflows. Not offered, and no panic.
+        let mut wraps = elf_dyn(&[(needed, "libc.so.6")], false);
+        let load_off = 64 + 56 + 8;
+        wraps[load_off..load_off + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(!single(&file("wraps", &wraps)), "an offset that overflows");
     }
 
     // S-75, S-76 (the review of A3, C1): only a native program Clio can copy and run alone is

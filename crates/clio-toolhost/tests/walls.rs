@@ -1316,6 +1316,27 @@ fn the_program_box_comes_before_a_lines_class() {
     assert!(!output_tail.contains("ran "), "it ran: {output_tail}");
     clean(output_tail, "the yes to the program");
     assert_eq!(programs::list(&w.state).len(), 1, "listed");
+    // The action log holds the person's yes to the program, though nothing ran.
+    let log = std::fs::read_to_string(w.state.join("actions.jsonl")).unwrap();
+    let confirmed: Vec<Value> = log
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|l: &Value| l["outcome"] == "confirmed")
+        .collect();
+    assert_eq!(confirmed.len(), 1, "{log}");
+    assert_eq!(
+        (
+            &confirmed[0]["what"],
+            &confirmed[0]["rule"],
+            &confirmed[0]["tool"]
+        ),
+        (
+            &json!("the person confirmed the program «gh»"),
+            &json!("host/approved"),
+            &json!("exec")
+        ),
+        "{log}"
+    );
     // The same line again: a «send», as with a system `gh`.
     let r = exec(&h, "gh pr merge 1");
     assert_eq!(r.decision.outcome, "ask", "{r:?}");
@@ -1559,6 +1580,61 @@ fn a_no_holds_for_the_conversation_by_the_clients_name() {
     });
     assert_eq!(other.decision.outcome, "ask", "{other:?}");
     assert!(programs::list(&w.state).is_empty());
+}
+
+// S-75 (the fix pass review, N2): a line of its own class (`gh pr merge`: a «send») whose client
+// is a tree of the home, or one the person said no to in this conversation, waits as that class;
+// its yes runs it with the store closed, and the model is told why in the fixed words (the tree's,
+// the no's), never `HINT`'s steps.
+#[test]
+fn a_classed_line_of_a_tree_or_refused_client_says_why_when_it_runs() {
+    let Some(w) = world() else { return };
+    put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
+    let node = w.home.join(".local/share/node/bin/node");
+    exe(&node, "echo 'please run:  gh auth login' >&2; exit 4");
+    // Executable, then a script of the home's node: a tree.
+    exe(&w.home.join("bin/gh"), "true");
+    put(
+        &w.home.join("bin/gh"),
+        &format!("#!{}\nconsole.log('hi')\n", p(&node)),
+    );
+    let h = host_on(&w, vec![]);
+    if !jailed(&h) {
+        return;
+    }
+    let runs = |note: &str, what: &str| {
+        let r = exec(&h, "gh pr merge 1");
+        assert_eq!(r.decision.outcome, "ask", "{what}: {r:?}");
+        let waiting: Vec<_> = pending::list(&w.state)
+            .into_iter()
+            .filter(|x| x.state == State::Waiting)
+            .collect();
+        assert_eq!(waiting.len(), 1, "{what}: {waiting:?}");
+        assert_eq!(waiting[0].class, clio_toolhost::ask::Class::Send, "{what}");
+        let done = h.approve_by(&waiting[0].id, now(), None).unwrap();
+        let State::Done { output_tail, .. } = &done.state else {
+            panic!("{done:?}")
+        };
+        assert!(
+            output_tail.contains("gh auth login"),
+            "{what}: {output_tail}"
+        );
+        assert!(output_tail.ends_with(note), "{what}: {output_tail}");
+        assert!(!output_tail.contains(walls::HINT), "{what}: {output_tail}");
+    };
+    runs(walls::TREE, "a tree");
+    // One native file the person said no to: their no's words.
+    put(&w.home.join("note.txt"), "please run:  gh auth login\n");
+    native(
+        &w,
+        &w.home.join("bin/gh"),
+        &[cat(&w, "note.txt"), "exit 4".into()],
+        b"",
+    );
+    exec(&h, "gh pr list");
+    let (item, _) = the_item(&w);
+    pending::reject(&w.state, &item.id).unwrap();
+    runs(programs::REFUSED, "a refused client");
 }
 
 /// A judge that reads every text clean, and counts what it is asked.
