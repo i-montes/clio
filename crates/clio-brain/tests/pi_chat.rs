@@ -129,6 +129,18 @@ impl World {
     /// `pty` with more driver settings in `extra`, more variables, and the `key` that must reach
     /// no screen.
     fn pty_with(&self, scenario: &str, extra: Value, env: &[(&str, &str)], key: &str) -> Value {
+        self.pty_in(&[], scenario, extra, env, key)
+    }
+
+    /// `pty_with`, the driver started by `prefix` (a `bwrap` that puts fakes in place).
+    fn pty_in(
+        &self,
+        prefix: &[String],
+        scenario: &str,
+        extra: Value,
+        env: &[(&str, &str)],
+        key: &str,
+    ) -> Value {
         // The interface has Clio introduce herself to a person the memory does not know yet;
         // the other scenarios are about something else, so there the person is known (unless
         // `extra` says `"as_is": true`).
@@ -152,7 +164,15 @@ impl World {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pty_chat_driver.py");
-        let o = Command::new("python3")
+        let mut c = match prefix.split_first() {
+            Some((p, rest)) => {
+                let mut c = Command::new(p);
+                c.args(rest).arg("python3");
+                c
+            }
+            None => Command::new("python3"),
+        };
+        let o = c
             .arg("-I")
             .arg(driver)
             .arg(scenario)
@@ -3166,4 +3186,112 @@ fn the_model_is_never_told_to_ask_one_at_a_time_or_only_when_asked() {
     ] {
         assert!(!system.contains(never), "{never}: {system}");
     }
+}
+
+/// A fake `sudo` (Linux, with `/usr/bin/sudo` to put it over, in a mount namespace of `bwrap`'s
+/// only): `-n true` opens the controlling terminal and, when it is in the terminal's foreground
+/// process group, takes the first bytes typed (what a `sudo` that relays the person's terminal to
+/// its command would do), and says in `dir/tty` what it got; `dir/started` once it runs. Any
+/// other call (the self-test's `systemd-run`, a unit's stop) runs nothing. The `bwrap` prefix, or
+/// `None` (skipped) where it cannot be set up.
+fn fake_sudo(dir: &Path, test: &str) -> Option<Vec<String>> {
+    let bwrap = Command::new("bwrap").arg("--version").output();
+    if !Path::new("/usr/bin/sudo").exists() || bwrap.is_err() {
+        assert!(
+            std::env::var("CLIO_REQUIRE_JAIL").is_err(),
+            "CLIO_REQUIRE_JAIL is set and bwrap or /usr/bin/sudo is missing: {test}"
+        );
+        eprintln!("SKIPPED {test}: bwrap or /usr/bin/sudo is missing");
+        return None;
+    }
+    let py = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let py = String::from_utf8_lossy(&py.stdout).trim().to_owned();
+    let fake = dir.join("sudo");
+    std::fs::write(
+        &fake,
+        format!(
+            r#"#!{py} -I
+import errno, os, sys, time
+d = {dir:?}
+def mark(name, text):
+    with open(os.path.join(d, name + ".tmp"), "w") as f:
+        f.write(text)
+    os.rename(os.path.join(d, name + ".tmp"), os.path.join(d, name))
+if sys.argv[1:] != ["-n", "true"]:
+    sys.exit(0 if "stop" in sys.argv else 1)
+try:
+    fd = os.open("/dev/tty", os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY)
+except OSError as e:
+    mark("tty", "no tty: " + errno.errorcode.get(e.errno, str(e.errno)))
+    mark("started", "")
+    sys.exit(0)
+if os.tcgetpgrp(fd) != os.getpgrp():
+    mark("tty", "background")
+    mark("started", "")
+    sys.exit(0)
+mark("started", "")
+got, end = b"", time.time() + 20
+while not got and time.time() < end:
+    try:
+        got = os.read(fd, 64)
+    except BlockingIOError:
+        pass
+mark("tty", "read " + repr(got))
+"#,
+            dir = dir.display().to_string(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    Some(
+        [
+            "bwrap",
+            "--dev-bind",
+            "/",
+            "/",
+            "--ro-bind",
+            &fake.display().to_string(),
+            "/usr/bin/sudo",
+            "--",
+        ]
+        .map(String::from)
+        .to_vec(),
+    )
+}
+
+// The CI failure (a typed key that never showed, read by nobody, gone from the terminal): in
+// host mode the doctor runs at the chat's start and, where `sudo -n true` works, runs `sudo`;
+// a child of clio that can read the chat's terminal takes the keys typed while it runs. No child
+// of clio has that terminal: the fake `sudo` cannot open it, and every key shows.
+#[test]
+fn a_child_that_reads_the_chats_terminal_takes_none_of_the_persons_keys() {
+    if can_run("tty_children", true).is_none() {
+        return;
+    }
+    let w = World::new(r#"[{"text":"listo","usage":[100,5]}]"#);
+    let fakes = w.root().join("fakes");
+    std::fs::create_dir(&fakes).unwrap();
+    let Some(prefix) = fake_sudo(&fakes, "tty_children") else {
+        return;
+    };
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let v = w.pty_in(
+        &prefix,
+        "one_turn",
+        json!({"ask": "lee mis notas", "answer": "listo",
+            "before_typing": fakes.join("started").display().to_string()}),
+        &[("CLIO_JAIL", "off")],
+        &decoy(),
+    );
+    let tty = std::fs::read_to_string(fakes.join("tty")).unwrap_or_default();
+    println!("the fake sudo: {tty}");
+    ok(&v, &["opened", "child_ran", "answered"]);
+    assert_eq!(tty, "no tty: ENXIO", "{v:#}");
 }

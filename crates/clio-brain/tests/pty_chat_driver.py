@@ -366,6 +366,12 @@ elif scenario == "drawer_reopen":
 elif scenario == "one_turn":
     # A new session, one turn (cfg "ask" / "answer"), and leave.
     out["opened"] = open_new_chat(fd)
+    # cfg "before_typing": a file a child of clio makes once it runs; the keys wait for it.
+    if cfg.get("before_typing"):
+        end = time.time() + 30
+        while not os.path.exists(cfg["before_typing"]) and time.time() < end:
+            pump(fd)
+        out["child_ran"] = os.path.exists(cfg["before_typing"])
     out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
     if not out["answered"]:
         out["screen"] = screen()
