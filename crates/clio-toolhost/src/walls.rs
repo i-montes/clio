@@ -1496,6 +1496,15 @@ mod tests {
             "echo hi",
             "systemctl --user status x",
             "clio status",
+            // A `cd` Clio cannot follow exactly, or a working folder inside or above a store the
+            // client gets: not pure, so not offered (the base's C-1, in `parse`).
+            "cd -- ~/.config/gh && gh pr list",
+            "cd -P . && gh pr list",
+            "cd - && gh pr list",
+            "cd -e && gh pr list",
+            "cd ~/.conf?g/gh && gh pr list",
+            "cd ~/.config/gh && gh pr list",
+            "cd ~/.config && gh pr list",
         ] {
             assert_eq!(unlisted(c, &home, &pr, &read, &nothing), None, "{c}");
         }

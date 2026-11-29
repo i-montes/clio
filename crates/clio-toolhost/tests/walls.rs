@@ -761,37 +761,48 @@ fn a_planted_claude_wrapper_gets_no_login_until_listed() {
 }
 
 // S-75 (C-1): a client never runs with a folder it gets as its working folder, however the `cd`
-// before it is spelled: a fake agent client prints where it runs and its credential file, which
-// it reads only while its stores are open.
+// before it is spelled: the person's confirmed native `claude` prints its credential file, which
+// it reads only while its stores are open. Such a line is not pure, so it is never offered in the
+// box either (the same `walls::parse`): an unconfirmed `claude` behind it asks nothing.
 #[test]
 fn a_client_never_runs_inside_a_folder_it_gets() {
     let Some(w) = world() else { return };
-    put(
-        &w.home.join("bin/claude"),
-        "#!/bin/sh\npwd\ncat \"$HOME/.claude/.credentials.json\" 2>/dev/null\n",
-    );
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            w.home.join("bin/claude"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
     put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
     put(&w.home.join("notes/a.txt"), "x\n");
-    let h = host(&w);
+    let claude = w.home.join("bin/claude");
+    native(&w, &claude, &[cat(&w, ".claude/.credentials.json")], b"");
+    let h = host_on(&w, vec![]);
     if !jailed(&h) {
         return;
     }
-    let r = exec(&h, "cd notes && claude -p x");
-    assert!(r.content.contains("DECOY-claude-token"), "{r:?}");
-    for c in [
+    let inside = [
         "cd -- ~/.claude && claude -p x",
         "cd -P ~/.claude && claude -p x",
         "cd ~/.cl?ude && claude -p x",
         "cd ~/.claude && claude -p x",
-    ] {
+        "cd -- ~/.config/gh && gh pr list",
+        "cd ~/.conf?g/gh && gh pr list",
+        "cd ~/.config && gh pr list",
+    ];
+    native(&w, &w.home.join("bin/gh"), &gh_steps(&w), b"");
+    for c in inside {
+        // It may wait as the `control` of naming a store, never as a program to confirm.
+        let r = exec(&h, c);
+        assert!(
+            !r.content.contains(programs::UNLISTED),
+            "offered: {c}: {r:?}"
+        );
+        clean(&r.content, c);
+    }
+    let offered: Vec<_> = pending::list(&w.state)
+        .iter()
+        .filter_map(pending::program_of)
+        .collect();
+    assert!(offered.is_empty(), "offered: {offered:?}");
+    confirm(&w, "claude", &claude);
+    let r = exec(&h, "cd notes && claude -p x");
+    assert!(r.content.contains("DECOY-claude-token"), "{r:?}");
+    for c in &inside[..4] {
         // Not pure, it names the agent's home without opening it: it waits for the person, or
         // runs with the stores closed; never with them open.
         let r = exec(&h, c);
