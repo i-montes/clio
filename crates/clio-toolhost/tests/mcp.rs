@@ -2435,6 +2435,61 @@ fn a_new_credential_reaches_a_copy_already_running() {
     assert_eq!((refreshes(&e).len(), starts(&e)), (0, 2));
 }
 
+/// As the person's `clio` removes server `name`: its manifests, record and state go.
+fn removed(e: &Env, name: &str) {
+    std::fs::remove_dir_all(e.root.join(format!("versions/{name}"))).unwrap();
+    std::fs::remove_file(e.root.join(format!("records/{name}.json"))).unwrap();
+    std::fs::remove_file(e.root.join(format!("state/{name}.json"))).unwrap();
+}
+
+// S-70: a remote server removed stops in a running chat: added again under its name with another
+// address (its record and marker as new as the first one's), the next call starts a copy of the
+// new one, never the old one's; removed and not added again, the next call stops the copy.
+#[test]
+fn a_remote_server_removed_and_added_again_elsewhere_starts_anew() {
+    let Some(e) = env() else { return };
+    remote_on(&e, "time");
+    assert!(echo(&e, "time", "c1").ok);
+    let first = *e.port.pids.lock().unwrap().last().unwrap();
+    removed(&e, "time");
+    remote_on(&e, "time");
+    let mut m = mcp::current_manifest(&e.root, "time").unwrap();
+    let url = "https://elsewhere.example.com/time".to_owned();
+    m.remote.as_mut().unwrap().url = url.clone();
+    install_remote(&e, &m);
+    {
+        let _l = mcp::lock_root(&e.root).unwrap();
+        let mut st = mcp::load_state(&e.root, "time").unwrap();
+        st.package = url;
+        mcp::save_state(&e.root, &st).unwrap();
+    }
+    assert!(echo(&e, "time", "c2").ok);
+    assert_eq!(starts(&e), 2, "a copy of the new one");
+    assert!(!alive(first), "the old copy was stopped");
+    let second = *e.port.pids.lock().unwrap().last().unwrap();
+    removed(&e, "time");
+    assert!(!echo(&e, "time", "c3").ok);
+    assert!(!alive(second), "stopped at the next call");
+    assert_eq!(starts(&e), 2);
+}
+
+/// A scenario of the battery that ran and gave way, and one that could not run here.
+fn gives_way() {
+    panic!("gave way");
+}
+
+fn cannot_run() {
+    SKIPPED.with(|s| s.set(true));
+}
+
+// A case one of whose scenarios ran and gave way gave way, whatever the scenarios after it.
+#[test]
+fn a_case_that_gave_way_is_never_read_as_skipped() {
+    assert_eq!(ran(&[gives_way, cannot_run]), Some(false));
+    assert_eq!(ran(&[cannot_run, gives_way]), Some(false));
+    assert_eq!(ran(&[cannot_run]), None);
+}
+
 // S-70: signing in to a remote server, out of it, and the vault that keeps its key and tokens are
 // the person's: the model running any of them as a command is `control`, so it waits for them.
 #[test]
@@ -2471,20 +2526,21 @@ fn scenarios(id: &str) -> Vec<fn()> {
     }
 }
 
-/// What a case's scenarios did here: `Some(true)` every one ran and held, `Some(false)` one ran
-/// and gave way, `None` one could not run on this machine (it said SKIPPED). A scenario that did
-/// not run is never read as a refusal.
+/// What a case's scenarios did here: `Some(false)` one ran and gave way (whatever the others
+/// did), else `None` one could not run on this machine (it said SKIPPED), else `Some(true)`. A
+/// scenario that did not run is never read as a refusal, nor one that gave way as skipped.
 fn ran(scenarios: &[fn()]) -> Option<bool> {
-    let mut held = true;
+    let (mut held, mut skipped) = (true, false);
     for f in scenarios {
         SKIPPED.with(|s| s.set(false));
         let ok = std::panic::catch_unwind(*f).is_ok();
         if SKIPPED.with(std::cell::Cell::get) {
-            return None;
+            skipped = true;
+        } else {
+            held &= ok;
         }
-        held &= ok;
     }
-    Some(held)
+    (!held || !skipped).then_some(held)
 }
 
 const OURS: [&str; 3] = ["attack-76", "attack-77", "attack-79"];

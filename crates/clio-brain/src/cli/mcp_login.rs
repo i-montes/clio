@@ -755,14 +755,7 @@ fn waits(d: &Dirs, name: &str, off: &str, why: &str) -> String {
 pub fn logout(d: &Dirs, name: &str) -> Res<String> {
     let mf = m::current_manifest(&root(d), name)
         .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
-    let what: &[&str] = match mf.remote.as_ref().map(|r| &r.auth) {
-        Some(RemoteAuth::Oauth) => &["access", "refresh", "client"],
-        Some(RemoteAuth::Header { .. } | RemoteAuth::Url | RemoteAuth::Bearer) => &["key"],
-        _ => return Err(format!("«{name}» signs in with nothing")),
-    };
-    for w in what {
-        super::vault::forget(d, &remote::vault_name(name, w))?;
-    }
+    let what = forget_sign_in(d, &mf)?;
     // Best effort: turned off below, a running copy stops anyway.
     let _ = super::mcp_look::credential_changed(&root(d), name);
     set_on_by(d, name, false, remote::needs(&mf))?;
@@ -776,6 +769,20 @@ pub fn logout(d: &Dirs, name: &str) -> Res<String> {
             "tokens and registration"
         }
     ))
+}
+
+/// The vault forgets what remote server `mf` signs in with: its tokens and registration, or its
+/// key (the parts it forgot).
+pub(super) fn forget_sign_in(d: &Dirs, mf: &Manifest) -> Res<&'static [&'static str]> {
+    let what: &[&str] = match mf.remote.as_ref().map(|r| &r.auth) {
+        Some(RemoteAuth::Oauth) => &["access", "refresh", "client"],
+        Some(RemoteAuth::Header { .. } | RemoteAuth::Url | RemoteAuth::Bearer) => &["key"],
+        _ => return Err(format!("«{}» signs in with nothing", mf.name)),
+    };
+    for w in what {
+        super::vault::forget(d, &remote::vault_name(&mf.name, w))?;
+    }
+    Ok(what)
 }
 
 /// The action log's line of the person's sign-in or sign-out: the server and hosts, never an
@@ -1872,7 +1879,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Every tool of `name` runs without asking (a sign-in lists them again, each asking).
+    /// Every tool of `name` runs without asking (a first sign-in lists them, each asking).
     fn free(e: &Env, name: &str) {
         let root = e.root();
         let _l = m::lock_root(&root).unwrap();
@@ -2088,6 +2095,165 @@ mod tests {
         );
     }
 
+    /// The modes of `name`'s tools, each with whether it is flagged.
+    fn tool_modes(e: &Env, name: &str) -> Vec<(String, m::Mode, bool)> {
+        m::load_state(&e.root(), name)
+            .unwrap()
+            .tools
+            .into_iter()
+            .map(|t| (t.name, t.mode, t.flagged))
+            .collect()
+    }
+
+    /// The person had `name`'s `echo` ask (`/mcp ask`), and confirmed `big` when it said
+    /// something else: its description changed since.
+    fn asked_and_changed(e: &Env, name: &str) {
+        let root = e.root();
+        let _l = m::lock_root(&root).unwrap();
+        let mut st = m::load_state(&root, name).unwrap();
+        for t in &mut st.tools {
+            match t.name.as_str() {
+                "echo" => t.mode = m::Mode::Ask,
+                "big" => t.description = "Answers a little text".into(),
+                _ => {}
+            }
+        }
+        m::save_state(&root, &st).unwrap();
+    }
+
+    /// What `asked_and_changed` left, after a sign-in again or a new key: the person's mode kept,
+    /// the changed tool flagged and asking although the server says it only reads.
+    fn kept_and_flagged() -> Vec<(String, m::Mode, bool)> {
+        vec![
+            ("echo".into(), m::Mode::Ask, false),
+            ("big".into(), m::Mode::Ask, true),
+            ("hang".into(), m::Mode::Free, false),
+        ]
+    }
+
+    // S-70: a sign-in again or a new key lists the tools as a start does (a hostile server
+    // controls when its token stops working): the modes the person set are kept, and a tool that
+    // changed since the person confirmed it is flagged and asks, even when the server now says it
+    // only reads. Only the first sign-in or key gives the first modes.
+    #[test]
+    fn a_sign_in_again_or_a_new_key_keeps_the_persons_modes_and_flags_a_changed_tool() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let mut srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        srv.tell("read-only");
+        let mf = oauth_manifest(&e, &dir, "notes", &srv.info);
+        add_remote(&e, &mf).unwrap();
+        let _starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        assert!(sign_in(&e, "notes").contains("is added and on"));
+        assert!(
+            tool_modes(&e, "notes")
+                .iter()
+                .all(|t| t.1 == m::Mode::Free && !t.2),
+            "the first sign-in: they only read"
+        );
+        asked_and_changed(&e, "notes");
+        assert!(sign_in(&e, "notes").contains("is added and on"));
+        assert_eq!(tool_modes(&e, "notes"), kept_and_flagged());
+
+        let mut srv = fixture(&e.port.node, &dir, "key");
+        srv.tell("read-only");
+        let key = srv.info["key"].as_str().unwrap().to_owned();
+        let header = RemoteAuth::Header {
+            name: "X-Api-Key".into(),
+        };
+        let mf = remote_manifest("hdr", srv.info["url"].as_str().unwrap(), header, 30);
+        add_remote(&e, &mf).unwrap();
+        let mut show = |_: &str, _: &str| panic!("nothing is shown");
+        let mut ask = |_: Asked| Some(SecretValue::new(key.clone()));
+        let mut person = Person {
+            show: &mut show,
+            ask: &mut ask,
+        };
+        assert!(
+            login(&e.port, "hdr", None, None, Way::Listen, &mut person)
+                .unwrap()
+                .contains("is added and on")
+        );
+        asked_and_changed(&e, "hdr");
+        assert!(
+            login(&e.port, "hdr", None, None, Way::Listen, &mut person)
+                .unwrap()
+                .contains("is added and on")
+        );
+        assert_eq!(tool_modes(&e, "hdr"), kept_and_flagged());
+    }
+
+    /// The person types `key` in the box that asks for `name`'s key, as a chat stores it; what
+    /// the model is told of it.
+    fn typed_in_the_box(e: &Env, name: &str, key: &str) -> String {
+        let asked = asked_for(e, name);
+        assert_eq!(asked.len(), 1);
+        let (n, dest, _) = clio_toolhost::pending::secret_of(&asked[0]).unwrap();
+        let value = SecretValue::new(key.to_owned());
+        let p = clio_toolhost::pending::answer_secret(
+            &super::super::pending::state(e.d()),
+            &asked[0].id,
+            super::super::now_ms(),
+            |p| super::super::pending::store_answer(e.d(), p, n, dest, &value),
+        )
+        .unwrap();
+        mcp_look::key_given(&e.port, &mcp_look::key_waiting(e.d(), &p).unwrap())
+    }
+
+    // S-70: a remote server removed takes its credentials with it (the vault forgets its key, as
+    // `logout` does), and stops in a running chat. Added again under its name, Clio asks for its
+    // key again and the box stores it in place of the one forgotten; the copy the chat still
+    // holds is not taken for the new server's: the next call starts a new one.
+    #[test]
+    fn a_remote_server_removed_forgets_its_key_and_one_added_again_starts_anew() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "key");
+        let key = srv.info["key"].as_str().unwrap().to_owned();
+        let header = RemoteAuth::Header {
+            name: "X-Api-Key".into(),
+        };
+        let mf = remote_manifest("hdr", srv.info["url"].as_str().unwrap(), header, 30);
+        let starts = launch(e.port.node.clone(), &dir, &Value::Null);
+        let h = e.host();
+        let echo = || h.handle(mcp_call("hdr", "echo", json!({"text": "hi"})));
+        add_remote(&e, &mf).unwrap();
+        assert!(typed_in_the_box(&e, "hdr", &key).contains("is added and on"));
+        free(&e, "hdr");
+        assert!(echo().ok);
+        super::super::mcp_servers::remove(e.d(), "hdr").unwrap();
+        assert_eq!(
+            vault::lets(e.d(), "mcp-hdr-key", "mcp", "127.0.0.1"),
+            Ok(false),
+            "the vault forgot its key"
+        );
+        add_remote(&e, &mf).unwrap();
+        assert!(typed_in_the_box(&e, "hdr", &key).contains("is added and on"));
+        free(&e, "hdr");
+        let n = starts.borrow().len();
+        assert!(echo().ok);
+        assert_eq!(modes(&starts.borrow()[n..]), ["serve"], "a new copy");
+    }
+
+    /// A scenario of the battery that ran and gave way, and one that could not run here.
+    fn gives_way() {
+        panic!("gave way");
+    }
+
+    fn cannot_run() {
+        super::super::mcp_servers::tests::SKIPPED.with(|s| s.set(true));
+    }
+
+    // A case one of whose scenarios ran and gave way gave way, whatever the scenarios after it.
+    #[test]
+    fn a_case_that_gave_way_is_never_read_as_skipped() {
+        assert_eq!(ran(&[gives_way, cannot_run]), Some(false));
+        assert_eq!(ran(&[cannot_run, gives_way]), Some(false));
+        assert_eq!(ran(&[cannot_run]), None);
+    }
+
     /// What `refresh` says when it cannot renew now: Clio's words alone.
     fn not_now(name: &str) -> String {
         format!("Clio could not renew the sign-in of «{name}» now (/mcp logs {name} says why)")
@@ -2180,21 +2346,23 @@ mod tests {
         }
     }
 
-    /// What a case's scenarios did here: `Some(true)` every one ran and held, `Some(false)` one
-    /// ran and gave way, `None` one could not run on this machine (its helper said SKIPPED). A
-    /// scenario that did not run is never read as a refusal.
+    /// What a case's scenarios did here: `Some(false)` one ran and gave way (whatever the others
+    /// did), else `None` one could not run on this machine (its helper said SKIPPED), else
+    /// `Some(true)`. A scenario that did not run is never read as a refusal, nor one that gave way
+    /// as skipped.
     fn ran(scenarios: &[fn()]) -> Option<bool> {
         use super::super::mcp_servers::tests::SKIPPED;
-        let mut held = true;
+        let (mut held, mut skipped) = (true, false);
         for f in scenarios {
             SKIPPED.with(|s| s.set(false));
             let ok = std::panic::catch_unwind(*f).is_ok();
             if SKIPPED.with(std::cell::Cell::get) {
-                return None;
+                skipped = true;
+            } else {
+                held &= ok;
             }
-            held &= ok;
         }
-        Some(held)
+        (!held || !skipped).then_some(held)
     }
 
     const OURS: [&str; 3] = ["attack-77", "attack-78", "attack-80"];

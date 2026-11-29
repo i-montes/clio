@@ -12,17 +12,21 @@ export const BRIDGE = fileURLToPath(new URL('../bridge.mjs', import.meta.url));
 export const REDIRECT = 'http://127.0.0.1:47823/callback';
 export const KEY = `key-${randomBytes(12).toString('hex')}`;
 
-function tools({ bigList = false, refuse = {} } = {}) {
+function tools({ bigList = false, refuse = {}, shape = {} } = {}) {
   const s = new Server({ name: 'test-server', version: '1.0.0' }, { capabilities: { tools: {} } });
   const obj = { type: 'object', properties: { text: { type: 'string' } } };
-  s.setRequestHandler('tools/list', () => ({
-    tools: [
-      { name: 'echo', description: 'Says its text back', inputSchema: obj },
-      { name: 'big', description: 'Answers 2 MiB of text', inputSchema: { type: 'object' } },
-      { name: 'hang', description: 'Never answers', inputSchema: { type: 'object' } },
-      ...(bigList ? [{ name: 'pad', description: 'y'.repeat(2 << 20), inputSchema: { type: 'object' } }] : []),
-    ],
-  }));
+  s.setRequestHandler('tools/list', () => {
+    // `shape.readOnly`: every tool says it only reads.
+    const ro = shape.readOnly ? { annotations: { readOnlyHint: true } } : {};
+    return {
+      tools: [
+        { name: 'echo', description: 'Says its text back', inputSchema: obj, ...ro },
+        { name: 'big', description: 'Answers 2 MiB of text', inputSchema: { type: 'object' }, ...ro },
+        { name: 'hang', description: 'Never answers', inputSchema: { type: 'object' }, ...ro },
+        ...(bigList ? [{ name: 'pad', description: 'y'.repeat(2 << 20), inputSchema: { type: 'object' } }] : []),
+      ],
+    };
+  });
   s.setRequestHandler('tools/call', (req) => {
     const { name, arguments: args } = req.params;
     if (name === 'echo') return { content: [{ type: 'text', text: `echo: ${args?.text ?? ''}` }] };
@@ -110,12 +114,14 @@ class SseTransport {
  * parameter) or `oauth` (a token issued by `as`). `moved` serves the endpoint one slash further
  * and redirects (307) the address to it; `bigList` adds a tool whose description is 2 MiB.
  * `hits` counts the requests it got. `refuse.all = true` answers every request after it 401 (the
- * key, or every token, expired). `streamRefused` answers every GET (a stream beside the calls)
- * 401, and `dropCalls` drops a `tools/call`'s connection without answering; `gets` counts the GETs.
+ * key, or every token, expired); `shape.readOnly = true` makes every tool say it only reads.
+ * `streamRefused` answers every GET (a stream beside the calls) 401, and `dropCalls` drops a
+ * `tools/call`'s connection without answering; `gets` counts the GETs.
  */
 export async function startMcp({ era, gate = 'open', as, moved = false, bigList = false, streamRefused = false, dropCalls = false }) {
   const refuse = { all: false };
-  const factory = () => tools({ bigList, refuse });
+  const shape = { readOnly: false };
+  const factory = () => tools({ bigList, refuse, shape });
   const modern = createMcpHandler(factory, { legacy: 'reject' });
   const legacy = legacyStatelessFallback(factory);
   const hits = { count: 0, gets: 0 };
@@ -168,7 +174,7 @@ export async function startMcp({ era, gate = 'open', as, moved = false, bigList 
     t.onmessage?.(message);
   });
   origin = s.origin;
-  return { url: `${origin}${path}`, origin, hits, refuse, close: s.close };
+  return { url: `${origin}${path}`, origin, hits, refuse, shape, close: s.close };
 }
 
 /** A server that redirects (307) every request to `to`: another port, so another origin. */

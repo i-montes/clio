@@ -417,7 +417,9 @@ pub fn install(port: &Port, mf: &Manifest, manifest: &str) -> Result<String, Str
         lock: String::new(),
         confirmed: true,
         tools: m::first_modes(tools, &[]),
-        credential: 0,
+        // Never a marker a copy of a server once of this name may still run with (the pool
+        // would take it for this one's): the time, which no earlier marker reached.
+        credential: u64::try_from(super::now_ms()).unwrap_or(0),
     };
     {
         let _l = m::lock_root(&root)?;
@@ -531,8 +533,9 @@ pub fn key_given(port: &Port, mf: &Manifest) -> String {
 }
 
 /// Remote server `mf`, its credential in the vault now: the bridge lists its tools with it, they
-/// are saved and it is turned on (`Some`: what is said of it); else it is off for `failed`, the
-/// bridge's words in its log only.
+/// are saved (as a start finds them, `observe`: the first time, with their first modes) and it is
+/// turned on (`Some`: what is said of it); else it is off for `failed`, the bridge's words in its
+/// log only.
 pub(super) fn turn_on(port: &Port, mf: &Manifest, failed: &str) -> Option<String> {
     let (d, name) = (&port.dirs, &mf.name);
     let root = root(d);
@@ -540,7 +543,12 @@ pub(super) fn turn_on(port: &Port, mf: &Manifest, failed: &str) -> Option<String
         {
             let _l = m::lock_root(&root)?;
             let mut st = m::load_state(&root, name).ok_or("its state does not read")?;
-            st.tools = m::first_modes(tools, &[]);
+            // A sign-in again or a new key never resets what the person set or unflags a change.
+            st.tools = if st.tools.is_empty() {
+                m::first_modes(tools, &[])
+            } else {
+                m::observe(&st.tools, tools)
+            };
             st.credential += 1;
             m::save_state(&root, &st)?;
         }

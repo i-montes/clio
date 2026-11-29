@@ -13,7 +13,8 @@
 // started with NODE_USE_ENV_PROXY=1 and HTTP_PROXY=<proxy> reaches `auth.example.com` (or
 // `localhost`) there.
 // A line on its input changes it, and it answers `ok`: `expire` (every access token given so far,
-// or the key, is refused from now on), `refuse-refresh` (every refresh token given so far is).
+// or the key, is refused from now on), `refuse-refresh` (every refresh token given so far is),
+// `read-only` (every tool says it only reads from now on).
 import http from 'node:http';
 import net from 'node:net';
 import { KEY, startAs, startMcp } from './servers.mjs';
@@ -51,6 +52,7 @@ process.stdin.on('data', (d) => {
     said = said.slice(i + 1);
     if (what === 'expire') as ? as.tokens.clear() : (s.refuse.all = true);
     if (what === 'refuse-refresh') as?.refresh.clear();
+    if (what === 'read-only') s.shape.readOnly = true;
     process.stdout.write('ok\n');
   }
 });

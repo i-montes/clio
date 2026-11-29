@@ -8,9 +8,12 @@
 //! Whole: the three files byte for byte the ones carried, and `node_modules` exactly the tree npm
 //! installed and Clio checked (its digest, written last, in `TREE`). Anything else is installed
 //! again, never run. The install is made in a staging folder and renamed into place: a crash
-//! leaves no folder that looks whole.
+//! leaves no folder that looks whole. One install at a time on the machine (`<root>/bridge.lock`):
+//! one that waited for another finds the folder whole and installs nothing, and a whole folder,
+//! which another `clio` may be running from, is never removed.
 
 use std::fs;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -90,14 +93,29 @@ pub fn ensure(port: &Port, root: &Path) -> Res<PathBuf> {
     Ok(dir.join("bridge.mjs"))
 }
 
-/// The three files written into a staging folder, `npm ci` there, the tree checked and its digest
-/// written, then renamed to `dir`. npm's words are in the error.
+/// Under the install lock, unless another install made `dir` whole meanwhile: the three files
+/// written into a staging folder, `npm ci` there, the tree checked and its digest written, then
+/// renamed to `dir`. npm's words are in the error.
 fn install(port: &Port, dir: &Path) -> Res<()> {
     let failed = |step: &str, detail: &str| {
         format!("the bridge to remote MCP servers was not installed: {step} failed ({detail})")
     };
     let parent = dir.parent().ok_or("the bridge's folder has no parent")?;
     mkdir_private(parent)?;
+    let lock = parent.with_file_name("bridge.lock");
+    let held = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&lock)
+        .map_err(|e| io_err(&lock, &e))?;
+    // Bounded: whoever holds it runs npm within `INSTALL_SECS`.
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|e| format!("{}: {e}", lock.display()))?;
+    if whole(dir) {
+        return Ok(());
+    }
     let stage = parent.join(format!(".stage-{}", std::process::id()));
     let _ = fs::remove_dir_all(&stage);
     mkdir_private(&stage)?;
@@ -124,12 +142,9 @@ fn install(port: &Port, dir: &Path) -> Res<()> {
         let tree =
             tree_digest(&stage.join("node_modules")).map_err(|e| failed("reading the tree", &e))?;
         write_private(&stage.join(TREE), tree.as_bytes())?;
-        // Another `clio` may have put the same files in place meanwhile.
-        if !whole(dir) {
-            let _ = fs::remove_dir_all(dir);
-            fs::rename(&stage, dir).map_err(|e| io_err(dir, &e))?;
-        }
-        Ok(())
+        // Not whole (checked under the lock): a folder left half made or changed on disk.
+        let _ = fs::remove_dir_all(dir);
+        fs::rename(&stage, dir).map_err(|e| io_err(dir, &e))
     })();
     let _ = fs::remove_dir_all(&stage);
     done

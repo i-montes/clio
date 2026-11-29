@@ -387,7 +387,7 @@ impl Port {
         m::check_paths(&mf, &self.dirs.home, &self.dirs.closed(), &root)?;
         // Another package under this name would inherit its data folder.
         if let Some(other) = m::current_manifest(&root, &mf.name)
-            .map(|c| c.package)
+            .map(|c| c.identity().to_owned())
             .filter(|o| *o != mf.package)
         {
             return Err(format!(
@@ -1199,6 +1199,14 @@ fn set_mode(d: &Dirs, name: &str, tool: &str, mode: Mode) -> Res<String> {
 }
 
 pub(crate) fn remove(d: &Dirs, name: &str) -> Res<String> {
+    // A remote server's key or tokens go with it, as at `logout`: nothing of it is left to find.
+    if let Some(mf) = m::current_manifest(&root(d), name).filter(|mf| {
+        mf.remote
+            .as_ref()
+            .is_some_and(|r| r.auth != m::remote::RemoteAuth::None)
+    }) {
+        super::mcp_login::forget_sign_in(d, &mf)?;
+    }
     skills::remove_in(&root(d), Kind::Mcp, name)
 }
 
@@ -2693,6 +2701,28 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         assert!(fs::read_to_string(&site).is_ok(), "outside, it is readable");
     }
 
+    // S-70, with bwrap: a local server proposed while its name was free, then approved once a
+    // remote server has the name, is refused naming that server by its address.
+    #[test]
+    fn a_local_server_under_a_remote_servers_name_is_refused_naming_its_address() {
+        let Some(e) = env() else { return };
+        vault_up(&e);
+        e.npm_conf(json!({"mode": "report"}));
+        let h = e.host();
+        let id = pending_id(&propose_json(&h, proposal("srv", "@example/srv", "1.0.0")));
+        let mf = remote_manifest(
+            "srv",
+            "https://srv.example.com/mcp",
+            m::remote::RemoteAuth::Oauth,
+            30,
+        );
+        add_remote(&e, &mf).unwrap();
+        assert_eq!(
+            approve(&e, &id).unwrap_err(),
+            "that name is the server https://srv.example.com/mcp; choose another name or remove it first: nothing was installed"
+        );
+    }
+
     // S-70, with bwrap: a probe runs with an empty home of its own: an update never reads what
     // the version before it stored. Another package under an existing name is refused, at the
     // proposal and at the install. The same package and version with another manifest (fixed
@@ -3337,6 +3367,32 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         );
         assert_eq!(e.port.bridge().unwrap(), at);
         assert_eq!(npm_cis(&e), 1, "a second call installs nothing");
+        let left: Vec<_> = fs::read_dir(e.root().join("bridge"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    // With bwrap: two first uses of the bridge at once (two calls of a chat, or two `clio`)
+    // install it once: both get the same whole folder, and neither removes it under the other.
+    #[test]
+    fn two_first_uses_of_the_bridge_at_once_install_it_once() {
+        let Some(e) = bridge_env() else { return };
+        let go = std::sync::Barrier::new(2);
+        let port = &e.port;
+        let [a, b] = std::thread::scope(|s| {
+            let one = || {
+                go.wait();
+                port.bridge()
+            };
+            let (a, b) = (s.spawn(one), s.spawn(one));
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(a, b);
+        assert!(mcp_bridge::whole(a.parent().unwrap()));
+        assert_eq!(npm_cis(&e), 1, "installed once");
         let left: Vec<_> = fs::read_dir(e.root().join("bridge"))
             .unwrap()
             .flatten()
@@ -4040,7 +4096,8 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     type Serves = std::rc::Rc<std::cell::RefCell<Vec<Served>>>;
 
     /// Every `serve` start runs the repository's bridge with `node`, outside the jail (a jail
-    /// never reaches the test servers on loopback): each noted in what this returns.
+    /// never reaches the test servers on loopback), in the home and folder its jail gives it:
+    /// each noted in what this returns.
     fn serve_seam(node: PathBuf, dir: &Path) -> Serves {
         use std::process::{Command, Stdio};
         let seen = Serves::default();
@@ -4048,7 +4105,10 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let bridge = dir.join("bridge.mjs");
         mcp_look::SERVE.with_borrow_mut(|s| {
             *s = Some(Box::new(move |job, network, first| {
+                // The home and folder its jail gives it: what it writes, it writes there.
                 let child = Command::new(&node)
+                    .env("HOME", &job.job.home)
+                    .current_dir(&job.job.cwd)
                     .arg("--no-warnings")
                     .arg(&bridge)
                     .arg("serve")
@@ -4216,7 +4276,8 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     // S-70, with the repository's bridge: a server with no sign-in is probed at approval (its
     // host only, nothing on its input but the address) and turned on; a call it never answers
     // ends at the call's limit (the manifest's, not the bridge's own longer one), the bridge is
-    // stopped, and the next call works.
+    // stopped, and the next call works. The bridge writes nothing to disk: not in its home (the
+    // server's data folder), the folder it was installed in, nor the one it ran from.
     #[test]
     fn an_open_remote_server_runs_with_no_credential_and_a_silent_call_ends_at_its_limit() {
         let Some(e) = bridge_env() else { return };
@@ -4225,6 +4286,13 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let url = srv.info["url"].as_str().unwrap();
         let served = serve_seam(e.port.node.clone(), &dir);
         let mf = remote_manifest("open", url, m::remote::RemoteAuth::None, 10);
+        let installed = e.port.bridge().unwrap().parent().unwrap().to_path_buf();
+        let files = |d: &Path| {
+            let mut all = walk(d);
+            all.sort();
+            all
+        };
+        let before = [files(&installed), files(&dir)];
         let said = add_remote(&e, &mf).unwrap();
         assert!(said.contains("is added and on"), "{said}");
         assert!(asked_for(&e, "open").is_empty());
@@ -4259,6 +4327,9 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             3,
             "the probe, the first start, a new one"
         );
+        drop(h);
+        assert_eq!(walk(&data_dir(&e.root(), "open")), Vec::<PathBuf>::new());
+        assert_eq!([files(&installed), files(&dir)], before);
     }
 
     // S-70: a remote server whose credential the vault lacks is added off with a fixed reason,

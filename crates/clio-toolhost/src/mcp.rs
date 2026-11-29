@@ -1281,12 +1281,13 @@ fn tool_of(t: &Value) -> Option<Tool> {
     })
 }
 
-/// A started server, and what it was started as: when its record's version, its installed
-/// version, its tree's digest or its credential's marker is no longer this, or it is off, it is
-/// stopped.
+/// A started server, and what it was started as: when its record's version, what it is (its
+/// package, or a remote server's address), its installed version, its tree's digest or its
+/// credential's marker is no longer this, or it is off, it is stopped.
 pub(crate) struct Entry {
     server: Server,
     current: u64,
+    package: String,
     version: String,
     tree: String,
     credential: u64,
@@ -1304,21 +1305,22 @@ pub(crate) struct Pool {
     proposals: Mutex<HashMap<String, Vec<Instant>>>,
 }
 
-/// What `name` would start as now: its record's version, the installed version and digest, and
-/// its credential's marker, if it is on.
-fn started_as(root: &Path, name: &str) -> Option<(u64, String, String, u64)> {
+/// What `name` would start as now: its record's version, what it is (a server removed and added
+/// again under its name may be another), the installed version and digest, and its credential's
+/// marker, if it is on.
+fn started_as(root: &Path, name: &str) -> Option<(u64, String, String, String, u64)> {
     if !is_on(root, name) {
         return None;
     }
     let current = record(root, name)?["current"].as_u64()?;
     let st = load_state(root, name)?;
-    Some((current, st.version, st.tree, st.credential))
+    Some((current, st.package, st.version, st.tree, st.credential))
 }
 
 fn still_fresh(root: &Path, name: &str, e: &Entry) -> bool {
     e.server.last_use.elapsed() < IDLE
-        && started_as(root, name).is_some_and(|(c, v, t, k)| {
-            c == e.current && v == e.version && t == e.tree && k == e.credential
+        && started_as(root, name).is_some_and(|(c, p, v, t, k)| {
+            c == e.current && p == e.package && v == e.version && t == e.tree && k == e.credential
         })
 }
 
@@ -1905,7 +1907,8 @@ impl ToolHost {
             log_event(&root, server, "stop", "ok", "no longer what was started");
         }
         if held.is_none() {
-            let Some((current, version, tree, credential)) = started_as(&root, server) else {
+            let Some((current, package, version, tree, credential)) = started_as(&root, server)
+            else {
                 return Ok((false, format!("the server «{server}» is not on")));
             };
             let left = until.saturating_duration_since(Instant::now());
@@ -1951,6 +1954,7 @@ impl ToolHost {
             *held = Some(Entry {
                 server: s,
                 current,
+                package,
                 version,
                 tree,
                 credential,
