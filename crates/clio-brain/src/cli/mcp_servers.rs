@@ -504,7 +504,7 @@ impl Port {
             NPM_RUNS.fetch_add(1, Ordering::SeqCst)
         ));
         let _ = fs::remove_dir_all(&home);
-        let limit = probe_limit(mf.limits.seconds);
+        let limit = probe_limit(&mf);
         let probed = self
             .spawn(&mf, &st, &at, &home, true)
             .and_then(|p| m::Server::start(p, limit))
@@ -675,9 +675,9 @@ fn hosts_text(network: &[String]) -> String {
     }
 }
 
-/// A probe's time: at least `PROBE`, whatever a call's limit (`seconds`) says.
-pub(super) fn probe_limit(seconds: u64) -> Duration {
-    PROBE.max(Duration::from_secs(seconds))
+/// A probe's time: a call's window (`call_seconds`: 300 s for a remote server), at least `PROBE`.
+pub(super) fn probe_limit(mf: &Manifest) -> Duration {
+    PROBE.max(Duration::from_secs(m::call_seconds(mf)))
 }
 
 /// The lockfile npm wrote: the package at exactly the approved version and integrity, and every
@@ -2809,8 +2809,26 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         assert_eq!(err, NPM_BUSY);
         drop(held);
         assert!(e.port.npm_view("srv", "@example/srv", "1.0.0").is_ok());
-        assert_eq!(probe_limit(10), Duration::from_secs(60));
-        assert_eq!(probe_limit(300), Duration::from_secs(300));
+    }
+
+    // S-70: a probe has a call's window, at least `PROBE`: a remote server stored with 60 s (as
+    // remote servers were before they all had 300) probes with 300 s, so one slow to start that
+    // would answer calls is not left off; a local one keeps its own.
+    #[test]
+    fn a_probe_has_the_calls_window() {
+        let mut mf = remote_manifest(
+            "srv",
+            "https://mcp.example.com/mcp",
+            m::remote::RemoteAuth::None,
+            60,
+        );
+        assert_eq!(probe_limit(&mf), Duration::from_secs(300));
+        mf.remote = None;
+        assert_eq!(probe_limit(&mf), Duration::from_secs(60));
+        mf.limits.seconds = 10;
+        assert_eq!(probe_limit(&mf), Duration::from_secs(60));
+        mf.limits.seconds = 200;
+        assert_eq!(probe_limit(&mf), Duration::from_secs(200));
     }
 
     // S-70: a failed lookup tells the model only what kind of failure it was, in Clio's words:

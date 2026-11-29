@@ -1753,7 +1753,8 @@ fn a_token_the_vault_has_is_not_asked_again() {
 }
 
 // S-70: a local (npm) proposal's stored manifest, and its digest, are byte for byte what they
-// were before remote servers came (the fixture was written by the code before them).
+// were before remote servers came (the fixture was written by the code before them), but for the
+// default window, changed on purpose from 60 s to 300 s.
 #[test]
 fn a_local_proposals_manifest_is_what_it_was_before_remote_servers() {
     let Some(e) = env() else { return };

@@ -98,7 +98,9 @@ pub const CONNECTORS: [Connector; 3] = [
 /// What Claude Code always gets, inside the jail and out: no traffic beyond the model's, and its
 /// hard limit on a call of Pi's tools pinned at its own default (1e8 ms), so a change of that
 /// default cuts nothing: an MCP call waits up to the guard's 800 s, a subagent its own limit
-/// (1800 s), `ask_person` the person.
+/// (1800 s), `ask_person` the person. The variable also lifts Claude Code's own 60 s per request
+/// of its HTTP and SSE MCP transports, which does nothing here: Pi's Claude bridge
+/// (pi-claude-agent-sdk) starts it with `--strict-mcp-config`, so it has no such server.
 pub const CLAUDE_CODE_ENV: [(&str, &str); 4] = [
     ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
     ("DISABLE_AUTOUPDATER", "1"),

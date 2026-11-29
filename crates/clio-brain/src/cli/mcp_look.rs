@@ -360,7 +360,7 @@ fn request_line(r: &Remote, input: &[u8]) -> Vec<u8> {
 fn probe(port: &Port, mf: &Manifest) -> Result<Vec<Tool>, String> {
     let home = data_dir(&root(&port.dirs), &mf.name);
     serve(port, mf, &home)
-        .and_then(|p| m::Server::start(p, probe_limit(mf.limits.seconds)))
+        .and_then(|p| m::Server::start(p, probe_limit(mf)))
         .map(|s| s.tools.clone())
 }
 
