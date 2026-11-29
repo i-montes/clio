@@ -2,3 +2,7 @@
 533763003da69cd5d86cedf722988a04d26b5b4b:crates/clio-memory/src/secrets.rs:aws-access-token:51
 533763003da69cd5d86cedf722988a04d26b5b4b:crates/clio-memory/src/secrets.rs:jwt:54
 533763003da69cd5d86cedf722988a04d26b5b4b:crates/clio-memory/tests/context.rs:generic-api-key:107
+# Made-up values in remote MCP tests and bridge fixtures (an example address in a refusal test, a client secret, a refresh token; not real keys).
+1cb0b3f64c13be64f9e5341d5629ea4b9b54cbfd:crates/clio-toolhost/tests/mcp.rs:generic-api-key:1821
+e72945931363543bf12e705cbf307a5c6fb1dbbb:mcp/bridge/test/fixture.mjs:generic-api-key:25
+c33c9b8b2912ec35c65536c60ccb2e6570bc62b1:mcp/bridge/test/oauth.test.mjs:generic-api-key:89
