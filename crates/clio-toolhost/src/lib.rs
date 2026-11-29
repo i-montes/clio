@@ -1180,17 +1180,11 @@ impl ToolHost {
                 // may answer; one that touches Clio's own guards carries no mark and always asks.
                 let machine = class == ask::Class::Control
                     && what.as_deref().is_some_and(|w| h.cfg.rules.machine_only(w));
-                // Signing in or out, and the person's own Clio commands: theirs alone, never the
-                // judge's (Ruling O, S-72).
-                let reason = match what.as_deref() {
-                    Some(w) if class == ask::Class::Control && ask::signs_in(w) => {
-                        Some(ask::SIGNS_IN)
-                    }
-                    Some(w) if class == ask::Class::Control && ask::persons_own(w) => {
-                        Some(ask::OWN_COMMAND)
-                    }
-                    _ => machine.then_some(ask::MACHINE),
-                };
+                // Signing in or out, the person's own Clio commands and a launcher line that
+                // names Clio: theirs alone, never the judge's (Ruling O, S-72).
+                let reason = what
+                    .as_deref()
+                    .and_then(|w| ask::item_reason(class, w, machine));
                 return self.aside(h, &req, class, reason, cancel);
             }
             // A session that read text the judge flagged asks before it reaches out, whatever

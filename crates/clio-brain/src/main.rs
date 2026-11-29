@@ -394,11 +394,12 @@ mod tests {
         assert!(commands.len() > 20, "{commands:?}");
         let own = [
             "init", "setup", "update", "run", "apply", "undo", "approve", "reject", "bypass",
-            "services", "round", "mcp", "vault", "connect", "memory", "sessions", "pi", "toolhost",
-            "pi-net",
+            "services", "round", "mcp", "vault", "connect", "memory", "toolhost", "pi-net",
         ];
+        // Decided at the second level, below.
+        let split = ["skills", "pi", "sessions"];
         let free = [
-            "diff", "runs", "show", "pending", "grant", "actions", "doctor", "skills",
+            "diff", "runs", "show", "pending", "grant", "actions", "doctor",
         ];
         for c in &commands {
             let line = format!("clio {c} x");
@@ -406,17 +407,98 @@ mod tests {
                 assert!(clio_toolhost::ask::persons_own(&line), "{c}");
             } else if free.contains(c) {
                 assert!(!clio_toolhost::ask::persons_own(&line), "{c}");
-            } else {
+            } else if !split.contains(c) {
                 panic!("clio {c}: decide whether it is the person's own (ask::persons_own)");
             }
         }
-        assert_eq!(commands.len(), own.len() + free.len(), "{commands:?}");
-        // `skills` lists freely; what changes a skill is the person's (Clio has skill_manage).
-        for sub in ["add", "sync", "off", "on", "undo", "remove"] {
-            assert!(clio_toolhost::ask::persons_own(&format!(
-                "clio skills {sub} x"
-            )));
+        assert_eq!(
+            commands.len(),
+            own.len() + split.len() + free.len(),
+            "{commands:?}"
+        );
+        // The second level, from each command's own definition: a subcommand added later fails
+        // here until it is decided.
+        let levels: [(&str, &str, &str, &[&str]); 7] = [
+            (
+                "skills",
+                include_str!("cli/skills.rs"),
+                "pub fn cmd(",
+                &["list"],
+            ),
+            (
+                "pi",
+                include_str!("cli/pi.rs"),
+                "pub fn run(",
+                &["doctor", "sessions"],
+            ),
+            (
+                "sessions",
+                include_str!("cli/sessions.rs"),
+                "pub fn run(",
+                &[],
+            ),
+            (
+                "mcp",
+                include_str!("cli/mcp_servers.rs"),
+                "pub fn cmd(",
+                &[],
+            ),
+            (
+                "services",
+                include_str!("cli/services.rs"),
+                "pub fn cmd(",
+                &[],
+            ),
+            ("vault", include_str!("cli/vault.rs"), "pub fn run(", &[]),
+            ("memory", include_str!("cli/memory.rs"), "pub fn run(", &[]),
+        ];
+        for (cmd, src, from, free) in levels {
+            let subs = arms(src, from);
+            assert!(!subs.is_empty(), "clio {cmd}: no subcommands found");
+            for sub in subs {
+                let line = format!("clio {cmd} {sub} x");
+                assert_eq!(
+                    clio_toolhost::ask::persons_own(&line),
+                    !free.contains(&sub.as_str()),
+                    "{line}: decide whether it is the person's own (ask::persons_own)"
+                );
+            }
         }
+        // Alone, `skills` lists, `pi` says how to use it, and `sessions restore` lists the trash.
+        for line in [
+            "clio skills",
+            "clio pi",
+            "clio sessions",
+            "clio sessions restore",
+        ] {
+            assert!(!clio_toolhost::ask::persons_own(line), "{line}");
+        }
+    }
+
+    /// The words a command's dispatcher matches (`"x" =>`, `Some("x") =>`, `"x" | …`, `c == "x"`)
+    /// in the body of the function that starts with `from`.
+    fn arms(src: &str, from: &str) -> Vec<String> {
+        let at = src.find(from).unwrap();
+        let body = &src[at..at + src[at..].find("\n}\n").unwrap()];
+        let parts: Vec<&str> = body.split('"').collect();
+        let mut out: Vec<String> = Vec::new();
+        for i in (1..parts.len()).step_by(2) {
+            let word = parts[i];
+            let after = parts
+                .get(i + 1)
+                .map_or("", |a| a.trim_start_matches(')').trim_start());
+            let arm = after.starts_with("=>")
+                || after.starts_with('|')
+                || parts[i - 1].trim_end().ends_with("==");
+            if arm
+                && !word.is_empty()
+                && word.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                && !out.iter().any(|o| o == word)
+            {
+                out.push(word.to_owned());
+            }
+        }
+        out
     }
 
     // S-36 (second audit, finding 2): an error that names a file never carries terminal control.

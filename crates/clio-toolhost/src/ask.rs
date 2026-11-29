@@ -107,7 +107,7 @@ pub fn signs_in(text: &str) -> bool {
 /// Why a command that names one of the person's own Clio commands waits (`persons_own`): set
 /// where the item is classified; bypass never answers it and no judge is asked
 /// (`grant::bypass_judges`), as for a sign-in. What the model reads.
-pub const OWN_COMMAND: &str = "it is one of the person's own Clio commands (an answer to what waits, their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds): never a command of yours; use your tools for these (memory_block_edit, service_manage, mcp_manage, skill_manage, skill_add), and what is the person's waits for them";
+pub const OWN_COMMAND: &str = "it is one of the person's own Clio commands (an answer to what waits, their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), or a line that starts code outside the jail and names Clio: never a command of yours; use your tools for these (memory_block_edit, service_manage, mcp_manage, skill_manage, skill_add), and what is the person's waits for them";
 
 /// A pending item's stored `reason` marks one of the person's own Clio commands (`OWN_COMMAND`).
 pub fn own_reason(reason: Option<&str>) -> bool {
@@ -123,51 +123,258 @@ const MEMORY_READS: [&str; 11] = [
 /// `clio-memory m`'s subcommands that only read.
 const MEMORY_M_READS: [&str; 6] = ["context", "search", "get", "timeline", "project", "help"];
 
-/// A command that names one of the person's own Clio commands anywhere in it (after a launcher,
-/// a path, `sudo`, `env` or a shell's `-c`; quotes and backslashes dropped, a `\` continuation
-/// joined): `clio` with `approve`, `reject`, `apply`, `undo` (the answers), `bypass`, `vault`,
-/// `connect` (the switch and the keys), `memory`, `init`, `setup`, `update`, `pi`, `sessions`,
-/// `toolhost`, `pi-net` (Clio's own setup and data), `run` (a new session, which would start
-/// clean of what this one read), `services`, `mcp`, `round` or `skills add|sync|off|on|undo|remove`
-/// (Clio has a tool for each, whose item carries what bypass decides on), or `clio-memory` with
-/// any subcommand but a reader (`MEMORY_READS`). Free: `clio` with `diff`, `runs`, `show`,
-/// `pending`, `grant`, `actions`, `doctor`, `skills` alone. A word match, not a parse: it errs on
-/// keeping.
+/// A command that RUNS one of the person's own Clio commands. The words count only where they can
+/// be run: (a) as a simple command whose program, after the classifier's own normalisation
+/// (wrappers, quotes, a path, the bare name), is Clio's (`clio`, a renamed copy `clio.…`,
+/// `clio-memory`, `clio-vault` or another `clio-…`); (b) inside what a code-carrying command runs:
+/// a shell's `-c`, `eval`, `env -S`, `find -exec`, a wrapper or launcher before Clio's program
+/// (`doas`, `setsid`, `systemd-run`…), `xargs` or `parallel` before it (then whatever its
+/// subcommand, which may come from the input), a pipe into a shell, a here-document a shell reads;
+/// and inside `$(…)` and backticks. Never inside what `grep`, `git commit -m`, `echo`, `cat` or a
+/// file write only read or store. Clio's: `clio` with `approve|reject|apply|undo` (the answers),
+/// `bypass|vault|connect` (the switch and the keys), `memory`, `init|setup|update|toolhost|pi-net`
+/// and `pi` but `pi doctor|sessions` (Clio's own setup and data), `sessions restore <id>`, `run` (a
+/// new session, which would start clean of what this one read), `services|mcp|round` and `skills`
+/// but `skills list` (Clio has a tool for each, whose item carries what bypass decides on), and
+/// `clio-memory` with any subcommand but a reader (`MEMORY_READS`). A launcher line that names
+/// Clio anywhere is the person's too (`launches_clio`).
 pub fn persons_own(text: &str) -> bool {
-    static CLIO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(^|[^\w.-])clio(\s+-\S+)*\s+(init|setup|update|run|vault|connect|memory|approve",
-            r"|reject|apply|undo|services|mcp|round|bypass|sessions|pi|toolhost|pi-net",
-            r"|skills(\s+-\S+)*\s+(add|sync|off|on|undo|remove))($|[^\w-])",
-        ))
-        .expect("a fixed pattern")
-    });
-    static MEMORY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(^|[^\w.-])clio-memory($|[^\w.-])([^;&|\n)`]*)").expect("a fixed pattern")
-    });
     let text = squash(&text.replace("\\\n", ""));
-    [text.as_str(), bare(&text).as_str()].iter().any(|t| {
-        CLIO.is_match(t)
-            || MEMORY
-                .captures_iter(t)
-                .any(|c| memory_writes(c.get(3).map_or("", |m| m.as_str())))
-    })
+    let text = shell_heredocs_only(&text);
+    (piped_to_shell(&text) && names_clio(&text)) || own_in(&text)
+}
+
+/// A line that starts code outside the jail (`starts_outside`, the launcher rule's own test) and
+/// names Clio anywhere, in any path, quoting or renamed form: under bypass it is the person's, as
+/// the jail's mask does not reach what it starts. A launcher whose words hide what it runs is
+/// not seen here (the known limit of launchers under bypass).
+pub fn launches_clio(text: &str) -> bool {
+    let text = squash(&text.replace("\\\n", ""));
+    starts_outside(&text) && names_clio(&text)
+}
+
+/// Why an item of `class` for `what` waits (`lib.rs` stores it): a sign-in, one of the person's
+/// own Clio commands (also a launcher line that names Clio), or the machine's alone.
+pub fn item_reason(class: Class, what: &str, machine: bool) -> Option<&'static str> {
+    if class != Control {
+        return None;
+    }
+    if signs_in(what) {
+        Some(SIGNS_IN)
+    } else if persons_own(what) || launches_clio(what) {
+        Some(OWN_COMMAND)
+    } else {
+        machine.then_some(MACHINE)
+    }
+}
+
+/// `text`, with quotes and backslashes dropped too, names Clio (the substring, any case).
+fn names_clio(text: &str) -> bool {
+    [text.to_owned(), bare(text)]
+        .iter()
+        .any(|t| t.to_lowercase().contains("clio"))
+}
+
+/// A word whose bare name is one of Clio's programs.
+fn clio_program(word: &str) -> bool {
+    let n = word.rsplit('/').next().unwrap_or(word);
+    !word.contains(char::is_whitespace)
+        && (n == "clio" || n.starts_with("clio.") || n.starts_with("clio-"))
+}
+
+/// Programs that run a command given after their own options.
+const CARRIERS: [&str; 22] = [
+    "sudo",
+    "doas",
+    "env",
+    "nohup",
+    "time",
+    "exec",
+    "command",
+    "timeout",
+    "nice",
+    "ionice",
+    "stdbuf",
+    "setsid",
+    "runuser",
+    "chroot",
+    "nsenter",
+    "unshare",
+    "flock",
+    "watch",
+    "busybox",
+    "systemd-run",
+    "xargs",
+    "parallel",
+];
+/// Carriers that may take the rest of the command from their input.
+const FED: [&str; 2] = ["xargs", "parallel"];
+const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
+
+fn own_in(line: &str) -> bool {
+    split(line).iter().any(|w| own_words(w))
+}
+
+fn own_words(raw: &[String]) -> bool {
+    let base = |w: &String| w.rsplit('/').next().unwrap_or(w).to_owned();
+    // `env -S'…'` / `-S '…'` / `--split-string=…`: a command line of its own.
+    if raw.iter().any(|w| base(w) == "env") {
+        for (i, w) in raw.iter().enumerate() {
+            let code = match w.as_str() {
+                "-S" | "--split-string" => raw.get(i + 1).map(String::as_str),
+                _ => w
+                    .strip_prefix("--split-string=")
+                    .or_else(|| w.strip_prefix("-S")),
+            };
+            if code.is_some_and(own_in) {
+                return true;
+            }
+        }
+    }
+    let mut w = unwrap(raw).to_vec();
+    let Some(first) = w.first_mut() else {
+        return false;
+    };
+    *first = base(first);
+    let p = first.clone();
+    if let Some(code) = script(&w) {
+        return own_in(code);
+    }
+    if p == "eval" {
+        return own_in(&w[1..].join(" "));
+    }
+    if clio_program(&p) {
+        // After `xargs` or `parallel` the subcommand may come from the input.
+        let fed = raw
+            .iter()
+            .take_while(|x| !clio_program(x))
+            .any(|x| FED.contains(&base(x).as_str()));
+        return fed || runs_own(&p, &w[1..]);
+    }
+    if p == "find" {
+        if let Some(at) = w
+            .iter()
+            .position(|x| matches!(x.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+        {
+            let run: Vec<String> = w[at + 1..]
+                .iter()
+                .take_while(|x| !matches!(x.as_str(), ";" | "+"))
+                .cloned()
+                .collect();
+            return match run.first() {
+                Some(r) if r.contains("{}") => names_clio(&w.join(" ")),
+                Some(_) => own_words(&run),
+                None => false,
+            };
+        }
+        return false;
+    }
+    // A carrier the normaliser does not strip (`doas`, `setsid`, `systemd-run`…), or one fed
+    // by its input: what it runs starts at the first word that is a program it could run.
+    if CARRIERS.contains(&p.as_str()) {
+        for k in 1..w.len() {
+            let head = base(&w[k]);
+            if clio_program(&w[k]) {
+                let fed = w[..k].iter().any(|x| FED.contains(&base(x).as_str()));
+                return fed || runs_own(&head, &w[k + 1..]);
+            }
+            if SHELLS.contains(&head.as_str())
+                || matches!(head.as_str(), "eval" | "env" | "find")
+                || CARRIERS.contains(&head.as_str())
+            {
+                return own_words(&w[k..]);
+            }
+        }
+    }
+    false
+}
+
+/// `program args…` is one of the person's own Clio commands (`persons_own`).
+fn runs_own(program: &str, args: &[String]) -> bool {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if program == "clio-memory" || program.starts_with("clio-memory.") {
+        return memory_writes(&words);
+    }
+    if program != "clio" && !program.starts_with("clio.") {
+        // Another program of Clio's (`clio-vault`, `clio-toolhost`…): the person's.
+        return true;
+    }
+    let plain: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|w| !w.starts_with('-'))
+        .collect();
+    match plain.as_slice() {
+        [] => false,
+        ["skills"] | ["skills", "list", ..] => false,
+        ["pi"] | ["pi", "doctor" | "sessions", ..] => false,
+        ["sessions"] | ["sessions", "restore"] => false,
+        [
+            "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
+            | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "bypass" | "toolhost"
+            | "pi-net" | "skills" | "pi" | "sessions",
+            ..,
+        ] => true,
+        _ => false,
+    }
+}
+
+/// The line feeds a shell's input: a pipe into `sh`, `bash`… with no `-c`.
+fn piped_to_shell(text: &str) -> bool {
+    static PIPED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\|\s*((sudo|doas|env)\s+(-\S+\s+)*)?(\S*/)?(ba|z|da|k)?sh(\s+-[^c\s]\S*)*\s*($|[;&|)\n])")
+            .expect("a fixed pattern")
+    });
+    PIPED.is_match(text) || PIPED.is_match(&bare(text))
+}
+
+/// `text` without the bodies of the here-documents no shell reads (a `cat > notes <<EOF` keeps
+/// its words as data); the bodies a shell reads stay, as commands.
+fn shell_heredocs_only(text: &str) -> String {
+    static OPEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?"#).expect("a fixed pattern")
+    });
+    let mut out = Vec::new();
+    let mut lines = text.lines();
+    while let Some(l) = lines.next() {
+        out.push(l.to_owned());
+        let Some(c) = OPEN.captures(l) else {
+            continue;
+        };
+        let end = c[1].to_owned();
+        let shell = piped_to_shell(l)
+            || split(l).iter().any(|raw| {
+                let w = unwrap(raw);
+                w.first().is_some_and(|p| {
+                    SHELLS.contains(&p.rsplit('/').next().unwrap_or(p)) && script(w).is_none()
+                })
+            });
+        for body in lines.by_ref() {
+            if body.trim() == end {
+                break;
+            }
+            if shell {
+                out.push(body.to_owned());
+            }
+        }
+    }
+    out.join("\n")
 }
 
 /// What follows `clio-memory` names a subcommand that is not a reader.
-fn memory_writes(rest: &str) -> bool {
-    let mut words = rest.split_whitespace();
+fn memory_writes(words: &[&str]) -> bool {
+    let mut words = words.iter();
     let mut agent = false;
     while let Some(w) = words.next() {
-        if matches!(w, "--db" | "--actor" | "--model" | "--agent") {
+        if matches!(*w, "--db" | "--actor" | "--model" | "--agent") {
             words.next();
         } else if w.starts_with('-') {
-        } else if !agent && w == "m" {
+        } else if !agent && *w == "m" {
             agent = true;
         } else if agent {
-            return !MEMORY_M_READS.contains(&w);
+            return !MEMORY_M_READS.contains(w);
         } else {
-            return !MEMORY_READS.contains(&w);
+            return !MEMORY_READS.contains(w);
         }
     }
     false
@@ -385,12 +592,8 @@ const FACTORY: &[(Class, &str)] = &[
         Send,
         r"^((npm|yarn|pnpm|cargo) publish|twine upload|(docker|gem) push)\b",
     ),
-    // `approve`/`reject`/`apply`/`undo` are the person's answers: the model must not give them.
-    (
-        Control,
-        r"^clio (init|vault|connect|memory|approve|reject|apply|undo|services|mcp|round|bypass|skills add|skills sync)\b",
-    ),
-    (Control, r"^clio-memory (purge|import)\b"),
+    // Clio's own commands (`approve`, `memory`, `clio-memory remember`…) are `persons_own`'s, which
+    // runs first in `classify_command`: one place, which knows where words can run.
     (
         Control,
         r"^systemctl( -\S+)* (start|stop|restart|reload|enable|disable|mask|unmask|kill|edit|revert|set-property)\b.*\bclio",
@@ -2750,17 +2953,73 @@ mod tests {
                 format!("sh -c \"cd /tmp && {c}\""),
                 format!("env A=1 {c}"),
                 format!("sudo -n {c}"),
+                format!("doas {c}"),
+                format!("setsid {c}"),
                 format!("/home/u/.local/bin/{c}"),
                 format!("echo y | {c}"),
+                format!("eval \"{c}\""),
+                format!("env -S'{c}'"),
+                format!("echo '{c}' | bash"),
+                format!("bash <<'EOF'\n{c}\nEOF"),
+                format!("ls $({c})"),
+                format!("ls `{c}`"),
                 c.replacen("clio", "c'l'io", 1),
+                // A renamed copy (`clio.…`, `clio-memory.…`).
+                c.replacen(
+                    c.split_whitespace().next().unwrap_or("clio"),
+                    &format!(
+                        "/home/u/.local/bin/{}.antes-de-prompt-20",
+                        c.split_whitespace().next().unwrap_or("clio")
+                    ),
+                    1,
+                ),
             ]
         };
         for c in own {
             for f in forms(c) {
                 assert!(persons_own(&f), "{f}");
                 assert_eq!(r.classify_command(&f), Some(Control), "{f}");
+                assert_eq!(item_reason(Control, &f, false), Some(OWN_COMMAND), "{f}");
                 assert!(!r.machine_only(&f), "{f}");
             }
+        }
+        // Where the subcommand comes from elsewhere (the input, a found file), or the line starts
+        // code outside the jail and names Clio anywhere (N1).
+        for f in [
+            "echo approve 7 | xargs ~/.local/bin/clio",
+            "find ~/.local/bin -name clio -exec {} approve 7 \\;",
+            "parallel clio ::: approve",
+            "/home/u/.local/bin/clio.old approve 7",
+            "clio-memory stats $(clio-memory m save x)",
+            "clio-memory list x <(clio-memory remember clio x)",
+            "systemd-run --user --wait sh -c 'echo approve 7 | xargs /home/u/.local/bin/clio'",
+            "systemd-run --user --wait /home/u/.local/bin/clio.antes-de-prompt-20 approve 7",
+            "busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' x.service fail 1 ExecStart 'a(sbas)' 1 /home/u/.local/bin/clio false 3 x approve 7 0",
+            "systemd-run --user --wait bash -c 'clio {approve,} 7'",
+        ] {
+            assert_eq!(r.classify_command(f), Some(Control), "{f}");
+            assert_eq!(item_reason(Control, f, false), Some(OWN_COMMAND), "{f}");
+        }
+        // N6: a line that only mentions the words runs as it always did, bypass on or off.
+        for f in [
+            "grep -rn \"clio approve\" docs/",
+            "rg 'clio memory remember' crates/",
+            "git commit -m \"fix: clio approve and clio run wait for the person\"",
+            "echo clio approve 7",
+            "printf 'clio memory remember x\\n'",
+            "cat > notes.md <<'EOF'\nclio approve 7\nclio run hola\nEOF",
+            "cargo update -p clio-memory --precise 0.1.0",
+            "git log --oneline -- crates/clio-brain/src/cli/memory.rs",
+            "clio pi doctor",
+            "clio pi sessions --json",
+            "clio sessions",
+            "clio sessions restore",
+            "clio skills list",
+            "systemctl --user status clio-memory-sleep.timer",
+            "ls -la ~/.local/bin/clio*",
+        ] {
+            assert!(!persons_own(f), "{f}");
+            assert_eq!(r.classify_command(f), None, "{f}");
         }
         for c in [
             "clio-memory m search login",

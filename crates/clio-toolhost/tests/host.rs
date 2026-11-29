@@ -653,6 +653,13 @@ fn a_review_has_no_network_and_no_sudo_and_a_local_command_runs() {
         json!({"command": "sudo -n true"}),
         json!({"command": "echo x | sudo tee /etc/x"}),
     ] {
+        // Refused before it runs: a regression must not get as far as running `sudo`.
+        let command = args["command"].as_str().unwrap();
+        let rules = clio_toolhost::ask::HostRules::factory();
+        assert!(
+            args["network"] == true || rules.reaches_out(command) || rules.uses_sudo(command),
+            "{command}"
+        );
         let o = call(&e, "s", "exec", args.clone());
         assert!(!o.ok, "{args}: {o:?}");
         assert_eq!(o.decision.rule, "review/network", "{args}: {o:?}");
