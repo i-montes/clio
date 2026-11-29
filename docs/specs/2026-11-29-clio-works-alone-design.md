@@ -315,3 +315,11 @@ the bench's 22 real tasks (`agent --harness pi`, hidden checks) run on `clio-age
 The guard's text for a multi-question box; where `onward` lives in the chat's state; the
 observation of the `claude` connector's system prompt (fake provider through `ANTHROPIC_BASE_URL`,
 else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step.
+
+## What the build changed
+
+- **The repeat limit (part 4).** A `write` or `edit` that ended without error clears the counts of
+  the other calls, not its own: the identical `write` (same path, same content) made a fifth time
+  with nothing new between still stops the run, because Pi's `write` does not say whether the
+  bytes changed. A real fix-and-recheck loop, each edit different, is untouched. Only a top-level
+  `reason` is left out of the key (one inside an argument still counts).

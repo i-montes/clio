@@ -43,8 +43,9 @@ pub struct RunGuard {
     /// Inside a `subagent` call since then: its time is its children's, under their own caps
     /// (S-73), and does not count toward this task's time.
     paused: Option<i64>,
-    /// The key of each `job_output` call under way, by call id: its answer may free it.
-    polls: HashMap<String, String>,
+    /// The key of each `job_output`, `write` or `edit` call under way, by call id: its answer
+    /// may free counts.
+    keys: HashMap<String, String>,
 }
 
 impl RunGuard {
@@ -58,7 +59,7 @@ impl RunGuard {
             ctl: Controller::new(clock, task_id, Level::Simple, budget),
             day,
             paused: None,
-            polls: HashMap::new(),
+            keys: HashMap::new(),
         }
     }
 
@@ -92,27 +93,31 @@ impl RunGuard {
             Event::ToolStart { id, name, args } => {
                 let key = call_key(name, args);
                 let stop = self.ctl.begin_step(&key, 0, &mut day).err();
-                if name == "job_output" {
-                    self.polls.insert(id.clone(), key);
+                if ["job_output", "write", "edit"].contains(&name.as_str()) {
+                    self.keys.insert(id.clone(), key);
                 }
                 stop
             }
-            // A file changed: running the same check again is the next step, not a loop. A failed
-            // edit changed nothing (Pi's edit fails on a replacement that changes nothing).
             Event::ToolEnd {
+                id,
                 name,
-                is_error: false,
+                result,
+                is_error,
                 ..
-            } if name == "write" || name == "edit" => {
-                self.ctl.forget_repeats();
-                return None;
-            }
-            // A job that still runs is checked again freely, while it runs (it stops when the
-            // session ends); once it ended, checking it again is a repeat like any call.
-            Event::ToolEnd { id, result, .. } => {
-                let key = self.polls.remove(id);
-                if let Some(k) = key.filter(|_| result["details"]["running"] == true) {
-                    self.ctl.forget(&k);
+            } => {
+                let key = self.keys.remove(id)?;
+                if name == "job_output" {
+                    // A job that still runs is checked again freely, while it runs (it stops
+                    // when the session ends); once it ended, checking it again is a repeat.
+                    if result["details"]["running"] == true {
+                        self.ctl.forget(&key);
+                    }
+                } else if !is_error {
+                    // A file changed: running the same check again is the next step, not a
+                    // loop. A failed edit changed nothing (Pi's edit fails on a replacement that
+                    // changes nothing); the write itself keeps its count, as Pi's write does not
+                    // say whether the bytes changed.
+                    self.ctl.forget_repeats(&key);
                 }
                 return None;
             }
@@ -311,6 +316,37 @@ mod tests {
         assert_eq!(g.observe(&call("e", "edit", json!({"path": "a"}))), None);
         assert_eq!(g.observe(&end("e", "edit", json!({}), true)), None);
         assert_eq!(g.observe(&test()), Some(Stop::Repeats));
+    }
+
+    // S-47: a write clears the other calls' counts, not its own: the same bytes written a fifth
+    // time with only the same command between is still a loop.
+    #[test]
+    fn the_same_write_five_times_is_still_a_loop() {
+        let mut g = loops();
+        let write = json!({"path": "a.txt", "content": "x"});
+        for i in 0..4 {
+            let id = format!("w{i}");
+            assert_eq!(g.observe(&call(&id, "write", write.clone())), None);
+            assert_eq!(g.observe(&end(&id, "write", json!({}), false)), None);
+            let test = call("t", "bash", json!({"command": "cargo test"}));
+            assert_eq!(g.observe(&test), None);
+        }
+        assert_eq!(g.observe(&call("w4", "write", write)), Some(Stop::Repeats));
+    }
+
+    // S-47 (attack-82): a real fix-and-recheck loop, each edit different, never stops.
+    #[test]
+    fn different_edits_between_checks_never_stop() {
+        let mut g = loops();
+        for i in 0..5 {
+            let id = format!("e{i}");
+            let edit =
+                json!({"path": "a.rs", "edits": [{"oldText": i.to_string(), "newText": "y"}]});
+            assert_eq!(g.observe(&call(&id, "edit", edit)), None);
+            assert_eq!(g.observe(&end(&id, "edit", json!({}), false)), None);
+            let test = call("t", "bash", json!({"command": "cargo test"}));
+            assert_eq!(g.observe(&test), None);
+        }
     }
 
     // S-47 (attack-82): the model's `reason` is not part of the call: a loop that only changes it
