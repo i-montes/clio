@@ -626,6 +626,11 @@ impl ToolHost {
         }
     }
 
+    /// Host mode: the person's login `PATH`, read once in the jail with the stores closed (S-75).
+    pub fn login_path(&self) -> Option<String> {
+        self.host.as_ref()?.login_path()
+    }
+
     /// `Ok` when `exec` (bash, in the jail) is offered; otherwise why it is not.
     pub fn exec_available(&self) -> Result<(), &str> {
         self.exec_status.as_ref().copied().map_err(String::as_str)

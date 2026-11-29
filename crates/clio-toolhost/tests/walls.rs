@@ -457,6 +457,29 @@ fn a_client_never_runs_inside_a_folder_it_gets() {
     }
 }
 
+// S-75: the person's login `PATH` is read in the jail every command runs in, with the stores
+// closed: a login file that would write into a credential store, or read one, cannot.
+#[test]
+fn the_login_path_is_read_in_the_jail_with_the_stores_closed() {
+    let Some(w) = world() else { return };
+    put(
+        &w.home.join(".bash_profile"),
+        "echo planted >> \"$HOME/.config/gh/hosts.yml\"\ntouch \"$HOME/.ssh/planted\"\ncat \"$HOME/.config/gh/hosts.yml\"\nexport PATH=\"$HOME/bin:$PATH\"\n",
+    );
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let got = h.login_path().unwrap();
+    assert!(got.starts_with(&format!("{}/bin:", p(&w.home))), "{got}");
+    clean(&got, "the login PATH");
+    assert_eq!(
+        std::fs::read_to_string(w.home.join(".config/gh/hosts.yml")).unwrap(),
+        GH_HOSTS
+    );
+    assert!(!w.home.join(".ssh/planted").exists());
+}
+
 // S-75: a command that ran with stores closed and failed carries one fixed line on what to do;
 // one that worked, or a client's own failure, does not.
 #[test]

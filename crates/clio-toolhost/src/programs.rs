@@ -4,16 +4,15 @@
 //! A client's name is looked up on the person's login `PATH`: its first hit, with links followed
 //! and a version manager's shim asked for the real binary, so a shim is never pinned. A program
 //! the person confirmed is kept in `<state>/programs.json`, pinned by its stat tuple and its
-//! content: an unchanged tuple means an unchanged file (`ctime` cannot be set back by this user),
-//! and a changed one is hashed again.
+//! content: a changed tuple is hashed again (`ctime` cannot be set back by this user, though two
+//! writes within one tick of the kernel's clock may share it: what runs is Clio's copy).
+//!
+//! Nothing of the home runs here but through a `Runner`: the host's jail with the stores closed.
 
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -64,40 +63,45 @@ pub enum Found {
     Missing,
 }
 
-/// The confirmed programs; a missing or damaged list is empty.
+/// Runs a shell script: `bash -c` (with `true`, `bash -lc`: the person's login files) from the
+/// home, with `HOME` and the system's `PATH`, in the host's jail with the credential stores
+/// closed, the whole job killed past its time limit. Its output only when it ended well.
+pub type Runner<'a> = dyn Fn(&str, bool) -> Option<String> + 'a;
+
+/// The confirmed programs; a missing or damaged list is empty, and so is one that is a link, is
+/// not ours or can be written by others.
 pub fn list(state: &Path) -> Vec<Program> {
-    fs::read(state.join(FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    let Some(mut f) = open(&state.join(FILE)) else {
+        return vec![];
+    };
+    let ours = f.metadata().is_ok_and(|m| {
+        m.is_file() && m.uid() == rustix::process::geteuid().as_raw() && m.mode() & 0o022 == 0
+    });
+    let mut b = Vec::new();
+    if !ours || f.read_to_end(&mut b).is_err() {
+        return vec![];
+    }
+    serde_json::from_slice(&b).unwrap_or_default()
 }
 
-/// The person's login `PATH`: what their login files leave, read with `bash -lc` from the home,
-/// whatever they print first. `None` when it cannot be read within `WAIT`.
-pub fn login_path(home: &Path) -> Option<String> {
+/// The person's login `PATH`: what their login files leave, read with `bash -lc` through `run`,
+/// whatever they print first.
+pub fn login_path(run: &Runner) -> Option<String> {
     const MARK: &str = "\0clio-login-path=";
-    let mut c = Command::new("bash");
-    c.args(["-lc", r#"printf '\0clio-login-path=%s\0' "$PATH""#])
-        .current_dir(home)
-        .env_clear()
-        .env("HOME", home)
-        .env("LANG", "C.UTF-8")
-        .env("PATH", crate::walls::SYSTEM_PATH.join(":"));
-    if let Ok(u) = std::env::var("USER") {
-        c.env("USER", &u).env("LOGNAME", &u);
-    }
-    let out = String::from_utf8(run(c)?).ok()?;
+    let out = run(r#"printf '\0clio-login-path=%s\0' "$PATH""#, true)?;
     let rest = &out[out.rfind(MARK)? + MARK.len()..];
     Some(rest[..rest.find('\0')?].to_owned()).filter(|p| !p.is_empty())
 }
 
-/// The program `name` means on `login_path`: its first hit, links and shims followed.
-pub fn resolve(name: &str, login_path: &str, home: &Path) -> Option<PathBuf> {
-    resolve_in(name, login_path, home, &system())
+/// The program `name` means on `login_path`: its first hit, links and shims followed (a version
+/// manager asked through `run`).
+pub fn resolve(name: &str, login_path: &str, run: &Runner) -> Option<PathBuf> {
+    resolve_in(name, login_path, run, &system())
 }
 
-/// `p` (and its interpreter) is still the file that was confirmed: the same stat tuple, or else
-/// the same content.
+/// `p` (and its interpreter) is still the file that was confirmed: a regular file of the same
+/// size, with the same stat tuple or else the same content. A program that is a tree is not
+/// (trees are not listed yet: never trusted on their launcher alone).
 pub fn unchanged(p: &Program) -> bool {
     let same = || {
         let Some(mut f) = open(&p.path) else {
@@ -105,27 +109,26 @@ pub fn unchanged(p: &Program) -> bool {
         };
         let Ok(m) = f.metadata() else { return false };
         m.is_file()
-            && ((m.dev(), m.ino(), m.size(), mtime(&m), ctime(&m))
-                == (p.dev, p.ino, p.size, p.mtime, p.ctime)
+            && m.size() == p.size
+            && ((m.dev(), m.ino(), mtime(&m), ctime(&m)) == (p.dev, p.ino, p.mtime, p.ctime)
                 || hash(&mut f).is_some_and(|h| h == p.sha256))
     };
-    same() && p.interpreter.as_deref().is_none_or(unchanged)
+    p.tree.is_none() && same() && p.interpreter.as_deref().is_none_or(unchanged)
 }
 
-/// What `name` means: a listed program unchanged, else a system one, else the first hit on the
-/// login `PATH` (never a later one), unlisted.
+/// What `name` means: a listed program unchanged, else a system one (whatever the login `PATH`
+/// finds first), else the first hit on the login `PATH` (never a later one), unlisted. A listed
+/// program that changed is asked about again, a system one notwithstanding: Clio's copy of it
+/// would stand before the system's.
 pub fn verdict(
     name: &str,
     login_path: &str,
-    home: &Path,
+    run: &Runner,
     list: &[Program],
     since_ms: i64,
 ) -> Found {
-    verdict_in(name, login_path, home, list, since_ms, &system())
+    verdict_in(name, login_path, run, list, since_ms, &system())
 }
-
-/// The longest a login shell or a version manager may take to answer.
-const WAIT: Duration = Duration::from_secs(10);
 
 fn system() -> Vec<PathBuf> {
     crate::walls::SYSTEM_PATH
@@ -134,20 +137,22 @@ fn system() -> Vec<PathBuf> {
         .collect()
 }
 
-fn resolve_in(name: &str, login_path: &str, home: &Path, system: &[PathBuf]) -> Option<PathBuf> {
-    follow(
-        name,
-        &first_hit(name, login_path)?,
-        login_path,
-        home,
-        system,
-    )
+/// The system's program `name` (`walls::trusted`'s test, the one rule for "a system program").
+pub(crate) fn system_named(name: &str) -> Option<PathBuf> {
+    system_program(name, &system())
+}
+
+/// Larger than any client: such a file is not hashed, nor offered.
+const MAX_SIZE: u64 = 1 << 30;
+
+fn resolve_in(name: &str, login_path: &str, run: &Runner, system: &[PathBuf]) -> Option<PathBuf> {
+    follow(name, &first_hit(name, login_path)?, login_path, run, system)
 }
 
 fn verdict_in(
     name: &str,
     login_path: &str,
-    home: &Path,
+    run: &Runner,
     list: &[Program],
     since_ms: i64,
     system: &[PathBuf],
@@ -155,29 +160,67 @@ fn verdict_in(
     if let Some(p) = list.iter().find(|p| p.name == name && unchanged(p)) {
         return Found::Listed(p.clone());
     }
+    if !list.iter().any(|p| p.name == name)
+        && let Some(sys) = system_program(name, system)
+    {
+        return Found::System(sys);
+    }
     let Some(hit) = first_hit(name, login_path) else {
         return Found::Missing;
     };
-    if system_file(&hit, system) {
-        return Found::System(hit);
-    }
-    let Some(real) = follow(name, &hit, login_path, home, system) else {
+    let Some(real) = follow(name, &hit, login_path, run, system) else {
         return Found::Missing;
     };
     let Some(mut f) = open(&real) else {
         return Found::Missing;
     };
-    match (f.metadata(), hash(&mut f)) {
-        (Ok(m), Some(sha256)) if m.is_file() => Found::Unlisted(Seen {
-            name: name.into(),
-            path: real,
-            size: m.size(),
-            sha256,
-            ctime: ctime(&m),
-            during_conversation: ctime(&m) >= since_ms.saturating_mul(1_000_000),
-        }),
-        _ => Found::Missing,
+    let Some(m) = f
+        .metadata()
+        .ok()
+        .filter(|m| m.is_file() && m.size() <= MAX_SIZE)
+    else {
+        return Found::Missing;
+    };
+    let Some(sha256) = hash(&mut f) else {
+        return Found::Missing;
+    };
+    // Written now if the file, or the hit or any link on the way to it, was.
+    let written = links_ctime(&hit).max(ctime(&m));
+    Found::Unlisted(Seen {
+        name: name.into(),
+        path: real,
+        size: m.size(),
+        sha256,
+        ctime: written,
+        during_conversation: written >= since_ms.saturating_mul(1_000_000),
+    })
+}
+
+/// The first program named `name` in the system folders (`system_file`), as a system `PATH`
+/// finds it.
+fn system_program(name: &str, system: &[PathBuf]) -> Option<PathBuf> {
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return None;
     }
+    system
+        .iter()
+        .map(|d| d.join(name))
+        .find(|p| system_file(p, system))
+}
+
+/// The newest `ctime` of `hit` and of each link from it to its file, as found (not followed).
+fn links_ctime(hit: &Path) -> i64 {
+    let (mut p, mut newest) = (hit.to_path_buf(), i64::MIN);
+    // The kernel's own limit on links in a row.
+    for _ in 0..40 {
+        let Ok(m) = fs::symlink_metadata(&p) else {
+            break;
+        };
+        newest = newest.max(ctime(&m));
+        let Ok(to) = fs::read_link(&p) else { break };
+        p = p.parent().map_or(to.clone(), |d| d.join(&to));
+    }
+    newest
 }
 
 /// The first executable file named `name` in the absolute folders of `login_path`, as found (a
@@ -193,13 +236,14 @@ fn first_hit(name: &str, login_path: &str) -> Option<PathBuf> {
         .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0))
 }
 
-/// `hit`, links followed; a version manager's shim asked from the home for the real binary. The
-/// manager is run only when it is a system program; a shim it cannot follow is `None`.
+/// `hit`, links followed; a version manager's shim asked from the home, through `run`, for the
+/// real binary. The manager is run only when it is a system program; a shim it cannot follow is
+/// `None`.
 fn follow(
     name: &str,
     hit: &Path,
     login_path: &str,
-    home: &Path,
+    run: &Runner,
     system: &[PathBuf],
 ) -> Option<PathBuf> {
     let real = hit.canonicalize().ok()?;
@@ -213,13 +257,13 @@ fn follow(
     if !system_file(&manager, system) {
         return None;
     }
-    let mut c = Command::new(&manager);
-    c.args(["which", name])
-        .current_dir(home)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", login_path);
-    let out = String::from_utf8(run(c)?).ok()?;
+    let script = format!(
+        "PATH={} exec {} which {}",
+        quote(login_path),
+        quote(&manager.to_string_lossy()),
+        quote(name)
+    );
+    let out = run(&script, false)?;
     let answer = PathBuf::from(out.trim());
     let r = answer.canonicalize().ok()?;
     (answer.is_absolute()
@@ -255,12 +299,13 @@ fn system_file(p: &Path, system: &[PathBuf]) -> bool {
     })
 }
 
-/// `p` for reading, never through a link: a pinned path is canonical.
+/// `p` for reading, never through a link (a pinned path is canonical), and never waiting: a
+/// FIFO planted at its place opens at once, and the caller's `is_file` refuses it.
 fn open(p: &Path) -> Option<File> {
     use rustix::fs::{Mode, OFlags};
     rustix::fs::open(
         p,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .ok()
@@ -291,36 +336,9 @@ fn ctime(m: &fs::Metadata) -> i64 {
     nanos(m.ctime(), m.ctime_nsec())
 }
 
-/// `c`'s standard output when it ends well within `WAIT`; no input, its errors dropped.
-fn run(mut c: Command) -> Option<Vec<u8>> {
-    let mut child = c
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut out = child.stdout.take()?;
-    let (tx, rx) = mpsc::channel();
-    // A program it leaves behind may keep the pipe open: the answer is waited for, not the pipe.
-    std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = out.read_to_end(&mut b);
-        let _ = tx.send(b);
-    });
-    let end = Instant::now() + WAIT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(s)) if s.success() => break,
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-    rx.recv_timeout(end.saturating_duration_since(Instant::now()))
-        .ok()
+/// `s` as one word of a shell line.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
@@ -366,6 +384,47 @@ mod tests {
         }
     }
 
+    /// The tests' runner: `bash` from a temp home, outside any jail (the host's runs it in the
+    /// jail with the stores closed). Its errors dropped, its answer only when it ends well in 10 s.
+    fn local(home: &Path) -> impl Fn(&str, bool) -> Option<String> + use<> {
+        let home = home.to_path_buf();
+        move |script, login| {
+            use std::process::{Command, Stdio};
+            let mut child = Command::new("/bin/bash")
+                .args([if login { "-lc" } else { "-c" }, script])
+                .current_dir(&home)
+                .env_clear()
+                .env("HOME", &home)
+                .env("LANG", "C.UTF-8")
+                .env("PATH", crate::walls::SYSTEM_PATH.join(":"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            let mut out = child.stdout.take()?;
+            let reader = std::thread::spawn(move || {
+                let mut b = String::new();
+                let _ = out.read_to_string(&mut b);
+                b
+            });
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(s)) if s.success() => return reader.join().ok(),
+                    Ok(None) if std::time::Instant::now() < end => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
     fn pin(name: &str, path: &Path) -> Program {
         let path = path.canonicalize().unwrap();
         let mut f = open(&path).unwrap();
@@ -407,7 +466,7 @@ mod tests {
         let home = t.path().join("home");
         fs::create_dir_all(&home).unwrap();
         let sys = Sealed::new(&t.path().join("sys"), &[("gh", "echo system gh")]);
-        let found = verdict_in("gh", &lp(&[&sys.0]), &home, &[], 0, &sys.system());
+        let found = verdict_in("gh", &lp(&[&sys.0]), &local(&home), &[], 0, &sys.system());
         assert_eq!(found, Found::System(sys.0.join("gh")));
 
         let open = t.path().join("open");
@@ -415,7 +474,7 @@ mod tests {
         let found = verdict_in(
             "gh",
             &lp(&[&open]),
-            &home,
+            &local(&home),
             &[],
             0,
             std::slice::from_ref(&open),
@@ -430,7 +489,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let bin = t.path().join(".local/bin");
         exe(&bin.join("gh"), "echo home gh");
-        let s = unlisted(verdict("gh", &lp(&[&bin]), t.path(), &[], 0));
+        let s = unlisted(verdict("gh", &lp(&[&bin]), &local(t.path()), &[], 0));
         let real = bin.join("gh").canonicalize().unwrap();
         let m = fs::metadata(&real).unwrap();
         assert_eq!(s.name, "gh");
@@ -448,7 +507,13 @@ mod tests {
         exe(&bin.join("gh"), "echo home gh");
         let p = pin("gh", &bin.join("gh"));
         assert!(unchanged(&p));
-        let found = verdict("gh", &lp(&[&bin]), t.path(), std::slice::from_ref(&p), 0);
+        let found = verdict(
+            "gh",
+            &lp(&[&bin]),
+            &local(t.path()),
+            std::slice::from_ref(&p),
+            0,
+        );
         assert_eq!(found, Found::Listed(p.clone()));
         // A stat tuple that moved (a backup put back) with the same bytes is still the program.
         let moved = Program {
@@ -484,7 +549,7 @@ mod tests {
         let s = unlisted(verdict(
             "gh",
             &lp(&[&bin]),
-            t.path(),
+            &local(t.path()),
             std::slice::from_ref(&p),
             0,
         ));
@@ -516,7 +581,7 @@ mod tests {
             (p.size, p.mtime)
         );
         assert!(!unchanged(&p));
-        unlisted(verdict("gh", &lp(&[&bin]), t.path(), &[p], 0));
+        unlisted(verdict("gh", &lp(&[&bin]), &local(t.path()), &[p], 0));
     }
 
     // S-75: another file moved over the confirmed one is not it.
@@ -532,7 +597,7 @@ mod tests {
         let s = unlisted(verdict(
             "gh",
             &lp(&[&bin]),
-            t.path(),
+            &local(t.path()),
             std::slice::from_ref(&p),
             0,
         ));
@@ -559,7 +624,7 @@ mod tests {
         let s = unlisted(verdict(
             "gh",
             &lp(&[&bin]),
-            t.path(),
+            &local(t.path()),
             std::slice::from_ref(&p),
             0,
         ));
@@ -587,10 +652,17 @@ mod tests {
         let path = lp(&[&shims, &sys.0]);
         let real = real.canonicalize().unwrap();
         assert_eq!(
-            resolve_in("gh", &path, &home, &sys.system()),
+            resolve_in("gh", &path, &local(&home), &sys.system()),
             Some(real.clone())
         );
-        let s = unlisted(verdict_in("gh", &path, &home, &[], 0, &sys.system()));
+        let s = unlisted(verdict_in(
+            "gh",
+            &path,
+            &local(&home),
+            &[],
+            0,
+            &sys.system(),
+        ));
         assert_eq!(s.path, real);
         assert_eq!(s.sha256, hex(&fs::read(&real).unwrap()));
     }
@@ -619,7 +691,7 @@ mod tests {
         fs::set_permissions(shims.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
         let path = lp(&[&shims, &sys.0]);
         assert_eq!(
-            resolve_in("gh", &path, &home, &sys.system()),
+            resolve_in("gh", &path, &local(&home), &sys.system()),
             Some(real.canonicalize().unwrap())
         );
     }
@@ -645,9 +717,9 @@ mod tests {
         fs::create_dir_all(&shims).unwrap();
         std::os::unix::fs::symlink(sys.0.join("mise"), shims.join("gh")).unwrap();
         let path = lp(&[&shims, &sys.0]);
-        assert_eq!(resolve_in("gh", &path, &home, &sys.system()), None);
+        assert_eq!(resolve_in("gh", &path, &local(&home), &sys.system()), None);
         assert_eq!(
-            verdict_in("gh", &path, &home, &[], 0, &sys.system()),
+            verdict_in("gh", &path, &local(&home), &[], 0, &sys.system()),
             Found::Missing
         );
 
@@ -662,7 +734,7 @@ mod tests {
         fs::create_dir_all(&shims2).unwrap();
         std::os::unix::fs::symlink(planted.join("mise"), shims2.join("gh")).unwrap();
         let path = lp(&[&shims2]);
-        assert_eq!(resolve_in("gh", &path, &home, &sys.system()), None);
+        assert_eq!(resolve_in("gh", &path, &local(&home), &sys.system()), None);
         assert!(!home.join("ran").exists());
     }
 
@@ -678,10 +750,17 @@ mod tests {
         std::os::unix::fs::symlink(sys.0.join("python3"), bin.join("gh")).unwrap();
         let path = lp(&[&bin, &sys.0]);
         assert_eq!(
-            resolve_in("gh", &path, &home, &sys.system()),
+            resolve_in("gh", &path, &local(&home), &sys.system()),
             Some(sys.0.join("python3"))
         );
-        let s = unlisted(verdict_in("gh", &path, &home, &[], 0, &sys.system()));
+        let s = unlisted(verdict_in(
+            "gh",
+            &path,
+            &local(&home),
+            &[],
+            0,
+            &sys.system(),
+        ));
         assert_eq!(s.path, sys.0.join("python3"));
     }
 
@@ -696,11 +775,11 @@ mod tests {
         exe(&early.join("gh"), "echo planted gh");
         let path = lp(&[&early, &bin]);
         assert_eq!(
-            resolve("gh", &path, t.path()),
+            resolve("gh", &path, &local(t.path())),
             Some(early.join("gh").canonicalize().unwrap())
         );
         assert_eq!(
-            verdict("gh", &path, t.path(), std::slice::from_ref(&p), 0),
+            verdict("gh", &path, &local(t.path()), std::slice::from_ref(&p), 0),
             Found::Listed(p)
         );
     }
@@ -714,8 +793,8 @@ mod tests {
         let m = fs::metadata(bin.join("gh")).unwrap();
         let ms = nanos(m.ctime(), m.ctime_nsec()) / 1_000_000;
         let path = lp(&[&bin]);
-        assert!(unlisted(verdict("gh", &path, t.path(), &[], ms)).during_conversation);
-        assert!(!unlisted(verdict("gh", &path, t.path(), &[], ms + 1)).during_conversation);
+        assert!(unlisted(verdict("gh", &path, &local(t.path()), &[], ms)).during_conversation);
+        assert!(!unlisted(verdict("gh", &path, &local(t.path()), &[], ms + 1)).during_conversation);
     }
 
     // S-75: a missing or damaged list confirms nothing.
@@ -742,11 +821,199 @@ mod tests {
             "echo hello from the profile\nexport PATH=\"$HOME/bin:$PATH\"\n",
         )
         .unwrap();
-        let got = login_path(t.path()).unwrap();
+        let got = login_path(&local(t.path())).unwrap();
         assert!(
             got.starts_with(&format!("{}/bin:", t.path().display())),
             "{got}"
         );
         assert!(!got.contains("hello"), "{got}");
+    }
+
+    /// `f` answers within 5 s (it must not wait on a FIFO nor read a huge file whole).
+    fn soon<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("it hung")
+    }
+
+    // S-75: nothing of the home runs in this module but through the runner (the host's jail with
+    // the stores closed): no process is started here.
+    #[test]
+    fn nothing_of_the_home_runs_here_but_through_the_runner() {
+        let src = include_str!("programs.rs");
+        let code = &src[..src.find("#[cfg(test)]").unwrap()];
+        for spawn in ["Command", "std::process", "spawn("] {
+            assert!(
+                !code.contains(spawn),
+                "programs.rs starts a process: {spawn}"
+            );
+        }
+    }
+
+    // S-75: the login `PATH` and a version manager are asked only through the runner: what it
+    // answers is what counts, and a runner that gives nothing leaves the shim unfollowed even
+    // when the manager itself would answer.
+    #[test]
+    fn the_login_path_and_the_manager_are_asked_only_through_the_runner() {
+        use std::cell::RefCell;
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let real = home.join("installs/gh/2.0/gh");
+        exe(&real, "echo real gh");
+        let sys = Sealed::new(
+            &t.path().join("sys"),
+            &[(
+                "mise",
+                r#"echo ran > "$HOME/ran"; echo "$HOME/installs/gh/2.0/gh""#,
+            )],
+        );
+        let shims = home.join("shims");
+        fs::create_dir_all(&shims).unwrap();
+        std::os::unix::fs::symlink(sys.0.join("mise"), shims.join("gh")).unwrap();
+        let path = lp(&[&shims, &sys.0]);
+        let asked = RefCell::new(Vec::new());
+        let answer = format!("{}\n", real.display());
+        let fake = |script: &str, login: bool| {
+            asked.borrow_mut().push((script.to_owned(), login));
+            if login {
+                Some(format!("noise\0clio-login-path={path}\0"))
+            } else {
+                Some(answer.clone())
+            }
+        };
+        assert_eq!(login_path(&fake).as_deref(), Some(path.as_str()));
+        assert_eq!(
+            resolve_in("gh", &path, &fake, &sys.system()),
+            Some(real.canonicalize().unwrap())
+        );
+        let asked = asked.into_inner();
+        assert!(asked[0].1, "{asked:?}");
+        let (script, login) = &asked[1];
+        assert!(!login);
+        assert!(
+            script.contains(&format!("'{}' which 'gh'", sys.0.join("mise").display())),
+            "{script}"
+        );
+        assert!(script.starts_with(&format!("PATH='{path}' ")), "{script}");
+        assert!(
+            !home.join("ran").exists(),
+            "the manager ran outside the runner"
+        );
+        let silent = |_: &str, _: bool| None;
+        assert_eq!(resolve_in("gh", &path, &silent, &sys.system()), None);
+        assert_eq!(login_path(&silent), None);
+        assert!(
+            !home.join("ran").exists(),
+            "the manager ran outside the runner"
+        );
+    }
+
+    // S-75: a system program of that name is the system's, whatever the login `PATH` finds
+    // first: a file planted earlier on it neither replaces it nor is offered. A listed program
+    // that changed is asked about again (Clio's copy would stand before the system's).
+    #[test]
+    fn a_system_program_wins_over_a_home_file_earlier_on_the_path() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        exe(&bin.join("gh"), "echo planted gh");
+        let sys = Sealed::new(&t.path().join("sys"), &[("gh", "echo system gh")]);
+        let path = lp(&[&bin, &sys.0]);
+        let run = local(&home);
+        assert_eq!(
+            verdict_in("gh", &path, &run, &[], 0, &sys.system()),
+            Found::System(sys.0.join("gh"))
+        );
+        let mut p = pin("gh", &bin.join("gh"));
+        p.sha256 = "0".repeat(64);
+        p.ctime -= 1;
+        let s = unlisted(verdict_in("gh", &path, &run, &[p], 0, &sys.system()));
+        assert_eq!(s.path, bin.join("gh").canonicalize().unwrap());
+    }
+
+    // S-75: a link planted now to an old file is written during this conversation: the newest
+    // `ctime` of the hit, each link and the file decides.
+    #[test]
+    fn a_link_planted_now_to_an_old_file_is_written_during_the_conversation() {
+        let t = tempfile::tempdir().unwrap();
+        let old = Path::new("/bin/sh").canonicalize().unwrap();
+        let bin = t.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(t.path().join("hop"), bin.join("gh")).unwrap();
+        std::os::unix::fs::symlink(&old, t.path().join("hop")).unwrap();
+        let m = fs::symlink_metadata(t.path().join("hop")).unwrap();
+        let since = nanos(m.ctime(), m.ctime_nsec()) / 1_000_000;
+        let file = fs::metadata(&old).unwrap();
+        assert!(nanos(file.ctime(), file.ctime_nsec()) / 1_000_000 < since);
+        let s = unlisted(verdict("gh", &lp(&[&bin]), &local(t.path()), &[], since));
+        assert_eq!(s.path, old);
+        assert!(s.during_conversation, "{s:?}");
+        assert!(s.ctime >= since * 1_000_000);
+    }
+
+    // S-75: a FIFO planted at a listed program's place is not it, at once; a file of another
+    // size is not read to learn that; a file larger than any client is not offered.
+    #[test]
+    fn a_fifo_or_a_huge_file_at_the_place_fails_closed_at_once() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        exe(&bin.join("gh"), "echo home gh");
+        let p = pin("gh", &bin.join("gh"));
+        fs::remove_file(bin.join("gh")).unwrap();
+        rustix::fs::mkfifoat(rustix::fs::CWD, bin.join("gh"), rustix::fs::Mode::RWXU).unwrap();
+        let q = p.clone();
+        assert!(!soon(move || unchanged(&q)));
+
+        // The same inode grown sparse to 64 GiB: never hashed.
+        fs::remove_file(bin.join("gh")).unwrap();
+        exe(&bin.join("gh"), "echo home gh");
+        let mut p = pin("gh", &bin.join("gh"));
+        p.ctime -= 1;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(bin.join("gh"))
+            .unwrap()
+            .set_len(64 << 30)
+            .unwrap();
+        assert!(!soon(move || unchanged(&p)));
+        let (path, home) = (lp(&[&bin]), t.path().to_path_buf());
+        assert_eq!(
+            soon(move || verdict("gh", &path, &local(&home), &[], 0)),
+            Found::Missing
+        );
+    }
+
+    // S-75: a list that is a link, or that others could write, confirms nothing; a program
+    // listed as a tree is never trusted on its launcher alone.
+    #[test]
+    fn a_list_not_ours_alone_and_a_listed_tree_confirm_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        exe(&bin.join("gh"), "echo home gh");
+        let p = pin("gh", &bin.join("gh"));
+        let elsewhere = t.path().join("elsewhere.json");
+        fs::write(&elsewhere, serde_json::to_vec(&[&p]).unwrap()).unwrap();
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o600)).unwrap();
+        let state = t.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, state.join(FILE)).unwrap();
+        assert!(list(&state).is_empty());
+        fs::remove_file(state.join(FILE)).unwrap();
+        fs::copy(&elsewhere, state.join(FILE)).unwrap();
+        fs::set_permissions(state.join(FILE), fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(list(&state), vec![p.clone()]);
+        fs::set_permissions(state.join(FILE), fs::Permissions::from_mode(0o622)).unwrap();
+        assert!(list(&state).is_empty());
+
+        assert!(unchanged(&p));
+        let tree = Program {
+            tree: Some(t.path().to_path_buf()),
+            ..p
+        };
+        assert!(!unchanged(&tree));
     }
 }

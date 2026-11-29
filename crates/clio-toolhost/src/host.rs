@@ -37,6 +37,8 @@ pub(crate) struct Host {
     pub(crate) cfg: HostCfg,
     /// Only when the launcher passed its self-test: otherwise there is no `exec`.
     pub(crate) jail: Option<HostJail>,
+    /// The person's login `PATH`, read once, in the jail (`login_path`).
+    login: std::sync::OnceLock<Option<String>>,
 }
 
 pub(crate) const CONTROL: &str = "that belongs to Clio: only the person touches it";
@@ -162,9 +164,43 @@ impl Host {
             Self {
                 cfg,
                 jail: jail.ok(),
+                login: std::sync::OnceLock::new(),
             },
             status,
         )
+    }
+
+    /// `programs`' runner (S-75): `script` as a command of its own, in the jail every command
+    /// runs in with every credential store closed and no network, killed whole past 10 s. Its
+    /// output only when it ended well; `None` without a jail.
+    pub(crate) fn run_jailed(&self, script: &str, login: bool) -> Option<String> {
+        let jail = self.jail.as_ref()?;
+        let home = &self.cfg.home;
+        let (hidden, read_only) = crate::walls::closed(home, &[], &[]);
+        let job = HostJob {
+            command: script.into(),
+            cwd: home.clone(),
+            home: home.clone(),
+            network: false,
+            timeout: Some(Duration::from_secs(10)),
+            max_output: Limits::default().max_output,
+            masks: [self.cfg.control.clone(), hidden].concat(),
+            read_only: false,
+            sockets: false,
+            shows: [programs(home), read_only].concat(),
+            login,
+        };
+        jail.run(&job)
+            .ok()
+            .filter(clio_node::JailOutput::success)
+            .map(|o| o.stdout)
+    }
+
+    /// The person's login `PATH`, read once per tool host through `run_jailed`.
+    pub(crate) fn login_path(&self) -> Option<String> {
+        self.login
+            .get_or_init(|| crate::programs::login_path(&|s, l| self.run_jailed(s, l)))
+            .clone()
     }
 
     /// The real path of a file tool's `path`, unless it is Clio's: `Err((rule, why))`.

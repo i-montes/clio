@@ -547,13 +547,7 @@ pub(crate) const SYSTEM_PATH: [&str; 6] = [
 /// `program` is found in the system folders, where neither it nor its folder is ours to change:
 /// no earlier command planted it.
 fn trusted(program: &str) -> bool {
-    use rustix::fs::{Access, access};
-    SYSTEM_PATH.iter().any(|d| {
-        let p = Path::new(d).join(program);
-        p.is_file()
-            && access(&p, Access::WRITE_OK).is_err()
-            && access(*d, Access::WRITE_OK).is_err()
-    })
+    crate::programs::system_named(program).is_some()
 }
 
 /// The command's user, for `/run/user/<uid>`.
