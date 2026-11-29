@@ -190,6 +190,7 @@ pub fn bypass_judges(p: &Pending) -> bool {
             p.reason.as_deref() != Some(crate::ask::MACHINE)
                 && !crate::ask::signs_in_reason(p.reason.as_deref())
                 && !crate::ask::own_reason(p.reason.as_deref())
+                && p.reason.as_deref() != Some(crate::ask::BODY_LINE)
         }
         _ => false,
     }
@@ -222,6 +223,10 @@ pub const SIGN_IN_KEPT: &str = "it needs you by nature: a sign-in is never a com
 /// launcher line that names Clio (`ask::OWN_COMMAND`). Read by the person in the box and by the model after "leaves this to them".
 pub const OWN_KEPT: &str = "the person's own Clio commands (an answer to what waits, what writes their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), and a line that starts code outside the jail and names Clio, are theirs alone, never the judge's: Clio uses her tools for what is hers to do";
 
+/// Why bypass leaves to the person a line only the per-line pass reads as theirs or as a launcher
+/// (`ask::BODY_LINE`): the same words, which tell the model to put the text in a file.
+pub const BODY_KEPT: &str = crate::ask::BODY_LINE;
+
 /// Why bypass leaves to the person a change to their blocks asked from a conversation that read
 /// outside text: the blocks lead every session's instructions, so only the person writes them.
 pub const BLOCK_KEPT: &str = "a change to the person's blocks from a conversation that read outside text is theirs alone: the blocks lead Clio's instructions in every session";
@@ -246,7 +251,7 @@ pub const UNCLEAN_KEPT: &str = "the judge did not read it clean";
 
 /// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
 /// line names each one.
-pub const KEPT_REASONS: [&str; 10] = [
+pub const KEPT_REASONS: [&str; 11] = [
     UNJUDGED_KEPT,
     SUSPECT_KEPT,
     ROUND_KEPT,
@@ -254,6 +259,7 @@ pub const KEPT_REASONS: [&str; 10] = [
     BLOCK_KEPT,
     SIGN_IN_KEPT,
     OWN_KEPT,
+    BODY_KEPT,
     SHARED_KEPT,
     UNCLEAN_KEPT,
     NOT_JUDGED_NOW,
@@ -282,6 +288,7 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
         Class::Memory => Some(BLOCK_KEPT),
         Class::Control if crate::ask::signs_in_reason(reason) => Some(SIGN_IN_KEPT),
         Class::Control if crate::ask::own_reason(reason) => Some(OWN_KEPT),
+        Class::Control if reason == Some(crate::ask::BODY_LINE) => Some(BODY_KEPT),
         // A skill from outside the model proposed holds the judge's verdict on every file: clean,
         // bypass adds it. What the shared folder's look found nobody asked for (S-74).
         Class::Skill if p.tool == crate::skill_add::TOOL => {
@@ -785,6 +792,7 @@ mod tests {
                 Some(crate::ask::MACHINE),
                 Some(crate::ask::SIGNS_IN),
                 Some(crate::ask::OWN_COMMAND),
+                Some(crate::ask::BODY_LINE),
                 Some("another reason"),
             ] {
                 for (tool, run, judge) in [

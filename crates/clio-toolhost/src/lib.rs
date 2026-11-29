@@ -1184,7 +1184,7 @@ impl ToolHost {
                 // names Clio: theirs alone, never the judge's (Ruling O, S-72).
                 let reason = what
                     .as_deref()
-                    .and_then(|w| ask::item_reason(class, w, machine));
+                    .and_then(|w| h.cfg.rules.reason(class, w, machine));
                 return self.aside(h, &req, class, reason, cancel);
             }
             // A session that read text the judge flagged asks before it reaches out, whatever
