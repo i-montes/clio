@@ -240,7 +240,7 @@ pub fn install(paths: &PiPaths, path_var: &str) -> Result<PiInstall, PiError> {
 }
 
 fn run_npm_ci(npm: &Path, node: &NodeInfo, cwd: &Path) -> Result<(), PiError> {
-    let mut child = clio_core::child::command(npm)
+    let mut child = clio_core::child::command_foreground(npm)
         .args([
             "ci",
             "--ignore-scripts",

@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -599,7 +599,7 @@ fn kill_group(pid: u32) {
 impl RpcClient {
     /// Starts `cmd` as the RPC process, pipes on all three streams. `cmd` comes from
     /// `clio_core::child::command`: its own session and process group, which `kill` ends.
-    pub fn spawn(cmd: &mut Command) -> Result<Self, PiError> {
+    pub fn spawn(cmd: &mut clio_core::child::Command) -> Result<Self, PiError> {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -7,7 +7,15 @@ license.workspace = true
 publish = false
 
 [dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 serde = { version = "1.0.229", features = ["derive"] }
+
+[features]
+# The test support of `child::testing`, for other crates' tests.
+test-support = []
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

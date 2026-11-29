@@ -98,6 +98,7 @@ static IN_TUI: AtomicBool = AtomicBool::new(false);
 
 /// Gives the terminal back: normal screen, cooked mode, visible cursor. Safe to call twice.
 pub fn restore_terminal() {
+    clio_core::child::terminal_held(false);
     let mut out = std::io::stdout();
     // Once is enough: leaving the alternate screen again would jump the cursor back to where it
     // was saved and could overwrite the panic message that was just printed.
@@ -194,6 +195,8 @@ impl Guard {
     /// `mouse`: the chat takes clicks and the wheel (selecting text then needs Shift).
     pub(crate) fn enter(mouse: bool) -> Res<(Self, Terminal<CrosstermBackend<Stdout>>)> {
         let e = |x: std::io::Error| format!("terminal: {x}");
+        // From now on every child Clio starts is in a session of its own (`child`).
+        clio_core::child::terminal_held(true);
         enable_raw_mode().map_err(e)?;
         IN_TUI.store(true, Ordering::SeqCst);
         let guard = Self;

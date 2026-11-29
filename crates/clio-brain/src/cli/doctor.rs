@@ -473,10 +473,10 @@ fn jev_report(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
         );
         return;
     }
-    if !clio_core::child::command("python3")
+    if clio_core::child::command("python3")
         .arg("--version")
         .output()
-        .is_ok_and(|o| o.status.success())
+        .is_err()
     {
         o.say(
             Level::Warn,

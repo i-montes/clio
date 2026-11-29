@@ -618,12 +618,15 @@ mod tests {
             return;
         };
         if std::env::var_os("CLIO_TTY_CHILD").is_some() {
-            assert!(clio_core::child::has_terminal(), "no terminal to try with");
+            assert!(
+                clio_core::child::testing::has_terminal(),
+                "no terminal to try with"
+            );
             let t = tempfile::tempdir().unwrap();
             let (pidfile, stopped) = (t.path().join("pid"), t.path().join("stopped"));
             let script = format!(
                 "{}; sleep 1000 & echo $! > '{}'; wait",
-                clio_core::child::TRY_TTY,
+                clio_core::child::testing::TRY_TTY,
                 pidfile.display()
             );
             let stop = [
@@ -671,7 +674,7 @@ mod tests {
         let name = format!(
             "{name}::a_jailed_command_has_no_terminal_and_its_stop_reaches_what_it_started"
         );
-        let Some(out) = clio_core::child::in_a_terminal(&name) else {
+        let Some(out) = clio_core::child::testing::in_a_terminal(&name) else {
             return;
         };
         assert!(out.contains("1 passed"), "{out}");

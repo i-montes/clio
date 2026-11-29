@@ -265,7 +265,7 @@ pub fn get(src: &str, to: &Path, on: &mut dyn FnMut(u64)) -> FRes<()> {
     let Some(curl) = clio_brain::pi::install::find_in_path("curl", &path) else {
         return Err(Fail::Other("curl is needed to download".into()));
     };
-    let mut cmd = clio_core::child::command(curl);
+    let mut cmd = clio_core::child::command_foreground(curl);
     // Stalled for a minute is a failure, not a wait forever.
     cmd.args([
         "-fsSL",
@@ -552,7 +552,7 @@ fn swap_dir(new: &Path, dir: &Path) -> FRes<()> {
 
 /// Unpacks a `.tar.gz` (or `.tgz`) into `into`, without its top folder.
 fn unpack(file: &Path, into: &Path) -> FRes<()> {
-    let ok = clio_core::child::command("tar")
+    let ok = clio_core::child::command_foreground("tar")
         .arg("-xzf")
         .arg(file)
         .args(["--strip-components=1", "-C"])
@@ -601,7 +601,7 @@ pub fn install_browser(data: &Path, a: &Archive, on: &mut dyn FnMut(u64)) -> FRe
     let _ = std::fs::remove_dir_all(&staging);
     let r = get_verified(&a.url, &file, &a.sha256, on).and_then(|()| {
         crate::cli::mkdir_private(&staging)?;
-        let ok = clio_core::child::command(unzip)
+        let ok = clio_core::child::command_foreground(unzip)
             .arg("-q")
             .arg(&file)
             .arg("-d")

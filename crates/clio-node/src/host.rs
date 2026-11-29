@@ -9,7 +9,7 @@
 
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -230,7 +230,7 @@ pub fn systemd_run() -> Option<PathBuf> {
     find_in_trusted("systemd-run")
 }
 
-fn quiet(cmd: &mut Command) -> &mut Command {
+fn quiet(cmd: &mut clio_core::child::Command) -> &mut clio_core::child::Command {
     cmd.env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())

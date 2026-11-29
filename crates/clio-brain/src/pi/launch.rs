@@ -14,7 +14,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -304,7 +303,7 @@ pub struct PiProcess {
 /// Pi ready to spawn: the command (inside the jail when there is one), the jail that must outlive
 /// the process, and the session id.
 pub struct Built {
-    pub cmd: Command,
+    pub cmd: clio_core::child::Command,
     pub jail: Option<super::jail::PiJail>,
     pub session_id: String,
 }

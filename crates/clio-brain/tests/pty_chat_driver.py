@@ -569,8 +569,10 @@ elif scenario == "subagents_esc":
     out["command_ran"] = bool(sleeping())
     send(fd, ESC)
     out["idle_again"] = idle(fd, 60)
+    # The child's Pi and tool host go first; its command's jail is torn down after them, so the
+    # wait is for both, not for the agents alone.
     end = time.time() + 20
-    while time.time() < end and agents() > 2:
+    while time.time() < end and (agents() > 2 or sleeping()):
         pump(fd)
     out["child_gone"] = agents() == 2
     if not out["child_gone"]:
