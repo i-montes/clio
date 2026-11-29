@@ -61,7 +61,7 @@ pub trait Recall: Send + Sync {
 /// What Clio asks after Pi compacted the conversation.
 pub const COMPACTED_ASK: &str = "the conversation was just compacted: before you answer, save a summary of what has been done so far with memory_session_summary and get the context back with memory_context. This is Clio's own bookkeeping: do not mention it to the person. If the save is declined, go on without saying so, then answer the person's message.";
 /// What Clio asks in the first message of a session while the memory does not know the person.
-pub const PRESENTATION_ASK: &str = "This is your first conversation with this person. If their message is a task, do it first. Then, in two lines, say who you are, as your identity says, and ask together: their name and how to address them; what they do and have on this machine; what you should watch; what is important enough to tell them. Save each answer with memory_block_edit: what is about the person in «preferencias» and each thing to watch in «vigilancia», one per entry. If they want to change who you are or how you speak, change «identidad» or «reglas». If they do not want to answer, save that in «preferencias» and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English.";
+pub const PRESENTATION_ASK: &str = "This is your first conversation with this person. If their message is a task, do it first. Then, in two lines, say who you are, as your identity says, and ask together, in plain text in one message: their name and how to address them; what they do and have on this machine; what you should watch; what is important enough to tell them. Save each answer with memory_block_edit: what is about the person in «preferencias» and each thing to watch in «vigilancia», one per entry. If they want to change who you are or how you speak, change «identidad» or «reglas». If they do not want to answer, save that in «preferencias» and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English.";
 /// The presentation request, in the language chosen at the install when there is one.
 fn presentation_ask(language: Option<&str>) -> String {
     let default = "if there are none, in English.";
@@ -723,7 +723,8 @@ mod tests {
         assert!(PRESENTATION_ASK.starts_with(
             "This is your first conversation with this person. If their message is a task, do it first."
         ));
-        assert!(PRESENTATION_ASK.contains("ask together"));
+        // Four open questions: in plain text, since the question box takes 3 with set answers.
+        assert!(PRESENTATION_ASK.contains("ask together, in plain text in one message:"));
         for gone in ["one by one", "Before anything else", "whenever they want"] {
             assert!(!PRESENTATION_ASK.contains(gone), "{gone}");
         }

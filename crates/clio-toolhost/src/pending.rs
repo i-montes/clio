@@ -21,7 +21,7 @@ const DAY_MS: i64 = 24 * 3600 * 1000;
 /// How many items of one session may wait for the person at once.
 pub const MAX_WAITING: usize = 20;
 /// What the model is told past it.
-const TOO_MANY: &str = "too many actions wait for the person: wait for their answers";
+const TOO_MANY: &str = "too many actions wait for the person's approval: go on with what does not need it; nothing more is set aside until they answer";
 /// An item this long past its time (answered or not) is removed when the store is read.
 const KEEP_MS: i64 = 7 * DAY_MS;
 /// What is kept of an approved action's output.
@@ -1703,7 +1703,7 @@ mod tests {
             .collect();
         assert_eq!(
             set_aside(t.path(), item("s", 99, now)).unwrap_err(),
-            "too many actions wait for the person: wait for their answers"
+            "too many actions wait for the person's approval: go on with what does not need it; nothing more is set aside until they answer"
         );
         assert_eq!(set_aside(t.path(), item("s", 3, now)).unwrap().id, ids[3]);
         assert!(set_aside(t.path(), item("other", 99, now)).is_ok());

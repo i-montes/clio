@@ -87,8 +87,8 @@ pub fn run(
     let aside = opened.session.new_pending();
     opened.session.shutdown();
     let r = r.map_err(|e| e.to_string())?;
-    if let Some(a) = r.assessment.as_ref().filter(|_| debug) {
-        println!("request judged as {}", a.notice());
+    if let Some(note) = level_note(&r, debug) {
+        println!("{note}");
     }
     if let Some(lines) = stop_lines(&r) {
         println!("{lines}");
@@ -135,6 +135,12 @@ fn aside_report(aside: &[Pending], now: i64) -> String {
     out
 }
 
+/// The level the request was judged at: the program's bookkeeping, printed only with `--debug`.
+fn level_note(r: &clio_brain::pi::rpc::RunSummary, debug: bool) -> Option<String> {
+    let a = r.assessment.as_ref().filter(|_| debug)?;
+    Some(format!("request judged as {}", a.notice()))
+}
+
 /// What a run cut by a cap prints: `clio run` has no next message, so it says where to say it.
 fn stop_lines(r: &clio_brain::pi::rpc::RunSummary) -> Option<String> {
     r.stop_notice().map(|n| {
@@ -165,6 +171,23 @@ mod tests {
         let l = stop_lines(&cut).unwrap();
         assert!(l.starts_with("the task was stopped: "), "{l}");
         assert!(l.contains("open clio, choose this session"), "{l}");
+    }
+
+    // The level a request was judged at is printed only with `--debug`.
+    #[test]
+    fn the_level_note_prints_only_with_debug() {
+        use clio_brain::pi::level::Assessor;
+        let judged = RunSummary {
+            assessment: Some(
+                Assessor::new(std::sync::Arc::new(clio_core::SystemClock))
+                    .assess("Borra la carpeta de pruebas"),
+            ),
+            ..RunSummary::default()
+        };
+        let note = level_note(&judged, true).unwrap();
+        assert!(note.starts_with("request judged as level 2"), "{note}");
+        assert_eq!(level_note(&judged, false), None);
+        assert_eq!(level_note(&RunSummary::default(), true), None);
     }
 
     #[test]

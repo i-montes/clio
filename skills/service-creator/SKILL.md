@@ -9,7 +9,7 @@ A service is a program that runs by itself on a schedule (every 15 minutes, ever
 on this machine, with no model in the loop. It costs no tokens and does the same thing every time.
 You write it with `service_write`; a reviewer checks it; then it is proposed, because it is code
 that runs unattended on a machine with their real sites: the person approves it (a permission
-window never does), or Clio registers it by herself while their bypass is on. Go on with the rest
+window never does), or, while their bypass is on, Clio registers it by herself. Go on with the rest
 of the task meanwhile. Services exist only in a chat on the person's own machine (host mode).
 
 ## Service, skill or nothing?
@@ -81,15 +81,15 @@ of the task meanwhile. Services exist only in a chat on the person's own machine
 
 ## After service_write
 
-A reviewer runs the check; a failed review comes back to you with its findings (three in a row
-and the draft is dropped). Then the person sees the whole service in an approval box and says yes
-or no. Once registered, `service_status` shows how its runs went. To change it, write a new
-version with the same name: it is reviewed and approved again. `service_manage` runs it now
-(`run`, only while it is on and unchanged since it was approved), turns it `off`, shows its `logs`,
-and turns it back `on`, back to the version before (`undo`) or away (`remove`, kept in
-`removed/`). `run` and `off` need no permission; `on`, `undo` and `remove` need the person's (one
-box, or their open permission window), and `on` of a service the person turned off always waits
-for them. Never ask the person to type a command for any of it.
+A reviewer runs the check; a failed review comes back to you with its findings (three in a row and
+the draft is dropped). Then the person sees the whole service in an approval box and says yes or no,
+or, while their bypass is on, Clio registers it by herself. Once registered, `service_status` shows
+how its runs went. To change it, write a new version with the same name: it is reviewed and approved
+again. `service_manage` runs it now (`run`, only while it is on and unchanged since it was
+approved), turns it `off`, shows its `logs`, and turns it back `on`, back to the version before
+(`undo`) or away (`remove`, kept in `removed/`). `run` and `off` need no permission; `on`, `undo`
+and `remove` need the person's (one box, or their open permission window), and `on` of a service the
+person turned off always waits for them. Never ask the person to type a command for any of it.
 
 ## How to verify
 

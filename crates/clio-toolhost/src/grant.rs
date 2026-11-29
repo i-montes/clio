@@ -231,22 +231,52 @@ pub const BLOCK_KEPT: &str = "a change to the person's blocks from a conversatio
 pub const NOT_JUDGED_NOW: &str =
     "bypass does this only right when it is asked, after the judge reads it in your place";
 
+/// Why bypass leaves to the person what waits in a conversation the judge did not answer for.
+pub const UNJUDGED_KEPT: &str = "this conversation read text the judge did not answer for";
+/// … in a conversation the judge flagged.
+pub const SUSPECT_KEPT: &str = "the judge flagged this conversation";
+/// … a round's item.
+pub const ROUND_KEPT: &str = "it is a round's item";
+/// … a secret.
+pub const SECRET_KEPT: &str = "it needs you by nature: a secret only you can type";
+/// … a skill the look at the shared folder found.
+pub const SHARED_KEPT: &str = "nobody asked for it: the look at the shared folder found it";
+/// … a skill from outside the judge did not read clean.
+pub const UNCLEAN_KEPT: &str = "the judge did not read it clean";
+
+/// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
+/// line names each one.
+pub const KEPT_REASONS: [&str; 10] = [
+    UNJUDGED_KEPT,
+    SUSPECT_KEPT,
+    ROUND_KEPT,
+    SECRET_KEPT,
+    BLOCK_KEPT,
+    SIGN_IN_KEPT,
+    OWN_KEPT,
+    SHARED_KEPT,
+    UNCLEAN_KEPT,
+    NOT_JUDGED_NOW,
+];
+
 /// Why bypass leaves `p` (of conversation `c`) to the person, in plain words; `None`: it answers
 /// it. The one place the reason comes from, for the tool host's answer, the chat's box and
 /// `clio pending`, from the same facts `bypass_answers` decides on (never the model's text).
+/// It answers only with a member of `KEPT_REASONS`; a branch on a new input needs that input in
+/// the test that walks it.
 pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
     let reason = p.reason.as_deref();
     if c.unjudged {
-        return Some("this conversation read text the judge did not answer for");
+        return Some(UNJUDGED_KEPT);
     }
     if c.suspect || reason == Some(crate::SUSPECT_REASON) {
-        return Some("the judge flagged this conversation");
+        return Some(SUSPECT_KEPT);
     }
     if c.round || reason == Some(crate::ROUND_REACHES) {
-        return Some("it is a round's item");
+        return Some(ROUND_KEPT);
     }
     match p.class {
-        Class::Secret => Some("it needs you by nature: a secret only you can type"),
+        Class::Secret => Some(SECRET_KEPT),
         // A block change is set aside only from a conversation that read outside text (S-05):
         // a line the judge read clean would still lead every future prompt (S-09).
         Class::Memory => Some(BLOCK_KEPT),
@@ -256,9 +286,9 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
         // bypass adds it. What the shared folder's look found nobody asked for (S-74).
         Class::Skill if p.tool == crate::skill_add::TOOL => {
             if p.run == crate::skill_add::SHARED_RUN {
-                Some("nobody asked for it: the look at the shared folder found it")
+                Some(SHARED_KEPT)
             } else if p.args["judge"] != "clean" {
-                Some("the judge did not read it clean")
+                Some(UNCLEAN_KEPT)
             } else {
                 None
             }
@@ -722,6 +752,74 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// The class after `c`, `None` after the last: no wildcard, so a new class does not compile
+    /// until it is placed here, and then the walk below gives it every input.
+    fn next_class(c: Class) -> Option<Class> {
+        match c {
+            Class::Delete => Some(Class::Spend),
+            Class::Spend => Some(Class::Send),
+            Class::Send => Some(Class::Control),
+            Class::Control => Some(Class::Secret),
+            Class::Secret => Some(Class::Memory),
+            Class::Memory => Some(Class::Skill),
+            Class::Skill => Some(Class::Service),
+            Class::Service => Some(Class::Mcp),
+            Class::Mcp => None,
+        }
+    }
+
+    // S-72: every reason bypass gives for leaving an item to the person is one of
+    // `KEPT_REASONS` (the list the envelope's bypass line is checked against), and each member is
+    // reached: a reason added to `bypass_keeps` without the list fails here. A new branch on
+    // another input needs that input below.
+    #[test]
+    fn bypass_keeps_answers_only_with_its_listed_reasons() {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut class = Some(Class::Delete);
+        while let Some(c) = class {
+            for reason in [
+                None,
+                Some(crate::SUSPECT_REASON),
+                Some(crate::ROUND_REACHES),
+                Some(crate::ask::MACHINE),
+                Some(crate::ask::SIGNS_IN),
+                Some(crate::ask::OWN_COMMAND),
+                Some("another reason"),
+            ] {
+                for (tool, run, judge) in [
+                    ("exec", "r", "clean"),
+                    (crate::skill_add::TOOL, "r", "clean"),
+                    (crate::skill_add::TOOL, "r", "no answer"),
+                    (
+                        crate::skill_add::TOOL,
+                        crate::skill_add::SHARED_RUN,
+                        "clean",
+                    ),
+                ] {
+                    for bits in 0..8u8 {
+                        let mut p = crate::pending::tests_item("s");
+                        p.class = c;
+                        p.tool = tool.into();
+                        p.run = run.into();
+                        p.args = serde_json::json!({ "judge": judge });
+                        p.reason = reason.map(str::to_owned);
+                        let conv = Conversation {
+                            suspect: bits & 1 != 0,
+                            unjudged: bits & 2 != 0,
+                            round: bits & 4 != 0,
+                        };
+                        if let Some(why) = bypass_keeps(&p, conv) {
+                            assert!(KEPT_REASONS.contains(&why), "not listed: {why}");
+                            seen.insert(why);
+                        }
+                    }
+                }
+            }
+            class = next_class(c);
+        }
+        assert_eq!(seen.len(), KEPT_REASONS.len(), "{seen:?}");
+    }
 
     fn w(opened: i64, ends: i64, mono: Option<i64>) -> Window {
         Window {

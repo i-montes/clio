@@ -725,7 +725,7 @@ impl Runner<'_> {
                 VaultError::Locked => "waiting for the vault (it is locked)".to_owned(),
                 VaultError::Io(_) => "waiting for the vault (it is not running)".into(),
                 _ => format!(
-                    "waiting for the secret {name} to be allowed to reach {host} (clio vault put {name} --dest {}:{host})",
+                    "waiting for the secret {name} to be allowed to reach {host} (a secret bound to {}:{host} is needed)",
                     s.tool
                 ),
             };
@@ -1097,8 +1097,8 @@ fn secret_hosts_refused_by(vault: &VaultClient, m: &Manifest) -> Option<String> 
                 &format!("service:{}", m.name),
             ) {
                 return Some(format!(
-                    "the secret {} may not go to {host}, and the service could send it to every host in network: declare only hosts the vault lets that secret go to, or ask the person to allow it (clio vault put {} --dest service:{host})",
-                    s.name, s.name
+                    "the secret {} may not go to {host}, and the service could send it to every host in network: declare only hosts the vault lets that secret go to, or ask with request_secret for a secret under another name bound to service:{host}, and declare that one",
+                    s.name
                 ));
             }
         }
