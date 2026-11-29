@@ -157,16 +157,13 @@ pub fn verdict(
     verdict_in(name, login_path, run, list, since_ms, &system())
 }
 
-fn system() -> Vec<PathBuf> {
+/// The system's folders, as a credential client's line has them (`walls::SYSTEM_PATH`): what
+/// every caller passes as `system` but a test, which gives folders of its own.
+pub fn system() -> Vec<PathBuf> {
     crate::walls::SYSTEM_PATH
         .iter()
         .map(PathBuf::from)
         .collect()
-}
-
-/// The system's program `name` (`walls::trusted`'s test, the one rule for "a system program").
-pub(crate) fn system_named(name: &str) -> Option<PathBuf> {
-    system_program(name, &system())
 }
 
 /// Larger than any client: such a file is not hashed, nor offered.
@@ -176,7 +173,8 @@ fn resolve_in(name: &str, login_path: &str, run: &Runner, system: &[PathBuf]) ->
     follow(name, &first_hit(name, login_path)?, login_path, run, system)
 }
 
-fn verdict_in(
+/// `verdict`, with the system's folders given (`system`).
+pub(crate) fn verdict_in(
     name: &str,
     login_path: &str,
     run: &Runner,
@@ -184,13 +182,8 @@ fn verdict_in(
     since_ms: i64,
     system: &[PathBuf],
 ) -> Found {
-    if let Some(p) = list.iter().find(|p| p.name == name && unchanged(p)) {
-        return Found::Listed(p.clone());
-    }
-    if !list.iter().any(|p| p.name == name)
-        && let Some(sys) = system_program(name, system)
-    {
-        return Found::System(sys);
+    if let Some(found) = known(name, list, system) {
+        return found;
     }
     let Some(hit) = first_hit(name, login_path) else {
         return Found::Missing;
@@ -223,9 +216,59 @@ fn verdict_in(
     })
 }
 
+/// What `verdict_in` decides with no login `PATH`: a listed program unchanged, or a system one
+/// (unless a listed one of that name changed). `None`: only the login `PATH` can tell.
+pub(crate) fn known(name: &str, list: &[Program], system: &[PathBuf]) -> Option<Found> {
+    if let Some(p) = list.iter().find(|p| p.name == name && unchanged(p)) {
+        return Some(Found::Listed(p.clone()));
+    }
+    if list.iter().any(|p| p.name == name) {
+        return None;
+    }
+    system_program(name, system).map(Found::System)
+}
+
+/// `path` is one file Clio can copy and run alone: a binary, or a script whose interpreter is a
+/// system program (`#!/bin/sh`; `#!/usr/bin/env python3` with `python3` one too). Any other
+/// script runs from a folder of files, its interpreter in the home: a tree (not offered: Clio
+/// does not open a login for one yet). A file that cannot be read is neither.
+pub fn single(path: &Path, system: &[PathBuf]) -> bool {
+    let mut head = [0u8; 256];
+    let Some(n) = open(path).and_then(|mut f| f.read(&mut head).ok()) else {
+        return false;
+    };
+    let Some(rest) = head[..n].strip_prefix(b"#!") else {
+        return true;
+    };
+    // The kernel reads one line; one longer than this is not taken apart here.
+    let Some(line) = rest
+        .split(|b| *b == b'\n')
+        .next()
+        .filter(|l| l.len() < rest.len())
+        .and_then(|l| std::str::from_utf8(l).ok())
+    else {
+        return false;
+    };
+    let mut words = line.split_ascii_whitespace();
+    let Some(interpreter) = words.next().map(Path::new) else {
+        return false;
+    };
+    if !system_file(interpreter, system) {
+        return false;
+    }
+    // `env` runs the program it is given, found on the line's `PATH` (Clio's copies, then the
+    // system's): that one must be a system program too.
+    if interpreter.file_name().is_some_and(|n| n == "env") {
+        return words
+            .find(|w| !w.starts_with('-') && !w.contains('='))
+            .is_some_and(|w| system_program(w, system).is_some());
+    }
+    true
+}
+
 /// The first program named `name` in the system folders (`system_file`), as a system `PATH`
-/// finds it.
-fn system_program(name: &str, system: &[PathBuf]) -> Option<PathBuf> {
+/// finds it: the one rule for "a system program" (`walls::trusted` asks it too).
+pub fn system_program(name: &str, system: &[PathBuf]) -> Option<PathBuf> {
     if name.is_empty() || name.contains('/') || name == "." || name == ".." {
         return None;
     }
@@ -370,12 +413,12 @@ pub(crate) fn quote(s: &str) -> String {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
     /// A program that only echoes.
-    fn exe(path: &Path, body: &str) {
+    pub(crate) fn exe(path: &Path, body: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -390,9 +433,9 @@ mod tests {
 
     /// A folder standing for a system one: neither it nor its files are ours to change. Opened
     /// again on drop, so the temp folder can go.
-    struct Sealed(PathBuf);
+    pub(crate) struct Sealed(pub(crate) PathBuf);
     impl Sealed {
-        fn new(dir: &Path, files: &[(&str, &str)]) -> Self {
+        pub(crate) fn new(dir: &Path, files: &[(&str, &str)]) -> Self {
             for (n, body) in files {
                 exe(&dir.join(n), body);
                 fs::set_permissions(dir.join(n), fs::Permissions::from_mode(0o555)).unwrap();
@@ -401,7 +444,7 @@ mod tests {
             fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
             Sealed(dir.canonicalize().unwrap())
         }
-        fn system(&self) -> Vec<PathBuf> {
+        pub(crate) fn system(&self) -> Vec<PathBuf> {
             vec![self.0.clone()]
         }
     }
@@ -501,7 +544,14 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let bin = t.path().join(".local/bin");
         exe(&bin.join("gh"), "echo home gh");
-        let s = unlisted(verdict("gh", &lp(&[&bin]), &local(t.path()), &[], 0));
+        let s = unlisted(verdict_in(
+            "gh",
+            &lp(&[&bin]),
+            &local(t.path()),
+            &[],
+            0,
+            &[],
+        ));
         let real = bin.join("gh").canonicalize().unwrap();
         let m = fs::metadata(&real).unwrap();
         assert_eq!(s.name, "gh");
@@ -519,12 +569,13 @@ mod tests {
         exe(&bin.join("gh"), "echo home gh");
         let p = pin("gh", &bin.join("gh"));
         assert!(unchanged(&p));
-        let found = verdict(
+        let found = verdict_in(
             "gh",
             &lp(&[&bin]),
             &local(t.path()),
             std::slice::from_ref(&p),
             0,
+            &[],
         );
         assert_eq!(found, Found::Listed(p.clone()));
         // A stat tuple that moved (a backup put back) with the same bytes is still the program.
@@ -558,12 +609,13 @@ mod tests {
         fs::write(bin.join("gh"), "#!/bin/sh\necho planted, and longer\n").unwrap();
         assert_eq!(fs::metadata(bin.join("gh")).unwrap().ino(), p.ino);
         assert!(!unchanged(&p));
-        let s = unlisted(verdict(
+        let s = unlisted(verdict_in(
             "gh",
             &lp(&[&bin]),
             &local(t.path()),
             std::slice::from_ref(&p),
             0,
+            &[],
         ));
         assert_eq!(s.path, p.path);
         assert_ne!(s.sha256, p.sha256);
@@ -593,7 +645,14 @@ mod tests {
             (p.size, p.mtime)
         );
         assert!(!unchanged(&p));
-        unlisted(verdict("gh", &lp(&[&bin]), &local(t.path()), &[p], 0));
+        unlisted(verdict_in(
+            "gh",
+            &lp(&[&bin]),
+            &local(t.path()),
+            &[p],
+            0,
+            &[],
+        ));
     }
 
     // S-75: another file moved over the confirmed one is not it.
@@ -606,12 +665,13 @@ mod tests {
         exe(&bin.join(".gh.new"), "echo planted gh");
         fs::rename(bin.join(".gh.new"), bin.join("gh")).unwrap();
         assert!(!unchanged(&p));
-        let s = unlisted(verdict(
+        let s = unlisted(verdict_in(
             "gh",
             &lp(&[&bin]),
             &local(t.path()),
             std::slice::from_ref(&p),
             0,
+            &[],
         ));
         assert_eq!(s.sha256, hex(&fs::read(bin.join("gh")).unwrap()));
 
@@ -633,12 +693,13 @@ mod tests {
         fs::remove_file(bin.join("gh")).unwrap();
         fs::hard_link(t.path().join("other"), bin.join("gh")).unwrap();
         assert!(!unchanged(&p));
-        let s = unlisted(verdict(
+        let s = unlisted(verdict_in(
             "gh",
             &lp(&[&bin]),
             &local(t.path()),
             std::slice::from_ref(&p),
             0,
+            &[],
         ));
         assert_ne!(s.sha256, p.sha256);
     }
@@ -791,7 +852,14 @@ mod tests {
             Some(early.join("gh").canonicalize().unwrap())
         );
         assert_eq!(
-            verdict("gh", &path, &local(t.path()), std::slice::from_ref(&p), 0),
+            verdict_in(
+                "gh",
+                &path,
+                &local(t.path()),
+                std::slice::from_ref(&p),
+                0,
+                &[]
+            ),
             Found::Listed(p)
         );
     }
@@ -805,8 +873,9 @@ mod tests {
         let m = fs::metadata(bin.join("gh")).unwrap();
         let ms = nanos(m.ctime(), m.ctime_nsec()) / 1_000_000;
         let path = lp(&[&bin]);
-        assert!(unlisted(verdict("gh", &path, &local(t.path()), &[], ms)).during_conversation);
-        assert!(!unlisted(verdict("gh", &path, &local(t.path()), &[], ms + 1)).during_conversation);
+        let at = |since| unlisted(verdict_in("gh", &path, &local(t.path()), &[], since, &[]));
+        assert!(at(ms).during_conversation);
+        assert!(!at(ms + 1).during_conversation);
     }
 
     // S-75: a missing or damaged list confirms nothing.
@@ -960,7 +1029,14 @@ mod tests {
         let since = nanos(m.ctime(), m.ctime_nsec()) / 1_000_000;
         let file = fs::metadata(&old).unwrap();
         assert!(nanos(file.ctime(), file.ctime_nsec()) / 1_000_000 < since);
-        let s = unlisted(verdict("gh", &lp(&[&bin]), &local(t.path()), &[], since));
+        let s = unlisted(verdict_in(
+            "gh",
+            &lp(&[&bin]),
+            &local(t.path()),
+            &[],
+            since,
+            &[],
+        ));
         assert_eq!(s.path, old);
         assert!(s.during_conversation, "{s:?}");
         assert!(s.ctime >= since * 1_000_000);
@@ -993,7 +1069,7 @@ mod tests {
         assert!(!soon(move || unchanged(&p)));
         let (path, home) = (lp(&[&bin]), t.path().to_path_buf());
         assert_eq!(
-            soon(move || verdict("gh", &path, &local(&home), &[], 0)),
+            soon(move || verdict_in("gh", &path, &local(&home), &[], 0, &[])),
             Found::Missing
         );
     }
@@ -1056,5 +1132,50 @@ mod tests {
         let big = t.path().join("big");
         fs::File::create(&big).unwrap().set_len(64 << 30).unwrap();
         assert_eq!(soon(move || super::pin("gh", &big, 7)), None);
+    }
+
+    // S-75, S-76: one file Clio can copy is a binary or a script whose interpreter is a system
+    // program (through `env` too); a script run by an interpreter of the home is a tree.
+    #[test]
+    fn a_script_whose_interpreter_is_in_the_home_is_a_tree() {
+        let t = tempfile::tempdir().unwrap();
+        let sys = Sealed::new(
+            &t.path().join("sys"),
+            &[("python3", "echo py"), ("env", "echo env")],
+        );
+        let home = t.path().join("home");
+        exe(&home.join("node"), "echo node");
+        let file = |n: &str, body: &[u8]| {
+            let p = home.join(n);
+            fs::write(&p, body).unwrap();
+            p
+        };
+        let s = sys.system();
+        let py = format!("#!{}/python3\nprint(1)\n", sys.0.display());
+        assert!(single(&file("a", py.as_bytes()), &s));
+        let env = format!("#!{}/env -S python3 -u\nprint(1)\n", sys.0.display());
+        assert!(single(&file("b", env.as_bytes()), &s));
+        assert!(single(&file("c", b"\x7fELF\x02\x01\x01"), &s), "a binary");
+        let home_node = format!("#!{}\nconsole.log(1)\n", home.join("node").display());
+        assert!(!single(&file("d", home_node.as_bytes()), &s));
+        let env_node = format!("#!{}/env node\nconsole.log(1)\n", sys.0.display());
+        assert!(
+            !single(&file("e", env_node.as_bytes()), &s),
+            "node is not the system's"
+        );
+        assert!(
+            !single(&file("f", b"#!node\n"), &s),
+            "a relative interpreter"
+        );
+        assert!(
+            !single(&file("g", b"#!/usr/bin/python3\n"), &[]),
+            "no system folders"
+        );
+        let long = format!("#!{}/python3 {}\n", sys.0.display(), "x".repeat(300));
+        assert!(
+            !single(&file("h", long.as_bytes()), &s),
+            "a line past what is read"
+        );
+        assert!(!single(&home.join("missing"), &s));
     }
 }

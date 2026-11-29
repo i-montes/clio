@@ -214,8 +214,7 @@ impl Host {
     }
 
     /// The person's programs as `walls::line` judges them; the list read again only when its
-    /// file changed (its inode, size or `ctime`). No login `PATH`: `walls::unlisted`'s caller
-    /// adds `login_path`.
+    /// file changed (its inode, size or `ctime`).
     pub(crate) fn programs(&self) -> crate::walls::Programs {
         use std::os::unix::fs::MetadataExt;
         let file = self.cfg.state.join(crate::programs::FILE);
@@ -228,10 +227,22 @@ impl Host {
         }
         crate::walls::Programs {
             list: listed.1.clone(),
-            login_path: None,
             copies: self.cfg.state.join(crate::programs::COPIES),
             since_ms: self.started_ms,
+            system: crate::programs::system(),
         }
+    }
+
+    /// The program of the person's `command` would ask them about (`walls::unlisted`): its
+    /// login `PATH` read (once per tool host) only for a line that needs it.
+    pub(crate) fn unlisted(&self, command: &str) -> Option<crate::programs::Seen> {
+        crate::walls::unlisted(
+            command,
+            &self.cfg.home,
+            &self.programs(),
+            &|| self.login_path(),
+            &|s, l| self.run_jailed(s, l),
+        )
     }
 
     /// The person's login `PATH`, read once per tool host through `run_jailed`.

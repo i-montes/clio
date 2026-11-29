@@ -1212,6 +1212,19 @@ impl ToolHost {
             {
                 return self.aside(h, &req, ask::Class::Control, Some(ROUND_UNITS), cancel);
             }
+            // A line that is nothing but clients but for a program of the person's home (S-75,
+            // S-76): one that is a tree runs with its stores closed, and the model is told why.
+            let note = match what.as_deref().filter(|_| req.tool == "exec") {
+                Some(c) if !(self.review || self.unattended || self.child.is_some()) => {
+                    match h.unlisted(c) {
+                        Some(s) if !programs::single(&s.path, &programs::system()) => {
+                            Some(walls::TREE)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
             if req.tool == "exec" && map.get("background").and_then(Value::as_bool) == Some(true) {
                 if self.review || self.writer() {
                     let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
@@ -1230,9 +1243,16 @@ impl ToolHost {
                 }
                 return self.job_start(h, &req, out);
             }
-            let (ok, content, data, external) = self
+            let (ok, mut content, data, external) = self
                 .host_run(h, &req, action_id, &out.rule, real.as_deref(), cancel)
                 .unwrap_or_else(|e| (false, e, Value::Null, false));
+            // In place of the steps of `HINT`, which do not fit it.
+            if let Some(n) = note {
+                content = format!(
+                    "{}\n{n}",
+                    content.replace(&format!("\n{}", walls::HINT), "")
+                );
+            }
             return Response {
                 id: req.id,
                 ok,

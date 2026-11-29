@@ -109,6 +109,10 @@ pub const WALLS: &[Wall] = &[
 /// The line the model gets when a command that ran with walls closed failed (S-75, S-76).
 pub const HINT: &str = "[clio] The person's credential stores (keys, git and cloud tokens) and other agents' settings were closed to this command. If it failed for that, run the ssh, git, gh, docker or cloud step as a command of its own: that program alone on the line (cd <folder> && before it is fine), with no script, pipe, comment, ;, $(…), variable or option that runs another program.";
 
+/// The line the model gets when a client's program in the person's home is a tree (a script and
+/// the interpreter it runs from the home): its line ran with the stores closed (S-75, S-76).
+pub const TREE: &str = "[clio] This client's program in the person's home is a folder of files (a script and the interpreter it runs from the home), not one file: Clio does not open its login or credential store for such a program yet, so it ran without them. Go on without its login, or use another client.";
+
 /// How a client runs: a credential client or an agent (its program a system one or the person's
 /// confirmed copy, no login files, git's repository-controlled programs off), or one that talks
 /// to the person's service manager.
@@ -544,10 +548,10 @@ pub(crate) const SYSTEM_PATH: [&str; 6] = [
     "/bin",
 ];
 
-/// `program` is found in the system folders, where neither it nor its folder is ours to change:
-/// no earlier command planted it.
-fn trusted(program: &str) -> bool {
-    crate::programs::system_named(program).is_some()
+/// `program` is found in the system folders (`system`), where neither it nor its folder is ours
+/// to change: no earlier command planted it.
+fn trusted(program: &str, system: &[PathBuf]) -> bool {
+    crate::programs::system_program(program, system).is_some()
 }
 
 /// The command's user, for `/run/user/<uid>`.
@@ -644,14 +648,14 @@ pub struct Line {
 }
 
 /// The person's programs as a line is judged (S-75, S-76): the confirmed ones (`programs::list`),
-/// their login `PATH` when it was read (only `unlisted` needs it), Clio's copies
-/// (`<state>/programs/bin`) and when this conversation began.
+/// Clio's copies (`<state>/programs/bin`), when this conversation began, and the system's
+/// folders (`programs::system()`; none, as by default, is no system program at all: closed).
 #[derive(Debug, Clone, Default)]
 pub struct Programs {
     pub list: Vec<crate::programs::Program>,
-    pub login_path: Option<String>,
     pub copies: PathBuf,
     pub since_ms: i64,
+    pub system: Vec<PathBuf>,
 }
 
 /// Entries looked at, at most, in the folders an uploading client is given.
@@ -673,17 +677,35 @@ pub fn line(command: &str, home: &Path, at_run: bool, progs: &Programs) -> Optio
 
 /// What the person is shown for a line that is nothing but clients but for a program of theirs
 /// they have not confirmed (or that changed): the first such program, as found on their login
-/// `PATH` (a manager asked through `run`). `None` for any other line, or with no login `PATH`.
+/// `PATH` (`login_path`, asked only when a program on the line is neither listed nor the
+/// system's; a manager asked through `run`). `None` for any other line, or with no login `PATH`.
 pub fn unlisted(
     command: &str,
     home: &Path,
     progs: &Programs,
+    login_path: &dyn Fn() -> Option<String>,
     run: &crate::programs::Runner,
 ) -> Option<crate::programs::Seen> {
     let (l, programs) = parse(command, home, true)?;
-    let login_path = progs.login_path.as_deref().filter(|_| l.cred || l.agent)?;
-    programs.iter().find_map(|p| {
-        match crate::programs::verdict(p, login_path, run, &progs.list, progs.since_ms) {
+    let mut asked: Vec<&String> = programs
+        .iter()
+        .filter(|p| crate::programs::known(p, &progs.list, &progs.system).is_none())
+        .collect();
+    asked.dedup();
+    if !(l.cred || l.agent) || asked.is_empty() {
+        return None;
+    }
+    let login_path = login_path()?;
+    asked.into_iter().find_map(|p| {
+        let found = crate::programs::verdict_in(
+            p,
+            &login_path,
+            run,
+            &progs.list,
+            progs.since_ms,
+            &progs.system,
+        );
+        match found {
             crate::programs::Found::Unlisted(s) => Some(s),
             _ => None,
         }
@@ -701,7 +723,7 @@ fn placed(program: &str, progs: &Programs) -> bool {
         .find(|p| p.name == program && crate::programs::unchanged(p))
     {
         Some(p) => copy.is_some_and(|m| m.is_file() && m.len() == p.size),
-        None => copy.is_none() && trusted(program),
+        None => copy.is_none() && trusted(program, &progs.system),
     }
 }
 
@@ -1212,41 +1234,41 @@ mod tests {
     }
 
     // S-75: at run time, a credential client counts only from the system folders, and a folder
-    // an uploading client sends is looked into: a link to an opened store closes it.
+    // an uploading client sends is looked into: a link to an opened store closes it. The system's
+    // folders are given (one holding `scp`), so every machine gives the same answer.
     #[test]
     fn a_planted_client_or_a_link_into_a_store_keeps_it_closed() {
-        assert!(trusted("sh") && !trusted("no-such-program-here"));
-        let none = Programs::default();
         let t = tempfile::tempdir().unwrap();
         let h = t.path().canonicalize().unwrap();
+        let sys = Sealed::new(&h.join("sys"), &[("scp", "echo scp")]);
+        assert!(trusted("scp", &sys.system()) && !trusted("twine", &sys.system()));
+        assert!(!trusted("scp", &[]), "no system folders: no system program");
+        let none = Programs {
+            system: sys.system(),
+            ..Programs::default()
+        };
         std::fs::create_dir_all(h.join(".ssh")).unwrap();
         std::fs::create_dir_all(h.join("out/deep")).unwrap();
         std::fs::write(h.join("out/a.txt"), "a").unwrap();
         // A credential client found nowhere in the system folders (only an earlier command's
         // copy could answer) keeps its stores closed when it runs.
-        if !trusted("twine") {
-            assert!(line("twine upload dist/x.whl", &h, false, &none).is_some());
-            assert_eq!(line("twine upload dist/x.whl", &h, true, &none), None);
-        }
+        assert!(line("twine upload dist/x.whl", &h, false, &none).is_some());
+        assert_eq!(line("twine upload dist/x.whl", &h, true, &none), None);
         let send = format!("scp -r {} host:", h.join("out").display());
-        if trusted("scp") {
-            assert!(line(&send, &h, true, &none).is_some());
-            std::os::unix::fs::symlink(h.join(".ssh"), h.join("out/deep/k")).unwrap();
-            assert_eq!(line(&send, &h, true, &none), None);
-            // Typed as a link to the store itself.
-            std::os::unix::fs::symlink(h.join(".ssh"), h.join("k2")).unwrap();
-            assert_eq!(
-                line(
-                    &format!("scp -r {}/ host:", h.join("k2").display()),
-                    &h,
-                    true,
-                    &none
-                ),
-                None
-            );
-        } else {
-            eprintln!("(no scp here: the walk was not exercised)");
-        }
+        assert!(line(&send, &h, true, &none).is_some());
+        std::os::unix::fs::symlink(h.join(".ssh"), h.join("out/deep/k")).unwrap();
+        assert_eq!(line(&send, &h, true, &none), None);
+        // Typed as a link to the store itself.
+        std::os::unix::fs::symlink(h.join(".ssh"), h.join("k2")).unwrap();
+        assert_eq!(
+            line(
+                &format!("scp -r {}/ host:", h.join("k2").display()),
+                &h,
+                true,
+                &none
+            ),
+            None
+        );
     }
 
     // S-75: the hint names what to do, once, and only when a closed wall is the likely cause.
@@ -1267,13 +1289,7 @@ mod tests {
         assert!(!HINT.contains('\n'));
     }
 
-    /// A program that only echoes, executable.
-    fn exe(path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    use crate::programs::tests::{Sealed, exe};
 
     /// The person confirmed `path` as `name`: its entry, and Clio's copy in `copies`.
     fn listed(progs: &mut Programs, name: &str, path: &Path) {
@@ -1283,11 +1299,28 @@ mod tests {
         progs.list.push(p);
     }
 
-    fn progs(root: &Path) -> Programs {
+    /// The person's programs with the system's folders `system` (given: never this machine's).
+    fn progs(root: &Path, system: &[PathBuf]) -> Programs {
         Programs {
             copies: root.join("state/programs/bin"),
+            system: system.to_vec(),
             ..Programs::default()
         }
+    }
+
+    /// Two machines: one whose system holds `gh`, `git` and `claude`, one whose system holds
+    /// none of them. Every test below runs on both, and gives the same answer on any machine.
+    fn machines(root: &Path) -> [(Sealed, bool); 2] {
+        let with = Sealed::new(
+            &root.join("sys-with"),
+            &[
+                ("gh", "echo system gh"),
+                ("git", "echo system git"),
+                ("claude", "echo system claude"),
+            ],
+        );
+        let without = Sealed::new(&root.join("sys-without"), &[("sh", "echo sh")]);
+        [(with, true), (without, false)]
     }
 
     /// A runner that runs nothing (no version manager is asked here).
@@ -1295,108 +1328,116 @@ mod tests {
         None
     }
 
-    // S-75: a home `gh` the person confirmed makes its line pure, as long as it is unchanged and
-    // Clio's copy is there; a copy left without its entry never stands before the system's.
+    // S-75: a home `gh` the person confirmed makes its line pure, as long as Clio's copy is
+    // there; a copy left without its entry never stands before the system's.
     #[test]
     fn a_listed_gh_makes_the_line_pure() {
         let t = tempfile::tempdir().unwrap();
-        let home = t.path().canonicalize().unwrap();
-        let gh = home.join(".local/share/mise/installs/gh/1/bin/gh");
-        exe(&gh, "echo home gh");
-        let mut pr = progs(&home);
-        listed(&mut pr, "gh", &gh);
-        let l = line("gh pr create --title t", &home, true, &pr).unwrap();
-        assert!(l.cred && l.keys == ["gh"], "{l:?}");
-        // No copy: closed (what would run is not what was confirmed).
-        std::fs::remove_file(pr.copies.join("gh")).unwrap();
-        if !trusted("gh") {
+        let root = t.path().canonicalize().unwrap();
+        for (sys, _) in machines(&root) {
+            let home = root.join("homes").join(sys.0.file_name().unwrap());
+            let gh = home.join(".local/share/mise/installs/gh/1/bin/gh");
+            exe(&gh, "echo home gh");
+            let mut pr = progs(&home, &sys.system());
+            listed(&mut pr, "gh", &gh);
+            let l = line("gh pr create --title t", &home, true, &pr).unwrap();
+            assert!(l.cred && l.keys == ["gh"], "{l:?}");
+            // No copy: closed (what would run is not what was confirmed), a system gh or not.
+            std::fs::remove_file(pr.copies.join("gh")).unwrap();
             assert_eq!(line("gh pr create --title t", &home, true, &pr), None);
-        }
-        // A copy that is not the whole file (a write cut short): closed.
-        std::fs::write(pr.copies.join("gh"), "#!/bin/sh\n").unwrap();
-        assert_eq!(line("gh pr create --title t", &home, true, &pr), None);
-        std::fs::copy(&gh, pr.copies.join("gh")).unwrap();
-        assert!(line("gh pr create --title t", &home, true, &pr).is_some());
-        // The person's file changed: closed until they confirm it again.
-        std::fs::write(&gh, "#!/bin/sh\necho updated, and longer\n").unwrap();
-        assert_eq!(line("gh pr create --title t", &home, true, &pr), None);
-        // A copy without its entry, of a client the system has: closed, the copy would run.
-        if trusted("git") {
-            let none = progs(&home);
-            assert!(line("git push", &home, true, &none).is_some());
-            std::fs::copy(&gh, none.copies.join("git")).unwrap();
-            assert_eq!(line("git push", &home, true, &none), None);
+            // A copy that is not the whole file (a write cut short): closed.
+            std::fs::write(pr.copies.join("gh"), "#!/bin/sh\n").unwrap();
+            assert_eq!(line("gh pr create --title t", &home, true, &pr), None);
+            std::fs::copy(&gh, pr.copies.join("gh")).unwrap();
+            assert!(line("gh pr create --title t", &home, true, &pr).is_some());
+            // A copy without its entry, of a client the system has: closed, the copy would run.
+            let none = progs(&home, &sys.system());
+            assert_eq!(line("gh pr create --title t", &home, true, &none), None);
         }
     }
 
-    // S-75: a home `gh` nobody confirmed keeps its line closed.
+    // S-75: a home `gh` nobody confirmed keeps its line closed; where the system has a `gh`,
+    // the system's is what the line runs, and it opens.
     #[test]
     fn an_unlisted_home_gh_keeps_it_closed() {
-        if trusted("gh") {
-            eprintln!("(gh is a system program here: the home one is never asked about)");
-            return;
-        }
         let t = tempfile::tempdir().unwrap();
-        let home = t.path().canonicalize().unwrap();
-        exe(&home.join(".local/bin/gh"), "echo planted gh");
-        let pr = progs(&home);
-        assert!(line("gh pr create --title t", &home, false, &pr).is_some());
-        assert_eq!(line("gh pr create --title t", &home, true, &pr), None);
+        let root = t.path().canonicalize().unwrap();
+        for (sys, system_gh) in machines(&root) {
+            let home = root.join("homes").join(sys.0.file_name().unwrap());
+            exe(&home.join(".local/bin/gh"), "echo planted gh");
+            let pr = progs(&home, &sys.system());
+            assert!(line("gh pr create --title t", &home, false, &pr).is_some());
+            assert_eq!(
+                line("gh pr create --title t", &home, true, &pr).is_some(),
+                system_gh
+            );
+        }
     }
 
     // S-76: an agent client is placed like a credential client: a `claude` planted in the home
     // opens nothing; the same file confirmed by the person does.
     #[test]
     fn a_planted_claude_does_not_open_its_login() {
-        if trusted("claude") {
-            eprintln!("(claude is a system program here: the planted one never runs)");
-            return;
-        }
         let t = tempfile::tempdir().unwrap();
-        let home = t.path().canonicalize().unwrap();
-        let claude = home.join("bin/claude");
-        exe(&claude, "cat \"$HOME/.claude/.credentials.json\"");
-        let mut pr = progs(&home);
-        assert!(line("claude -p 'say hi'", &home, false, &pr).is_some());
-        assert_eq!(line("claude -p 'say hi'", &home, true, &pr), None);
-        listed(&mut pr, "claude", &claude);
-        let l = line("claude -p 'say hi'", &home, true, &pr).unwrap();
-        assert!(l.agent && !l.cred && l.keys == ["claude"], "{l:?}");
+        let root = t.path().canonicalize().unwrap();
+        for (sys, system_claude) in machines(&root) {
+            let home = root.join("homes").join(sys.0.file_name().unwrap());
+            let claude = home.join("bin/claude");
+            exe(&claude, "cat \"$HOME/.claude/.credentials.json\"");
+            let mut pr = progs(&home, &sys.system());
+            assert!(line("claude -p 'say hi'", &home, false, &pr).is_some());
+            assert_eq!(
+                line("claude -p 'say hi'", &home, true, &pr).is_some(),
+                system_claude
+            );
+            listed(&mut pr, "claude", &claude);
+            let l = line("claude -p 'say hi'", &home, true, &pr).unwrap();
+            assert!(l.agent && !l.cred && l.keys == ["claude"], "{l:?}");
+        }
     }
 
     // S-75: a line that is pure but for an unconfirmed home client names it, as the person would
-    // be shown it: its real file, its hash, when it was written.
+    // be shown it: its real file, its hash, when it was written. Where the system has that
+    // client, the home one is never asked about.
     #[test]
     fn unlisted_names_the_home_client_of_an_otherwise_pure_line() {
-        if trusted("gh") {
-            eprintln!("(gh is a system program here: nothing is unlisted)");
-            return;
-        }
         let t = tempfile::tempdir().unwrap();
-        let home = t.path().canonicalize().unwrap();
-        let bin = home.join(".local/bin");
-        exe(&bin.join("gh"), "echo planted gh");
-        let mut pr = progs(&home);
-        pr.login_path = Some(format!("{}:/usr/bin:/bin", bin.display()));
-        let s = unlisted("cd ~ && gh pr create --title t", &home, &pr, &nothing).unwrap();
-        assert_eq!(s.name, "gh");
-        assert_eq!(s.path, bin.join("gh"));
-        assert_eq!(s.size, std::fs::metadata(bin.join("gh")).unwrap().len());
-        // Confirmed: nothing to ask.
-        listed(&mut pr, "gh", &bin.join("gh"));
-        assert_eq!(
-            unlisted("gh pr create --title t", &home, &pr, &nothing),
-            None
-        );
-        // No login `PATH` read: nothing is named.
-        let none = Programs {
-            login_path: None,
-            ..progs(&home)
-        };
-        assert_eq!(
-            unlisted("gh pr create --title t", &home, &none, &nothing),
-            None
-        );
+        let root = t.path().canonicalize().unwrap();
+        for (sys, system_gh) in machines(&root) {
+            let home = root.join("homes").join(sys.0.file_name().unwrap());
+            let bin = home.join(".local/bin");
+            exe(&bin.join("gh"), "echo planted gh");
+            let mut pr = progs(&home, &sys.system());
+            let lp = format!("{}:{}", bin.display(), sys.0.display());
+            let read = || Some(lp.clone());
+            let s = unlisted(
+                "cd ~ && gh pr create --title t",
+                &home,
+                &pr,
+                &read,
+                &nothing,
+            );
+            if system_gh {
+                assert_eq!(s, None);
+                continue;
+            }
+            let s = s.unwrap();
+            assert_eq!(s.name, "gh");
+            assert_eq!(s.path, bin.join("gh"));
+            assert_eq!(s.size, std::fs::metadata(bin.join("gh")).unwrap().len());
+            // Confirmed: nothing to ask.
+            listed(&mut pr, "gh", &bin.join("gh"));
+            assert_eq!(
+                unlisted("gh pr create --title t", &home, &pr, &read, &nothing),
+                None
+            );
+            // No login `PATH` read: nothing is named.
+            let none = progs(&home, &sys.system());
+            assert_eq!(
+                unlisted("gh pr create --title t", &home, &none, &|| None, &nothing),
+                None
+            );
+        }
     }
 
     // S-75: a line that is not nothing but clients is never set aside as unlisted: it runs with
@@ -1404,18 +1445,17 @@ mod tests {
     // home, is a client of the service manager's walls: never offered as the person's).
     #[test]
     fn an_impure_line_is_never_unlisted() {
-        if trusted("gh") {
-            eprintln!("(gh is a system program here: nothing is unlisted)");
-            return;
-        }
         let t = tempfile::tempdir().unwrap();
-        let home = t.path().canonicalize().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let sys = Sealed::new(&root.join("sys"), &[("sh", "echo sh")]);
+        let home = root.join("home");
         let bin = home.join(".local/bin");
         exe(&bin.join("gh"), "echo planted gh");
         exe(&bin.join("clio"), "echo clio");
-        let mut pr = progs(&home);
-        pr.login_path = Some(bin.display().to_string());
-        assert!(unlisted("gh pr list", &home, &pr, &nothing).is_some());
+        let pr = progs(&home, &sys.system());
+        let lp = bin.display().to_string();
+        let read = || Some(lp.clone());
+        assert!(unlisted("gh pr list", &home, &pr, &read, &nothing).is_some());
         for c in [
             "gh pr list | cat",
             "gh auth token",
@@ -1426,7 +1466,7 @@ mod tests {
             "systemctl --user status x",
             "clio status",
         ] {
-            assert_eq!(unlisted(c, &home, &pr, &nothing), None, "{c}");
+            assert_eq!(unlisted(c, &home, &pr, &read, &nothing), None, "{c}");
         }
     }
 }

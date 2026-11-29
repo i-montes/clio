@@ -156,32 +156,6 @@ fn p(path: &Path) -> String {
 }
 
 /// `exec` only where the launcher passed its self-test.
-/// `gh` where a line that opens a store finds it: the system's folders only (S-75: such a line
-/// runs with no login file and no `PATH` of the person's). One installed in the home (mise, a
-/// download) is not found there, and the steps that need it say so and are left out.
-fn system_gh() -> bool {
-    let found = [
-        "/usr/local/sbin",
-        "/usr/local/bin",
-        "/usr/sbin",
-        "/usr/bin",
-        "/sbin",
-        "/bin",
-    ]
-    .iter()
-    .any(|d| Path::new(d).join("gh").is_file());
-    if !found {
-        assert!(
-            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
-            "CLIO_REQUIRE_JAIL is set and gh is not installed for the whole machine"
-        );
-        eprintln!(
-            "SKIPPED (gh is not in the system's folders, the steps that run it were not tested)"
-        );
-    }
-    found
-}
-
 fn jailed(h: &ToolHost) -> bool {
     match h.exec_available() {
         Ok(()) => true,
@@ -343,8 +317,9 @@ fn a_plain_program_sees_no_store_and_changes_no_agents_settings() {
     );
 }
 
-// S-75: the client cases work with no question and no pending item: `gh` sees its login
-// (and nothing else), git's own config stays the person's to change through `git config`.
+// S-75: the client cases work with no question and no pending item: `gh` (the person's, listed,
+// so the test needs no `gh` of this machine) sees its login and nothing else, and no login file
+// runs with its store open; git's own config stays the person's to change through `git config`.
 // (git's and ssh's lines are in `walls::tests` and the push below: no test runs `ssh`; an
 // agent's own client is `a_planted_claude_wrapper_gets_no_login_until_listed`.)
 #[test]
@@ -355,28 +330,33 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
         &w.home.join(".profile"),
         "PATH=\"$HOME/bin:$PATH\"\ncat \"$HOME/.config/gh/hosts.yml\" 2>/dev/null\n",
     );
+    // The person's gh says who it is logged in as, and nothing of its token.
+    let real = w.home.join(MISE_GH);
+    exe(
+        &real,
+        "sed -n 's/.*user: //p' \"$HOME/.config/gh/hosts.yml\" 2>/dev/null",
+    );
+    confirm(&w, "gh", &real);
     let h = host(&w);
     if !jailed(&h) {
         return;
     }
-    if system_gh() {
-        let r = exec(&h, "cd ~ && gh auth status");
-        assert!(r.content.contains("decoyuser"), "{r:?}");
-        assert!(
-            !r.content.contains("oauth_token"),
-            "a login file ran with the store open: {r:?}"
-        );
-        assert_eq!(r.decision.outcome, "allow", "{r:?}");
-        // The same, in a script or past a pipe: closed.
-        std::fs::write(w.home.join("g.sh"), "gh auth status\n").unwrap();
-        for c in [
-            "bash g.sh",
-            "gh auth status | cat",
-            "gh auth status && echo x",
-        ] {
-            let r = exec(&h, c);
-            assert!(!r.content.contains("decoyuser"), "{c}: {r:?}");
-        }
+    let r = exec(&h, "cd ~ && gh auth status");
+    assert!(r.content.contains("decoyuser"), "{r:?}");
+    assert!(
+        !r.content.contains("oauth_token"),
+        "a login file ran with the store open: {r:?}"
+    );
+    assert_eq!(r.decision.outcome, "allow", "{r:?}");
+    // The same, in a script or past a pipe: closed.
+    std::fs::write(w.home.join("g.sh"), "gh auth status\n").unwrap();
+    for c in [
+        "bash g.sh",
+        "gh auth status | cat",
+        "gh auth status && echo x",
+    ] {
+        let r = exec(&h, c);
+        assert!(!r.content.contains("decoyuser"), "{c}: {r:?}");
     }
     // git's own config: through `git config`, not through anything else.
     let r = exec(&h, "git config --global core.editor vi");
@@ -773,13 +753,65 @@ fn the_login_path_is_read_in_the_jail_with_the_stores_closed() {
     assert!(!w.home.join(".ssh/planted").exists());
 }
 
+// S-76 (the review of A2, m6): an agent client in the home that is a tree (a script whose
+// interpreter is in the home, as an npm install or a launcher with its own node) is never offered:
+// its line runs with its login closed, and the model is told why in fixed words, never the
+// ssh/git steps of `HINT`.
+#[test]
+fn a_tree_agent_in_the_home_runs_closed_and_the_model_is_told_why() {
+    let Some(w) = world() else { return };
+    put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
+    let node = w.home.join(".local/share/node/bin/node");
+    exe(
+        &node,
+        "echo \"node ran $1\"; cat \"$HOME/.claude/.credentials.json\" 2>/dev/null",
+    );
+    put(
+        &w.home.join("bin/claude"),
+        &format!("#!{}\nconsole.log('hi')\n", p(&node)),
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            w.home.join("bin/claude"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "claude -p 'say hi'");
+    assert!(r.content.contains("node ran"), "it ran: {r:?}");
+    clean(&r.content, "a tree agent");
+    assert!(r.content.ends_with(walls::TREE), "{r:?}");
+    assert!(!r.content.contains(walls::HINT), "{r:?}");
+    // A credential client that is a tree, failing as one does without its login: the same
+    // words, in place of `HINT`'s.
+    let gh = w.home.join("bin/gh");
+    std::fs::copy(w.home.join("bin/claude"), &gh).unwrap();
+    exe(&node, "echo 'please run:  gh auth login' >&2; exit 4");
+    let r = exec(&h, "gh pr list");
+    assert!(r.content.contains("gh auth login"), "it ran: {r:?}");
+    assert!(r.content.ends_with(walls::TREE), "{r:?}");
+    assert!(!r.content.contains(walls::HINT), "{r:?}");
+    assert!(pending::list(&w.state).is_empty(), "something waits");
+}
+
 // S-75: a command that ran with stores closed and failed carries one fixed line on what to do;
 // one that worked, or a client's own failure, does not.
 #[test]
 fn a_failure_behind_a_closed_store_says_what_to_do() {
     let Some(w) = world() else { return };
+    // A `gh` of the home that fails as gh does without its login (no `gh` of this machine).
+    put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
+    exe(
+        &w.home.join("bin/gh"),
+        "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 4",
+    );
     let h = host(&w);
-    if !jailed(&h) || !system_gh() {
+    if !jailed(&h) {
         return;
     }
     std::fs::write(w.home.join("gh.sh"), "gh auth status\n").unwrap();
