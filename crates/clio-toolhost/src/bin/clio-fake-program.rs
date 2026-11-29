@@ -3,6 +3,10 @@
 //! its size, its `PATH` and its arguments, then does what `$HOME/.fake/<its file's name>` says,
 //! one step a line: `cat FILE` prints a file it can read, `write FILE TEXT` writes one, `run NAME`
 //! runs a program from `PATH` (`NO-NAME` when there is none), `exit N` ends with that code.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test's stand-in for a client: it starts programs as a client would, never for Clio"
+)]
 
 use std::process::{Command, exit};
 
