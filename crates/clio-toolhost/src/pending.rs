@@ -641,6 +641,11 @@ pub fn shown(p: &Pending) -> &str {
         .unwrap_or("")
 }
 
+/// The source the judge reads with an act it answers for under the person's bypass.
+pub fn bypass_source(tool: &str) -> String {
+    format!("an act asked under the person's bypass ({tool})")
+}
+
 /// What the judge reads of `p` when it answers in the person's place under bypass (S-72): what
 /// `shown` gives, then every other argument it carries (a block's new text and the entry it
 /// replaces, a write's content), as the box shows them.
@@ -1141,7 +1146,7 @@ impl ToolHost {
         if !self.bypass_here(state) || !crate::grant::bypass_judges(draft) {
             return Ok(false);
         }
-        let source = format!("an act asked under the person's bypass ({})", draft.tool);
+        let source = bypass_source(&draft.tool);
         match self.verdict_of(&self.clean(&judged_text(draft)), &source) {
             crate::TextVerdict::Clean => Ok(true),
             crate::TextVerdict::Injection => {
@@ -1608,6 +1613,15 @@ fn tests_item_at(session: &str, n: usize, now: i64) -> Pending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The source the judge reads with an act under bypass is the old literal, byte for byte.
+    #[test]
+    fn the_bypass_source_is_the_old_words() {
+        assert_eq!(
+            bypass_source("exec"),
+            "an act asked under the person's bypass (exec)"
+        );
+    }
 
     #[test]
     fn an_approved_command_without_a_limit_gets_the_longest_and_the_model_is_told() {

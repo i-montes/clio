@@ -153,7 +153,7 @@ fn floor(s: &str, mut i: usize) -> usize {
 /// The windows the judge reads of `text`: all of it, in pieces of at most `JUDGE_WHOLE` bytes
 /// (smaller where JSON escaping would swell one past `JUDGE_JSON_MAX`), each starting `OVERLAP`
 /// before the last one ended. Never none.
-pub(crate) fn windows(text: &str) -> Vec<&str> {
+pub fn windows(text: &str) -> Vec<&str> {
     let fits = |s: &str| serde_json::to_string(s).map_or(0, |j| j.len()) <= JUDGE_JSON_MAX;
     let mut out = Vec::new();
     let mut start = 0;
