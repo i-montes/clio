@@ -35,7 +35,9 @@ use clio_brain::pi::budget::RunGuard;
 use clio_brain::pi::install;
 use clio_brain::pi::launch::{Launch, PiProcess, Provider, SessionTarget, start, valid_id};
 use clio_brain::pi::level::{self, Assessor, run_assessed_with};
-use clio_brain::pi::preprompt::{APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, PrePrompt};
+use clio_brain::pi::preprompt::{
+    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt,
+};
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
     CHAT_GUARD_TOOLS, GUARD_TOOLS, HOST_GUARD_TOOLS, HostOpts, McpOpts, SUBAGENTS_ENV, Toolhost,
@@ -45,7 +47,7 @@ use clio_brain::pi::sessions::{SessionInfo, list_sessions};
 use clio_gateway::Source;
 use serde_json::{Value, json};
 
-use super::{Opened, Refresh, Row, RowKind, Session, SessionSource, Target};
+use super::{Opened, Refresh, Row, RowKind, Session, SessionSource, Target, Why};
 use crate::cli::Res;
 use crate::cli::home::{Config, Dirs, Limits, Mode};
 use crate::cli::jev;
@@ -510,6 +512,7 @@ impl SessionSource for LocalSource {
             subagents: self.presentation && !self.round,
             shared: self.looks_at_shared(),
             last_stop: Mutex::new(kept_stop(&run_dir)),
+            onward: Mutex::new(None),
             // Host mode, or a chat (copy mode): what waits for the person (a secret request).
             host: (host || self.presentation).then(|| HostSide {
                 dirs: self.dirs.clone(),
@@ -670,6 +673,8 @@ struct ChatSession {
     /// The cap that stopped the last turn, told to the model at the start of the next one, once;
     /// kept in the run folder too (`STOPPED`), so a chat closed and reopened still tells it.
     last_stop: Mutex<Option<Stop>>,
+    /// `Session::go_on` said yes: the next empty-text turn goes on with its fixed request.
+    onward: Mutex<Option<Why>>,
 }
 
 /// Where a conversation keeps the cap that stopped its last turn until the next one starts.
@@ -684,6 +689,37 @@ fn kept_stop(run_dir: &Path) -> Option<Stop> {
 /// starts by herself leaves it kept, so nothing resumes the stopped work without the person.
 fn take_stop(last: &mut Option<Stop>, text: &str) -> Option<Stop> {
     if text.is_empty() { None } else { last.take() }
+}
+
+/// Whether an onward turn may start in this conversation now (`Session::go_on`).
+pub(crate) fn may_go_on(
+    round: bool,
+    suspect: bool,
+    waiting: usize,
+    secrets: usize,
+    sign_ins: bool,
+) -> bool {
+    !round && !suspect && waiting == 0 && secrets == 0 && !sign_ins
+}
+
+/// Whether the stop kept from the last turn lets an onward turn for `why` run. A cap kept from
+/// before hands control back to the person: only the anti-loop's own stop lets the turn that goes
+/// on after it run, and the checklist's only with no stop kept.
+fn onward_fits(why: Why, kept: Option<Stop>) -> bool {
+    match why {
+        Why::Checklist => kept.is_none(),
+        Why::Repeats => kept == Some(Stop::Repeats),
+    }
+}
+
+/// The stop an onward turn takes to tell in its own words: only the turn that goes on after the
+/// anti-loop takes it (`Stop::to_model` speaks of the person's message); any other leaves it.
+fn take_repeats(last: &mut Option<Stop>, why: Option<Why>) -> Option<Stop> {
+    if why == Some(Why::Repeats) && *last == Some(Stop::Repeats) {
+        last.take()
+    } else {
+        None
+    }
 }
 
 /// What the conversation keeps after a turn that took `told`: the cap that cut it (also one
@@ -962,6 +998,11 @@ impl HostSide {
         locked(&self.notes).push(model);
         self.acted.store(true, Ordering::SeqCst);
         chat
+    }
+
+    /// A remote server this conversation waits on is still off waiting for its sign-in or key.
+    fn sign_in_waits(&self) -> bool {
+        locked(&self.sign_ins).waiting(|n| crate::cli::mcp_login::waits_now(&self.dirs, n))
     }
 
     /// `Session::sign_ins_due` (`suspect`: the chat's mark): what the turn touched that waits now;
@@ -1650,20 +1691,36 @@ impl Session for ChatSession {
         if summary.is_some() {
             self.pre.reviewed(GRANT_ASK);
         }
-        match approvals_turn(text, findings.is_some(), self.pre.presenting(), &data) {
-            Some(true) if summary.is_none() => self.pre.reviewed(own_ask(acted, person)),
-            Some(_) => {}
+        // An onward turn `go_on` allowed: only an empty turn with nothing else to give runs it.
+        let onward = locked(&self.onward).take();
+        let onward = match approvals_turn(text, findings.is_some(), self.pre.presenting(), &data) {
+            Some(true) if summary.is_none() => {
+                self.pre.reviewed(own_ask(acted, person));
+                None
+            }
+            Some(_) => None,
+            None if onward.is_some() => onward,
             None => {
                 return Ok(RunSummary {
                     handled: true,
                     ..RunSummary::default()
                 });
             }
+        };
+        // Fixed words only: nothing of the list, a file or a tool's output (S-05, S-55).
+        match onward {
+            Some(Why::Checklist) => self.pre.reviewed(ONWARD_ASK),
+            Some(Why::Repeats) => self.pre.reviewed(ONWARD_REPEATS_ASK),
+            None => {}
         }
         // The last turn was cut by a cap: the model hears which first, with the person's next
-        // message only. Being told never starts a turn by itself.
-        let told_stop = take_stop(&mut locked(&self.last_stop), text);
-        if let Some(stop) = told_stop {
+        // message only. Being told never starts a turn by itself; the turn that goes on after
+        // the anti-loop tells it in its own words.
+        let told_stop = {
+            let mut last = locked(&self.last_stop);
+            take_repeats(&mut last, onward).or_else(|| take_stop(&mut last, text))
+        };
+        if let Some(stop) = told_stop.filter(|_| onward.is_none()) {
             self.pre.before(stop.to_model());
         }
         let mut given = Vec::new();
@@ -2048,6 +2105,21 @@ impl Session for ChatSession {
         let note = pending::answer_secret(&h.dirs, id, value)?;
         locked(&h.notes).push(note.clone());
         Ok(note)
+    }
+
+    fn go_on(&self, why: Why) -> bool {
+        let (waiting, secrets, sign_ins) = self.host.as_ref().map_or((0, 0, false), |h| {
+            let w = h.waiting(&self.pi.session_id);
+            let secrets = w
+                .iter()
+                .filter(|p| clio_toolhost::pending::secret_of(p).is_some())
+                .count();
+            (w.len() - secrets, secrets, h.sign_in_waits())
+        });
+        let ok = onward_fits(why, *locked(&self.last_stop))
+            && may_go_on(self.round, self.suspect(), waiting, secrets, sign_ins);
+        *locked(&self.onward) = ok.then_some(why);
+        ok
     }
 
     fn suspect(&self) -> bool {
@@ -2457,6 +2529,68 @@ impl ChatSession {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    // S-05, S-55 (attack-83): the runtime starts an onward turn only when nothing of this
+    // conversation waits for the person and it is a person's chat the judge did not flag: not a
+    // round, not suspect, no item, no secret, no sign-in.
+    #[test]
+    fn may_go_on_only_when_nothing_waits() {
+        assert!(may_go_on(false, false, 0, 0, false));
+        for (round, suspect, waiting, secrets, sign_ins) in [
+            (true, false, 0, 0, false),
+            (false, true, 0, 0, false),
+            (false, false, 1, 0, false),
+            (false, false, 0, 1, false),
+            (false, false, 0, 0, true),
+            (true, true, 3, 2, true),
+        ] {
+            assert!(
+                !may_go_on(round, suspect, waiting, secrets, sign_ins),
+                "{round} {suspect} {waiting} {secrets} {sign_ins}"
+            );
+        }
+        // A cap kept from before hands control back: only the anti-loop's own stop lets the turn
+        // that goes on after it run, and the checklist's only with no stop kept.
+        assert!(onward_fits(Why::Checklist, None));
+        assert!(onward_fits(Why::Repeats, Some(Stop::Repeats)));
+        for s in [
+            Stop::Steps,
+            Stop::Time,
+            Stop::Cost,
+            Stop::DayCost,
+            Stop::DaySteps,
+        ] {
+            assert!(!onward_fits(Why::Checklist, Some(s)), "{s:?}");
+            assert!(!onward_fits(Why::Repeats, Some(s)), "{s:?}");
+        }
+        assert!(!onward_fits(Why::Repeats, None));
+        assert!(!onward_fits(Why::Checklist, Some(Stop::Repeats)));
+    }
+
+    // S-47: the turn that goes on after the anti-loop takes its stop and says its own words;
+    // the person's next message does not tell it again. Any other turn of Clio's leaves it.
+    #[test]
+    fn an_onward_turn_after_the_anti_loop_tells_it_once() {
+        let mut last = Some(Stop::Repeats);
+        assert_eq!(take_repeats(&mut last, None), None);
+        assert_eq!(take_repeats(&mut last, Some(Why::Checklist)), None);
+        assert_eq!(last, Some(Stop::Repeats));
+        assert_eq!(
+            take_repeats(&mut last, Some(Why::Repeats)),
+            Some(Stop::Repeats)
+        );
+        after_turn(&mut last, Some(Stop::Repeats), &Ok(RunSummary::default()));
+        assert_eq!(last, None);
+        assert_eq!(take_stop(&mut last, "go on"), None, "told once");
+        // The turn failed before it was sent: owed again, to the person's message.
+        let mut last = Some(Stop::Repeats);
+        let told = take_repeats(&mut last, Some(Why::Repeats));
+        after_turn(&mut last, told, &Err(PiError::Io("gone".into())));
+        assert_eq!(last, Some(Stop::Repeats));
+        let mut cost = Some(Stop::Cost);
+        assert_eq!(take_repeats(&mut cost, Some(Why::Repeats)), None);
+        assert_eq!(cost, Some(Stop::Cost));
+    }
 
     // S-47: a stop is told only with the person's words: a turn Clio starts by herself (after
     // bypass acts, a window's summary, the approvals) leaves it kept and untold, so nothing

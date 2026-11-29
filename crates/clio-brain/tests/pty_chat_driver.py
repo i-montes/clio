@@ -3,7 +3,7 @@ prints a JSON verdict. Stdlib only. Linux only (it reads /proc).
 
 usage: python3 -I pty_chat_driver.py SCENARIO CONFIG_JSON
 SCENARIO: new_chat | abort | steer | reopen | sigkill | hangup | sigterm | one_turn | reopen_turn |
-    stopped | review | approve | subagents | subagents_esc | …
+    stopped | onward | review | approve | subagents | subagents_esc | …
 
 The terminal stream is a diff and is not parsed. In a debug build `clio` writes the text of every
 frame to the file named by CLIO_TUI_SCREEN_DUMP: that is what the waits read. Every wait is
@@ -376,6 +376,19 @@ elif scenario == "stopped":
     out["reopened"] = wait_screen(fd, "mira app.py", 60) and idle(fd, 60)
     out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
     if not out["answered"]:
+        out["screen"] = screen()
+    time.sleep(0.5)
+    send(fd, CTRL_C)  # idle: Ctrl-C leaves
+    out["code"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "onward":
+    # A turn that leaves the model's checklist open (cfg "ask" / "answer"): Clio goes on by
+    # herself, three times at most, then says so; then leave.
+    out["opened"] = open_new_chat(fd)
+    out["answered"] = ask(fd, cfg["ask"], cfg["answer"], 60)
+    out["third"] = wait_screen(fd, "(3 of 3)", 60)
+    out["stopped"] = wait_screen(fd, cfg["stopped"], 30) and idle(fd)
+    if not out["third"] or not out["stopped"]:
         out["screen"] = screen()
     time.sleep(0.5)
     send(fd, CTRL_C)  # idle: Ctrl-C leaves

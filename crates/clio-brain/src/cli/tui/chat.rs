@@ -219,6 +219,8 @@ pub struct Chat {
     pub subagents: super::subagents::Subagents,
     /// What of this session waits for the person, and when Clio asks.
     pub approvals: super::approvals::Approvals,
+    /// Clio going on by herself while her checklist is open.
+    pub onward: super::onward::Onward,
 }
 
 impl Default for Chat {
@@ -277,6 +279,7 @@ impl Chat {
             review: super::review::Review::default(),
             subagents: super::subagents::Subagents::default(),
             approvals: super::approvals::Approvals::default(),
+            onward: super::onward::Onward::default(),
         }
     }
 
@@ -829,8 +832,12 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
 }
 
 fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
-    // Esc stops an automatic compaction (a `/compact` the person asked for is waited for).
     let c = &mut app.chat;
+    // Esc drops a turn Clio would start by herself: she goes on only once the person writes.
+    if k.code == KeyCode::Esc {
+        c.onward.armed = None;
+    }
+    // Esc stops an automatic compaction (a `/compact` the person asked for is waited for).
     if k.code == KeyCode::Esc && c.compacting && c.auto_compact && !c.running && !c.aborting {
         c.aborting = true;
         c.items
@@ -958,6 +965,7 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
     c.items.push(Item::User(text.clone()));
     // The person spoke: Clio may go on by herself again (`approvals::MAX_AUTO_TURNS`).
     c.approvals.auto_turns = 0;
+    c.onward = super::onward::Onward::default();
     if c.running {
         return vec![Cmd::ChatSteer { text }];
     }

@@ -22,6 +22,7 @@ pub mod markdown;
 pub mod memory;
 pub mod meter;
 pub mod new_run;
+pub mod onward;
 pub mod review;
 pub mod sanitize;
 pub mod sessions;
@@ -1568,6 +1569,22 @@ impl Ctx {
                         },
                     },
                 );
+            }
+            // The runtime looks again (a few files): a turn with no words of the person, or none.
+            Cmd::ChatOnward { why } => {
+                if self.current_chat().is_some_and(|s| s.go_on(why)) {
+                    self.exec(Cmd::ChatSend {
+                        text: String::new(),
+                    });
+                } else {
+                    self.send(Bg::ChatSettled {
+                        result: Ok(clio_brain::pi::rpc::RunSummary {
+                            handled: true,
+                            ..Default::default()
+                        }),
+                        refresh: None,
+                    });
+                }
             }
             Cmd::ChatSteer { text } => {
                 if let Some(session) = self.current_chat() {

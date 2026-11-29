@@ -335,3 +335,16 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
   top-level `reason` is left out of the key (one inside an argument still counts). An ended job
   whose output is still waiting (the host reads at most 64 KiB at a time) is read again freely:
   the host says `more`, true only for a read that moved forward, and the guard passes it.
+- **Carrying on (part 3).** The turn after the anti-loop carries its own fixed request,
+  `ONWARD_REPEATS_ASK`: "Clio stopped your last turn: you made the same call again and again with
+  nothing changed between (the anti-loop). That way is closed: do not make that call again. Go on
+  another way to the same goal, within the task and its rules; if none is left, say in one line
+  what is blocked. Do not start anything the person did not ask for." It takes the kept stop, so
+  the person's next message does not tell it again. Its chat line is "Clio goes on another way
+  after the anti-loop ({n} of 3)", and at the bound "Clio went on by herself 3 times and the
+  anti-loop stopped her again: say \"go on\" and she is told to go another way". The person's line
+  for the anti-loop now reads "the same call again and again with nothing changed between (the
+  anti-loop): Clio tells the model to take another way, by herself when she may go on alone, else
+  when you say \"go on\"". The runtime also refuses an onward turn while a cap's stop is kept (a cap
+  hands control back), and a turn whose last text ends in a question mark past spaces and closing
+  marks arms nothing.

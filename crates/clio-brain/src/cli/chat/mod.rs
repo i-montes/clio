@@ -24,6 +24,15 @@ use serde_json::Value;
 use super::Res;
 use super::home::{Dirs, Mode};
 
+/// Why Clio goes on by herself after a turn ended (`Cmd::ChatOnward`, design 2026-11-29 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The model's own checklist still has open items.
+    Checklist,
+    /// The anti-loop stopped the last turn (`Stop::Repeats`).
+    Repeats,
+}
+
 /// Which agent runs under the interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harness {
@@ -210,6 +219,11 @@ pub trait Session: Send + Sync {
         _value: Option<&clio_vault::SecretValue>,
     ) -> Result<String, String> {
         Err(format!("{id} is not of this session"))
+    }
+    /// Whether Clio may start an onward turn now (`Why`): checked again by the runtime before it
+    /// runs, and a yes lets the next empty-text `run_prompt` go on with its fixed request.
+    fn go_on(&self, _why: Why) -> bool {
+        false
     }
     /// The judge flagged this session (`suspect`): a secret box says so.
     fn suspect(&self) -> bool {
@@ -448,6 +462,11 @@ impl SignIns {
         if asked {
             self.asked.insert(name.to_owned());
         }
+    }
+
+    /// One the conversation waits on still `waits` (its sign-in or key): nothing goes on by itself.
+    pub fn waiting(&self, waits: impl Fn(&str) -> bool) -> bool {
+        self.waits.iter().any(|n| waits(n))
     }
 
     /// The person wrote: a new message, in which Clio may open again what she opened before.

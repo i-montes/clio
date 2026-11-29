@@ -126,6 +126,11 @@ pub enum Cmd {
     ChatSend {
         text: String,
     },
+    /// Clio goes on by herself (`onward`): a turn with no words of the person, if the runtime
+    /// agrees nothing waits (`Session::go_on`).
+    ChatOnward {
+        why: crate::cli::chat::Why,
+    },
     /// A message to the run in progress.
     ChatSteer {
         text: String,
@@ -833,6 +838,7 @@ pub fn update(mut app: App, input: Input) -> (App, Vec<Cmd>) {
         cmds.extend(super::review::after_turn(&mut app));
         cmds.extend(super::review::deliver(&mut app));
         cmds.extend(super::approvals::deliver(&mut app));
+        cmds.extend(super::onward::deliver(&mut app));
         cmds.extend(super::approvals::check(&mut app));
     }
     (app, cmds)
@@ -1576,6 +1582,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             c.start_turn(app.now_ms);
             c.approvals.auto_turns = 0;
+            c.onward = super::onward::Onward::default();
             vec![Cmd::ChatSend { text }]
         }
         Bg::CapSet(r) => {
@@ -1736,6 +1743,11 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             app.prompts.retain(|p| matches!(p, Prompt::Secret(_)));
             next_ask(app);
+            // Before `aborting` is cleared: an Esc arms nothing.
+            match &result {
+                Ok(s) => super::onward::arm(app, s),
+                Err(_) => app.chat.onward.armed = None,
+            }
             app.chat.aborting = false;
             app.chat.stop_tools();
             match result {

@@ -34,7 +34,8 @@ impl Stop {
     }
 
     /// Why, in words for the person (it reaches the screen): which cap, and what they can say.
-    /// Nothing goes on by itself after a stop, so nothing here says it will.
+    /// Nothing goes on by itself after a cap, so nothing here says it will; only after the
+    /// anti-loop may Clio go on by herself, another way (`tui::onward`).
     pub fn reason(self) -> &'static str {
         match self {
             Self::Steps => {
@@ -53,7 +54,7 @@ impl Stop {
                 "the day's step limit (limits.day_steps): nothing goes on by itself: say \"go on\" after 00:00 UTC, or raise the limit"
             }
             Self::Repeats => {
-                "the same call again and again with nothing changed between (the anti-loop): say \"go on\" and Clio is told to go another way"
+                "the same call again and again with nothing changed between (the anti-loop): Clio tells the model to take another way, by herself when she may go on alone, else when you say \"go on\""
             }
             Self::Retries => "the task's retry limit",
         }
@@ -530,7 +531,7 @@ mod tests {
         assert_eq!(Stop::Repeats.name(), "the anti-loop");
         assert_eq!(
             Stop::Repeats.reason(),
-            "the same call again and again with nothing changed between (the anti-loop): say \"go on\" and Clio is told to go another way"
+            "the same call again and again with nothing changed between (the anti-loop): Clio tells the model to take another way, by herself when she may go on alone, else when you say \"go on\""
         );
         assert_eq!(Stop::Retries.name(), "the task's retry limit");
         assert_eq!(Stop::Retries.reason(), "the task's retry limit");
