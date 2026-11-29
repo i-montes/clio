@@ -2733,7 +2733,7 @@ fn a_remote_call_says_the_bridge_sent_it() {
         !r.ok
             && r.content.starts_with("«staged» echo failed after ")
             && r.content.contains(
-                "it answered an error. The request was sent and the server had not answered. Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run. Its error: clio-bridge: could not reach the server (ECONNRESET)"
+                "it answered an error. The request was sent and the server had not answered. Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run. Its error: clio-bridge: the connection to the server failed (ECONNRESET)"
             ),
         "{r:?}"
     );
@@ -2769,7 +2769,7 @@ fn a_local_server_cannot_claim_the_bridges_stage() {
         assert!(
             !r.ok
                 && r.content.contains(
-                    "it answered an error. The request was handed to it. Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run. Its error: clio-bridge: could not reach the server ("
+                    "it answered an error. The request was handed to it. Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run. Its error: clio-bridge: "
                 ),
             "{r:?}"
         );

@@ -110,8 +110,10 @@ by design; the proxy has no idle limit once a tunnel is open (`pi/net.rs:319, 45
    remote copy that did not, or whose output Clio could not read to its end, gets words that
    claim neither way (`the request was handed to Clio's bridge`, Clio did not repeat it). The
    `sent` stage is said when undici writes the request's headers (its `undici:client:sendHeaders`
-   channel), so a request refused while connecting never reads as sent. The bridge's
-   errors keep their cause: `clio-bridge: could not reach the server (<code>)`,
+   channel), so a request refused while connecting never reads as sent; if that channel never fired while
+   the bridge connected, it cannot see the wire and says `sent` as the call's request starts. The bridge's
+   errors keep their cause: `clio-bridge: could not reach the server (<code>)` before the
+   request left, `clio-bridge: the connection to the server failed (<code>)` after,
    `clio-bridge: Clio's proxy refused the connection`.
 4. **The words.** One line, fixed but for numbers, names Clio checked, exit codes, and the
    server's own error text (cleaned, at most 300 characters, last):
@@ -128,7 +130,8 @@ by design; the proxy has no idle limit once a tunnel is open (`pi/net.rs:319, 45
    words of part 4 and the last 1000 characters of its error output (scrubbed, cleaned). Nothing
    else of a call (no arguments, no result).
 6. **`status`.** Each MCP server gains, from this chat's pool: `process: a call is running`,
-   `process: running, idle N min (stopped after 10)`, `process: ended (<exit>); the next call
+   `process: running, idle N min (stopped after 10)` (a server that is not on: `process: running
+   until Clio stops it (within a minute: the server is not on)`), `process: ended (<exit>); the next call
    starts it`, or `process: not running; the next call starts it`. A remote server's line shows
    its address, not `address@`.
 7. **One id, one outcome.** An approved MCP call that cannot run is closed (`not run: <why>`),

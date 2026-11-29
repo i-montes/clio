@@ -20,8 +20,11 @@
 //            the notification `notifications/clio/stage` {"stage":"sent"} when the call's first
 //            request is written to the network, then {"stage":"answering"} when it is answered
 //            with anything but 401 (none while connecting, none for a `tools/list`). A call that
-//            fails on the network says why: `clio-bridge: could not reach the server (<code>)`,
-//            or `clio-bridge: Clio's proxy refused the connection`.
+//            fails on the network says why: `clio-bridge: could not reach the server (<code>)`
+//            before its request left, `clio-bridge: the connection to the server failed (<code>)`
+//            after, or `clio-bridge: Clio's proxy refused the connection`. If the channel never
+//            fired while connecting, the bridge cannot see the wire and says "sent" as the call's
+//            request starts.
 //            No line it writes passes 1 MiB: a longer tool answer keeps its text, cut, with a note;
 //            a longer tool list is an error; an error passed on is cut to 4 KiB. A redirect is
 //            followed only within the address's origin.
@@ -129,7 +132,7 @@ function firstLine() {
 // `sent` when undici writes that request's headers to the network (its `undici:client:sendHeaders`
 // channel: a request refused while connecting never left), and `answering` when it is `ran`.
 function watched(say) {
-  const seen = { challenge: undefined, elsewhere: false, first: undefined, posting: false, staged: false, said: new Set() };
+  const seen = { challenge: undefined, elsewhere: false, first: undefined, posting: false, staged: false, said: new Set(), wire: false };
   const tell = (stage) => {
     if (say && seen.staged && !seen.said.has(stage)) {
       seen.said.add(stage);
@@ -137,13 +140,22 @@ function watched(say) {
     }
   };
   // One call at a time, and a POST of it only while its first request is on its way.
-  if (say) dc.subscribe('undici:client:sendHeaders', ({ request }) => seen.posting && request.method === 'POST' && tell('sent'));
+  // `wire`: the channel fired once (the connect's own requests come before any call).
+  if (say) {
+    dc.subscribe('undici:client:sendHeaders', ({ request }) => {
+      seen.wire = true;
+      if (seen.posting && request.method === 'POST') tell('sent');
+    });
+  }
   seen.fetch = async (u, init) => {
     const method = init?.method ?? (u instanceof Request ? u.method : 'GET');
     const first = seen.first === 'waiting' && method.toUpperCase() === 'POST';
     if (first) {
       seen.first = 'sent';
       seen.posting = true;
+      // The channel never fired, though the connect's requests went out: the bridge cannot see
+      // the wire, so it claims the safe side.
+      if (!seen.wire) tell('sent');
     }
     let res;
     try {
@@ -367,7 +379,10 @@ async function serve({ url, auth: a, timeout_ms: timeout = TIMEOUT_MS }) {
       if (seen.challenge && seen.first === 'ran') throw new Error('clio-bridge: the server refused the credential in the middle of the answer');
       if (seen.elsewhere) throw new Error(`clio-bridge: ${ELSEWHERE}`);
       if (proxyRefused(e)) throw new Error("clio-bridge: Clio's proxy refused the connection");
-      if (unreachable(e)) throw new Error(scrub(`clio-bridge: could not reach the server (${unreachable(e)})`).slice(0, 300));
+      // Once the call's request was on its way, the server was reached: it may have read it.
+      const sent = seen.said.has('sent') || seen.first === 'sent' || seen.first === 'ran';
+      const failed = sent ? 'the connection to the server failed' : 'could not reach the server';
+      if (unreachable(e)) throw new Error(scrub(`clio-bridge: ${failed} (${unreachable(e)})`).slice(0, 300));
       // Scrubbed before it is cut, so no credential is left half in the text.
       throw new Error(scrub(e.message).slice(0, 4096));
     }

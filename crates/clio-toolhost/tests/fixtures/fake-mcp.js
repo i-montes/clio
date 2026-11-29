@@ -111,7 +111,7 @@ const answer = (m) => {
 		case "staged":
 			// As Clio's bridge says a call's request left, and then that the network failed.
 			out({ jsonrpc: "2.0", method: "notifications/clio/stage", params: { stage: "sent" } });
-			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "clio-bridge: could not reach the server (ECONNRESET)" } });
+			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "clio-bridge: the connection to the server failed (ECONNRESET)" } });
 		case "unsent":
 			// As Clio's bridge fails a call whose request never left.
 			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "clio-bridge: could not reach the server (ECONNREFUSED)" } });

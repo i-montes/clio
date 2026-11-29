@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { KEY, startMcp, startRedirect, serveBridge } from './servers.mjs';
@@ -240,6 +241,32 @@ test('serve: a call to a server that is gone sends no stage and says why', T, as
   const call = await b.request('tools/call', { name: 'echo', arguments: { text: 'lost' } });
   assert.deepEqual(stages(b, call.id), []);
   assert.match(call.error?.message ?? '', /^clio-bridge: could not reach the server \(/, JSON.stringify(call));
+});
+
+test('serve: a call the server read and then dropped says the connection failed, not that it was unreachable', T, async (t) => {
+  const s = await server(t, { era: 'modern', dropCalls: true });
+  const b = serveBridge({ url: s.url, auth: { kind: 'none' } });
+  t.after(() => b.kill());
+  await b.initialize();
+  await b.request('tools/list', {});
+  const from = b.lines.length;
+  const call = await b.request('tools/call', { name: 'echo', arguments: { text: 'read' } });
+  assert.deepEqual(stages(b, call.id, from), ['sent']);
+  assert.match(call.error?.message ?? '', /^clio-bridge: the connection to the server failed \(/, JSON.stringify(call));
+});
+
+// Without undici's channel the bridge cannot see the wire: it claims the safe side, "sent".
+test('serve: with the headers channel silent, a call that hangs still says it was sent', T, async (t) => {
+  const s = await server(t, { era: 'modern' });
+  const shim = pathToFileURL(new URL('./silent-channel.mjs', import.meta.url).pathname).href;
+  const b = serveBridge({ url: s.url, auth: { kind: 'none' }, timeout_ms: 2000 }, { NODE_OPTIONS: `--import=${shim}` });
+  t.after(() => b.kill());
+  await b.initialize();
+  await b.request('tools/list', {});
+  const from = b.lines.length;
+  const call = await b.request('tools/call', { name: 'hang', arguments: {} });
+  assert.ok(call.error || call.result?.isError, JSON.stringify(call));
+  assert.ok(stages(b, call.id, from).includes('sent'), b.lines.join('\n'));
 });
 
 // A proxy that refuses every tunnel as Clio's does (403), and any plain request (405).

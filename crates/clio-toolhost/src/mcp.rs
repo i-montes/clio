@@ -1636,6 +1636,11 @@ impl Pool {
         match held.as_mut().map(|e| (e.server.ended(), e.server.last_use)) {
             None => format!("process: not running{next}"),
             Some((Some(c), _)) => format!("process: ended ({}){next}", exit_words(c)),
+            // Not on: the reaper (every 30 s) stops it, whatever its idle minutes.
+            Some((None, _)) if !starts => {
+                "process: running until Clio stops it (within a minute: the server is not on)"
+                    .into()
+            }
             Some((None, used)) => format!(
                 "process: running, idle {} min (stopped after {})",
                 used.elapsed().as_secs() / 60,
@@ -2579,7 +2584,7 @@ mod tests {
         assert_eq!(r, Err(Ended::Limit(0)));
         assert_eq!((s.phase, s.stages), (Phase::Sent, true));
         // A copy whose output does not end within the wait: Clio can no longer tell.
-        let mut s = bridge("sleep 5 & touch \"$UP\"; read l; exec sleep 100");
+        let mut s = bridge("sleep 100 & touch \"$UP\"; read l; exec sleep 100");
         let r = s.request("tools/call", json!({}), Instant::now());
         assert_eq!(r, Err(Ended::Limit(0)));
         assert_eq!((s.phase, s.stages), (Phase::Handed, false));
@@ -2608,6 +2613,11 @@ mod tests {
         assert_eq!(
             pool.process_line("x", true),
             "process: running, idle 7 min (stopped after 10)"
+        );
+        // A server that is not on: the reaper stops its copy soon, not after ten idle minutes.
+        assert_eq!(
+            pool.process_line("x", false),
+            "process: running until Clio stops it (within a minute: the server is not on)"
         );
         let slot = lock(&pool.servers)["x"].clone();
         let mut g = lock(&slot);
