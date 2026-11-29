@@ -556,6 +556,34 @@ fn approve_made(
     Ok(p)
 }
 
+/// The program of the home a command waits on (S-75): the `Seen` the box shows, from the item's
+/// arguments (fixed when it was set aside, under its hash), for an item set aside for it.
+pub fn program_of(p: &Pending) -> Option<crate::programs::Seen> {
+    (p.class == Class::Control
+        && p.tool == "exec"
+        && p.reason.as_deref() == Some(crate::programs::UNLISTED))
+    .then(|| serde_json::from_value(p.args.get("program")?.clone()).ok())
+    .flatten()
+}
+
+/// The person's yes to program item `p` (S-75): the file is copied and listed only if it is still
+/// exactly what the box showed (`programs::confirm`: the copy's hash is the one shown); the
+/// approval then runs the command, its store open. Only the person's own yes calls this.
+pub fn approve_program(state: &Path, p: &Pending) -> Result<(), String> {
+    let seen = program_of(p).ok_or_else(|| format!("{} is not a program of the home", p.id))?;
+    crate::programs::confirm(state, &seen, &crate::programs::system(), now_ms()).map(drop)
+}
+
+/// The person said no, in `session`, to program item for this very file (its path and hash): it
+/// is not asked again in that conversation.
+pub(crate) fn refused(state: &Path, session: &str, seen: &crate::programs::Seen) -> bool {
+    list(state).iter().any(|q| {
+        q.session == session
+            && q.state == State::Rejected
+            && program_of(q).is_some_and(|s| s.path == seen.path && s.sha256 == seen.sha256)
+    })
+}
+
 /// The person typed the value of secret request `id`: `store` puts it in the vault. Claimed
 /// first, so it is stored once; a failed store leaves it waiting.
 pub fn answer_secret(
@@ -1392,6 +1420,13 @@ impl ToolHost {
                 "{id} changed after it was set aside: it does not run"
             ));
         }
+        // Which programs of the home are theirs only the person says: never a window nor bypass.
+        let program = program_of(&p).is_some();
+        if program && granted.is_some() {
+            return Err(format!(
+                "{id} asks which program of the home is the person's: only the person confirms it"
+            ));
+        }
         // An MCP call: the exact server, tool and arguments shown, through the session's client.
         if p.tool == "mcp_call" {
             claim(state, id).map_err(|_| format!("{id} already ran"))?;
@@ -1436,6 +1471,12 @@ impl ToolHost {
         };
         // Claimed before it runs: a second approval, even from another process, finds it.
         claim(state, id).map_err(|_| format!("{id} already ran"))?;
+        // The person's yes to a program of the home: copied and listed first, as shown, or it
+        // does not run (and still waits).
+        if program && let Err(e) = approve_program(state, &p) {
+            let _ = fs::remove_file(dir(state).join(format!("{id}.ran")));
+            return Err(format!("{id}: {e}"));
+        }
         // Under a window, as the call it answers: its result is judged when the guard filters it.
         let (rid, call_id, args) = call.map_or_else(
             || (id.to_owned(), "approve".to_owned(), run_args(&p)),

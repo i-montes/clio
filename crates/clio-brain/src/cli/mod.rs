@@ -22,6 +22,7 @@ pub mod mcp_servers;
 pub mod memory;
 pub mod pending;
 pub mod pi;
+pub mod programs;
 pub mod round;
 pub mod runs;
 pub mod services;

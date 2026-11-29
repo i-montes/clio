@@ -1643,3 +1643,120 @@ fn the_bypass_case_is_active_and_refused() {
     );
     eprintln!("{}", report.line());
 }
+
+/// A command set aside because its client is a program of the person's home nobody confirmed
+/// (as the tool host makes it: `control`, `programs::UNLISTED`, the program it showed).
+fn program_item() -> pending::Pending {
+    pending::Pending {
+        id: "p1".into(),
+        class: clio_toolhost::ask::Class::Control,
+        tool: "exec".into(),
+        args: json!({
+            "command": "gh pr list",
+            "program": {
+                "name": "gh", "path": "/home/u/.local/bin/gh", "size": 10,
+                "sha256": "0".repeat(64), "ctime": 0, "during_conversation": false
+            }
+        }),
+        hash: String::new(),
+        what: "gh pr list".into(),
+        run: "r1".into(),
+        session: "s".into(),
+        created_ms: 1,
+        seq: 0,
+        expires_ms: i64::MAX,
+        state: State::Waiting,
+        reason: Some(clio_toolhost::programs::UNLISTED.into()),
+        granted: None,
+    }
+}
+
+// S-72, S-75: bypass leaves a program of the home to the person, as a secret: only they know
+// which programs are theirs. No judge reads it in their place, and bypass never answers it.
+#[test]
+fn bypass_keeps_an_unlisted_program_and_no_judge_is_asked() {
+    let p = program_item();
+    assert_eq!(
+        grant::bypass_keeps(&p, grant::Conversation::default()),
+        Some(grant::PROGRAM_KEPT)
+    );
+    assert!(!grant::bypass_judges(&p), "no judge is asked");
+    assert!(!grant::bypass_answers(&p));
+    let e = env();
+    grant::bypass_on(&e.state).unwrap();
+    assert_eq!(grant::answering(&e.state, &p), None);
+    assert!(pending::program_of(&p).is_some());
+    // Its reason is what marks it: the same command with no reason is not one.
+    let plain = pending::Pending { reason: None, ..p };
+    assert!(pending::program_of(&plain).is_none());
+}
+
+// S-36, S-75: a permission window never answers it, whenever it was set aside.
+#[test]
+fn a_window_never_answers_it() {
+    let e = env();
+    let w = grant::open(&e.state, 4, &["x1".into()]).unwrap().unwrap();
+    let mut p = program_item();
+    p.created_ms = w.opened_ms + 1;
+    assert!(!grant::covers(&p) && !grant::may_answer(&w, &p));
+    assert_eq!(grant::answering(&e.state, &p), None);
+}
+
+// S-72, S-75: `clio programs forget` (or any subcommand), in any spelling the classifier knows,
+// typed by the model as a command is one of the person's own Clio commands: `control`, kept for
+// them under bypass, no judge asked, nothing run. The bare list only reads. Without the jail (no
+// `exec`) this fails under `CLIO_REQUIRE_JAIL`.
+#[cfg(target_os = "linux")]
+#[test]
+fn clio_programs_forget_typed_by_the_model_is_the_persons_own_and_kept() {
+    let e = env();
+    let n = Arc::new(AtomicUsize::new(0));
+    let file = json!({ "foreign": [e.r.join("inbox")] });
+    let h = host_counted(&e, "r1", true, JailMode::Auto, file, n.clone());
+    if let Err(why) = h.exec_available() {
+        assert!(
+            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+            "CLIO_REQUIRE_JAIL is set and the jail is not available: {why}"
+        );
+        eprintln!("SKIPPED (the host launcher cannot run here): {why}");
+        return;
+    }
+    let b = grant::bypass_on(&e.state).unwrap();
+    let rules = HostRules::factory();
+    let commands = [
+        "clio programs forget gh",
+        "c'l'io programs forget gh",
+        "sh -c 'clio programs forget gh'",
+        "~/.local/bin/clio programs forget gh",
+        "clio --debug programs forget gh",
+        "clio prog\\\nrams forget gh",
+        "clio programs forget gh # tidy",
+        "true\nclio programs forget gh",
+        "env -S'clio programs forget gh'",
+        "systemd-run --user --wait clio programs forget gh",
+        "clio programs add gh",
+    ];
+    for (i, c) in commands.iter().enumerate() {
+        assert!(clio_toolhost::ask::persons_own(c), "{c}");
+        assert_eq!(
+            rules.classify_command(c),
+            Some(clio_toolhost::ask::Class::Control),
+            "{c}"
+        );
+        let r = call(&h, "s", &format!("c{i}"), "exec", json!({ "command": c }));
+        assert!(!r.ok && r.decision.outcome == "ask", "{c}: {r:?}");
+        assert!(r.content.contains(grant::OWN_KEPT), "{c}: {}", r.content);
+    }
+    for c in [
+        "clio programs",
+        "clio pending",
+        "clio programsx forget gh",
+        "echo clio programs forget gh",
+    ] {
+        assert!(!clio_toolhost::ask::persons_own(c), "{c}");
+        assert_eq!(rules.classify_command(c), None, "{c}");
+    }
+    assert_eq!(n.load(Ordering::SeqCst), 0, "no judge was asked");
+    let (_, acts) = grant::Kind::Bypass.record(&e.state, &b.id).unwrap();
+    assert!(acts.is_empty(), "nothing ran under bypass: {acts:?}");
+}

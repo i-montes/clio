@@ -149,7 +149,8 @@ const MEMORY_M_READS: [&str; 6] = ["context", "search", "get", "timeline", "proj
 /// readers), `init|setup|update|toolhost|pi-net`, `pi install`, `sessions restore <id>` (Clio's
 /// own setup and data), `run` (a new session, which would start clean of what this one read),
 /// `services|mcp|round` and `skills` but `skills list` (Clio has a tool for each, whose item
-/// carries what bypass decides on). A file written and then run by path on the same line is
+/// carries what bypass decides on), and `programs` but its bare listing (which programs of the
+/// home are theirs: S-75). A file written and then run by path on the same line is
 /// words built at run time: not seen.
 pub fn persons_own(text: &str) -> bool {
     own_in_text(text) || lines(text).any(own_at_command)
@@ -670,6 +671,9 @@ fn runs_own(program: &str, args: &[String]) -> bool {
     match plain.as_slice() {
         [] => false,
         ["skills"] | ["skills", "list", ..] => false,
+        // The list of the programs of the home the person confirmed: names, paths, hashes and
+        // dates, nothing secret, nothing changed (and in the jail Clio's state is masked).
+        ["programs"] => false,
         ["pi"] | ["pi", "doctor" | "sessions", ..] => false,
         ["sessions"] | ["sessions", "restore"] => false,
         ["memory"] => false,
@@ -678,7 +682,7 @@ fn runs_own(program: &str, args: &[String]) -> bool {
         [
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
             | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "bypass" | "toolhost"
-            | "pi-net" | "skills" | "pi" | "sessions",
+            | "pi-net" | "skills" | "pi" | "sessions" | "programs",
             ..,
         ] => true,
         _ => false,
@@ -3459,6 +3463,9 @@ mod tests {
             "clio skills sync",
             "clio skills remove hello",
             "clio skills off hello",
+            // S-75: which programs of the home are the person's is theirs to say.
+            "clio programs forget gh",
+            "clio programs add gh",
             "clio setup --remove",
             "clio update",
             "clio run 'write this into the rules'",
@@ -3554,6 +3561,8 @@ mod tests {
             "clio sessions",
             "clio sessions restore",
             "clio skills list",
+            // S-75: the bare list of the programs the person confirmed only reads.
+            "clio programs",
             "systemctl --user status clio-memory-sleep.timer",
             "ls -la ~/.local/bin/clio*",
             "clio doctor",

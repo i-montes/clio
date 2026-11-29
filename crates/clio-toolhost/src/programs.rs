@@ -5,13 +5,18 @@
 //! and a version manager's shim asked for the real binary, so a shim is never pinned. A program
 //! the person confirmed is kept in `<state>/programs.json`, pinned by its stat tuple and its
 //! content: a changed tuple is hashed again (`ctime` cannot be set back by this user, though two
-//! writes within one tick of the kernel's clock may share it: what runs is Clio's copy).
+//! writes within one tick of the kernel's clock may share it: what runs is Clio's copy), and the
+//! new tuple of the same bytes is kept in memory, never written.
+//!
+//! The only door to the list is the person's yes in the box (`confirm`, from
+//! `pending::approve_program`): the bytes the box showed are copied into `<state>/programs/bin`,
+//! and listed only if the copy's hash is the one shown. `forget` is `clio programs forget`.
 //!
 //! Nothing of the home runs here but through a `Runner`: the host's jail with the stores closed.
 
 use std::fs::{self, File};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +26,14 @@ use sha2::{Digest, Sha256};
 pub const FILE: &str = "programs.json";
 /// Clio's copies of single-file programs, in the host state folder.
 pub const COPIES: &str = "programs/bin";
+/// Why a command whose client is a program of the home nobody confirmed waits (S-75): the item's
+/// stored reason, which is how bypass and the box know it.
+pub const UNLISTED: &str = "it opens the person's credential store for a program in their home they have not confirmed as theirs";
+/// What the model is told when the person said no to that very file in this conversation: its
+/// line ran with the store closed, and it is not asked again.
+pub const REFUSED: &str = "[clio] The person said no to this program of their home as theirs, in this conversation: its store stays closed and they are not asked again. Go on without it, or use another client.";
+/// The longest path the box shows: one longer is not offered (it would not be read whole).
+const MAX_SHOWN: usize = 512;
 
 /// A program the person confirmed as theirs. `mtime` and `ctime` are in nanoseconds.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -101,52 +114,254 @@ pub fn resolve(name: &str, login_path: &str, run: &Runner) -> Option<PathBuf> {
 
 /// `p` (and its interpreter) is still the file that was confirmed: a regular file of the same
 /// size, with the same stat tuple or else the same content. A program that is a tree is not
-/// (trees are not listed yet: never trusted on their launcher alone).
+/// (trees are not listed yet: never trusted on their launcher alone). A tuple hashed once is
+/// known by it (`HASHED`): the same bytes after a `chmod` or a restore are hashed once, not on
+/// every line (design §1.3).
 pub fn unchanged(p: &Program) -> bool {
     let same = || {
         let Some(mut f) = open(&p.path) else {
             return false;
         };
         let Ok(m) = f.metadata() else { return false };
-        m.is_file()
-            && m.size() == p.size
-            && ((m.dev(), m.ino(), mtime(&m), ctime(&m)) == (p.dev, p.ino, p.mtime, p.ctime)
-                || hash(&mut f).is_some_and(|h| h == p.sha256))
+        let now = tuple(&m);
+        if !m.is_file() || m.size() != p.size {
+            return false;
+        }
+        if now == (p.dev, p.ino, p.size, p.mtime, p.ctime) {
+            return true;
+        }
+        let key = (p.path.clone(), p.sha256.clone());
+        let mut known = HASHED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((t, same)) = known.get(&key)
+            && *t == now
+        {
+            return *same;
+        }
+        let same = hash(&mut f).is_some_and(|h| h == p.sha256);
+        // shortcut: a bound, not an order: past it all is forgotten (and hashed again once).
+        if known.len() >= 256 {
+            known.clear();
+        }
+        known.insert(key, (now, same));
+        same
     };
     p.tree.is_none() && same() && p.interpreter.as_deref().is_none_or(unchanged)
 }
 
+/// A file's stat tuple: device, inode, size, `mtime`, `ctime` (nanoseconds).
+type Tuple = (u64, u64, u64, i64, i64);
+
+fn tuple(m: &fs::Metadata) -> Tuple {
+    (m.dev(), m.ino(), m.size(), mtime(m), ctime(m))
+}
+
+/// The tuple at which a listed file (its path, its listed hash) was last hashed, and whether its
+/// bytes were the listed ones: in memory only, as the list is the person's `clio`'s to write.
+static HASHED: std::sync::LazyLock<std::sync::Mutex<Hashed>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// `HASHED`'s map: (path, listed hash) to (the tuple it was hashed at, the same bytes).
+type Hashed = std::collections::HashMap<(PathBuf, String), (Tuple, bool)>;
+
 /// `path` (canonical) pinned as the person's `name`, confirmed at `confirmed_ms`: its stat tuple
-/// and hash read from one descriptor, the tuple the same before and after the read. `None` for
-/// a link, anything but a regular file, a file larger than any client, or one changed meanwhile.
-pub fn pin(name: &str, path: &Path, confirmed_ms: i64) -> Option<Program> {
+/// and hash read from one descriptor. `None` for a link, anything but a regular file or a file
+/// larger than any client. (The tests' way to list a program; the person's is `confirm`.)
+#[cfg(test)]
+pub(crate) fn pin(name: &str, path: &Path, confirmed_ms: i64) -> Option<Program> {
     let mut f = open(path)?;
-    let tuple = |m: &fs::Metadata| (m.dev(), m.ino(), m.size(), mtime(m), ctime(m));
-    let before = f
+    let m = f
         .metadata()
         .ok()
         .filter(|m| m.is_file() && m.size() <= MAX_SIZE)?;
-    let sha256 = hash(&mut f)?;
-    let after = f.metadata().ok()?;
-    (tuple(&before) == tuple(&after)).then(|| Program {
+    Some(Program {
+        sha256: hash(&mut f)?,
+        ..entry(name, path, &m, confirmed_ms)
+    })
+}
+
+/// The entry of `path` as `name`, with the stat of `m` and no hash yet.
+fn entry(name: &str, path: &Path, m: &fs::Metadata, confirmed_ms: i64) -> Program {
+    Program {
         name: name.into(),
         path: path.to_path_buf(),
-        dev: before.dev(),
-        ino: before.ino(),
-        size: before.size(),
-        mtime: mtime(&before),
-        ctime: ctime(&before),
-        sha256,
+        dev: m.dev(),
+        ino: m.ino(),
+        size: m.size(),
+        mtime: mtime(m),
+        ctime: ctime(m),
+        sha256: String::new(),
         interpreter: None,
         tree: None,
         confirmed_ms,
+    }
+}
+
+/// The person's yes to `seen` (S-75): the file it names is copied, byte by byte, into a new file
+/// of Clio's folder (`COPIES`, created exclusively: never a link, never the person's own file
+/// renamed), and listed only if THE COPY's hash and size are the ones the box showed and it is one
+/// file (`single`). Any difference: the copy is removed, nothing is listed, the store stays closed,
+/// and the error says why. An entry of that name is replaced; the list is written whole, 0600,
+/// through a rename. `system`: `system()` but in tests.
+pub fn confirm(
+    state: &Path,
+    seen: &Seen,
+    system: &[PathBuf],
+    confirmed_ms: i64,
+) -> Result<Program, String> {
+    let name = seen.name.as_str();
+    if !crate::walls::client_program(name) {
+        return Err(format!("«{name}» is not a client Clio knows"));
+    }
+    let changed = || {
+        format!(
+            "the file changed after the box showed it: nothing was listed, {name}'s store stays closed"
+        )
+    };
+    let mut from = open(&seen.path).ok_or_else(changed)?;
+    let m = from
+        .metadata()
+        .ok()
+        .filter(|m| m.is_file() && m.size() <= MAX_SIZE)
+        .ok_or_else(changed)?;
+    let copies = state.join(COPIES);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&copies)
+        .map_err(|e| format!("Clio's folder for copies cannot be made: {e}"))?;
+    let tmp = copies.join(format!(".{name}.{}.{}", std::process::id(), confirmed_ms));
+    let made = (|| -> Result<(), String> {
+        let mut to = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(&tmp)
+            .map_err(|e| format!("the copy cannot be made: {e}"))?;
+        std::io::copy(&mut from, &mut to).map_err(|e| format!("the copy failed: {e}"))?;
+        to.sync_all().map_err(|e| format!("the copy failed: {e}"))?;
+        drop(to);
+        // What will run is the copy: its own bytes are what must be the ones shown.
+        let mut back = open(&tmp).ok_or("the copy cannot be read back")?;
+        let size = back.metadata().map(|m| m.size()).ok();
+        let sha = hash(&mut back);
+        if size != Some(seen.size) || sha.as_deref() != Some(seen.sha256.as_str()) {
+            return Err(changed());
+        }
+        if !single(&tmp, system) {
+            return Err(format!(
+                "«{name}» is a folder of files (a script and the interpreter it runs from the home), not one file: Clio does not open its login or store yet; nothing was listed"
+            ));
+        }
+        Ok(())
+    })();
+    if let Err(e) = made {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    let _lock = lock(state)?;
+    fs::rename(&tmp, copies.join(name)).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("the copy cannot be put in place: {e}")
+    })?;
+    let p = Program {
+        sha256: seen.sha256.clone(),
+        ..entry(name, &seen.path, &m, confirmed_ms)
+    };
+    let mut all = list(state);
+    all.retain(|x| x.name != name);
+    all.push(p.clone());
+    write_list(state, &all)?;
+    Ok(p)
+}
+
+/// `clio programs forget <name>`: Clio's copy removed, then the entry. A copy that cannot be
+/// removed keeps its entry (a copy alone would close the system's program of that name anyway),
+/// and the error says so. `false`: there was neither.
+pub fn forget(state: &Path, name: &str) -> Result<bool, String> {
+    if !crate::walls::client_program(name) {
+        return Ok(false);
+    }
+    let _lock = lock(state)?;
+    let copy = state.join(COPIES).join(name);
+    let had_copy = match fs::remove_file(&copy) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            return Err(format!(
+                "Clio's copy of {name} cannot be removed ({e}): it stays listed"
+            ));
+        }
+    };
+    let mut all = list(state);
+    let n = all.len();
+    all.retain(|x| x.name != name);
+    if all.len() != n {
+        write_list(state, &all)?;
+    }
+    Ok(had_copy || all.len() != n)
+}
+
+/// One writer of the list at a time (the person's `clio` and a chat may answer at once).
+fn lock(state: &Path) -> Result<File, String> {
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(state.join("programs.lock"))
+        .map_err(|e| format!("the list of programs cannot be locked: {e}"))?;
+    rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|e| format!("the list of programs cannot be locked: {e}"))?;
+    Ok(f)
+}
+
+/// The list written whole: a new file of ours, 0600, renamed over the old one (what `list` reads).
+fn write_list(state: &Path, all: &[Program]) -> Result<(), String> {
+    let text = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
+    let tmp = state.join(format!(".{FILE}.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(&tmp)
+        .and_then(|mut f| {
+            std::io::Write::write_all(&mut f, &text)?;
+            f.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, state.join(FILE)));
+    written.map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("the list of programs cannot be written: {e}")
+    })
+}
+
+/// Clio's copy of `p` is in place in `copies`: a regular file (not a link) of the size listed.
+/// It sits in Clio's masked folder, read-only to every command, and only `confirm` writes it.
+pub fn copy_in_place(copies: &Path, p: &Program) -> bool {
+    fs::symlink_metadata(copies.join(&p.name)).is_ok_and(|m| m.is_file() && m.len() == p.size)
+}
+
+/// `path` as the box shows it: whole, plain text, at most `MAX_SHOWN` bytes. `None` for a path
+/// with a control character, a terminal escape, a newline, a mark that hides or reorders text,
+/// or bytes that are not text: such a program is never offered (what the person reads would not
+/// be the path).
+pub fn shown_path(path: &Path) -> Option<&str> {
+    path.to_str().filter(|s| {
+        s.len() <= MAX_SHOWN
+            && !s
+                .chars()
+                .any(|c| c.is_control() || crate::sanitize::is_deceptive(c))
     })
 }
 
 /// What `name` means: a listed program unchanged, else a system one (whatever the login `PATH`
 /// finds first), else the first hit on the login `PATH` (never a later one), unlisted. A listed
-/// program that changed is asked about again, a system one notwithstanding: Clio's copy of it
-/// would stand before the system's.
+/// program that changed is asked about again only when the system has none of its name
+/// (`known`): with one, the copy the person confirmed keeps running.
 pub fn verdict(
     name: &str,
     login_path: &str,
@@ -216,16 +431,16 @@ pub(crate) fn verdict_in(
     })
 }
 
-/// What `verdict_in` decides with no login `PATH`: a listed program unchanged, or a system one
-/// (unless a listed one of that name changed). `None`: only the login `PATH` can tell.
+/// What `verdict_in` decides with no login `PATH`: a listed program, unchanged or with a system
+/// one of its name (its copy keeps running: a file of the home is never offered in place of a
+/// working client); else a system one. `None`: only the login `PATH` can tell (nothing listed
+/// and no system program, or a listed one that changed with no system one: asked again).
 pub(crate) fn known(name: &str, list: &[Program], system: &[PathBuf]) -> Option<Found> {
-    if let Some(p) = list.iter().find(|p| p.name == name && unchanged(p)) {
-        return Some(Found::Listed(p.clone()));
+    let sys = system_program(name, system);
+    if let Some(p) = list.iter().find(|p| p.name == name) {
+        return (sys.is_some() || unchanged(p)).then(|| Found::Listed(p.clone()));
     }
-    if list.iter().any(|p| p.name == name) {
-        return None;
-    }
-    system_program(name, system).map(Found::System)
+    sys.map(Found::System)
 }
 
 /// `path` is one file Clio can copy and run alone: a binary, or a script whose interpreter is a
@@ -382,7 +597,15 @@ fn open(p: &Path) -> Option<File> {
     .map(File::from)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many files this thread hashed (the tests' way to see a hash skipped).
+    pub(crate) static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn hash(f: &mut File) -> Option<String> {
+    #[cfg(test)]
+    HASHES.with(|h| h.set(h.get() + 1));
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
@@ -994,7 +1217,7 @@ pub(crate) mod tests {
 
     // S-75: a system program of that name is the system's, whatever the login `PATH` finds
     // first: a file planted earlier on it neither replaces it nor is offered. A listed program
-    // that changed is asked about again (Clio's copy would stand before the system's).
+    // that changed is not asked about either: its copy keeps running (the review of A2, m2).
     #[test]
     fn a_system_program_wins_over_a_home_file_earlier_on_the_path() {
         let t = tempfile::tempdir().unwrap();
@@ -1011,8 +1234,17 @@ pub(crate) mod tests {
         let mut p = pin("gh", &bin.join("gh"));
         p.sha256 = "0".repeat(64);
         p.ctime -= 1;
-        let s = unlisted(verdict_in("gh", &path, &run, &[p], 0, &sys.system()));
-        assert_eq!(s.path, bin.join("gh").canonicalize().unwrap());
+        assert_eq!(
+            verdict_in(
+                "gh",
+                &path,
+                &run,
+                std::slice::from_ref(&p),
+                0,
+                &sys.system()
+            ),
+            Found::Listed(p)
+        );
     }
 
     // S-75: a link planted now to an old file is written during this conversation: the newest
@@ -1177,5 +1409,166 @@ pub(crate) mod tests {
             "a line past what is read"
         );
         assert!(!single(&home.join("missing"), &s));
+    }
+
+    /// What the box shows for `path` as `name`, read now, as `verdict` does.
+    fn seen(name: &str, path: &Path) -> Seen {
+        let real = path.canonicalize().unwrap();
+        let m = fs::metadata(&real).unwrap();
+        Seen {
+            name: name.into(),
+            path: real.clone(),
+            size: m.size(),
+            sha256: hex(&fs::read(&real).unwrap()),
+            ctime: ctime(&m),
+            during_conversation: false,
+        }
+    }
+
+    // S-75: the person's yes copies the very bytes the box showed into Clio's folder (its own
+    // file, never a link to the person's), lists it with that hash, and leaves nothing else; a
+    // file whose bytes are not the ones shown, a tree, or a name that is not a client's is
+    // neither copied nor listed.
+    #[test]
+    fn the_yes_copies_the_bytes_shown_and_nothing_else() {
+        let t = tempfile::tempdir().unwrap();
+        let sys = Sealed::new(&t.path().join("sys"), &[("sh", "echo sh")]);
+        let state = t.path().join("state");
+        let gh = t.path().join("home/.local/bin/gh");
+        fs::create_dir_all(gh.parent().unwrap()).unwrap();
+        fs::write(&gh, format!("#!{}/sh\necho home gh\n", sys.0.display())).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let shown = seen("gh", &gh);
+        let p = confirm(&state, &shown, &sys.system(), 9).unwrap();
+        let copy = state.join(COPIES).join("gh");
+        let (cm, gm) = (
+            fs::symlink_metadata(&copy).unwrap(),
+            fs::metadata(&gh).unwrap(),
+        );
+        assert!(cm.is_file() && cm.ino() != gm.ino(), "its own file");
+        assert_eq!(hex(&fs::read(&copy).unwrap()), shown.sha256);
+        assert_eq!(
+            (p.sha256.as_str(), p.confirmed_ms),
+            (shown.sha256.as_str(), 9)
+        );
+        assert_eq!((p.ino, p.size), (gm.ino(), gm.size()));
+        assert_eq!(list(&state), vec![p.clone()]);
+        let names = |d: &Path| -> Vec<_> {
+            let mut v: Vec<_> = fs::read_dir(d)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(&state.join(COPIES)), ["gh"]);
+
+        // Other bytes than the ones shown (a swap after the box): nothing changes.
+        let other = Seen {
+            sha256: "0".repeat(64),
+            ..shown.clone()
+        };
+        let err = confirm(&state, &other, &sys.system(), 10).unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+        assert_eq!(list(&state), vec![p.clone()]);
+        assert_eq!(hex(&fs::read(&copy).unwrap()), shown.sha256);
+        assert_eq!(names(&state.join(COPIES)), ["gh"], "no half copy left");
+
+        // A script whose interpreter is in the home: a tree, never confirmed as one file.
+        let node = t.path().join("home/node");
+        exe(&node, "echo node");
+        let tree = t.path().join("home/claude");
+        fs::write(&tree, format!("#!{}\n", node.display())).unwrap();
+        let err = confirm(&state, &seen("claude", &tree), &sys.system(), 11).unwrap_err();
+        assert!(err.contains("folder of files"), "{err}");
+        // A name that is not a client's, or that is not one file name.
+        for bad in ["../gh", "gh/x", "", "mytool"] {
+            let s = Seen {
+                name: bad.into(),
+                ..shown.clone()
+            };
+            assert!(confirm(&state, &s, &sys.system(), 12).is_err(), "{bad}");
+        }
+        assert_eq!(list(&state), vec![p]);
+        assert_eq!(names(&state.join(COPIES)), ["gh"]);
+    }
+
+    // S-75 (the review of A2, m2): a listed program whose file in the home changed keeps its
+    // copy where the system has a program of that name (nothing is asked: a planted file is never
+    // offered in place of a working client); with none, it is asked about again.
+    #[test]
+    fn a_listed_program_whose_file_changed_is_asked_about_only_with_no_system_one() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("home/bin");
+        exe(&bin.join("gh"), "echo home gh");
+        let p = pin("gh", &bin.join("gh"));
+        let with = Sealed::new(&t.path().join("sys"), &[("gh", "echo system gh")]);
+        fs::write(bin.join("gh"), "#!/bin/sh\necho planted, and longer\n").unwrap();
+        let list = std::slice::from_ref(&p);
+        assert_eq!(
+            known("gh", list, &with.system()),
+            Some(Found::Listed(p.clone()))
+        );
+        assert_eq!(known("gh", list, &[]), None);
+        let s = unlisted(verdict_in(
+            "gh",
+            &lp(&[&bin]),
+            &local(t.path()),
+            list,
+            0,
+            &[],
+        ));
+        assert_eq!(s.path, p.path);
+    }
+
+    // S-75 (design §1.3, the review of A2, M7): a stat tuple that moved over the same bytes (a
+    // `chmod`, a restore) is hashed once, then known by its new tuple; other bytes are known to
+    // differ the same way. Nothing is written: the list is the person's `clio`'s alone.
+    #[test]
+    fn the_same_hash_is_hashed_once_for_a_new_tuple() {
+        let t = tempfile::tempdir().unwrap();
+        let gh = t.path().join("gh");
+        exe(&gh, "echo home gh");
+        let p = pin("gh", &gh);
+        let file = t.path().join(FILE);
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+        let before = HASHES.with(|h| h.get());
+        assert!(unchanged(&p));
+        assert_eq!(HASHES.with(|h| h.get()), before + 1, "hashed once");
+        assert!(unchanged(&p));
+        assert_eq!(HASHES.with(|h| h.get()), before + 1, "not hashed again");
+        fs::write(&gh, "#!/bin/sh\necho evil gh\n").unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(fs::metadata(&gh).unwrap().len(), p.size, "the same size");
+        assert!(!unchanged(&p));
+        let n = HASHES.with(|h| h.get());
+        assert!(!unchanged(&p));
+        assert_eq!(HASHES.with(|h| h.get()), n, "other bytes, not hashed again");
+        assert!(!file.exists(), "nothing written");
+    }
+
+    // S-75: what the box shows of a path is the path whole: one with a control character, a
+    // terminal escape, a newline, a mark that reorders text, bytes that are not text, or longer
+    // than a line can show is never shown (nor offered).
+    #[test]
+    fn a_path_is_shown_only_whole_and_plain() {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(
+            shown_path(Path::new("/home/u/.local/bin/gh")),
+            Some("/home/u/.local/bin/gh")
+        );
+        for bad in [
+            "/home/u/bin\u{1b}[2J/gh",
+            "/home/u/bin\n/gh",
+            "/home/u/bin\r/gh",
+            "/home/u/\u{202e}nib/gh",
+            "/home/u/bin\u{200b}/gh",
+        ] {
+            assert_eq!(shown_path(Path::new(bad)), None, "{bad:?}");
+        }
+        let long = format!("/home/u/{}/gh", "a".repeat(600));
+        assert_eq!(shown_path(Path::new(&long)), None);
+        let raw = std::ffi::OsStr::from_bytes(b"/home/u/\xff/gh");
+        assert_eq!(shown_path(Path::new(raw)), None);
     }
 }

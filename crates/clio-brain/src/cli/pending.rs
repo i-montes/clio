@@ -483,9 +483,39 @@ fn run_open(dirs: &Dirs, run: &str) -> bool {
             .is_ok_and(|f| !clio_toolhost::locks::try_lock(&f, true, clio_toolhost::locks::INSTANT))
 }
 
+/// What the box says of a program of the home written after this session of Clio started
+/// (`Seen::during_conversation`): a file the model could have planted.
+pub const WHILE_WORKING: &str = "written while Clio was working (since this session of Clio started): say no unless you put it there";
+
+/// The box of a program of the home a command waits on (S-75): the client's name, the file's
+/// path whole (or that it cannot be shown), its size, the start of its hash, when it was written
+/// and, if that was while Clio was working, `WHILE_WORKING`. Nothing the file itself words.
+fn program_text(s: &clio_toolhost::programs::Seen) -> String {
+    let path =
+        clio_toolhost::programs::shown_path(&s.path).unwrap_or("(a path that cannot be shown)");
+    let written = pending::local(s.ctime.div_euclid(1_000_000), "%Y-%m-%d %H:%M")
+        .unwrap_or_else(|| "at an unknown time".into());
+    let warn = if s.during_conversation {
+        format!(" · {WHILE_WORKING}")
+    } else {
+        String::new()
+    };
+    format!(
+        "is {path} your «{}»? · {} bytes · sha256 {}… · written {written}{warn}",
+        s.name,
+        s.size,
+        s.sha256.get(..16).unwrap_or("")
+    )
+}
+
 /// What `p` does, for the person: from its arguments (`pending::shown`), key-looking values struck
-/// out. Never the stored `what`. A secret request: its name and where it may go.
+/// out. Never the stored `what`. A secret request: its name and where it may go. A program of the
+/// home: the program first (`program_text`), then the command its yes runs.
 pub fn what(p: &Pending) -> String {
+    if let Some(s) = pending::program_of(p) {
+        let then = Scrubber::default().scrub(pending::shown(p));
+        return format!("{} · then it runs: {then}", program_text(&s));
+    }
     if let Some((does, why)) = clio_toolhost::manage::what(p) {
         return format!("{does} · Clio's reason: {why}");
     }
@@ -1248,6 +1278,46 @@ mod tests {
             )),
             "add in your block «vigilancia»: el disco"
         );
+    }
+
+    // S-75: the box of a program of the home shows what the person needs to know it is theirs,
+    // and nothing the file can word: its path whole, its size, its hash, when it was written and,
+    // when that was while Clio was working, to say no unless they put it there. A path that
+    // cannot be shown whole is not shown.
+    #[test]
+    fn the_box_says_written_while_clio_was_working() {
+        let sha = "ab12".repeat(16);
+        let item = |path: &str, during: bool| -> Pending {
+            serde_json::from_value(json!({"id": "ab12", "class": "control", "tool": "exec",
+                "args": {"command": "gh pr list", "program": {"name": "gh", "path": path,
+                    "size": 1234, "sha256": sha, "ctime": 1_700_000_000_000_000_000_i64,
+                    "during_conversation": during}},
+                "hash": "", "what": "", "run": "r", "session": "s", "created_ms": 0,
+                "expires_ms": 1, "state": "waiting",
+                "reason": clio_toolhost::programs::UNLISTED}))
+            .unwrap()
+        };
+        let w = what(&item("/home/u/.local/bin/gh", true));
+        for want in [
+            "gh",
+            "/home/u/.local/bin/gh",
+            "1234 bytes",
+            &sha[..16],
+            "written 2023-11-",
+            WHILE_WORKING,
+        ] {
+            assert!(w.contains(want), "{want}: {w}");
+        }
+        assert!(w.ends_with("then it runs: gh pr list"), "{w}");
+        let w = what(&item("/home/u/.local/bin/gh", false));
+        assert!(!w.contains(WHILE_WORKING) && w.contains(&sha[..16]), "{w}");
+        let w = what(&item("/home/u/bin\u{1b}]0;ok\u{7}\n/gh", true));
+        assert!(
+            !w.contains('\u{1b}') && !w.contains('\n') && !w.contains("bin"),
+            "{w}"
+        );
+        assert!(w.contains(WHILE_WORKING), "{w}");
+        assert!(WHILE_WORKING.contains("say no unless you put it there"));
     }
 
     // S-68: a skill set aside is registered, when the person approves it, byte for byte as it was

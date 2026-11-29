@@ -631,6 +631,12 @@ impl ToolHost {
         self.host.as_ref()?.login_path()
     }
 
+    /// Host mode: `script` run as `programs`' runner, in the jail every command runs in with the
+    /// stores closed and no network (S-75): what `clio doctor` asks a version manager through.
+    pub fn run_jailed(&self, script: &str, login: bool) -> Option<String> {
+        self.host.as_ref()?.run_jailed(script, login)
+    }
+
     /// `Ok` when `exec` (bash, in the jail) is offered; otherwise why it is not.
     pub fn exec_available(&self) -> Result<(), &str> {
         self.exec_status.as_ref().copied().map_err(String::as_str)
@@ -1212,19 +1218,32 @@ impl ToolHost {
             {
                 return self.aside(h, &req, ask::Class::Control, Some(ROUND_UNITS), cancel);
             }
-            // A line that is nothing but clients but for a program of the person's home (S-75,
-            // S-76): one that is a tree runs with its stores closed, and the model is told why.
-            let note = match what.as_deref().filter(|_| req.tool == "exec") {
-                Some(c) if !(self.review || self.unattended || self.child.is_some()) => {
-                    match h.unlisted(c) {
-                        Some(s) if !programs::single(&s.path, &programs::system()) => {
-                            Some(walls::TREE)
-                        }
-                        _ => None,
+            // A line that is nothing but clients but for a program of the person's home nobody
+            // confirmed, or a confirmed one whose file changed (S-75, S-76): set aside for the
+            // person, who alone says it is theirs, with the program the box shows. One that is a
+            // tree, one whose path cannot be shown whole, or one they said no to in this
+            // conversation is not offered: its line runs as it is (stores closed, the model told
+            // why in fixed words; a confirmed program's copy, which keeps running, says nothing).
+            let mut note = None;
+            if let Some(c) = what.as_deref().filter(|_| req.tool == "exec")
+                && !(self.review || self.unattended || self.child.is_some())
+                && let Some(seen) = h.unlisted(c)
+            {
+                let closed = !h.programs().list.iter().any(|p| p.name == seen.name);
+                if !programs::single(&seen.path, &programs::system()) {
+                    note = closed.then_some(walls::TREE);
+                } else if pending::refused(&h.cfg.state, &req.session, &seen) {
+                    note = closed.then_some(programs::REFUSED);
+                } else if programs::shown_path(&seen.path).is_some() {
+                    let mut args = req.args.clone();
+                    if let Some(a) = args.as_object_mut() {
+                        a.insert("program".into(), json!(seen));
                     }
+                    let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                    let why = (ask::Class::Control, Some(programs::UNLISTED));
+                    return self.aside_at(at, &req, args, why, cancel);
                 }
-                _ => None,
-            };
+            }
             if req.tool == "exec" && map.get("background").and_then(Value::as_bool) == Some(true) {
                 if self.review || self.writer() {
                     let at = (h.cfg.state.as_path(), h.cfg.run.as_str());

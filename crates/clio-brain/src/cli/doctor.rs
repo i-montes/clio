@@ -66,7 +66,8 @@ const JAILED_DATA: &[&[&str]] = &[
 /// files, checked against the SHA-256 the binary pins), and what npm installed for Pi, an MCP
 /// server (live or removed) or Clio's bridge to remote ones (each package checked against its
 /// lockfile's integrity when installed; a server's tree, and the bridge's, is hashed again before
-/// each start). From the data folder's root
+/// each start), and Clio's copies of the person's own programs (`host/programs/bin`: each the
+/// bytes they confirmed, by its hash). From the data folder's root
 /// only: the same names in a skill or anywhere else are read. `*` is any name, `#` a version
 /// folder or an install's staging one (Pi's own `agent`, `sessions` and `home` are not).
 const NOT_CLIO_OUTPUT: &[&[&str]] = &[
@@ -81,6 +82,7 @@ const NOT_CLIO_OUTPUT: &[&[&str]] = &[
     &["mcp", "servers", "*", "#", "node_modules"],
     &["mcp", "removed", "*", "servers", "#", "node_modules"],
     &["mcp", "bridge", "*", "node_modules"],
+    &["host", "programs", "bin"],
 ];
 
 /// Trees that others wrote and that are checked another way: Chromium (`browsers`: the archive
@@ -884,6 +886,21 @@ fn host_mode_lines(o: &mut Report, dirs: &Dirs) {
     host_report(o, found);
 }
 
+/// The programs of the person's home they confirmed (S-75, S-76), one line each, and what the
+/// shell finds first: only in host mode, the login `PATH` read in the jail (its self-test runs).
+fn programs_lines(o: &mut Report, dirs: &Dirs) {
+    if !Config::load(dirs).is_ok_and(|c| c.mode == Mode::Host) {
+        return;
+    }
+    let state = super::pending::state(dirs);
+    let checks = super::programs::jailed(dirs, |lp, run| {
+        super::programs::checks(&state, lp, run, &clio_toolhost::programs::system())
+    });
+    for (level, msg, hint) in checks {
+        o.say(level, msg, hint);
+    }
+}
+
 fn host_report(o: &mut Report, found: Result<(clio_node::Launcher, Result<(), String>), String>) {
     use clio_node::Launcher;
     let fix = Some("It needs bubblewrap (bwrap) or passwordless sudo with systemd-run; without that Clio works without a console in host mode.".to_owned());
@@ -1092,6 +1109,8 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     if host_self_test {
         t.next(&o, Some("host mode's console"));
         host_mode_lines(&mut o, dirs);
+        t.next(&o, Some("the programs of your home"));
+        programs_lines(&mut o, dirs);
     }
     // Outside the repository the script is not there, and that is no problem: nothing is said.
     if let Some(script) = find_host_check() {
@@ -1442,6 +1461,7 @@ mod tests {
             "pi/.install-7/node_modules/x",
             "mcp/servers/n/1.0.0/node_modules/x",
             "mcp/removed/n-1/servers/1.0.0/node_modules/x",
+            "host/programs/bin/gh",
         ];
         let read = [
             "skills/live/s/node/x",
@@ -1451,6 +1471,7 @@ mod tests {
             "runs/r1/session.jsonl",
             "pi/agent/node_modules/x",
             "mcp/servers/n/1.0.0/package.json",
+            "host/programs.json",
         ];
         for f in left.iter().chain(&read) {
             let p = data.join(f);

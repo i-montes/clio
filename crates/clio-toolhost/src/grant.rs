@@ -191,6 +191,7 @@ pub fn bypass_judges(p: &Pending) -> bool {
                 && !crate::ask::signs_in_reason(p.reason.as_deref())
                 && !crate::ask::own_reason(p.reason.as_deref())
                 && p.reason.as_deref() != Some(crate::ask::BODY_LINE)
+                && !programs_reason(p.reason.as_deref())
         }
         _ => false,
     }
@@ -223,6 +224,18 @@ pub const SIGN_IN_KEPT: &str = "it needs you by nature: a sign-in is never a com
 /// launcher line that names Clio (`ask::OWN_COMMAND`). Read by the person in the box and by the model after "leaves this to them".
 pub const OWN_KEPT: &str = "the person's own Clio commands (an answer to what waits, what writes their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), and a line that starts code outside the jail and names Clio, are theirs alone, never the judge's: Clio uses her tools for what is hers to do";
 
+/// Why bypass leaves to the person a command whose client is a program of their home nobody
+/// confirmed (`programs::UNLISTED`; a `clio programs forget` the model ran is one of their own
+/// Clio commands, `OWN_KEPT`). Read by the person in the box and by the model.
+pub const PROGRAM_KEPT: &str =
+    "it needs the person by nature: only they know which programs in their home are theirs";
+
+/// A pending item's stored reason marks a program of the person's home to confirm: theirs alone,
+/// as a secret: no judge, no window, no bypass.
+fn programs_reason(reason: Option<&str>) -> bool {
+    reason == Some(crate::programs::UNLISTED)
+}
+
 /// Why bypass leaves to the person a line only the per-line pass reads as theirs or as a launcher
 /// (`ask::BODY_LINE`): the same words, which tell the model to put the text in a file.
 pub const BODY_KEPT: &str = crate::ask::BODY_LINE;
@@ -251,7 +264,7 @@ pub const UNCLEAN_KEPT: &str = "the judge did not read it clean";
 
 /// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
 /// line names each one.
-pub const KEPT_REASONS: [&str; 11] = [
+pub const KEPT_REASONS: [&str; 12] = [
     UNJUDGED_KEPT,
     SUSPECT_KEPT,
     ROUND_KEPT,
@@ -260,6 +273,7 @@ pub const KEPT_REASONS: [&str; 11] = [
     SIGN_IN_KEPT,
     OWN_KEPT,
     BODY_KEPT,
+    PROGRAM_KEPT,
     SHARED_KEPT,
     UNCLEAN_KEPT,
     NOT_JUDGED_NOW,
@@ -289,6 +303,7 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
         Class::Control if crate::ask::signs_in_reason(reason) => Some(SIGN_IN_KEPT),
         Class::Control if crate::ask::own_reason(reason) => Some(OWN_KEPT),
         Class::Control if reason == Some(crate::ask::BODY_LINE) => Some(BODY_KEPT),
+        Class::Control if programs_reason(reason) => Some(PROGRAM_KEPT),
         // A skill from outside the model proposed holds the judge's verdict on every file: clean,
         // bypass adds it. What the shared folder's look found nobody asked for (S-74).
         Class::Skill if p.tool == crate::skill_add::TOOL => {
@@ -804,6 +819,7 @@ mod tests {
                 Some(crate::ask::SIGNS_IN),
                 Some(crate::ask::OWN_COMMAND),
                 Some(crate::ask::BODY_LINE),
+                Some(crate::programs::UNLISTED),
                 Some("another reason"),
             ] {
                 for (tool, run, judge) in [
@@ -1004,7 +1020,11 @@ mod tests {
             crate::ask::OWN_COMMAND,
             "it is one of the person's own Clio commands (an answer to what waits, what writes their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), or a line that starts code outside the jail and names Clio: never a command of yours; use your tools for these (memory_block_edit, service_manage, mcp_manage, skill_manage, skill_add), and what is the person's waits for them"
         );
-        for kept in [BLOCK_KEPT, OWN_KEPT] {
+        assert_eq!(
+            PROGRAM_KEPT,
+            "it needs the person by nature: only they know which programs in their home are theirs"
+        );
+        for kept in [BLOCK_KEPT, OWN_KEPT, PROGRAM_KEPT] {
             let words: Vec<&str> = kept
                 .split(|c: char| !c.is_alphanumeric() && c != '\'')
                 .collect();

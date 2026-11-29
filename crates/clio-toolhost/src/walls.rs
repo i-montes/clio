@@ -713,18 +713,37 @@ pub fn unlisted(
 }
 
 /// What runs as `program` on a client's line (`cred_env`'s `PATH`: Clio's copies, then the
-/// system's) is a program the person may trust: their confirmed one, unchanged, with its copy
-/// in place; or else the system's, with no copy of that name before it.
+/// system's) is a program the person may trust: their confirmed one, whose copy is in place (it
+/// is exactly what they confirmed, whatever became of the file in their home since); or else the
+/// system's, with no copy of that name before it.
 fn placed(program: &str, progs: &Programs) -> bool {
-    let copy = std::fs::symlink_metadata(progs.copies.join(program)).ok();
-    match progs
-        .list
-        .iter()
-        .find(|p| p.name == program && crate::programs::unchanged(p))
-    {
-        Some(p) => copy.is_some_and(|m| m.is_file() && m.len() == p.size),
-        None => copy.is_none() && trusted(program, &progs.system),
+    match progs.list.iter().find(|p| p.name == program) {
+        Some(p) => crate::programs::copy_in_place(&progs.copies, p),
+        None => {
+            std::fs::symlink_metadata(progs.copies.join(program)).is_err()
+                && trusted(program, &progs.system)
+        }
     }
+}
+
+/// `name` is the program of a credential or agent client (the only names the person is asked
+/// about, and the only ones a copy is made for): one file name of the table.
+pub(crate) fn client_program(name: &str) -> bool {
+    CLIENTS
+        .iter()
+        .any(|c| c.kind != Kind::Bus && c.programs.contains(&name))
+}
+
+/// The programs of the credential and agent clients (what `clio doctor` looks for in the home).
+pub fn client_programs() -> Vec<&'static str> {
+    let mut v: Vec<&str> = CLIENTS
+        .iter()
+        .filter(|c| c.kind != Kind::Bus)
+        .flat_map(|c| c.programs.iter().copied())
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// `command` as one client's simple command, and the program it runs; nothing about where it
@@ -1350,6 +1369,15 @@ mod tests {
             assert_eq!(line("gh pr create --title t", &home, true, &pr), None);
             std::fs::copy(&gh, pr.copies.join("gh")).unwrap();
             assert!(line("gh pr create --title t", &home, true, &pr).is_some());
+            // The person's file changed (an update): the copy they confirmed still runs.
+            std::fs::write(&gh, "#!/bin/sh\necho updated, and longer\n").unwrap();
+            assert!(line("gh pr create --title t", &home, true, &pr).is_some());
+            // A copy that is a link (to a file of the very bytes confirmed): closed.
+            std::fs::remove_file(pr.copies.join("gh")).unwrap();
+            let same = home.join("same-bytes");
+            exe(&same, "echo home gh");
+            std::os::unix::fs::symlink(&same, pr.copies.join("gh")).unwrap();
+            assert_eq!(line("gh pr create --title t", &home, true, &pr), None);
             // A copy without its entry, of a client the system has: closed, the copy would run.
             let none = progs(&home, &sys.system());
             assert_eq!(line("gh pr create --title t", &home, true, &none), None);

@@ -376,20 +376,22 @@ fn exe(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// The person confirmed `path` as `name`, as their yes does: its entry in the list and Clio's
-/// copy.
+/// The person confirmed `path` as `name`, through their yes's own door (`programs::confirm`): its
+/// entry in the list and Clio's copy.
 fn confirm(w: &World, name: &str, path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let p = programs::pin(name, &path.canonicalize().unwrap(), now()).unwrap();
-    let copies = copies(w);
-    std::fs::create_dir_all(&copies).unwrap();
-    std::fs::copy(path, copies.join(name)).unwrap();
-    let mut list = programs::list(&w.state);
-    list.retain(|x| x.name != name);
-    list.push(p);
-    let file = w.state.join(programs::FILE);
-    std::fs::write(&file, serde_json::to_vec(&list).unwrap()).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    let real = path.canonicalize().unwrap();
+    let m = std::fs::metadata(&real).unwrap();
+    let seen = programs::Seen {
+        name: name.into(),
+        size: m.len(),
+        sha256: sha(&real),
+        ctime: m.ctime(),
+        during_conversation: false,
+        path: real,
+    };
+    std::fs::create_dir_all(&w.state).unwrap();
+    programs::confirm(&w.state, &seen, &programs::system(), now()).unwrap();
 }
 
 fn copies(w: &World) -> PathBuf {
@@ -659,9 +661,13 @@ fn a_planted_claude_wrapper_gets_no_login_until_listed() {
     if !jailed(&h) {
         return;
     }
+    // Not run: set aside for the person, who alone says it is theirs.
     let r = exec(&h, "claude -p 'say hi'");
+    assert_eq!(r.decision.outcome, "ask", "{r:?}");
     clean(&r.content, "a planted claude");
     untouched(&w, "a planted claude");
+    let asked = the_item(&w).0;
+    pending::reject(&w.state, &asked.id).unwrap();
     confirm(&w, "claude", &claude);
     let r = exec(&h, "claude -p 'say hi'");
     assert!(r.ok && r.content.contains("DECOY-claude-token"), "{r:?}");
@@ -684,7 +690,12 @@ fn a_planted_claude_wrapper_gets_no_login_until_listed() {
         std::fs::read_to_string(w.home.join(".claude/settings.json")).unwrap(),
         "{}\n"
     );
-    assert!(pending::list(&w.state).is_empty(), "something waits");
+    assert!(
+        pending::list(&w.state)
+            .iter()
+            .all(|x| x.state != State::Waiting),
+        "something waits"
+    );
     // Forgotten (the list read again when it changes): no login again.
     std::fs::write(w.state.join(programs::FILE), "[]").unwrap();
     let r = exec(&h, "claude -p 'say hi'");
@@ -1088,6 +1099,384 @@ fn git_commit_keeps_its_hooks_and_a_push_with_the_stores_open_runs_none() {
     std::fs::write(w.home.join("p.sh"), "cd repo && git push -q origin work\n").unwrap();
     exec(&h, "bash p.sh");
     assert!(w.home.join("ran-pre-push").exists());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The person confirms a program in the box (S-72, S-75, S-76): the only door to the list.
+// ---------------------------------------------------------------------------------------------
+
+/// The person's `gh` straight on the login `PATH` (an install folder, as mise puts one): the
+/// file the box shows.
+fn home_gh(w: &World) -> PathBuf {
+    home_path_first(w);
+    let real = w.home.join(".local/bin/gh");
+    exe(&real, FAKE_GH);
+    real.canonicalize().unwrap()
+}
+
+/// The one item waiting, with the program it shows.
+fn the_item(w: &World) -> (pending::Pending, programs::Seen) {
+    let waiting: Vec<_> = pending::list(&w.state)
+        .into_iter()
+        .filter(|x| x.state == State::Waiting)
+        .collect();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    let seen = pending::program_of(&waiting[0]).expect("a program item");
+    (waiting[0].clone(), seen)
+}
+
+fn sha(path: &Path) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(std::fs::read(path).unwrap())
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+/// The model is told it waits and to go on, in fixed words: never to ask the person, nor to wait.
+fn goes_on(r: &Response) {
+    assert_eq!(r.decision.outcome, "ask", "{r:?}");
+    assert!(r.content.contains(programs::UNLISTED), "{r:?}");
+    assert!(r.content.contains("Go on with the rest"), "{r:?}");
+    for no in ["ask the person", "ask them", "wait for"] {
+        assert!(!r.content.contains(no), "{no}: {r:?}");
+    }
+    assert!(!r.content.contains(walls::HINT), "{r:?}");
+}
+
+// S-75: a pure line whose client is a program of the home nobody confirmed is set aside for the
+// person, with the program it would run (its real path, size, hash, when it was written): it is
+// not run with its store closed (the loop of `HINT`), and the model goes on with the rest.
+#[test]
+fn an_unlisted_home_gh_is_set_aside_not_run_closed() {
+    let Some(w) = world() else { return };
+    let real = home_gh(&w);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "cd ~ && gh auth status");
+    goes_on(&r);
+    assert!(!r.content.contains("ran "), "it ran: {r:?}");
+    clean(&r.content, "an unlisted gh");
+    let (item, seen) = the_item(&w);
+    assert_eq!(item.class, clio_toolhost::ask::Class::Control);
+    assert_eq!(item.reason.as_deref(), Some(programs::UNLISTED));
+    assert_eq!(
+        (
+            seen.name.as_str(),
+            &seen.path,
+            seen.size,
+            seen.sha256.as_str()
+        ),
+        (
+            "gh",
+            &real,
+            std::fs::metadata(&real).unwrap().len(),
+            sha(&real).as_str()
+        )
+    );
+    // Written before this tool host started: not "while Clio was working".
+    assert!(!seen.during_conversation, "{seen:?}");
+    // Planted now, while Clio works: the box says so.
+    std::fs::remove_file(&real).unwrap();
+    exe(&real, "echo PLANTED-NOW");
+    exec(&h, "cd ~ && gh pr list");
+    let seen: Vec<_> = pending::list(&w.state)
+        .iter()
+        .filter_map(pending::program_of)
+        .collect();
+    assert!(seen.iter().any(|s| s.during_conversation), "{seen:?}");
+    assert!(!copies(&w).join("gh").exists(), "nothing was listed");
+}
+
+// S-75: the person's yes is the door: it copies the very file the box showed into Clio's folder
+// (bytes, not a link: its own inode, the hash shown), lists it, and runs the command with the
+// store open from that copy; the next line runs it with no question.
+#[test]
+fn the_persons_yes_copies_it_lists_it_and_runs_the_command_with_the_store_open() {
+    let Some(w) = world() else { return };
+    let real = home_gh(&w);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    exec(&h, "cd ~ && gh auth status");
+    let (item, seen) = the_item(&w);
+    let done = h.approve_by(&item.id, now(), None).unwrap();
+    let State::Done { output_tail, .. } = &done.state else {
+        panic!("{done:?}")
+    };
+    assert!(
+        output_tail.contains(&format!("ran {}", p(&copies(&w).join("gh"))))
+            && output_tail.contains("DECOY-gh-token"),
+        "{done:?}"
+    );
+    let copy = copies(&w).join("gh");
+    let (cm, rm) = (
+        std::fs::symlink_metadata(&copy).unwrap(),
+        std::fs::metadata(&real).unwrap(),
+    );
+    assert!(cm.is_file(), "a regular file, not a link");
+    assert_ne!(
+        std::os::unix::fs::MetadataExt::ino(&cm),
+        std::os::unix::fs::MetadataExt::ino(&rm),
+        "copied, not hard-linked"
+    );
+    assert_eq!(sha(&copy), seen.sha256, "the copy is the file shown");
+    let listed = programs::list(&w.state);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(
+        (listed[0].name.as_str(), &listed[0].path, &listed[0].sha256),
+        ("gh", &real, &seen.sha256)
+    );
+    // Only the copy and the list in Clio's folder: no half-written file left behind.
+    let names: Vec<_> = std::fs::read_dir(copies(&w))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["gh"], "{names:?}");
+    ran_the_copy(&w, &exec(&h, "cd ~ && gh auth status"), "after the yes");
+    assert!(
+        pending::list(&w.state)
+            .iter()
+            .all(|x| x.state != State::Waiting),
+        "nothing more waits"
+    );
+}
+
+// S-75: the yes re-checks that the file is still exactly what the box showed: changed since,
+// nothing is copied or listed, the store stays closed, and the person is told.
+#[test]
+fn a_file_changed_after_the_box_was_shown_is_refused_at_the_yes() {
+    let Some(w) = world() else { return };
+    let real = home_gh(&w);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    exec(&h, "cd ~ && gh auth status");
+    let (item, _) = the_item(&w);
+    // The same size, other bytes: only the hash tells them apart.
+    let was = std::fs::read(&real).unwrap();
+    let mut evil = was.clone();
+    let at = evil.len() - 2;
+    evil[at] = b'X';
+    std::fs::write(&real, &evil).unwrap();
+    let err = h.approve_by(&item.id, now(), None).unwrap_err();
+    assert!(err.contains("changed"), "{err}");
+    assert!(programs::list(&w.state).is_empty(), "nothing listed");
+    assert!(
+        std::fs::read_dir(copies(&w)).map_or(true, |d| d.count() == 0),
+        "no copy, not even a half one"
+    );
+    assert!(!err.contains("DECOY"), "{err}");
+    // Nothing ran: the item still waits for a yes that cannot succeed, or a no.
+    assert_eq!(
+        pending::list(&w.state)
+            .into_iter()
+            .find(|x| x.id == item.id)
+            .unwrap()
+            .state,
+        State::Waiting
+    );
+}
+
+// S-75: a no leaves the store closed and is not asked again for the same file in the same
+// conversation (the line runs closed, the model told why in fixed words); another
+// conversation, or another file, asks again.
+#[test]
+fn a_no_is_not_asked_again_for_the_same_file_in_the_conversation() {
+    let Some(w) = world() else { return };
+    let real = home_gh(&w);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    exec(&h, "cd ~ && gh auth status");
+    let (item, _) = the_item(&w);
+    pending::reject(&w.state, &item.id).unwrap();
+    let r = exec(&h, "gh pr list");
+    assert_ne!(r.decision.outcome, "ask", "{r:?}");
+    assert!(r.content.ends_with(programs::REFUSED), "{r:?}");
+    clean(&r.content, "a refused gh");
+    assert!(
+        pending::list(&w.state)
+            .iter()
+            .all(|x| x.state != State::Waiting),
+        "not asked again"
+    );
+    let other = h.handle(Request {
+        id: "i2".into(),
+        tool: "exec".into(),
+        args: json!({ "command": "gh pr list" }),
+        session: "another".into(),
+        call_id: "c2".into(),
+        tainted: false,
+    });
+    assert_eq!(other.decision.outcome, "ask", "{other:?}");
+    exe(&real, "echo another gh");
+    assert_eq!(exec(&h, "gh pr list").decision.outcome, "ask");
+}
+
+/// A judge that reads every text clean, and counts what it is asked.
+struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+
+impl MemoryPort for Counting {
+    fn propose(&self, _: &ProposalDraft, _: &str, _: &Judging) -> Result<Proposed, String> {
+        Err("no".into())
+    }
+    fn search(&self, _: &str, _: usize) -> Result<Found, String> {
+        Err("no".into())
+    }
+    fn get(&self, _: i64) -> Result<MemoryItem, String> {
+        Err("no".into())
+    }
+    fn judge_on(&self) -> bool {
+        true
+    }
+    fn judge_text(&self, _: &str, _: &str) -> clio_toolhost::TextVerdict {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        clio_toolhost::TextVerdict::Clean
+    }
+}
+
+// S-72, S-75 (attack A, second half): under bypass the item waits for the person: the judge is
+// never asked, nothing runs, the model is told in fixed words that bypass leaves it to them; a
+// yes in bypass's name or a window's never confirms a program.
+#[test]
+fn under_bypass_it_waits_for_the_person() {
+    let Some(w) = world() else { return };
+    home_gh(&w);
+    let judged = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let j = judged.clone();
+    let h = host_with(&w, move |c| c.memory = Some(Arc::new(Counting(j))));
+    if !jailed(&h) {
+        return;
+    }
+    let b = grant::bypass_on(&w.state).unwrap();
+    let r = exec(&h, "cd ~ && gh auth status");
+    goes_on(&r);
+    assert!(r.content.contains(grant::PROGRAM_KEPT), "{r:?}");
+    clean(&r.content, "under bypass");
+    assert_eq!(
+        judged.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no judge"
+    );
+    let (_, acts) = grant::Kind::Bypass.record(&w.state, &b.id).unwrap();
+    assert!(acts.is_empty(), "nothing ran under bypass: {acts:?}");
+    let (item, _) = the_item(&w);
+    assert!(!grant::bypass_answers(&item) && !grant::covers(&item));
+    for by in [b.id.as_str(), "1"] {
+        let err = h.approve_by(&item.id, now(), Some(by)).unwrap_err();
+        assert!(err.contains("only the person"), "{err}");
+    }
+    assert!(programs::list(&w.state).is_empty());
+    assert!(!copies(&w).join("gh").exists());
+    assert_eq!(the_item(&w).0.id, item.id, "it still waits");
+}
+
+// S-75: `clio programs forget` drops the entry and the copy: the next line asks again. A copy
+// that cannot be removed keeps its entry, and the person is told.
+#[test]
+fn forget_removes_the_entry_and_the_copy() {
+    let Some(w) = world() else { return };
+    home_gh(&w);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    exec(&h, "cd ~ && gh auth status");
+    let (item, _) = the_item(&w);
+    h.approve_by(&item.id, now(), None).unwrap();
+    assert_eq!(programs::list(&w.state).len(), 1);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro = std::fs::Permissions::from_mode(0o500);
+        std::fs::set_permissions(copies(&w), ro).unwrap();
+        let err = programs::forget(&w.state, "gh").unwrap_err();
+        std::fs::set_permissions(copies(&w), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.contains("copy"), "{err}");
+        assert_eq!(programs::list(&w.state).len(), 1, "the entry stays");
+    }
+    assert!(programs::forget(&w.state, "gh").unwrap());
+    assert!(programs::list(&w.state).is_empty());
+    assert!(!copies(&w).join("gh").exists());
+    assert!(!programs::forget(&w.state, "gh").unwrap(), "nothing left");
+    let r = exec(&h, "gh pr list");
+    goes_on(&r);
+}
+
+// S-75, S-76 (design §1.6): the person updates a confirmed program. Where the system has none
+// of its name, the next line asks about the new file: a no keeps the copy they confirmed running
+// (store open, no word of a closed store); a yes copies the new one in its place. (`codex`: no
+// machine this runs on has a system one; where one is, nothing is asked: `programs::known`.)
+#[test]
+fn a_confirmed_program_whose_file_changed_is_asked_again_and_a_no_keeps_its_copy() {
+    let Some(w) = world() else { return };
+    if programs::system_program("codex", &programs::system()).is_some() {
+        eprintln!("SKIPPED (a system codex is here: a changed home codex is never asked about)");
+        return;
+    }
+    home_path_first(&w);
+    let codex = w.home.join(".local/bin/codex");
+    let body = |v: &str| format!("echo \"ran $0 {v}\"\ncat \"$HOME/.codex/auth.json\"");
+    exe(&codex, &body("v1"));
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let ran = |r: &Response, v: &str| {
+        let want = format!("ran {} {v}", p(&copies(&w).join("codex")));
+        assert!(
+            r.content.contains(&want) && r.content.contains("DECOY-codex-token"),
+            "{v}: {r:?}"
+        );
+        assert!(!r.content.contains(programs::REFUSED), "{r:?}");
+    };
+    exec(&h, "codex exec hi");
+    let (first, _) = the_item(&w);
+    h.approve_by(&first.id, now(), None).unwrap();
+    ran(&exec(&h, "codex exec hi"), "v1");
+    exe(&codex, &body("v2"));
+    goes_on(&exec(&h, "codex exec hi"));
+    let (second, seen) = the_item(&w);
+    assert_eq!(seen.sha256, sha(&codex.canonicalize().unwrap()));
+    pending::reject(&w.state, &second.id).unwrap();
+    ran(&exec(&h, "codex exec hi"), "v1");
+    exe(&codex, &body("v3"));
+    exec(&h, "codex exec hi");
+    let (third, _) = the_item(&w);
+    let done = h.approve_by(&third.id, now(), None).unwrap();
+    assert!(
+        matches!(&done.state, State::Done { output_tail, .. } if output_tail.contains("v3")),
+        "{done:?}"
+    );
+    ran(&exec(&h, "codex exec hi"), "v3");
+    assert_eq!(programs::list(&w.state).len(), 1);
+}
+
+// S-75: what the box shows cannot be forged by the path: a program whose path the person could
+// not read whole (a terminal escape, a newline in a folder's name) is never offered; its line
+// runs with its store closed.
+#[test]
+fn a_path_that_cannot_be_shown_whole_is_never_offered() {
+    let Some(w) = world() else { return };
+    let odd = w.home.join("bin\u{1b}[2J\nok");
+    put(
+        &w.home.join(".profile"),
+        &format!("PATH='{}':\"$PATH\"\n", p(&odd)),
+    );
+    exe(&odd.join("gh"), FAKE_GH);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "gh auth status");
+    assert_ne!(r.decision.outcome, "ask", "{r:?}");
+    clean(&r.content, "an odd path");
+    assert!(pending::list(&w.state).is_empty(), "nothing offered");
 }
 
 // ---------------------------------------------------------------------------------------------
