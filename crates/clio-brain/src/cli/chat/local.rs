@@ -549,9 +549,11 @@ impl SessionSource for LocalSource {
         };
         let refresh = s.refresh().ok();
         let presentation = s.pre.presenting();
+        let capped = !s.round && cap_kept(*locked(&s.last_stop));
         Ok(Opened {
             host,
             presentation,
+            capped,
             id: s.pi.session_id.clone(),
             workspace: work.display().to_string(),
             history,

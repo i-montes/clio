@@ -68,6 +68,9 @@ pub const MANAGE_TURN: &str = "turn started by what Clio did: she goes on with y
 pub const MAX_AUTO_TURNS: u8 = 6;
 /// The note when she stops.
 pub const MANAGE_STOPPED: &str = "Clio stopped going on by herself after 6 turns in a row without a message from you: say how to go on";
+/// What the chat says, once, when a cap stopped the last turn and what Clio did or the person's
+/// answers would have started a turn: none starts (S-47).
+pub const ACTS_HELD: &str = "a cap stopped Clio's last turn: what came of her acts and your answers goes to her with your next message";
 /// The note of the turn that sums up a permission window that ended.
 pub const GRANT_TURN: &str =
     "turn started by the end of your permission window: Clio sums up what she did without asking";
@@ -82,7 +85,6 @@ pub const GRANT_TURN: &str =
 pub fn deliver(app: &mut App) -> Vec<Cmd> {
     let a = &app.chat.approvals;
     if !(a.answered || a.summary || a.acted)
-        || app.chat.onward.capped
         || app.screen != Screen::Chat
         || chat_waits(app)
         || app.chat.failed.is_some()
@@ -91,6 +93,14 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
         || app.modal.is_some()
         || app.notice.is_some()
     {
+        return vec![];
+    }
+    // Where a turn would start: after a cap none does, and the chat says so once.
+    if app.chat.onward.capped {
+        if (a.answered || a.acted) && !app.chat.onward.held_said {
+            app.chat.onward.held_said = true;
+            app.chat.items.push(Item::Note(ACTS_HELD.into()));
+        }
         return vec![];
     }
     let note = if a.summary {

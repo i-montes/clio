@@ -33,6 +33,7 @@ pub(super) fn opened(id: &str, history: Vec<Value>) -> Box<ChatInfo> {
         presentation: false,
         notes: vec![],
         subagents: vec![],
+        capped: false,
     })
 }
 

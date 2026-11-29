@@ -140,6 +140,9 @@ pub struct Opened {
     pub presentation: bool,
     /// Quiet notes for the chat (the session file changed after it was closed).
     pub notes: Vec<String>,
+    /// A cap's stop is kept from its last turn (`stopped.json`): the chat starts no turn by itself
+    /// until the person writes.
+    pub capped: bool,
 }
 
 /// An open session. Every method may be called from any thread: `steer` comes while another

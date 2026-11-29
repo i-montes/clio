@@ -417,6 +417,8 @@ pub struct ChatInfo {
     pub notes: Vec<String>,
     /// The subagents of its run so far (`subagent.json` each, oldest first), for `/subagents`.
     pub subagents: Vec<serde_json::Value>,
+    /// A cap's stop is kept from before it was opened (`Onward::capped`).
+    pub capped: bool,
 }
 
 impl From<&Opened> for ChatInfo {
@@ -429,6 +431,7 @@ impl From<&Opened> for ChatInfo {
             presentation: o.presentation,
             notes: o.notes.clone(),
             subagents: vec![],
+            capped: o.capped,
         }
     }
 }
@@ -1396,6 +1399,8 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     app.chat
                         .opened(info.id, info.workspace, history, info.refresh, app.now_ms);
                     app.chat.subagents.past = info.subagents;
+                    // A cap's stop kept from before: nothing starts by itself until they write.
+                    app.chat.onward.capped = info.capped;
                     app.chat
                         .items
                         .extend(info.notes.into_iter().map(super::chat::Item::Note));

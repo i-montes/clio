@@ -413,8 +413,9 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
   written last, the note's (`identity-renewed`) first: a cut before them only runs the seed again,
   which touches nothing but exact shipped texts.
 - **After the final review (2026-11-29).** The question rule counts a question mark anywhere in
-  the model's prose, as above. A message of the person's that is a stop (a short fixed list in
-  English and Spanish, the whole message or its first words) arms no onward turn for its turn, and
+  the model's prose, as above. A message of the person's that is a stop (a short fixed list of
+  phrases in English and Spanish: the whole message, or a listed word followed at once by a
+  punctuation mark; never a word that opens a request, such as "para que…") arms no onward turn for its turn, and
   `ONWARD_ASK`, `ONWARD_REPEATS_ASK` and the steering rule of `@20` and `@31` say to rewrite or
   close the checklist first when the person stops or changes the task. While a cap's stop is kept
   (a cap stopped the turn and the person has not written since), Clio starts no turn by herself,

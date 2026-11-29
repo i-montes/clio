@@ -2164,6 +2164,7 @@ mod tests {
                 presentation,
                 notes: vec![],
                 subagents: vec![],
+                capped: false,
             };
             update(
                 app,
@@ -2851,6 +2852,7 @@ mod tests {
             presentation: true,
             notes: vec![],
             subagents: vec![],
+            capped: false,
         };
         let (app, cmds) = update(
             app,

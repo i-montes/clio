@@ -42,6 +42,8 @@ pub struct Onward {
     /// A cap stopped a turn since the person's last message (not the anti-loop: `Stop::Repeats`
     /// keeps its own turn): Clio starts no turn by herself until they write (S-47).
     pub capped: bool,
+    /// While `capped`, the chat said that what Clio did waits for the person (`ACTS_HELD`).
+    pub held_said: bool,
 }
 
 impl Onward {
@@ -55,24 +57,49 @@ impl Onward {
     }
 }
 
-/// A message of the person's that stops the task: the whole of it (trimmed, lower-cased, its
-/// punctuation dropped) is one of these words, or begins with one and then a space or a comma.
-/// Short by design: any other wording is left to the model, told to rewrite or close its list.
+/// A message of the person's that stops the task: trimmed and lower-cased, with the punctuation
+/// at its ends dropped, it is exactly one of these phrases, or it begins with one followed at once
+/// by a punctuation mark ("para, no sigas", "stop. wait"). A listed word that opens a request
+/// ("para que funcione…", "wait for the build…") is a task, not a stop: the onward request and the
+/// prompt tell the model to rewrite or close its list when the person changed the task.
 pub fn stops(text: &str) -> bool {
-    const STOPS: [&str; 16] = [
-        "stop", "stop it", "wait", "cancel", "halt", "enough", "para", "para ya", "detente",
-        "alto", "espera", "cancela", "basta", "ya no", "déjalo", "dejalo",
+    const STOPS: [&str; 24] = [
+        "stop",
+        "stop it",
+        "stop please",
+        "please stop",
+        "wait",
+        "wait a moment",
+        "hold on",
+        "cancel",
+        "halt",
+        "enough",
+        "para",
+        "para ya",
+        "para por favor",
+        "detente",
+        "detente por favor",
+        "alto",
+        "espera",
+        "espera un momento",
+        "un momento",
+        "cancela",
+        "basta",
+        "ya no",
+        "déjalo",
+        "dejalo",
     ];
-    // Punctuation becomes a space, so "¡Para, eso no!" reads "para eso no".
-    let words = text
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect::<String>();
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    const MARKS: [char; 6] = [',', '.', '!', ';', ':', '…'];
+    let text = text.trim().to_lowercase();
+    let text = text.trim_start_matches(|c: char| c == '¡' || c.is_whitespace());
+    let whole = text
+        .trim_end_matches(|c: char| MARKS.contains(&c) || c.is_whitespace())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     STOPS
         .iter()
-        .any(|w| words == *w || words.strip_prefix(w).is_some_and(|r| r.starts_with(' ')))
+        .any(|w| whole == *w || text.strip_prefix(w).is_some_and(|r| r.starts_with(MARKS)))
 }
 
 /// A turn settled with `s`: arms an onward turn when it was not aborted, did not fail at the
@@ -236,6 +263,7 @@ mod tests {
     use crossterm::event::KeyCode;
 
     use super::super::app::{App, Bg, Cmd, Input};
+    use super::super::approvals::ACTS_HELD;
     use super::super::tests::{ch, key};
     use super::super::tests_ask::{OPTIONS, secrets, select};
     use super::super::tests_review::idle;
@@ -630,43 +658,70 @@ mod tests {
         }
     }
 
-    // S-55: a message of the person's that is a stop, the whole of it or its first words, in
-    // English or Spanish; anything else is not.
+    // S-55: a stop is the whole message, one of the listed phrases (capitals, the punctuation at
+    // its ends and spaces aside), or a listed word followed at once by a punctuation mark; never a
+    // word that opens a request ("para que…", "wait for…"): those are tasks.
     #[test]
     fn the_stop_words() {
         for text in [
-            "para",
-            "Para.",
-            "¡Para!",
-            "STOP",
+            "stop",
             "stop it",
+            "stop please",
+            "please stop",
             "wait",
-            "Wait, not that",
+            "wait a moment",
+            "hold on",
             "cancel",
             "halt",
-            "enough!",
+            "enough",
+            "para",
             "para ya",
+            "para por favor",
             "detente",
+            "detente por favor",
             "alto",
-            "espera, eso no",
+            "espera",
+            "espera un momento",
+            "un momento",
             "cancela",
             "basta",
             "ya no",
             "déjalo",
             "dejalo",
-            "Stop, leave it",
-            "  para  ",
         ] {
             assert!(stops(text), "{text:?}");
         }
         for text in [
+            "Para.",
+            "¡Para!",
+            "STOP",
+            "  para  ",
+            "enough!",
+            "Hold on…",
+            "para, no sigas",
+            "stop. wait",
+            "Wait, not that",
+            "espera, eso no",
+            "Stop, leave it",
+            "¡Para, eso no!",
+            "basta; luego seguimos",
+        ] {
+            assert!(stops(text), "{text:?}");
+        }
+        for text in [
+            "para que funcione el login, cambia X",
+            "Para el informe usa la tabla",
+            "alto rendimiento es la meta",
+            "espera a que termine y luego sigue",
+            "wait for the build and then deploy",
+            "cancel the old job and start a new one",
+            "stop the server and run the tests",
             "go on",
             "stopwatch the build",
-            "waiting for CI is fine",
             "paralelo",
             "esperanza",
-            "altogether",
             "do not stop",
+            "stop?",
             "",
             "ya",
         ] {
@@ -765,7 +820,7 @@ mod tests {
             ),
         ] {
             let mut inputs = news;
-            inputs.extend([tick(), found(0), tick()]);
+            inputs.extend([tick(), found(0), tick(), tick()]);
             let (a, cmds) = feed(a, inputs);
             assert!(self_started(&cmds).is_empty(), "{why}: {cmds:?}");
             assert!(!a.chat.running, "{why}");
@@ -773,6 +828,10 @@ mod tests {
                 !notes(&a).iter().any(|n| n.starts_with("turn started by")),
                 "{why}"
             );
+            // Said once, in fixed words, where a turn would have started (a window's summary goes
+            // after the person's message's turn: nothing to say of it now).
+            let held = notes(&a).iter().filter(|n| *n == ACTS_HELD).count();
+            assert_eq!(held, usize::from(why != "a window ended"), "{why}");
             let (a, cmds) = writes(a, "go on");
             assert_eq!(
                 cmds,
@@ -819,6 +878,45 @@ mod tests {
         assert!(
             !cmds.iter().any(|c| matches!(c, Cmd::HoldFindings { .. })),
             "{cmds:?}"
+        );
+    }
+
+    // S-47: a chat opened while a cap's stop is kept from before (`stopped.json`) knows it: what
+    // Clio did and a review's findings start no turn, no note says one started, and each is said
+    // once, in fixed words, to wait for the person's next message, which goes alone.
+    #[test]
+    fn a_chat_opened_with_a_kept_cap_starts_nothing_and_says_so_once() {
+        use super::super::chat::Chat;
+        let mut a = super::super::tests_gallery::pi(true);
+        a.chat = Chat::opening(1, 0);
+        a.now_ms = 10 * 3_600_000;
+        let mut info = super::super::tests_continuous::opened("sid", vec![]);
+        info.capped = true;
+        let open = Input::Bg(Bg::ChatOpened {
+            seq: 1,
+            result: Ok(info),
+        });
+        let (a, _) = feed(a, vec![open, tick(), found(0)]);
+        let acted = || Input::Bg(Bg::Acted(vec!["Clio did this by herself: x".into()]));
+        let (mut a, cmds) = feed(a, vec![acted(), tick(), found(0), tick(), acted(), tick()]);
+        assert!(self_started(&cmds).is_empty(), "{cmds:?}");
+        a.chat.review.running = Some(a.now_ms);
+        let (a, cmds) = feed(a, vec![reviewed(FAILS, None), tick(), tick()]);
+        assert!(self_started(&cmds).is_empty(), "{cmds:?}");
+        let held = |n: &str| notes(&a).iter().filter(|m| *m == n).count();
+        assert_eq!(held(ACTS_HELD), 1);
+        assert_eq!(held(super::super::review::REVIEW_HELD), 1);
+        assert!(
+            !notes(&a).iter().any(|n| n.starts_with("turn started by")),
+            "{:?}",
+            notes(&a)
+        );
+        let (_, cmds) = writes(a, "go on");
+        assert_eq!(
+            cmds,
+            vec![Cmd::ChatSend {
+                text: "go on".into()
+            }]
         );
     }
 
