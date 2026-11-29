@@ -143,3 +143,24 @@ jobs:
         working-directory: adapters/pi
       - run: npm run check
         working-directory: adapters/pi
+
+  # S-42 and S-70: the same for the MCP bridge, the program that holds every remote server's
+  # token: its SDK only from the lockfile, without install scripts, audited, and its own tests.
+  bridge-lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The bridge needs Node 22.21 or newer.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - run: npm ci --ignore-scripts
+        working-directory: mcp/bridge
+      - run: |
+          npm install --package-lock-only --ignore-scripts
+          git diff --exit-code -- package-lock.json
+        working-directory: mcp/bridge
+      - run: npm audit --audit-level=high
+        working-directory: mcp/bridge
+      - run: node --test test/*.test.mjs
+        working-directory: mcp/bridge

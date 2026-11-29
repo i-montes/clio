@@ -61,7 +61,8 @@ jobs:
           else
             echo "::warning::bwrap or user namespaces are NOT available on this runner: the jail tests are skipped, not verified here"
           fi
-      # Real-Pi tests (attacks 38 to 49) are mandatory: Node 22.19+ and Pi from the lockfile, without install scripts (S-42).
+      # Real-Pi tests (attacks 38 to 49) and the MCP bridge's tests are mandatory: Node 22.21+, Pi
+      # and the bridge's SDK from their lockfiles, without install scripts (S-42).
       - name: Node and Pi for the real-Pi tests
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -70,6 +71,7 @@ jobs:
         working-directory: adapters/pi
         run: |
           npm ci --ignore-scripts
+          (cd ../../mcp/bridge && npm ci --ignore-scripts)
           echo "CLIO_REQUIRE_PI=1" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
