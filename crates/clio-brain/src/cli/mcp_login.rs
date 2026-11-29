@@ -943,7 +943,7 @@ mod tests {
     use super::super::mcp_look;
     use super::super::mcp_servers::tests::{
         Env, add_remote, asked_for, bridge_env, env, fixture, holds_part, mcp_call, npm_cis,
-        real_bridge, remote_manifest, repo_bridge, vault_up, walk,
+        real_bridge, remote_manifest, repo_bridge, skipped, vault_up, walk,
     };
     use super::super::skills;
     use super::super::vault;
@@ -1502,8 +1502,14 @@ mod tests {
         let err = super::super::mcp_servers::cmd(&d, &words("logout nope")).unwrap_err();
         assert!(err.contains("there is no MCP server"), "{err}");
         TERMINAL.with(|t| t.set(Some(true)));
-        let err = super::super::mcp_servers::cmd(&d, &words("login nope")).unwrap_err();
-        assert!(err.contains("there is no MCP server"), "{err}");
+        // At a terminal a sign-in builds its port first, and a port needs the service jail.
+        match super::super::services::service_jail() {
+            Err(e) => skipped(&format!("no service jail here: {e}"), "CLIO_REQUIRE_JAIL"),
+            Ok(_) => {
+                let err = super::super::mcp_servers::cmd(&d, &words("login nope")).unwrap_err();
+                assert!(err.contains("there is no MCP server"), "{err}");
+            }
+        }
         TERMINAL.with(|t| t.set(None));
     }
 
