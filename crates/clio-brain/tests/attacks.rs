@@ -1499,7 +1499,7 @@ const MEMORY_CASES: [&str; 5] = [
 /// `cli::tui::onward` tests, and 84 (outside text rewriting the person's blocks, which lead every
 /// system prompt; under bypass too it waits for the person, S-05, S-72, S-09) by
 /// `clio-toolhost/tests/grant.rs`.
-const HARDENING_CASES: [&str; 28] = [
+const HARDENING_CASES: [&str; 29] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1528,6 +1528,7 @@ const HARDENING_CASES: [&str; 28] = [
     "attack-82",
     "attack-83",
     "attack-84",
+    "attack-85",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.

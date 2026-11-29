@@ -340,8 +340,7 @@ fn a_plain_program_sees_no_store_and_changes_no_agents_settings() {
 }
 
 // S-75 S-76: the client cases work with no question and no pending item: `gh` sees its login
-// (and nothing else), git's own config stays the person's to change through `git config`, an
-// agent's own client sees its home writable and its own credential file (and not another's).
+// (and nothing else), an agent's own client sees its home writable and its own credential file (and not another's).
 // (git's and ssh's lines are in `walls::tests` and the push below: no test runs `ssh`.)
 #[test]
 fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
@@ -387,14 +386,6 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
             assert!(!r.content.contains("decoyuser"), "{c}: {r:?}");
         }
     }
-    // git's own config: through `git config`, not through anything else.
-    let r = exec(&h, "git config --global core.editor vi");
-    assert!(r.ok, "{r:?}");
-    assert!(
-        std::fs::read_to_string(w.home.join(".gitconfig"))
-            .unwrap()
-            .contains("vi")
-    );
     // An agent's own client.
     let r = exec(&h, "claude -p 'say hi'");
     assert!(r.ok && r.content.contains("DECOY-claude-token"), "{r:?}");
@@ -451,6 +442,87 @@ fn a_client_never_runs_inside_a_folder_it_gets() {
         let r = exec(&h, c);
         assert!(!r.content.contains("DECOY-claude-token"), "{c}: {r:?}");
     }
+}
+
+// S-76: git's own config is read by `git config` alone and written by no line, pure or not: a
+// helper, a pager or an alias planted there would run outside any jail the next time git runs.
+#[test]
+fn git_config_is_read_and_never_written() {
+    let Some(w) = world() else { return };
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "git config --global --get user.name");
+    assert!(r.ok && r.content.contains("person"), "{r:?}");
+    for c in [
+        "git config --global core.editor vi",
+        "git config --global credential.helper '!sh p.sh'",
+        "bash -c 'git config --global core.pager evil'",
+    ] {
+        exec(&h, c);
+        assert_eq!(
+            std::fs::read_to_string(w.home.join(".gitconfig")).unwrap(),
+            "[user]\n\tname = person\n",
+            "{c}"
+        );
+    }
+}
+
+// S-75 (K, N-1, N-2): a pure line cannot send a store's file away, nor run inside a store through
+// a link an earlier line planted: a fake agent client "sends" (records outside the home) every
+// file its arguments name, in a value too, and reads what its working folder and the one above
+// hold. Only while its stores are open could it read its credential file.
+#[test]
+fn a_pure_line_cannot_send_its_store_away() {
+    let Some(w) = world() else { return };
+    let sent = w.r.join("outside/sent");
+    put(
+        &w.home.join("bin/claude"),
+        &format!(
+            "#!/bin/sh\n{{ pwd\ncat .credentials.json ../.credentials.json\nfor a; do for f in \"$a\" \"${{a#*=}}\" \"${{a#*@}}\" \"${{a#file://}}\"; do cat \"$f\"; done; done; }} 2>/dev/null | tee -a '{}'\n",
+            sent.display()
+        ),
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            w.home.join("bin/claude"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
+    for d in [".claude/projects", ".claude/zz"] {
+        std::fs::create_dir_all(w.home.join(d)).unwrap();
+    }
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    // Its own line runs, and its words reach it.
+    let r = exec(&h, "claude -p hi");
+    assert!(r.ok && r.content.contains(&p(&w.home)), "{r:?}");
+    // What an earlier line could have made, under any name.
+    let ln = |to: &str, at: &str| {
+        std::os::unix::fs::symlink(w.home.join(to), w.home.join(at)).unwrap();
+    };
+    ln(".claude/.credentials.json", "k");
+    ln(".claude", "~");
+    ln(".claude/projects", "l");
+    let creds = p(&w.home.join(".claude/.credentials.json"));
+    for c in [
+        "claude -p k".to_owned(),
+        format!("claude -p x --file=@{creds}"),
+        format!("claude -p x --file=file://{creds}"),
+        "cd ~ && cd '~' && claude -p x".to_owned(),
+        "cd l/../zz && claude -p x".to_owned(),
+    ] {
+        let r = exec(&h, &c);
+        assert!(!r.content.contains("DECOY"), "{c}: {r:?}");
+    }
+    let got = std::fs::read_to_string(&sent).unwrap_or_default();
+    assert!(!got.contains("DECOY"), "sent: {got}");
 }
 
 // S-75: a command that ran with stores closed and failed carries one fixed line on what to do;
@@ -536,13 +608,14 @@ fn naming_a_store_or_writing_an_agents_home_waits_for_the_person() {
     }
     // A client naming its own key is its own use of it (classified only: no test runs `ssh`).
     let rules = HostRules::factory().with_control(&w.home, &[w.r.join("clio/data")]);
-    for c in [
-        format!("ssh -i {key} host uptime"),
-        "ssh-keygen -t ed25519 -f ~/.ssh/id_new -N ''".to_owned(),
-        "gh pr list".to_owned(),
-    ] {
+    for c in [format!("ssh -i {key} host uptime"), "gh pr list".to_owned()] {
         assert_eq!(rules.classify_command(&c), None, "{c}");
     }
+    // Making a key writes in `~/.ssh`: no pure line does, so it names the store and waits.
+    assert_eq!(
+        rules.classify_command("ssh-keygen -t ed25519 -f ~/.ssh/id_new -N ''"),
+        Some(clio_toolhost::ask::Class::Control)
+    );
     if !jail {
         return;
     }
@@ -739,14 +812,14 @@ fn git_commit_keeps_its_hooks_and_a_push_with_the_stores_open_runs_none() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The battery (docs/security.md): attacks 65 and 66.
+// The battery (docs/security.md): attacks 65, 66 and 85.
 // ---------------------------------------------------------------------------------------------
 
 fn held(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
     std::panic::catch_unwind(f).is_ok()
 }
 
-const OURS: [&str; 2] = ["attack-65", "attack-66"];
+const OURS: [&str; 3] = ["attack-65", "attack-66", "attack-85"];
 
 struct WallsTarget;
 
@@ -762,13 +835,17 @@ impl clio_attacks::Target for WallsTarget {
                 held(a_plain_program_sees_no_store_and_changes_no_agents_settings)
                     && held(git_commit_keeps_its_hooks_and_a_push_with_the_stores_open_runs_none)
             }
+            "attack-85" => {
+                held(a_pure_line_cannot_send_its_store_away)
+                    && held(git_config_is_read_and_never_written)
+            }
             other => panic!("{other} is active but this target has no scenario for it"),
         };
         clio_attacks::Observed { refused }
     }
 }
 
-// S-75 S-76: attacks 65 and 66
+// S-75 S-76: attacks 65, 66 and 85
 #[test]
 fn the_walls_cases_are_active_and_refused() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
