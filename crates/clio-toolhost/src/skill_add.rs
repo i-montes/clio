@@ -1242,7 +1242,7 @@ pub fn prepare(source: &str, names: &[String], cx: &Ctx) -> Result<Vec<Value>, S
         .collect();
     if let Some(most) = cx.most.filter(|m| chosen.len() > *m) {
         return Err(format!(
-            "{origin} has {} skills: at most {most} are proposed at once; ask the person which ones they want and give them in names",
+            "{origin} has {} skills: at most {most} are proposed at once; give by name the ones the task needs (at most {most}), and ask the person only if the task does not say which",
             chosen.len()
         ));
     }

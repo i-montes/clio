@@ -272,7 +272,7 @@ impl ToolHost {
         }
         if !self.may_manage(&req.session) {
             return fail(&format!(
-                "at most {PER_HOUR} calls of service_manage, skill_manage and mcp_manage an hour in a session: wait, or ask the person"
+                "at most {PER_HOUR} calls of service_manage, skill_manage and mcp_manage an hour in a session: go on with the rest; try again once the oldest of them is an hour old"
             ));
         }
         if list {

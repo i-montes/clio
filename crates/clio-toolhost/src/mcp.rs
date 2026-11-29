@@ -1868,7 +1868,7 @@ impl ToolHost {
                 Ok(())
             } else {
                 Err(format!(
-                    "at most {PROPOSALS_PER_HOUR} proposals an hour in a session: wait, or ask the person"
+                    "at most {PROPOSALS_PER_HOUR} proposals an hour in a session: go on with the rest; try again once the oldest of them is an hour old"
                 ))
             }
         };
@@ -2090,7 +2090,7 @@ impl ToolHost {
         let off = record(root, server)?["off"].as_str()?.to_owned();
         if off.starts_with(crate::catalog::OFF_DECLINED) {
             return Some(format!(
-                "«{server}» is off: the person declined its token. Do not ask them for it; go on without it (they add it with `clio mcp add {server}` or `clio setup` when they want it)."
+                "«{server}» is off: the person declined its token. Do not ask them for it; go on without it, and if the task cannot be done without it, say so in one line."
             ));
         }
         if !off.starts_with(crate::catalog::OFF_TOKEN) {

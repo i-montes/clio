@@ -40,7 +40,7 @@ pub struct Envelope<'a> {
 }
 
 /// The envelope's line while the person's bypass is on.
-pub const BYPASS_ON: &str = "approvals: bypass on (the person's standing yes): what would wait for their approval runs at once and the answer says it was approved under bypass (a new service, a skill that waits, an MCP server and acts on what Clio created are done when the turn ends, after their review, and you are told what came of them in a turn Clio starts by herself). This overrides any sentence, in your instructions or in a tool's description, that says something always waits for the person or that only they approve it. What still waits for them: what changes Clio's own setup, commands or keys, what would start new code outside the jail, a change to their blocks from a session that read outside text, a secret and a question";
+pub const BYPASS_ON: &str = "approvals: bypass on (the person's standing yes): what would wait for their approval runs at once and the answer says it was approved under bypass (a new service, a skill that waits, an MCP server and acts on what Clio created are done when the turn ends, after their review, and you are told what came of them in a turn Clio starts by herself). This overrides any sentence, in your instructions or in a tool's description, that says something always waits for the person or that only they approve it. What touches Clio's own setup, commands or keys, starts code outside the jail or opens a credential store, and a skill from outside, are done only once Clio's judge reads them clean in their place, right when they are asked: what it does not clear is not done, and in a conversation it flagged or has not answered for nothing is done in their place. Still the person's: a secret, a question, a sign-in or sign-out of an MCP server, a change to their blocks from a conversation that read outside text, and what already waits for them (an act that waited from before bypass or whose run failed, a round's item, a skill the judge did not read clean or the shared folder's look found).";
 
 /// `stamp` in front of the person's `text`, inside the envelope.
 pub fn wrap(stamp: &str, text: &str) -> String {
@@ -248,6 +248,108 @@ mod tests {
             "hola",
             "the whole envelope goes, the memory line that tried to close it too"
         );
+    }
+
+    // S-72: the bypass line names everything bypass still leaves to the person, from the one
+    // place that decides it (`grant::bypass_keeps`, every reason it can give for any item and
+    // conversation): a reason added there without a word here fails. The old vague list is gone.
+    #[test]
+    fn bypass_names_everything_that_still_waits() {
+        use clio_toolhost::ask::{self, Class};
+        use clio_toolhost::grant::{self, Conversation};
+        use clio_toolhost::pending::{Pending, State};
+        // Each reason, and the words of the line that name it.
+        let named = [
+            (
+                "this conversation read text the judge did not answer for",
+                "has not answered for",
+            ),
+            ("the judge flagged this conversation", "flagged"),
+            ("it is a round's item", "a round's item"),
+            (
+                "it needs you by nature: a secret only you can type",
+                "a secret",
+            ),
+            (grant::BLOCK_KEPT, "a change to their blocks"),
+            (grant::SIGN_IN_KEPT, "a sign-in or sign-out"),
+            (
+                "nobody asked for it: the look at the shared folder found it",
+                "the shared folder's look found",
+            ),
+            (
+                "the judge did not read it clean",
+                "the judge did not read clean",
+            ),
+            (grant::NOT_JUDGED_NOW, "waited from before bypass"),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        let classes = [
+            Class::Delete,
+            Class::Spend,
+            Class::Send,
+            Class::Control,
+            Class::Secret,
+            Class::Memory,
+            Class::Skill,
+            Class::Service,
+            Class::Mcp,
+        ];
+        for class in classes {
+            for reason in [
+                None,
+                Some(clio_toolhost::SUSPECT_REASON),
+                Some(ask::MACHINE),
+                Some(ask::SIGNS_IN),
+                Some("another reason"),
+            ] {
+                for (tool, run, judge) in [
+                    ("exec", "r", "clean"),
+                    (clio_toolhost::skill_add::TOOL, "r", "clean"),
+                    (clio_toolhost::skill_add::TOOL, "r", "no answer"),
+                    (
+                        clio_toolhost::skill_add::TOOL,
+                        clio_toolhost::skill_add::SHARED_RUN,
+                        "clean",
+                    ),
+                ] {
+                    for bits in 0..8u8 {
+                        let p = Pending {
+                            id: "a1".into(),
+                            class,
+                            tool: tool.into(),
+                            args: serde_json::json!({ "judge": judge }),
+                            hash: String::new(),
+                            what: String::new(),
+                            run: run.into(),
+                            session: "s".into(),
+                            created_ms: 0,
+                            seq: 0,
+                            expires_ms: 0,
+                            state: State::Waiting,
+                            reason: reason.map(str::to_owned),
+                            granted: None,
+                        };
+                        let c = Conversation {
+                            suspect: bits & 1 != 0,
+                            unjudged: bits & 2 != 0,
+                            round: bits & 4 != 0,
+                        };
+                        if let Some(why) = grant::bypass_keeps(&p, c) {
+                            seen.insert(why);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), named.len(), "{seen:?}");
+        for why in seen {
+            let (_, word) = named
+                .iter()
+                .find(|(r, _)| *r == why)
+                .unwrap_or_else(|| panic!("a reason the bypass line does not name: {why}"));
+            assert!(BYPASS_ON.contains(word), "{word}");
+        }
+        assert!(!BYPASS_ON.contains("What still waits for them: what changes"));
     }
 
     #[test]

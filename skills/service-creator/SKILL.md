@@ -7,15 +7,16 @@ description: "How to write one of Clio's services with service_write: a program 
 
 A service is a program that runs by itself on a schedule (every 15 minutes, every day at 03:00),
 on this machine, with no model in the loop. It costs no tokens and does the same thing every time.
-You write it with `service_write`; a reviewer checks it; then it always waits for the person's
-approval, because it is code that runs unattended on a machine with their real sites. Services
-exist only in a chat on the person's own machine (host mode).
+You write it with `service_write`; a reviewer checks it; then it is proposed, because it is code
+that runs unattended on a machine with their real sites: the person approves it (a permission
+window never does), or Clio registers it by herself while their bypass is on. Go on with the rest
+of the task meanwhile. Services exist only in a chat on the person's own machine (host mode).
 
 ## Service, skill or nothing?
 
 - A service: the work repeats on a clock and needs no judgement (check a site answers, rotate a
   log, back up a folder, fetch a feed and keep the new items).
-- A skill: the work needs judgement each time, or comes when the person asks. A skill is steps
+- A skill: the work needs judgement each time, or comes at no fixed time. A skill is steps
   you follow; a service is a program the timer runs.
 - Nothing: work done once. Do it now with `bash`.
 

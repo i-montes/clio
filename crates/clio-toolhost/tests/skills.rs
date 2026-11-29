@@ -1198,7 +1198,9 @@ fn too_many_skills_or_too_much_text_is_refused_before_the_judge_reads() {
     let (repo, _) = publish(&src);
     let r = add(&e, "s", json!({"source": repo, "reason": "r"}));
     assert!(
-        !r.ok && r.content.contains("21 skills: at most 20") && r.content.contains("names"),
+        !r.ok
+            && r.content.contains("21 skills: at most 20")
+            && r.content.contains("give by name the ones the task needs"),
         "{r:?}"
     );
     // Three skills of 900 KiB each: more than the judge reads in one add.

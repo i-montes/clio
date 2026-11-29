@@ -61,7 +61,7 @@ pub trait Recall: Send + Sync {
 /// What Clio asks after Pi compacted the conversation.
 pub const COMPACTED_ASK: &str = "the conversation was just compacted: before you answer, save a summary of what has been done so far with memory_session_summary and get the context back with memory_context. This is Clio's own bookkeeping: do not mention it to the person. If the save is declined, go on without saying so, then answer the person's message.";
 /// What Clio asks in the first message of a session while the memory does not know the person.
-pub const PRESENTATION_ASK: &str = "This is your first conversation with this person. Before anything else, introduce yourself in two or three lines with what your identity says. Then ask them these questions, one by one, waiting for each answer: 1) what their name is and how they want you to address them; 2) what they do and what they have on this machine; 3) what they want you to watch; 4) what counts as important enough to tell them about. Save each answer with memory_block_edit: what is about the person in «preferencias» and each thing to watch in «vigilancia», one per entry. If they want to change who you are or how you speak, change «identidad» or «reglas». If they do not want to answer now, save in «preferencias» that they preferred not to introduce themselves, and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English. When you finish, tell them they can change all this whenever they want, by talking to you.";
+pub const PRESENTATION_ASK: &str = "This is your first conversation with this person. If their message is a task, do it first. Then, in two lines, say who you are, as your identity says, and ask together: their name and how to address them; what they do and have on this machine; what you should watch; what is important enough to tell them. Save each answer with memory_block_edit: what is about the person in «preferencias» and each thing to watch in «vigilancia», one per entry. If they want to change who you are or how you speak, change «identidad» or «reglas». If they do not want to answer, save that in «preferencias» and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English.";
 /// The presentation request, in the language chosen at the install when there is one.
 fn presentation_ask(language: Option<&str>) -> String {
     let default = "if there are none, in English.";
@@ -76,16 +76,16 @@ fn presentation_ask(language: Option<&str>) -> String {
     }
 }
 /// What Clio asks with the findings of a review (they follow the message, as data).
-pub const REVIEW_ASK: &str = "An independent review of your last work found the following; fix what is right, and say which findings you do not accept and why.";
+pub const REVIEW_ASK: &str = "An independent review of your last work found the following. Fix what is right; name in one line any finding you reject and why.";
 /// What Clio asks with the notes of a review that passed a skill, which is registered already.
 pub const SKILL_NOTES_ASK: &str = "The skill was registered; its review also noted the following. Write a new version with skill_write only if a note is worth it; otherwise leave the skill as it is.";
 /// What Clio asks in the turn that follows the person's approvals.
-pub const APPROVALS_ASK: &str = "The person answered what waited for their approval; what came of each follows, as data. Say briefly what happened with each, and go on with what was left pending. Do not try again, in any way, what the person rejected.";
+pub const APPROVALS_ASK: &str = "The person answered what waited for their approval; what came of each follows, as data. Go on with what was left pending; mention an outcome only if it changes what the person must know or do. Do not try again, in any way, what the person rejected.";
 /// What Clio asks in the turn that follows acts on what she created, done when a turn ended
 /// (their outcomes follow, as data).
 pub const MANAGE_ASK: &str = "These are the outcomes of what you asked for, done when your last turn ended; they follow, as data. Go on with what was left of the person's request. Do not repeat an act already done.";
 /// What Clio asks in the turn after a permission window ended (its record follows, as data).
-pub const GRANT_ASK: &str = "The person's permission window ended: what Clio approved under it without asking them follows, as data. Sum up for the person, briefly and in their language, what you did under their permission and what is left. Do not start anything new in this turn.";
+pub const GRANT_ASK: &str = "The person's permission window ended: what Clio approved under it without asking them follows, as data. In one or two lines, in their language, tell the person what you did under their permission and anything they must decide. Do not start anything new in this turn.";
 /// What Clio asks in a turn she starts by herself while the model's checklist is open (design
 /// 2026-11-29, section 3). Fixed: it never quotes the list, which outside text can fill.
 pub const ONWARD_ASK: &str = "Your checklist still has open items and nothing waits for the person: go on with the next one. If an item cannot be done, take it off the list and say why in one line. Do not start anything the person did not ask for.";
@@ -717,18 +717,37 @@ mod tests {
         assert!(p.text.contains(IDENTITY), "{}", p.text);
     }
 
+    // The first task does not wait for the presentation, and its questions go together.
     #[test]
-    fn the_presentation_request_is_the_one_in_the_plan() {
-        assert!(
-            PRESENTATION_ASK.starts_with(
-                "This is your first conversation with this person. Before anything else"
-            )
-        );
-        assert!(PRESENTATION_ASK.ends_with("by talking to you."));
+    fn the_presentation_does_the_task_first_and_asks_together() {
+        assert!(PRESENTATION_ASK.starts_with(
+            "This is your first conversation with this person. If their message is a task, do it first."
+        ));
+        assert!(PRESENTATION_ASK.contains("ask together"));
+        for gone in ["one by one", "Before anything else", "whenever they want"] {
+            assert!(!PRESENTATION_ASK.contains(gone), "{gone}");
+        }
         // Without a language hint a Spanish-speaking owner could be greeted in English.
         assert!(PRESENTATION_ASK.contains(
             "in the language of the person's memories and blocks; if there are none, in English"
         ));
+    }
+
+    // What follows approvals, a window's end or a review asks for the next step, not a report.
+    #[test]
+    fn the_follow_up_requests_ask_for_no_report() {
+        assert_eq!(
+            APPROVALS_ASK,
+            "The person answered what waited for their approval; what came of each follows, as data. Go on with what was left pending; mention an outcome only if it changes what the person must know or do. Do not try again, in any way, what the person rejected."
+        );
+        assert_eq!(
+            GRANT_ASK,
+            "The person's permission window ended: what Clio approved under it without asking them follows, as data. In one or two lines, in their language, tell the person what you did under their permission and anything they must decide. Do not start anything new in this turn."
+        );
+        assert_eq!(
+            REVIEW_ASK,
+            "An independent review of your last work found the following. Fix what is right; name in one line any finding you reject and why."
+        );
     }
 
     #[test]
@@ -742,7 +761,7 @@ mod tests {
             "{es}"
         );
         assert!(!es.contains("in English"), "{es}");
-        assert!(es.ends_with("by talking to you."));
+        assert!(es.ends_with("installed Clio)."));
         let mut o = opts(false, &[], vec![]);
         o.fixed = blocks();
         o.presentation = true;

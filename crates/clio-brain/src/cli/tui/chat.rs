@@ -2347,20 +2347,22 @@ mod tests {
         assert!(!clean.chat.items.iter().any(|i| matches!(i, Item::Error(_))));
     }
 
-    // The person sees the level their request was judged at, and a run that was not assessed
-    // (a bare client) says nothing.
+    // The level a request was judged at is a note for `/debug` only: a turn ends on Clio's
+    // answer, not on the program's bookkeeping; a run that was not assessed says nothing.
     #[test]
-    fn a_settled_run_says_the_level_it_was_judged_at() {
+    fn the_level_note_shows_only_under_debug() {
         use clio_brain::pi::level::Assessor;
         let assessed = Assessor::new(std::sync::Arc::new(clio_core::SystemClock))
             .assess("Borra la carpeta de pruebas");
-        let settle = |assessment| {
+        let settle = |assessment, debug| {
             let summary = clio_brain::pi::rpc::RunSummary {
                 assessment,
                 ..Default::default()
             };
+            let mut app = open_chat();
+            app.debug = debug;
             let (app, _) = super::super::app::update(
-                open_chat(),
+                app,
                 super::super::app::Input::Bg(super::super::app::Bg::ChatSettled {
                     result: Ok(summary),
                     refresh: None,
@@ -2368,17 +2370,16 @@ mod tests {
             );
             app
         };
-        let judged = settle(Some(assessed));
-        assert!(
-            judged
-                .chat
+        let noted = |app: &App| {
+            app.chat
                 .items
                 .iter()
-                .any(|i| matches!(i, Item::Note(m) if m.contains("level 2"))),
-            "the chat shows the level"
-        );
+                .any(|i| matches!(i, Item::Note(m) if m.contains("request judged as level 2")))
+        };
+        assert!(noted(&settle(Some(assessed.clone()), true)), "under /debug");
+        assert!(!noted(&settle(Some(assessed), false)), "not without it");
         assert!(
-            !settle(None)
+            !settle(None, true)
                 .chat
                 .items
                 .iter()

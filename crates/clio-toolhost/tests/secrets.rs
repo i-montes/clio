@@ -207,8 +207,8 @@ fn a_stopped_or_locked_vault_and_a_name_it_has_are_refused_at_request_time() {
     let r = ask(&e, "s1", req("github"));
     assert!(
         !r.ok
-            && r.content.contains("already exists")
-            && r.content.contains("clio vault put github"),
+            && r.content.contains("already in the vault: use it")
+            && !r.content.contains("clio vault put"),
         "{}",
         r.content
     );

@@ -360,10 +360,10 @@ pub(crate) fn vault_names(cfg: &SecretCfg) -> Result<Vec<String>, String> {
         .map(|d| d["locked"].as_bool() == Some(false));
     match open {
         None => return Err(
-            "the vault is not running, so nothing can be stored: ask the person to start it (`clio vault start`)".into(),
+            "the vault is not running, so nothing can be stored: only the person can start it, with their passphrase; say so once and go on with what does not need it".into(),
         ),
         Some(false) => return Err(
-            "the vault is locked, so nothing can be stored: ask the person to unlock it (`clio vault start`)".into(),
+            "the vault is locked, so nothing can be stored: only the person can unlock it, with their passphrase; say so once and go on with what does not need it".into(),
         ),
         Some(true) => {}
     }
@@ -1544,7 +1544,7 @@ impl ToolHost {
         };
         if names.iter().any(|n| n == name) {
             return refuse(format!(
-                "a secret named {name} already exists: pick another name, or ask the person to run `clio vault put {name}`"
+                "a secret named {name} is already in the vault: use it (its destination is fixed), or pick another name for a new one"
             ));
         }
         let now = now_ms();

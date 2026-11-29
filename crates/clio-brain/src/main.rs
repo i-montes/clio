@@ -245,7 +245,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
                 );
             }
             if harness_for(harness.as_deref(), mode, &dirs)? == chat::Harness::Pi {
-                return chat::run::run(dirs, workspace, &instruction, mode);
+                return chat::run::run(dirs, workspace, &instruction, mode, dbg);
             }
             return runs::run(
                 &dirs,

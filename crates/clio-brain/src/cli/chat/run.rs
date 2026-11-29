@@ -17,7 +17,14 @@ use crate::cli::usage;
 use crate::cli::{Res, pending};
 use clio_toolhost::pending::Pending;
 
-pub fn run(dirs: Dirs, workspace: PathBuf, instruction: &str, mode: Option<Mode>) -> Res<i32> {
+/// `debug` (`--debug`): the program's own notes too (the level the request was judged at).
+pub fn run(
+    dirs: Dirs,
+    workspace: PathBuf,
+    instruction: &str,
+    mode: Option<Mode>,
+    debug: bool,
+) -> Res<i32> {
     let source = LocalSource::new(Arc::new(dirs)).one_shot().with_mode(mode);
     let opened = source.open(&Target::New { project: workspace })?;
     println!("run: {}", opened.id);
@@ -80,7 +87,7 @@ pub fn run(dirs: Dirs, workspace: PathBuf, instruction: &str, mode: Option<Mode>
     let aside = opened.session.new_pending();
     opened.session.shutdown();
     let r = r.map_err(|e| e.to_string())?;
-    if let Some(a) = &r.assessment {
+    if let Some(a) = r.assessment.as_ref().filter(|_| debug) {
         println!("request judged as {}", a.notice());
     }
     if let Some(lines) = stop_lines(&r) {

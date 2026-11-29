@@ -1770,7 +1770,8 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             match result {
                 Err(e) => app.chat.items.push(super::chat::Item::Error(e)),
                 Ok(summary) => {
-                    if let Some(a) = &summary.assessment {
+                    // The program's bookkeeping, for `/debug` only.
+                    if let Some(a) = summary.assessment.as_ref().filter(|_| app.debug) {
                         app.chat.items.push(super::chat::Item::Note(format!(
                             "request judged as {}",
                             a.notice()
