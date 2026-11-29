@@ -823,8 +823,12 @@ fn flat(s: &str, max: usize, from_end: bool) -> String {
     kept.trim().to_owned()
 }
 
-/// One line in `name`'s log (the last 50 are kept). Best effort.
+/// One line in `name`'s log (the last 50 are kept), its `why` cleaned and cut. Best effort.
 pub fn log_event(root: &Path, name: &str, what: &str, outcome: &str, why: &str) {
+    log_line(root, name, what, outcome, one_line(&sanitize(why)));
+}
+
+fn log_line(root: &Path, name: &str, what: &str, outcome: &str, why: String) {
     if !skills::valid_name(name) {
         return;
     }
@@ -834,8 +838,7 @@ pub fn log_event(root: &Path, name: &str, what: &str, outcome: &str, why: &str) 
         at_ms: now_ms(),
         what: what.into(),
         outcome: outcome.into(),
-        // A failure's words and its last words: up to about 1700 characters.
-        why: flat(why, 2000, false),
+        why,
     });
     let keep = all.len().saturating_sub(KEPT_EVENTS);
     all.drain(..keep);
@@ -974,6 +977,8 @@ pub enum Ended {
     Busy(u64),
     /// The copy did not start, and Clio's reason.
     NoStart(String),
+    /// The port refused to start a copy (nothing was started), and its reason.
+    Refused(String),
     /// The process ended.
     Exit(std::process::ExitStatus),
     /// The server answered an error: its text, not cleaned yet.
@@ -1000,7 +1005,7 @@ impl std::fmt::Display for Ended {
         match self {
             Self::Limit(_) => f.write_str("it did not answer within its time limit"),
             Self::Busy(_) => f.write_str("it was busy with another call for its whole time limit"),
-            Self::NoStart(w) | Self::Broke(w) => f.write_str(w),
+            Self::NoStart(w) | Self::Refused(w) | Self::Broke(w) => f.write_str(w),
             Self::Exit(c) => write!(f, "it ended ({c})"),
             Self::Error(t) => write!(f, "it answered with an error: {}", one_line(&sanitize(t))),
         }
@@ -1023,7 +1028,7 @@ fn what(e: &Ended, server: &str, memory_mb: u64) -> String {
     match e {
         Ended::Limit(n) => format!("no answer within its {n} s limit"),
         Ended::Busy(n) => format!("another call of «{server}» held it for the whole {n} s"),
-        Ended::NoStart(w) => format!("it did not start ({w})"),
+        Ended::NoStart(w) | Ended::Refused(w) => format!("it did not start ({w})"),
         Ended::Exit(c) => match c.signal() {
             Some(9) => format!(
                 "its process was killed (signal KILL), not by Clio: its memory limit ({memory_mb} MB) ends a process this way"
@@ -1041,16 +1046,20 @@ fn what(e: &Ended, server: &str, memory_mb: u64) -> String {
 /// sent, and what Clio did. A server's error text comes last, cleaned, one line, cut, and marked
 /// as its own: nothing it says can stand where Clio's words are.
 pub fn told(f: &Failure) -> String {
-    let not_sent = matches!(f.phase, Phase::Waiting | Phase::Starting)
-        || (f.phase == Phase::Handed && f.remote);
+    let not_sent = matches!(f.phase, Phase::Waiting | Phase::Starting);
     let sent = match f.phase {
         Phase::Waiting | Phase::Starting => "The request was not sent.",
-        Phase::Handed if f.remote => "Clio's bridge had not sent the request.",
+        // Its input closed: the request may not have been written, or not read whole.
+        Phase::Handed if f.ended == Ended::Broke(STOPPED.into()) => {
+            "Clio cannot tell whether it read the request."
+        }
+        Phase::Handed if f.remote => "The request was handed to Clio's bridge.",
         Phase::Handed => "The request was handed to it.",
         Phase::Sent => "The request was sent and the server had not answered.",
         Phase::Answering => "The server had begun to answer.",
     };
-    let done = if matches!(f.ended, Ended::Busy(_)) {
+    // Nothing was started: no copy to stop.
+    let done = if matches!(f.ended, Ended::Busy(_) | Ended::Refused(_)) {
         "It did not run."
     } else if not_sent {
         "Clio stopped it; the next call starts it again. It did not run."
@@ -1095,6 +1104,13 @@ pub struct Server {
     /// The last request's answer was Clio's bridge's unauthorized error (`BRIDGE_UNAUTHORIZED`).
     refused: bool,
 }
+
+/// How much of a server's error stream is kept: well over 4 bytes for each character of the
+/// longest tail shown (1000).
+const TAIL_KEPT: usize = 8192;
+
+/// A server whose input closed: said as it is, since Clio cannot tell how much it read.
+const STOPPED: &str = "the server stopped reading";
 
 /// Clio's bridge's answer when a remote server refused its credential to a request's first HTTP
 /// request (nothing of it ran): its code and words. A server's own error never comes out of the
@@ -1142,7 +1158,7 @@ fn keep_tail(mut err: ChildStderr, tail: Arc<Mutex<Vec<u8>>>) {
         }
         let mut t = lock(&tail);
         t.extend_from_slice(&buf[..n]);
-        let cut = t.len().saturating_sub(2000);
+        let cut = t.len().saturating_sub(TAIL_KEPT);
         t.drain(..cut);
     }
 }
@@ -1257,9 +1273,18 @@ impl Server {
     }
 
     /// The server's last `max` characters on its error stream, its secrets struck out, one line.
+    /// Once its front was dropped, the word cut there goes too: the scrubber strikes only a
+    /// whole secret, and a cut one would show its rest.
     pub fn stderr_tail(&self, max: usize) -> String {
-        let t = String::from_utf8_lossy(&lock(&self.stderr)).into_owned();
-        flat(&self.scrub.scrub(&t), max, true)
+        let buf = lock(&self.stderr);
+        let t = String::from_utf8_lossy(&buf);
+        let t = if buf.len() < TAIL_KEPT {
+            &t[..]
+        } else {
+            t.split_once(char::is_whitespace)
+                .map_or("", |(_, rest)| rest)
+        };
+        flat(&self.scrub.scrub(t), max, true)
     }
 
     /// How its process ended, if it did.
@@ -1298,9 +1323,7 @@ impl Server {
     fn send(&self, v: &Value) -> Result<(), Ended> {
         let mut line = serde_json::to_vec(v).map_err(|e| Ended::Broke(e.to_string()))?;
         line.push(b'\n');
-        self.tx
-            .send(line)
-            .map_err(|_| Ended::Broke("the server stopped reading".into()))
+        self.tx.send(line).map_err(|_| Ended::Broke(STOPPED.into()))
     }
 
     /// One request and its answer, by `until`. What comes meanwhile: notifications and answers
@@ -1552,12 +1575,13 @@ fn failed(root: &Path, f: &Failure, s: Option<&Server>) -> String {
     } else {
         format!("call {}", f.tool)
     };
-    log_event(
+    // A failure's words and its last words: up to about 1700 characters.
+    log_line(
         root,
         &f.server,
         &what,
         "failed",
-        &format!("{words}{}", last(1000)),
+        flat(&format!("{words}{}", last(1000)), 2000, false),
     );
     format!("{words}{}", last(400))
 }
@@ -2149,7 +2173,7 @@ impl ToolHost {
             let t0 = Instant::now();
             let mut s = match port.start(server).and_then(Server::spawn) {
                 Ok(s) => s,
-                Err(e) => return Ok((false, fail(Ended::NoStart(e), Phase::Starting, None))),
+                Err(e) => return Ok((false, fail(Ended::Refused(e), Phase::Starting, None))),
             };
             if let Err(e) = s.handshake(until) {
                 if s.refused && base.remote {
@@ -2306,7 +2330,7 @@ mod tests {
         };
         let ran = "Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run.";
         let not = "Clio stopped it; the next call starts it again. It did not run.";
-        for (failure, words) in [
+        let wrong = [
             (
                 f(Ended::Limit(300), Phase::Handed, false),
                 format!("«slow» search failed after 300 s: no answer within its 300 s limit. The request was handed to it. {ran}"),
@@ -2317,7 +2341,7 @@ mod tests {
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, true),
-                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its memory limit (1024 MB) ends a process this way. Clio's bridge had not sent the request. {not}"),
+                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its memory limit (1024 MB) ends a process this way. The request was handed to Clio's bridge. {ran}"),
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(3 << 8)), Phase::Handed, false),
@@ -2332,8 +2356,16 @@ mod tests {
                 format!("«slow» search failed after 300 s: its process was killed (signal 15). The server had begun to answer. {ran}"),
             ),
             (
-                f(Ended::NoStart("not on".into()), Phase::Starting, false),
-                format!("«slow» search failed after 300 s: it did not start (not on). The request was not sent. {not}"),
+                f(Ended::Refused("not on".into()), Phase::Starting, false),
+                "«slow» search failed after 300 s: it did not start (not on). The request was not sent. It did not run.".into(),
+            ),
+            (
+                f(Ended::NoStart("its process ended (exit code 3)".into()), Phase::Starting, false),
+                format!("«slow» search failed after 300 s: it did not start (its process ended (exit code 3)). The request was not sent. {not}"),
+            ),
+            (
+                f(Ended::Broke(STOPPED.into()), Phase::Handed, false),
+                format!("«slow» search failed after 300 s: the server stopped reading. Clio cannot tell whether it read the request. {ran}"),
             ),
             (
                 f(Ended::Broke("it sent too much without answering".into()), Phase::Handed, false),
@@ -2343,9 +2375,12 @@ mod tests {
                 f(Ended::Error("bad \u{1b}[31mquery\u{1b}[0m".into()), Phase::Handed, false),
                 format!("«slow» search failed after 300 s: it answered an error. The request was handed to it. {ran} Its error: bad query"),
             ),
-        ] {
-            assert_eq!(told(&failure), words);
-        }
+        ]
+        .into_iter()
+        .filter(|(f, w)| told(f) != *w)
+        .map(|(f, w)| format!("\n  got: {}\n want: {w}", told(&f)))
+        .collect::<String>();
+        assert!(wrong.is_empty(), "{wrong}");
         // A server's error: one line, at most 300 characters of it, no control character, after
         // Clio's own words.
         let long = format!("first\nsecond \u{1b}]0;title\u{7}{}", "x".repeat(2000));
@@ -2355,6 +2390,27 @@ mod tests {
         assert!(theirs.starts_with("first second x"), "{w}");
         assert!(theirs.chars().count() <= 300, "{}", theirs.chars().count());
         assert!(!w.chars().any(char::is_control), "{w}");
+    }
+
+    // Only a call's failure line keeps its long words; every other line is as short as before.
+    #[test]
+    fn only_a_calls_failure_keeps_a_long_line_in_the_log() {
+        let t = tempfile::tempdir().unwrap();
+        let long = "word ".repeat(400);
+        log_event(t.path(), "notes", "look", "failed", &long);
+        let f = Failure {
+            server: "notes".into(),
+            tool: "search".into(),
+            secs: 1,
+            ended: Ended::Error(long.clone()),
+            phase: Phase::Handed,
+            remote: false,
+            memory_mb: 1024,
+        };
+        failed(t.path(), &f, None);
+        let ev = events(t.path(), "notes");
+        assert!(ev[0].why.chars().count() <= 201, "{}", ev[0].why);
+        assert!(ev[1].why.chars().count() > 400, "{}", ev[1].why);
     }
 
     #[test]

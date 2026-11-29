@@ -1273,6 +1273,27 @@ fn a_calls_log_line_has_its_seconds_and_a_failures_last_words() {
     );
 }
 
+// S-70: a key cut where the error buffer begins (the scrubber strikes only a whole one), with
+// filler after it that renders short, shows no part of itself to the model or in the log.
+#[test]
+fn a_servers_last_words_never_show_part_of_a_key() {
+    let Some(e) = env() else { return };
+    install(&e, "cutkey", true, true, 60);
+    let r = echo(&e, "cutkey", "c1");
+    assert!(!r.ok && r.content.contains("Its last words: "), "{r:?}");
+    let why = last_call_why(&e, "cutkey");
+    assert!(why.contains("the end."), "{why}");
+    for text in [&r.content, &why] {
+        for i in 0..=KEY.len() - 8 {
+            assert!(
+                !text.contains(&KEY[i..i + 8]),
+                "{:?} in {text}",
+                &KEY[i..i + 8]
+            );
+        }
+    }
+}
+
 // S-70: a server's error text that imitates Clio's fixed words cannot pass for them: the model
 // reads Clio's own true line first, and the server's text after it, marked as the server's.
 #[test]

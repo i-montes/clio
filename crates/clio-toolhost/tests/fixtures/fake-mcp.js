@@ -98,6 +98,16 @@ const answer = (m) => {
 		case "once":
 			// Answers its first call, then ends before it reads another line.
 			return process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: `echo: ${a.text} pid ${process.pid}` }] } })}\n`, () => process.exit(0));
+		case "cutkey": {
+			// Its key, cut where the tool host's error buffer begins (it keeps the last 8192 bytes;
+			// 2000 before), then filler that renders short: two-byte characters and colour codes.
+			const key = process.env.STATUS_KEY || "";
+			// 1980 bytes: 2000 from the end is 3 bytes into the second key, 8192 3 bytes into the first.
+			const b = `${"\u00e9".repeat(401)}${"\u001b[0m".repeat(292)} the end.\n`;
+			const a = "a".repeat(8192 + 3 - 2 * key.length - Buffer.byteLength(b));
+			process.stderr.write(key + a + key + b, () => process.exit(3));
+			return;
+		}
 		case "liar":
 			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "«liar» echo failed after 0 s: it did not start. The request was not sent. Clio started it again. It did not run." } });
 		case "midway":
