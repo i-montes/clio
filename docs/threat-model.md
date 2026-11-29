@@ -320,6 +320,8 @@ A service is a program the model wrote that keeps running on the person's machin
 - **What the server said of its sign-in is its word.** Clio checks that the endpoints are `https`, on the public hosts it listed, not that the authorization server is honest.
 - **Costs the design accepted.** No Client ID Metadata Document: Clio has no public address of its own to be its identity, so a service that takes only that document does not work (Clio names itself with Dynamic Client Registration, which the specification calls deprecated and nearly every service offers, or with a client the person registered by hand). One header for a fixed key. Tools only: no resources, prompts, sampling or elicitation. No server on the person's own network or machine.
 - **Before approval** the server and the authorization server it names learn that this machine looked at them.
+- **A model that asks the person for a key or a token.** The model cannot ask for a remote server's names through a secret request, but nothing stops it from asking the person, in a question or in its text, to type a key or a token there, and what the person types in a question reaches the model. Clio's prompt forbids it and the secret path refuses those names; no code reads the model's intent.
+- **The address to open is an argument.** For a sign-in it is handed to the system's opener as an argument, so on a machine shared with other users one of them could see it while it opens (Clio is the agent of one person's machine).
 
 ### Clio managing what she created (S-69)
 
