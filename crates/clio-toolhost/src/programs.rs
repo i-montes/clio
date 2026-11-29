@@ -29,6 +29,14 @@ pub const COPIES: &str = "programs/bin";
 /// Why a command whose client is a program of the home nobody confirmed waits (S-75): the item's
 /// stored reason, which is how bypass and the box know it.
 pub const UNLISTED: &str = "it opens the person's credential store for a program in their home they have not confirmed as theirs";
+/// What the model is told when the person confirmed a program whose command needs an answer of
+/// its own (`pending::program_then`): the program is theirs now, and the command did not run.
+pub fn confirmed_not_run(name: &str, class: &str) -> String {
+    format!(
+        "[clio] The person confirmed «{name}» of their home as theirs: Clio runs her copy of it from now on. The command itself did not run: as a «{class}» it needs its own answer. Run it again if it is still wanted; it goes the way any «{class}» goes."
+    )
+}
+
 /// What the model is told when the person said no to a program of that client's name in this
 /// conversation: its line ran with the store closed, and nothing about it is asked again here.
 pub const REFUSED: &str = "[clio] The person said no to this client's program of their home in this conversation: its store stays closed, whatever file it is now, and they are not asked about it again in this conversation. Go on without it, or use another client.";
@@ -46,8 +54,6 @@ pub struct Program {
     pub mtime: i64,
     pub ctime: i64,
     pub sha256: String,
-    pub interpreter: Option<Box<Program>>,
-    pub tree: Option<PathBuf>,
     pub confirmed_ms: i64,
 }
 
@@ -137,7 +143,7 @@ pub fn unchanged(p: &Program) -> bool {
         {
             return *same;
         }
-        let same = hash(&mut f).is_some_and(|h| h == p.sha256);
+        let same = hash(&mut f, p.size).is_some_and(|h| h == p.sha256);
         // shortcut: a bound, not an order: past it all is forgotten (and hashed again once).
         if known.len() >= 256 {
             known.clear();
@@ -145,7 +151,7 @@ pub fn unchanged(p: &Program) -> bool {
         known.insert(key, (now, same));
         same
     };
-    p.tree.is_none() && same() && p.interpreter.as_deref().is_none_or(unchanged)
+    same()
 }
 
 /// A file's stat tuple: device, inode, size, `mtime`, `ctime` (nanoseconds).
@@ -174,7 +180,7 @@ pub(crate) fn pin(name: &str, path: &Path, confirmed_ms: i64) -> Option<Program>
         .ok()
         .filter(|m| m.is_file() && m.size() <= MAX_SIZE)?;
     Some(Program {
-        sha256: hash(&mut f)?,
+        sha256: hash(&mut f, m.size())?,
         ..entry(name, path, &m, confirmed_ms)
     })
 }
@@ -190,8 +196,6 @@ fn entry(name: &str, path: &Path, m: &fs::Metadata, confirmed_ms: i64) -> Progra
         mtime: mtime(m),
         ctime: ctime(m),
         sha256: String::new(),
-        interpreter: None,
-        tree: None,
         confirmed_ms,
     }
 }
@@ -233,13 +237,15 @@ pub fn confirm(state: &Path, seen: &Seen, confirmed_ms: i64) -> Result<Program, 
             .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
             .open(&tmp)
             .map_err(|e| format!("the copy cannot be made: {e}"))?;
-        std::io::copy(&mut from, &mut to).map_err(|e| format!("the copy failed: {e}"))?;
+        // Never more than the file was when opened: one a command keeps growing is no copy.
+        std::io::copy(&mut (&mut from).take(m.size() + 1), &mut to)
+            .map_err(|e| format!("the copy failed: {e}"))?;
         to.sync_all().map_err(|e| format!("the copy failed: {e}"))?;
         drop(to);
         // What will run is the copy: its own bytes are what must be the ones shown.
         let mut back = open(&tmp).ok_or("the copy cannot be read back")?;
         let size = back.metadata().map(|m| m.size()).ok();
-        let sha = hash(&mut back);
+        let sha = size.and_then(|n| hash(&mut back, n));
         if size != Some(seen.size) || sha.as_deref() != Some(seen.sha256.as_str()) {
             return Err(changed());
         }
@@ -361,20 +367,6 @@ pub fn shown_path(path: &Path) -> Option<&str> {
     })
 }
 
-/// What `name` means: a listed program unchanged, else a system one (whatever the login `PATH`
-/// finds first), else the first hit on the login `PATH` (never a later one), unlisted. A listed
-/// program that changed is asked about again only when the system has none of its name
-/// (`known`): with one, the copy the person confirmed keeps running.
-pub fn verdict(
-    name: &str,
-    login_path: &str,
-    run: &Runner,
-    list: &[Program],
-    since_ms: i64,
-) -> Found {
-    verdict_in(name, login_path, run, list, since_ms, &system())
-}
-
 /// The system's folders, as a credential client's line has them (`walls::SYSTEM_PATH`): what
 /// every caller passes as `system` but a test, which gives folders of its own.
 pub fn system() -> Vec<PathBuf> {
@@ -384,14 +376,17 @@ pub fn system() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Larger than any client: such a file is not hashed, nor offered.
-const MAX_SIZE: u64 = 1 << 30;
+/// Larger than any client (1 GiB): such a file is not hashed, nor offered.
+pub const MAX_SIZE: u64 = 1 << 30;
 
 fn resolve_in(name: &str, login_path: &str, run: &Runner, system: &[PathBuf]) -> Option<PathBuf> {
     follow(name, &first_hit(name, login_path)?, login_path, run, system)
 }
 
-/// `verdict`, with the system's folders given (`system`).
+/// What `name` means: a listed program unchanged, else a system one (`system`: the system's
+/// folders, given), else the first hit on the login `PATH` (never a later one), unlisted. A listed
+/// program that changed is asked about again only when the system has none of its name
+/// (`known`): with one, the copy the person confirmed keeps running.
 pub(crate) fn verdict_in(
     name: &str,
     login_path: &str,
@@ -419,7 +414,7 @@ pub(crate) fn verdict_in(
     else {
         return Found::Missing;
     };
-    let Some(sha256) = hash(&mut f) else {
+    let Some(sha256) = hash(&mut f, m.size()) else {
         return Found::Missing;
     };
     // Written now if the file, or the hit or any link on the way to it, was.
@@ -547,7 +542,7 @@ fn elf(f: &File) -> Option<Elf> {
             // PT_LOAD
             1 => loads.push((off, vaddr, size)),
             // PT_DYNAMIC
-            2 => dynamic = Some((off, size)),
+            2 => dynamic = Some((off, vaddr, size)),
             // PT_INTERP
             3 if interp.is_none() => {
                 if size == 0 || size > 4096 {
@@ -566,9 +561,20 @@ fn elf(f: &File) -> Option<Elf> {
         search: Vec::new(),
         loads: Vec::new(),
     };
-    let Some((off, size)) = dynamic else {
+    let Some((off, vaddr, size)) = dynamic else {
         return Some(e);
     };
+    // The loader reads the table at its address: the place a `PT_LOAD` maps it to must be the one
+    // read here, or the file says one thing to Clio and another to the loader.
+    let place = |a: u64| {
+        loads
+            .iter()
+            .find(|(_, v, n)| a >= *v && a - v < *n)
+            .map(|(o, v, _)| o + (a - v))
+    };
+    if place(vaddr) != Some(off) {
+        return None;
+    }
     if size > 1 << 20 {
         return None;
     }
@@ -580,8 +586,10 @@ fn elf(f: &File) -> Option<Elf> {
         match tag {
             0 => break,
             5 => strtab = Some(val),
-            // DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_DEPAUDIT, DT_AUDIT
-            1 | 15 | 29 | 0x6fff_fefb | 0x6fff_fefc => named.push((tag, val)),
+            // DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_DEPAUDIT, DT_AUDIT, DT_AUXILIARY, DT_FILTER
+            1 | 15 | 29 | 0x6fff_fefb | 0x6fff_fefc | 0x7fff_fffd | 0x7fff_ffff => {
+                named.push((tag, val));
+            }
             _ => {}
         }
     }
@@ -589,11 +597,7 @@ fn elf(f: &File) -> Option<Elf> {
         return Some(e);
     }
     // The string table's place in the file, through the `PT_LOAD` that maps its address.
-    let strtab = strtab?;
-    let at = loads
-        .iter()
-        .find(|(_, vaddr, size)| strtab >= *vaddr && strtab - vaddr < *size)
-        .map(|(off, vaddr, _)| off + (strtab - vaddr))?;
+    let at = place(strtab?)?;
     for (tag, val) in named {
         let s = string(at.checked_add(val)?)?;
         if matches!(tag, 15 | 29) {
@@ -634,16 +638,19 @@ fn root_folder(d: &str) -> bool {
     !d.contains('$') && root_path(Path::new(d)).is_some_and(|r| r.is_dir())
 }
 
-/// The first program named `name` in the system folders (`system_file`), as a system `PATH`
-/// finds it: the one rule for "a system program" (`walls::trusted` asks it too).
+/// The program named `name` a system `PATH` runs: the first entry of that name in the system
+/// folders, in their order, and only when it is a system file (`system_file`). A file planted in
+/// an earlier folder this user can write is what would run, so it makes none trusted. The one
+/// rule for "a system program" (`walls::trusted` asks it too).
 pub fn system_program(name: &str, system: &[PathBuf]) -> Option<PathBuf> {
     if name.is_empty() || name.contains('/') || name == "." || name == ".." {
         return None;
     }
-    system
+    let first = system
         .iter()
         .map(|d| d.join(name))
-        .find(|p| system_file(p, system))
+        .find(|p| fs::symlink_metadata(p).is_ok())?;
+    system_file(&first, system).then_some(first)
 }
 
 /// The newest `ctime` of `hit` and of each link from it to its file, as found (not followed).
@@ -756,18 +763,29 @@ thread_local! {
     pub(crate) static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn hash(f: &mut File) -> Option<String> {
+/// The SHA-256 of `f`, which its stat said is `size` bytes: read no further than one byte past
+/// that, and `None` when the bytes read are not exactly `size` (a file that grows or shrinks
+/// while it is read is not one to trust, and one a command keeps growing is never read on).
+fn hash(f: &mut File, size: u64) -> Option<String> {
     #[cfg(test)]
     HASHES.with(|h| h.set(h.get() + 1));
+    if size > MAX_SIZE {
+        return None;
+    }
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
+    let mut read = 0u64;
+    let mut f = f.take(size + 1);
     loop {
         match f.read(&mut buf).ok()? {
             0 => break,
-            n => h.update(&buf[..n]),
+            n => {
+                read += n as u64;
+                h.update(&buf[..n]);
+            }
         }
     }
-    Some(h.finalize().iter().map(|x| format!("{x:02x}")).collect())
+    (read == size).then(|| h.finalize().iter().map(|x| format!("{x:02x}")).collect())
 }
 
 fn nanos(sec: i64, nsec: i64) -> i64 {
@@ -913,6 +931,52 @@ pub(crate) mod tests {
         assert!(matches!(found, Found::Unlisted(_)), "{found:?}");
     }
 
+    // S-75 (the branch review): a file is hashed only to the size its stat gave (at most
+    // `MAX_SIZE`, 1 GiB): one that grew or shrank since is not trusted, and is not read on.
+    #[test]
+    fn a_file_is_hashed_only_as_far_as_its_size() {
+        assert_eq!(MAX_SIZE, 1 << 30);
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("gh");
+        fs::write(&f, b"0123456789").unwrap();
+        let at = |size| hash(&mut File::open(&f).unwrap(), size);
+        assert!(at(10).is_some());
+        assert_eq!(at(10), at(10));
+        assert_eq!(at(5), None, "it grew past what was seen");
+        assert_eq!(at(20), None, "it shrank");
+        assert_eq!(at(MAX_SIZE + 1), None, "larger than any client");
+    }
+
+    // S-75 (the branch review): the system's verdict is about the file the line's `PATH` runs:
+    // the first of that name in the system's folders, in their order. A file planted in an
+    // earlier folder this user can write (a `/usr/local/bin` of theirs) is what would run, so the
+    // system's `gh` after it is not trusted; and a file of an earlier sealed folder wins.
+    #[test]
+    fn the_system_verdict_follows_the_lines_own_path() {
+        let t = tempfile::tempdir().unwrap();
+        let open = t.path().join("local-bin");
+        exe(&open.join("gh"), "echo planted gh");
+        let sys = Sealed::new(&t.path().join("usr-bin"), &[("gh", "echo system gh")]);
+        let both = [open.clone(), sys.0.clone()];
+        assert_eq!(
+            system_program("gh", &both),
+            None,
+            "the planted one runs first"
+        );
+        assert_eq!(system_program("gh", &sys.system()), Some(sys.0.join("gh")));
+        // Nothing of that name earlier: the sealed one.
+        assert_eq!(
+            system_program("git", &[open.clone(), sys.0.clone()]),
+            None,
+            "no git anywhere"
+        );
+        let early = Sealed::new(&t.path().join("early"), &[("gh", "echo early gh")]);
+        assert_eq!(
+            system_program("gh", &[early.0.clone(), open, sys.0.clone()]),
+            Some(early.0.join("gh"))
+        );
+    }
+
     // S-75: a home program the person did not confirm is shown with its hash and when it was
     // written.
     #[test]
@@ -960,19 +1024,6 @@ pub(crate) mod tests {
             ..p
         };
         assert!(unchanged(&moved));
-    }
-
-    // S-75: a confirmed script is unchanged only while its interpreter is too.
-    #[test]
-    fn a_listed_script_whose_interpreter_changed_is_not_unchanged() {
-        let t = tempfile::tempdir().unwrap();
-        exe(&t.path().join("bin/gh"), "echo home gh");
-        exe(&t.path().join("node"), "echo node");
-        let mut p = pin("gh", &t.path().join("bin/gh"));
-        p.interpreter = Some(Box::new(pin("node", &t.path().join("node"))));
-        assert!(unchanged(&p));
-        fs::write(t.path().join("node"), "#!/bin/sh\necho planted node\n").unwrap();
-        assert!(!unchanged(&p));
     }
 
     // S-75: the same file rewritten (same inode, new bytes) is no longer the confirmed program.
@@ -1462,7 +1513,7 @@ pub(crate) mod tests {
     // S-75: a list that is a link, or that others could write, confirms nothing; a program
     // listed as a tree is never trusted on its launcher alone.
     #[test]
-    fn a_list_not_ours_alone_and_a_listed_tree_confirm_nothing() {
+    fn a_list_not_ours_alone_confirms_nothing() {
         use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let bin = t.path().join("bin");
@@ -1481,13 +1532,6 @@ pub(crate) mod tests {
         assert_eq!(list(&state), vec![p.clone()]);
         fs::set_permissions(state.join(FILE), fs::Permissions::from_mode(0o622)).unwrap();
         assert!(list(&state).is_empty());
-
-        assert!(unchanged(&p));
-        let tree = Program {
-            tree: Some(t.path().to_path_buf()),
-            ..p
-        };
-        assert!(!unchanged(&tree));
     }
 
     // S-75: a program is pinned only as a regular file read whole from one descriptor: never a
@@ -1548,7 +1592,7 @@ pub(crate) mod tests {
 
     /// An ELF file (64-bit, little-endian) with the system's loader and a dynamic section that
     /// holds `dynamic` (a tag and its string), its string table reached through a `PT_LOAD` as
-    /// the loader reaches it (`unmapped`: the table lies outside every `PT_LOAD`).
+    /// the loader reaches it (`unmapped`: the string table lies outside every `PT_LOAD`).
     pub(crate) fn elf_dyn(dynamic: &[(u64, &str)], unmapped: bool) -> Vec<u8> {
         const INTERP: &[u8] = b"/bin/sh\0";
         let phs = 64u64 + 3 * 56;
@@ -1586,8 +1630,11 @@ pub(crate) mod tests {
         h[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
         h[0x38..0x3a].copy_from_slice(&3u16.to_le_bytes());
         h.extend(ph(3, interp_at, interp_at, INTERP.len() as u64)); // PT_INTERP
-        let load = if unmapped { 0x9000_0000 } else { 0x1000 };
-        h.extend(ph(1, 0, load, dyn_at + dyn_size)); // PT_LOAD: the whole file
+        if unmapped {
+            h.extend(ph(1, dyn_at, dyn_at + 0x1000, dyn_size)); // PT_LOAD: the table alone
+        } else {
+            h.extend(ph(1, 0, 0x1000, dyn_at + dyn_size)); // PT_LOAD: the whole file
+        }
         h.extend(ph(2, dyn_at, dyn_at + 0x1000, dyn_size)); // PT_DYNAMIC
         h.extend(INTERP);
         h.extend(&strtab);
@@ -1646,14 +1693,27 @@ pub(crate) mod tests {
             ("needed-home", needed, libx.as_str()),
             ("needed-relative", needed, "./libx.so"),
             ("audit-home", audit, libx.as_str()),
+            ("filter-home", 0x7fff_ffff, libx.as_str()),
+            ("auxiliary-home", 0x7fff_fffd, libx.as_str()),
         ] {
             assert!(!single(&file(n, &elf_dyn(&[(tag, s)], false))), "{n}: {s}");
         }
         // A string table the loader could not reach: not read, so not trusted.
         assert!(!single(&file(
             "unmapped",
-            &elf_dyn(&[(runpath, "/usr/lib")], true)
+            &elf_dyn(&[(needed, "libc.so.6")], true)
         )));
+        // A dynamic section whose address the loader reads is not where its file offset says (a
+        // clean table for Clio, another for the loader): the bytes patched, refused.
+        let mut lying = elf_dyn(&[(needed, "libc.so.6")], false);
+        assert!(single(&file("honest", &lying)));
+        let vaddr = 64 + 2 * 56 + 0x10;
+        let v = u64::from_le_bytes(lying[vaddr..vaddr + 8].try_into().unwrap()) + 16;
+        lying[vaddr..vaddr + 8].copy_from_slice(&v.to_le_bytes());
+        assert!(
+            !single(&file("lying", &lying)),
+            "offset and address disagree"
+        );
     }
 
     // S-75, S-76 (the review of A3, C1): only a native program Clio can copy and run alone is

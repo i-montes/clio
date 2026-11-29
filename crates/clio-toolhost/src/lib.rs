@@ -1194,6 +1194,42 @@ impl ToolHost {
                 }
                 _ => None,
             };
+            // A line that is nothing but clients but for a program of the person's home nobody
+            // confirmed, or a confirmed one whose file changed (S-75, S-76): set aside for the
+            // person, who alone says it is theirs, with the program the box shows, before the
+            // line's class: the yes confirms the program, and a line that needs an answer of its
+            // own (its class, or a send that reaches out from a flagged session, as with a system
+            // client) is asked about again by itself (`then`), never run with the store closed.
+            // One that is a tree, one whose path cannot be shown whole, or one they said no to in
+            // this conversation is not offered: its line goes on as it is (stores closed, the
+            // model told why in fixed words; a confirmed program's copy, which keeps running,
+            // says nothing).
+            let mut note = None;
+            if let Some(c) = what.as_deref().filter(|_| req.tool == "exec")
+                && !(self.review || self.unattended || self.child.is_some())
+                && let Some(seen) = h.unlisted(c)
+            {
+                let closed = !h.programs().list.iter().any(|p| p.name == seen.name);
+                if !programs::single(&seen.path) {
+                    note = closed.then_some(walls::TREE);
+                } else if pending::refused(&h.cfg.state, &req.session, &seen.name) {
+                    note = closed.then_some(programs::REFUSED);
+                } else if programs::shown_path(&seen.path).is_some() {
+                    let then = class.or_else(|| {
+                        (reaches && self.is_suspect(&req.session)).then_some(ask::Class::Send)
+                    });
+                    let mut args = req.args.clone();
+                    if let Some(a) = args.as_object_mut() {
+                        a.insert("program".into(), json!(seen));
+                        if let Some(t) = then {
+                            a.insert("then".into(), json!(t.to_string()));
+                        }
+                    }
+                    let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                    let why = (ask::Class::Control, Some(programs::UNLISTED));
+                    return self.aside_at(at, &req, args, why, cancel);
+                }
+            }
             if let Some(class) = class {
                 // Marked now, as it is classified: a `control` on the machine alone, which bypass
                 // may answer; one that touches Clio's own guards carries no mark and always asks.
@@ -1223,32 +1259,6 @@ impl ToolHost {
                     .changes_units(map.get("command").and_then(Value::as_str).unwrap_or(""))
             {
                 return self.aside(h, &req, ask::Class::Control, Some(ROUND_UNITS), cancel);
-            }
-            // A line that is nothing but clients but for a program of the person's home nobody
-            // confirmed, or a confirmed one whose file changed (S-75, S-76): set aside for the
-            // person, who alone says it is theirs, with the program the box shows. One that is a
-            // tree, one whose path cannot be shown whole, or one they said no to in this
-            // conversation is not offered: its line runs as it is (stores closed, the model told
-            // why in fixed words; a confirmed program's copy, which keeps running, says nothing).
-            let mut note = None;
-            if let Some(c) = what.as_deref().filter(|_| req.tool == "exec")
-                && !(self.review || self.unattended || self.child.is_some())
-                && let Some(seen) = h.unlisted(c)
-            {
-                let closed = !h.programs().list.iter().any(|p| p.name == seen.name);
-                if !programs::single(&seen.path) {
-                    note = closed.then_some(walls::TREE);
-                } else if pending::refused(&h.cfg.state, &req.session, &seen.name) {
-                    note = closed.then_some(programs::REFUSED);
-                } else if programs::shown_path(&seen.path).is_some() {
-                    let mut args = req.args.clone();
-                    if let Some(a) = args.as_object_mut() {
-                        a.insert("program".into(), json!(seen));
-                    }
-                    let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
-                    let why = (ask::Class::Control, Some(programs::UNLISTED));
-                    return self.aside_at(at, &req, args, why, cancel);
-                }
             }
             if req.tool == "exec" && map.get("background").and_then(Value::as_bool) == Some(true) {
                 if self.review || self.writer() {

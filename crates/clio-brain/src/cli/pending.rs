@@ -513,8 +513,15 @@ fn program_text(s: &clio_toolhost::programs::Seen) -> String {
 /// home: the program first (`program_text`), then the command its yes runs.
 pub fn what(p: &Pending) -> String {
     if let Some(s) = pending::program_of(p) {
-        let then = Scrubber::default().scrub(pending::shown(p));
-        return format!("{} · then it runs: {then}", program_text(&s));
+        let command = Scrubber::default().scrub(pending::shown(p));
+        // A command that needs its own answer does not ride on this yes (S-75).
+        return match pending::program_then(p) {
+            Some(class) => format!(
+                "{} · then this «{class}» is asked about on its own: {command}",
+                program_text(&s)
+            ),
+            None => format!("{} · then it runs: {command}", program_text(&s)),
+        };
     }
     if let Some((does, why)) = clio_toolhost::manage::what(p) {
         return format!("{does} · Clio's reason: {why}");
@@ -969,9 +976,11 @@ fn approve_cmd_with(
         println!("{id}: {}", sanitize::line(&what(&p)));
     }
     let question = if pending::program_of(&p).is_some() {
-        Some(
-            "is this program yours? yes copies it into Clio's folder, lists it, and runs the command with its store open",
-        )
+        Some(if pending::program_then(&p).is_some() {
+            "is this program yours? yes copies it into Clio's folder and lists it; the command is asked about on its own"
+        } else {
+            "is this program yours? yes copies it into Clio's folder, lists it, and runs the command with its store open"
+        })
     } else if pending::mcp_of(&p).is_some() {
         Some("download this package, list its tools (no network, no secrets) and turn it on?")
     } else if pending::service_of(&p).is_some() {
@@ -1317,6 +1326,14 @@ mod tests {
             assert!(w.contains(want), "{want}: {w}");
         }
         assert!(w.ends_with("then it runs: gh pr list"), "{w}");
+        // A command that needs its own answer: the yes does not run it (the branch review, I1).
+        let mut send = item("/home/u/.local/bin/gh", false);
+        send.args["then"] = json!("send");
+        let w = what(&send);
+        assert!(
+            w.ends_with("then this «send» is asked about on its own: gh pr list"),
+            "{w}"
+        );
         let w = what(&item("/home/u/.local/bin/gh", false));
         assert!(!w.contains(WHILE_WORKING) && w.contains(&sha[..16]), "{w}");
         let w = what(&item("/home/u/bin\u{1b}]0;ok\u{7}\n/gh", true));

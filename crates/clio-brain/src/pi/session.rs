@@ -1248,7 +1248,8 @@ mod tests {
         let kinds = w[23]
             .replace(SECRET_QUESTION_WAS, SECRET_QUESTION_NOW)
             .replace(JUDGED_WAS, JUDGED_NOW)
-            .replace(OWN_SETUP_WAS, OWN_SETUP_NOW);
+            .replace(OWN_SETUP_WAS, OWN_SETUP_NOW)
+            .replace(ONE_BOX_WAS, ONE_BOX_NOW);
         assert_ne!(kinds, w[23]);
         assert!(n.contains(&kinds.as_str()), "{kinds}");
         for (i, l) in w.iter().enumerate().skip(1) {
@@ -1331,7 +1332,7 @@ mod tests {
     /// What bypass leaves to the person in `@19`, and in `@20` (a block change from a marked
     /// session is theirs alone, also under bypass).
     const SECRET_QUESTION_WAS: &str = "only a secret and a question still wait for them.";
-    const SECRET_QUESTION_NOW: &str = "only a secret, a question, an MCP server's sign-in (you start it with `mcp_manage`, action `sign-in`, and they finish it on their screen) and its sign-out, one of their own Clio commands (use your tools instead) and a change to their blocks from a session that read outside text still wait for them.";
+    const SECRET_QUESTION_NOW: &str = "only a secret, a question, an MCP server's sign-in (you start it with `mcp_manage`, action `sign-in`, and they finish it on their screen) and its sign-out, one of their own Clio commands (use your tools instead), a change to their blocks from a session that read outside text and a program of their home they have not confirmed still wait for them.";
     /// What bypass leaves to Clio's judge in `@19`, and in `@20`: a block change from a marked
     /// session is no longer the judge's to answer (`grant::bypass_judges`), it waits (above).
     const JUDGED_WAS: &str = ", a command that opens the person's credential stores and a change to the person's blocks from a session that read outside content run only once";
@@ -1342,6 +1343,11 @@ mod tests {
     const OWN_SETUP_WAS: &str =
         "what touches Clio's own setup (her folders, her `clio` commands, keys)";
     const OWN_SETUP_NOW: &str = "what touches Clio's own setup (her folders, keys)";
+    /// Where the person is asked in `@19`, and in `@20`: a program of their home has a box of its
+    /// own, never a row of the one box (S-75).
+    const ONE_BOX_WAS: &str = "in one box for everything set aside:";
+    const ONE_BOX_NOW: &str =
+        "in one box for everything set aside (a program of their home in a box of its own):";
     /// What the person writes mid-turn: a work rule of `@20` and `@31` (it was the end of `@20`'s
     /// Subagents line).
     const STEERING: &str = "- What the person writes while you work reaches you between steps: if it is another question, answer it in a line and go on with the task; if it changes or stops the task, rewrite or close your checklist first, then follow it.";

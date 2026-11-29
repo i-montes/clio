@@ -566,6 +566,14 @@ pub fn program_of(p: &Pending) -> Option<crate::programs::Seen> {
     .flatten()
 }
 
+/// What a program item's command needs once the program is confirmed (S-75): the class it would
+/// wait as with a system client (`send`, `delete`…), fixed when it was set aside, under its hash;
+/// `None`: the yes runs it.
+pub fn program_then(p: &Pending) -> Option<&str> {
+    program_of(p)?;
+    p.args.get("then").and_then(Value::as_str)
+}
+
 /// The person's yes to program item `p` (S-75): the file is copied and listed only if it is still
 /// exactly what the box showed (`programs::confirm`: the copy's hash is the one shown); the
 /// approval then runs the command, its store open. Only the person's own yes calls this.
@@ -1477,6 +1485,18 @@ impl ToolHost {
         if program && let Err(e) = approve_program(state, &p) {
             let _ = fs::remove_file(dir(state).join(format!("{id}.ran")));
             return Err(format!("{id}: {e}"));
+        }
+        // A command that needs its own answer (a send, a delete…) does not ride on the yes to its
+        // program: it is asked about by itself, as with a system client.
+        if let (Some(then), Some(seen)) = (program_then(&p), program_of(&p)) {
+            let said = crate::programs::confirmed_not_run(&seen.name, then);
+            p.state = State::Done {
+                exit_code: None,
+                output_tail: said.clone(),
+            };
+            p.granted = granted;
+            save(state, &p)?;
+            return Ok((p, (true, said, Value::Null, false)));
         }
         // Under a window, as the call it answers: its result is judged when the guard filters it.
         let (rid, call_id, args) = call.map_or_else(

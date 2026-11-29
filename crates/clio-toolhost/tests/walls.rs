@@ -1288,6 +1288,122 @@ fn an_unlisted_home_gh_is_set_aside_not_run_closed() {
     }
 }
 
+// S-75 (the branch review, I1): the program box comes before a line's class. With `gh` only in
+// the home, a pure line that acts (`gh pr merge`: a «send») is set aside for the program, not as a
+// send that would run with the store closed; the yes confirms the program and runs nothing (a
+// send needs its own answer); the same line then waits as a «send», as it does with a system
+// `gh`, and its yes runs Clio's copy with the store open.
+#[test]
+fn the_program_box_comes_before_a_lines_class() {
+    let Some(w) = world() else { return };
+    home_gh(&w);
+    let h = host_on(&w, vec![]);
+    if !jailed(&h) {
+        return;
+    }
+    let send = Some(clio_toolhost::ask::Class::Send);
+    assert_eq!(HostRules::factory().classify_command("gh pr merge 1"), send);
+    let r = exec(&h, "gh pr merge 1");
+    goes_on(&r);
+    let (item, _) = the_item(&w);
+    assert_eq!(item.class, clio_toolhost::ask::Class::Control);
+    assert_eq!(pending::program_then(&item), Some("send"));
+    let done = h.approve_by(&item.id, now(), None).unwrap();
+    let State::Done { output_tail, .. } = &done.state else {
+        panic!("{done:?}")
+    };
+    assert!(output_tail.contains("did not run"), "{output_tail}");
+    assert!(!output_tail.contains("ran "), "it ran: {output_tail}");
+    clean(output_tail, "the yes to the program");
+    assert_eq!(programs::list(&w.state).len(), 1, "listed");
+    // The same line again: a «send», as with a system `gh`.
+    let r = exec(&h, "gh pr merge 1");
+    assert_eq!(r.decision.outcome, "ask", "{r:?}");
+    assert!(!r.content.contains(programs::UNLISTED), "{r:?}");
+    let (item, _) = {
+        let waiting: Vec<_> = pending::list(&w.state)
+            .into_iter()
+            .filter(|x| x.state == State::Waiting)
+            .collect();
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        (waiting[0].clone(), ())
+    };
+    assert_eq!(Some(item.class), send);
+    assert!(pending::program_of(&item).is_none(), "{item:?}");
+    let done = h.approve_by(&item.id, now(), None).unwrap();
+    let State::Done { output_tail, .. } = &done.state else {
+        panic!("{done:?}")
+    };
+    assert!(
+        output_tail.contains(&format!("ran {}", p(&copies(&w).join("gh"))))
+            && output_tail.contains("DECOY-gh-token"),
+        "{output_tail}"
+    );
+}
+
+// S-75 (the branch review, I1): in a session the judge flagged, a line that reaches out waits as a
+// «send» with a system client; with the client only in the home, the program box comes first and
+// its yes runs nothing: the send is still asked about by itself.
+#[test]
+fn in_a_flagged_session_the_yes_to_a_program_does_not_run_a_line_that_reaches_out() {
+    let Some(w) = world() else { return };
+    home_gh(&w);
+    let h = host_on(&w, vec![]);
+    if !jailed(&h) {
+        return;
+    }
+    assert!(call(&h, "taint", json!({ "suspect": true })).tainted);
+    let r = call(
+        &h,
+        "exec",
+        json!({ "command": "gh pr list", "network": true }),
+    );
+    goes_on(&r);
+    let (item, _) = the_item(&w);
+    assert_eq!(pending::program_then(&item), Some("send"));
+    let done = h.approve_by(&item.id, now(), None).unwrap();
+    let State::Done { output_tail, .. } = &done.state else {
+        panic!("{done:?}")
+    };
+    assert!(output_tail.contains("did not run"), "{output_tail}");
+    clean(output_tail, "a flagged session");
+}
+
+// S-72, S-75 (the branch review, I1): under bypass a «send» of an unconfirmed home client waits
+// for the person as a program item: no judge, nothing of the line runs, the model goes on; once
+// the person confirmed it, bypass answers the send as it would with a system `gh`.
+#[test]
+fn under_bypass_a_send_of_an_unlisted_home_client_waits_for_the_person() {
+    let Some(w) = world() else { return };
+    home_gh(&w);
+    let judged = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let j = judged.clone();
+    let h = host_with(&w, move |c| {
+        c.memory = Some(Arc::new(Counting(j)));
+        c.system = vec![];
+    });
+    if !jailed(&h) {
+        return;
+    }
+    let b = grant::bypass_on(&w.state).unwrap();
+    let r = exec(&h, "gh issue create --title t --body b");
+    goes_on(&r);
+    assert!(r.content.contains(grant::PROGRAM_KEPT), "{r:?}");
+    assert!(!r.content.contains("ran "), "it ran: {r:?}");
+    assert_eq!(judged.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let (_, acts) = grant::Kind::Bypass.record(&w.state, &b.id).unwrap();
+    assert!(acts.is_empty(), "nothing ran under bypass: {acts:?}");
+    let (item, _) = the_item(&w);
+    h.approve_by(&item.id, now(), None).unwrap();
+    let r = exec(&h, "gh issue create --title t --body b");
+    assert!(
+        r.content
+            .contains(&format!("ran {}", p(&copies(&w).join("gh"))))
+            && r.content.contains("DECOY-gh-token"),
+        "bypass answered the send, the store open: {r:?}"
+    );
+}
+
 // S-75 (the review of A3, I1): on a machine whose system has a `gh`, the home's is never asked
 // about: the line is the system's (here a given folder that holds one, so every machine answers
 // the same).
