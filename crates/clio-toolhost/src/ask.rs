@@ -1790,7 +1790,7 @@ impl HostRules {
         // is nothing but that row's own client.
         let named = self.named_walls(&seen);
         if !named.is_empty() {
-            let open = crate::walls::line(command, &self.home, false)
+            let open = crate::walls::line(command, &self.home, false, &Default::default())
                 .map(|l| l.keys)
                 .unwrap_or_default();
             let writes = command.contains('>')

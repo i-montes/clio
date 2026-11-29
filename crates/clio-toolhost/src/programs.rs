@@ -116,6 +116,33 @@ pub fn unchanged(p: &Program) -> bool {
     p.tree.is_none() && same() && p.interpreter.as_deref().is_none_or(unchanged)
 }
 
+/// `path` (canonical) pinned as the person's `name`, confirmed at `confirmed_ms`: its stat tuple
+/// and hash read from one descriptor, the tuple the same before and after the read. `None` for
+/// a link, anything but a regular file, a file larger than any client, or one changed meanwhile.
+pub fn pin(name: &str, path: &Path, confirmed_ms: i64) -> Option<Program> {
+    let mut f = open(path)?;
+    let tuple = |m: &fs::Metadata| (m.dev(), m.ino(), m.size(), mtime(m), ctime(m));
+    let before = f
+        .metadata()
+        .ok()
+        .filter(|m| m.is_file() && m.size() <= MAX_SIZE)?;
+    let sha256 = hash(&mut f)?;
+    let after = f.metadata().ok()?;
+    (tuple(&before) == tuple(&after)).then(|| Program {
+        name: name.into(),
+        path: path.to_path_buf(),
+        dev: before.dev(),
+        ino: before.ino(),
+        size: before.size(),
+        mtime: mtime(&before),
+        ctime: ctime(&before),
+        sha256,
+        interpreter: None,
+        tree: None,
+        confirmed_ms,
+    })
+}
+
 /// What `name` means: a listed program unchanged, else a system one (whatever the login `PATH`
 /// finds first), else the first hit on the login `PATH` (never a later one), unlisted. A listed
 /// program that changed is asked about again, a system one notwithstanding: Clio's copy of it
@@ -337,7 +364,7 @@ fn ctime(m: &fs::Metadata) -> i64 {
 }
 
 /// `s` as one word of a shell line.
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
@@ -426,22 +453,7 @@ mod tests {
     }
 
     fn pin(name: &str, path: &Path) -> Program {
-        let path = path.canonicalize().unwrap();
-        let mut f = open(&path).unwrap();
-        let (m, sha256) = (f.metadata().unwrap(), hash(&mut f).unwrap());
-        Program {
-            name: name.into(),
-            path,
-            dev: m.dev(),
-            ino: m.ino(),
-            size: m.size(),
-            mtime: nanos(m.mtime(), m.mtime_nsec()),
-            ctime: nanos(m.ctime(), m.ctime_nsec()),
-            sha256,
-            interpreter: None,
-            tree: None,
-            confirmed_ms: 1,
-        }
+        super::pin(name, &path.canonicalize().unwrap(), 1).unwrap()
     }
 
     fn lp(dirs: &[&Path]) -> String {
@@ -1015,5 +1027,34 @@ mod tests {
             ..p
         };
         assert!(!unchanged(&tree));
+    }
+
+    // S-75: a program is pinned only as a regular file read whole from one descriptor: never a
+    // link, a FIFO or a file larger than any client. (The second `fstat`, which refuses a file
+    // changed while it was hashed, has no deterministic test.)
+    #[test]
+    fn pin_refuses_a_link_a_fifo_and_a_huge_file() {
+        let t = tempfile::tempdir().unwrap();
+        let gh = t.path().join("gh");
+        exe(&gh, "echo home gh");
+        let p = super::pin("gh", &gh, 7).unwrap();
+        assert_eq!(
+            (p.size, p.confirmed_ms),
+            (fs::metadata(&gh).unwrap().len(), 7)
+        );
+        assert_eq!(p.sha256, hex(&fs::read(&gh).unwrap()));
+        std::os::unix::fs::symlink(&gh, t.path().join("link")).unwrap();
+        assert_eq!(super::pin("gh", &t.path().join("link"), 7), None);
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            t.path().join("fifo"),
+            rustix::fs::Mode::RWXU,
+        )
+        .unwrap();
+        let fifo = t.path().join("fifo");
+        assert_eq!(soon(move || super::pin("gh", &fifo, 7)), None);
+        let big = t.path().join("big");
+        fs::File::create(&big).unwrap().set_len(64 << 30).unwrap();
+        assert_eq!(soon(move || super::pin("gh", &big, 7)), None);
     }
 }

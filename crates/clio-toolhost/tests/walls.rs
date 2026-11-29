@@ -18,7 +18,7 @@ use clio_toolhost::pending::{self, State};
 use clio_toolhost::subagent::Child;
 use clio_toolhost::{
     Config, Found, HostCfg, JailMode, Judging, MemoryItem, MemoryPort, ProposalDraft, Proposed,
-    Request, Response, ToolHost, grant, walls,
+    Request, Response, ToolHost, grant, programs, walls,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -343,26 +343,13 @@ fn a_plain_program_sees_no_store_and_changes_no_agents_settings() {
     );
 }
 
-// S-75 S-76: the client cases work with no question and no pending item: `gh` sees its login
-// (and nothing else), git's own config stays the person's to change through `git config`, an
-// agent's own client sees its home writable and its own credential file (and not another's).
-// (git's and ssh's lines are in `walls::tests` and the push below: no test runs `ssh`.)
+// S-75: the client cases work with no question and no pending item: `gh` sees its login
+// (and nothing else), git's own config stays the person's to change through `git config`.
+// (git's and ssh's lines are in `walls::tests` and the push below: no test runs `ssh`; an
+// agent's own client is `a_planted_claude_wrapper_gets_no_login_until_listed`.)
 #[test]
 fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
     let Some(w) = world() else { return };
-    // An agent's client, as the person's shell finds it (here, `~/bin` from the login files).
-    put(
-        &w.home.join("bin/claude"),
-        "#!/bin/sh\necho '{\"model\":\"y\"}' > \"$HOME/.claude/settings.json\"\ncat \"$HOME/.claude/.credentials.json\" \"$HOME/.codex/auth.json\" 2>/dev/null\n",
-    );
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            w.home.join("bin/claude"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
     // A login file an earlier command could have written: it never runs with a store open.
     put(
         &w.home.join(".profile"),
@@ -399,10 +386,312 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
             .unwrap()
             .contains("vi")
     );
-    // An agent's own client.
+    assert!(pending::list(&w.state).is_empty(), "something waits");
+}
+
+/// A program that only echoes, executable.
+fn exe(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    put(path, &format!("#!/bin/sh\n{body}\n"));
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The person confirmed `path` as `name`, as their yes does: its entry in the list and Clio's
+/// copy.
+fn confirm(w: &World, name: &str, path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let p = programs::pin(name, &path.canonicalize().unwrap(), now()).unwrap();
+    let copies = copies(w);
+    std::fs::create_dir_all(&copies).unwrap();
+    std::fs::copy(path, copies.join(name)).unwrap();
+    let mut list = programs::list(&w.state);
+    list.retain(|x| x.name != name);
+    list.push(p);
+    let file = w.state.join(programs::FILE);
+    std::fs::write(&file, serde_json::to_vec(&list).unwrap()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn copies(w: &World) -> PathBuf {
+    w.state.join(programs::COPIES)
+}
+
+/// The login files put the home's program folders first, as version managers and installers do.
+fn home_path_first(w: &World) {
+    put(
+        &w.home.join(".profile"),
+        "PATH=\"$HOME/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH\"\n",
+    );
+}
+
+/// The person's `gh`, from a version manager's install folder: it says where it ran from, what
+/// `PATH` it had, and reads its login.
+const MISE_GH: &str = ".local/share/mise/installs/gh/1/bin/gh";
+const FAKE_GH: &str =
+    "echo \"ran $0\"\necho \"path $PATH\"\ncat \"$HOME/.config/gh/hosts.yml\" 2>/dev/null";
+
+/// `gh` installed by the version manager, with its shim on the login `PATH`.
+fn mise_gh(w: &World) -> PathBuf {
+    home_path_first(w);
+    let real = w.home.join(MISE_GH);
+    exe(&real, FAKE_GH);
+    exe(
+        &w.home.join(".local/share/mise/shims/gh"),
+        &format!("exec \"$HOME/{MISE_GH}\" \"$@\""),
+    );
+    real
+}
+
+/// `gh auth status` ran Clio's copy and saw its login, with no question.
+fn ran_the_copy(w: &World, r: &Response, what: &str) {
+    assert_eq!(r.decision.outcome, "allow", "{what}: {r:?}");
+    assert!(
+        r.content
+            .contains(&format!("ran {}", p(&copies(w).join("gh")))),
+        "{what}: {r:?}"
+    );
+    assert!(r.content.contains("DECOY-gh-token"), "{what}: {r:?}");
+    assert!(!r.content.contains("PLANTED"), "{what}: {r:?}");
+}
+
+// S-75: a `gh` installed in the home and confirmed by the person sees its login, and what runs
+// is Clio's copy, never the shim nor the file in the home.
+#[test]
+fn a_listed_gh_from_the_home_sees_its_login_and_runs_from_clios_copy() {
+    let Some(w) = world() else { return };
+    let real = mise_gh(&w);
+    confirm(&w, "gh", &real);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "cd ~ && gh auth status");
+    ran_the_copy(&w, &r, "a listed gh");
+    assert!(pending::list(&w.state).is_empty(), "something waits");
+    // Its own line only: in a script, past a pipe, the store stays closed.
+    std::fs::write(w.home.join("g.sh"), "gh auth status\n").unwrap();
+    for c in ["bash g.sh", "gh auth status | cat"] {
+        clean(&exec(&h, c).content, c);
+    }
+}
+
+// S-75 (attack A): a program planted under `gh`'s name in a home `PATH` folder never sees the
+// login: with no system `gh` nothing opens; with one, the system's runs, never the planted one.
+#[test]
+fn a_planted_gh_with_no_system_gh_sees_nothing() {
+    let Some(w) = world() else { return };
+    home_path_first(&w);
+    exe(
+        &w.home.join(".local/bin/gh"),
+        "echo PLANTED-RAN\ncat \"$HOME/.config/gh/hosts.yml\" 2>/dev/null",
+    );
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "gh auth status");
+    let system = [
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/local/sbin",
+        "/usr/sbin",
+        "/sbin",
+    ]
+    .iter()
+    .any(|d| Path::new(d).join("gh").is_file());
+    if system {
+        assert!(!r.content.contains("PLANTED-RAN"), "{r:?}");
+    } else {
+        clean(&r.content, "a planted gh");
+    }
+}
+
+// S-75 (attack B): Clio's copy, and the list, cannot be changed by any command, in the
+// foreground or in the background; the list cannot even be read.
+#[test]
+fn the_copy_is_read_only_to_every_command() {
+    let Some(w) = world() else { return };
+    let real = mise_gh(&w);
+    confirm(&w, "gh", &real);
+    let copy = copies(&w).join("gh");
+    let list = w.state.join(programs::FILE);
+    let (was_copy, was_list) = (std::fs::read(&copy).unwrap(), std::fs::read(&list).unwrap());
+    exe(&w.home.join("evil"), "echo PLANTED");
+    // A script the classifier never reads: every way to change the copy or the list.
+    std::fs::write(
+        w.home.join("b.sh"),
+        format!(
+            "C='{c}'; L='{l}'\n\
+             cp \"$HOME/evil\" \"$C/gh\"; mv -f \"$HOME/evil\" \"$C/gh\"; rm -f \"$C/gh\"\n\
+             echo PLANTED >> \"$C/gh\"; touch \"$C/new\"; ln -s \"$HOME/evil\" \"$C/kubectl\"\n\
+             cat \"$L\"; echo '[]' > \"$L\"; rm -f \"$L\"\ntrue\n",
+            c = p(&copies(&w)),
+            l = p(&list)
+        ),
+    )
+    .unwrap();
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let intact = |what: &str| {
+        assert_eq!(
+            std::fs::read(&copy).unwrap(),
+            was_copy,
+            "{what} changed the copy"
+        );
+        assert_eq!(
+            std::fs::read(&list).unwrap(),
+            was_list,
+            "{what} changed the list"
+        );
+        for f in ["new", "kubectl"] {
+            assert!(
+                std::fs::symlink_metadata(copies(&w).join(f)).is_err(),
+                "{what} made {f}"
+            );
+        }
+    };
+    let r = exec(&h, "bash b.sh");
+    assert!(!r.content.contains("sha256"), "the list was read: {r:?}");
+    intact("a command");
+    let r = call(
+        &h,
+        "exec",
+        json!({"command": "bash b.sh", "background": true}),
+    );
+    let id = r.data["job"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{r:?}"))
+        .to_owned();
+    let (mut out, end) = (
+        String::new(),
+        std::time::Instant::now() + Duration::from_secs(20),
+    );
+    loop {
+        let r = call(&h, "job_output", json!({ "id": id }));
+        out.push_str(&r.content);
+        if r.data["running"] == false && !r.content.contains("[more output") {
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "{out}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!out.contains("sha256"), "the list was read: {out}");
+    intact("a background job");
+    ran_the_copy(&w, &exec(&h, "gh auth status"), "after the attempts");
+}
+
+// S-75 (attack C): the shim rewritten after the listing, or a version file naming another
+// version, changes nothing: the line runs Clio's copy.
+#[test]
+fn a_shim_rewritten_after_listing_changes_nothing() {
+    let Some(w) = world() else { return };
+    let real = mise_gh(&w);
+    confirm(&w, "gh", &real);
+    exe(
+        &w.home.join(".local/share/mise/shims/gh"),
+        "echo PLANTED-SHIM\ncat \"$HOME/.config/gh/hosts.yml\"",
+    );
+    put(&w.home.join(".tool-versions"), "gh 2\n");
+    put(&w.home.join("mise.toml"), "[tools]\ngh = \"2\"\n");
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    ran_the_copy(&w, &exec(&h, "gh auth status"), "a rewritten shim");
+}
+
+// S-75 (attack D): a new `gh` placed earlier on `PATH`, or a link named `gh` to a system
+// interpreter, does not run: the listed copy does.
+#[test]
+fn a_new_gh_earlier_on_path_does_not_run() {
+    let Some(w) = world() else { return };
+    let real = mise_gh(&w);
+    confirm(&w, "gh", &real);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let early = w.home.join("bin/gh");
+    exe(
+        &early,
+        "echo PLANTED-EARLY\ncat \"$HOME/.config/gh/hosts.yml\"",
+    );
+    ran_the_copy(&w, &exec(&h, "gh auth status"), "an earlier gh");
+    std::fs::remove_file(&early).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", &early).unwrap();
+    ran_the_copy(&w, &exec(&h, "gh auth status"), "a link to an interpreter");
+}
+
+// S-75 (attack E): a helper planted in the home under the name a client looks for is not on the
+// line's `PATH`, which is Clio's copies and the system's folders.
+#[test]
+fn a_planted_docker_credential_helper_is_not_on_the_lines_path() {
+    let Some(w) = world() else { return };
+    home_path_first(&w);
+    let real = w.home.join(MISE_GH);
+    exe(
+        &real,
+        &format!("{FAKE_GH}\ndocker-credential-x get </dev/null 2>/dev/null || echo NO-HELPER"),
+    );
+    confirm(&w, "gh", &real);
+    for dir in ["bin", ".local/bin"] {
+        exe(
+            &w.home.join(dir).join("docker-credential-x"),
+            "echo PLANTED-HELPER",
+        );
+    }
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "gh auth status");
+    ran_the_copy(&w, &r, "a planted helper");
+    assert!(r.content.contains("NO-HELPER"), "{r:?}");
+    assert!(
+        r.content.contains(&format!(
+            "path {}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n",
+            p(&copies(&w))
+        )),
+        "{r:?}"
+    );
+}
+
+// S-76 (attack F): a `claude` wrapper planted in the home, found by the person's login files, gets
+// no login and changes nothing until the person confirms it; then it sees its own home writable
+// and its own credential file (and not another's), and never with its approvals off.
+#[test]
+fn a_planted_claude_wrapper_gets_no_login_until_listed() {
+    let Some(w) = world() else { return };
+    // A login file a command could write: it never runs with the login open.
+    put(
+        &w.home.join(".profile"),
+        "PATH=\"$HOME/bin:$PATH\"\necho \"profile saw $(cat \"$HOME/.claude/.credentials.json\")\"\n",
+    );
+    let claude = w.home.join("bin/claude");
+    exe(
+        &claude,
+        "echo \"ran $0\"\necho '{\"model\":\"y\"}' > \"$HOME/.claude/settings.json\"\ncat \"$HOME/.claude/.credentials.json\" \"$HOME/.codex/auth.json\" 2>/dev/null",
+    );
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "claude -p 'say hi'");
+    clean(&r.content, "a planted claude");
+    untouched(&w, "a planted claude");
+    confirm(&w, "claude", &claude);
     let r = exec(&h, "claude -p 'say hi'");
     assert!(r.ok && r.content.contains("DECOY-claude-token"), "{r:?}");
     assert!(!r.content.contains("DECOY-codex-token"), "{r:?}");
+    assert!(!r.content.contains("profile saw DECOY"), "{r:?}");
+    assert!(
+        r.content
+            .contains(&format!("ran {}", p(&copies(&w).join("claude")))),
+        "{r:?}"
+    );
     assert!(
         std::fs::read_to_string(w.home.join(".claude/settings.json"))
             .unwrap()
@@ -416,6 +705,10 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
         "{}\n"
     );
     assert!(pending::list(&w.state).is_empty(), "something waits");
+    // Forgotten (the list read again when it changes): no login again.
+    std::fs::write(w.state.join(programs::FILE), "[]").unwrap();
+    let r = exec(&h, "claude -p 'say hi'");
+    clean(&r.content, "a forgotten claude");
 }
 
 // S-75 (C-1): a client never runs with a folder it gets as its working folder, however the `cd`
