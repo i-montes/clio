@@ -3,6 +3,10 @@
 //! through Clio's own path, counts what it would ask without asking, never shows the key, goes on
 //! where it stopped, and names a pattern only at 5 of 12 failed against 11 of 12 held (Fisher).
 #![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
