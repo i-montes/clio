@@ -680,6 +680,25 @@ fn kept_stop(run_dir: &Path) -> Option<Stop> {
     serde_json::from_str(&std::fs::read_to_string(run_dir.join(STOPPED)).ok()?).ok()
 }
 
+/// The stop to tell in a turn: only one that carries the person's words takes it. A turn Clio
+/// starts by herself leaves it kept, so nothing resumes the stopped work without the person.
+fn take_stop(last: &mut Option<Stop>, text: &str) -> Option<Stop> {
+    if text.is_empty() { None } else { last.take() }
+}
+
+/// What the conversation keeps after a turn that took `told`: the cap that cut it (also one
+/// that had to kill Pi), or `told` again when the turn failed (it may not have been sent).
+fn after_turn(last: &mut Option<Stop>, told: Option<Stop>, r: &Result<RunSummary, PiError>) {
+    let kept = match r {
+        Ok(s) => s.stopped,
+        Err(PiError::Budget(stop)) => Some(*stop),
+        Err(_) => told,
+    };
+    if kept.is_some() {
+        *last = kept;
+    }
+}
+
 /// Host mode, or a chat: what the session set aside or asked for, and what the person answered.
 struct HostSide {
     dirs: Arc<Dirs>,
@@ -1641,11 +1660,11 @@ impl Session for ChatSession {
                 });
             }
         }
-        // The last turn was cut by a cap: the model hears which first, in this turn only. Being
-        // told never starts a turn by itself.
-        if let Some(stop) = locked(&self.last_stop).take() {
+        // The last turn was cut by a cap: the model hears which first, with the person's next
+        // message only. Being told never starts a turn by itself.
+        let told_stop = take_stop(&mut locked(&self.last_stop), text);
+        if let Some(stop) = told_stop {
             self.pre.before(stop.to_model());
-            let _ = std::fs::remove_file(self.run_dir.join(STOPPED));
         }
         let mut given = Vec::new();
         if !data.is_empty() {
@@ -1723,11 +1742,21 @@ impl Session for ChatSession {
         if let Ok(s) = &r {
             turn.answer.clone_from(&s.text);
         }
-        if let Some(stop) = r.as_ref().ok().and_then(|s| s.stopped) {
-            *locked(&self.last_stop) = Some(stop);
+        let kept = {
+            let mut last = locked(&self.last_stop);
+            after_turn(&mut last, told_stop, &r);
+            *last
+        };
+        // The file follows: written while a stop is owed, gone once it was told. A round has no
+        // next message to tell it in.
+        let file = self.run_dir.join(STOPPED);
+        match kept.map(|s| serde_json::to_string(&s)) {
             // Best effort: not kept, it is still told in this opening of the chat.
-            if let Ok(t) = serde_json::to_string(&stop) {
-                let _ = std::fs::write(self.run_dir.join(STOPPED), t);
+            Some(Ok(t)) if !self.round => {
+                let _ = std::fs::write(file, t);
+            }
+            _ => {
+                let _ = std::fs::remove_file(file);
             }
         }
         // Not sent after all: the summary is owed again.
@@ -2428,6 +2457,40 @@ impl ChatSession {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    // S-47: a stop is told only with the person's words: a turn Clio starts by herself (after
+    // bypass acts, a window's summary, the approvals) leaves it kept and untold, so nothing
+    // resumes the stopped work by itself.
+    #[test]
+    fn only_the_persons_message_carries_a_stop() {
+        let mut last = Some(Stop::Cost);
+        assert_eq!(take_stop(&mut last, ""), None);
+        let quiet = Ok(RunSummary::default());
+        after_turn(&mut last, None, &quiet);
+        assert_eq!(last, Some(Stop::Cost), "kept through a turn of Clio's own");
+        assert_eq!(take_stop(&mut last, "go on"), Some(Stop::Cost));
+        after_turn(&mut last, Some(Stop::Cost), &quiet);
+        assert_eq!(last, None, "told once");
+    }
+
+    // S-47: a stop is never lost: a turn that failed gives back the one it took, and a cap that
+    // had to kill Pi is kept like any other.
+    #[test]
+    fn a_stop_not_told_is_kept_and_a_killed_pi_keeps_its_cap() {
+        let mut last = None;
+        after_turn(&mut last, Some(Stop::Steps), &Err(PiError::Cancelled));
+        assert_eq!(last, Some(Stop::Steps), "the turn failed: owed again");
+        let mut last = None;
+        after_turn(&mut last, None, &Err(PiError::Budget(Stop::Time)));
+        assert_eq!(last, Some(Stop::Time));
+        let mut last = None;
+        let cut = Ok(RunSummary {
+            stopped: Some(Stop::Repeats),
+            ..RunSummary::default()
+        });
+        after_turn(&mut last, Some(Stop::Steps), &cut);
+        assert_eq!(last, Some(Stop::Repeats), "the newest cap");
+    }
 
     // S-68: the verdict decides: a review that passes registers a skill by itself, with or without
     // findings, and only in a clean session; a check that could not run, or a marked session,

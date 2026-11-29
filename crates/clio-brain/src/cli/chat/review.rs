@@ -20,11 +20,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clio_brain::control::{Budget, DayBudget, Stop};
+use clio_brain::pi::PiError;
 use clio_brain::pi::budget::RunGuard;
 use clio_brain::pi::install;
 use clio_brain::pi::launch::{Launch, SessionTarget, start};
 use clio_brain::pi::review::{self, Answer};
-use clio_brain::pi::rpc::{Cancel, Event, Usage};
+use clio_brain::pi::rpc::{Cancel, Event, RunSummary, Usage};
 use clio_brain::pi::session::{
     HostOpts, REVIEW_GUARD_TOOLS, Toolhost, ToolhostOpts, WRITER_GUARD_TOOLS, child_guard_env,
     ensure_guard, review_guard_env,
@@ -379,31 +380,10 @@ fn started(
             }
         });
     out.commands = commands;
-    let (answer, raw) = match ran {
-        Err(e) => (
-            Answer::could_not_check(&format!("the review did not run: {e}"), None),
-            String::new(),
-        ),
-        Ok(s) => {
-            out.usage = s.usage;
-            let a = if cancel.is_cancelled() || s.aborted {
-                Answer::could_not_check("the review was stopped", Some(&s.text))
-            } else if let Some(stop) = s.stopped {
-                Answer::could_not_check(
-                    &format!("the review reached its limit: {}", limit(stop)),
-                    Some(&s.text),
-                )
-            } else if s.text.trim().is_empty() && !s.errors.is_empty() {
-                Answer::could_not_check(
-                    &format!("the reviewer's model failed: {}", s.errors.join("; ")),
-                    None,
-                )
-            } else {
-                review::parse(&s.text)
-            };
-            (a, s.text)
-        }
-    };
+    if let Ok(s) = &ran {
+        out.usage = s.usage;
+    }
+    let (answer, raw) = answer_of(ran, cancel.is_cancelled());
     out.answer = answer;
     drop(pi);
     toolhost.stop();
@@ -565,6 +545,41 @@ fn review_budget(cfg: &Config) -> Budget {
     b.max_ms = i64::try_from(cfg.review.max_seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
     b.max_cost_micro = cfg.review.max_cost_micro_usd;
     b
+}
+
+/// What a review's run came to: the reviewer's answer and its text.
+fn answer_of(ran: Result<RunSummary, PiError>, cancelled: bool) -> (Answer, String) {
+    match ran {
+        Err(PiError::Budget(stop)) => (
+            Answer::could_not_check(
+                &format!("the review reached its limit: {}", limit(stop)),
+                None,
+            ),
+            String::new(),
+        ),
+        Err(e) => (
+            Answer::could_not_check(&format!("the review did not run: {e}"), None),
+            String::new(),
+        ),
+        Ok(s) => {
+            let a = if cancelled || s.aborted {
+                Answer::could_not_check("the review was stopped", Some(&s.text))
+            } else if let Some(stop) = s.stopped {
+                Answer::could_not_check(
+                    &format!("the review reached its limit: {}", limit(stop)),
+                    Some(&s.text),
+                )
+            } else if s.text.trim().is_empty() && !s.errors.is_empty() {
+                Answer::could_not_check(
+                    &format!("the reviewer's model failed: {}", s.errors.join("; ")),
+                    None,
+                )
+            } else {
+                review::parse(&s.text)
+            };
+            (a, s.text)
+        }
+    }
 }
 
 /// Which limit ended a review, with the key that sets it (a chat's "go on" is not a review's).
@@ -1081,6 +1096,12 @@ mod tests {
         assert!(limit(Stop::Time).ends_with("(review.max_seconds)"));
         assert!(limit(Stop::Steps).ends_with("(review.max_steps)"));
         assert_eq!(limit(Stop::DayCost), Stop::DayCost.name());
+        // A reviewer's Pi killed past its cap names the review's own key too.
+        let (a, _) = answer_of(Err(PiError::Budget(Stop::Steps)), false);
+        assert_eq!(
+            a.ran,
+            "the review reached its limit: the task's step limit (review.max_steps)"
+        );
     }
 
     // After `/connector` (saved for the next session) and `/model` (the session switched), a

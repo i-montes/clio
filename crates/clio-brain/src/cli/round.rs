@@ -28,9 +28,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clio_brain::control::{Budget, Stop};
+use clio_brain::pi::PiError;
 use clio_brain::pi::preprompt::ROUND_ASK;
 use clio_brain::pi::round::{self as r, Given, Report};
-use clio_brain::pi::rpc::{Cancel, Event};
+use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_toolhost::pending::Pending;
 use serde::{Deserialize, Serialize};
 
@@ -351,6 +352,18 @@ pub fn budget(cfg: &Config) -> Budget {
     b
 }
 
+/// A round's run, for `settle`: one whose Pi had to be ended past a cap was cut by that cap
+/// (worded with the round's own keys, not the chat's).
+fn ran_of(r: Result<RunSummary, PiError>) -> Result<RunSummary, String> {
+    match r {
+        Err(PiError::Budget(stop)) => Ok(RunSummary {
+            stopped: Some(stop),
+            ..RunSummary::default()
+        }),
+        r => r.map_err(|e| e.to_string()),
+    }
+}
+
 /// Which limit cut a round, with the key that sets it (a chat's "go on" is not a round's).
 fn limit(stop: Stop) -> &'static str {
     match stop {
@@ -588,9 +601,7 @@ pub fn run(d: &Dirs, by: &str, now: i64) -> Res<Option<Rec>> {
             s.queue_findings(&data, Some(false), ROUND_ASK);
             let cancel = Cancel::new();
             let mut watch = ender(d, &o.id, &ended, &cancel);
-            let r = s
-                .run_prompt("", &cancel, &mut watch)
-                .map_err(|e| e.to_string());
+            let r = ran_of(s.run_prompt("", &cancel, &mut watch));
             aside = s.new_pending().len();
             s.shutdown();
             r

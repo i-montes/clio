@@ -19,8 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clio_brain::control::{Budget, DayBudget, Stop};
+use clio_brain::pi::PiError;
 use clio_brain::pi::budget::RunGuard;
-use clio_brain::pi::rpc::{Cancel, Event, RpcClient, Usage};
+use clio_brain::pi::rpc::{Cancel, Event, RpcClient, RunSummary, Usage};
 use clio_brain::pi::text;
 use clio_core::SystemClock;
 use clio_toolhost::subagent::Child;
@@ -270,6 +271,25 @@ fn limit(stop: Stop) -> &'static str {
         Stop::Cost => "it reached its cost limit (subagent.max_cost_micro_usd)",
         Stop::DayCost | Stop::DaySteps => "it reached the day's budget",
         _ => "it reached a limit",
+    }
+}
+
+/// How a child's run ended: its state, the fixed words that go to the model, and why.
+fn ended(
+    ran: &Result<RunSummary, PiError>,
+    cancelled: bool,
+) -> (&'static str, &'static str, String) {
+    match ran {
+        Err(PiError::Budget(stop)) => ("failed", limit(*stop), String::new()),
+        Err(err) => ("failed", "it did not finish", err.to_string()),
+        Ok(s) if cancelled || s.aborted => ("stopped", "it was stopped", String::new()),
+        Ok(s) => match s.stopped {
+            Some(stop) => ("failed", limit(stop), String::new()),
+            None if s.text.trim().is_empty() && !s.errors.is_empty() => {
+                ("failed", "its model failed", s.errors.join("; "))
+            }
+            None => ("done", "", String::new()),
+        },
     }
 }
 
@@ -642,18 +662,11 @@ impl<'a> Turn<'a> {
                 "the judge flagged what it read: it was stopped and its report is withheld",
                 String::new(),
             ),
-            Err(err) => ("failed", "it did not finish", err.to_string()),
-            Ok(s) => {
-                let r = if cancel.is_cancelled() || s.aborted {
-                    ("stopped", "it was stopped", String::new())
-                } else if let Some(stop) = s.stopped {
-                    ("failed", limit(stop), String::new())
-                } else if s.text.trim().is_empty() && !s.errors.is_empty() {
-                    ("failed", "its model failed", s.errors.join("; "))
-                } else {
-                    ("done", "", String::new())
-                };
-                e.text = s.text;
+            ran => {
+                let r = ended(&ran, cancel.is_cancelled());
+                if let Ok(s) = ran {
+                    e.text = s.text;
+                }
                 r
             }
         };
@@ -825,6 +838,15 @@ mod tests {
         assert_eq!(g.observe(&spend(0.3)), None);
         let s = g.observe(&spend(0.3)).unwrap();
         assert!(limit(s).contains("subagent.max_cost_micro_usd"), "{s:?}");
+        // A child's Pi killed past its cap: the same fixed words, with the child's own key.
+        assert_eq!(
+            ended(&Err(PiError::Budget(Stop::Time)), false),
+            (
+                "failed",
+                "it reached its time limit (subagent.max_seconds)",
+                String::new()
+            )
+        );
     }
 
     // S-73: in copy mode, where the chat keeps no day, the children still spend from the day

@@ -503,7 +503,15 @@ fn a_stopped_turn_says_why_and_the_next_one_carries_it() {
     assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
     // The turn after the stop carries it, and the stopped turn's requests do not.
     let told = clio_brain::control::Stop::Steps.to_model();
-    assert!(body_with(&w._provider, &told).to_string().contains("go on"));
+    let log = std::fs::read_to_string(&w._provider.log).unwrap();
+    let said: Vec<String> = log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|e| e["last_user"].as_str().map(str::to_owned))
+        .collect();
+    let last = said.last().unwrap();
+    assert!(last.contains(&format!("Clio's request: {told}")), "{last}");
+    assert_eq!(clio_brain::pi::envelope::strip(last).trim(), "go on");
     let reqs = w._provider.requests();
     assert_eq!(reqs.len(), 2, "{reqs:#?}");
     assert!(

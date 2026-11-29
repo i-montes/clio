@@ -231,12 +231,19 @@ calls with nothing of that between still stop the run (S-47).
 (`limits.max_steps`, `limits.max_seconds`, `limits.max_cost_micro_usd`) and end "say \"go on\" and
 Clio continues from there"; the day's two say which (`limits.day_cost_micro_usd`,
 `limits.day_steps`) and "nothing goes on by itself: say \"go on\" after 00:00 UTC, or raise the
-limit"; repeats: "the same call again and again with nothing changed between: Clio was told to go
-another way". `Stop::to_model` goes as Clio's request in front of the next turn (onward or the
-person's): "Your last turn was stopped by Clio at <reason> before you ended it. Go on from where it
-stopped; do not repeat what is already done." For repeats: "Clio stopped your last turn: you made
-the same call again and again with nothing changed between. Do not make it again: go on another way
-within the task and its rules; if none is left, say in one line what is blocked."
+limit"; repeats: "the same call again and again with nothing changed between (the anti-loop): say
+\"go on\" and Clio is told to go another way". `Stop::to_model` goes as Clio's request in front of
+the person's next message (a turn Clio starts by herself leaves it kept; the onward turn of
+section 3 takes it explicitly), once; a cap hands control back to the person, so the model resumes
+only when asked: "Your last turn was stopped by Clio at <the cap's name> before you ended it: that
+work is not finished. If the person's message asks you to go on, go on from where it stopped
+without repeating what is done; otherwise do what it asks, and say in one line that the stopped
+work is unfinished." For repeats: "Clio stopped your last turn: you made the same call again and
+again with nothing changed between, and that work is not finished. Do not make that call again. If
+the person's message asks you to go on, go on another way within the task and its rules (if none is
+left, say in one line what is blocked); otherwise do what it asks, and say in one line that the
+stopped work is unfinished." A Pi killed past a cap keeps that stop (each caller words it with its
+own keys); a turn that failed after taking a stop owes it again.
 
 ### 6. Questions together
 

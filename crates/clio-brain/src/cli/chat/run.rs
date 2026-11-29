@@ -83,8 +83,8 @@ pub fn run(dirs: Dirs, workspace: PathBuf, instruction: &str, mode: Option<Mode>
     if let Some(a) = &r.assessment {
         println!("request judged as {}", a.notice());
     }
-    if let Some(notice) = r.stop_notice() {
-        println!("{notice}");
+    if let Some(lines) = stop_lines(&r) {
+        println!("{lines}");
     }
     if let Some(f) = refresh {
         println!(
@@ -128,6 +128,13 @@ fn aside_report(aside: &[Pending], now: i64) -> String {
     out
 }
 
+/// What a run cut by a cap prints: `clio run` has no next message, so it says where to say it.
+fn stop_lines(r: &clio_brain::pi::rpc::RunSummary) -> Option<String> {
+    r.stop_notice().map(|n| {
+        format!("{n}\nto say it: open clio, choose this session (Ctrl-S) and write it there")
+    })
+}
+
 /// 0 only for a run that ended by itself: aborted, with errors from the model, or cut by a budget
 /// cap (S-47) is a failure for whoever scripts `clio run`.
 fn exit_code(r: &clio_brain::pi::rpc::RunSummary) -> i32 {
@@ -139,6 +146,19 @@ mod tests {
     use super::*;
     use clio_brain::control::Stop;
     use clio_brain::pi::rpc::RunSummary;
+
+    // S-47: `clio run` has no next message: it says where "go on" is said.
+    #[test]
+    fn a_run_cut_by_a_cap_says_where_to_go_on() {
+        assert_eq!(stop_lines(&RunSummary::default()), None);
+        let cut = RunSummary {
+            stopped: Some(Stop::Steps),
+            ..RunSummary::default()
+        };
+        let l = stop_lines(&cut).unwrap();
+        assert!(l.starts_with("the task was stopped: "), "{l}");
+        assert!(l.contains("open clio, choose this session"), "{l}");
+    }
 
     #[test]
     fn only_a_run_that_ended_by_itself_exits_zero() {

@@ -53,18 +53,19 @@ impl Stop {
                 "the day's step limit (limits.day_steps): nothing goes on by itself: say \"go on\" after 00:00 UTC, or raise the limit"
             }
             Self::Repeats => {
-                "the same call again and again with nothing changed between: Clio was told to go another way"
+                "the same call again and again with nothing changed between (the anti-loop): say \"go on\" and Clio is told to go another way"
             }
             Self::Retries => "the task's retry limit",
         }
     }
 
-    /// What the model is told, as Clio's request, at the start of the turn after the stop.
+    /// What the model is told, as Clio's request, with the person's next message. A cap hands
+    /// control back to the person: the model resumes only when that message asks it to.
     pub fn to_model(self) -> String {
         match self {
-            Self::Repeats => "Clio stopped your last turn: you made the same call again and again with nothing changed between. Do not make it again: go on another way within the task and its rules; if none is left, say in one line what is blocked.".into(),
+            Self::Repeats => "Clio stopped your last turn: you made the same call again and again with nothing changed between, and that work is not finished. Do not make that call again. If the person's message asks you to go on, go on another way within the task and its rules (if none is left, say in one line what is blocked); otherwise do what it asks, and say in one line that the stopped work is unfinished.".into(),
             s => format!(
-                "Your last turn was stopped by Clio at {} before you ended it. Go on from where it stopped; do not repeat what is already done.",
+                "Your last turn was stopped by Clio at {} before you ended it: that work is not finished. If the person's message asks you to go on, go on from where it stopped without repeating what is done; otherwise do what it asks, and say in one line that the stopped work is unfinished.",
                 s.name()
             ),
         }
@@ -529,22 +530,24 @@ mod tests {
         assert_eq!(Stop::Repeats.name(), "the anti-loop");
         assert_eq!(
             Stop::Repeats.reason(),
-            "the same call again and again with nothing changed between: Clio was told to go another way"
+            "the same call again and again with nothing changed between (the anti-loop): say \"go on\" and Clio is told to go another way"
         );
         assert_eq!(Stop::Retries.name(), "the task's retry limit");
+        assert_eq!(Stop::Retries.reason(), "the task's retry limit");
         for s in ALL {
             for promise in ["tomorrow", "I go on", "will continue"] {
                 assert!(!s.reason().contains(promise), "{s:?}: {promise}");
                 assert!(!s.to_model().contains(promise), "{s:?}: {promise}");
             }
         }
+        // A cap hands control back to the person: the model resumes only when asked to.
         assert_eq!(
             Stop::Repeats.to_model(),
-            "Clio stopped your last turn: you made the same call again and again with nothing changed between. Do not make it again: go on another way within the task and its rules; if none is left, say in one line what is blocked."
+            "Clio stopped your last turn: you made the same call again and again with nothing changed between, and that work is not finished. Do not make that call again. If the person's message asks you to go on, go on another way within the task and its rules (if none is left, say in one line what is blocked); otherwise do what it asks, and say in one line that the stopped work is unfinished."
         );
         assert_eq!(
             Stop::Cost.to_model(),
-            "Your last turn was stopped by Clio at the turn's cost limit (limits.max_cost_micro_usd) before you ended it. Go on from where it stopped; do not repeat what is already done."
+            "Your last turn was stopped by Clio at the turn's cost limit (limits.max_cost_micro_usd) before you ended it: that work is not finished. If the person's message asks you to go on, go on from where it stopped without repeating what is done; otherwise do what it asks, and say in one line that the stopped work is unfinished."
         );
     }
 

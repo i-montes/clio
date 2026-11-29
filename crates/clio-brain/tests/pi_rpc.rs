@@ -392,8 +392,17 @@ fn a_pi_that_ignores_the_abort_is_killed_and_the_error_names_the_cap() {
     };
     let t = Instant::now();
     let e = limited(&c, "deaf:10", caps(2, 4)).unwrap_err();
-    assert!(matches!(e, PiError::Budget(_)), "{e}");
-    assert!(e.to_string().contains("step limit"), "{e}");
+    assert!(
+        matches!(e, PiError::Budget(clio_brain::control::Stop::Steps)),
+        "{e}"
+    );
+    // The chat shows it: which cap, what to say, and that Pi must be opened again first.
+    let shown = e.to_string();
+    assert!(
+        shown.starts_with("the task was stopped: the turn's step limit (limits.max_steps)"),
+        "{shown}"
+    );
+    assert!(shown.contains("open this conversation again"), "{shown}");
     assert!(t.elapsed() < Duration::from_secs(5));
 }
 
