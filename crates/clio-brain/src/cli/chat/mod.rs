@@ -180,10 +180,17 @@ pub trait Session: Send + Sync {
     fn granted_news(&self) -> Vec<String> {
         Vec::new()
     }
-    /// The remote MCP servers the last turn called that wait for the person's sign-in or key
-    /// (`/mcp login`): one note each, for the person's screen only.
-    fn sign_in_news(&self) -> Vec<String> {
+    /// The remote MCP servers whose sign-in (or key's box) Clio opens by herself now, one after
+    /// another (`SignIns::due`): this conversation added, called or asked to sign in to each, and
+    /// each waits for it.
+    fn sign_ins_due(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// A sign-in of remote server `name` ended (`on`: it is on now; `clio`: Clio opened it by
+    /// herself): whether the model hears of it in a turn Clio starts by herself (`SignIns::ended`,
+    /// its fixed words queued for that turn).
+    fn signed_in(&self, _name: &str, _on: bool, _clio: bool) -> bool {
+        false
     }
     /// A permission window that ended (`w`, with `acts`): its record goes with the next turn Clio
     /// starts by herself, as data, with her request to sum it up for the person, if this
@@ -420,10 +427,113 @@ pub fn sources(dirs: Arc<Dirs>, mode: Option<Mode>) -> Vec<Box<dyn SessionSource
     ]
 }
 
+/// The remote MCP servers a conversation waits on (S-70): each it added, called or asked to sign in
+/// to (`mcp_manage` `sign-in`), until it is signed in and on. Clio opens each one's sign-in (or
+/// key's box) by herself once per request of the person's: one she opened that did not end well is
+/// not opened again until the person writes, unless the model asks for it again.
+#[derive(Debug, Default)]
+pub struct SignIns {
+    waits: std::collections::BTreeSet<String>,
+    asked: std::collections::BTreeSet<String>,
+    opened: std::collections::BTreeSet<String>,
+}
+
+impl SignIns {
+    /// The conversation added or called `name` (`asked`: asked to sign in to it).
+    pub fn wait(&mut self, name: &str, asked: bool) {
+        self.waits.insert(name.to_owned());
+        if asked {
+            self.asked.insert(name.to_owned());
+        }
+    }
+
+    /// The person wrote: a new request, in which Clio may open again what she opened before.
+    pub fn person_spoke(&mut self) {
+        self.opened.clear();
+    }
+
+    /// What Clio opens now: each it waits on that waits for its sign-in or key (`waits`), not
+    /// opened in this request yet unless asked again. One whose key's box is open already
+    /// (`boxed`: its approval's) counts as opened and is left to that box.
+    pub fn due(
+        &mut self,
+        waits: impl Fn(&str) -> bool,
+        boxed: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let due: Vec<String> = self
+            .waits
+            .iter()
+            .filter(|n| waits(n) && (self.asked.contains(*n) || !self.opened.contains(*n)))
+            .cloned()
+            .collect();
+        for n in &due {
+            self.asked.remove(n);
+            self.opened.insert(n.clone());
+        }
+        due.into_iter().filter(|n| !boxed(n)).collect()
+    }
+
+    /// A sign-in of `name` ended (`on`: it is on; `clio`: Clio opened it): the model's fixed words
+    /// for a turn Clio starts by herself, when the conversation waited on it and it is on, or Clio
+    /// opened it and it is not; `None`: nothing to tell (the person signed in to one this
+    /// conversation does not wait on, or theirs failed).
+    pub fn ended(&mut self, name: &str, on: bool, clio: bool) -> Option<String> {
+        if on {
+            (self.waits.remove(name) || clio).then(|| crate::cli::mcp_login::signed_words(name))
+        } else {
+            clio.then(|| crate::cli::mcp_login::unfinished_words(name))
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    // S-70: a conversation waits on a remote server it added, called or asked to sign in to; Clio
+    // opens each that waits once in a request of the person's (one whose key's box is open
+    // already is left to it), again only when the model asks or the person writes. A sign-in
+    // that ends with the server on goes on with fixed words when the conversation waited on it;
+    // one Clio opened that did not, with the fixed words that it was not finished; the person's
+    // own sign-in of a server the conversation never waited on, nothing.
+    #[test]
+    fn clio_opens_what_the_conversation_waits_on_once_a_request() {
+        let mut s = SignIns::default();
+        let all = |_: &str| true;
+        let none = |_: &str| false;
+        assert!(s.due(all, none).is_empty(), "it waits on nothing");
+        s.wait("notes", false);
+        s.wait("keyed", false);
+        s.wait("gone", false);
+        let waits = |n: &str| n != "gone";
+        let boxed = |n: &str| n == "keyed";
+        assert_eq!(s.due(waits, boxed), ["notes"]);
+        assert!(s.due(waits, none).is_empty(), "once in a request");
+        // The model asks again: opened again, once.
+        s.wait("notes", true);
+        assert_eq!(s.due(waits, boxed), ["notes"]);
+        assert!(s.due(waits, boxed).is_empty());
+        // Not finished: said to the model, and it still waits on it.
+        assert_eq!(
+            s.ended("notes", false, true),
+            Some(crate::cli::mcp_login::unfinished_words("notes"))
+        );
+        assert!(s.due(waits, boxed).is_empty(), "nothing loops");
+        // The person writes: a new request.
+        s.person_spoke();
+        assert_eq!(s.due(waits, none), ["keyed", "notes"]);
+        // On: the conversation goes on, once; then it waits on it no more.
+        let words = s.ended("notes", true, false).unwrap();
+        assert_eq!(words, crate::cli::mcp_login::signed_words("notes"));
+        assert!(words.contains("«notes» is signed in and on"), "{words}");
+        assert_eq!(s.ended("notes", true, false), None);
+        // The person's own failed sign-in, or one of a server it never waited on: nothing.
+        assert_eq!(s.ended("other", true, false), None);
+        assert_eq!(s.ended("keyed", false, false), None);
+        s.person_spoke();
+        assert_eq!(s.due(all, none), ["gone", "keyed"]);
+    }
 
     #[test]
     fn the_remote_source_lists_nothing_and_never_opens() {

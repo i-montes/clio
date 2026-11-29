@@ -1,8 +1,10 @@
-//! Signing in to a remote MCP server, the person's alone (spec `2026-11-28-remote-mcp-design.md`,
-//! sections 3 and 4): `/mcp login <name>` in the chat, `clio mcp login <name>` at the terminal.
-//! Never the model's: no tool reaches here, the address to open goes to the person's screen only
-//! (never the conversation, the session or the action log), and nothing the authorization server
-//! says reaches the person but in Clio's own words.
+//! Signing in to a remote MCP server (spec `2026-11-28-remote-mcp-design.md`, sections 3 and 4):
+//! the person approves it in their browser, or types its key in Clio's box. Clio opens it on the
+//! chat's screen by herself when a turn that added, called or asked for a server that waits ends
+//! (`open`), and the person can start one too (`/mcp login <name>` in the chat, `clio mcp login
+//! <name>` at the terminal). Never the model's to see: no tool reaches here, the address to open
+//! goes to the person's screen only (never the conversation, the session or the action log), and
+//! nothing the authorization server says reaches the person but in Clio's own words.
 //!
 //! An OAuth server: Clio's bridge `sign-in` (reaching the approved registration endpoint's host
 //! only, or nothing when the client is the person's or a registration is kept) gives the address
@@ -70,14 +72,30 @@ pub struct Person<'a> {
 /// `login`'s words (`mcp_args::parse_login`) signed in through `person`: what the person is told
 /// (the fixed lines of what was typed and not used first).
 pub fn run<S: AsRef<str>>(d: &Dirs, words: &[S], person: &mut Person) -> Res<String> {
-    let l = super::mcp_args::parse_login(words)?;
-    let said = login(
+    run_at(
         &Port::new(d.clone(), None)?,
+        words,
+        person,
+        (REDIRECT_PORT, WAIT),
+    )
+}
+
+/// `run`, through `port`, listening on `at` for `wait` (`login_at`).
+fn run_at<S: AsRef<str>>(
+    port: &Port,
+    words: &[S],
+    person: &mut Person,
+    at: (u16, Duration),
+) -> Res<String> {
+    let l = super::mcp_args::parse_login(words)?;
+    let said = login_at(
+        port,
         &l.name,
         l.client_id.as_deref(),
         l.callback_port,
         l.way,
         person,
+        at,
     )?;
     Ok(l.notes.iter().map(|n| format!("{n}\n")).collect::<String>() + &said)
 }
@@ -87,27 +105,8 @@ pub fn run<S: AsRef<str>>(d: &Dirs, words: &[S], person: &mut Person) -> Res<Str
 /// Registration; `callback`: the port of that client's redirect, else the one remembered, else
 /// Clio's), or types its fixed key again; the tokens or the key go to the vault and the server
 /// turns on once the bridge lists its tools with them. What the person is told.
-pub fn login(
-    port: &Port,
-    name: &str,
-    client: Option<&str>,
-    callback: Option<u16>,
-    way: Way,
-    person: &mut Person,
-) -> Res<String> {
-    login_at(
-        port,
-        name,
-        client,
-        callback,
-        way,
-        person,
-        (REDIRECT_PORT, WAIT),
-    )
-}
-
-/// `login`, listening on `127.0.0.1:at` (`0`: a port the system picks) for `wait`, unless a client
-/// registered by hand has its own port.
+/// Listening on `127.0.0.1:at` (`0`: a port the system picks; else Clio's, `REDIRECT_PORT`) for
+/// `wait`, unless a client registered by hand has its own port.
 pub(super) fn login_at(
     port: &Port,
     name: &str,
@@ -159,14 +158,14 @@ fn key(port: &Port, mf: &Manifest, person: &mut Person) -> Res<String> {
     super::vault::replace(&port.dirs, &c.name, &dest, &v)?;
     act(
         &port.dirs,
-        "mcp_login",
+        ("person", "done"),
         &format!("{name} (hosts: {})", c.host),
     );
     Ok(
         match super::mcp_look::turn_on(port, mf, remote::KEY_FAILED) {
             Some(on) => format!("its key is in the vault: {on}"),
             None => format!(
-                "its key is in the vault, but Clio's bridge could not list the tools of «{name}» with it (/mcp logs {name} says why): it stays off; /mcp login {name} gives another"
+                "its key is in the vault, but Clio's bridge could not list the tools of «{name}» with it (/mcp logs {name} says why): it stays off"
             ),
         },
     )
@@ -333,30 +332,38 @@ fn oauth(
     stored.map_err(|e| {
         format!("the vault did not keep what the sign-in gave ({e}): sign in again")
     })?;
-    let mut hosts = vec![server_host];
-    hosts.extend(
-        o["hosts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned),
-    );
-    hosts.sort();
-    hosts.dedup();
     act(
         d,
-        "mcp_login",
-        &format!("{name} (hosts: {})", hosts.join(", ")),
+        ("person", "done"),
+        &format!("{name} (hosts: {})", hosts(mf)),
     );
     Ok(
         match super::mcp_look::turn_on(port, mf, remote::SIGN_IN_FAILED) {
             Some(on) => format!("signed in, and the tokens are in the vault: {on}"),
             None => format!(
-                "signed in, and the tokens are in the vault, but Clio's bridge could not list the tools of «{name}» with them (/mcp logs {name} says why): it stays off; /mcp login {name} signs in again"
+                "signed in, and the tokens are in the vault, but Clio's bridge could not list the tools of «{name}» with them (/mcp logs {name} says why): it stays off"
             ),
         },
     )
+}
+
+/// The hosts of remote server `mf`'s sign-in, for the action log: its own, and its authorization
+/// server's (none for a fixed key).
+fn hosts(mf: &Manifest) -> String {
+    let mut hosts: Vec<String> = mf.network.iter().map(|n| host_of(n).to_owned()).collect();
+    if let Some(o) = mf.remote.as_ref().and_then(|r| r.oauth.as_ref()) {
+        hosts.extend(
+            o["hosts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
+    hosts.sort();
+    hosts.dedup();
+    hosts.join(", ")
 }
 
 const NOT_APPROVED: &str =
@@ -741,17 +748,17 @@ fn not_now(root: &Path, name: &str, detail: &str) -> String {
 }
 
 /// Remote server `name` waits for the person (`off`: `needs sign-in`, or its key refused): turned
-/// off, `why` in its log; the turn's note tells the person how (`waiting_note`). Clio's words.
+/// off, `why` in its log; Clio opens its sign-in or key's box when the turn ends. Clio's words.
 fn waits(d: &Dirs, name: &str, off: &str, why: &str) -> String {
     m::log_event(&root(d), name, "refresh", "refused", why);
     if let Err(e) = set_on_by(d, name, false, off) {
         m::log_event(&root(d), name, "off", "failed", &e);
     }
-    format!("it waits for the person (/mcp login {name})")
+    format!("«{name}» waits for the person's sign-in or key")
 }
 
 /// The person forgets what remote server `name` signs in with (its tokens and registration, or its
-/// key): it is off until `/mcp login` again. What they are told.
+/// key): it is off until it is signed in again. What they are told.
 pub fn logout(d: &Dirs, name: &str) -> Res<String> {
     let mf = m::current_manifest(&root(d), name)
         .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
@@ -760,9 +767,9 @@ pub fn logout(d: &Dirs, name: &str) -> Res<String> {
     let _ = super::mcp_look::credential_changed(&root(d), name);
     set_on_by(d, name, false, remote::needs(&mf))?;
     m::log_event(&root(d), name, "logout", "ok", "");
-    act(d, "mcp_logout", name);
+    act_as(d, "mcp_logout", ("person", "done"), name);
     Ok(format!(
-        "«{name}» is signed out: the vault forgot its {}, and it is off until /mcp login {name}",
+        "«{name}» is signed out: the vault forgot its {}, and it is off until it is signed in again",
         if what.len() == 1 {
             "key"
         } else {
@@ -785,17 +792,21 @@ pub(super) fn forget_sign_in(d: &Dirs, mf: &Manifest) -> Res<&'static [&'static 
     Ok(what)
 }
 
-/// The action log's line of the person's sign-in or sign-out: the server and hosts, never an
-/// address or a code.
-fn act(d: &Dirs, tool: &str, what: &str) {
+/// The action log's line of a sign-in: who (`by`: the person, or the model that had Clio open
+/// it) and how it went, the server and hosts; never an address or a code.
+fn act(d: &Dirs, by: (&str, &str), what: &str) {
+    act_as(d, "mcp_login", by, what);
+}
+
+fn act_as(d: &Dirs, tool: &str, (who, outcome): (&str, &str), what: &str) {
     if let Err(e) = clio_toolhost::host::log_line(
         &super::pending::state(d),
-        "person",
-        "person",
+        who,
+        who,
         tool,
         what,
         tool == "mcp_login",
-        "done",
+        outcome,
         "mcp/login",
         None,
     ) {
@@ -803,32 +814,92 @@ fn act(d: &Dirs, tool: &str, what: &str) {
     }
 }
 
-/// The chat's note at a turn's end when the conversation called remote server `server` and it
-/// waits for the person's sign-in or key (`/mcp login`); `None` else.
-pub fn waiting_note(d: &Dirs, server: &str) -> Option<String> {
+/// Remote server `name` is off waiting for its sign-in or its key (`remote::waits`).
+pub fn waits_now(d: &Dirs, name: &str) -> bool {
     let root = root(d);
-    m::current_manifest(&root, server)?.remote?;
-    let off = super::skills::record(&root, server)?.off?;
-    Some(match remote::waits(&off)? {
-        remote::NEEDS_SIGN_IN => format!(
-            "«{server}» needs you to sign in before Clio can use it: /mcp login {server} (the address to open is shown here, never to Clio's model)"
-        ),
-        _ => format!(
-            "«{server}» needs its key before Clio can use it: /mcp login {server} asks for it in the secret box"
-        ),
+    m::current_manifest(&root, name).is_some_and(|mf| mf.remote.is_some())
+        && super::skills::record(&root, name)
+            .and_then(|r| r.off)
+            .is_some_and(|off| remote::waits(&off).is_some())
+}
+
+/// Server `name` is on.
+pub fn is_on(d: &Dirs, name: &str) -> bool {
+    super::skills::record(&root(d), name).is_some_and(|r| r.enabled)
+}
+
+/// The box asking the person for remote server `name`'s key is open already (the one its approval
+/// left, `mcp_look::ask_key`).
+pub fn key_box_open(d: &Dirs, name: &str) -> bool {
+    super::pending::waiting(d).iter().any(|p| {
+        clio_toolhost::pending::secret_of(p).is_some() && p.args["server"].as_str() == Some(name)
     })
 }
 
-/// Opens `url` in the person's browser where there is one (a desktop session, or macOS); a failure
-/// is no error: the address is on the screen.
-pub fn open_browser(url: &str) {
-    use std::process::{Command, Stdio};
+/// What the model is told when a sign-in of `name` that it waited for ended with the server on.
+pub fn signed_words(name: &str) -> String {
+    format!(
+        "«{name}» is signed in and on: the person approved it, and mcp_tools lists its tools. Go on with the person's request."
+    )
+}
+
+/// What the model is told when a sign-in Clio opened for `name` did not end with it on.
+pub fn unfinished_words(name: &str) -> String {
+    format!(
+        "The sign-in of «{name}» was not finished (the person did not complete it, its wait ran out, or the server refused it): it stays off. Do not ask for it again in this request, nor tell the person to run a command for it; go on with what does not need it."
+    )
+}
+
+/// The person's note when a sign-in Clio opened for `name` did not end with it on (`why`: Clio's
+/// own words of what happened).
+pub fn unfinished_note(name: &str, why: &str) -> String {
+    // What happened, without the words for a sign-in the person typed (what they may type next).
+    let what = why.split(": ").next().unwrap_or(why);
+    format!(
+        "The sign-in of «{name}» was not finished ({}): it stays off, and Clio opens it again the next time it is needed.",
+        sanitize::line(what)
+    )
+}
+
+/// What a second sign-in while one is open is told.
+pub const ONE_AT_A_TIME: &str = "another sign-in is open on your screen (Clio's redirect address is one): finish it or let it end, then sign in again";
+
+/// One sign-in at a time on this machine's chat: the redirect's port is one.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A browser can be opened here: macOS, or a desktop session (`DISPLAY`, `WAYLAND_DISPLAY`) with
+/// `xdg-open` on the `PATH`. Else a sign-in goes the pasted way.
+fn can_open_browser() -> bool {
+    #[cfg(test)]
+    if let Some(b) = BROWSER.with(std::cell::Cell::get) {
+        return b;
+    }
     let desktop =
         std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
-    let opener = match () {
-        _ if cfg!(target_os = "macos") => "open",
-        _ if desktop => "xdg-open",
-        _ => return,
+    cfg!(target_os = "macos")
+        || (desktop
+            && std::env::var_os("PATH")
+                .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("xdg-open").is_file())))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether a browser can be opened here, as a test sets it (`None`: as it is). A test never
+    /// opens one either way (`open_browser`).
+    pub(super) static BROWSER: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Opens `url` in the person's browser where there is one (`can_open_browser`); a failure is no
+/// error: the address is on the screen. Never in a test.
+pub fn open_browser(url: &str) {
+    use std::process::{Command, Stdio};
+    if cfg!(test) || !can_open_browser() {
+        return;
+    }
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
     };
     if let Ok(mut c) = Command::new(opener)
         .arg(url)
@@ -843,7 +914,7 @@ pub fn open_browser(url: &str) {
 
 /// Why `clio mcp login` does not sign in off a terminal (Ruling O): a model's command would read
 /// its output, the address to open among it.
-pub const NOT_A_TERMINAL: &str = "clio mcp login signs in only at a terminal (its input and output): the person runs it there, or /mcp login <name> in the chat. Nothing was started";
+pub const NOT_A_TERMINAL: &str = "clio mcp login signs in only at a terminal (its input and output), as the person's own command; a sign-in is asked for with mcp_manage (action sign-in), and Clio opens it on the person's screen. Nothing was started";
 
 #[cfg(test)]
 thread_local! {
@@ -892,13 +963,78 @@ pub fn cli(d: &Dirs, words: &[&str]) -> Res<()> {
 
 /// `/mcp login ...` in the chat, on a worker: the note goes to the chat (`note`), each box is the
 /// chat's secret box (`ask`: its id, the box, and the answer awaited), answered within `WAIT`.
+/// While another sign-in is open, nothing (`ONE_AT_A_TIME`).
 pub fn chat(
     d: &Dirs,
     words: &str,
     note: &dyn Fn(String),
     ask: &dyn Fn(&str, Asked) -> Option<Answer>,
 ) -> Res<String> {
+    let _one = match ONE.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Err(ONE_AT_A_TIME.into()),
+    };
     let w = super::mcp_args::words(words)?;
+    in_chat(
+        &Port::new(d.clone(), None)?,
+        w.get(1..).unwrap_or_default(),
+        (note, ask),
+        (REDIRECT_PORT, WAIT),
+    )
+}
+
+/// Clio opens the sign-in (or the key's box) of remote server `name` by herself, as `/mcp login
+/// <name>` does in the chat (the pasted way where no browser can be opened), once the sign-in open
+/// before it ended; the action log says the model had her open it. `None`: it no longer waits.
+pub fn open(
+    d: &Dirs,
+    name: &str,
+    note: &dyn Fn(String),
+    ask: &dyn Fn(&str, Asked) -> Option<Answer>,
+) -> Option<Res<String>> {
+    let port = match Port::new(d.clone(), None) {
+        Ok(p) => p,
+        Err(e) => return Some(Err(e)),
+    };
+    open_at(&port, name, (note, ask), (REDIRECT_PORT, WAIT))
+}
+
+/// `open`, through `port`, listening on `at` for `wait`.
+pub(super) fn open_at(
+    port: &Port,
+    name: &str,
+    person: Chat<'_>,
+    at: (u16, Duration),
+) -> Option<Res<String>> {
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let d = &port.dirs;
+    if !waits_now(d, name) {
+        return None;
+    }
+    let mf = m::current_manifest(&root(d), name)?;
+    act(
+        d,
+        ("model", "opened"),
+        &format!("{name} (hosts: {})", hosts(&mf)),
+    );
+    let mut words = vec![name];
+    if !can_open_browser() {
+        words.push("--no-browser");
+    }
+    Some(in_chat(port, &words, person, at))
+}
+
+/// A sign-in in the chat: the note to the screen (and the browser opened where it can be), each
+/// box the chat's secret box, answered within `wait`.
+fn in_chat<S: AsRef<str>>(
+    port: &Port,
+    words: &[S],
+    (note, ask): Chat<'_>,
+    (at, wait): (u16, Duration),
+) -> Res<String> {
     let mut show = |n: &str, url: &str| {
         note(n.to_owned());
         open_browser(url);
@@ -909,17 +1045,24 @@ pub fn chat(
             "{ASK_ID}{}",
             N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         );
-        ask(&id, a)?.recv_timeout(WAIT).ok().flatten()
+        ask(&id, a)?.recv_timeout(wait).ok().flatten()
     };
-    run(
-        d,
-        w.get(1..).unwrap_or_default(),
+    run_at(
+        port,
+        words,
         &mut Person {
             show: &mut show,
             ask: &mut ask,
         },
+        (at, wait),
     )
 }
+
+/// The chat's side of a sign-in: its notes, and its boxes (`chat`).
+type Chat<'a> = (
+    &'a dyn Fn(String),
+    &'a dyn Fn(&str, Asked) -> Option<Answer>,
+);
 
 /// Where a sign-in waits for the person's answer in a chat's box.
 pub type Answer = std::sync::mpsc::Receiver<Option<SecretValue>>;
@@ -1064,7 +1207,7 @@ mod tests {
 
     // S-70, with the repository's bridge and its test servers (the authorization server on
     // another host): an OAuth server approved is `needs sign-in`; the model calling it hears
-    // fixed words and the person, at the turn's end, how to sign in. `/mcp login`: the bridge's
+    // fixed words that Clio opens it (no command for the person). `/mcp login`: the bridge's
     // `sign-in` reaches the registration endpoint's host only, the address to open is shown to
     // the person (and to nothing else), Clio's listener refuses a request with another state or
     // path and takes the browser's, the bridge's `token` reaches the token endpoint's host only,
@@ -1090,12 +1233,12 @@ mod tests {
             .handle(mcp_call("notes", "echo", json!({"text": "hi"})));
         assert!(
             !r.ok
-                && r.content.contains("`/mcp login notes`")
-                && r.content.contains("Do not ask them"),
+                && r.content.contains("Clio opens it on their screen")
+                && r.content.contains("Never ask them")
+                && !r.content.contains("/mcp login"),
             "{r:?}"
         );
-        let note = waiting_note(e.d(), "notes").unwrap();
-        assert!(note.contains("/mcp login notes"), "{note}");
+        assert!(waits_now(e.d(), "notes"));
 
         let starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1542,19 +1685,33 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
         };
-        let said = login(&e.port, "hdr", None, None, Way::Listen, &mut person).unwrap();
+        let said = login_at(
+            &e.port,
+            "hdr",
+            None,
+            None,
+            Way::Listen,
+            &mut person,
+            (0, WAIT),
+        )
+        .unwrap();
         assert!(
-            said.contains("could not list the tools") && said.contains("/mcp login hdr"),
+            said.contains("could not list the tools") && said.ends_with("it stays off"),
             "{said}"
         );
         assert_eq!(off(&e, "hdr").as_deref(), Some(remote::KEY_FAILED));
-        assert!(
-            waiting_note(e.d(), "hdr")
-                .unwrap()
-                .contains("/mcp login hdr")
-        );
+        assert!(waits_now(e.d(), "hdr"));
         *typed.borrow_mut() = key.clone();
-        let said = login(&e.port, "hdr", None, None, Way::Listen, &mut person).unwrap();
+        let said = login_at(
+            &e.port,
+            "hdr",
+            None,
+            None,
+            Way::Listen,
+            &mut person,
+            (0, WAIT),
+        )
+        .unwrap();
         assert!(said.contains("is added and on"), "{said}");
         assert_eq!(off(&e, "hdr"), None);
         assert!(!holds_part(&said, &key));
@@ -2001,11 +2158,7 @@ mod tests {
             "nothing starts again"
         );
         assert_eq!(off(&e, "notes").as_deref(), Some(remote::NEEDS_SIGN_IN));
-        assert!(
-            waiting_note(e.d(), "notes")
-                .unwrap()
-                .contains("/mcp login notes")
-        );
+        assert!(waits_now(e.d(), "notes"));
     }
 
     // S-70: two `clio` renewing one server's sign-in at once (two ports on one data folder, in
@@ -2079,7 +2232,18 @@ mod tests {
             show: &mut show,
             ask: &mut ask,
         };
-        assert!(login(&e.port, "hdr", None, None, Way::Listen, &mut person).is_ok());
+        assert!(
+            login_at(
+                &e.port,
+                "hdr",
+                None,
+                None,
+                Way::Listen,
+                &mut person,
+                (0, WAIT)
+            )
+            .is_ok()
+        );
         free(&e, "hdr");
         let h = e.host();
         let echo = || h.handle(mcp_call("hdr", "echo", json!({"text": "hi"})));
@@ -2094,11 +2258,7 @@ mod tests {
             "nothing renewed or repeated"
         );
         assert_eq!(off(&e, "hdr").as_deref(), Some(remote::KEY_FAILED));
-        assert!(
-            waiting_note(e.d(), "hdr")
-                .unwrap()
-                .contains("/mcp login hdr")
-        );
+        assert!(waits_now(e.d(), "hdr"));
     }
 
     /// The modes of `name`'s tools, each with whether it is flagged.
@@ -2177,15 +2337,31 @@ mod tests {
             ask: &mut ask,
         };
         assert!(
-            login(&e.port, "hdr", None, None, Way::Listen, &mut person)
-                .unwrap()
-                .contains("is added and on")
+            login_at(
+                &e.port,
+                "hdr",
+                None,
+                None,
+                Way::Listen,
+                &mut person,
+                (0, WAIT)
+            )
+            .unwrap()
+            .contains("is added and on")
         );
         asked_and_changed(&e, "hdr");
         assert!(
-            login(&e.port, "hdr", None, None, Way::Listen, &mut person)
-                .unwrap()
-                .contains("is added and on")
+            login_at(
+                &e.port,
+                "hdr",
+                None,
+                None,
+                Way::Listen,
+                &mut person,
+                (0, WAIT)
+            )
+            .unwrap()
+            .contains("is added and on")
         );
         assert_eq!(tool_modes(&e, "hdr"), kept_and_flagged());
     }
@@ -2420,5 +2596,534 @@ mod tests {
         let report = clio_attacks::run(&run, &SignInTarget(seen));
         assert!(report.ok(), "{}", report.line());
         eprintln!("{}", report.line());
+    }
+
+    /// A conversation's side of a sign-in, as the chat's (`HostSide`): what it waits on
+    /// (`SignIns`), and what its model was told for a turn Clio starts by herself.
+    #[derive(Default)]
+    struct Conv {
+        waits: std::sync::Mutex<crate::cli::chat::SignIns>,
+        told: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Conv {
+        fn due(&self, d: &Dirs) -> Vec<String> {
+            self.waits
+                .lock()
+                .unwrap()
+                .due(|n| waits_now(d, n), |n| key_box_open(d, n))
+        }
+        fn told(&self) -> Vec<String> {
+            std::mem::take(&mut *self.told.lock().unwrap())
+        }
+    }
+
+    impl crate::cli::chat::Session for Conv {
+        fn run_prompt(
+            &self,
+            _: &str,
+            _: &clio_brain::pi::rpc::Cancel,
+            _: &mut dyn FnMut(&clio_brain::pi::rpc::Event),
+        ) -> Result<clio_brain::pi::rpc::RunSummary, clio_brain::pi::PiError> {
+            Err(clio_brain::pi::PiError::Protocol("no".into()))
+        }
+        fn steer(&self, _: &str) -> Result<(), clio_brain::pi::PiError> {
+            Ok(())
+        }
+        fn refresh(&self) -> Result<crate::cli::chat::Refresh, clio_brain::pi::PiError> {
+            Err(clio_brain::pi::PiError::Protocol("no".into()))
+        }
+        fn signed_in(&self, name: &str, on: bool, clio: bool) -> bool {
+            let words = self.waits.lock().unwrap().ended(name, on, clio);
+            words.map(|w| self.told.lock().unwrap().push(w)).is_some()
+        }
+        fn shutdown(&self) {}
+    }
+
+    /// The chat's side of the person, for `open_at`: each note noted (and, for a note with an
+    /// address to open, a scripted browser follows it on a thread of its own, its status and the
+    /// redirect it ended on sent to `back`), each box answered by `answer` (`None`: never).
+    type Notes = std::sync::Mutex<Vec<String>>;
+
+    fn browser(back: std::sync::mpsc::Sender<(String, String)>, follow: bool) -> impl Fn(&str) {
+        move |n: &str| {
+            let Some(address) = n.lines().last().filter(|a| a.starts_with("http")) else {
+                return;
+            };
+            let (address, back) = (address.to_owned(), back.clone());
+            std::thread::spawn(move || {
+                let to = get(&address).1.unwrap();
+                let status = if follow { get(&to).0 } else { String::new() };
+                let _ = back.send((status, to));
+            });
+        }
+    }
+
+    /// A box that is never answered (its wait runs out), or answered at once with `with`.
+    fn boxed(with: Option<String>) -> impl Fn(&str, Asked) -> Option<Answer> {
+        move |_, _| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            if let Some(v) = &with {
+                tx.send(Some(SecretValue::new(v.clone()))).unwrap();
+            } else {
+                std::mem::forget(tx);
+            }
+            Some(rx)
+        }
+    }
+
+    /// The action log's lines about sign-ins.
+    fn sign_in_lines(e: &Env) -> Vec<Value> {
+        fs::read_to_string(super::super::pending::state(e.d()).join("actions.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("mcp_login"))
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// No window of any of `secrets` is in `said`, nor in any file of Clio's data folder (where
+    /// the conversations' session files are too). An address to open counts by what is its own:
+    /// its `state`, its code challenge and the client's id (its endpoint is approved and public).
+    fn nowhere(e: &Env, said: &[&str], secrets: &[&str]) {
+        let mut all: Vec<String> = vec![];
+        for x in secrets {
+            match x.split_once('?') {
+                Some((_, q)) => {
+                    all.extend(
+                        ["state", "code_challenge", "client_id"]
+                            .iter()
+                            .filter_map(|k| param(q, k).map(str::to_owned)),
+                    );
+                }
+                None => all.push((*x).to_owned()),
+            }
+        }
+        for x in &all {
+            let held = |hay: &str| {
+                if x.len() >= 16 {
+                    holds_part(hay, x)
+                } else {
+                    hay.contains(x.as_str())
+                }
+            };
+            for s in said {
+                assert!(!held(s), "{x} in {s}");
+            }
+            for f in walk(&e.d().data) {
+                let text = String::from_utf8_lossy(&fs::read(&f).unwrap_or_default()).into_owned();
+                assert!(!held(&text), "{x} in {}", f.display());
+            }
+        }
+    }
+
+    /// The `state` and `code` of a redirect.
+    fn state_and_code(back: &str) -> (String, String) {
+        let q = back.split_once('?').unwrap().1;
+        (
+            param(q, "state").unwrap().to_owned(),
+            param(q, "code").unwrap().to_owned(),
+        )
+    }
+
+    // S-70, with the repository's bridge and its test servers: a turn that added a remote server
+    // that needs a sign-in has ended (its approval, as bypass gives it at the turn's end), and
+    // Clio opens the sign-in by herself as `/mcp login` does, with no command typed: the note with
+    // the address on the person's screen (a browser opened where one can be, a scripted one
+    // here), the redirect caught, the tokens to the vault, the server on with its tools. The
+    // conversation goes on, the model told in fixed words; the action log says the model had her
+    // open it and the person signed in. Nothing of the address, its `state`, the code or a token
+    // is in what the model is told, nor in any file of Clio's.
+    #[test]
+    fn clio_opens_the_sign_in_of_a_server_the_turn_added_and_goes_on() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        let mf = oauth_manifest(&e, &dir, "notes", &srv.info);
+        let said = add_remote(&e, &mf).unwrap();
+        for no in ["/mcp login", "only they"] {
+            assert!(!said.contains(no), "{said}");
+        }
+        let _starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        let conv = Conv::default();
+        // What `HostSide::approved_sign_in` does for the conversation's proposal.
+        conv.waits.lock().unwrap().wait("notes", false);
+        assert_eq!(conv.due(e.d()), ["notes"]);
+        assert!(conv.due(e.d()).is_empty(), "opened once");
+        BROWSER.with(|b| b.set(Some(true)));
+        let (tx, back) = std::sync::mpsc::channel();
+        let follow = browser(tx, true);
+        let notes = Notes::default();
+        let note = |n: String| {
+            follow(&n);
+            notes.lock().unwrap().push(n);
+        };
+        let never = |_: &str, a: Asked| -> Option<Answer> { panic!("nothing is asked: {a:?}") };
+        let done = open_at(
+            &e.port,
+            "notes",
+            (&note, &never),
+            (0, Duration::from_secs(120)),
+        )
+        .expect("it waited");
+        BROWSER.with(|b| b.set(None));
+        let said = done.clone().unwrap();
+        assert!(
+            said.contains("signed in") && said.contains("is added and on"),
+            "{said}"
+        );
+        let (status, to) = back.recv().unwrap();
+        assert!(status.contains(" 200 "), "{status}");
+        assert!(is_on(e.d(), "notes") && !waits_now(e.d(), "notes"));
+        let tools = m::load_state(&e.root(), "notes").unwrap().tools;
+        assert!(tools.iter().any(|t| t.name == "echo"), "{tools:?}");
+        let shown = notes.lock().unwrap().clone();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(
+            shown[0].starts_with("Sign in to «notes» at localhost"),
+            "{shown:?}"
+        );
+        // The conversation goes on: one turn, the model told in fixed words.
+        let crate::cli::tui::app::Bg::Acted(chat) =
+            crate::cli::tui::signed(Some(&conv), "notes", (true, true), done)
+        else {
+            panic!("a turn Clio starts by herself");
+        };
+        assert_eq!(chat, std::slice::from_ref(&said));
+        let told = conv.told();
+        assert_eq!(told, [signed_words("notes")]);
+        // The action log: the model had Clio open it; the person signed in.
+        let lines = sign_in_lines(&e);
+        let who: Vec<(&str, &str, &str)> = lines
+            .iter()
+            .map(|l| {
+                (
+                    l["session"].as_str().unwrap(),
+                    l["outcome"].as_str().unwrap(),
+                    l["what"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            who,
+            [
+                ("model", "opened", "notes (hosts: 127.0.0.1, localhost)"),
+                ("person", "done", "notes (hosts: 127.0.0.1, localhost)"),
+            ]
+        );
+        let address = shown[0].lines().last().unwrap().to_owned();
+        let (state, code) = state_and_code(&to);
+        let got = |w: &str, host: &str| {
+            vault::value(e.d(), &remote::vault_name("notes", w), "mcp", host)
+                .unwrap()
+                .unwrap()
+                .expose()
+                .to_owned()
+        };
+        let (access, refresh) = (got("access", "127.0.0.1"), got("refresh", "localhost"));
+        let log = lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        nowhere(
+            &e,
+            &[&told[0], &said, &log],
+            &[&address, &state, &code, &access, &refresh],
+        );
+    }
+
+    // S-70, with the repository's bridge and its test servers: the model asks Clio to sign in to a
+    // remote server (`mcp_manage` `sign-in`). Nothing is opened before the person's yes (or their
+    // bypass, at the turn's end); then Clio opens it, here with no browser to open: the pasted way
+    // starts by itself (the note with the address, the box for the redirect's address). What the
+    // model reads (the tool's answer, what came of its request, the continuation's words), the
+    // action log and every file of Clio's hold nothing of the address, its `state`, the code or a
+    // token.
+    #[test]
+    fn the_models_sign_in_shows_it_nothing_of_the_address_code_or_token() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        let mf = oauth_manifest(&e, &dir, "notes", &srv.info);
+        add_remote(&e, &mf).unwrap();
+        let _starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        let d = e.d();
+        let host = {
+            use clio_toolhost::{Config, HostCfg, JailMode, ask::HostRules};
+            let mut c = Config::new(
+                &d.home,
+                &e.t.path().join("scratch"),
+                &d.runs.join("r1/toolhost"),
+            );
+            c.jail = JailMode::Off;
+            c.skills = Some(skills::root(d));
+            c.host = Some(HostCfg {
+                home: d.home.clone(),
+                state: super::super::pending::state(d),
+                control: d.control(),
+                rules: HostRules::factory(),
+                run: "r1".into(),
+                launcher: Some(clio_node::Launcher::Bwrap),
+            });
+            clio_toolhost::ToolHost::new(c).unwrap()
+        };
+        let asked = host.handle(clio_toolhost::Request {
+            id: "i".into(),
+            tool: "mcp_manage".into(),
+            args: json!({"name": "notes", "action": "sign-in", "reason": "to read the notes"}),
+            session: "s".into(),
+            call_id: "c".into(),
+            tainted: false,
+        });
+        assert_eq!(asked.decision.outcome, "ask", "{asked:?}");
+        let conv = Conv::default();
+        assert!(conv.due(d).is_empty(), "nothing opens before the yes");
+        let st = super::super::pending::state(d);
+        let p = clio_toolhost::pending::list(&st)
+            .into_iter()
+            .find(|p| p.tool == "mcp_manage")
+            .unwrap();
+        // Under bypass, when the turn ends (the person's yes takes the same path).
+        let w = clio_toolhost::grant::bypass_on(&st).unwrap();
+        let done = super::super::pending::approve_as(d, &p.id, Some(&w.id)).unwrap();
+        let outcome = super::super::pending::outcome(&done);
+        assert!(
+            outcome.contains(
+                "Clio opens the sign-in of «notes» (or its key's box) on the person's screen now"
+            ),
+            "{outcome}"
+        );
+        // What `HostSide::approved_sign_in` does for it.
+        conv.waits.lock().unwrap().wait("notes", true);
+        assert_eq!(conv.due(d), ["notes"]);
+        // No browser can be opened here: the pasted way, by itself.
+        BROWSER.with(|b| b.set(Some(false)));
+        let (tx, back) = std::sync::mpsc::channel();
+        let follow = browser(tx, false);
+        let notes = Notes::default();
+        let note = |n: String| {
+            follow(&n);
+            notes.lock().unwrap().push(n);
+        };
+        let pasted = std::sync::Mutex::new(None::<String>);
+        let ask = |id: &str, a: Asked| -> Option<Answer> {
+            assert!(id.starts_with(ASK_ID));
+            assert_eq!(a.0, "the address the browser stopped at");
+            let to: String = back.recv().unwrap().1;
+            *pasted.lock().unwrap() = Some(to.clone());
+            boxed(Some(to))(id, a)
+        };
+        // Port 0 (pasted, nothing listens): a mistake that listened would never take Clio's.
+        let signed = open_at(
+            &e.port,
+            "notes",
+            (&note, &ask),
+            (0, Duration::from_secs(120)),
+        )
+        .expect("it waited");
+        BROWSER.with(|b| b.set(None));
+        let said = signed.clone().unwrap();
+        assert!(said.contains("is added and on"), "{said}");
+        assert!(is_on(d, "notes"));
+        let shown = notes.lock().unwrap().clone();
+        assert!(shown[0].contains("paste in the box"), "{shown:?}");
+        let crate::cli::tui::app::Bg::Acted(_) =
+            crate::cli::tui::signed(Some(&conv), "notes", (true, true), signed)
+        else {
+            panic!("a turn Clio starts by herself");
+        };
+        let told = conv.told();
+        assert_eq!(told, [signed_words("notes")]);
+        let address = shown[0].lines().last().unwrap().to_owned();
+        let to = pasted.lock().unwrap().clone().unwrap();
+        let (state, code) = state_and_code(&to);
+        let got = |w: &str, host: &str| {
+            vault::value(d, &remote::vault_name("notes", w), "mcp", host)
+                .unwrap()
+                .unwrap()
+                .expose()
+                .to_owned()
+        };
+        let access = got("access", "127.0.0.1");
+        let log = fs::read_to_string(st.join("actions.jsonl")).unwrap();
+        assert!(
+            log.lines()
+                .any(|l| l.contains("mcp_manage") && l.contains("sign-in notes")),
+            "{log}"
+        );
+        assert!(
+            sign_in_lines(&e)
+                .iter()
+                .any(|l| l["session"] == "model"
+                    && l["what"] == "notes (hosts: 127.0.0.1, localhost)")
+        );
+        nowhere(
+            &e,
+            &[&asked.content, &outcome, &told[0], &log],
+            &[&address, &state, &code, &access],
+        );
+    }
+
+    // S-70, with the repository's bridge and its test servers: a sign-in Clio opened that is not
+    // finished (here its wait runs out: the person never came back from the browser) leaves the
+    // server waiting, tells the person in a fixed note and the model in fixed words, and is not
+    // opened again by itself in that request; the person's next message lets it open again.
+    #[test]
+    fn a_sign_in_not_finished_is_said_and_not_opened_again_in_that_request() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        let mf = oauth_manifest(&e, &dir, "notes", &srv.info);
+        add_remote(&e, &mf).unwrap();
+        let _starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        let conv = Conv::default();
+        conv.waits.lock().unwrap().wait("notes", false);
+        assert_eq!(conv.due(e.d()), ["notes"]);
+        BROWSER.with(|b| b.set(Some(true)));
+        let notes = Notes::default();
+        let note = |n: String| notes.lock().unwrap().push(n);
+        let never = |_: &str, a: Asked| -> Option<Answer> { panic!("nothing is asked: {a:?}") };
+        let done = open_at(
+            &e.port,
+            "notes",
+            (&note, &never),
+            (0, Duration::from_secs(2)),
+        )
+        .expect("it waited");
+        BROWSER.with(|b| b.set(None));
+        let why = done.clone().unwrap_err();
+        assert!(why.contains("did not come back"), "{why}");
+        let crate::cli::tui::app::Bg::Acted(chat) =
+            crate::cli::tui::signed(Some(&conv), "notes", (true, false), done)
+        else {
+            panic!("a turn Clio starts by herself");
+        };
+        assert_eq!(chat, [unfinished_note("notes", &why)]);
+        assert!(chat[0].contains("Clio opens it again the next time it is needed"));
+        assert_eq!(conv.told(), [unfinished_words("notes")]);
+        assert_eq!(off(&e, "notes").as_deref(), Some(remote::NEEDS_SIGN_IN));
+        // The model calls it again in the turn that follows: not opened again by itself.
+        conv.waits.lock().unwrap().wait("notes", false);
+        assert!(conv.due(e.d()).is_empty(), "nothing loops");
+        conv.waits.lock().unwrap().person_spoke();
+        assert_eq!(conv.due(e.d()), ["notes"]);
+    }
+
+    // S-70, with the repository's bridge and its test servers: two servers that need a sign-in
+    // in one turn are opened one at a time (the redirect's port is one): while the first is open
+    // a second, typed by the person, is said in fixed words to wait and binds nothing; then both
+    // are done, each on its own port (never Clio's fixed one here).
+    #[test]
+    fn two_sign_ins_are_one_at_a_time() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        for name in ["notes", "diary"] {
+            let mf = oauth_manifest(&e, &dir, name, &srv.info);
+            add_remote(&e, &mf).unwrap();
+        }
+        let conv = Conv::default();
+        for name in ["notes", "diary"] {
+            conv.waits.lock().unwrap().wait(name, false);
+        }
+        let due = conv.due(e.d());
+        assert_eq!(due, ["diary", "notes"]);
+        let (opened, first) = std::sync::mpsc::channel::<()>();
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let (proxy, port, node) = (
+            srv.info["proxy"].clone(),
+            e.port.clone(),
+            e.port.node.clone(),
+        );
+        let held = std::thread::spawn(move || {
+            let _starts = launch(node, &dir, &proxy);
+            BROWSER.with(|b| b.set(Some(true)));
+            let (tx, back) = std::sync::mpsc::channel();
+            let follow = browser(tx, true);
+            let note = |n: String| {
+                opened.send(()).unwrap();
+                gate.recv().unwrap();
+                follow(&n);
+            };
+            let never = |_: &str, _: Asked| -> Option<Answer> { None };
+            let mut said = vec![];
+            for name in ["diary", "notes"] {
+                let done = open_at(&port, name, (&note, &never), (0, Duration::from_secs(120)));
+                said.push(done.unwrap().unwrap());
+                assert!(back.recv().unwrap().0.contains(" 200 "));
+            }
+            said
+        });
+        first.recv().unwrap();
+        let typed = chat(
+            e.d(),
+            "login notes",
+            &|_| panic!("nothing is shown"),
+            &|_, _| panic!("nothing is asked"),
+        );
+        assert_eq!(typed.unwrap_err(), ONE_AT_A_TIME);
+        go.send(()).unwrap();
+        first.recv().unwrap();
+        go.send(()).unwrap();
+        let said = held.join().unwrap();
+        assert!(
+            said.iter().all(|s| s.contains("is added and on")),
+            "{said:?}"
+        );
+        assert!(is_on(e.d(), "notes") && is_on(e.d(), "diary"));
+    }
+
+    // S-70, with the repository's bridge and its test server behind a fixed key: its key's box
+    // opens by itself at the same moments as a sign-in. Its approval's own box asks first (Clio
+    // opens no second one); once that is declined, a call in the person's next request has Clio
+    // open the box again; the key typed there turns the server on, and the model hears that it is
+    // on and nothing of the key.
+    #[test]
+    fn a_fixed_keys_box_opens_by_itself_and_the_model_sees_nothing_of_it() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "key");
+        let key = srv.info["key"].as_str().unwrap().to_owned();
+        let url = srv.info["url"].as_str().unwrap();
+        let header = RemoteAuth::Header {
+            name: "X-Api-Key".into(),
+        };
+        add_remote(&e, &remote_manifest("hdr", url, header, 30)).unwrap();
+        let _starts = launch(e.port.node.clone(), &dir, &Value::Null);
+        let conv = Conv::default();
+        conv.waits.lock().unwrap().wait("hdr", false);
+        let asked = asked_for(&e, "hdr");
+        assert_eq!(asked.len(), 1);
+        assert!(conv.due(e.d()).is_empty(), "its approval's box asks");
+        let st = super::super::pending::state(e.d());
+        clio_toolhost::pending::reject(&st, &asked[0].id).unwrap();
+        assert!(conv.due(e.d()).is_empty(), "not again in that request");
+        conv.waits.lock().unwrap().person_spoke();
+        conv.waits.lock().unwrap().wait("hdr", false);
+        assert_eq!(conv.due(e.d()), ["hdr"]);
+        let shown = |n: String| panic!("nothing is shown: {n}");
+        let done = open_at(
+            &e.port,
+            "hdr",
+            (&shown, &boxed(Some(key.clone()))),
+            (0, Duration::from_secs(60)),
+        )
+        .expect("it waited");
+        let said = done.clone().unwrap();
+        assert!(said.contains("is added and on"), "{said}");
+        let crate::cli::tui::app::Bg::Acted(_) =
+            crate::cli::tui::signed(Some(&conv), "hdr", (true, is_on(e.d(), "hdr")), done)
+        else {
+            panic!("a turn Clio starts by herself");
+        };
+        let told = conv.told();
+        assert_eq!(told, [signed_words("hdr")]);
+        nowhere(&e, &[&told[0], &said], &[&key]);
     }
 }

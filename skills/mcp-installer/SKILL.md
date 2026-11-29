@@ -48,13 +48,16 @@ by that address: `mcp_propose {"name": "notes", "url": "https://mcp.example.com/
   where the key goes. Only one of the three. Clio then does not look at the server before approval.
 - `type` (`http` or `sse`) is accepted and not needed: the bridge finds the transport by itself.
 
-Signing in and the key are the person's. You never sign in for them, never ask for a token, a code,
-the address the browser stopped at or a key, and never pass one on: after approval Clio asks the
-person for the key in a box, or the person signs in with `/mcp login <name>` (`clio mcp login
-<name>` at their own terminal). Never run `clio mcp login`, `clio mcp logout`, or `clio vault put` or
-`revoke` of an `mcp-…` name for them: Clio keeps these for the person, even under their bypass,
-and `clio mcp login` works only at their own terminal. A call of a server that waits for that says
-it needs the person's sign-in or key: tell the person once and go on without it. Clio renews an expired sign-in by herself.
+Signing in and the key are approved by the person, and opened by Clio. When a remote server needs a
+sign-in or a key, Clio opens it on the person's screen herself: once she has added it, when a call
+of it says it waits, or when you ask with `mcp_manage` (action `sign-in`, with the person's
+permission as for `on`). The person approves it in their browser or types the key in Clio's box,
+and you are told when it is done, in a turn she starts by herself. You never ask for or see a
+token, a code, the address to open, the address the browser stopped at or a key, never pass one
+on, and never tell the person to run a command for it. Never run `clio mcp login`, `clio mcp
+logout`, or `clio vault put` or `revoke` of an `mcp-…` name: Clio keeps these for the person, even
+under their bypass, and `clio mcp login` works only at their own terminal. While a server waits,
+go on with what does not need it. Clio renews an expired sign-in by herself.
 
 ## Choosing the package
 

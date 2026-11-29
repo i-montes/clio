@@ -92,36 +92,70 @@ pub const SEES: &str = "The server sees what each tool call sends it.";
 pub const APPROVING: &str = "Approving adds it: Clio lists its tools (once you have signed in or typed its key, when it needs one), and a tool that may change something asks you before each call.";
 
 /// Why an approved remote server is off while the vault lacks what it signs in with: its record's
-/// reason, as `/mcp` and the model read it. Nothing starts until it is there; `/mcp login` (the
-/// person's) is the way, also after a key request was declined or expired.
-pub const NEEDS_KEY: &str = "needs its key (/mcp login gives it)";
-pub const NEEDS_SIGN_IN: &str = "needs sign-in (/mcp login)";
+/// reason, as `/mcp` and the model read it. Nothing starts until it is there; Clio opens the
+/// sign-in or the key's box on the person's screen herself (`/mcp login` is the person's own way).
+pub const NEEDS_KEY: &str = "needs its key";
+pub const NEEDS_SIGN_IN: &str = "needs sign-in";
 /// Why it is off when the bridge could not list its tools with the credential the person gave
-/// (kept in the vault): `/mcp login` gives another.
-pub const KEY_FAILED: &str = "off: Clio could not list its tools with its key (/mcp logs says why; /mcp login gives it again)";
-pub const SIGN_IN_FAILED: &str = "off: Clio could not list its tools after the sign-in (/mcp logs says why; /mcp login signs in again)";
+/// (kept in the vault).
+pub const KEY_FAILED: &str = "off: Clio could not list its tools with its key (/mcp logs says why)";
+pub const SIGN_IN_FAILED: &str =
+    "off: Clio could not list its tools after the sign-in (/mcp logs says why)";
+/// The four as a record written before Clio opened a sign-in by herself holds them.
+const WRITTEN_BEFORE: [(&str, &str); 4] = [
+    ("needs sign-in (/mcp login)", NEEDS_SIGN_IN),
+    ("needs its key (/mcp login gives it)", NEEDS_KEY),
+    (
+        "off: Clio could not list its tools after the sign-in (/mcp logs says why; /mcp login signs in again)",
+        NEEDS_SIGN_IN,
+    ),
+    (
+        "off: Clio could not list its tools with its key (/mcp logs says why; /mcp login gives it again)",
+        NEEDS_KEY,
+    ),
+];
 
-/// What a remote server off for `off` waits for from the person (`NEEDS_SIGN_IN` or `NEEDS_KEY`),
-/// which only `/mcp login` gives; `None`: something else.
+/// What a remote server off for `off` waits for from the person (`NEEDS_SIGN_IN` or `NEEDS_KEY`);
+/// `None`: something else.
 pub fn waits(off: &str) -> Option<&'static str> {
     match off {
         NEEDS_SIGN_IN | SIGN_IN_FAILED => Some(NEEDS_SIGN_IN),
         NEEDS_KEY | KEY_FAILED => Some(NEEDS_KEY),
-        _ => None,
+        _ => WRITTEN_BEFORE
+            .iter()
+            .find(|(was, _)| *was == off)
+            .map(|(_, is)| *is),
     }
 }
 
 /// The model's fixed words for a call of remote server `server`, off for `off`, that waits for the
-/// person (`waits`): nothing of the server's, no address, no code.
+/// person (`waits`): Clio opens it for them; nothing of the server's, no address, no code.
 pub fn waits_line(server: &str, off: &str) -> Option<String> {
     Some(match waits(off)? {
         NEEDS_SIGN_IN => format!(
-            "«{server}» needs the person to sign in, which only they can do: they sign in with `/mcp login {server}` (Clio tells them when this turn ends). Do not ask them for an address, a code or a token; go on without it."
+            "«{server}» waits for the person's sign-in: Clio opens it on their screen when this turn ends, they approve it in their browser, and you are told when it is done, in a turn she starts by herself. Never ask them for an address, a code or a token, nor tell them to run a command for it; go on without it meanwhile."
         ),
         _ => format!(
-            "«{server}» needs its key, which only the person types: they give it with `/mcp login {server}` (Clio tells them when this turn ends). Do not ask them for it; go on without it."
+            "«{server}» waits for its key: Clio opens its box on the person's screen when this turn ends, they type the key there, and you are told when it is done, in a turn she starts by herself. Never ask them for it, nor tell them to run a command for it; go on without it meanwhile."
         ),
     })
+}
+
+/// What the model is told of its `mcp_manage` `sign-in` of `server` set aside as `id` (`later`:
+/// the person's bypass answers it when the turn ends): fixed words, never an address or a code.
+pub fn sign_in_aside(id: &str, server: &str, later: bool) -> String {
+    let when = if later {
+        format!(
+            "Clio opens the sign-in of «{server}» on the person's screen (or its key's box) by herself when this turn ends, under their bypass"
+        )
+    } else {
+        format!(
+            "once the person says yes in Clio's box, Clio opens the sign-in of «{server}» on their screen (or its key's box)"
+        )
+    };
+    format!(
+        "set aside {id}: {when}; they approve it in their browser (or type the key there), and you are told when it is done, in a turn she starts by herself. Never ask them for an address, a code, a token or a key, nor tell them to run a command for it; go on without it meanwhile."
+    )
 }
 
 /// The vault's name of what server `name` signs in with: `mcp-<name>-<what>` (`key` and `access`,
@@ -520,19 +554,22 @@ pub(super) fn proposal(
     }))
 }
 
+/// What a remote server's sign-in or key never is the model's.
+const NEVER_YOU: &str = "never you: never ask for, see or pass on an address, a code, a token or a key, nor tell them to run a command for it";
+
 /// What the model is told of remote proposal `id` (`later`: the person's bypass answers it when
-/// the turn ends): nothing of the server's runs on the machine, and its key or sign-in is the
-/// person's.
-pub(super) fn told(id: &str, m: &Manifest, later: bool) -> String {
+/// the turn ends): nothing of the server's runs on the machine, and Clio opens its key's box or
+/// sign-in on the person's screen.
+pub fn told(id: &str, m: &Manifest, later: bool) -> String {
     let url = m.remote.as_ref().map_or("", |r| r.url.as_str());
     if later {
         format!(
-            "set aside {id}: the remote MCP server «{}» ({url}) is added by Clio by herself when this turn ends, since the person's bypass is on. No code of it runs on this machine. If it needs a key or a sign-in, the person gives it (never you); you are told what came of it in a turn she starts by herself; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
+            "set aside {id}: the remote MCP server «{}» ({url}) is added by Clio by herself when this turn ends, since the person's bypass is on. No code of it runs on this machine. If it needs a sign-in or a key, Clio opens it on the person's screen herself and they approve it in their browser or type the key in her box ({NEVER_YOU}); you are told what came of each step in a turn she starts by herself; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest.",
             m.name
         )
     } else {
         format!(
-            "set aside {id}: the remote MCP server «{}» ({url}) waits for the person's approval. No code of it runs on this machine. If they approve (a permission window never does), they give its key or sign in when it needs one (never you), and Clio lists its tools; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end.",
+            "set aside {id}: the remote MCP server «{}» ({url}) waits for the person's approval. No code of it runs on this machine. If they approve (a permission window never does), Clio opens its sign-in or its key's box on their screen when it needs one and they approve it in their browser or type the key there ({NEVER_YOU}), and Clio lists its tools; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end.",
             m.name
         )
     }

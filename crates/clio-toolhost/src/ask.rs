@@ -72,7 +72,7 @@ pub const MACHINE: &str = "it acts on the machine (turning it off, its users or 
 /// Why a command that signs in to an MCP server or out of it, or puts or revokes its credential in
 /// the vault, waits (Ruling O): set where the item is classified (`signs_in`); bypass never
 /// answers it and no judge is asked (`grant::bypass_judges`), as for a secret. What the model reads.
-pub const SIGNS_IN: &str = "signing in to an MCP server or out of it, and its credential in the vault, are the person's alone: they do it with /mcp login <name> or /mcp logout <name>; never run it for them, and never ask them for its address, code or token";
+pub const SIGNS_IN: &str = "signing in to an MCP server or out of it, and its credential in the vault, are never a command of yours: for a sign-in, ask with mcp_manage (action sign-in) and Clio opens it on the person's screen; never run it, and never ask them for its address, code or token";
 
 /// A command that signs in or out: `clio mcp … login|logout` with any flags between its words,
 /// or `clio vault put|revoke` with a word starting `mcp-` anywhere in that command (the vault

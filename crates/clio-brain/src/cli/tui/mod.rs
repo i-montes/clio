@@ -488,6 +488,98 @@ fn manage_news(
     notes
 }
 
+/// The chat's secret box a sign-in asks in (`mcp_login::ASK_ID`): its answer goes back to the
+/// sign-in's worker through `logins`, and nowhere else.
+fn login_box(
+    logins: &super::mcp_login::Replies,
+    tx: &Sender<Input>,
+) -> impl Fn(&str, super::mcp_login::Asked) -> Option<super::mcp_login::Answer> + Send + use<> {
+    let (logins, tx) = (logins.clone(), tx.clone());
+    move |id, (what, dest, why)| {
+        let (r, waits) = std::sync::mpsc::channel();
+        logins.lock().ok()?.insert(id.to_owned(), r);
+        let ask = (what.to_owned(), dest.to_owned(), why.to_owned());
+        let _ = tx.send(Input::Bg(Bg::ChatSecrets(
+            vec![(id.to_owned(), ask)],
+            false,
+        )));
+        Some(waits)
+    }
+}
+
+/// Clio opens by herself the sign-ins `session` waits on now (`Session::sign_ins_due`), one after
+/// another on a thread of their own (each waits minutes for the browser), as `/mcp login <name>`
+/// does; what came of each goes to the chat (`signed`), a turn only while `session` is the one
+/// open.
+fn open_sign_ins(
+    d: &Dirs,
+    session: &Arc<dyn Session>,
+    slot: &Arc<Mutex<Slot>>,
+    logins: &super::mcp_login::Replies,
+    tx: &Sender<Input>,
+) {
+    let due = session.sign_ins_due();
+    if due.is_empty() {
+        return;
+    }
+    let (d, s, slot, out) = (d.clone(), session.clone(), slot.clone(), tx.clone());
+    let ask = login_box(logins, tx);
+    let spawned = std::thread::Builder::new()
+        .name("clio-sign-in".into())
+        .spawn(move || {
+            let note = |n: String| {
+                let _ = out.send(Input::Bg(Bg::Granted(Ok(n))));
+            };
+            for name in due {
+                let Some(done) = super::mcp_login::open(&d, &name, &note, &ask) else {
+                    continue;
+                };
+                let open = is_open(&slot, &s);
+                let on = super::mcp_login::is_on(&d, &name);
+                let _ = out.send(Input::Bg(signed(
+                    open.then_some(s.as_ref()),
+                    &name,
+                    (true, on),
+                    done,
+                )));
+            }
+        });
+    if let Err(e) = spawned {
+        let _ = tx.send(Input::Bg(Bg::Done(Err(format!(
+            "could not start a thread: {e}"
+        )))));
+    }
+}
+
+/// `s` is the session open in the chat.
+fn is_open(slot: &Arc<Mutex<Slot>>, s: &Arc<dyn Session>) -> bool {
+    slot.lock()
+        .ok()
+        .and_then(|g| g.session.clone())
+        .is_some_and(|c| Arc::ptr_eq(&c, s))
+}
+
+/// What came of a sign-in of remote server `name` (`clio`: Clio opened it; `on`: it is on now)
+/// for the chat: the person's note, at once, and when the conversation `s` waited on it (or Clio
+/// opened it) a turn Clio starts by herself, the model told in fixed words (`Session::signed_in`).
+pub(crate) fn signed(
+    s: Option<&dyn Session>,
+    name: &str,
+    (clio, on): (bool, bool),
+    done: Result<String, String>,
+) -> Bg {
+    let note = match done {
+        Ok(t) => t,
+        Err(e) if clio => super::mcp_login::unfinished_note(name, &e),
+        Err(e) => return Bg::Granted(Err(e)),
+    };
+    if s.is_some_and(|s| s.signed_in(name, on, clio)) {
+        Bg::Acted(vec![note])
+    } else {
+        Bg::Granted(Ok(note))
+    }
+}
+
 /// The open Pi session, if any, and which `ChatOpen` is the current one: an open that finishes
 /// after the person left (or after a newer one started) shuts its own session down.
 #[derive(Default)]
@@ -1137,6 +1229,7 @@ impl Ctx {
         };
         self.answered.store(true, Ordering::SeqCst);
         let quick = Quick::start(&self.quick);
+        let (slot, logins) = (self.chat.clone(), self.logins.clone());
         self.spawn(
             move |d, tx| {
                 // A command may run for an hour: quitting stops it instead of waiting.
@@ -1180,6 +1273,8 @@ impl Ctx {
                         .collect();
                     offer(d, &secrets, session.suspect(), tx);
                 }
+                // A remote server the yes added, or asked Clio to sign in to: she opens it now.
+                open_sign_ins(d, &session, &slot, &logins, tx);
                 last.unwrap_or_else(|| Err("nothing to answer".into()))
             },
             move |r| Bg::ChatAnswered(r.and_then(|x| x), yes),
@@ -1390,9 +1485,9 @@ impl Ctx {
                 if let Ok(mut c) = self.chat_cancel.lock() {
                     *c = cancel.clone();
                 }
-                let slot = self.chat.clone();
+                let (slot, logins) = (self.chat.clone(), self.logins.clone());
                 self.spawn(
-                    move |_, tx| {
+                    move |d, tx| {
                         let mut forward = |e: &clio_brain::pi::rpc::Event| {
                             let _ = tx.send(Input::Bg(Bg::ChatEvent(e.clone())));
                             // What a permission window approved in that call: a quiet note.
@@ -1405,10 +1500,9 @@ impl Ctx {
                         let result = session
                             .run_prompt(&text, &cancel, &mut forward)
                             .map_err(|e| e.to_string());
-                        // A remote server the turn called waits for the person's sign-in.
-                        for n in session.sign_in_news() {
-                            let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
-                        }
+                        // A remote server the turn called waits for the person's sign-in or key:
+                        // Clio opens it on their screen.
+                        open_sign_ins(d, &session, &slot, &logins, tx);
                         // What the turn changed, before it settles: the judge's review asks.
                         if let Some(w) = session.last_work() {
                             let _ = tx.send(Input::Bg(Bg::TurnWork(Box::new(w))));
@@ -1669,27 +1763,27 @@ impl Ctx {
                 move |d, _| super::mcp_servers::confirm_ask(d, &name),
                 |r| Bg::Confirm(r.and_then(|x| x).map(Box::new)),
             ),
-            // The address to open goes to the chat's notes (the person's screen), never to Pi.
+            // The address to open goes to the chat's notes (the person's screen), never to Pi. A
+            // conversation that waited on the server goes on by itself once it is on.
             Cmd::McpLogin(args) => {
-                let logins = self.logins.clone();
+                let (logins, slot, session) =
+                    (self.logins.clone(), self.chat.clone(), self.current_chat());
                 self.spawn(
                     move |d, tx| {
                         let note = |n: String| {
                             let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
                         };
-                        let ask = |id: &str, (what, dest, why): super::mcp_login::Asked| {
-                            let (r, waits) = std::sync::mpsc::channel();
-                            logins.lock().ok()?.insert(id.to_owned(), r);
-                            let ask = (what.to_owned(), dest.to_owned(), why.to_owned());
-                            let _ = tx.send(Input::Bg(Bg::ChatSecrets(
-                                vec![(id.to_owned(), ask)],
-                                false,
-                            )));
-                            Some(waits)
-                        };
-                        super::mcp_login::chat(d, &args, &note, &ask)
+                        let done = super::mcp_login::chat(d, &args, &note, &login_box(&logins, tx));
+                        let name = super::mcp_args::words(&args)
+                            .ok()
+                            .and_then(|w| super::mcp_args::parse_login(w.get(1..)?).ok())
+                            .map(|l| l.name)
+                            .unwrap_or_default();
+                        let s = session.filter(|s| is_open(&slot, s));
+                        let on = super::mcp_login::is_on(d, &name);
+                        signed(s.as_deref(), &name, (false, on), done)
                     },
-                    |r| Bg::Granted(r.and_then(|x| x)),
+                    |r| r.unwrap_or_else(|e| Bg::Granted(Err(e))),
                 );
             }
             Cmd::ReviewStop => {
@@ -1863,6 +1957,7 @@ impl Ctx {
                 let Some(s) = self.current_chat() else {
                     return;
                 };
+                let (slot, logins) = (self.chat.clone(), self.logins.clone());
                 self.spawn(
                     move |d, tx| {
                         let st = super::pending::state(d);
@@ -1884,6 +1979,9 @@ impl Ctx {
                         send_grant(d, &session, s.as_ref(), tx);
                         let waiting = s.waiting();
                         offer(d, &waiting, s.suspect(), tx);
+                        // A remote server bypass added (or was asked to sign in to) waits for
+                        // its sign-in or key: Clio opens it on the person's screen.
+                        open_sign_ins(d, &s, &slot, &logins, tx);
                         Bg::Approvals {
                             session,
                             waiting: waiting.len(),

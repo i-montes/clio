@@ -2769,6 +2769,92 @@ fn mcp_installed(w: &World, name: &str) {
     clio_toolhost::mcp::save_state(&root, &st).unwrap();
 }
 
+// S-70: the model asks Clio to open a remote server's sign-in (`mcp_manage` `sign-in`) through
+// the real guard and tool host: the guard's schema takes the act and offers it in the tool's
+// definition, the tool host sets it aside for the person's yes, and what the model reads back is
+// Clio's fixed words, with nothing of an address to open.
+#[test]
+fn the_model_asks_for_a_sign_in_through_the_guard_and_reads_fixed_words() {
+    if can_run("mcp_sign_in", true).is_none() {
+        return;
+    }
+    let w = World::new_with(
+        r#"[{"tool_calls":[{"name":"mcp_manage","arguments":{"name":"notes","action":"sign-in","reason":"to read the notes"}}]},{"text":"listo","usage":[100,5]}]"#,
+        &["--log-body"],
+    );
+    let root = w.home().join(".local/share/clio/mcp");
+    let url = "https://notes.example.com/mcp";
+    let m = clio_toolhost::mcp::Manifest {
+        name: "notes".into(),
+        description: "The notes, for the tests.".into(),
+        package: String::new(),
+        version: String::new(),
+        args: vec![],
+        env: Default::default(),
+        network: vec!["notes.example.com".into()],
+        secrets: vec![],
+        reads: vec![],
+        writes: vec![],
+        limits: clio_toolhost::mcp::DEFAULT_LIMITS,
+        remote: Some(clio_toolhost::mcp::Remote {
+            url: url.into(),
+            auth: clio_toolhost::mcp::RemoteAuth::Oauth,
+            oauth: Some(
+                json!({"issuer": "https://auth.example.com", "hosts": ["auth.example.com"],
+                "authorization_endpoint": "https://auth.example.com/authorize",
+                "token_endpoint": "https://auth.example.com/token"}),
+            ),
+            client_id: None,
+            callback_port: None,
+        }),
+    };
+    let v = root.join("versions/notes/1");
+    std::fs::create_dir_all(&v).unwrap();
+    std::fs::write(
+        v.join(clio_toolhost::mcp::MANIFEST),
+        clio_toolhost::mcp::compose(&m),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("records")).unwrap();
+    std::fs::write(
+        root.join("records/notes.json"),
+        json!({"name": "notes", "description": m.description, "enabled": false,
+            "off": clio_toolhost::mcp::remote::NEEDS_SIGN_IN, "current": 1,
+            "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let v = w.pty_with(
+        "one_turn",
+        json!({"ask": "lee mis notas", "answer": "listo"}),
+        &[("CLIO_JAIL", "off")],
+        &decoy(),
+    );
+    ok(&v, &["opened", "answered"]);
+    let body = body_with(&w._provider, "Clio opens the sign-in of «notes»");
+    let manage = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t.to_string().contains("\"mcp_manage\""))
+        .unwrap()
+        .to_string();
+    assert!(manage.contains("\"sign-in\""), "{manage}");
+    let last = messages(&body).last().unwrap().to_string();
+    assert!(
+        last.contains("once the person says yes in Clio's box, Clio opens the sign-in of «notes»"),
+        "{last}"
+    );
+    for no in ["auth.example.com", "/authorize", "state=", "/mcp login"] {
+        assert!(!last.contains(no), "{no}: {last}");
+    }
+}
+
 // S-70: installing or removing an MCP server leaves a host-mode chat's prompt prefix exactly as it
 // was: the system prompt and the tools (whole definitions) the model receives in a new session
 // before, with a server on, and after `clio mcp remove`, byte for byte.

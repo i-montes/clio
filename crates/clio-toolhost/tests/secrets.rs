@@ -168,8 +168,8 @@ fn bad_names_destinations_and_reasons_are_refused_before_the_vault_is_asked() {
 }
 
 // S-70: an MCP server's key and tokens (`mcp-<server>-key|access|refresh|client`) are the
-// person's to give with `/mcp login`: the model cannot ask for one under that name, whatever the
-// destination, and nothing is set aside.
+// person's to give in Clio's own sign-in or box: the model cannot ask for one under that name,
+// whatever the destination, and nothing is set aside; it is told the way (`mcp_manage sign-in`).
 #[test]
 fn the_model_cannot_ask_for_an_mcp_servers_key_or_tokens() {
     let e = env();
@@ -186,7 +186,7 @@ fn the_model_cannot_ask_for_an_mcp_servers_key_or_tokens() {
             json!({"name": name, "destination": dest, "why": "to sign in"}),
         );
         assert!(
-            !r.ok && r.content.contains("/mcp login"),
+            !r.ok && r.content.contains("mcp_manage sign-in") && !r.content.contains("/mcp login"),
             "{name}: {}",
             r.content
         );

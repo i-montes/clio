@@ -649,6 +649,7 @@ impl BlockAsk {
                 "on" => " yes, turn it on",
                 "off" => " yes, turn it off",
                 "run" => " yes, run it",
+                "sign-in" => " yes, open the sign-in",
                 _ => " yes, show it",
             };
             let mut b = Self::rows(p.args["name"].as_str().unwrap_or(""), rows, yes);

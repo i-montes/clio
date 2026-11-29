@@ -712,3 +712,201 @@ fn under_bypass_a_service_and_an_act_are_said_as_they_will_happen() {
         "no window opens under bypass"
     );
 }
+
+/// Remote server `name` in `e`'s MCP registry, signing in as `auth`, off for `off` (`None`: on).
+fn remote(e: &Env, name: &str, auth: clio_toolhost::mcp::RemoteAuth, off: Option<&str>) {
+    use clio_toolhost::mcp;
+    let root = e.data.join("mcp");
+    let url = format!("https://{name}.example.com/mcp");
+    let m = mcp::Manifest {
+        name: name.into(),
+        description: format!("The remote {name} one, for the tests."),
+        package: String::new(),
+        version: String::new(),
+        args: vec![],
+        env: Default::default(),
+        network: vec![format!("{name}.example.com")],
+        secrets: vec![],
+        reads: vec![],
+        writes: vec![],
+        limits: mcp::DEFAULT_LIMITS,
+        remote: Some(mcp::Remote {
+            url: url.clone(),
+            oauth: (auth == mcp::RemoteAuth::Oauth).then(|| {
+                json!({"issuer": "https://auth.example.com", "hosts": ["auth.example.com"],
+                    "authorization_endpoint": "https://auth.example.com/authorize",
+                    "token_endpoint": "https://auth.example.com/token"})
+            }),
+            auth,
+            client_id: None,
+            callback_port: None,
+        }),
+    };
+    let v = root.join(format!("versions/{name}/1"));
+    std::fs::create_dir_all(&v).unwrap();
+    std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
+    std::fs::create_dir_all(root.join("records")).unwrap();
+    std::fs::write(
+        root.join(format!("records/{name}.json")),
+        json!({"name": name, "description": m.description, "enabled": off.is_none(), "off": off,
+            "current": 1, "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("state")).unwrap();
+    std::fs::write(
+        root.join(format!("state/{name}.json")),
+        json!({"name": name, "package": url, "version": "", "entry": "", "tree": "",
+            "integrity": "", "packages": 0, "confirmed": true, "tools": []})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+// S-70: the model asks Clio to open a remote server's sign-in or key box (`mcp_manage`
+// `sign-in`). The same gate as `on`: set aside for the person's one yes (a box, never a typed
+// command); under the person's bypass done when the turn ends; refused in a conversation marked
+// suspect. What the model is told is fixed words with nothing of the address to open, a code or a
+// token. A server that waits for neither, one that signs in with nothing, and a local one: fixed
+// words, nothing set aside.
+#[test]
+fn the_model_asks_clio_to_open_a_sign_in_and_never_sees_it() {
+    use clio_toolhost::mcp::{RemoteAuth, remote as r};
+    let e = env_at(true, true, true);
+    with_kinds(&e);
+    remote(&e, "notes", RemoteAuth::Oauth, Some(r::NEEDS_SIGN_IN));
+    remote(&e, "failed", RemoteAuth::Oauth, Some(r::SIGN_IN_FAILED));
+    let header = RemoteAuth::Header {
+        name: "X-Api-Key".into(),
+    };
+    remote(&e, "keyed", header, Some(r::NEEDS_KEY));
+    remote(&e, "live", RemoteAuth::Oauth, None);
+    remote(
+        &e,
+        "open",
+        RemoteAuth::None,
+        Some(clio_toolhost::manage::OFF_BY_CLIO),
+    );
+    let clean = |c: &str| {
+        for no in [
+            "https://",
+            "auth.example.com",
+            "state",
+            "code=",
+            "token=",
+            "/mcp login",
+        ] {
+            assert!(!c.contains(no), "{no}: {c}");
+        }
+    };
+    for name in ["notes", "failed", "keyed"] {
+        let res = manage(&e, "s", "mcp_manage", name, "sign-in");
+        assert_eq!(res.decision.outcome, "ask", "{res:?}");
+        let id = id_in(&res.content, 2);
+        assert_eq!(
+            res.content,
+            format!(
+                "set aside {id}: once the person says yes in Clio's box, Clio opens the sign-in of «{name}» on their screen (or its key's box); they approve it in their browser (or type the key there), and you are told when it is done, in a turn she starts by herself. Never ask them for an address, a code, a token or a key, nor tell them to run a command for it; go on without it meanwhile."
+            )
+        );
+        clean(&res.content);
+    }
+    let w = waiting(&e);
+    assert_eq!(w.len(), 3, "{w:?}");
+    for p in &w {
+        assert_eq!(p.class, clio_toolhost::ask::Class::Mcp);
+        assert_eq!(p.args["action"], "sign-in");
+        assert!(p.reason.is_none(), "{p:?}");
+    }
+    // Nothing to open: said plainly, nothing set aside.
+    for (name, says) in [
+        (
+            "live",
+            "«live» does not wait for a sign-in or a key (it is on): nothing was opened",
+        ),
+        ("open", "«open» signs in with nothing: nothing was opened"),
+        (
+            "clock",
+            "«clock» is a local server: it has no sign-in, and nothing was opened",
+        ),
+    ] {
+        let res = manage(&e, "s", "mcp_manage", name, "sign-in");
+        assert!(!res.ok && res.decision.rule == "manage/plain", "{res:?}");
+        assert_eq!(res.content, says);
+    }
+    assert_eq!(waiting(&e).len(), 3);
+    // Under bypass: done when the turn ends.
+    clio_toolhost::grant::bypass_on(&e.data.join("host")).unwrap();
+    let res = manage(&e, "b", "mcp_manage", "notes", "sign-in");
+    assert_eq!(res.decision.outcome, "ask", "{res:?}");
+    assert_eq!(
+        res.content,
+        format!(
+            "set aside {}: Clio opens the sign-in of «notes» on the person's screen (or its key's box) by herself when this turn ends, under their bypass; they approve it in their browser (or type the key there), and you are told when it is done, in a turn she starts by herself. Never ask them for an address, a code, a token or a key, nor tell them to run a command for it; go on without it meanwhile.",
+            id_in(&res.content, 2)
+        )
+    );
+    clean(&res.content);
+    // A conversation marked suspect starts nothing, bypass or not.
+    let t = call(&e, "x", "taint", json!({"suspect": true}));
+    assert!(t.tainted, "{t:?}");
+    let before = waiting(&e).len();
+    for bypass in [true, false] {
+        if !bypass {
+            clio_toolhost::grant::Kind::Bypass
+                .close(&e.data.join("host"), clio_toolhost::grant::BY_PERSON)
+                .unwrap();
+        }
+        let res = manage(&e, "x", "mcp_manage", "notes", "sign-in");
+        assert!(!res.ok && res.decision.rule == "manage/refused", "{res:?}");
+        assert!(
+            res.content.contains("this conversation read text that tried to give orders, so Clio opens no sign-in from it"),
+            "{}",
+            res.content
+        );
+    }
+    assert_eq!(waiting(&e).len(), before);
+    // What the model reads of a server that waits, before and after it is added: Clio opens it,
+    // never a command for the person, never "only they can".
+    let m = |auth| clio_toolhost::mcp::Manifest {
+        name: "notes".into(),
+        description: "x".into(),
+        package: String::new(),
+        version: String::new(),
+        args: vec![],
+        env: Default::default(),
+        network: vec!["notes.example.com".into()],
+        secrets: vec![],
+        reads: vec![],
+        writes: vec![],
+        limits: clio_toolhost::mcp::DEFAULT_LIMITS,
+        remote: Some(clio_toolhost::mcp::Remote {
+            url: "https://notes.example.com/mcp".into(),
+            auth,
+            oauth: None,
+            client_id: None,
+            callback_port: None,
+        }),
+    };
+    let mut said = vec![
+        r::waits_line("notes", r::NEEDS_SIGN_IN).unwrap(),
+        r::waits_line("notes", r::KEY_FAILED).unwrap(),
+    ];
+    for later in [true, false] {
+        said.push(r::told("p1", &m(RemoteAuth::Oauth), later));
+    }
+    for s in &said {
+        assert!(s.contains("Clio opens"), "{s}");
+        for no in ["/mcp login", "only they", "only the person", "which only"] {
+            assert!(!s.contains(no), "{no}: {s}");
+        }
+    }
+    for c in [
+        r::NEEDS_SIGN_IN,
+        r::NEEDS_KEY,
+        r::SIGN_IN_FAILED,
+        r::KEY_FAILED,
+    ] {
+        assert!(!c.contains("/mcp login"), "{c}");
+    }
+}

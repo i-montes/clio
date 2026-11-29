@@ -488,7 +488,7 @@ pub(crate) fn check_grants(
         // An MCP server's key and tokens, bound to `mcp:<host>`: only Clio's bridge gets them.
         if s.name.starts_with(MCP_OWN) {
             return Err(format!(
-                "secrets: {:?}: names starting with {MCP_OWN} are an MCP server's key and tokens, which only the person gives (/mcp login) and only Clio's bridge gets",
+                "secrets: {:?}: names starting with {MCP_OWN} are an MCP server's key and tokens, which the person gives only in Clio's own sign-in or box and only Clio's bridge gets",
                 one_line(&s.name)
             ));
         }

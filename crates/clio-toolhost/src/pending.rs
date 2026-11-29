@@ -1459,7 +1459,7 @@ impl ToolHost {
         // `/mcp login` (S-70).
         if name.starts_with(crate::services::MCP_OWN) {
             return refuse(
-                "names starting with mcp- are an MCP server's key and tokens: only the person gives them, with /mcp login <server>; do not ask for them".into(),
+                "names starting with mcp- are an MCP server's key and tokens: Clio asks the person for them herself, on her own screen (mcp_manage sign-in opens it); do not ask for them".into(),
             );
         }
         let Some(dest) = destination(arg("destination")) else {

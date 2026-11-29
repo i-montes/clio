@@ -990,10 +990,11 @@ mod tests {
 
     // S-70: `clio-host@19` is `@18` with its two lines on MCP servers changed: a remote server is
     // proposed by its address (`url`, and `header`, `bearer` or `key_in_url` for a fixed key,
-    // never the key), Clio never signs in for the person nor asks for or handles a token or a key
-    // (the person gives them with `/mcp login <name>`), a remote server is on once it has its key
-    // or sign-in, and one whose call says it needs them is said to the person once and left;
-    // nothing else changed.
+    // never the key); when it needs a sign-in or a key Clio opens it for the person (by herself
+    // once added, or with `mcp_manage`'s `sign-in`), the model never asks for, sees or passes on
+    // an address, a token or a key, and never tells the person to run a command for it (no
+    // `/mcp login`); a remote server is on once it has its key or sign-in, and one whose call says
+    // it waits is left meanwhile; nothing else changed.
     #[test]
     fn the_host_prompt_only_changes_its_lines_on_mcp_servers() {
         let was = std::fs::read_to_string(format!(
@@ -1019,13 +1020,21 @@ mod tests {
             "`header`",
             "`bearer`",
             "`key_in_url`",
-            "`/mcp login <name>`",
-            "never sign in for the person",
-            "needs the person's sign-in or key",
+            "Clio opens it for the person",
+            "action `sign-in`",
+            "never ask for, see or pass on an address to open, a token or a key",
+            "never tell the person to run a command for it",
             "once it has its key or sign-in",
             "go on without it",
         ] {
             assert!(new.contains(want), "{want}");
+        }
+        for never in [
+            "/mcp login",
+            "only the person",
+            "never sign in for the person",
+        ] {
+            assert!(!new.contains(never), "{never}");
         }
         assert!(!HOST_PROMPT.contains("no remote (HTTP) server"));
     }

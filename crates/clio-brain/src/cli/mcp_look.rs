@@ -444,9 +444,9 @@ pub fn install(port: &Port, mf: &Manifest, manifest: &str) -> Result<String, Str
             "the remote MCP server «{}» ({url}) is added, and off until {}: nothing of it runs until then ({why})",
             mf.name,
             if why == remote::NEEDS_SIGN_IN {
-                "the person signs in"
+                "the person has signed in, in their browser"
             } else {
-                "its key is in the vault"
+                "its key, typed by the person in Clio's box, is in the vault"
             }
         ));
     }

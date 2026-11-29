@@ -76,6 +76,14 @@ fn act(d: &Dirs, tool: &str, name: &str, action: &str, run: RunFn<'_>) -> Res<St
         (_, "on") => skills::set_enabled_in(&root, kind, name, true, ""),
         (_, "undo") => skills::undo_in(&root, kind, name),
         (Kind::Mcp, "remove") => super::mcp_servers::remove(d, name),
+        // Opened by the chat once this is said (`Session::sign_ins_due`): never here, never its
+        // address in what the model hears.
+        (Kind::Mcp, "sign-in") if super::mcp_login::waits_now(d, name) => Ok(format!(
+            "Clio opens the sign-in of «{name}» (or its key's box) on the person's screen now: they approve it in their browser (or type the key there), and you are told when it is done"
+        )),
+        (Kind::Mcp, "sign-in") => Err(format!(
+            "«{name}» does not wait for a sign-in or a key now: nothing was opened"
+        )),
         (_, "remove") => skills::remove_in(&root, kind, name),
         // What it printed stays in its runs (`logs`): outside text never rides in a note.
         (_, "run") => Ok(match run(name)? {

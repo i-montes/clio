@@ -521,6 +521,7 @@ impl SessionSource for LocalSource {
                 told: Mutex::default(),
                 summary: Mutex::default(),
                 since_ms: crate::cli::now_ms(),
+                sign_ins: Mutex::default(),
             }),
         };
         let refresh = s.refresh().ok();
@@ -691,6 +692,8 @@ struct HostSide {
     summary: Mutex<Option<(String, String)>>,
     /// When this side was made: what finished before it is not news of this chat.
     since_ms: i64,
+    /// The remote MCP servers this conversation waits on, whose sign-in Clio opens herself.
+    sign_ins: Mutex<super::SignIns>,
 }
 
 impl HostSide {
@@ -901,6 +904,29 @@ impl HostSide {
         locked(&self.notes).push(model);
         self.acted.store(true, Ordering::SeqCst);
         chat
+    }
+
+    /// `Session::sign_ins_due`: the remote servers this conversation waits on that wait now.
+    fn sign_ins_due(&self) -> Vec<String> {
+        let d = &self.dirs;
+        locked(&self.sign_ins).due(
+            |n| crate::cli::mcp_login::waits_now(d, n),
+            |n| crate::cli::mcp_login::key_box_open(d, n),
+        )
+    }
+
+    /// `Session::signed_in`: the model's fixed words, in a turn Clio starts by herself.
+    fn signed_in(&self, name: &str, on: bool, clio: bool) -> bool {
+        let words = locked(&self.sign_ins).ended(name, on, clio);
+        words.map(|w| self.acted(w, String::new())).is_some()
+    }
+
+    /// Item `p` of this conversation was approved: a remote server it added, or one it asked
+    /// Clio to sign in to, is one it waits on.
+    fn approved_sign_in(&self, p: &Pending) {
+        if let Some((name, asked)) = sign_in_of(p) {
+            locked(&self.sign_ins).wait(&name, asked);
+        }
     }
 
     /// `Session::queue_summary`, for this conversation's run.
@@ -1313,6 +1339,19 @@ fn own_ask(acted: bool, answered: bool) -> &'static str {
     }
 }
 
+/// The remote server pending item `p` adds (`false`) or asks Clio to sign in to (`true`).
+fn sign_in_of(p: &Pending) -> Option<(String, bool)> {
+    let name = p.args["name"].as_str()?.to_owned();
+    if p.tool == "mcp_manage" {
+        return (p.args["action"] == "sign-in").then_some((name, true));
+    }
+    let (_, _, manifest, _) = clio_toolhost::pending::mcp_of(p)?;
+    serde_json::from_str::<clio_toolhost::mcp::Manifest>(manifest)
+        .ok()?
+        .remote
+        .map(|_| (name, false))
+}
+
 pub(super) fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -1368,6 +1407,9 @@ impl Session for ChatSession {
         // Only what the person typed counts toward the closing summary.
         if !text.is_empty() {
             self.prompts.fetch_add(1, Ordering::Relaxed);
+            if let Some(h) = &self.host {
+                locked(&h.sign_ins).person_spoke();
+            }
         }
         let n = self.turns.fetch_add(1, Ordering::Relaxed);
         let mut guard = RunGuard::new(
@@ -1506,6 +1548,15 @@ impl Session for ChatSession {
             && let (Some(id), Some(h)) = (&told, &self.host)
         {
             grant::release_summary(&pending::state(&h.dirs), id);
+        }
+        // A remote server the turn called is one this conversation waits on.
+        if let Some(h) = &self.host {
+            let mut w = locked(&h.sign_ins);
+            for (_, tool, a) in &turn.calls {
+                if let Some(server) = a["server"].as_str().filter(|_| tool == "mcp_call") {
+                    w.wait(server, false);
+                }
+            }
         }
         *locked(&self.turn) = turn;
         r
@@ -1746,19 +1797,17 @@ impl Session for ChatSession {
         out
     }
 
-    fn sign_in_news(&self) -> Vec<String> {
-        let calls = locked(&self.turn).calls.clone();
-        let mut servers: Vec<&str> = calls
-            .iter()
-            .filter(|(_, tool, _)| tool == "mcp_call")
-            .filter_map(|(_, _, a)| a["server"].as_str())
-            .collect();
-        servers.sort_unstable();
-        servers.dedup();
-        servers
-            .into_iter()
-            .filter_map(|s| crate::cli::mcp_login::waiting_note(&self.dirs, s))
-            .collect()
+    fn sign_ins_due(&self) -> Vec<String> {
+        self.host
+            .as_ref()
+            .map(HostSide::sign_ins_due)
+            .unwrap_or_default()
+    }
+
+    fn signed_in(&self, name: &str, on: bool, clio: bool) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|h| h.signed_in(name, on, clio))
     }
 
     fn marks(&self) -> (pending::Marks, Option<String>) {
@@ -2156,6 +2205,7 @@ impl ChatSession {
                 "{who} approved {id}, but it could not be done: {e}"
             ));
         })?;
+        h.approved_sign_in(&p);
         // An MCP server's answer is outside text: the session is marked before the model reads it.
         if p.tool == "mcp_call" {
             jev::taint_session(&self.toolhost.socket, &self.pi.session_id, false);
@@ -2436,6 +2486,7 @@ mod tests {
             told: Mutex::default(),
             summary: Mutex::default(),
             since_ms: 0,
+            sign_ins: Mutex::default(),
         }
     }
 
@@ -2484,7 +2535,137 @@ mod tests {
                 }
             })
         }
+        fn signed_in(&self, name: &str, on: bool, clio: bool) -> bool {
+            self.h.signed_in(name, on, clio)
+        }
         fn shutdown(&self) {}
+    }
+
+    /// A pending item of `tool` with `args`, as the tool host leaves it.
+    fn item(tool: &str, args: Value) -> Pending {
+        serde_json::from_value(
+            json!({"id": "p1", "class": "mcp", "tool": tool, "args": args,
+            "hash": "", "what": "", "run": "r1", "session": "s1", "created_ms": 1,
+            "expires_ms": 2, "state": "waiting"}),
+        )
+        .unwrap()
+    }
+
+    // S-70: after a sign-in, the model's next request: a conversation that waited on the server
+    // (it added it, called it or asked to sign in to it) goes on by itself once it is on, whoever
+    // started the sign-in (Clio, or the person typing `/mcp login`), with fixed words that hold
+    // nothing of the address to open, a code or a token; one that did not wait on it starts no
+    // turn and the model hears nothing. The person's note is on their screen either way.
+    #[test]
+    fn a_sign_in_that_ends_well_goes_on_in_the_conversation_that_waited_on_it() {
+        use crate::cli::tui::app::Bg;
+        use crate::cli::tui::signed;
+        use clio_toolhost::mcp;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        let remote = mcp::Manifest {
+            name: "notes".into(),
+            description: "The notes, for the tests.".into(),
+            package: String::new(),
+            version: String::new(),
+            args: vec![],
+            env: Default::default(),
+            network: vec!["notes.example.com".into()],
+            secrets: vec![],
+            reads: vec![],
+            writes: vec![],
+            limits: mcp::DEFAULT_LIMITS,
+            remote: Some(mcp::Remote {
+                url: "https://notes.example.com/mcp".into(),
+                auth: mcp::RemoteAuth::Oauth,
+                oauth: None,
+                client_id: None,
+                callback_port: None,
+            }),
+        };
+        let mut local = remote.clone();
+        local.name = "time".into();
+        local.remote = None;
+        let proposal = |m: &mcp::Manifest| {
+            item(
+                "mcp_propose",
+                json!({"name": m.name, "description": m.description, "skill_md": mcp::compose(m), "files": []}),
+            )
+        };
+        let manage = |action: &str| {
+            item(
+                "mcp_manage",
+                json!({"name": "keyed", "action": action, "why": "x", "version": 1}),
+            )
+        };
+        assert_eq!(
+            sign_in_of(&proposal(&remote)),
+            Some(("notes".into(), false))
+        );
+        assert_eq!(sign_in_of(&manage("sign-in")), Some(("keyed".into(), true)));
+        assert_eq!(sign_in_of(&proposal(&local)), None);
+        assert_eq!(sign_in_of(&manage("on")), None);
+        s.h.approved_sign_in(&proposal(&remote));
+        let note = "signed in, and the tokens are in the vault: the remote MCP server «notes» (https://notes.example.com/mcp) is added and on; it offers 2 tools";
+        // The person typed `/mcp login notes` and it turned on: one turn, the model told.
+        let Bg::Acted(said) = signed(Some(&s), "notes", (false, true), Ok(note.into())) else {
+            panic!("a turn Clio starts by herself");
+        };
+        assert_eq!(said, [note]);
+        let told = std::mem::take(&mut *locked(&s.h.notes));
+        assert_eq!(told, [crate::cli::mcp_login::signed_words("notes")]);
+        assert!(s.h.acted.swap(false, Ordering::SeqCst));
+        for no in ["http", "state", "code", "token", "/mcp login"] {
+            assert!(!told[0].contains(no), "{no}: {told:?}");
+        }
+        // Signed in again later, or a server it never waited on: the note only.
+        for name in ["notes", "other"] {
+            match signed(Some(&s), name, (false, true), Ok(note.into())) {
+                Bg::Granted(Ok(n)) => assert_eq!(n, note),
+                _ => panic!("only the note"),
+            }
+        }
+        assert!(locked(&s.h.notes).is_empty());
+        assert!(!s.h.acted.load(Ordering::SeqCst));
+        // The person's own sign-in that failed: its error, nothing for the model.
+        assert!(matches!(
+            signed(
+                Some(&s),
+                "notes",
+                (false, false),
+                Err("no key was typed".into())
+            ),
+            Bg::Granted(Err(_))
+        ));
+        // One Clio opened that did not finish: the person's fixed note and the model's words.
+        s.h.approved_sign_in(&manage("sign-in"));
+        let Bg::Acted(said) = signed(
+            Some(&s),
+            "keyed",
+            (true, false),
+            Err("no key was typed".into()),
+        ) else {
+            panic!("a turn Clio starts by herself");
+        };
+        assert_eq!(
+            said,
+            [crate::cli::mcp_login::unfinished_note(
+                "keyed",
+                "no key was typed"
+            )]
+        );
+        assert_eq!(
+            *locked(&s.h.notes),
+            [crate::cli::mcp_login::unfinished_words("keyed")]
+        );
+        // No conversation open any more: the note only.
+        assert!(matches!(
+            signed(None, "keyed", (true, true), Ok(note.into())),
+            Bg::Granted(Ok(_))
+        ));
     }
 
     // S-72: the chat's check tries what bypass may answer once, and tells what came of it as

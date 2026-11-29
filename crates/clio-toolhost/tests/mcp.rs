@@ -2136,7 +2136,7 @@ fn a_remote_proposal_tells_the_model_what_is_true_for_it() {
     assert_eq!(
         r.content,
         format!(
-            "set aside {id}: the remote MCP server «open» (https://open.example.com/mcp) waits for the person's approval. No code of it runs on this machine. If they approve (a permission window never does), they give its key or sign in when it needs one (never you), and Clio lists its tools; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end."
+            "set aside {id}: the remote MCP server «open» (https://open.example.com/mcp) waits for the person's approval. No code of it runs on this machine. If they approve (a permission window never does), Clio opens its sign-in or its key's box on their screen when it needs one and they approve it in their browser or type the key there (never you: never ask for, see or pass on an address, a code, a token or a key, nor tell them to run a command for it), and Clio lists its tools; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end."
         )
     );
     clio_toolhost::grant::bypass_on(&e.data.join("host")).unwrap();
