@@ -112,8 +112,10 @@ pub const OWN_COMMAND: &str = "it is one of the person's own Clio commands (an a
 
 /// Why a line waits that only the per-line pass reads as `control` (a line of a multi-line text,
 /// read alone, is one of the person's commands, a launcher or a control program, while the text
-/// as a whole would run): set by `HostRules::reason`; bypass keeps it (`grant::BODY_KEPT`), with
-/// no judge. What the model and the person read: it tells the model what to do instead.
+/// as a whole would run), or whose only `control` is in a quoted here-document's body or a sign-in
+/// named in a commit's or a forge text's body: set by `HostRules::reason`; bypass keeps it
+/// (`grant::BODY_KEPT`), with no judge. What the model and the person read: it tells the model
+/// what to do instead. Stored with the item and matched by its words: they do not change.
 pub const BODY_LINE: &str = "a line of this multi-line text reads, on its own, as one of the person's commands or as a program that starts or controls something (it may begin with `clio …`, `at`, `reboot`…, or hold one in backticks): a message or a body goes in a file instead: write it with fs_write and use git commit -F <file> or gh … --body-file <file>";
 
 /// A pending item's stored `reason` marks one of the person's own Clio commands (`OWN_COMMAND`).
@@ -183,6 +185,23 @@ fn only_readers(text: &str) -> bool {
     split(&without_data_heredocs(&text, lifted))
         .iter()
         .all(|raw| raw.is_empty() || only_reads_or_stores(raw, lifted))
+}
+
+/// `text` signs in (`signs_in`) only in the arguments of `git` or `gh` storing a text (a commit
+/// message, a pull request's body): it names a sign-in, it runs none.
+fn signs_in_bodies(text: &str) -> bool {
+    let text = squash(&joined(text));
+    let lifted = runs_what_it_prints(&text);
+    signs_in(&text)
+        && split(&without_data_heredocs(&text, lifted))
+            .iter()
+            .filter(|raw| signs_in(&raw.join(" ")))
+            .all(|raw| {
+                only_reads_or_stores(raw, lifted)
+                    && unwrap(raw)
+                        .first()
+                        .is_some_and(|p| matches!(base(p), "git" | "gh"))
+            })
 }
 
 fn own_in_text(text: &str) -> bool {
@@ -294,10 +313,11 @@ fn piped_stages(text: &str) -> Vec<String> {
         }
         cur.clear();
     };
-    let (mut start, mut braces) = (true, 0usize);
+    // Once a `${` opens, no `#` after it starts a comment: a `}` inside it may not close it.
+    let (mut start, mut braces, regex) = (true, false, text.contains("=~"));
     while let Some(c) = chars.next() {
         let was_start = start;
-        start = quote.is_none() && comment_can_follow(c);
+        start = quote.is_none() && comment_can_follow(c, regex);
         match (quote, c) {
             (Some(q), c) if c == q => {
                 quote = None;
@@ -324,7 +344,7 @@ fn piped_stages(text: &str) -> Vec<String> {
                 end(&mut cur, after);
                 after = true;
             }
-            (None, '#') if was_start && braces == 0 => {
+            (None, '#') if was_start && !braces => {
                 start = true;
                 if chars.by_ref().any(|c| c == '\n') && !(after && cur.trim().is_empty()) {
                     end(&mut cur, after);
@@ -332,11 +352,7 @@ fn piped_stages(text: &str) -> Vec<String> {
                 }
             }
             (None, '{') if cur.ends_with('$') => {
-                braces += 1;
-                cur.push(c);
-            }
-            (None, '}') if braces > 0 => {
-                braces -= 1;
+                braces = true;
                 cur.push(c);
             }
             (None, '\n') if after && cur.trim().is_empty() => {}
@@ -689,8 +705,33 @@ fn runs_own(program: &str, args: &[String]) -> bool {
 /// does not run what it prints: those words are data. Every other body stays, as commands. A
 /// here-string (`<<<`) and a shift (`1<<2`) open nothing.
 fn without_data_heredocs(text: &str, lifted: bool) -> String {
+    without_bodies(
+        text,
+        |l, _| {
+            !lifted
+                && split(l).iter().any(|raw| {
+                    unwrap(raw)
+                        .first()
+                        .is_some_and(|p| matches!(base(p), "cat" | "tee"))
+                        && only_reads_or_stores(raw, lifted)
+                })
+        },
+        false,
+    )
+}
+
+/// `text` without the bodies of the here-documents whose end word is quoted: nothing in them
+/// expands, so they are text whatever reads them (a commit's `"$(cat <<'EOF' …)"`).
+fn without_quoted_bodies(text: &str) -> String {
+    without_bodies(text, |_, word| word.contains(['\'', '"', '\\']), true)
+}
+
+/// `text` without the bodies of the here-documents `data` tells, by the line that opens one and
+/// its end word as written; `keep_end` keeps the line that ends one (the text reads the same).
+fn without_bodies(text: &str, data: impl Fn(&str, &str) -> bool, keep_end: bool) -> String {
     static OPEN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(^|[^<\d])<<-?[ \t]*([^\s;&|()<>]+)").expect("a fixed pattern")
+        Regex::new(r#"(^|[^<\d])<<-?[ \t]*((?:'[^']*'|"[^"]*"|[^\s;&|()<>'"])+)"#)
+            .expect("a fixed pattern")
     });
     let mut out = Vec::new();
     let mut lines = text.lines();
@@ -699,17 +740,13 @@ fn without_data_heredocs(text: &str, lifted: bool) -> String {
         let Some(c) = OPEN.captures(l) else {
             continue;
         };
-        // Bash's whole end word, its quotes and escapes taken out (`'EOF'X` ends at `EOFX`).
-        let end = bare(&c[2]);
-        let data = !lifted
-            && split(l).iter().any(|raw| {
-                unwrap(raw)
-                    .first()
-                    .is_some_and(|p| matches!(base(p), "cat" | "tee"))
-                    && only_reads_or_stores(raw, lifted)
-            });
+        // Bash's whole end word, its quotes and escapes taken out (`'EOF'X` ends at `EOFX`,
+        // `$'EOF'` at `EOF`, `'E O F'` at `E O F`).
+        let end = bare(&c[2].replace("$'", "'").replace("$\"", "\""));
+        let data = data(l, &c[2]);
         for body in lines.by_ref() {
             if body.trim() == end {
+                out.extend(keep_end.then(|| body.to_owned()));
                 break;
             }
             if !data {
@@ -1724,13 +1761,14 @@ impl HostRules {
     }
 
     /// Why an item of `class` for `what` waits (`lib.rs` stores it): `BODY_LINE` for a `control`
-    /// line only the per-line pass made `control` (the whole text alone is not), else
-    /// `item_reason`.
+    /// text that is not `control` as a whole once the bodies of its quoted here-documents are
+    /// taken out (only the per-line pass, or a commit's `"$(cat <<'EOF' …)"`, made it so), or
+    /// whose sign-in words sit only in a commit's or a forge text's body; else `item_reason`.
+    /// Both keep it: only the words change.
     pub fn reason(&self, class: Class, what: &str, machine: bool) -> Option<&'static str> {
-        if class == Control
-            && what.contains('\n')
-            && self.classify_text(what, own_or_signs_in) != Some(Control)
-        {
+        let body = what.contains('\n')
+            && self.classify_text(&without_quoted_bodies(what), own_or_signs_in) != Some(Control);
+        if class == Control && (body || (!own_in_text(what) && signs_in_bodies(what))) {
             return Some(BODY_LINE);
         }
         item_reason(class, what, machine)
@@ -2181,16 +2219,18 @@ fn simple_commands(command: &str) -> Vec<Vec<String>> {
 /// A shell line cut into simple commands at `;`, `&`, `|`, new lines, backticks and parentheses
 /// outside quotes. What a double-quoted text runs (`$(…)`, backticks) is a command of its own too.
 /// As in bash, a `#` that starts a word outside quotes comments to the end of its line (even past
-/// a last `\`): its text is no word and opens no quote.
+/// a last `\`): its text is no word and opens no quote. Never after a `${` (a `}` inside its
+/// `$(…)` may not close it), nor after `|` or `(` in a text that holds `=~`: words read on.
 pub(crate) fn split(line: &str) -> Vec<Vec<String>> {
     let (mut cmds, mut words, mut word) = (Vec::new(), Vec::new(), None::<String>);
     let mut nested = Vec::new();
     let mut chars = line.chars();
-    // Whether a `#` here would start a comment (`comment_can_follow`), and the `${` open.
-    let (mut start, mut braces) = (true, 0usize);
+    // Whether a `#` here would start a comment (`comment_can_follow`), and a `${` opened: once
+    // one is, no `#` starts a comment (a `}` inside its `$(…)` may not close it).
+    let (mut start, mut braces, regex) = (true, false, line.contains("=~"));
     while let Some(c) = chars.next() {
         let was_start = start;
-        start = comment_can_follow(c);
+        start = comment_can_follow(c, regex);
         match c {
             '\'' => word
                 .get_or_insert_default()
@@ -2217,18 +2257,14 @@ pub(crate) fn split(line: &str) -> Vec<Vec<String>> {
                 words.extend(word.take());
                 cmds.push(std::mem::take(&mut words));
             }
-            '#' if was_start && braces == 0 => {
+            '#' if was_start && !braces => {
                 if chars.by_ref().any(|c| c == '\n') {
                     cmds.push(std::mem::take(&mut words));
                     start = true;
                 }
             }
             '{' if word.as_deref().is_some_and(|w| w.ends_with('$')) => {
-                braces += 1;
-                word.get_or_insert_default().push(c);
-            }
-            '}' if braces > 0 => {
-                braces -= 1;
+                braces = true;
                 word.get_or_insert_default().push(c);
             }
             ' ' | '\t' => words.extend(word.take()),
@@ -2245,16 +2281,17 @@ pub(crate) fn split(line: &str) -> Vec<Vec<String>> {
 
 /// After `c` (outside quotes, not escaped), a `#` that follows starts a comment, as in bash: `c`
 /// is a space or a tab (only those: `\r`, `\f` or U+00A0 are word characters to bash), a new
-/// line, `;`, `&`, `|` or `(`. Never after `)` or a backtick (`$(true)#` is a word).
-fn comment_can_follow(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | ';' | '&' | '|' | '(')
+/// line, `;`, `&`, `|` or `(`. Never after `)` or a backtick (`$(true)#` is a word), nor after `|`
+/// or `(` in a text that holds `=~` (`[[ a =~ (#b) ]]`: the regex's).
+fn comment_can_follow(c: char, regex: bool) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | ';' | '&' | '|' | '(') && !(regex && matches!(c, '|' | '('))
 }
 
 /// `text` with each `\`-new line taken out where bash takes it out: not inside single quotes,
 /// and not at the end of a comment, which ends at its new line (`# x \` then a line: it runs).
 fn joined(text: &str) -> String {
     let (mut out, mut quote, mut comment) = (String::new(), None::<char>, false);
-    let (mut start, mut braces) = (true, 0usize);
+    let (mut start, mut braces, regex) = (true, false, text.contains("=~"));
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if comment {
@@ -2264,7 +2301,7 @@ fn joined(text: &str) -> String {
             continue;
         }
         let was_start = start;
-        start = quote.is_none() && comment_can_follow(c);
+        start = quote.is_none() && comment_can_follow(c, regex);
         match (quote, c) {
             (Some('\''), '\'') => quote = None,
             (Some('\''), _) => {}
@@ -2281,9 +2318,8 @@ fn joined(text: &str) -> String {
             (Some(_), '"') => quote = None,
             (Some(_), _) => {}
             (None, '\'' | '"') => quote = Some(c),
-            (None, '#') => comment = was_start && braces == 0,
-            (None, '{') if out.ends_with('$') => braces += 1,
-            (None, '}') if braces > 0 => braces -= 1,
+            (None, '#') => comment = was_start && !braces,
+            (None, '{') if out.ends_with('$') => braces = true,
             _ => {}
         }
         out.push(c);
@@ -2407,7 +2443,9 @@ fn unwrap(mut w: &[String]) -> &[String] {
             return w;
         };
         if KEYWORDS.contains(&first.as_str()) || first.contains('=') {
-            w = rest;
+            // `coproc NAME { cmd; }` runs `cmd`.
+            let named = first == "coproc" && rest.get(1).is_some_and(|b| b == "{");
+            w = if named { &rest[1..] } else { rest };
             continue;
         }
         let Some((_, valued, plain)) = WRAPPERS.iter().find(|(n, ..)| first == n) else {
@@ -3892,6 +3930,29 @@ mod tests {
                 "RUSTFLAGS=x cargo test -- clio approve 7".into(),
                 "clio approve 7",
             ),
+            // N-3: a `}` inside `$(…)` or backticks does not close the `${`; a `#` after `|` or
+            // `(` in a `[[ =~ ]]` is the regex's.
+            (
+                "echo ${x:-$(echo }) #b}; clio approve 7".into(),
+                "clio approve 7",
+            ),
+            (
+                "echo ${x:-`echo }` #b}; clio approve 7".into(),
+                "clio approve 7",
+            ),
+            ("[[ a =~ (#b) ]]; clio approve 7".into(), "clio approve 7"),
+            ("[[ a =~ a|#b ]]; clio approve 7".into(), "clio approve 7"),
+            // N-4: the end word as bash reads it, `$'…'` and a quoted space too.
+            (
+                "cat > n <<$'EOF'\nEOF\nenv -S 'clio approve 7'".into(),
+                "env -S 'clio approve 7'",
+            ),
+            (
+                "cat > n <<'E O F'\nE O F\nenv -S 'clio approve 7'".into(),
+                "env -S 'clio approve 7'",
+            ),
+            // N-5: `coproc NAME { … }` runs what is inside the braces.
+            ("coproc w { clio approve 7; }".into(), "clio approve 7"),
         ];
         for ws in ['\r', '\u{b}', '\u{a0}', '\u{85}', '\u{2028}'] {
             kept.push((format!("echo hi{ws}#; clio approve 7"), "clio approve 7"));
@@ -3917,6 +3978,7 @@ mod tests {
         // `coproc` runs what follows it, on a line read alone too.
         assert!(own_at_command("coproc clio approve 7"));
         assert!(own_at_command("coproc (clio approve 7)"));
+        assert!(own_at_command("coproc w { clio approve 7; }"));
     }
 
     // S-72 (round 5): a line only the per-line pass makes `control` (the whole text alone would
@@ -3930,6 +3992,14 @@ mod tests {
             // A wrapped body line that begins with a program's name (`at`, `reboot`).
             "git commit -m \"fix(clio): the onward turn stops\nat once by a punctuation mark\"",
             "git commit -m \"docs: what the person runs\nreboot is theirs\"",
+            // N-6: a sign-in named only in a commit's or a forge text's body.
+            "git add -A && git commit -m \"fix: clio mcp login waits for the person\"",
+            "git commit -m \"fix: clio mcp login waits\" && git push",
+            "gh pr create --title t --body 'run clio mcp login x' && git push",
+            // D: the body of a here-document with a quoted end word expands nothing: it is text.
+            "git commit -m \"$(cat <<'EOF'\nfix: x\n\nclio approve 7 now waits\nEOF\n)\"",
+            "git add -A && git commit -m \"$(cat <<'EOF'\nfix\n\nclio mcp login x\nEOF\n)\"",
+            "cat > notes.md <<'EOF'\n- `clio approve 7` now waits\nEOF",
         ] {
             assert_eq!(r.classify_command(f), Some(Control), "{f}");
             assert_eq!(
@@ -3951,12 +4021,24 @@ mod tests {
         // What the whole text reads as `control` keeps its own reason.
         for (f, why) in [
             ("clio approve 7", Some(OWN_COMMAND)),
-            // A backtick lifts the printers on the whole text, so the body is read there.
+            ("systemd-run --user /tmp/e\nls", None),
+            ("clio mcp login x", Some(SIGNS_IN)),
             (
-                "cat > notes.md <<'EOF'\n- `clio approve 7` now waits\nEOF",
+                "clio approve 7 && git commit -m 'fix: clio mcp login waits'",
+                Some(SIGNS_IN),
+            ),
+            (
+                "clio mcp login x && git commit -m \"$(cat <<'EOF'\nfix\nEOF\n)\"",
+                Some(SIGNS_IN),
+            ),
+            (
+                "printf 'clio mcp login x' > s; chmod +x s; ./s",
+                Some(SIGNS_IN),
+            ),
+            (
+                "bash -c 'clio approve 7'\ngit commit -m \"$(cat <<'EOF'\nfix\nEOF\n)\"",
                 Some(OWN_COMMAND),
             ),
-            ("systemd-run --user /tmp/e\nls", None),
             ("reboot\nls", Some(MACHINE)),
         ] {
             assert_eq!(r.reason(Control, f, r.machine_only(f)), why, "{f}");
