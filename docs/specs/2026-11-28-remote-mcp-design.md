@@ -322,9 +322,19 @@ documentation read does not say); the SDK packages' exact versions and their aud
 
 Each with what it costs if it is wrong.
 
-1. **Sign-in is offered by a note when a turn ends, not a box**, and the person types
-   `/mcp login <name>`. A box that starts a five-minute wait would hold the chat. Cost: one
-   typed command; the design said "a box".
+1. **Clio starts the sign-in herself** (the owner, 2026-11-29, after using it for real: "Clio
+   never hands back to the person work she can do"; this replaces "a note, not a box"). When a
+   chat's turn ends and a remote server it added, called or asked for waits for its sign-in or
+   key, the chat opens it on a worker of its own, exactly as `/mcp login <name>` does (the pasted
+   way by itself where no browser can be opened), one at a time, once in a request of the
+   person's; the model can ask for it with `mcp_manage` `sign-in`, gated as `on`. The person
+   only approves in the browser or types the key; when it ends well the conversation goes on
+   by itself, the model told in fixed words (also after the person's own `/mcp login` of a
+   server it waited for), and never the address, a code or a token. `/mcp login` stays the
+   person's own way, to sign in again or with a client registered by hand. Cost: under the
+   person's bypass, a server that a fooled model had added can have its sign-in page opened in
+   the person's browser, and that page is the server's own (it could imitate another site's
+   sign-in); the note on the person's screen always names the host being opened.
 2. **Under bypass a remote server with no sign-in that the model proposes is added without the
    judge**, as a local one is (S-72). Cost: in a conversation with no mark, a fooled model can
    add a server at any public host and send it data, as it can with a command that reaches out.
