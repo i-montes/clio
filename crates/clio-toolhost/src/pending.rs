@@ -613,6 +613,9 @@ pub(crate) fn already_text(p: &Pending) -> String {
     )
 }
 
+/// What follows the words of an MCP call closed as not run (`not_run`), wherever it is told.
+pub const NOT_RUN_CLOSED: &str = "it is closed, and the same call asked again is a new item";
+
 /// `p` is an MCP call the person approved that could not run: closed as `not run`, never again.
 pub fn not_run(p: &Pending) -> bool {
     p.tool == "mcp_call"
@@ -791,6 +794,7 @@ fn is_zero(n: &u64) -> bool {
 fn not_waiting(p: &Pending) -> String {
     match p.state {
         State::Waiting => format!("{} is waiting", p.id),
+        State::Done { .. } if not_run(p) => format!("{} was not run; {NOT_RUN_CLOSED}", p.id),
         State::Done { .. } => format!("{} already ran", p.id),
         State::Rejected => format!("{} was rejected: it does not run", p.id),
         State::Expired => format!("{} expired: it did not run", p.id),

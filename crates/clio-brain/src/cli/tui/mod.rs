@@ -694,6 +694,11 @@ pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Bg> {
         }
         let note = match s.grant(&p.id) {
             Ok(n) => n,
+            // An MCP call approved that could not run is closed: no box comes for it.
+            Err(e) if closed_not_run(d, &p.id) => format!(
+                "could not be done by itself: {e}; {}",
+                clio_toolhost::pending::NOT_RUN_CLOSED
+            ),
             // Tried and failed: it asks the person from now on (`pending::tried`).
             Err(e) if super::pending::tried(d, &p) => {
                 format!("could not be done by itself: {e}; it asks you now")
@@ -704,6 +709,13 @@ pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Bg> {
         acted.get_or_insert_with(Vec::new).push(note);
     }
     acted.map(Bg::Acted)
+}
+
+/// Item `id` is an MCP call closed as not run (`pending::not_run`), as the store has it now.
+fn closed_not_run(d: &Dirs, id: &str) -> bool {
+    clio_toolhost::pending::list(&super::pending::state(d))
+        .iter()
+        .any(|q| q.id == id && clio_toolhost::pending::not_run(q))
 }
 
 /// Clio asks about everything that waits: the secrets each in their own box, the rest in ONE

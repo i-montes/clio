@@ -955,12 +955,13 @@ fn approve_cmd_with(
     let suspect = suspect_run(dirs, &p.run);
     let p = approve(dirs, id)?;
     println!("approved {}: {}", p.id, sanitize::multiline(&outcome(&p)));
-    // The person's yes at a terminal, once it was approved: a permission window opens, as from a
-    // box.
-    let opened = tty
+    // The person's yes at a terminal, once it ran: a permission window opens, as from a box. An
+    // MCP call closed as not run opens none, as in the chat.
+    let ran = !pending::not_run(&p);
+    let opened = (tty && ran)
         .then(|| person_said_yes(dirs, &[id.to_owned()], suspect))
         .flatten();
-    if opened.is_none() && grant_hours(dirs) > 0 && grant::current(&state(dirs)).is_none() {
+    if ran && opened.is_none() && grant_hours(dirs) > 0 && grant::current(&state(dirs)).is_none() {
         if !tty {
             println!(
                 "not at a terminal: this approves only what is listed (no permission window opens)"
@@ -1973,7 +1974,8 @@ mod tests {
     }
 
     // S-36: `clio approve` opens a window only at a terminal, with the judge on, and only once
-    // the approval ran: piped (or scheduled), with the judge off, or failed, it opens none.
+    // the approval ran: piped (or scheduled), with the judge off, failed, or an MCP call closed
+    // as not run, it opens none.
     #[test]
     fn clio_approve_opens_a_window_only_at_a_terminal_once_it_ran() {
         use clio_toolhost::skills::{SkillFile, compose, digest};
@@ -2005,6 +2007,28 @@ mod tests {
         assert!(grant::read(&st).is_none(), "not at a terminal");
         assert!(approve_cmd_with(&d, &skill("1. Three.", false), (true, true), |_| true).is_err());
         assert!(grant::read(&st).is_none(), "it did not run");
+        // An MCP call whose server is not there: approved, closed as not run, and no window.
+        let call = clio_toolhost::mcp::call_text("time", "now", &json!({}));
+        let args = json!({"server": "time", "tool": "now", "arguments": {}, "version": "1",
+            "call": call});
+        let hash = clio_node::Action {
+            id: String::new(),
+            tool: "mcp_call".into(),
+            args: args.clone(),
+        }
+        .hash();
+        std::fs::create_dir_all(st.join("pending")).unwrap();
+        let item = json!({"id": "call3", "class": "send", "tool": "mcp_call", "args": args,
+            "hash": hash, "what": call, "run": "r1", "session": "s1", "created_ms": now_ms(),
+            "expires_ms": now_ms() + 3_600_000, "state": "waiting"});
+        std::fs::write(st.join("pending/call3.json"), item.to_string()).unwrap();
+        approve_cmd_with(&d, "call3", (true, true), |_| true).unwrap();
+        let closed = pending::list(&st)
+            .into_iter()
+            .find(|p| p.id == "call3")
+            .unwrap();
+        assert!(pending::not_run(&closed), "{:?}", closed.state);
+        assert!(grant::read(&st).is_none(), "an MCP call that was not run");
         let id = skill("1. Four.", true);
         approve_cmd_with(&d, &id, (true, true), |_| true).unwrap();
         assert_eq!(grant::current(&st).unwrap().by, [id]);

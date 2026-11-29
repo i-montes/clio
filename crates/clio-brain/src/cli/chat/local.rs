@@ -901,8 +901,21 @@ impl HostSide {
             }
         }
         news.iter()
-            .map(|p| {
-                format!(
+            .map(|p| match &p.state {
+                // An MCP call that could not run is closed: its stored words are Clio's own.
+                clio_toolhost::pending::State::Done { output_tail, .. }
+                    if clio_toolhost::pending::not_run(p) =>
+                {
+                    format!(
+                        "the person approved {} outside the chat, but it did not run: {} {}\n{}; {}",
+                        p.id,
+                        pending::label(p),
+                        pending::what(p),
+                        output_tail.trim(),
+                        clio_toolhost::pending::NOT_RUN_CLOSED
+                    )
+                }
+                _ => format!(
                     "the person approved {} outside the chat and it ran: {} {}",
                     p.id,
                     pending::label(p),
@@ -2651,6 +2664,27 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    /// An `ask` MCP call of `s1` waiting as `id`, set aside as the tool host does (its hash and
+    /// what it shows): with no server to run it, a yes closes it as not run.
+    fn mcp_waits(h: &HostSide, id: &str) -> Pending {
+        let call = clio_toolhost::mcp::call_text("time", "now", &json!({}));
+        let args = json!({"server": "time", "tool": "now", "arguments": {}, "version": "1",
+            "call": call});
+        let hash = clio_node::Action {
+            id: String::new(),
+            tool: "mcp_call".into(),
+            args: args.clone(),
+        }
+        .hash();
+        let now = crate::cli::now_ms();
+        let v = json!({"id": id, "class": "send", "tool": "mcp_call", "args": args,
+            "hash": hash, "what": call, "run": "r1", "session": "s1", "created_ms": now,
+            "expires_ms": now + 3_600_000, "state": "waiting"});
+        let st = pending::state(&h.dirs);
+        std::fs::write(st.join(format!("pending/{id}.json")), v.to_string()).unwrap();
+        serde_json::from_value(v).unwrap()
+    }
+
     /// The chat's side of a conversation (`s1`) for the approvals' check: what waits and the
     /// bypass/window path, an act that runs (`ran`) or fails.
     struct Hosted {
@@ -2677,9 +2711,14 @@ mod tests {
             self.h.waiting("s1")
         }
         fn grant(&self, id: &str) -> Result<String, String> {
-            self.h.grant("s1", false, id, |_| {
+            self.h.grant("s1", false, id, |w| {
                 if self.fails {
                     Err(format!("{id}: npm could not fetch the package"))
+                } else if id.starts_with("call") {
+                    // As `ChatSession::answer_as`: the real yes, and a closed call is a failure.
+                    let p = self.h.approve(id, Some(&w.id))?;
+                    assert!(clio_toolhost::pending::not_run(&p), "no server to run it");
+                    Err(format!("approved {id}: {}", pending::outcome(&p)))
                 } else {
                     ran(&self.h, id, 0)
                 }
@@ -3080,6 +3119,42 @@ mod tests {
         assert!(matches!(got.last(), Some(Input::Bg(Bg::ChatAsks(_)))));
     }
 
+    // An MCP call bypass approved that could not run is closed: the person is told it was not
+    // run, why, and that the same call again is a new one; never that it asks them now.
+    #[test]
+    fn a_closed_mcp_call_bypass_approved_is_told_as_not_run_not_as_asking() {
+        use crate::cli::tui::app::Bg;
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        let p = mcp_waits(&s.h, "call1");
+        grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
+        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+            panic!("the outcome is Clio's own news");
+        };
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with(&format!(
+                "could not be done by itself: approved call1: {}\nnot run: ",
+                pending::what(&p)
+            )),
+            "{notes:?}"
+        );
+        assert!(
+            notes[0].ends_with(&format!("; {}", clio_toolhost::pending::NOT_RUN_CLOSED)),
+            "{notes:?}"
+        );
+        assert!(!notes[0].contains("it asks you now"), "{notes:?}");
+        assert_eq!(
+            clio_toolhost::pending::NOT_RUN_CLOSED,
+            "it is closed, and the same call asked again is a new item"
+        );
+        assert!(!s.waiting().iter().any(|p| p.id == "call1"));
+    }
+
     // S-72: a draft bypass will approve is told to the model as such; otherwise as it waits, word
     // for word as before. A flagged conversation, or bypass off, waits.
     #[test]
@@ -3243,6 +3318,31 @@ mod tests {
         };
         assert!(later.outside_news("s1").is_empty());
         assert_eq!(again.outside_news("s1").len(), 1);
+    }
+
+    // An MCP call the person approved outside the chat that could not run is told as approved
+    // and not run, with why, and that the same call again is a new item: never that it ran.
+    #[test]
+    fn an_mcp_call_approved_outside_that_did_not_run_is_never_told_as_ran() {
+        let t = tempfile::tempdir().unwrap();
+        let h = host_side(t.path());
+        let p = mcp_waits(&h, "call2");
+        let closed = pending::approve(&h.dirs, "call2").unwrap();
+        assert!(clio_toolhost::pending::not_run(&closed));
+        std::fs::create_dir_all(h.dirs.runs.join("r1")).unwrap();
+        let news = h.outside_news("s1");
+        let clio_toolhost::pending::State::Done { output_tail, .. } = &closed.state else {
+            panic!("closed");
+        };
+        assert_eq!(
+            news,
+            [format!(
+                "the person approved call2 outside the chat, but it did not run: «send» {}\n{output_tail}; {}",
+                pending::what(&p),
+                clio_toolhost::pending::NOT_RUN_CLOSED
+            )]
+        );
+        assert!(output_tail.starts_with("not run: "), "{output_tail}");
     }
 
     // S-72: the chat's bypass answers what waited from before it was turned on, control on the

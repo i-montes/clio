@@ -951,7 +951,7 @@ fn an_approved_call_that_cannot_run_is_closed_and_the_next_gets_a_new_id() {
         e.host
             .approve_by(&a.id, a.created_ms + 2, None)
             .unwrap_err(),
-        format!("{} already ran", a.id)
+        format!("{} was not run; {}", a.id, pending::NOT_RUN_CLOSED)
     );
     // The person's yes is kept: the action log says it was approved, by whom, and not run.
     let log = std::fs::read_to_string(e.data.join("host/actions.jsonl")).unwrap();
