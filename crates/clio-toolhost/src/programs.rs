@@ -452,20 +452,37 @@ pub const TREE_WORDS: &str =
     "a script, or a program that runs other files from the home, not one native program";
 
 /// `path` is one native program Clio can copy and run alone (S-75): an ELF file, static or whose
-/// loader (`PT_INTERP`) is the system's (`system_loader`). Anything else is a tree, never offered:
-/// a `#!` script whatever its interpreter (what it runs are files the box never showed), a text
-/// file a shell would run as a script, a binary whose loader is a file of the home. Off Linux
-/// there is no host jail, so no host-mode command runs, and nothing is offered.
+/// loader (`PT_INTERP`) is the system's, that loads nothing from the home (`Elf`: each folder of
+/// its library search path a system folder, each library named by a path a system file).
+/// Anything else is a tree, never offered: a `#!` script whatever its interpreter (what it runs
+/// are files the box never showed), a text file a shell would run as a script, a binary whose
+/// loader or libraries are files of the home. Off Linux there is no host jail, so no host-mode
+/// command runs, and nothing is offered.
 pub fn single(path: &Path) -> bool {
     cfg!(target_os = "linux")
-        && open(path)
-            .and_then(|f| elf_loader(&f))
-            .is_some_and(|l| l.as_deref().is_none_or(system_loader))
+        && open(path).and_then(|f| elf(&f)).is_some_and(|e| {
+            e.interp.as_deref().is_none_or(root_file)
+                && e.search.iter().all(|d| root_folder(d))
+                && e.loads
+                    .iter()
+                    .filter(|l| l.contains('/'))
+                    .all(|l| root_file(Path::new(l)))
+        })
 }
 
-/// The loader an ELF file names: `Some(None)` for one that names none (static), `None` for a file
-/// that is not ELF or cannot be read whole as one.
-fn elf_loader(f: &File) -> Option<Option<PathBuf>> {
+/// What an ELF file names for the loader: its loader (`None`: static), the folders of its
+/// `DT_RPATH` and `DT_RUNPATH` (an empty one is the current folder: kept, as `""`), and the
+/// libraries it loads by name (`DT_NEEDED`, `DT_AUDIT`, `DT_DEPAUDIT`).
+struct Elf {
+    interp: Option<PathBuf>,
+    search: Vec<String>,
+    loads: Vec<String>,
+}
+
+/// An ELF file as the loader reads it, through its program headers; `None` for a file that is
+/// not ELF or cannot be read whole as one (a string the loader would read that cannot be found
+/// or ends nowhere included).
+fn elf(f: &File) -> Option<Elf> {
     use std::os::unix::fs::FileExt;
     let mut h = [0u8; 64];
     let n = f.read_at(&mut h, 0).ok()?;
@@ -488,7 +505,7 @@ fn elf_loader(f: &File) -> Option<Option<PathBuf>> {
             Some(u64::from_be_bytes(x))
         }
     };
-    // (offset of the table, size of an entry, how many; offsets of type, place and size in one)
+    // (offset of the table, size of an entry, how many; whether 64-bit)
     let (phoff, phent, phnum, wide) = match h[4] {
         2 if n == 64 => (
             num(&h, 0x20, 8)?,
@@ -507,34 +524,91 @@ fn elf_loader(f: &File) -> Option<Option<PathBuf>> {
     if phent < if wide { 56 } else { 32 } || phnum > 4096 {
         return None;
     }
+    // A string at `at` in the file, up to its NUL (at most 4096 bytes).
+    let string = |at: u64| -> Option<String> {
+        let mut s = vec![0u8; 4096];
+        let got = f.read_at(&mut s, at).ok()?;
+        let end = s[..got].iter().position(|b| *b == 0)?;
+        String::from_utf8(s[..end].to_vec()).ok()
+    };
+    let w = if wide { 8 } else { 4 };
     let mut ph = vec![0u8; usize::try_from(phent).ok()?];
+    let (mut interp, mut dynamic, mut loads) = (None, None, Vec::new());
     for i in 0..phnum {
         f.read_exact_at(&mut ph, phoff.checked_add(i.checked_mul(phent)?)?)
             .ok()?;
-        // PT_INTERP
-        if num(&ph, 0, 4)? != 3 {
-            continue;
-        }
-        let (at, size) = if wide {
-            (num(&ph, 8, 8)?, num(&ph, 0x20, 8)?)
+        // (offset, address, size in the file)
+        let (off, vaddr, size) = if wide {
+            (num(&ph, 8, 8)?, num(&ph, 0x10, 8)?, num(&ph, 0x20, 8)?)
         } else {
-            (num(&ph, 4, 4)?, num(&ph, 0x10, 4)?)
+            (num(&ph, 4, 4)?, num(&ph, 8, 4)?, num(&ph, 0x10, 4)?)
         };
-        if size == 0 || size > 4096 {
-            return None;
+        match num(&ph, 0, 4)? {
+            // PT_LOAD
+            1 => loads.push((off, vaddr, size)),
+            // PT_DYNAMIC
+            2 => dynamic = Some((off, size)),
+            // PT_INTERP
+            3 if interp.is_none() => {
+                if size == 0 || size > 4096 {
+                    return None;
+                }
+                let mut s = vec![0u8; usize::try_from(size).ok()?];
+                f.read_exact_at(&mut s, off).ok()?;
+                let s = s.split(|b| *b == 0).next()?;
+                interp = Some(PathBuf::from(std::str::from_utf8(s).ok()?));
+            }
+            _ => {}
         }
-        let mut s = vec![0u8; usize::try_from(size).ok()?];
-        f.read_exact_at(&mut s, at).ok()?;
-        let s = s.split(|b| *b == 0).next()?;
-        return Some(Some(PathBuf::from(std::str::from_utf8(s).ok()?)));
     }
-    Some(None)
+    let mut e = Elf {
+        interp,
+        search: Vec::new(),
+        loads: Vec::new(),
+    };
+    let Some((off, size)) = dynamic else {
+        return Some(e);
+    };
+    if size > 1 << 20 {
+        return None;
+    }
+    let mut d = vec![0u8; usize::try_from(size).ok()?];
+    f.read_exact_at(&mut d, off).ok()?;
+    let (mut strtab, mut named) = (None, Vec::new());
+    for entry in d.chunks_exact(2 * w) {
+        let (tag, val) = (num(entry, 0, w)?, num(entry, w, w)?);
+        match tag {
+            0 => break,
+            5 => strtab = Some(val),
+            // DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_DEPAUDIT, DT_AUDIT
+            1 | 15 | 29 | 0x6fff_fefb | 0x6fff_fefc => named.push((tag, val)),
+            _ => {}
+        }
+    }
+    if named.is_empty() {
+        return Some(e);
+    }
+    // The string table's place in the file, through the `PT_LOAD` that maps its address.
+    let strtab = strtab?;
+    let at = loads
+        .iter()
+        .find(|(_, vaddr, size)| strtab >= *vaddr && strtab - vaddr < *size)
+        .map(|(off, vaddr, _)| off + (strtab - vaddr))?;
+    for (tag, val) in named {
+        let s = string(at.checked_add(val)?)?;
+        if matches!(tag, 15 | 29) {
+            e.search.extend(s.split(':').map(str::to_owned));
+        } else {
+            e.loads.push(s);
+        }
+    }
+    Some(e)
 }
 
-/// A loader the system's: an absolute path whose every entry, as written and where it really
-/// is, belongs to root in a folder this user cannot change. A loader of the home would run
-/// whatever a command left there.
-fn system_loader(p: &Path) -> bool {
+/// `p` is root's: an absolute path whose every entry, as written and where it really is, belongs
+/// to root in a folder this user cannot change (its real place returned). A loader or a library
+/// of the home would run whatever a command left there.
+fn root_path(p: &Path) -> Option<PathBuf> {
     use rustix::fs::{Access, access};
     let fixed = |q: &Path| {
         q.ancestors().filter(|a| a.parent().is_some()).all(|a| {
@@ -543,7 +617,21 @@ fn system_loader(p: &Path) -> bool {
                     .is_some_and(|d| access(d, Access::WRITE_OK).is_err())
         })
     };
-    p.is_absolute() && fixed(p) && p.canonicalize().is_ok_and(|r| fixed(&r) && r.is_file())
+    (p.is_absolute() && fixed(p))
+        .then(|| p.canonicalize().ok())
+        .flatten()
+        .filter(|r| fixed(r))
+}
+
+/// A file of root's (`root_path`).
+fn root_file(p: &Path) -> bool {
+    root_path(p).is_some_and(|r| r.is_file())
+}
+
+/// A folder of root's (`root_path`), written plainly: no `$ORIGIN`, `$LIB` or `$PLATFORM`
+/// (Clio's copy runs from another folder than the one the box showed).
+fn root_folder(d: &str) -> bool {
+    !d.contains('$') && root_path(Path::new(d)).is_some_and(|r| r.is_dir())
 }
 
 /// The first program named `name` in the system folders (`system_file`), as a system `PATH`
@@ -1456,6 +1544,116 @@ pub(crate) mod tests {
         }
         h.extend(tail);
         h
+    }
+
+    /// An ELF file (64-bit, little-endian) with the system's loader and a dynamic section that
+    /// holds `dynamic` (a tag and its string), its string table reached through a `PT_LOAD` as
+    /// the loader reaches it (`unmapped`: the table lies outside every `PT_LOAD`).
+    pub(crate) fn elf_dyn(dynamic: &[(u64, &str)], unmapped: bool) -> Vec<u8> {
+        const INTERP: &[u8] = b"/bin/sh\0";
+        let phs = 64u64 + 3 * 56;
+        let mut strtab = vec![0u8];
+        let mut entries: Vec<(u64, u64)> = dynamic
+            .iter()
+            .map(|(tag, s)| {
+                let at = strtab.len() as u64;
+                strtab.extend(s.as_bytes());
+                strtab.push(0);
+                (*tag, at)
+            })
+            .collect();
+        let interp_at = phs;
+        let str_at = interp_at + INTERP.len() as u64;
+        let dyn_at = str_at + strtab.len() as u64;
+        // The string table's address: mapped 0x1000 above its place in the file.
+        entries.push((5, str_at + 0x1000)); // DT_STRTAB
+        entries.push((0, 0)); // DT_NULL
+        let dyn_size = entries.len() as u64 * 16;
+        let ph = |kind: u32, off: u64, vaddr: u64, size: u64| {
+            let mut ph = vec![0u8; 56];
+            ph[..4].copy_from_slice(&kind.to_le_bytes());
+            ph[8..16].copy_from_slice(&off.to_le_bytes());
+            ph[0x10..0x18].copy_from_slice(&vaddr.to_le_bytes());
+            ph[0x20..0x28].copy_from_slice(&size.to_le_bytes());
+            ph
+        };
+        let mut h = vec![0u8; 64];
+        h[..4].copy_from_slice(b"\x7fELF");
+        h[4] = 2;
+        h[5] = 1;
+        h[6] = 1;
+        h[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        h[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        h[0x38..0x3a].copy_from_slice(&3u16.to_le_bytes());
+        h.extend(ph(3, interp_at, interp_at, INTERP.len() as u64)); // PT_INTERP
+        let load = if unmapped { 0x9000_0000 } else { 0x1000 };
+        h.extend(ph(1, 0, load, dyn_at + dyn_size)); // PT_LOAD: the whole file
+        h.extend(ph(2, dyn_at, dyn_at + 0x1000, dyn_size)); // PT_DYNAMIC
+        h.extend(INTERP);
+        h.extend(&strtab);
+        for (tag, val) in entries {
+            h.extend(tag.to_le_bytes());
+            h.extend(val.to_le_bytes());
+        }
+        h
+    }
+
+    // S-75 (A3's round): a native program whose library search path or libraries point into the
+    // home loads files the box never showed: a tree, never offered. Each `DT_RPATH`/`DT_RUNPATH`
+    // entry must be a system folder (not `$ORIGIN`: the copy runs from elsewhere, so it would not
+    // resolve to what was verified; not relative, not empty, which is the current folder), and a
+    // library or audit library named by a path a system file. A real program as the linker
+    // writes it (this test's own binary) passes.
+    #[test]
+    fn a_native_program_that_loads_from_the_home_is_not_one_file() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        fs::create_dir_all(home.join("lib")).unwrap();
+        fs::write(home.join("lib/libx.so"), b"x").unwrap();
+        let file = |n: &str, body: &[u8]| {
+            let p = home.join(n);
+            fs::write(&p, body).unwrap();
+            p
+        };
+        let me = std::env::current_exe().unwrap();
+        assert!(single(&me), "a program as the linker writes it");
+        let (rpath, runpath, needed, audit) = (15, 29, 1, 0x6fff_fefc);
+        assert!(single(&file(
+            "plain",
+            &elf_dyn(&[(needed, "libc.so.6")], false)
+        )));
+        assert!(single(&file(
+            "sys",
+            &elf_dyn(&[(runpath, "/usr/lib")], false)
+        )));
+        assert!(single(&file(
+            "sysrp",
+            &elf_dyn(&[(rpath, "/usr/lib:/lib")], false)
+        )));
+        let lib = home.join("lib").display().to_string();
+        let libx = home.join("lib/libx.so").display().to_string();
+        let both = format!("/usr/lib:{lib}");
+        for (n, tag, s) in [
+            ("home-runpath", runpath, lib.as_str()),
+            ("home-rpath", rpath, lib.as_str()),
+            ("one-of-two", runpath, both.as_str()),
+            ("origin", runpath, "$ORIGIN/../lib"),
+            ("origin-braces", rpath, "${ORIGIN}"),
+            ("relative", runpath, "lib"),
+            ("empty", runpath, "/usr/lib:"),
+            ("lib-token", runpath, "/usr/$LIB"),
+            ("missing", runpath, "/nonexistent-folder-of-clio"),
+            ("needed-home", needed, libx.as_str()),
+            ("needed-relative", needed, "./libx.so"),
+            ("audit-home", audit, libx.as_str()),
+        ] {
+            assert!(!single(&file(n, &elf_dyn(&[(tag, s)], false))), "{n}: {s}");
+        }
+        // A string table the loader could not reach: not read, so not trusted.
+        assert!(!single(&file(
+            "unmapped",
+            &elf_dyn(&[(runpath, "/usr/lib")], true)
+        )));
     }
 
     // S-75, S-76 (the review of A3, C1): only a native program Clio can copy and run alone is
