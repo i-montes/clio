@@ -127,7 +127,7 @@ const MEMORY_M_READS: [&str; 6] = ["context", "search", "get", "timeline", "proj
 /// A command that holds one of the person's own Clio commands where it could run. It fails
 /// closed: the words count ANYWHERE in the line, in any argument of any program and any quoting
 /// (a shell's `-c`, `python3 -c`, `ssh host '…'`, `git -c alias…`, a here-string, `$(…)`…), and
-/// on every physical line read alone too (`alone`), except inside the arguments of the few
+/// on every physical line read alone too where that line would run them (`lines`, `own_at_command`), except inside the arguments of the few
 /// programs that only read or store text, as the simple command's own program with no assignment
 /// or wrapper before it (`only_reads_or_stores`: `grep`, `rg` without `--pre`, `git
 /// commit|tag|log|show` and `git grep` without `-O` or `-c`, `cd`, `ls`, and `echo`, `printf`,
@@ -146,16 +146,20 @@ const MEMORY_M_READS: [&str; 6] = ["context", "search", "get", "timeline", "proj
 /// carries what bypass decides on). A file written and then run by path on the same line is
 /// words built at run time: not seen.
 pub fn persons_own(text: &str) -> bool {
-    alone(text).any(own_in_text)
+    own_in_text(text) || lines(text).any(own_at_command)
 }
 
-/// `text` as a whole, then each of its physical lines as a command line of its own (the belt,
+/// Each physical line of a text that has more than one, as a command line of its own (the belt,
 /// S-72): where the whole text's reading stops before bash does (a comment, a here-document's end
-/// word, a `<<` that opens none, a `\` that ends a comment), the line it missed is still read. It
-/// over-reads a new line inside quotes or a here-document's body, as a command: the price.
-fn alone(text: &str) -> impl Iterator<Item = &str> {
-    let lines = text.contains('\n').then(|| text.split('\n'));
-    std::iter::once(text).chain(lines.into_iter().flatten())
+/// word, a `<<` that opens none, a `\` that ends a comment), the line it missed is still read.
+/// It over-reads a new line inside quotes or a here-document's body, as a command: the price,
+/// kept small because on these lines the person's commands count only where the line would run
+/// them (`own_at_command`).
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.contains('\n')
+        .then(|| text.split('\n'))
+        .into_iter()
+        .flatten()
 }
 
 fn own_in_text(text: &str) -> bool {
@@ -170,7 +174,7 @@ fn own_in_text(text: &str) -> bool {
 /// and names Clio anywhere, in any path, quoting or renamed form: the jail's mask does not reach
 /// what it starts. A launcher whose words do not hold Clio's name is not seen here.
 pub fn launches_clio(text: &str) -> bool {
-    let launcher = alone(text).any(|t| {
+    let launcher = std::iter::once(text).chain(lines(text)).any(|t| {
         split(&squash(&t.replace("\\\n", ""))).iter().any(|raw| {
             unwrap(raw)
                 .first()
@@ -358,6 +362,23 @@ fn only_reads_or_stores(raw: &[String], lifted: bool) -> bool {
                 _ => false,
             }
         }
+        // A pull request's or an issue's text, stored on the forge.
+        "gh" => {
+            let mut plain = w[1..]
+                .iter()
+                .enumerate()
+                .filter(|(j, a)| !a.starts_with('-') && !matches!(w[*j].as_str(), "-R" | "--repo"));
+            matches!(
+                (
+                    plain.next().map(|(_, a)| a.as_str()),
+                    plain.next().map(|(_, a)| a.as_str())
+                ),
+                (
+                    Some("pr" | "issue"),
+                    Some("create" | "comment" | "edit" | "review")
+                )
+            )
+        }
         "echo" | "printf" | "cat" | "tee" => !lifted,
         // A folder or a listing: their arguments are never run.
         "cd" | "pushd" | "ls" => true,
@@ -398,11 +419,6 @@ fn own_in_command(raw: &[String], lifted: bool) -> bool {
         )
         .filter(|t| !t.is_empty())
         .collect();
-    // `name`, or a renamed copy of it (`clio.old`, `clio_bak`, `clio-old`, `clio-vault.x`).
-    let named = |n: &str, name: &str| {
-        n.strip_prefix(name)
-            .is_some_and(|r| r.is_empty() || r.starts_with(['.', '-', '_']))
-    };
     tokens.iter().enumerate().any(|(i, t)| {
         let n = base(t);
         let rest: Vec<String> = tokens[i + 1..].iter().map(|s| (*s).to_owned()).collect();
@@ -431,6 +447,112 @@ fn own_in_command(raw: &[String], lifted: bool) -> bool {
             false
         }
     })
+}
+
+/// `n` is `name`, or a renamed copy of it (`clio.old`, `clio_bak`, `clio-old`, `clio-vault.x`).
+fn named(n: &str, name: &str) -> bool {
+    n.strip_prefix(name)
+        .is_some_and(|r| r.is_empty() || r.starts_with(['.', '-', '_']))
+}
+
+/// Programs that run what their arguments say (a wrapper `unwrap` does not peel, an interpreter
+/// given code, `eval`, `find -exec`, `ssh`): on the per-line pass the person's words count
+/// anywhere in their arguments, as on the whole text.
+const RUNS_ARGS: [&str; 28] = [
+    "eval",
+    "trap",
+    "setsid",
+    "doas",
+    "pkexec",
+    "strace",
+    "ltrace",
+    "taskset",
+    "chrt",
+    "fakeroot",
+    "unbuffer",
+    "rlwrap",
+    "systemd-inhibit",
+    "setpriv",
+    "flock",
+    "watch",
+    "script",
+    "find",
+    "parallel",
+    "ssh",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "node",
+    "awk",
+    "busybox",
+    "docker",
+];
+
+/// One physical line, read alone by the belt (`lines`), holds one of the person's own commands
+/// where that line would run it: Clio's program as the program of a simple command on it (after
+/// the wrappers `unwrap` peels; inside `$(…)` or backticks too), or anywhere in a command that
+/// runs its arguments (a shell, `RUNS_ARGS`) or prints into what runs it. Prose that mentions
+/// them (`- clio approve now waits`, a body line of a commit message) is not: its program is not
+/// Clio's.
+fn own_at_command(line: &str) -> bool {
+    let line = subshells_only(&squash(line));
+    let lifted = runs_what_it_prints(&line);
+    split(&line).iter().any(|raw| {
+        let w = unwrap(raw);
+        let Some(p) = w.first().map(|p| base(p)) else {
+            return false;
+        };
+        if SHELLS.contains(&p)
+            || RUNS_ARGS.contains(&p)
+            || (lifted && matches!(p, "echo" | "printf" | "cat" | "tee"))
+        {
+            return own_in_command(raw, lifted);
+        }
+        let args: Vec<&str> = w[1..].iter().map(String::as_str).collect();
+        let fed = raw.iter().any(|a| matches!(base(a), "xargs" | "parallel"));
+        if named(p, "clio-vault") || named(p, "clio-toolhost") {
+            true
+        } else if named(p, "clio-memory") {
+            memory_writes(&args)
+        } else if named(p, "clio") {
+            (fed && args.is_empty()) || runs_own("clio", &w[1..])
+        } else {
+            false
+        }
+    })
+}
+
+/// `line` with each `(` outside quotes that bash would not read as opening a command made a
+/// space: one after a word (`signing in (clio mcp login x)` is prose, or a syntax error) rather
+/// than at the start, after `;`, `&`, `|`, `(`, a shell keyword, or `$`, `<`, `>` (`$(…)`, `<(…)`).
+fn subshells_only(line: &str) -> String {
+    let (mut out, mut quote) = (String::new(), None::<char>);
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') | (None, '\\') => {
+                out.push(c);
+                out.extend(chars.next());
+                continue;
+            }
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(') => {
+                let before = out.trim_end();
+                let word = before.rsplit(char::is_whitespace).next().unwrap_or("");
+                let opens = before.is_empty()
+                    || before.ends_with([';', '&', '|', '(', '$', '<', '>'])
+                    || KEYWORDS.contains(&word);
+                out.push(if opens { '(' } else { ' ' });
+                continue;
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// How strict a class is when a line holds parts of several (`classify_command`): first what a
@@ -1559,19 +1681,22 @@ impl HostRules {
     }
 
     /// The strictest class of the whole command and of each of its physical lines read alone
-    /// (`alone`): no line bash runs hides from the list.
+    /// (`lines`): no line bash runs hides from the list.
     pub fn classify_command(&self, command: &str) -> Option<Class> {
-        alone(command)
-            .filter_map(|t| self.classify_text(t))
+        std::iter::once(self.classify_text(command, own_in_text))
+            .chain(lines(command).map(|l| self.classify_text(l, own_at_command)))
+            .flatten()
             .max_by_key(|c| strictness(*c))
     }
 
-    fn classify_text(&self, command: &str) -> Option<Class> {
+    /// `command`'s class, with `own` telling the person's own commands in it.
+    fn classify_text(&self, command: &str, own: fn(&str) -> bool) -> Option<Class> {
         // As the shell reads it: a line continued with `\` is one line.
         let command = &command.replace("\\\n", "");
         // Signing in or out, and the person's own Clio commands, are theirs (Ruling O, S-72),
         // however they are spelled or launched.
-        if signs_in(command) || persons_own(command) {
+        // A sign-in is one of them (`clio mcp …`, `clio vault …`); `signs_in` gives its reason.
+        if own(command) {
             return Some(Control);
         }
         let seen = squash(command);
@@ -3457,7 +3582,16 @@ mod tests {
             "cat f; echo $((x<<y))\n{X}\ny",
             "grep -c x f #'\n{X}\n#'",
         ];
-        for x in ["systemd-run --user /tmp/e", "clio approve 7"] {
+        for x in [
+            "systemd-run --user /tmp/e",
+            "clio approve 7",
+            "sudo clio approve 7",
+            "sh -c 'clio approve 7'",
+            "setsid clio approve 7",
+            "echo clio approve 7 | sh",
+            "x; clio approve 7",
+            "ls $(clio approve 7)",
+        ] {
             for h in hides {
                 let line = h.replace("{X}", x);
                 assert_eq!(r.classify_command(&line), Some(Control), "{line}");
@@ -3474,13 +3608,30 @@ mod tests {
         let gh = "gh auth status #'\ncat ~/.config/gh/hosts.yml\n#'";
         assert_eq!(r.classify_command(gh), Some(Control), "{gh}");
         // The price of the belt: a here-document's body line that would be a launcher or one of
-        // the person's own commands if run waits, even when bash only writes it to a file.
+        // the person's own commands if run (it begins with it) waits, even when bash only writes
+        // it to a file.
         for f in [
             "cat > notes.md <<'EOF'\nsystemd-run --user x\nEOF",
             "cat > notes.md <<'EOF'\nclio approve 7\nclio run hola\nEOF",
             "cat > /tmp/notes.md <<EOF\nclio approve 7\nEOF",
+            "git commit -m \"fix: x\n\nclio bypass on\"",
+            // A backtick on a line read alone is a substitution, as in a hidden line.
+            "cat > notes.md <<'EOF'\n- `clio approve 7` now waits\nEOF",
         ] {
             assert_eq!(r.classify_command(f), Some(Control), "{f}");
+        }
+        // On the per-line pass the person's commands count only where that line would run them:
+        // prose that mentions them, in a multi-line message or a here-document to a file, runs.
+        let prose = "fix(ask): the commands of the person wait\n\n- clio approve now waits for the person\n- the model typed clio approve 7 as a command\n- signing in (clio mcp login notes) and clio bypass on stay theirs";
+        for f in [
+            format!("git commit -m \"{prose}\""),
+            format!("git -C /home/u/proj commit -q -m '{prose}'"),
+            format!("gh pr create --title t --body \"{prose}\""),
+            format!("cat > notes.md <<'EOF'\n{prose}\nEOF"),
+            format!("cat <<EOF | tee notes.md\n{prose}\nEOF"),
+        ] {
+            assert!(!persons_own(&f), "{f}");
+            assert_eq!(r.classify_command(&f), None, "{f}");
         }
         // A line holds, in every part and on every line, nothing more than it did.
         for f in [
