@@ -133,7 +133,8 @@ by design; the proxy has no idle limit once a tunnel is open (`pi/net.rs:319, 45
    its address, not `address@`.
 7. **One id, one outcome.** An approved MCP call that cannot run is closed (`not run: <why>`),
    not put back to waiting; the next same call gets a new id. A call that finds the same one
-   waiting is told `already waiting as <id> since HH:MM UTC`.
+   waiting is told `already waiting as <id> (set aside at HH:MM UTC): it is not set aside twice.
+   Go on with the rest and say so at the end.`
 
 ## Rules, documents, the battery
 

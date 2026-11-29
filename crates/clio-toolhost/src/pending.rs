@@ -602,6 +602,29 @@ pub(crate) fn aside_text(p: &Pending) -> String {
     )
 }
 
+/// The answer to the model when the same MCP call already waits (`p`): one id, one outcome.
+pub(crate) fn already_text(p: &Pending) -> String {
+    let min = p.created_ms.div_euclid(60_000);
+    format!(
+        "already waiting as {} (set aside at {:02}:{:02} UTC): it is not set aside twice. Go on with the rest and say so at the end.",
+        p.id,
+        min.div_euclid(60).rem_euclid(24),
+        min.rem_euclid(60)
+    )
+}
+
+/// `p` is an MCP call the person approved that could not run: closed as `not run`, never again.
+pub fn not_run(p: &Pending) -> bool {
+    p.tool == "mcp_call"
+        && matches!(
+            p.state,
+            State::Done {
+                exit_code: None,
+                ..
+            }
+        )
+}
+
 /// What `p` does, its command or its path (a secret request: its name), read from its arguments
 /// every time it is shown or approved: never from the stored `what`, which a rewritten file could
 /// make say something else.
@@ -821,7 +844,12 @@ pub fn reject(state: &Path, id: &str) -> Result<Pending, String> {
 
 /// Saves `p` (id and hash are filled here), or returns the one already waiting for the same
 /// action in the same session. A session with `MAX_WAITING` items waiting gets no more.
-pub(crate) fn set_aside(state: &Path, mut p: Pending) -> Result<Pending, String> {
+pub(crate) fn set_aside(state: &Path, p: Pending) -> Result<Pending, String> {
+    set_aside_or_found(state, p).map(|(p, _)| p)
+}
+
+/// `set_aside`, and whether what it gives back is the one already waiting (`true`).
+fn set_aside_or_found(state: &Path, mut p: Pending) -> Result<(Pending, bool), String> {
     p.hash = hash_of(&p.tool, &p.args);
     let all = list(state);
     p.seq = all.iter().map(|o| o.seq).max().unwrap_or(0) + 1;
@@ -832,7 +860,7 @@ pub(crate) fn set_aside(state: &Path, mut p: Pending) -> Result<Pending, String>
         })
         .collect();
     if let Some(old) = waiting.iter().find(|o| o.hash == p.hash) {
-        return Ok(old.clone());
+        return Ok((old.clone(), true));
     }
     if waiting.len() >= MAX_WAITING {
         return Err(TOO_MANY.into());
@@ -846,7 +874,7 @@ pub(crate) fn set_aside(state: &Path, mut p: Pending) -> Result<Pending, String>
         }
     }
     save(state, &p)?;
-    Ok(p)
+    Ok((p, false))
 }
 
 /// A secret's destination, strict: the vault binds the value to the host and every name under it,
@@ -1006,8 +1034,8 @@ impl ToolHost {
                 );
             }
         };
-        let (content, rule) = match set_aside(state, draft) {
-            Ok(p) => {
+        let (content, rule) = match set_aside_or_found(state, draft) {
+            Ok((p, found)) => {
                 if let Err(e) = log_line(
                     state,
                     run,
@@ -1023,6 +1051,10 @@ impl ToolHost {
                 }
                 match self.granted(state, req, &p, judged, cancel) {
                     Ok(done) => return done,
+                    // `set_aside` gave back the same call, already waiting.
+                    Err(None) if found && req.tool == "mcp_call" => {
+                        (already_text(&p), "host/aside")
+                    }
                     Err(None) => (self.kept_text(state, &p), "host/aside"),
                     Err(Some(why)) => (
                         format!(
@@ -1200,21 +1232,41 @@ impl ToolHost {
             Some(e)
         })?;
         let code = data.get("exit_code").and_then(Value::as_i64);
-        crate::grant::done(state, &w, &p.id, &crate::grant::outcome(ok, code));
+        // An MCP call that could not run (Clio's own words, not the server's) was closed.
+        let closed = p.tool == "mcp_call" && !external;
+        crate::grant::done(
+            state,
+            &w,
+            &p.id,
+            &if closed {
+                crate::grant::NOT_RUN.to_owned()
+            } else {
+                crate::grant::outcome(ok, code)
+            },
+        );
         let rule = approved_rule(Some(&w.id), "");
-        if p.tool == "mcp_call" {
+        if p.tool == "mcp_call" && external {
             return Ok(self.mcp_outside(req, ok, rule, &content, &p.what));
         }
+        let ran = if closed {
+            "but it could not run"
+        } else {
+            "so it ran"
+        };
         let reason = if w.bypass {
-            "approved under the person's bypass (their standing yes), so it ran".to_owned()
+            format!("approved under the person's bypass (their standing yes), {ran}")
         } else {
             let left = crate::grant::left_text(w.ends_ms - now);
-            format!("approved under the person's permission window ({left} left), so it ran")
+            format!("approved under the person's permission window ({left} left), {ran}")
         };
         Ok(Response {
             id: req.id.clone(),
             ok,
-            content,
+            content: if closed {
+                format!("approved {}: {}\n{content}", p.id, p.what)
+            } else {
+                content
+            },
             data,
             decision: DecisionOut {
                 outcome: "allow".into(),
@@ -1351,30 +1403,36 @@ impl ToolHost {
         // An MCP call: the exact server, tool and arguments shown, through the session's client.
         if p.tool == "mcp_call" {
             claim(state, id).map_err(|_| format!("{id} already ran"))?;
-            let (ok, raw) = self.mcp_approved(&p.args).inspect_err(|_| {
-                let _ = fs::remove_file(dir(state).join(format!("{id}.ran")));
-            })?;
-            let text = self.clean(&raw);
+            // One that cannot run is closed, its claim kept: the same call again is a new item.
+            let (ran, exit_code, outcome) = match self.mcp_approved(&p.args) {
+                Ok((ok, raw)) => (
+                    (ok, raw, Value::Null, true),
+                    Some(i64::from(!ok)),
+                    if ok { "approved" } else { "failed" },
+                ),
+                Err(why) => (
+                    (
+                        false,
+                        self.clean(&format!("not run: {why}")),
+                        Value::Null,
+                        false,
+                    ),
+                    None,
+                    "not run",
+                ),
+            };
             if let Err(e) = log_line(
-                state,
-                &p.run,
-                &p.session,
-                "mcp_call",
-                &p.what,
-                false,
-                if ok { "approved" } else { "failed" },
-                rule,
-                None,
+                state, &p.run, &p.session, "mcp_call", &p.what, false, outcome, rule, None,
             ) {
                 eprintln!("clio-toolhost: the action log lost a line: {e}");
             }
             p.state = State::Done {
-                exit_code: Some(i64::from(!ok)),
-                output_tail: tail(&text),
+                exit_code,
+                output_tail: tail(&self.clean(&ran.1)),
             };
             p.granted = granted;
             save(state, &p)?;
-            return Ok((p, (ok, raw, Value::Null, true)));
+            return Ok((p, ran));
         }
         if p.tool == "exec" {
             self.exec_available()
@@ -1585,6 +1643,31 @@ mod tests {
         p.tool = "fs_write".into();
         p.args = json!({"path": "/x", "content": ""});
         assert!(run_args(&p).get("timeout").is_none());
+    }
+
+    // One id, one outcome: a call already waiting says its id and when it was set aside (UTC);
+    // only an MCP call closed without running reads as "not run".
+    #[test]
+    fn a_call_already_waiting_says_its_id_and_time_and_only_an_mcp_call_is_not_run() {
+        let mut p = tests_item("s");
+        p.id = "ab12".into();
+        p.created_ms = 3 * DAY_MS + (13 * 60 + 5) * 60_000 + 59_999;
+        assert_eq!(
+            already_text(&p),
+            "already waiting as ab12 (set aside at 13:05 UTC): it is not set aside twice. Go on with the rest and say so at the end."
+        );
+        p.state = State::Done {
+            exit_code: None,
+            output_tail: "not run: x".into(),
+        };
+        assert!(!not_run(&p), "a command is not an MCP call");
+        p.tool = "mcp_call".into();
+        assert!(not_run(&p));
+        p.state = State::Done {
+            exit_code: Some(1),
+            output_tail: "it failed".into(),
+        };
+        assert!(!not_run(&p), "it ran");
     }
 
     /// Items written before the classes had English names (`borrar`, `gastar`, `enviar`) still

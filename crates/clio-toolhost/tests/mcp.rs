@@ -881,8 +881,12 @@ fn an_ask_tool_waits_and_runs_only_as_it_was_shown() {
     let rec = e.root.join("records/time.json");
     let t = std::fs::read_to_string(&rec).unwrap();
     std::fs::write(&rec, t.replace("\"enabled\":true", "\"enabled\":false")).unwrap();
-    let err = e.host.approve(&p2.id, p2.created_ms + 1).unwrap_err();
-    assert!(err.contains("off"), "{err}");
+    let closed = e.host.approve(&p2.id, p2.created_ms + 1).unwrap();
+    assert!(
+        matches!(&closed.state, pending::State::Done { exit_code: None, output_tail }
+            if output_tail.starts_with("not run: ") && output_tail.contains("off")),
+        "{closed:?}"
+    );
     // The approval starts a fresh process of the server: a tool it now describes differently
     // from what the person confirmed does not run, approved or not.
     install(&e, "changed", true, true, 60);
@@ -917,6 +921,88 @@ fn an_ask_tool_waits_and_runs_only_as_it_was_shown() {
         }
         s => panic!("{s:?}"),
     }
+}
+
+// S-70: an approved call that cannot run is closed under its id ("not run"), never put back to
+// waiting: one id, one outcome. Its yes stays in the action log, it never runs later by itself,
+// and the same call asked again is a new item with a new id that waits for its own yes.
+#[test]
+fn an_approved_call_that_cannot_run_is_closed_and_the_next_gets_a_new_id() {
+    let e = proposals_env();
+    install(&e, "time", true, true, 60);
+    let args = json!({"server": "time", "tool": "write_note", "arguments": {"text": "buy milk"}});
+    let r = call(&e, "s", "c1", "mcp_call", args.clone());
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    let a = waiting(&e).pop().unwrap();
+    set_record(&e, "time", |r| r["enabled"] = json!(false));
+    let done = e.host.approve_by(&a.id, a.created_ms + 1, None).unwrap();
+    match &done.state {
+        pending::State::Done {
+            exit_code: None,
+            output_tail,
+        } => assert!(
+            output_tail.starts_with("not run: ") && output_tail.contains("is off"),
+            "{output_tail}"
+        ),
+        s => panic!("{s:?}"),
+    }
+    assert!(waiting(&e).is_empty(), "closed, not waiting again");
+    assert_eq!(
+        e.host
+            .approve_by(&a.id, a.created_ms + 2, None)
+            .unwrap_err(),
+        format!("{} already ran", a.id)
+    );
+    // The person's yes is kept: the action log says it was approved, by whom, and not run.
+    let log = std::fs::read_to_string(e.data.join("host/actions.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert!(
+        last["tool"] == "mcp_call"
+            && last["outcome"] == "not run"
+            && last["rule"] == "host/approved",
+        "{last}"
+    );
+    set_record(&e, "time", |r| r["enabled"] = json!(true));
+    let r = call(&e, "s", "c2", "mcp_call", args);
+    assert!(
+        !r.ok && r.decision.outcome == "ask" && r.content.starts_with("set aside "),
+        "{r:?}"
+    );
+    let b = waiting(&e).pop().unwrap();
+    assert_ne!(b.id, a.id);
+    assert_eq!(b.state, pending::State::Waiting, "it needs its own yes");
+    assert!(e.port.starts.lock().unwrap().is_empty(), "nothing ran");
+}
+
+// S-70: the same `ask` call asked again while it waits is not a new item: the model is told it is
+// already waiting, under which id and since when.
+#[test]
+fn the_same_call_already_waiting_is_said_so() {
+    let e = proposals_env();
+    install(&e, "time", true, true, 60);
+    let args = json!({"server": "time", "tool": "write_note", "arguments": {"text": "buy milk"}});
+    let r = call(&e, "s", "c1", "mcp_call", args.clone());
+    assert!(r.content.starts_with("set aside "), "{r:?}");
+    let a = waiting(&e).pop().unwrap();
+    let r = call(&e, "s", "c2", "mcp_call", args);
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    let min = a.created_ms / 60_000;
+    assert!(
+        r.content
+            .starts_with(&format!("already waiting as {} (set aside at ", a.id))
+            && r.content.ends_with(
+                "UTC): it is not set aside twice. Go on with the rest and say so at the end."
+            ),
+        "{}",
+        r.content
+    );
+    assert!(
+        r.content
+            .contains(&format!("{:02}:{:02} UTC", (min / 60) % 24, min % 60)),
+        "{}",
+        r.content
+    );
+    assert_eq!(waiting(&e).len(), 1);
 }
 
 // S-36, S-70: under the person's permission window an `ask` tool's call runs at once, as the

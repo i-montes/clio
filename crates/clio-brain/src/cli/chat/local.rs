@@ -2350,6 +2350,12 @@ impl ChatSession {
                 "{who} approved {id}, but it could not be done: {e}"
             ));
         })?;
+        // An MCP call that could not run is closed under its id: Clio's own words, a failure.
+        if clio_toolhost::pending::not_run(&p) {
+            let said = format!("approved {id}: {}", pending::outcome(&p));
+            locked(&h.notes).push(format!("{who} {said}"));
+            return Err(said);
+        }
         // An MCP server's answer is outside text: the session is marked before the model reads it.
         if p.tool == "mcp_call" {
             jev::taint_session(&self.toolhost.socket, &self.pi.session_id, false);
