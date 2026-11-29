@@ -813,10 +813,35 @@ fn a_lines_class_comes_from_all_its_commands() {
             Bypass::Judges,
         ),
     ];
+    // Round 4: a line hidden from the whole text's reading (a comment that opens a quote, a
+    // here-document's end word, a `<<` that opens none) is still read on its own.
+    for hide in [
+        "journalctl -n0 #'\n{X}\n#'",
+        "journalctl -n0 # x\\\n{X}",
+        "cat > n <<'EOF'X\nEOFX\n{X}\nEOF",
+        "cat f; echo \"a<<b\"\n{X}\nb",
+    ] {
+        rows.push((
+            hide.replace("{X}", evil),
+            Class::Control,
+            None,
+            false,
+            Bypass::Judges,
+        ));
+        rows.push((
+            hide.replace("{X}", own),
+            Class::Control,
+            Some(OWN_COMMAND),
+            false,
+            Bypass::Keeps(grant::OWN_KEPT),
+        ));
+    }
     for (sep, wrap) in [
         ("&&", false),
         ("||", false),
         ("|", false),
+        ("|&", false),
+        ("&", false),
         ("\n", false),
         ("", true),
     ] {
