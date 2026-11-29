@@ -17,10 +17,11 @@ import uuid
 
 BASE = os.environ.get("LLM_BASE_URL", "https://opencode.ai/inference/go/openai/v1").rstrip("/")
 TIMEOUT = int(os.environ.get("LLM_TIMEOUT_SECONDS", "90"))
-# A reasoning model spends its tokens thinking before it answers. Measured with opencode-go/beam-free
-# on the same request: default 46 s and 4,773 reasoning tokens, "low" 7 s and 799, same answer; with
-# a max_tokens cap the thinking can eat the whole cap and the content comes back empty. "off" omits it.
-EFFORT = os.environ.get("LLM_REASONING_EFFORT", "low")
+# "medium", whatever the provider (the owner's decision, 2026-11-29); Clio passes no level, so this
+# is the builtin loop's. The cost: measured with opencode-go/beam-free on the same request, default
+# 46 s and 4,773 reasoning tokens, "low" 7 s and 799, same answer; with a max_tokens cap the
+# thinking can eat the whole cap and the content comes back empty. "off" omits it.
+EFFORT = os.environ.get("LLM_REASONING_EFFORT", "medium")
 
 
 def fail(message: str) -> None:

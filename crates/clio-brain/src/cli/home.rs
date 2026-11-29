@@ -827,13 +827,19 @@ pub fn home_folders(dirs: &Dirs) -> [PathBuf; 4] {
 
 /// Writes the default `config.json` when there is none (an existing one is left as it is);
 /// returns whether it wrote it. No path in the file: an empty command is the adapter inside this
-/// binary, so the file keeps working when Clio is updated or moved to another machine.
+/// binary, so the file keeps working when Clio is updated or moved to another machine. No
+/// `model.thinking` either: the key is the person's (`/effort`), so a written factory level never
+/// passes for a choice and a later factory level reaches this install.
 pub fn write_default_config(dirs: &Dirs) -> Res<bool> {
     let cfg = dirs.config_file();
     if cfg.exists() {
         return Ok(false);
     }
-    let c = Config::default_with(Vec::new());
+    let mut c =
+        serde_json::to_value(Config::default_with(Vec::new())).map_err(|e| e.to_string())?;
+    if let Some(m) = c["model"].as_object_mut() {
+        m.remove("thinking");
+    }
     let text = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?;
     write_private(&cfg, text.as_bytes())?;
     Ok(true)

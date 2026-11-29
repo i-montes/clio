@@ -869,6 +869,22 @@ fn model_and_effort_go_to_pi_and_are_saved_as_the_default() {
     assert_eq!(v["extra"], "se queda");
 }
 
+// The factory effort is not written into `config.json`: the key appears only when the person sets
+// a level, so a later change of the factory level reaches every install that never chose one.
+#[test]
+fn the_factory_effort_is_not_written_until_the_person_sets_one() {
+    let (_t, d) = dirs_with_config();
+    std::fs::remove_file(d.config_file()).unwrap();
+    assert!(crate::cli::home::write_default_config(&d).unwrap());
+    let file = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(d.config_file()).unwrap()).unwrap()
+    };
+    assert_eq!(file()["model"].get("thinking"), None, "{}", file());
+    assert_eq!(Config::load(&d).unwrap().model.thinking, "medium");
+    super::set_effort(&d, None, "high").unwrap();
+    assert_eq!(file()["model"]["thinking"], "high");
+}
+
 // `/compact N` saves the cap as `/effort` saves the level: in `config.json`, every other field
 // kept, the "session" section made if there is none; the chat uses it at once.
 #[test]

@@ -59,7 +59,7 @@ the run and nobody tells the model.
   nothing. Host mode has no step or time cap per prompt (`local.rs:574-578`); the day resets at
   00:00 UTC (`control.rs:46`).
 - `ask_person` takes one question (`index.ts:600-660`), one 10-minute deadline (`index.ts:168`).
-- Effort: `low` by default (`home.rs:154-156`); `/effort` sends `set_thinking_level`
+- Effort: `medium` by default (the owner's decision, 2026-11-29) (`home.rs:154-156`); `/effort` sends `set_thinking_level`
   (`tui/mod.rs:1099`); the triage level (`pi/level.rs:65-80`) is computed from the person's text and
   only shown (`tui/app.rs:1744-1748`). Pi's thinking budgets: 2,048 / 8,192 / 16,384 tokens for
   low / medium / high (`pi-ai/dist/api/simple-options.js:46-51`).
