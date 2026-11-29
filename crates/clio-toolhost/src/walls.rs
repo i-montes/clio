@@ -417,7 +417,9 @@ fn gh_pure(w: &[String]) -> bool {
     // It prints the token.
     let prints = sub == "auth"
         && (next == "token" || (next == "status" && has_opt(w, &["-t", "--show-token"])));
-    SUBS.contains(&sub) && !prints
+    // Past `--` gh hands the words to git (`repo clone`, `repo fork --clone`, `pr checkout`): a
+    // clone-time `-c` could run a program, as `git_pure` refuses for `git clone`.
+    SUBS.contains(&sub) && !prints && !w.iter().any(|a| a == "--")
 }
 
 fn docker_pure(w: &[String]) -> bool {
@@ -996,6 +998,11 @@ mod tests {
             "gh browse",
             "gh myalias",
             "gh gist create ~/.config/gh/hosts.yml",
+            // Past `--`, gh hands the words to git: a clone-time config could run a program.
+            "gh repo clone o/r -- -c filter.x.smudge=evil",
+            "gh repo fork o/r --clone -- -c a=b",
+            "gh repo clone o/r -- --upload-pack=evil",
+            "gh pr checkout 12 -- --force",
             "docker run -v /:/host alpine",
             "docker run -v ~/.ssh:/x alpine",
             "docker run --volume=/home/u:/h alpine",
