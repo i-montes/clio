@@ -607,6 +607,8 @@ mod tests {
     // No child of clio inherits its input, which in the chat is the person's terminal: the group
     // kill of a command that ran out of time gets /dev/null. The test runs again as a child of
     // itself whose input is a pipe, so that an inherited input would show as that pipe.
+    // Linux only: it reads where the child's input is from /proc.
+    #[cfg(target_os = "linux")]
     #[test]
     #[allow(clippy::unwrap_used)]
     fn the_kill_of_a_command_out_of_time_does_not_inherit_the_input() {

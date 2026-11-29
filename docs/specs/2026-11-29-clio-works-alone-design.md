@@ -210,7 +210,9 @@ quotes the list:
 
 - `ONWARD_ASK`: "Your checklist still has open items and nothing waits for the person: go on with
   the next one. If the person's last message stopped or changed the task, do not go on with the
-  old list: say so in one line and rewrite or close the list. If an item cannot be done, take it off the list and say why in one line. Do not
+  old list: say so in one line and rewrite or close the list. If your last message asked the
+  person to confirm or choose something, do not go on with that item: go on with another one, or
+  say in one line that it waits for them. If an item cannot be done, take it off the list and say why in one line. Do not
   start anything the person did not ask for."
 - note `ONWARD_TURN`: "Clio goes on with her checklist ({n} of 3)"; at the bound, `ONWARD_STOPPED`:
   "Clio went on by herself 3 times and her checklist is still open: say \"go on\" to continue".
@@ -342,8 +344,9 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
   nothing changed between (the anti-loop). That way is closed: do not make that call again. Go on
   another way to the same goal, within the task and its rules; if none is left, say in one line
   what is blocked. If the person's last message stopped or changed the task, do not go on with
-  the old work: say so in one line and rewrite or close your checklist. Do not start anything the
-  person did not ask for." It takes the kept stop, so
+  the old work: say so in one line and rewrite or close your checklist. If your last message asked
+  the person to confirm or choose something, do not go on with that: go on with something else,
+  or say in one line that it waits for them. Do not start anything the person did not ask for." It takes the kept stop, so
   the person's next message does not tell it again. Its chat line is "Clio goes on another way
   after the anti-loop ({n} of 3)", and at the bound "Clio went on by herself 3 times and then
   the anti-loop stopped her: say \"go on\" and she is told to go another way". The person's line

@@ -68,9 +68,9 @@ pub const MANAGE_TURN: &str = "turn started by what Clio did: she goes on with y
 pub const MAX_AUTO_TURNS: u8 = 6;
 /// The note when she stops.
 pub const MANAGE_STOPPED: &str = "Clio stopped going on by herself after 6 turns in a row without a message from you: say how to go on";
-/// What the chat says, once, when a cap stopped the last turn and what Clio did or the person's
-/// answers would have started a turn: none starts (S-47).
-pub const ACTS_HELD: &str = "a cap stopped Clio's last turn: what came of her acts and your answers goes to her with your next message";
+/// What the chat says, once, when what Clio did or the person's answers would have started a turn
+/// after a cap or the person's stop (`Onward::holds`): none starts (S-47, S-55).
+pub const ACTS_HELD: &str = "Clio starts no turn by herself until you write: what came of her acts and your answers goes to her with your next message";
 /// The note of the turn that sums up a permission window that ended.
 pub const GRANT_TURN: &str =
     "turn started by the end of your permission window: Clio sums up what she did without asking";
@@ -79,7 +79,7 @@ pub const GRANT_TURN: &str =
 /// turn, with no words of the person, gives the model what came of each answer, or the window's
 /// record (the runtime adds Clio's request). Nothing typed, no menu, box or notice in the way,
 /// as for the review's turn, and the keys in the chat: one who went to the sessions may be
-/// leaving, and the outcomes then wait for this session. After a cap (`Onward::capped`) none
+/// leaving, and the outcomes then wait for this session. After a cap or a stop (`Onward::holds`) none
 /// starts: the person's next message carries what came of them (a window's summary goes at the
 /// first idle moment after it).
 pub fn deliver(app: &mut App) -> Vec<Cmd> {
@@ -95,8 +95,8 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
     {
         return vec![];
     }
-    // Where a turn would start: after a cap none does, and the chat says so once.
-    if app.chat.onward.capped {
+    // Where a turn would start: after a cap or the person's stop none does, said once.
+    if app.chat.onward.holds() {
         if (a.answered || a.acted) && !app.chat.onward.held_said {
             app.chat.onward.held_said = true;
             app.chat.items.push(Item::Note(ACTS_HELD.into()));

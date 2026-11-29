@@ -1128,6 +1128,17 @@ fn todo_write_shows_the_whole_list_as_the_guards_widget() {
         tool_ends(&ev)[0].2,
         "checklist saved: 1 done, 1 in progress, 1 pending"
     );
+    // One truth with the steering rule: the list is kept until it is done or the person stops or
+    // changes the task; then it is rewritten or closed, never an unfinished item marked done.
+    let sent = serde_json::to_string(&model.requests()[0]).unwrap();
+    assert!(
+        sent.contains("Keep it until every item is done (an open item means the task is not done) or until the person stops or changes the task: then rewrite it, or send an empty list to close it, never marking an unfinished item done."),
+        "{sent}"
+    );
+    assert!(
+        !sent.contains("Keep it until every item is done: an open item"),
+        "{sent}"
+    );
 }
 
 // S-18 S-36: the person supervises from the chat. When the host strikes values out of what Pi

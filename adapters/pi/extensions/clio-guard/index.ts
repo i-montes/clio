@@ -794,10 +794,10 @@ export default function clioGuard(pi: ExtensionAPI) {
 		name: "todo_write",
 		label: "todo_write",
 		description:
-			"Write your checklist for a job of 3 or more steps; the person sees it. Each call replaces the whole list. Keep exactly one item in_progress and mark items done as you finish them. Keep it until every item is done: an open item means the task is not done.",
+			"Write your checklist for a job of 3 or more steps; the person sees it. Each call replaces the whole list. Keep exactly one item in_progress and mark items done as you finish them. Keep it until every item is done (an open item means the task is not done) or until the person stops or changes the task: then rewrite it, or send an empty list to close it, never marking an unfinished item done.",
 		promptSnippet: "Keep a checklist of a longer job's steps (each call replaces the whole list).",
 		promptGuidelines: [
-			"todo_write: for jobs of 3 or more steps; exactly one item in_progress at a time; mark each item done as soon as it is, not all at the end; keep it until every item is done (an open item means the task is not done).",
+			"todo_write: for jobs of 3 or more steps; exactly one item in_progress at a time; mark each item done as soon as it is, not all at the end; keep it until every item is done (an open item means the task is not done) or the person stops or changes the task; then rewrite it, or close it with an empty list.",
 		],
 		parameters: {
 			type: "object",

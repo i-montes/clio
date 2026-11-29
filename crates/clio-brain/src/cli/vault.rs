@@ -629,6 +629,8 @@ mod tests {
     // in CLIO_VAULT_BIN, a `kill` first on the PATH, each writing where its input is), and a
     // `sleep` copied as `clio-vault` is the server. The test runs again as a child of itself whose
     // input is a pipe, so that an inherited input would show as that pipe.
+    // Linux only: the fakes read where their input is from /proc.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_vaults_commands_do_not_inherit_the_input() {
         let Some(sleep) = clio_brain::pi::install::find_in_path("sleep", "/usr/bin:/bin") else {

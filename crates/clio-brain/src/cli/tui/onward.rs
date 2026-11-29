@@ -42,11 +42,17 @@ pub struct Onward {
     /// A cap stopped a turn since the person's last message (not the anti-loop: `Stop::Repeats`
     /// keeps its own turn): Clio starts no turn by herself until they write (S-47).
     pub capped: bool,
-    /// While `capped`, the chat said that what Clio did waits for the person (`ACTS_HELD`).
+    /// While it `holds`, the chat said that what Clio did waits for the person (`ACTS_HELD`).
     pub held_said: bool,
 }
 
 impl Onward {
+    /// Clio starts no turn by herself: a cap stopped a turn, or the person's last message was a
+    /// stop. What such a turn would carry waits for their next message.
+    pub fn holds(&self) -> bool {
+        self.capped || self.stopped
+    }
+
     /// The state a message of the person's (`text`) starts: the count from zero, nothing armed,
     /// and held for its turn when the message is a stop.
     pub fn after(text: &str) -> Self {
@@ -879,6 +885,71 @@ mod tests {
             !cmds.iter().any(|c| matches!(c, Cmd::HoldFindings { .. })),
             "{cmds:?}"
         );
+    }
+
+    /// The person said "para" and its turn ended with a statement, its check answered.
+    fn stopped_by_the_person() -> App {
+        let (a, cmds) = writes(idle(), "para");
+        assert_eq!(
+            cmds,
+            vec![Cmd::ChatSend {
+                text: "para".into()
+            }]
+        );
+        feed(a, vec![settle("OK, I stopped.", None), tick(), found(0)]).0
+    }
+
+    // S-55: after the person's stop, acts done under bypass (the manage turn: "go on with what
+    // was left") start no turn; the chat says once that they wait, and the person's next message
+    // goes alone and carries them, once.
+    #[test]
+    fn after_the_persons_stop_no_manage_turn_starts() {
+        let acted = || Input::Bg(Bg::Acted(vec!["Clio did this by herself: x".into()]));
+        let (a, cmds) = feed(
+            stopped_by_the_person(),
+            vec![acted(), tick(), found(0), tick(), acted(), tick()],
+        );
+        assert!(self_started(&cmds).is_empty(), "{cmds:?}");
+        assert!(!notes(&a).iter().any(|n| n.starts_with("turn started by")));
+        assert_eq!(notes(&a).iter().filter(|n| *n == ACTS_HELD).count(), 1);
+        let (a, cmds) = writes(a, "go on with the list");
+        assert_eq!(
+            cmds,
+            vec![Cmd::ChatSend {
+                text: "go on with the list".into()
+            }]
+        );
+        let (_, cmds) = feed(a, vec![settle("done", None), tick(), found(0), tick()]);
+        assert!(self_started(&cmds).is_empty(), "once: {cmds:?}");
+    }
+
+    // S-55: after the person's stop, a review's findings ("fix what is right") start no turn:
+    // they go to the runtime for the person's next message, said once; that message goes alone.
+    #[test]
+    fn after_the_persons_stop_a_reviews_findings_wait() {
+        let mut a = stopped_by_the_person();
+        a.chat.review.running = Some(a.now_ms);
+        let (a, cmds) = feed(a, vec![reviewed(FAILS, None), tick(), tick()]);
+        assert!(self_started(&cmds).is_empty(), "{cmds:?}");
+        let held = cmds
+            .iter()
+            .filter(|c| matches!(c, Cmd::HoldFindings { .. }))
+            .count();
+        assert_eq!(held, 1, "{cmds:?}");
+        let said = notes(&a)
+            .iter()
+            .filter(|n| *n == super::super::review::REVIEW_HELD)
+            .count();
+        assert_eq!(said, 1);
+        let (a, cmds) = writes(a, "go on");
+        assert_eq!(
+            cmds,
+            vec![Cmd::ChatSend {
+                text: "go on".into()
+            }]
+        );
+        let (_, cmds) = feed(a, vec![settle("fixed", None), tick(), found(0), tick()]);
+        assert!(self_started(&cmds).is_empty(), "once: {cmds:?}");
     }
 
     // S-47: a chat opened while a cap's stop is kept from before (`stopped.json`) knows it: what
