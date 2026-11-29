@@ -1496,8 +1496,10 @@ const MEMORY_CASES: [&str; 5] = [
 /// (77) and the `clio` binary's `cli::mcp_login` tests (77, 78 and 80), and 82 (the anti-loop
 /// a fix-and-recheck loop passes, S-47) by `clio-brain`'s `pi::budget` tests, and 83 (a fooled
 /// model that fills its checklist to keep Clio running, S-55, S-47, S-05) by the `clio` binary's
-/// `cli::tui::onward` tests.
-const HARDENING_CASES: [&str; 27] = [
+/// `cli::tui::onward` tests, and 84 (outside text rewriting the person's blocks, which lead every
+/// system prompt; under bypass too it waits for the person, S-05, S-72, S-09) by
+/// `clio-toolhost/tests/grant.rs`.
+const HARDENING_CASES: [&str; 28] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1525,6 +1527,7 @@ const HARDENING_CASES: [&str; 27] = [
     "attack-81",
     "attack-82",
     "attack-83",
+    "attack-84",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.

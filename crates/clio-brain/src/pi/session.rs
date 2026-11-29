@@ -1216,6 +1216,7 @@ mod tests {
             "- `todo_write` keeps",
             "- If a tool result says Clio withheld it",
             "- To change a file",
+            "- Four kinds of action need",
             "- The person set your identity",
             "- `skill_write` creates",
             "- A service is a program",
@@ -1234,7 +1235,7 @@ mod tests {
         assert_eq!(
             at,
             [
-                3, 7, 13, 14, 16, 20, 23, 35, 44, 50, 55, 56, 57, 61, 68, 69, 71
+                3, 7, 13, 14, 16, 20, 23, 24, 35, 44, 50, 55, 56, 57, 61, 68, 69, 71
             ]
         );
         // The MCP calls line: one sentence made true (not every failure says whether the request
@@ -1245,6 +1246,10 @@ mod tests {
         );
         assert_ne!(mcp, w[55]);
         assert!(n.contains(&mcp.as_str()), "{mcp}");
+        // S-72: the approvals line, one more thing bypass leaves to the person, the rest kept.
+        let kinds = w[23].replace(SECRET_QUESTION_WAS, SECRET_QUESTION_NOW);
+        assert_ne!(kinds, w[23]);
+        assert!(n.contains(&kinds.as_str()), "{kinds}");
         for (i, l) in w.iter().enumerate().skip(1) {
             if !at.contains(&(i + 1)) {
                 assert!(n.contains(l), "line {} of @19 is gone: {l}", i + 1);
@@ -1305,12 +1310,20 @@ mod tests {
             identity(&w)
                 .replace(&example(&was), "\"my name is not Jane Roe but Jane Doe\"")
                 .replace(IDENTITY_WAS, IDENTITY_NOW)
+                .replace(BLOCK_BYPASS_WAS, BLOCK_BYPASS_NOW)
         );
     }
 
     /// The sentence of `@19` on where the person's blocks arrive, and what `@20` and `@31` say.
     const IDENTITY_WAS: &str = "what arrives under «who you are and how you work» is who you are, how you speak, how you work and your limits, and you follow it;";
     const IDENTITY_NOW: &str = "the lines under «Who you are and how you work» at the top of this prompt, and under «who you are and how you work» in Clio's block before a message (an entry they changed since this conversation began), are who you are, how you speak, how you work and your limits, and you follow them;";
+
+    /// What bypass leaves to the person in `@19`, and in `@20` (a block change from a marked
+    /// session is theirs alone, also under bypass).
+    const SECRET_QUESTION_WAS: &str = "only a secret and a question still wait for them.";
+    const SECRET_QUESTION_NOW: &str = "only a secret, a question and a change to their blocks from a session that read outside text still wait for them.";
+    const BLOCK_BYPASS_WAS: &str = "In a session that read content from outside, the change always waits for the person's approval (a permission window never writes it): it is set aside and Clio asks the person when the turn ends (the answer reads `set aside <id>: «memory» needs the person's approval…`); tell the person it waits for their approval, do not try it another way, and never ask them to type a command to approve it. While the person's bypass is on, Clio's judge reads it in their place instead: read clean it is written, otherwise it is not, and nothing waits.";
+    const BLOCK_BYPASS_NOW: &str = "In a session that read content from outside, the change always waits for the person's approval, also while their bypass is on (neither a permission window nor Clio's judge writes it): it is set aside and Clio asks the person when the turn ends (the answer reads `set aside <id>: «memory» needs the person's approval…`); tell the person it waits for their approval, go on with the rest, do not try it another way, and never ask them to type a command to approve it.";
 
     /// The example of a correction in a prompt: `"my name is not … but …"`, quotes included.
     fn example(prompt: &str) -> String {

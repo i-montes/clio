@@ -3712,7 +3712,7 @@ pub(crate) mod tests {
         // Why bypass leaves each to the person, from the same facts.
         for (id, why) in [
             ("own1", grant::NOT_JUDGED_NOW),
-            ("mem1", grant::NOT_JUDGED_NOW),
+            ("mem1", grant::BLOCK_KEPT),
             ("sec1", "it needs you by nature: a secret only you can type"),
         ] {
             let err = h.grant("s1", false, id, |_| ran(&h, id, 0)).unwrap_err();

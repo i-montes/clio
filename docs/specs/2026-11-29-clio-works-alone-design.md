@@ -368,3 +368,11 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
   of messages (`jev.memory`) and the vault can clean each entry; the message leaves out an entry
   whose text the prompt holds only in a new session. A renewal of the shipped entries leaves a
   mark in the data folder, so the next chat says it once even when a round or a run did it.
+- **Block changes under bypass (the owner's ruling, 2026-11-29).** Now that `identidad` and
+  `reglas` lead every system prompt, a change to any of the person's four blocks asked from a
+  conversation that read outside text waits for the person also under bypass: the judge no longer
+  answers it in their place (`grant::bypass_judges` leaves `memory` out; `grant::bypass_keeps`
+  says why, `BLOCK_KEPT`), and a permission window never did. A clean conversation writes at once
+  as before; without bypass nothing changed. `vigilancia` is kept too: what Clio watches by
+  herself is a standing order as well, and the envelope's `BYPASS_ON` line already named "a
+  change to their blocks". Attack 84 pins it; attack 70 keeps the unit at login.
