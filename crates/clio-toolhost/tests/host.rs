@@ -1223,6 +1223,48 @@ fn job_wait(e: &Env, session: &str, id: &str) -> (String, Value) {
     }
 }
 
+// S-47: `more` is the host's own count of unread bytes (true exactly while some remain), so the
+// brain's anti-loop can let the model read the rest of an ended job: each read moves forward and
+// the output is finite, so it cannot stay true for ever.
+#[test]
+fn job_output_says_more_exactly_while_unread_output_remains() {
+    let e = env();
+    if !exec_ok(&e) {
+        return;
+    }
+    // 300 KB in lines, more than four reads of 64 KiB.
+    let cmd = "for i in $(seq 1 3000); do printf '%099d\\n' $i; done";
+    let id = job_id(&call(
+        &e,
+        "s",
+        "exec",
+        json!({"command": cmd, "background": true}),
+    ));
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let (mut got, mut more_after_end) = (0usize, 0);
+    loop {
+        let r = call(&e, "s", "job_output", json!({ "id": id }));
+        assert!(r.ok, "{r:?}");
+        let more = r.data["more"] == true;
+        let seen = r.content.contains("[more output");
+        assert_eq!(more, seen, "{:?}, {} bytes", r.data, r.content.len());
+        got += r.content.lines().filter(|l| l.len() == 99).count();
+        if r.data["running"] == false {
+            if !more {
+                break;
+            }
+            more_after_end += 1;
+        }
+        assert!(std::time::Instant::now() < end, "{got}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(got, 3000);
+    // Once all is read, nothing is waiting, however often it is asked.
+    let again = call(&e, "s", "job_output", json!({ "id": id }));
+    assert_eq!(again.data["more"], false, "{again:?}");
+    assert!(more_after_end <= 6, "{more_after_end}");
+}
+
 /// An approval builds a second host over the session's folder while its commands run.
 #[test]
 fn a_second_host_on_the_same_run_folder_leaves_a_commands_output_alone() {

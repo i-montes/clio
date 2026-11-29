@@ -218,10 +218,12 @@ same caps, and its level is the person's last message's.
 
 ### 4. The repeat limit
 
-`RunGuard` (Pi only) keys a call by its name and its arguments without `reason`; a `write` or
-`edit` that ended without error clears every count (a change came between); a `job_output` whose
-answer says the job still runs (`running: true`, passed by the guard from the host's data) clears
-its own count. Five identical calls with nothing of that between still stop the run (S-47).
+`RunGuard` (Pi only) keys a call by its name and its arguments without the top-level `reason`; a
+`write` or `edit` that ended without error clears the count of every call but the writes and edits
+(a change came between; the same write again, or a flip between two, still counts); a
+`job_output` whose answer says the job still runs, or that more of its output waits to be read
+(`running`, `more`, passed by the guard from the host's data) clears its own count. Five identical
+calls with nothing of that between still stop the run (S-47).
 
 ### 5. What a stop says
 
@@ -319,7 +321,10 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
 ## What the build changed
 
 - **The repeat limit (part 4).** A `write` or `edit` that ended without error clears the counts of
-  the other calls, not its own: the identical `write` (same path, same content) made a fifth time
-  with nothing new between still stops the run, because Pi's `write` does not say whether the
-  bytes changed. A real fix-and-recheck loop, each edit different, is untouched. Only a top-level
-  `reason` is left out of the key (one inside an argument still counts).
+  the other calls, not those of any write or edit: the identical `write` (same path, same content)
+  made a fifth time with nothing new between still stops the run, because Pi's `write` does not
+  say whether the bytes changed, and so does a flip between two writes (or an edit and its undo)
+  at the fifth of either. A real fix-and-recheck loop, each edit different, is untouched. Only a
+  top-level `reason` is left out of the key (one inside an argument still counts). An ended job
+  whose output is still waiting (the host reads at most 64 KiB at a time) is read again freely:
+  the host says `more`, true only for a read that moved forward, and the guard passes it.

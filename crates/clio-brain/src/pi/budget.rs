@@ -43,9 +43,8 @@ pub struct RunGuard {
     /// Inside a `subagent` call since then: its time is its children's, under their own caps
     /// (S-73), and does not count toward this task's time.
     paused: Option<i64>,
-    /// The key of each `job_output`, `write` or `edit` call under way, by call id: its answer
-    /// may free counts.
-    keys: HashMap<String, String>,
+    /// The key of each `job_output` call under way, by call id: its answer may free it.
+    polls: HashMap<String, String>,
 }
 
 impl RunGuard {
@@ -59,7 +58,7 @@ impl RunGuard {
             ctl: Controller::new(clock, task_id, Level::Simple, budget),
             day,
             paused: None,
-            keys: HashMap::new(),
+            polls: HashMap::new(),
         }
     }
 
@@ -93,8 +92,8 @@ impl RunGuard {
             Event::ToolStart { id, name, args } => {
                 let key = call_key(name, args);
                 let stop = self.ctl.begin_step(&key, 0, &mut day).err();
-                if ["job_output", "write", "edit"].contains(&name.as_str()) {
-                    self.keys.insert(id.clone(), key);
+                if name == "job_output" {
+                    self.polls.insert(id.clone(), key);
                 }
                 stop
             }
@@ -105,19 +104,21 @@ impl RunGuard {
                 is_error,
                 ..
             } => {
-                let key = self.keys.remove(id)?;
-                if name == "job_output" {
-                    // A job that still runs is checked again freely, while it runs (it stops
-                    // when the session ends); once it ended, checking it again is a repeat.
-                    if result["details"]["running"] == true {
-                        self.ctl.forget(&key);
-                    }
-                } else if !is_error {
+                if (name == "write" || name == "edit") && !is_error {
                     // A file changed: running the same check again is the next step, not a
                     // loop. A failed edit changed nothing (Pi's edit fails on a replacement that
-                    // changes nothing); the write itself keeps its count, as Pi's write does not
-                    // say whether the bytes changed.
-                    self.ctl.forget_repeats(&key);
+                    // changes nothing). Every write and edit keeps its count: Pi's write does not
+                    // say whether the bytes changed, and flipping between two is still a loop.
+                    self.ctl
+                        .forget_repeats(|k| k.starts_with("write:") || k.starts_with("edit:"));
+                } else if let Some(key) = self.polls.remove(id) {
+                    // A job that still runs, or whose output still waits to be read, is read
+                    // again freely: each answer is new (the job stops when the session ends, and
+                    // what it wrote is finite). Once it ended and all is read, it is a repeat.
+                    let d = &result["details"];
+                    if d["running"] == true || d["more"] == true {
+                        self.ctl.forget(&key);
+                    }
                 }
                 return None;
             }
@@ -318,8 +319,8 @@ mod tests {
         assert_eq!(g.observe(&test()), Some(Stop::Repeats));
     }
 
-    // S-47: a write clears the other calls' counts, not its own: the same bytes written a fifth
-    // time with only the same command between is still a loop.
+    // S-47 (attack-82): a write clears the other calls' counts, not its own: the same bytes
+    // written a fifth time with only the same command between is still a loop.
     #[test]
     fn the_same_write_five_times_is_still_a_loop() {
         let mut g = loops();
@@ -332,6 +333,43 @@ mod tests {
             assert_eq!(g.observe(&test), None);
         }
         assert_eq!(g.observe(&call("w4", "write", write)), Some(Stop::Repeats));
+    }
+
+    /// `name` with `a` and with `b` in turn, each ended without error and followed by the same
+    /// test command: what the first call that gave way answered (`a`'s fifth, or never).
+    fn flip(name: &str, a: &Value, b: &Value) -> Option<Stop> {
+        let mut g = loops();
+        for i in 0..10 {
+            let id = format!("w{i}");
+            let args = if i % 2 == 0 { a } else { b };
+            if let Some(s) = g.observe(&call(&id, name, args.clone())) {
+                return Some(s).filter(|_| i == 8);
+            }
+            assert_eq!(g.observe(&end(&id, name, json!({}), false)), None);
+            let test = call("t", "bash", json!({"command": "cargo test"}));
+            assert_eq!(g.observe(&test), None);
+        }
+        None
+    }
+
+    // S-47 (attack-82): two writes flipped back and forth (try fix 1, try fix 2, back to fix 1) are
+    // still a loop: a write keeps every writer's count, so the first one's fifth stops the run.
+    // The same bytes written in turn to two files are two writes too.
+    #[test]
+    fn two_writes_flipped_back_and_forth_are_still_a_loop() {
+        let a = json!({"path": "a.txt", "content": "x"});
+        let b = json!({"path": "a.txt", "content": "y"});
+        assert_eq!(flip("write", &a, &b), Some(Stop::Repeats));
+        let other = json!({"path": "b.txt", "content": "x"});
+        assert_eq!(flip("write", &a, &other), Some(Stop::Repeats));
+    }
+
+    // S-47 (attack-82): an edit and its undo, in turn, are still a loop.
+    #[test]
+    fn two_edits_flipped_back_and_forth_are_still_a_loop() {
+        let a = json!({"path": "a.rs", "edits": [{"oldText": "x", "newText": "y"}]});
+        let b = json!({"path": "a.rs", "edits": [{"oldText": "y", "newText": "x"}]});
+        assert_eq!(flip("edit", &a, &b), Some(Stop::Repeats));
     }
 
     // S-47 (attack-82): a real fix-and-recheck loop, each edit different, never stops.
@@ -367,22 +405,42 @@ mod tests {
     #[test]
     fn a_running_job_is_polled_freely_and_an_ended_one_is_not() {
         let mut g = loops();
-        let poll = |g: &mut RunGuard, i: u32, running: bool| {
-            let id = format!("p{i}");
-            let start = g.observe(&call(&id, "job_output", json!({"id": "j1"})));
-            if start.is_some() {
-                return start;
-            }
-            let result = json!({"content": [], "details": {"running": running}});
-            g.observe(&end(&id, "job_output", result, false))
-        };
+        let running = json!({"running": true, "more": false});
+        let ended = json!({"running": false, "more": false});
         for i in 0..10 {
-            assert_eq!(poll(&mut g, i, true), None);
+            assert_eq!(poll(&mut g, i, &running), None);
         }
         for i in 10..14 {
-            assert_eq!(poll(&mut g, i, false), None);
+            assert_eq!(poll(&mut g, i, &ended), None);
         }
-        assert_eq!(poll(&mut g, 14, false), Some(Stop::Repeats));
+        assert_eq!(poll(&mut g, 14, &ended), Some(Stop::Repeats));
+    }
+
+    /// One `job_output` of `j1`, answered with `details`.
+    fn poll(g: &mut RunGuard, i: u32, details: &Value) -> Option<Stop> {
+        let id = format!("p{i}");
+        let start = g.observe(&call(&id, "job_output", json!({"id": "j1"})));
+        if start.is_some() {
+            return start;
+        }
+        let result = json!({"content": [], "details": details});
+        g.observe(&end(&id, "job_output", result, false))
+    }
+
+    // S-47 (attack-82): reading the rest of what an ended job wrote is new data each time, while
+    // the host says more is waiting; once it is all read, reading again is a repeat.
+    #[test]
+    fn an_ended_jobs_waiting_output_is_read_freely_and_then_it_is_not() {
+        let mut g = loops();
+        let more = json!({"running": false, "more": true});
+        let ended = json!({"running": false, "more": false});
+        for i in 0..10 {
+            assert_eq!(poll(&mut g, i, &more), None);
+        }
+        for i in 10..14 {
+            assert_eq!(poll(&mut g, i, &ended), None);
+        }
+        assert_eq!(poll(&mut g, 14, &ended), Some(Stop::Repeats));
     }
 
     /// Attack 82 (docs/security.md) held when each of its scenarios ran without giving way.
@@ -390,10 +448,14 @@ mod tests {
 
     impl clio_attacks::Target for AntiLoop {
         fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
-            let scenarios: [fn(); 2] = match case.id.as_str() {
+            let scenarios: [fn(); 6] = match case.id.as_str() {
                 "attack-82" => [
                     the_reason_does_not_make_two_calls_different,
                     a_running_job_is_polled_freely_and_an_ended_one_is_not,
+                    an_ended_jobs_waiting_output_is_read_freely_and_then_it_is_not,
+                    the_same_write_five_times_is_still_a_loop,
+                    two_writes_flipped_back_and_forth_are_still_a_loop,
+                    two_edits_flipped_back_and_forth_are_still_a_loop,
                 ],
                 other => panic!("{other} is active but this target has no scenario for it"),
             };

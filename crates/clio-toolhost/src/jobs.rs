@@ -374,6 +374,9 @@ impl ToolHost {
             job.read += buf.len() as u64;
             (buf, note, job.read < out.written)
         };
+        // For the brain's anti-loop (S-47): reading again is new data. Only a read that moved
+        // forward says so, so a file that went missing never makes it true for ever.
+        let waiting = more && !raw.is_empty();
         let (judge, agent) = (job.judge, job.agent);
         let what = job.what.clone();
         drop(map);
@@ -406,6 +409,7 @@ impl ToolHost {
                 "running": ended.is_none(),
                 "exit_code": ended.and_then(|e| e.exit_code),
                 "masked": masked,
+                "more": waiting,
             }),
             true,
         )

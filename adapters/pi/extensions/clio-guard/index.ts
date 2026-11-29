@@ -839,12 +839,12 @@ export default function clioGuard(pi: ExtensionAPI) {
 	// run folder (capped) and cleans it; what it returns is outside data like a command's.
 	if (HOST) {
 		const ID = { type: "string", pattern: "^j[0-9]{1,9}$", description: "The job id bash gave (for example j1)." };
-		// `running` is for Clio's anti-loop (a job that still runs is checked again freely); the model reads only the text.
+		// `running` and `more` are for Clio's anti-loop (a job that still runs, or still has output waiting, is read again freely); the model reads only the text.
 		const job = (op: string) => async (id: string, params: Record<string, unknown>, signal?: AbortSignal) => {
 			const res = await host(op, { id: params?.id }, id, signal);
 			return {
 				content: [{ type: "text" as const, text: res.content }],
-				details: op === "job_output" ? { running: res.data?.running === true } : {},
+				details: op === "job_output" ? { running: res.data?.running === true, more: res.data?.more === true } : {},
 			};
 		};
 		register({

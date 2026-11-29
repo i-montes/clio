@@ -328,10 +328,10 @@ impl<C: Clock> Controller<C> {
         Ok(())
     }
 
-    /// Something changed (a file was written by `keep`): no other call before it repeats one
-    /// after it. `keep` itself still counts, so the same write again and again is still a loop.
-    pub fn forget_repeats(&mut self, keep: &str) {
-        self.state.action_counts.retain(|a, _| a == keep);
+    /// Something changed (a file was written): no call before it repeats one after it, but those
+    /// that `keep` names still count (the writes, so flipping between two is still a loop).
+    pub fn forget_repeats(&mut self, keep: impl Fn(&str) -> bool) {
+        self.state.action_counts.retain(|a, _| keep(a));
     }
 
     /// `action` counts from zero again (its answer showed something still moving).
