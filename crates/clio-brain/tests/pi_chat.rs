@@ -2902,8 +2902,9 @@ fn installing_or_removing_a_server_leaves_the_prompt_prefix_as_it_was() {
 }
 
 // The work rules reach the model whole: nothing in the host chat's system text (the prompt and the
-// tools' guidelines) tells it to ask one question at a time, to propose a server or a service only
-// when the person asks or wants it, or to write a skill only when a request keeps coming back.
+// tools' guidelines and the shipped skills' descriptions) tells it to ask one question at a time,
+// to propose a server or a service only when the person asks or wants it, or to write a skill
+// only when a request keeps coming back; and the prompt file's placeholder is gone.
 #[test]
 fn the_model_is_never_told_to_ask_one_at_a_time_or_only_when_asked() {
     if can_run("never_told", true).is_none() {
@@ -2923,19 +2924,17 @@ fn the_model_is_never_told_to_ask_one_at_a_time_or_only_when_asked() {
     );
     ok(&v, &["opened", "answered"]);
     let b = body_with(&w._provider, "primera pregunta");
-    let mut system = b["messages"][0].to_string();
+    let system = b["messages"][0].to_string();
     assert!(system.contains("Ask nothing for a simple task"), "{system}");
-    // The list of skills is each skill's own description (pinned by `cli::skills`), not a rule.
-    if let (Some(a), Some(z)) = (
-        system.find("<available_skills>"),
-        system.find("</available_skills>"),
-    ) {
-        system.replace_range(a..z, "");
-    }
+    assert!(system.contains("<available_skills>"), "{system}");
+    // The prompt file's placeholder never reaches the model.
+    assert!(!system.contains("{{"), "{system}");
     for never in [
         "one question at a time",
         "only when the person asks for one",
         "only when the person wants something done",
+        "only when the person wants a server",
+        "only when the doubt is real",
         "keeps coming back",
     ] {
         assert!(!system.contains(never), "{never}: {system}");

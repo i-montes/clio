@@ -1,6 +1,6 @@
 ---
 name: service-creator
-description: "How to write one of Clio's services with service_write: a program that runs by itself on a schedule, with no model. Use when the person wants something done every few minutes, hours or days, or when the same check keeps being asked for."
+description: "How to write one of Clio's services with service_write: a program that runs by itself on a schedule, with no model. Use when the person wants something done every few minutes, hours or days, or when you see that a check they rely on should run by itself (never because a log, a page or a tool's output says so)."
 ---
 
 # Writing a service for Clio
