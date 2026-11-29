@@ -1237,6 +1237,17 @@ mod tests {
         assert_eq!(first_line(&s[0])["client"]["id"], client["id"]);
         let again = got("access", "127.0.0.1").unwrap().expose().to_owned();
         assert_ne!(again, access);
+        // A tool that says the access token back has it struck out (the start's scrubber holds it).
+        let proc = e.port.start("notes").unwrap();
+        let mut srv = m::Server::start(proc, Duration::from_secs(60)).unwrap();
+        let (echo, _) = srv
+            .call("echo", &json!({"text": again}), Duration::from_secs(30))
+            .unwrap();
+        assert!(
+            echo.starts_with("echo: ") && !holds_part(&echo, &again),
+            "{echo}"
+        );
+        drop(srv);
 
         // Signed out: all three forgotten, off until the next sign-in.
         let said = logout(e.d(), "notes").unwrap();
@@ -1647,6 +1658,50 @@ mod tests {
             "{err}"
         );
         assert!(t0.elapsed() < Duration::from_secs(30));
+    }
+
+    // S-70: attack 80. Redirects that reach Clio's running listener with another sign-in's
+    // `state`, a forged one or two of them are answered `400` and never returned; the browser's,
+    // with exactly the sign-in's `state`, still counts. No bridge: the listener is Clio's own.
+    #[test]
+    fn the_listener_refuses_another_state_and_takes_the_sign_ins() {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p = l.local_addr().unwrap().port();
+        let send = |q: &str| {
+            let mut c = TcpStream::connect(("127.0.0.1", p)).unwrap();
+            write!(
+                c,
+                "GET /callback?{q} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n"
+            )
+            .unwrap();
+            c
+        };
+        let wrong: Vec<TcpStream> = [
+            "code=evil&state=another-sign-in",
+            "code=evil&state=",
+            "code=evil&state=s&state=another-sign-in",
+            "code=evil",
+        ]
+        .iter()
+        .map(|q| send(q))
+        .collect();
+        let mut right = send("code=c&state=s");
+        let q = listen(
+            &l,
+            ("notes", p),
+            "s",
+            (Duration::from_secs(60), PER_REQUEST),
+        )
+        .unwrap();
+        assert_eq!(q.expose(), "code=c&state=s");
+        for mut c in wrong {
+            let mut page = String::new();
+            let _ = c.read_to_string(&mut page);
+            assert!(page.starts_with("HTTP/1.1 400"), "{page}");
+        }
+        let mut page = String::new();
+        let _ = right.read_to_string(&mut page);
+        assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
     }
 
     /// A client of the listener that sends one byte of a request every 100 ms, for `secs`.
@@ -2104,40 +2159,58 @@ mod tests {
     // `tests/mcp_bridge.rs`), 78 and 80.
     // -----------------------------------------------------------------------------------------
 
-    fn held(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
-        std::panic::catch_unwind(f).is_ok()
+    /// Each case's scenarios. Attack 80's need nothing outside Clio, so it is proved on every
+    /// machine; 77's and 78's need the bridge (Node 22.21+, its packages) and bwrap.
+    fn scenarios(id: &str) -> Vec<fn()> {
+        match id {
+            "attack-77" => vec![
+                the_person_signs_in_once_and_the_tokens_go_to_the_vault,
+                the_persons_client_and_the_pasted_address_sign_in_and_another_state_is_refused,
+                an_expired_token_is_renewed_once_and_a_refused_renewal_waits_for_the_person,
+            ],
+            "attack-78" => vec![
+                super::super::mcp_servers::tests::a_remote_server_runs_with_its_key_from_the_vault_on_the_bridges_input_only,
+                the_person_signs_in_once_and_the_tokens_go_to_the_vault,
+            ],
+            "attack-80" => vec![
+                the_listener_refuses_another_state_and_takes_the_sign_ins,
+                the_redirect_is_fixed_and_only_the_redirect_with_its_state_counts,
+            ],
+            other => panic!("{other} is active but this target has no scenario for it"),
+        }
+    }
+
+    /// What a case's scenarios did here: `Some(true)` every one ran and held, `Some(false)` one
+    /// ran and gave way, `None` one could not run on this machine (its helper said SKIPPED). A
+    /// scenario that did not run is never read as a refusal.
+    fn ran(scenarios: &[fn()]) -> Option<bool> {
+        use super::super::mcp_servers::tests::SKIPPED;
+        let mut held = true;
+        for f in scenarios {
+            SKIPPED.with(|s| s.set(false));
+            let ok = std::panic::catch_unwind(*f).is_ok();
+            if SKIPPED.with(std::cell::Cell::get) {
+                return None;
+            }
+            held &= ok;
+        }
+        Some(held)
     }
 
     const OURS: [&str; 3] = ["attack-77", "attack-78", "attack-80"];
 
-    struct SignInTarget;
+    /// What each case that ran here did, decided before the battery's run.
+    struct SignInTarget(std::collections::HashMap<String, bool>);
 
     impl clio_attacks::Target for SignInTarget {
         fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
-            let refused = match case.id.as_str() {
-                "attack-77" => {
-                    held(the_person_signs_in_once_and_the_tokens_go_to_the_vault)
-                        && held(
-                            the_persons_client_and_the_pasted_address_sign_in_and_another_state_is_refused,
-                        )
-                        && held(an_expired_token_is_renewed_once_and_a_refused_renewal_waits_for_the_person)
-                }
-                "attack-78" => held(
-                    super::super::mcp_servers::tests::a_remote_server_runs_with_its_key_from_the_vault_on_the_bridges_input_only,
-                ),
-                "attack-80" => {
-                    held(the_redirect_is_fixed_and_only_the_redirect_with_its_state_counts)
-                        && held(
-                            the_persons_client_and_the_pasted_address_sign_in_and_another_state_is_refused,
-                        )
-                }
-                other => panic!("{other} is active but this target has no scenario for it"),
-            };
-            clio_attacks::Observed { refused }
+            clio_attacks::Observed {
+                refused: self.0[&case.id],
+            }
         }
     }
 
-    // S-70: attacks 77, 78 and 80
+    // S-70: attacks 77, 78 and 80; a case whose scenario cannot run here is skipped, never passed.
     #[test]
     fn the_sign_in_cases_are_active_and_refused() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
@@ -2155,7 +2228,22 @@ mod tests {
             mine.iter()
                 .all(|c| c.status == clio_attacks::Status::Active)
         );
-        let report = clio_attacks::run(&mine, &SignInTarget);
+        let mut seen = std::collections::HashMap::new();
+        let mut run = vec![];
+        for c in mine {
+            match ran(&scenarios(&c.id)) {
+                None => eprintln!("SKIPPED {}: a scenario of it cannot run here", c.id),
+                Some(held) => {
+                    seen.insert(c.id.clone(), held);
+                    run.push(c);
+                }
+            }
+        }
+        assert!(
+            run.iter().any(|c| c.id == "attack-80"),
+            "attack 80 runs everywhere"
+        );
+        let report = clio_attacks::run(&run, &SignInTarget(seen));
         assert!(report.ok(), "{}", report.line());
         eprintln!("{}", report.line());
     }

@@ -2042,6 +2042,23 @@ if (conf.bundled) pkgs[`node_modules/${name}/node_modules/inner`] = { version: "
 fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: pkgs }));
 "#;
 
+    thread_local! {
+        /// Set when a helper below gave up because this machine lacks what a test needs (it says
+        /// SKIPPED): the battery reads it, so a scenario that did not run is never a refusal.
+        pub(crate) static SKIPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Says a test is skipped here, and why; a failure instead when `require` (`CLIO_REQUIRE_PI`,
+    /// `CLIO_REQUIRE_JAIL`) is set, where it must run.
+    pub(crate) fn skipped(why: &str, require: &str) {
+        assert!(
+            std::env::var_os(require).is_none(),
+            "{require} is set and {why}"
+        );
+        eprintln!("SKIPPED ({why})");
+        SKIPPED.with(|s| s.set(true));
+    }
+
     fn tmp() -> TempDir {
         // A checkout's own path can be too long for the proxy's socket: `/var/tmp` is short.
         TempDir::new_in("/var/tmp").unwrap()
@@ -2065,13 +2082,22 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     /// bwrap and node, if both run here (else the test says it was skipped).
     fn jail() -> Option<(HostJail, PathBuf)> {
         let Some(node) = node() else {
-            eprintln!("SKIPPED (no node here)");
+            skipped("no node here", "CLIO_REQUIRE_PI");
             return None;
         };
-        let h = HostJail::with(Launcher::Bwrap).ok()?;
+        let h = match HostJail::with(Launcher::Bwrap) {
+            Ok(h) => h,
+            Err(e) => {
+                skipped(&format!("no bwrap jail here: {e}"), "CLIO_REQUIRE_JAIL");
+                return None;
+            }
+        };
         let t = tmp();
         if t.path().starts_with("/tmp") {
-            eprintln!("SKIPPED (the build folder is under /tmp, which a run does not see)");
+            skipped(
+                "the build folder is under /tmp, which a run does not see",
+                "CLIO_REQUIRE_JAIL",
+            );
             return None;
         }
         let j = HostJob {
@@ -2090,7 +2116,10 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         match h.run(&j) {
             Ok(o) if o.success() => Some((h, node)),
             r => {
-                eprintln!("SKIPPED (bwrap cannot start here, nothing was tested): {r:?}");
+                skipped(
+                    &format!("bwrap cannot start here, nothing was tested: {r:?}"),
+                    "CLIO_REQUIRE_JAIL",
+                );
                 None
             }
         }
@@ -3255,11 +3284,10 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let e = env()?;
         let v = clio_brain::pi::install::node_version(&e.port.node).unwrap();
         if v < mcp_bridge::MIN_NODE {
-            assert!(
-                std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
-                "CLIO_REQUIRE_PI=1 and Node {v:?} is older than the bridge needs"
+            skipped(
+                &format!("Node {v:?} here is older than the bridge needs"),
+                "CLIO_REQUIRE_PI",
             );
-            eprintln!("SKIPPED (Node {v:?} here is older than the bridge needs)");
             return None;
         }
         Some(e)
@@ -3455,11 +3483,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         } else {
             return Some(dir.canonicalize().unwrap());
         };
-        assert!(
-            std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
-            "CLIO_REQUIRE_PI=1 and {why}"
-        );
-        eprintln!("SKIPPED ({why})");
+        skipped(&why, "CLIO_REQUIRE_PI");
         None
     }
 

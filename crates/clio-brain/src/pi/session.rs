@@ -991,8 +991,9 @@ mod tests {
     // S-70: `clio-host@19` is `@18` with its two lines on MCP servers changed: a remote server is
     // proposed by its address (`url`, and `header`, `bearer` or `key_in_url` for a fixed key,
     // never the key), Clio never signs in for the person nor asks for or handles a token or a key
-    // (the person gives them with `/mcp login <name>`), and a server that `needs sign-in` or
-    // `needs its key` is said to the person once and left; nothing else changed.
+    // (the person gives them with `/mcp login <name>`), a remote server is on once it has its key
+    // or sign-in, and one whose call says it needs them is said to the person once and left;
+    // nothing else changed.
     #[test]
     fn the_host_prompt_only_changes_its_lines_on_mcp_servers() {
         let was = std::fs::read_to_string(format!(
@@ -1020,8 +1021,8 @@ mod tests {
             "`key_in_url`",
             "`/mcp login <name>`",
             "never sign in for the person",
-            "`needs sign-in`",
-            "`needs its key`",
+            "needs the person's sign-in or key",
+            "once it has its key or sign-in",
             "go on without it",
         ] {
             assert!(new.contains(want), "{want}");

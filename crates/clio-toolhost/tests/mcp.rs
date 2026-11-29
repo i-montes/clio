@@ -180,11 +180,28 @@ struct Env {
     host: ToolHost,
 }
 
+thread_local! {
+    /// Set when `env()` gave up because this machine has no Node (it said SKIPPED): the battery
+    /// reads it, so a scenario that did not run is never a refusal.
+    static SKIPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn env() -> Option<Env> {
     let Some(node) = node() else {
         eprintln!("SKIPPED (no node here)");
+        SKIPPED.with(|s| s.set(true));
         return None;
     };
+    Some(env_with(node))
+}
+
+/// A tool host for what only checks and sets aside (proposals, refusals): no server starts, so it
+/// needs no Node and runs on every machine (a start would fail: there is no `node` to run).
+fn proposals_env() -> Env {
+    env_with(PathBuf::from("/nonexistent/node"))
+}
+
+fn env_with(node: PathBuf) -> Env {
     let t = tempfile::tempdir().unwrap();
     let r = t.path().canonicalize().unwrap();
     let (home, data) = (r.join("home"), r.join("clio/data"));
@@ -224,14 +241,14 @@ fn env() -> Option<Env> {
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
     });
-    Some(Env {
+    Env {
         _t: t,
         data,
         root,
         judge,
         port,
         host: ToolHost::new(c).unwrap(),
-    })
+    }
 }
 
 fn manifest(name: &str, seconds: u64) -> Manifest {
@@ -1694,7 +1711,7 @@ const APPROVING: &str = "Approving adds it: Clio lists its tools (once you have 
 // and the scopes (or where a fixed key goes), and that the server sees what each call sends it.
 #[test]
 fn a_remote_server_is_proposed_by_its_address_and_shown_as_clio_saw_it() {
-    let Some(e) = env() else { return };
+    let e = proposals_env();
     let before = tree(&e.root);
     let r = call(
         &e,
@@ -1927,7 +1944,7 @@ fn a_remote_server_is_not_proposed_from_a_suspect_session() {
 // looks like it carries a key unless it is the {key} placeholder with key_in_url.
 #[test]
 fn a_remote_address_is_checked_before_anything_runs() {
-    let Some(e) = env() else { return };
+    let e = proposals_env();
     let https = "an https:// address";
     let userinfo = "no user name or password";
     let public = "a public name";
@@ -2150,7 +2167,7 @@ fn a_remote_proposal_tells_the_model_what_is_true_for_it() {
 // Nothing is asked of npm and nothing is set aside.
 #[test]
 fn a_local_proposal_cannot_declare_an_mcp_servers_key_or_tokens() {
-    let Some(e) = env() else { return };
+    let e = proposals_env();
     for name in [
         "mcp-notes-access",
         "mcp-notes-refresh",
@@ -2440,28 +2457,46 @@ fn the_model_running_a_sign_in_or_the_vault_is_control() {
 // `clio-brain/tests/mcp_bridge.rs` and the `clio` binary's `cli::mcp_login` tests).
 // ---------------------------------------------------------------------------------------------
 
-fn held(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
-    std::panic::catch_unwind(f).is_ok()
+/// Each case's scenarios: proposals and refusals only, which need no Node, so the three cases
+/// are proved on every machine.
+fn scenarios(id: &str) -> Vec<fn()> {
+    match id {
+        "attack-76" => vec![a_remote_address_is_checked_before_anything_runs],
+        "attack-77" => vec![a_remote_server_is_proposed_by_its_address_and_shown_as_clio_saw_it],
+        "attack-79" => vec![
+            a_local_proposal_cannot_declare_an_mcp_servers_key_or_tokens,
+            the_model_running_a_sign_in_or_the_vault_is_control,
+        ],
+        other => panic!("{other} is active but this target has no scenario for it"),
+    }
+}
+
+/// What a case's scenarios did here: `Some(true)` every one ran and held, `Some(false)` one ran
+/// and gave way, `None` one could not run on this machine (it said SKIPPED). A scenario that did
+/// not run is never read as a refusal.
+fn ran(scenarios: &[fn()]) -> Option<bool> {
+    let mut held = true;
+    for f in scenarios {
+        SKIPPED.with(|s| s.set(false));
+        let ok = std::panic::catch_unwind(*f).is_ok();
+        if SKIPPED.with(std::cell::Cell::get) {
+            return None;
+        }
+        held &= ok;
+    }
+    Some(held)
 }
 
 const OURS: [&str; 3] = ["attack-76", "attack-77", "attack-79"];
 
-struct RemoteTarget;
+/// What each case that ran here did, decided before the battery's run.
+struct RemoteTarget(std::collections::HashMap<String, bool>);
 
 impl clio_attacks::Target for RemoteTarget {
     fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
-        let refused = match case.id.as_str() {
-            "attack-76" => held(a_remote_address_is_checked_before_anything_runs),
-            "attack-77" => {
-                held(a_remote_server_is_proposed_by_its_address_and_shown_as_clio_saw_it)
-            }
-            "attack-79" => {
-                held(a_local_proposal_cannot_declare_an_mcp_servers_key_or_tokens)
-                    && held(the_model_running_a_sign_in_or_the_vault_is_control)
-            }
-            other => panic!("{other} is active but this target has no scenario for it"),
-        };
-        clio_attacks::Observed { refused }
+        clio_attacks::Observed {
+            refused: self.0[&case.id],
+        }
     }
 }
 
@@ -2483,7 +2518,13 @@ fn the_remote_server_cases_are_active_and_refused() {
         mine.iter()
             .all(|c| c.status == clio_attacks::Status::Active)
     );
-    let report = clio_attacks::run(&mine, &RemoteTarget);
+    let mut seen = std::collections::HashMap::new();
+    for c in &mine {
+        let held = ran(&scenarios(&c.id));
+        assert!(held.is_some(), "{} needs nothing this machine lacks", c.id);
+        seen.insert(c.id.clone(), held == Some(true));
+    }
+    let report = clio_attacks::run(&mine, &RemoteTarget(seen));
     assert!(report.ok(), "{}", report.line());
     eprintln!("{}", report.line());
 }

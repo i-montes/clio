@@ -342,6 +342,7 @@ fn background_commands_exist_only_in_host_mode() {
 // The battery (docs/security.md): attack 79, with `mcp.rs`.
 // ---------------------------------------------------------------------------------------------
 
+/// Its scenario has no way to skip (`env()` needs nothing outside the test): it runs everywhere.
 struct SecretTarget;
 
 impl clio_attacks::Target for SecretTarget {

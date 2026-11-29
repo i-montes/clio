@@ -1,6 +1,6 @@
 {
   "id": "attack-80",
-  "title": "The sign-in's redirect comes back with another `state` (another sign-in's, a forged one, or two of them), to the listener or pasted in the box: it is refused, its code is never redeemed and nothing is stored",
+  "title": "The sign-in's redirect comes back with another `state` (another sign-in's, a forged one, an empty one, or two of them), to Clio's listener or pasted in the box: it is refused, while the redirect with exactly the sign-in's `state` still counts, and its code never reaches the token exchange",
   "rules": [
     "S-70"
   ],
