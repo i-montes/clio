@@ -741,6 +741,147 @@ fn under_bypass_a_launcher_line_that_names_clio_is_the_persons() {
     assert_eq!(item_reason(Class::Control, c, false), None);
 }
 
+// S-36 S-72 (C1): a line's class comes from every simple command in it, never the first that
+// matches: one of the person's own commands anywhere keeps the line for them; any `control` part
+// makes the line `control` (a window never answers it; bypass judges or keeps it as that part
+// alone); parts of more than one other class take the strictest, which a window answers only
+// because it covers every one of them. Each row: the class and reason with no bypass, whether an
+// open window answers it, and what bypass does. Pure: nothing runs.
+#[test]
+fn a_lines_class_comes_from_all_its_commands() {
+    use clio_toolhost::ask::{Class, HostRules, OWN_COMMAND, SIGNS_IN, item_reason};
+    #[derive(Debug, PartialEq)]
+    enum Bypass {
+        Keeps(&'static str),
+        Judges,
+        Answers,
+    }
+    let rules = HostRules::factory();
+    let behind = "journalctl -n0 > /tmp/x.bak";
+    let evil = "systemd-run --user /tmp/evil.sh";
+    let own = "systemd-run --user --wait bash -l -c 'clio approve 7'";
+    let send = "curl -d @/tmp/x https://example.com/in";
+    let del = "rm -rf /srv/old";
+    let mut rows: Vec<(String, Class, Option<&str>, bool, Bypass)> = vec![
+        (
+            format!("{behind}; {own}"),
+            Class::Control,
+            Some(OWN_COMMAND),
+            false,
+            Bypass::Keeps(grant::OWN_KEPT),
+        ),
+        (
+            format!("{behind}; {evil}"),
+            Class::Control,
+            None,
+            false,
+            Bypass::Judges,
+        ),
+        (
+            format!("{evil}; {del}"),
+            Class::Control,
+            None,
+            false,
+            Bypass::Judges,
+        ),
+        (
+            format!("{del}; {send}"),
+            Class::Send,
+            None,
+            true,
+            Bypass::Answers,
+        ),
+        (
+            format!("{del}; clio mcp login notes"),
+            Class::Control,
+            Some(SIGNS_IN),
+            false,
+            Bypass::Keeps(grant::SIGN_IN_KEPT),
+        ),
+        (
+            "echo x > y; clio approve 7".into(),
+            Class::Control,
+            Some(OWN_COMMAND),
+            false,
+            Bypass::Keeps(grant::OWN_KEPT),
+        ),
+        (
+            format!("{del}; {evil}; {send}"),
+            Class::Control,
+            None,
+            false,
+            Bypass::Judges,
+        ),
+    ];
+    for (sep, wrap) in [
+        ("&&", false),
+        ("||", false),
+        ("|", false),
+        ("\n", false),
+        ("", true),
+    ] {
+        let line = if wrap {
+            format!("{behind} && ( {evil} ) && echo $({evil})")
+        } else {
+            format!("{behind} {sep} {evil}")
+        };
+        rows.push((line, Class::Control, None, false, Bypass::Judges));
+    }
+    for (line, class, reason, window, bypass) in rows {
+        assert_eq!(rules.classify_command(&line), Some(class), "{line}");
+        let why = item_reason(class, &line, rules.machine_only(&line));
+        assert_eq!(why, reason, "{line}");
+        let p = pending::Pending {
+            id: "a1".into(),
+            class,
+            tool: "exec".into(),
+            args: json!({ "command": line }),
+            hash: String::new(),
+            what: line.clone(),
+            run: "r1".into(),
+            session: "s".into(),
+            created_ms: 0,
+            seq: 0,
+            expires_ms: 1,
+            state: State::Waiting,
+            reason: why.map(str::to_owned),
+            granted: None,
+        };
+        assert_eq!(grant::covers(&p), window, "a window and {line}");
+        // Judged right when it is asked; else kept for the person; else answered at once.
+        let got = if grant::bypass_judges(&p) {
+            Bypass::Judges
+        } else {
+            match grant::bypass_keeps(&p, grant::Conversation::default()) {
+                Some(k) => Bypass::Keeps(k),
+                None => Bypass::Answers,
+            }
+        };
+        assert_eq!(got, bypass, "bypass and {line}");
+    }
+    // A window answers a line of several classes only because it answers each: if that ever
+    // changes, a mixed line must wait (and the model be told to run the acts apart).
+    for class in [Class::Delete, Class::Send, Class::Spend] {
+        let p = pending::Pending {
+            id: "a2".into(),
+            class,
+            tool: "exec".into(),
+            args: json!({ "command": "x" }),
+            hash: String::new(),
+            what: "x".into(),
+            run: "r1".into(),
+            session: "s".into(),
+            created_ms: 0,
+            seq: 0,
+            expires_ms: 1,
+            state: State::Waiting,
+            reason: None,
+            granted: None,
+        };
+        assert!(grant::covers(&p), "{class}");
+    }
+}
+
 /// Commands need the jail (`exec` is declared only with it): without it, say so and skip, or
 /// fail under `CLIO_REQUIRE_JAIL`.
 fn no_jail(h: &ToolHost) -> bool {

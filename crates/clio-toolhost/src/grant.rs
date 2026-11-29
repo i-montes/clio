@@ -220,7 +220,7 @@ pub const SIGN_IN_KEPT: &str = "it needs you by nature: a sign-in is never a com
 
 /// Why bypass leaves to the person a command that runs one of their own Clio commands, or a
 /// launcher line that names Clio (`ask::OWN_COMMAND`). Read by the person in the box and by the model after "leaves this to them".
-pub const OWN_KEPT: &str = "the person's own Clio commands (an answer to what waits, their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), and a line that starts code outside the jail and names Clio, are theirs alone, never the judge's: Clio uses her tools for what is hers to do";
+pub const OWN_KEPT: &str = "the person's own Clio commands (an answer to what waits, what writes their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), and a line that starts code outside the jail and names Clio, are theirs alone, never the judge's: Clio uses her tools for what is hers to do";
 
 /// Why bypass leaves to the person a change to their blocks asked from a conversation that read
 /// outside text: the blocks lead every session's instructions, so only the person writes them.
@@ -979,11 +979,11 @@ mod tests {
         );
         assert_eq!(
             OWN_KEPT,
-            "the person's own Clio commands (an answer to what waits, their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), and a line that starts code outside the jail and names Clio, are theirs alone, never the judge's: Clio uses her tools for what is hers to do"
+            "the person's own Clio commands (an answer to what waits, what writes their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), and a line that starts code outside the jail and names Clio, are theirs alone, never the judge's: Clio uses her tools for what is hers to do"
         );
         assert_eq!(
             crate::ask::OWN_COMMAND,
-            "it is one of the person's own Clio commands (an answer to what waits, their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), or a line that starts code outside the jail and names Clio: never a command of yours; use your tools for these (memory_block_edit, service_manage, mcp_manage, skill_manage, skill_add), and what is the person's waits for them"
+            "it is one of the person's own Clio commands (an answer to what waits, what writes their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), or a line that starts code outside the jail and names Clio: never a command of yours; use your tools for these (memory_block_edit, service_manage, mcp_manage, skill_manage, skill_add), and what is the person's waits for them"
         );
         for kept in [BLOCK_KEPT, OWN_KEPT] {
             let words: Vec<&str> = kept

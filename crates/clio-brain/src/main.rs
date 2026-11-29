@@ -450,7 +450,27 @@ mod tests {
                 &[],
             ),
             ("vault", include_str!("cli/vault.rs"), "pub fn run(", &[]),
-            ("memory", include_str!("cli/memory.rs"), "pub fn run(", &[]),
+            (
+                "memory",
+                include_str!("cli/memory.rs"),
+                "pub fn run(",
+                &[
+                    "help",
+                    "search",
+                    "list",
+                    "show",
+                    "identity",
+                    "review",
+                    "history",
+                    "context",
+                    "conflicts",
+                    "review-due",
+                    "timeline",
+                    "stats",
+                    "project",
+                    "projects",
+                ],
+            ),
         ];
         for (cmd, src, from, free) in levels {
             let subs = arms(src, from);
