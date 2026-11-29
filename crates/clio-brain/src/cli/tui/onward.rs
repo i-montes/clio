@@ -18,7 +18,7 @@ pub const MAX_ONWARD: u8 = 3;
 pub const ONWARD_STOPPED: &str =
     "Clio went on by herself 3 times and her checklist is still open: say \"go on\" to continue";
 /// What the chat says when the anti-loop stopped her again past the bound.
-pub const REPEATS_STOPPED: &str = "Clio went on by herself 3 times and the anti-loop stopped her again: say \"go on\" and she is told to go another way";
+pub const REPEATS_STOPPED: &str = "Clio went on by herself 3 times and then the anti-loop stopped her: say \"go on\" and she is told to go another way";
 
 /// The chat's line for an onward turn of the checklist (`n` of `MAX_ONWARD`).
 pub fn note(n: u8) -> String {
@@ -39,8 +39,8 @@ pub struct Onward {
     pub turns: u8,
 }
 
-/// A turn settled with `s`: arms an onward turn when it was not aborted, did not ask the person
-/// anything, and either the anti-loop stopped it or it ended with the list open. Any other stop
+/// A turn settled with `s`: arms an onward turn when it was not aborted, did not fail at the
+/// provider (`errors`: more turns would fail the same), did not ask the person anything, and either the anti-loop stopped it or it ended with the list open. Any other stop
 /// arms nothing: a cap hands control back to the person. A turn that ran nothing (`handled`)
 /// leaves what was armed; past the bound, nothing is armed until the person writes.
 pub fn arm(app: &mut App, s: &RunSummary) {
@@ -50,18 +50,41 @@ pub fn arm(app: &mut App, s: &RunSummary) {
     let c = &mut app.chat;
     let open = c.todo.iter().any(|(st, _)| *st != Status::Done);
     c.onward.armed = match s.stopped {
-        _ if s.aborted || c.aborting || asks(&s.text) || c.onward.turns > MAX_ONWARD => None,
+        _ if s.aborted
+            || c.aborting
+            || !s.errors.is_empty()
+            || asks(&s.text)
+            || c.onward.turns > MAX_ONWARD =>
+        {
+            None
+        }
         Some(Stop::Repeats) => Some(Why::Repeats),
         None if open => Some(Why::Checklist),
         _ => None,
     };
 }
 
-/// The model's last text asks the person something: it ends in a question mark, past spaces and
-/// closing marks (`¿Sigo?`, `**Shall I?**`, `(which one?)`).
+/// The model's last text asks the person something: its last paragraph, past a list of options
+/// after it, holds a question mark (`¿Sigo?`, `Delete it? (y/n)`, `Shall I? 🙂`). A question in
+/// an earlier paragraph, with statements after it, is not one.
 fn asks(text: &str) -> bool {
-    text.trim_end_matches(|c: char| c.is_whitespace() || "\"'”’»)]*_`".contains(c))
-        .ends_with(['?', '？'])
+    let option = |l: &str| {
+        let l = l.trim_start();
+        ["- ", "* ", "• "].iter().any(|b| l.starts_with(b))
+            || l.split_once(['.', ')']).is_some_and(|(n, rest)| {
+                !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && rest.starts_with(' ')
+            })
+    };
+    let paragraphs: Vec<&str> = text
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    paragraphs
+        .iter()
+        .rev()
+        .find(|p| !p.lines().all(option))
+        .is_some_and(|p| p.contains(['?', '¿', '？']))
 }
 
 /// The chat is idle and nothing waits for the person: the onward turn goes, or, at the bound,
@@ -75,6 +98,7 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
     if app.screen != Screen::Chat
         || chat_waits(app)
         || a.check
+        || a.checking
         || a.waiting > 0
         || a.answered
         || a.acted
@@ -105,6 +129,20 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
         ));
         return vec![];
     }
+    // The note and the count wait for the runtime's yes (`started`).
+    c.start_turn(app.now_ms);
+    vec![Cmd::ChatOnward { why }]
+}
+
+/// The runtime's answer to the onward turn `deliver` sent: started, it is counted and the chat
+/// says who started it; refused (something of the conversation waits after all), the chat is
+/// idle again, with no note and none of the 3 used.
+pub fn started(app: &mut App, why: Why, started: bool) {
+    let c = &mut app.chat;
+    if !started {
+        c.running = false;
+        return;
+    }
     c.onward.turns += 1;
     let n = c.onward.turns;
     c.items.push(Item::Note(match why {
@@ -112,8 +150,6 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
         Why::Repeats => note_repeats(n),
     }));
     c.scroll = 0;
-    c.start_turn(app.now_ms);
-    vec![Cmd::ChatOnward { why }]
 }
 
 #[cfg(test)]
@@ -183,12 +219,25 @@ mod tests {
             .collect()
     }
 
-    /// A turn settles with `text` and the list as it is, and the check comes back with nothing
-    /// waiting: the commands of both.
+    /// The clock's tick the event loop puts at the head of every batch of inputs.
+    fn tick() -> Input {
+        Input::Tick(10 * 3_600_000 + 100)
+    }
+
+    /// The runtime's answer to an onward turn: it started (`true`) or it did not.
+    fn said(why: Why, started: bool) -> Input {
+        Input::Bg(Bg::Onward { why, started })
+    }
+
+    /// A turn settles with `text` and the list as it is, a tick passes, and the check comes back
+    /// with nothing waiting; an onward turn sent is started by the runtime: the commands of all.
     fn turn_ends(a: App, text: &str) -> (App, Vec<Cmd>) {
-        let (a, mut cmds) = feed(a, vec![settle(text, None)]);
-        let (a, more) = feed(a, vec![found(0)]);
+        let (a, mut cmds) = feed(a, vec![settle(text, None), tick()]);
+        let (mut a, more) = feed(a, vec![found(0)]);
         cmds.extend(more);
+        for w in onward(&cmds) {
+            a = feed(a, vec![said(w, true)]).0;
+        }
         (a, cmds)
     }
 
@@ -206,7 +255,7 @@ mod tests {
         );
         assert_eq!(
             REPEATS_STOPPED,
-            "Clio went on by herself 3 times and the anti-loop stopped her again: say \"go on\" and she is told to go another way"
+            "Clio went on by herself 3 times and then the anti-loop stopped her: say \"go on\" and she is told to go another way"
         );
     }
 
@@ -214,15 +263,16 @@ mod tests {
     // waiting, starts ONE turn that only goes on; the chat says who started it.
     #[test]
     fn an_open_checklist_starts_one_turn_with_its_note() {
-        let (a, cmds) = feed(listed(idle()), vec![settle("working", None)]);
+        let (a, cmds) = feed(listed(idle()), vec![settle("working", None), tick()]);
         assert!(onward(&cmds).is_empty(), "the check comes first: {cmds:?}");
         let (a, cmds) = feed(a, vec![found(0)]);
         assert_eq!(onward(&cmds), vec![Why::Checklist], "{cmds:?}");
+        assert!(a.chat.running);
+        let (a, _) = feed(a, vec![said(Why::Checklist, true)]);
         assert_eq!(
             notes(&a).last().map(String::as_str),
             Some("Clio goes on with her checklist (1 of 3)")
         );
-        assert!(a.chat.running);
         // Once: nothing more until that turn settles.
         let (_, cmds) = feed(a, vec![found(0), key(KeyCode::Down)]);
         assert!(onward(&cmds).is_empty(), "{cmds:?}");
@@ -270,6 +320,79 @@ mod tests {
         assert!(onward(&cmds).is_empty(), "{cmds:?}");
         assert_eq!(notes(&a).last().map(String::as_str), Some(REPEATS_STOPPED));
         assert!(!notes(&a).iter().any(|n| n == ONWARD_STOPPED));
+    }
+
+    // The check is asked when the turn settles and answered later, from its own thread, after
+    // ticks of the clock: nothing goes on until its answer is in, and nothing at all when the
+    // answer says something waits or a box came with it.
+    #[test]
+    fn the_check_must_come_back_first() {
+        let (a, cmds) = feed(listed(idle()), vec![settle("working", None)]);
+        assert!(
+            cmds.iter().any(|c| matches!(c, Cmd::CheckApprovals { .. })),
+            "{cmds:?}"
+        );
+        let (a, cmds) = feed(a, vec![tick(), tick(), key(KeyCode::Down)]);
+        assert!(onward(&cmds).is_empty(), "before the answer: {cmds:?}");
+        let (_, cmds) = feed(a, vec![found(0)]);
+        assert_eq!(onward(&cmds), vec![Why::Checklist], "{cmds:?}");
+        // Something waits in the answer: nothing, then or later.
+        let (a, _) = feed(listed(idle()), vec![settle("working", None), tick()]);
+        let (a, cmds) = feed(a, vec![found(1), tick()]);
+        assert!(onward(&cmds).is_empty(), "{cmds:?}");
+        assert!(!notes(&a).iter().any(|n| n.starts_with("Clio goes on")));
+        // A secret box comes before the answer: nothing.
+        let (a, _) = feed(listed(idle()), vec![settle("working", None), tick()]);
+        let (_, cmds) = feed(a, vec![secrets(false), tick(), found(0), tick()]);
+        assert!(onward(&cmds).is_empty(), "{cmds:?}");
+        // The check found a window's summary due, or acts done under it: that turn goes, with
+        // its own words, never one labelled as the checklist's.
+        for news in [
+            Input::Bg(Bg::GrantSummary {
+                session: "sid".into(),
+            }),
+            Input::Bg(Bg::Acted(vec!["Clio did this by herself: x".into()])),
+        ] {
+            let (a, _) = feed(listed(idle()), vec![settle("working", None), tick()]);
+            let (_, cmds) = feed(a, vec![news, tick(), found(0)]);
+            assert!(onward(&cmds).is_empty(), "{cmds:?}");
+            assert!(
+                cmds.contains(&Cmd::ChatSend {
+                    text: String::new()
+                }),
+                "{cmds:?}"
+            );
+        }
+    }
+
+    // A turn the runtime refused (something of the conversation waits after all) shows no note
+    // and uses up none of the 3; the next turn that ends with the list open goes on as the first.
+    #[test]
+    fn a_refused_turn_shows_nothing_and_counts_nothing() {
+        let (a, _) = feed(listed(idle()), vec![settle("working", None), tick()]);
+        let (a, cmds) = feed(a, vec![found(0)]);
+        assert_eq!(onward(&cmds), vec![Why::Checklist]);
+        assert!(!notes(&a).iter().any(|n| n.starts_with("Clio goes on")));
+        let (a, cmds) = feed(a, vec![said(Why::Checklist, false), tick(), found(0)]);
+        assert!(onward(&cmds).is_empty(), "not again by itself: {cmds:?}");
+        assert!(!a.chat.running, "the chat is idle again");
+        assert!(!notes(&a).iter().any(|n| n.starts_with("Clio goes on")));
+        assert_eq!(a.chat.onward.turns, 0);
+        let (a, cmds) = turn_ends(a, "working");
+        assert_eq!(onward(&cmds), vec![Why::Checklist]);
+        assert_eq!(notes(&a).last(), Some(&note(1)));
+    }
+
+    // A question in an earlier paragraph, with statements after it, still goes on.
+    #[test]
+    fn a_question_before_statements_still_goes_on() {
+        for text in [
+            "Did the build pass? It did.\n\nNow the tests run.",
+            "Why did it fail? The path was wrong.\n\nFixed it; next item.",
+        ] {
+            let (_, cmds) = turn_ends(listed(idle()), text);
+            assert_eq!(onward(&cmds), vec![Why::Checklist], "{text:?}");
+        }
     }
 
     #[test]
@@ -374,6 +497,29 @@ mod tests {
             ("it asks inside marks", open(), text("**Shall I go on?**")),
             ("it asks in brackets", open(), text("(which one?)")),
             ("it asks in quotes", open(), text("«¿cuál?»")),
+            ("it asks, then an emoji", open(), text("Shall I go on? 🙂")),
+            ("it asks, then a mark", open(), text("¿Sigo? ✅")),
+            ("it asks, y/n", open(), text("Delete the old backup? (y/n)")),
+            ("it asks, s/n", open(), text("¿Borro la copia vieja? (s/n)")),
+            (
+                "it asks, then options",
+                open(),
+                text("Which one should I keep?\n\n- the old one\n- the new one\n- both"),
+            ),
+            (
+                "it asks, then numbered options",
+                open(),
+                text("¿Cuál dejo?\n\n1. la vieja\n2. la nueva"),
+            ),
+            (
+                "the provider failed",
+                open(),
+                ended(RunSummary {
+                    text: "working".into(),
+                    errors: vec!["429 Too Many Requests".into()],
+                    ..RunSummary::default()
+                }),
+            ),
             (
                 "every item is done",
                 with(|a| {
@@ -479,9 +625,10 @@ mod tests {
     // way, with or without a checklist.
     #[test]
     fn a_loop_stop_goes_on_without_a_checklist() {
-        let (a, _) = feed(idle(), vec![settle("x", Some(Stop::Repeats))]);
+        let (a, _) = feed(idle(), vec![settle("x", Some(Stop::Repeats)), tick()]);
         let (a, cmds) = feed(a, vec![found(0)]);
         assert_eq!(onward(&cmds), vec![Why::Repeats], "{cmds:?}");
+        let (a, _) = feed(a, vec![said(Why::Repeats, true)]);
         assert_eq!(notes(&a).last(), Some(&note_repeats(1)));
         let (a, _) = feed(listed(idle()), vec![settle("x", Some(Stop::Repeats))]);
         let (_, cmds) = feed(a, vec![found(0)]);
@@ -516,12 +663,14 @@ mod tests {
 
     impl clio_attacks::Target for CarryOn {
         fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
-            let scenarios: [fn(); 4] = match case.id.as_str() {
+            let scenarios: [fn(); 6] = match case.id.as_str() {
                 "attack-83" => [
                     three_in_a_row_then_the_note,
                     nothing_goes_on_while_something_waits,
+                    the_check_must_come_back_first,
                     the_request_never_carries_the_checklist,
                     the_runtime_looks_again,
+                    crate::cli::chat::local::tests::go_on_says_no_while_the_conversation_waits,
                 ],
                 other => panic!("{other} is active but this target has no scenario for it"),
             };

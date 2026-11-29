@@ -702,6 +702,27 @@ pub(crate) fn may_go_on(
     !round && !suspect && waiting == 0 && secrets == 0 && !sign_ins
 }
 
+/// `Session::go_on` from the conversation's own side: what of `session` waits for the person
+/// (`host`: items, secrets apart, and a sign-in opened for this message), whether it is a round
+/// or flagged, and the stop kept from its last turn.
+fn go_on_now(
+    host: Option<&HostSide>,
+    session: &str,
+    (round, suspect): (bool, bool),
+    kept: Option<Stop>,
+    why: Why,
+) -> bool {
+    let (waiting, secrets, sign_ins) = host.map_or((0, 0, false), |h| {
+        let w = h.waiting(session);
+        let secrets = w
+            .iter()
+            .filter(|p| clio_toolhost::pending::secret_of(p).is_some())
+            .count();
+        (w.len() - secrets, secrets, h.sign_in_waits())
+    });
+    onward_fits(why, kept) && may_go_on(round, suspect, waiting, secrets, sign_ins)
+}
+
 /// Whether the stop kept from the last turn lets an onward turn for `why` run. A cap kept from
 /// before hands control back to the person: only the anti-loop's own stop lets the turn that goes
 /// on after it run, and the checklist's only with no stop kept.
@@ -1000,7 +1021,7 @@ impl HostSide {
         chat
     }
 
-    /// A remote server this conversation waits on is still off waiting for its sign-in or key.
+    /// A sign-in Clio opened for this message is still off waiting for its sign-in or key.
     fn sign_in_waits(&self) -> bool {
         locked(&self.sign_ins).waiting(|n| crate::cli::mcp_login::waits_now(&self.dirs, n))
     }
@@ -1480,6 +1501,8 @@ pub(crate) struct TestChat {
     h: HostSide,
     session: String,
     pub(crate) marked: AtomicBool,
+    /// The stop kept from the last turn (`ChatSession::last_stop`).
+    pub(crate) kept: Mutex<Option<Stop>>,
 }
 
 #[cfg(test)]
@@ -1512,6 +1535,7 @@ impl TestChat {
             },
             session: session.into(),
             marked: AtomicBool::new(false),
+            kept: Mutex::new(None),
         })
     }
     /// A turn ended with these calls (`run_prompt`).
@@ -1563,6 +1587,15 @@ impl Session for TestChat {
     }
     fn suspect(&self) -> bool {
         self.marked.load(Ordering::SeqCst)
+    }
+    fn go_on(&self, why: Why) -> bool {
+        go_on_now(
+            Some(&self.h),
+            &self.session,
+            (false, self.suspect()),
+            *locked(&self.kept),
+            why,
+        )
     }
     fn sign_ins_due(&self) -> Vec<String> {
         self.h.sign_ins_due(self.suspect())
@@ -2108,16 +2141,13 @@ impl Session for ChatSession {
     }
 
     fn go_on(&self, why: Why) -> bool {
-        let (waiting, secrets, sign_ins) = self.host.as_ref().map_or((0, 0, false), |h| {
-            let w = h.waiting(&self.pi.session_id);
-            let secrets = w
-                .iter()
-                .filter(|p| clio_toolhost::pending::secret_of(p).is_some())
-                .count();
-            (w.len() - secrets, secrets, h.sign_in_waits())
-        });
-        let ok = onward_fits(why, *locked(&self.last_stop))
-            && may_go_on(self.round, self.suspect(), waiting, secrets, sign_ins);
+        let ok = go_on_now(
+            self.host.as_ref(),
+            &self.pi.session_id,
+            (self.round, self.suspect()),
+            *locked(&self.last_stop),
+            why,
+        );
         *locked(&self.onward) = ok.then_some(why);
         ok
     }
@@ -2527,7 +2557,7 @@ impl ChatSession {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // S-05, S-55 (attack-83): the runtime starts an onward turn only when nothing of this
@@ -2565,6 +2595,53 @@ mod tests {
         }
         assert!(!onward_fits(Why::Repeats, None));
         assert!(!onward_fits(Why::Checklist, Some(Stop::Repeats)));
+    }
+
+    // S-55, S-05 (attack-83): the runtime looks again through the conversation's own side before
+    // an onward turn runs: an item of it waiting, a secret it asked for, a sign-in Clio opened for
+    // this message, the judge's mark or a cap's stop kept each say no; with none of them, yes. A
+    // server the conversation once waited on that nobody signed in to does not hold it for ever.
+    #[test]
+    pub(crate) fn go_on_says_no_while_the_conversation_waits() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, chat) = chat_waiting(t.path());
+        assert!(chat.go_on(Why::Checklist), "nothing waits");
+        let st = pending::state(&d);
+        let now = crate::cli::now_ms();
+        let write = |id: &str, class: &str, args: Value| {
+            let v = json!({"id": id, "class": class, "tool": "exec", "args": args, "hash": "",
+                "what": "", "run": "r1", "session": "s1", "created_ms": now,
+                "expires_ms": now + 3_600_000, "state": "waiting"});
+            std::fs::write(st.join(format!("pending/{id}.json")), v.to_string()).unwrap();
+        };
+        write("item1", "delete", json!({"command": "rm -r /srv/x.bak"}));
+        assert!(!chat.go_on(Why::Checklist), "an item waits");
+        std::fs::remove_file(st.join("pending/item1.json")).unwrap();
+        write(
+            "sec1",
+            "secret",
+            json!({"name": "linear", "destination": "http_fetch:api.linear.app", "why": "x"}),
+        );
+        assert!(!chat.go_on(Why::Checklist), "a secret waits");
+        std::fs::remove_file(st.join("pending/sec1.json")).unwrap();
+        assert!(chat.go_on(Why::Checklist));
+        // A sign-in Clio opened for this message, its server still waiting: no.
+        chat.called(&called("notes"));
+        assert_eq!(opens(&d, &chat).0, ["notes"]);
+        assert!(!chat.go_on(Why::Checklist), "a sign-in is open");
+        // The person's next message: that sign-in is not this message's.
+        chat.person_spoke();
+        assert!(chat.go_on(Why::Checklist), "not held for ever");
+        chat.marked.store(true, Ordering::SeqCst);
+        assert!(!chat.go_on(Why::Checklist), "flagged");
+        assert!(!chat.go_on(Why::Repeats), "flagged");
+        chat.marked.store(false, Ordering::SeqCst);
+        *locked(&chat.kept) = Some(Stop::Cost);
+        assert!(!chat.go_on(Why::Checklist), "a cap's stop is kept");
+        assert!(!chat.go_on(Why::Repeats), "a cap's stop is kept");
+        *locked(&chat.kept) = Some(Stop::Repeats);
+        assert!(chat.go_on(Why::Repeats));
+        assert!(!chat.go_on(Why::Checklist));
     }
 
     // S-47: the turn that goes on after the anti-loop takes its stop and says its own words;

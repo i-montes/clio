@@ -464,9 +464,10 @@ impl SignIns {
         }
     }
 
-    /// One the conversation waits on still `waits` (its sign-in or key): nothing goes on by itself.
+    /// A sign-in Clio opened for this message of the person's still `waits` (its sign-in or key):
+    /// nothing goes on by itself meanwhile.
     pub fn waiting(&self, waits: impl Fn(&str) -> bool) -> bool {
-        self.waits.iter().any(|n| waits(n))
+        self.opened.iter().any(|n| waits(n))
     }
 
     /// The person wrote: a new message, in which Clio may open again what she opened before.

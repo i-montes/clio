@@ -382,6 +382,12 @@ pub enum Bg {
         session: String,
         result: Result<Box<crate::cli::chat::Reviewed>, String>,
     },
+    /// What the runtime said to an onward turn (`Cmd::ChatOnward`): it started, or it did not
+    /// (something of the conversation waits for the person).
+    Onward {
+        why: crate::cli::chat::Why,
+        started: bool,
+    },
     /// The run ended; `refresh` is Pi's own totals if it could still give them.
     ChatSettled {
         result: Result<clio_brain::pi::rpc::RunSummary, String>,
@@ -1731,6 +1737,10 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         }
         Bg::Reviewed { session, result } => {
             super::review::ended(app, &session, result);
+            vec![]
+        }
+        Bg::Onward { why, started } => {
+            super::onward::started(app, why, started);
             vec![]
         }
         Bg::ChatSettled { result, refresh } => {

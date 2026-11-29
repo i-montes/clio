@@ -2055,7 +2055,8 @@ mod tests {
                 if rel.contains("tests") {
                     continue;
                 }
-                let code = text.split("\nmod tests {").next().unwrap_or("");
+                // `mod tests {`, `pub(crate) mod tests {`: the tests start there.
+                let code = text.split("mod tests {").next().unwrap_or("");
                 for needle in [
                     "grant::bypass_on(",
                     "pending::bypass_on(",
@@ -2339,7 +2340,8 @@ mod tests {
                 if rel.contains("tests") {
                     continue;
                 }
-                let code = text.split("\nmod tests {").next().unwrap_or("");
+                // `mod tests {`, `pub(crate) mod tests {`: the tests start there.
+                let code = text.split("mod tests {").next().unwrap_or("");
                 for (i, _) in code.match_indices("grant::open(") {
                     opens.push((rel.clone(), i));
                 }

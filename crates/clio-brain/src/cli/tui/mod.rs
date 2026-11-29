@@ -1572,17 +1572,11 @@ impl Ctx {
             }
             // The runtime looks again (a few files): a turn with no words of the person, or none.
             Cmd::ChatOnward { why } => {
-                if self.current_chat().is_some_and(|s| s.go_on(why)) {
+                let started = self.current_chat().is_some_and(|s| s.go_on(why));
+                self.send(Bg::Onward { why, started });
+                if started {
                     self.exec(Cmd::ChatSend {
                         text: String::new(),
-                    });
-                } else {
-                    self.send(Bg::ChatSettled {
-                        result: Ok(clio_brain::pi::rpc::RunSummary {
-                            handled: true,
-                            ..Default::default()
-                        }),
-                        refresh: None,
                     });
                 }
             }

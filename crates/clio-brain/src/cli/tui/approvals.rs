@@ -19,6 +19,9 @@ use super::chat::Item;
 pub struct Approvals {
     /// What waits is looked at once the chat is idle: it opened, a turn ended, a draft waits.
     pub check: bool,
+    /// A check was asked (`Cmd::CheckApprovals`) and its answer (`Bg::Approvals`) is not in yet:
+    /// what it finds (boxes, the window, the mark) arrives from its own thread until then.
+    pub checking: bool,
     /// What waits for the person in this session, as of the last check, less what was answered
     /// since: the status line.
     pub waiting: usize,
@@ -122,6 +125,7 @@ pub fn check(app: &mut App) -> Vec<Cmd> {
     }
     let a = &mut app.chat.approvals;
     a.check = false;
+    a.checking = true;
     a.last_ms = Some(app.now_ms);
     if ended {
         a.grant_ends = None;
@@ -135,6 +139,7 @@ pub fn check(app: &mut App) -> Vec<Cmd> {
 pub fn checked(app: &mut App, session: &str, waiting: usize) {
     if session == app.chat.session_id {
         app.chat.approvals.waiting = waiting;
+        app.chat.approvals.checking = false;
     }
 }
 

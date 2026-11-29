@@ -341,10 +341,11 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
   another way to the same goal, within the task and its rules; if none is left, say in one line
   what is blocked. Do not start anything the person did not ask for." It takes the kept stop, so
   the person's next message does not tell it again. Its chat line is "Clio goes on another way
-  after the anti-loop ({n} of 3)", and at the bound "Clio went on by herself 3 times and the
-  anti-loop stopped her again: say \"go on\" and she is told to go another way". The person's line
+  after the anti-loop ({n} of 3)", and at the bound "Clio went on by herself 3 times and then
+  the anti-loop stopped her: say \"go on\" and she is told to go another way". The person's line
   for the anti-loop now reads "the same call again and again with nothing changed between (the
   anti-loop): Clio tells the model to take another way, by herself when she may go on alone, else
   when you say \"go on\"". The runtime also refuses an onward turn while a cap's stop is kept (a cap
-  hands control back), and a turn whose last text ends in a question mark past spaces and closing
-  marks arms nothing.
+  hands control back). A turn whose last paragraph (past a list of options) holds a question mark,
+  or that failed at the provider, arms nothing. The chat sends the turn only once the check after
+  the turn has answered, and shows its line and counts it only once the runtime said yes.
