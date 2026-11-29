@@ -53,6 +53,10 @@ struct Env {
     _t: TempDir,
     r: PathBuf,
     state: PathBuf,
+    /// Clio's runtime folder (the tool hosts' sockets): short, in the system's temporary folder,
+    /// as a socket's path must be (under the build folder it would not fit in a deep checkout).
+    _rt: TempDir,
+    runtime: PathBuf,
 }
 
 /// A folder outside `/tmp` when the build's own is (a reader's commands have a `/tmp` of their
@@ -60,13 +64,18 @@ struct Env {
 fn env() -> Env {
     let t = tempfile::TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let r = t.path().canonicalize().unwrap();
-    for d in ["home", "clio/data", "clio/runtime/th-1", "outside"] {
+    for d in ["home", "clio/data", "outside"] {
         std::fs::create_dir_all(r.join(d)).unwrap();
     }
+    let rt = tempfile::tempdir().unwrap();
+    let runtime = rt.path().canonicalize().unwrap();
+    std::fs::create_dir_all(runtime.join("th-1")).unwrap();
     Env {
         state: r.join("clio/data/host"),
         r,
         _t: t,
+        _rt: rt,
+        runtime,
     }
 }
 
@@ -90,7 +99,7 @@ fn host(e: &Env, child: Option<Child>, jail: JailMode) -> ToolHost {
         home,
         state: data.join("host"),
         // Clio's folders: its data and its runtime folder (the tool hosts' sockets).
-        control: vec![data, e.r.join("clio/runtime")],
+        control: vec![data, e.runtime.clone()],
         rules: HostRules::factory(),
         run: id,
         // The launcher `clio toolhost` gives it (`--child`, or a chat's); `Off` runs nothing.
@@ -249,7 +258,7 @@ fn a_writers_commands_cannot_reach_the_parents_socket_bypass_pending_or_journal(
     if !jailed(&h) {
         return;
     }
-    let sock = e.r.join("clio/runtime/th-1/toolhost.sock");
+    let sock = e.runtime.join("th-1/toolhost.sock");
     let _listening = std::os::unix::net::UnixListener::bind(&sock).unwrap();
     grant::bypass_on(&e.state).unwrap();
     // A pending item, and a change in the run's journal.
