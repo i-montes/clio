@@ -131,10 +131,11 @@ fn key_from(env: Option<String>, dirs: &Dirs, c: &Connector) -> Res<Secret> {
 fn call(args: &[String], stdin: Option<&str>) -> Res<()> {
     let bin = vault_bin()?;
     let mut c = Command::new(&bin);
+    // Without a value it reads nothing (status, list, revoke): never the terminal.
     c.args(args).stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
-        Stdio::inherit()
+        Stdio::null()
     });
     let mut child = c.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
     if let (Some(text), Some(mut si)) = (stdin, child.stdin.take()) {
@@ -366,6 +367,7 @@ pub fn stop_server(dirs: &Dirs) -> Res<bool> {
     };
     let _ = Command::new("kill")
         .arg(pid.to_string())
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -619,6 +621,82 @@ mod tests {
             data,
             runtime: Some(root.join("run/clio")),
             home: root.to_path_buf(),
+        }
+    }
+
+    // No child of clio inherits its input (a terminal): `clio-vault status` (which reads nothing)
+    // and the `kill` that stops the server get /dev/null. Fakes stand in for both (a `clio-vault`
+    // in CLIO_VAULT_BIN, a `kill` first on the PATH, each writing where its input is), and a
+    // `sleep` copied as `clio-vault` is the server. The test runs again as a child of itself whose
+    // input is a pipe, so that an inherited input would show as that pipe.
+    #[test]
+    fn the_vaults_commands_do_not_inherit_the_input() {
+        let Some(sleep) = clio_brain::pi::install::find_in_path("sleep", "/usr/bin:/bin") else {
+            eprintln!("SKIPPED (no sleep in /usr/bin or /bin; nothing was tested)");
+            return;
+        };
+        let fake = |p: &Path, then: &str| {
+            let marker = p.with_extension("stdin");
+            let body = format!(
+                "#!/bin/sh\nreadlink /proc/self/fd/0 > '{}'\n{then}\n",
+                marker.display()
+            );
+            std::fs::write(p, body).unwrap();
+            std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            marker
+        };
+        if let Some(root) = std::env::var_os("CLIO_STDIN_ROOT") {
+            let root = Path::new(&root);
+            let dirs = dirs_in(root);
+            call(&["status".into()], None).unwrap();
+            let server = root.join("clio-vault");
+            std::fs::copy(&sleep, &server).unwrap();
+            let mut child = Command::new(&server)
+                .arg("30")
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap();
+            std::fs::create_dir_all(dirs.runtime.as_ref().unwrap()).unwrap();
+            let pid = child.id();
+            // Reaped as soon as it is killed: `stop_server` waits until it is gone.
+            let reaper = std::thread::spawn(move || child.wait());
+            std::fs::write(paths(&dirs).unwrap().pid, pid.to_string()).unwrap();
+            assert!(stop_server(&dirs).unwrap());
+            let _ = reaper.join();
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let vault = fake(&t.path().join("fake-vault"), "exit 0");
+        let kill = fake(&bin.join("kill"), "exec /bin/kill \"$@\"");
+        let name = module_path!().split_once("::").unwrap().1;
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let o = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{name}::the_vaults_commands_do_not_inherit_the_input"),
+            ])
+            .env("CLIO_STDIN_ROOT", t.path())
+            .env("CLIO_VAULT_BIN", t.path().join("fake-vault"))
+            .env("PATH", path)
+            .stdin(Stdio::piped())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && said.contains("1 passed"), "{said}");
+        for m in [vault, kill] {
+            assert_eq!(
+                std::fs::read_to_string(&m).unwrap().trim(),
+                "/dev/null",
+                "{}",
+                m.display()
+            );
         }
     }
 

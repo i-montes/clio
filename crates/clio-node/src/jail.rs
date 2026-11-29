@@ -205,6 +205,7 @@ impl Reaper<'_> {
             let _ = Command::new(k)
                 .args(["-KILL", "--"])
                 .arg(format!("-{}", self.child.id()))
+                .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
@@ -602,6 +603,66 @@ impl Drop for ScratchDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // No child of clio inherits its input, which in the chat is the person's terminal: the group
+    // kill of a command that ran out of time gets /dev/null. The test runs again as a child of
+    // itself whose input is a pipe, so that an inherited input would show as that pipe.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_kill_of_a_command_out_of_time_does_not_inherit_the_input() {
+        let Some(real) = find_in_trusted("kill") else {
+            eprintln!("SKIPPED (no kill in the system folders; nothing was tested)");
+            return;
+        };
+        if let Some(marker) = std::env::var_os("CLIO_STDIN_MARKER") {
+            let marker = PathBuf::from(marker);
+            let kill = marker.with_file_name("kill");
+            std::fs::write(
+                &kill,
+                format!(
+                    "#!/bin/sh\nreadlink /proc/self/fd/0 > '{}'\nexec '{}' \"$@\"\n",
+                    marker.display(),
+                    real.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&kill, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "sleep 30"]);
+            let o = run_command(
+                cmd,
+                Some(Duration::from_millis(300)),
+                1024,
+                Some(&kill),
+                None,
+                &|| false,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(o.timed_out, "{o:?}");
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let marker = t.path().join("stdin");
+        let name = module_path!().split_once("::").unwrap().1;
+        let o = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{name}::the_kill_of_a_command_out_of_time_does_not_inherit_the_input"),
+            ])
+            .env("CLIO_STDIN_MARKER", &marker)
+            .stdin(Stdio::piped())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && said.contains("1 passed"), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap().trim(),
+            "/dev/null"
+        );
+    }
 
     #[test]
     fn versions_parse() {
