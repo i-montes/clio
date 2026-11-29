@@ -65,8 +65,9 @@ pub fn arm(app: &mut App, s: &RunSummary) {
 }
 
 /// The model's last text asks the person something: the last paragraph of its prose (`prose`),
-/// past a list of options after it, holds a question mark (`¿Sigo?`, `Delete it? (y/n)`,
-/// `Shall I? 🙂`). A question in an earlier paragraph, with statements after it, is not one.
+/// past a list of options after it, holds a question mark that ends no word or address in the
+/// middle (`¿Sigo?`, `Delete old_backup?`, `Open https://example.com/docs?`, `Really?!?`). A
+/// question in an earlier paragraph, with statements after it, is not one. It errs toward asking.
 fn asks(text: &str) -> bool {
     let text = prose(text);
     let option = |l: &str| {
@@ -75,6 +76,18 @@ fn asks(text: &str) -> bool {
             || l.split_once(['.', ')']).is_some_and(|(n, rest)| {
                 !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && rest.starts_with(' ')
             })
+    };
+    // A `?` followed by what goes on with a word or an address (`a?q=1`) asks nothing.
+    let goes_on = |c: char| c.is_alphanumeric() || "=&/_-%#+~@".contains(c);
+    let question = |p: &str| {
+        let mut chars = p.chars().peekable();
+        while let Some(c) = chars.next() {
+            let ends = chars.peek().is_none_or(|n| !goes_on(*n));
+            if c == '¿' || (matches!(c, '?' | '？') && ends) {
+                return true;
+            }
+        }
+        false
     };
     let paragraphs: Vec<&str> = text
         .split("\n\n")
@@ -85,32 +98,37 @@ fn asks(text: &str) -> bool {
         .iter()
         .rev()
         .find(|p| !p.lines().all(option))
-        .is_some_and(|p| p.contains(['?', '¿', '？']))
+        .is_some_and(|p| question(p))
 }
 
-/// The model's text with only its prose: no fenced code block, no inline code, and no word that
-/// is an address or an identifier (`https://example.com/a?q=1`, `is_ok?`), whose `?` asks nothing.
+/// The model's text with only its prose: no fenced code block and no inline code. A fence or a
+/// backtick that is never closed leaves the rest as prose.
 fn prose(text: &str) -> String {
-    let code_word = |w: &str| {
-        let core = w.trim_matches(|c: char| "\"'«»“”‘’()<>[]{},.;:!*_~".contains(c));
-        let body = core.trim_end_matches(['?', '？']);
-        core.contains("://")
-            || body.contains(['?', '？'])
-            || (body.len() < core.len() && (body.contains('_') || body.contains("::")))
-    };
-    // Between ``` fences is code, and between backticks in the rest.
-    let outside: String = text
-        .split("```")
-        .step_by(2)
-        .flat_map(|p| p.split('`').step_by(2))
-        .collect();
-    outside
-        .lines()
+    let mut out = String::new();
+    let mut rest = text;
+    // Fenced blocks: from a ``` to the next one.
+    while let Some(i) = rest.find("```") {
+        let Some(j) = rest[i + 3..].find("```") else {
+            break;
+        };
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 3 + j + 3..];
+    }
+    out.push_str(rest);
+    // Inline code: from a backtick to the next one on the same line.
+    out.lines()
         .map(|l| {
-            l.split(' ')
-                .filter(|w| !code_word(w))
-                .collect::<Vec<_>>()
-                .join(" ")
+            let mut kept = String::new();
+            let mut rest = l;
+            while let Some(i) = rest.find('`') {
+                let Some(j) = rest[i + 1..].find('`') else {
+                    break;
+                };
+                kept.push_str(&rest[..i]);
+                rest = &rest[i + 1 + j + 1..];
+            }
+            kept.push_str(rest);
+            kept
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -518,12 +536,41 @@ mod tests {
             "Done; the loop now reads:\n\n```rust\nlet v = parse(s)?;\nlet w = maybe()?;\n```",
             "The docs are at https://example.com/a?q=1",
             "The page moved to <https://example.com/b?x=2&y=3>.",
-            "It now calls is_ok? on the result.",
-            "It now calls 'is_ok?' on the result.",
         ] {
             let (_, cmds) = turn_ends(listed(idle()), text);
             assert_eq!(onward(&cmds), vec![Why::Checklist], "{text:?}");
         }
+    }
+
+    // S-55: the question rule, case by case: a `?` in code (a closed fence, matched backticks)
+    // or inside a word or an address never counts; any other `?` in the last paragraph of prose
+    // does, also after an identifier or an address, and an unclosed fence or backtick leaves the
+    // rest as prose. It errs toward asking: then Clio does not go on.
+    #[test]
+    fn the_question_rule() {
+        let wrong = [
+            ("Should I delete old_backup?", true),
+            ("Shall I open https://example.com/docs?", true),
+            ("Want me to remove is_valid?", true),
+            ("It now calls is_ok?", true),
+            ("I can't find the ` key. Shall I go on?", true),
+            ("Here it is:\n\n```\nlet x = 1;\n\nShall I go on?", true),
+            ("Really?!?", true),
+            ("Really?!", true),
+            ("Now??", true),
+            ("`a?b` is the pattern. Shall I keep it?", true),
+            ("Shall I run this?\n\n```sh\ncargo test --all\n```", true),
+            ("¿Sigo?", true),
+            ("The docs at https://example.com/a?q=1 say so.", false),
+            ("Done; it reads:\n\n```rust\nlet v = parse(s)?;\n```", false),
+            ("Next I check `x?` in the parser.", false),
+            ("Did it pass? Yes.\n\nNow the tests run.", false),
+            ("All done.", false),
+        ]
+        .iter()
+        .filter(|(text, asked)| asks(text) != *asked)
+        .collect::<Vec<_>>();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     // A question in an earlier paragraph, with statements after it, still goes on.

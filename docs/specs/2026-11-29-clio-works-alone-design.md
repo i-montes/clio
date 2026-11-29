@@ -350,8 +350,8 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
   or that failed at the provider, arms nothing. The chat sends the turn only once the check after
   the turn has answered, and shows its line and counts it only once the runtime said yes.
   It also waits for a review of the last turn to end (none after a reviewer that ended suspect);
-  a check's answer counts only when it is the last check's; a `?` inside code, an address or an
-  identifier is not a question.
+  a check's answer counts only when it is the last check's; a `?` inside code or in the middle of a
+  word or an address is not a question (one that ends a name or an address is).
 - **The identity (part 2).** What the `claude` connector's model receives was observed by hand
   (2026-11-29), with Pi 1.4.0, pi-claude-agent-sdk 0.9.2 and its bundled Claude Code 2.1.326, a
   made-up token, the fake provider and no network (a user and network namespace): Pi was given
