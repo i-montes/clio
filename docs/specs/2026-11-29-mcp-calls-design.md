@@ -176,3 +176,46 @@ the log's seconds and last words; `status`'s four process lines; the closed appr
 Where the failure's parts live (a small struct in `mcp.rs` and one function that writes the
 words); the exact `status` phrasing; checking once by hand, with the Claude connector, that a
 290 s call through Pi is not cut by Claude Code (the only cap reading could not settle).
+
+## What the build changed
+
+- **The words, as built.** One line: `«S» T failed after N s: <what>. <sent> <done>`, then
+  ` Its error: <text>` when the server answered an error (cleaned, one line, at most 300
+  characters, last of Clio's words), then ` Its last words: <tail>` (400 characters). Part 4's
+  `it answered an error: <text>` is `it answered an error.` with the text in `Its error:`. *what*
+  also has `it closed its output`, `it sent too much without answering` and `the server stopped
+  reading`, and the memory phrase reads `its memory limit (M MB)`. *sent* is one of: `The request
+  was not sent.` (waiting or starting); `Clio's bridge had not sent the request.` (a remote copy
+  that declared the stage and said no `sent`); `The request was handed to Clio's bridge.` (a
+  remote copy that cannot tell: no capability, its output not read to its end, or it broke the
+  protocol); `The request was handed to it.` (a local server); `The request was sent and the
+  server had not answered.`; `The server had begun to answer.`; and, when its input closed,
+  `Clio cannot tell whether it read the request.` *done* is `It did not run.` when nothing was
+  started (another call held it, or the port refused the start), `Clio stopped it; the next call
+  starts it again. It did not run.` when the request was not sent, and otherwise `Clio stopped
+  it; the next call starts it again. Clio did not repeat it: it may have run.`
+- **The bridge's network error.** `could not reach the server (<code>)` until the call's first
+  POST starts, `the connection to the server failed (<code>)` from then on: a refusal while
+  connecting during a call reads "the connection to the server failed", which is true either way
+  and claims nothing about whether the request left. Part 3's "before the request left" is "before
+  the call's request starts".
+- **The stage is believed only from a bridge that declared it** (`experimental["clio/stage"]` in
+  its `initialize` answer), and only from a remote copy; any other copy gets words that claim
+  neither way.
+- **A silent channel.** If undici's `sendHeaders` channel never fired while the bridge connected,
+  the bridge says `sent` as the call's first POST starts, so "had not sent" never rests on a
+  channel that says nothing.
+- **`MCP_TOOL_TIMEOUT`** is Claude Code's own default, 100000000 ms, not 900 s: the variable caps
+  every tool of Pi's under Claude Code, so 900 s would cut a subagent's 1800 s; pinned at the
+  default, a change of that default cuts nothing.
+- **The closed "not run" item.** An approved MCP call that cannot run is saved as done with no
+  exit code and `not run: <why>` (Clio's words), its yes kept in the action log (outcome `not
+  run`). The chat tells the model `<who> approved <id>: <call>\nnot run: <why>` with the next
+  message, as a failure that starts no turn of its own; under bypass or a window the person reads
+  `could not be done by itself: approved <id>: <call>\nnot run: <why>; it is closed, and the same
+  call asked again is a new item`, never "it asks you now". Approved at a terminal, `clio
+  approve` prints `approved <id>: <call>\nnot run: <why>` and opens no permission window; the
+  conversation that set it aside then tells the model `the person approved <id> outside the chat,
+  but it did not run: <class and reason> <call>\nnot run: <why>; it is closed, and the same call
+  asked again is a new item`. A second yes to that id says `<id> was not run; it is closed, and
+  the same call asked again is a new item`.
