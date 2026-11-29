@@ -2325,6 +2325,32 @@ fn a_refused_renewal_leaves_the_server_waiting_for_the_persons_sign_in() {
     assert_eq!((refreshes(&e).len(), starts(&e)), (1, 1));
 }
 
+// S-70: a conversation marked suspect that calls a remote server waiting for its sign-in is not
+// told that Clio opens it (she opens nothing for it), nor sent to a command; nothing starts.
+#[test]
+fn a_suspect_conversations_call_of_a_server_that_waits_is_not_told_clio_opens_it() {
+    let Some(e) = env() else { return };
+    remote_on(&e, "notes");
+    let p = e.root.join("records/notes.json");
+    let mut r: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    r["enabled"] = json!(false);
+    r["off"] = json!(mcp::remote::NEEDS_SIGN_IN);
+    std::fs::write(&p, r.to_string()).unwrap();
+    let t = call(&e, "s", "t", "taint", json!({"suspect": true}));
+    assert!(t.tainted, "{t:?}");
+    let r = echo(&e, "notes", "c1");
+    assert!(!r.ok, "{r:?}");
+    assert!(
+        r.content.contains("Clio opens nothing for it") && r.content.contains("go on without it"),
+        "{}",
+        r.content
+    );
+    for no in ["Clio opens it", "/mcp login"] {
+        assert!(!r.content.contains(no), "{no}: {}", r.content);
+    }
+    assert_eq!(starts(&e), 0);
+}
+
 // S-70: two calls of a server whose token expired, at once: one renews, the other waits for the
 // server and uses the renewed copy.
 #[test]

@@ -850,6 +850,14 @@ pub fn unfinished_words(name: &str) -> String {
     )
 }
 
+/// What the model is told when it asks again, in the same message of the person's, for a sign-in
+/// of `name` Clio opened already: nothing opens.
+pub fn not_again_words(name: &str) -> String {
+    format!(
+        "Clio did not open the sign-in of «{name}» again: it was opened once for this message of the person's and not finished. Do not ask for it again in this request, nor tell the person to run a command for it; go on with what does not need it."
+    )
+}
+
 /// The person's note when a sign-in Clio opened for `name` did not end with it on (`why`: Clio's
 /// own words of what happened).
 pub fn unfinished_note(name: &str, why: &str) -> String {
@@ -858,6 +866,13 @@ pub fn unfinished_note(name: &str, why: &str) -> String {
     format!(
         "The sign-in of «{name}» was not finished ({}): it stays off, and Clio opens it again the next time it is needed.",
         sanitize::line(what)
+    )
+}
+
+/// The note when Clio's redirect address `127.0.0.1:<at>` is taken: the pasted way, by itself.
+pub fn port_taken(at: u16) -> String {
+    format!(
+        "Clio's sign-in address 127.0.0.1:{at} is taken (another sign-in, or another program): Clio goes the pasted way instead."
     )
 }
 
@@ -882,6 +897,10 @@ fn can_open_browser() -> bool {
                 .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("xdg-open").is_file())))
 }
 
+/// Every address a test's run asked the browser to open (nothing is opened in a test).
+#[cfg(test)]
+pub(super) static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 #[cfg(test)]
 thread_local! {
     /// Whether a browser can be opened here, as a test sets it (`None`: as it is). A test never
@@ -892,8 +911,19 @@ thread_local! {
 /// Opens `url` in the person's browser where there is one (`can_open_browser`); a failure is no
 /// error: the address is on the screen. Never in a test.
 pub fn open_browser(url: &str) {
+    #[cfg(test)]
+    OPENED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(url.to_owned());
+    #[cfg(not(test))]
+    open_in_browser(url);
+}
+
+#[cfg(not(test))]
+fn open_in_browser(url: &str) {
     use std::process::{Command, Stdio};
-    if cfg!(test) || !can_open_browser() {
+    if !can_open_browser() {
         return;
     }
     let opener = if cfg!(target_os = "macos") {
@@ -1021,7 +1051,17 @@ pub(super) fn open_at(
         &format!("{name} (hosts: {})", hosts(&mf)),
     );
     let mut words = vec![name];
-    if !can_open_browser() {
+    let r = mf.remote.as_ref()?;
+    // Where the browser comes back: a client registered by hand's own port, else Clio's.
+    let back = r.client_id.as_ref().and(r.callback_port).unwrap_or(at.0);
+    let taken = r.auth == RemoteAuth::Oauth
+        && can_open_browser()
+        && back != 0
+        && TcpListener::bind(("127.0.0.1", back)).is_err();
+    if taken {
+        (person.0)(port_taken(back));
+    }
+    if taken || !can_open_browser() {
         words.push("--no-browser");
     }
     Some(in_chat(port, &words, person, at))
@@ -2612,6 +2652,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .due(|n| waits_now(d, n), |n| key_box_open(d, n))
+                .0
         }
         fn told(&self) -> Vec<String> {
             std::mem::take(&mut *self.told.lock().unwrap())
@@ -2747,7 +2788,8 @@ mod tests {
         }
         let _starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
         let conv = Conv::default();
-        // What `HostSide::approved_sign_in` does for the conversation's proposal.
+        // The conversation's proposal approved (the chat's own path is pinned by
+        // `a_server_the_turn_added_under_bypass_has_its_sign_in_opened_and_the_chat_goes_on`).
         conv.waits.lock().unwrap().wait("notes", false);
         assert_eq!(conv.due(e.d()), ["notes"]);
         assert!(conv.due(e.d()).is_empty(), "opened once");
@@ -2892,11 +2934,11 @@ mod tests {
         let outcome = super::super::pending::outcome(&done);
         assert!(
             outcome.contains(
-                "Clio opens the sign-in of «notes» (or its key's box) on the person's screen now"
+                "Clio opens the sign-in of «notes» (or its key's box) on their screen in the chat that asked for it"
             ),
             "{outcome}"
         );
-        // What `HostSide::approved_sign_in` does for it.
+        // Its approval recorded (as the chat's `HostSide::approve` does).
         conv.waits.lock().unwrap().wait("notes", true);
         assert_eq!(conv.due(d), ["notes"]);
         // No browser can be opened here: the pasted way, by itself.
@@ -3010,6 +3052,7 @@ mod tests {
         conv.waits.lock().unwrap().wait("notes", false);
         assert!(conv.due(e.d()).is_empty(), "nothing loops");
         conv.waits.lock().unwrap().person_spoke();
+        conv.waits.lock().unwrap().wait("notes", false);
         assert_eq!(conv.due(e.d()), ["notes"]);
     }
 
@@ -3125,5 +3168,206 @@ mod tests {
         let told = conv.told();
         assert_eq!(told, [signed_words("hdr")]);
         nowhere(&e, &[&told[0], &said], &[&key]);
+    }
+
+    /// A remote proposal of `mf` set aside as Clio's `mcp_propose` leaves it, by session `s1` of
+    /// run `r1` (`run`: `person` for the person's own `/mcp add`).
+    fn proposed(e: &Env, mf: &Manifest, run: &str) -> clio_toolhost::pending::Pending {
+        let manifest = m::compose(mf);
+        let args = json!({"catalog": null, "name": mf.name, "description": mf.description,
+            "skill_md": manifest, "files": [], "sha256": clio_toolhost::skills::digest(&manifest, &[]),
+            "update": false, "look": {"tools": []}});
+        let session = if run == "person" { "person" } else { "s1" };
+        clio_toolhost::pending::set_aside_mcp(
+            &super::super::pending::state(e.d()),
+            run,
+            session,
+            args,
+            "to read the notes",
+        )
+        .unwrap()
+    }
+
+    /// The chat's own path opens what `chat` waits on (`open_sign_ins_with`), each sign-in the
+    /// production's but on a port the system picks, a browser to open here, and a scripted browser
+    /// that follows the address the note shows; until the chat is told what came of it. What the
+    /// chat was sent.
+    fn chain(
+        e: &Env,
+        dir: &Path,
+        proxy: &Value,
+        chat: &std::sync::Arc<crate::cli::chat::local::TestChat>,
+    ) -> Vec<String> {
+        use crate::cli::tui::app::{Bg, Input};
+        let (port, node, dir, proxy) = (
+            e.port.clone(),
+            e.port.node.clone(),
+            dir.to_owned(),
+            proxy.clone(),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let session: std::sync::Arc<dyn crate::cli::chat::Session> = chat.clone();
+        crate::cli::tui::open_sign_ins_with(
+            e.d(),
+            &session,
+            (&Replies::default(), &tx),
+            || true,
+            std::sync::Arc::new(
+                move |_: &Dirs, name: &str, note: &dyn Fn(String), ask: &crate::cli::tui::Ask| {
+                    let _starts = launch(node.clone(), &dir, &proxy);
+                    BROWSER.with(|b| b.set(Some(true)));
+                    open_at(&port, name, (note, ask), (0, Duration::from_secs(120)))
+                },
+            ),
+        );
+        let (follow_tx, _back) = std::sync::mpsc::channel();
+        let follow = browser(follow_tx, true);
+        let mut sent = vec![];
+        loop {
+            let said = match rx.recv_timeout(Duration::from_secs(180)) {
+                Ok(Input::Bg(Bg::Acted(n))) => format!("acted: {}", n.join(" | ")),
+                Ok(Input::Bg(Bg::Granted(Ok(n)))) => {
+                    follow(&n);
+                    format!("note: {n}")
+                }
+                Ok(Input::Bg(Bg::Granted(Err(e)))) => format!("error: {e}"),
+                Ok(_) => continue,
+                Err(_) => panic!("the chat was told nothing more of a sign-in: {sent:?}"),
+            };
+            let end = !said.starts_with("note: Sign in to");
+            sent.push(said);
+            if end {
+                return sent;
+            }
+        }
+    }
+
+    /// The addresses the chat asked the browser to open on `endpoint` (this test's server's own).
+    fn opened_on(endpoint: &str) -> Vec<String> {
+        OPENED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|u| u.starts_with(endpoint))
+            .cloned()
+            .collect()
+    }
+
+    // S-70, with the repository's bridge and its test servers: the owner's own scenario. The
+    // conversation proposed a remote server; under the person's bypass the check at the turn's
+    // end adds it (`grant_waiting`, the chat's own path), and the chat opens its sign-in by itself:
+    // the browser asked once for the approved authorization endpoint, the scripted browser
+    // finishes, the server turns on, and the conversation goes on in fixed words.
+    #[test]
+    fn a_server_the_turn_added_under_bypass_has_its_sign_in_opened_and_the_chat_goes_on() {
+        use crate::cli::chat::Session;
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        let mf = oauth_manifest(&e, &dir, "notes", &srv.info);
+        let endpoint =
+            mf.remote.as_ref().unwrap().oauth.as_ref().unwrap()["authorization_endpoint"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        proposed(&e, &mf, "r1");
+        let chat = crate::cli::chat::local::TestChat::new(e.d().clone(), "s1");
+        clio_toolhost::grant::bypass_on(&super::super::pending::state(e.d())).unwrap();
+        let Some(crate::cli::tui::app::Bg::Acted(added)) =
+            crate::cli::tui::grant_waiting(e.d(), chat.as_ref())
+        else {
+            panic!("bypass adds it at the turn's end");
+        };
+        assert!(added[0].contains("is added, and off"), "{added:?}");
+        assert!(waits_now(e.d(), "notes"));
+        let sent = chain(&e, &dir, &srv.info["proxy"], &chat);
+        assert_eq!(opened_on(&endpoint).len(), 1, "{sent:?}");
+        let said = sent.last().unwrap();
+        assert!(
+            said.starts_with("acted: ") && said.contains("is added and on"),
+            "the conversation goes on: {sent:?}"
+        );
+        assert!(is_on(e.d(), "notes"));
+        assert!(chat.told().contains(&signed_words("notes")));
+        assert!(chat.sign_ins_due().is_empty(), "once");
+    }
+
+    // S-70, with the repository's bridge and its test servers: the same without bypass, by the
+    // person's yes in the box (the chat's own answer), and for the person's own `/mcp add`
+    // (approved in the chat's box): each has its sign-in opened by itself, once.
+    #[test]
+    fn a_server_added_by_the_persons_yes_or_their_own_add_has_its_sign_in_opened() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        let chat = crate::cli::chat::local::TestChat::new(e.d().clone(), "s1");
+        for (name, run) in [("notes", "r1"), ("diary", "person")] {
+            let mf = oauth_manifest(&e, &dir, name, &srv.info);
+            let endpoint =
+                mf.remote.as_ref().unwrap().oauth.as_ref().unwrap()["authorization_endpoint"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            let before = opened_on(&endpoint).len();
+            let p = proposed(&e, &mf, run);
+            {
+                use crate::cli::chat::Session;
+                assert!(
+                    chat.waiting().iter().any(|w| w.id == p.id),
+                    "{run}: asked in the chat"
+                );
+                chat.answer(&p.id, true).unwrap();
+            }
+            let sent = chain(&e, &dir, &srv.info["proxy"], &chat);
+            assert_eq!(opened_on(&endpoint).len(), before + 1, "{name}: {sent:?}");
+            assert!(is_on(e.d(), name), "{name}: {sent:?}");
+        }
+    }
+
+    // S-70, with the repository's bridge and its test servers: Clio's redirect address taken (here
+    // a port the test holds, given for Clio's), a sign-in Clio opens goes the pasted way by itself,
+    // saying why in one fixed line, and ends well.
+    #[test]
+    fn a_taken_redirect_port_goes_the_pasted_way_by_itself() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        let mf = oauth_manifest(&e, &dir, "notes", &srv.info);
+        add_remote(&e, &mf).unwrap();
+        let _starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        let held = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let taken = held.local_addr().unwrap().port();
+        BROWSER.with(|b| b.set(Some(true)));
+        let (tx, back) = std::sync::mpsc::channel();
+        let follow = browser(tx, false);
+        let notes = Notes::default();
+        let note = |n: String| {
+            follow(&n);
+            notes.lock().unwrap().push(n);
+        };
+        let ask = |id: &str, a: Asked| -> Option<Answer> {
+            assert_eq!(a.0, "the address the browser stopped at");
+            boxed(Some(back.recv().unwrap().1))(id, a)
+        };
+        let done = open_at(
+            &e.port,
+            "notes",
+            (&note, &ask),
+            (taken, Duration::from_secs(120)),
+        )
+        .expect("it waited");
+        BROWSER.with(|b| b.set(None));
+        drop(held);
+        let said = done.unwrap();
+        assert!(said.contains("is added and on"), "{said}");
+        let shown = notes.lock().unwrap().clone();
+        assert!(shown.iter().any(|n| n == &port_taken(taken)), "{shown:?}");
+        assert!(
+            shown.iter().any(|n| n.contains("paste in the box")),
+            "{shown:?}"
+        );
     }
 }

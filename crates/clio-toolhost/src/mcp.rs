@@ -1673,11 +1673,17 @@ impl ToolHost {
         // A copy turned off, removed or updated meanwhile stops before anything else.
         prune(&self.mcp_pool.servers, &root);
         if !is_on(&root, server) {
-            // A remote server that waits for the person's sign-in or key: fixed words.
+            // A remote server that waits for the person's sign-in or key: fixed words (Clio
+            // opens nothing for a conversation marked suspect).
+            let words = if self.is_suspect(&req.session) {
+                remote::waits_suspect_line
+            } else {
+                remote::waits_line
+            };
             if let Some(line) = current_manifest(&root, server)
                 .filter(|m| m.remote.is_some())
                 .and(record(&root, server))
-                .and_then(|r| remote::waits_line(server, r["off"].as_str()?))
+                .and_then(|r| words(server, r["off"].as_str()?))
             {
                 return self.mcp_answer(
                     req,

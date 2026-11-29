@@ -185,10 +185,10 @@ pub fn bypass_answers(p: &Pending) -> bool {
 pub fn bypass_judges(p: &Pending) -> bool {
     match p.class {
         Class::Skill => p.tool == crate::skill_add::TOOL,
-        Class::Control => !matches!(
-            p.reason.as_deref(),
-            Some(crate::ask::MACHINE | crate::ask::SIGNS_IN)
-        ),
+        Class::Control => {
+            p.reason.as_deref() != Some(crate::ask::MACHINE)
+                && !crate::ask::signs_in_reason(p.reason.as_deref())
+        }
         Class::Memory => true,
         _ => false,
     }
@@ -215,8 +215,7 @@ pub const REFUSED_SUSPECT: &str = "this conversation read text Clio's judge flag
 pub const REFUSED_UNJUDGED: &str = "this conversation read text Clio's judge has not answered for yet (it is still reading it), and under the person's bypass nothing waits for them: not done (do not ask the person; try again in a moment)";
 
 /// Why bypass leaves to the person a command that signs in or out (`ask::SIGNS_IN`).
-pub const SIGN_IN_KEPT: &str =
-    "it needs you by nature: only you sign in or out (/mcp login <name>)";
+pub const SIGN_IN_KEPT: &str = "it needs you by nature: a sign-in is never a command (the model asks with mcp_manage, action sign-in, and Clio opens it on your screen), and signing out stays yours";
 
 /// Why bypass leaves to the person an act the judge answers for that waits (it waited from before,
 /// or its run failed): the judge reads such an act only right when it is asked.
@@ -239,7 +238,7 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
     }
     match p.class {
         Class::Secret => Some("it needs you by nature: a secret only you can type"),
-        Class::Control if reason == Some(crate::ask::SIGNS_IN) => Some(SIGN_IN_KEPT),
+        Class::Control if crate::ask::signs_in_reason(reason) => Some(SIGN_IN_KEPT),
         // A skill from outside the model proposed holds the judge's verdict on every file: clean,
         // bypass adds it. What the shared folder's look found nobody asked for (S-74).
         Class::Skill if p.tool == crate::skill_add::TOOL => {
@@ -951,6 +950,15 @@ mod tests {
         p.reason = Some(crate::ask::SIGNS_IN.into());
         assert_eq!(why(&p, c), SIGN_IN_KEPT);
         assert!(!bypass_judges(&p) && !bypass_answers(&p) && !covers(&p));
+        // S-70: an item set aside by the binary before, with the words it stored then, is kept the
+        // same; and what the model reads of it never sends the person to a command.
+        p.reason = Some("signing in to an MCP server or out of it, and its credential in the vault, are the person's alone: they do it with /mcp login <name> or /mcp logout <name>; never run it for them, and never ask them for its address, code or token".into());
+        assert_eq!(why(&p, c), SIGN_IN_KEPT);
+        assert!(!bypass_judges(&p) && !bypass_answers(&p) && !covers(&p));
+        assert!(
+            SIGN_IN_KEPT.contains("mcp_manage") && !SIGN_IN_KEPT.contains("/mcp login"),
+            "{SIGN_IN_KEPT}"
+        );
         p.reason = None;
         p.class = Class::Memory;
         assert_eq!(why(&p, c), NOT_JUDGED_NOW);

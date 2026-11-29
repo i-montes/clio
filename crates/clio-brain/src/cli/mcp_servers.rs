@@ -1407,7 +1407,7 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
 // ---- Clio's catalog: `clio mcp add` --------------------------------------------------------
 
 /// The run and session a server the person asked for from the catalog is set aside under.
-const PERSON: &str = "person";
+pub(crate) const PERSON: &str = "person";
 
 /// `clio mcp add`: the catalog, and what of it is installed.
 pub fn catalog_lines(d: &Dirs) -> Vec<String> {

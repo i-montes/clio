@@ -829,7 +829,7 @@ fn under_bypass_a_control_command_runs_with_the_machines_mark_or_the_judges_clea
 // S-70, Ruling O: under bypass a command that signs in to an MCP server or out of it, or puts or
 // revokes its credential in the vault, is the person's alone: the judge is never asked (a line
 // it would flag is not flagged), nothing runs, it waits, and the model is told in fixed words that
-// `/mcp login <name>` is the person's. Without bypass it waits as any `control` act. Without the
+// a sign-in is never a command (it asks with `mcp_manage`), never to send the person to one. Without bypass it waits as any `control` act. Without the
 // jail (no `exec`) this fails under `CLIO_REQUIRE_JAIL`.
 #[cfg(target_os = "linux")]
 #[test]
@@ -861,7 +861,9 @@ fn under_bypass_signing_in_by_a_command_waits_for_the_person_and_no_judge_answer
         let r = call(&h, "s", &format!("c{i}"), "exec", json!({ "command": c }));
         assert!(!r.ok && r.decision.outcome == "ask", "{c}: {r:?}");
         assert!(
-            r.content.contains("/mcp login <name>") && r.content.contains(grant::SIGN_IN_KEPT),
+            r.content.contains("mcp_manage")
+                && r.content.contains(grant::SIGN_IN_KEPT)
+                && !r.content.contains("/mcp login"),
             "{c}: {}",
             r.content
         );

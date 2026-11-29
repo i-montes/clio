@@ -176,7 +176,9 @@ variables are honoured from there); Clio's own Node is.
   the server again and repeats the call, once, since the call's first request never ran. One
   refresh at a time for a server, across every `clio` and tool host of the machine (a lock): a
   refresh token is often good for one use. With no refresh token, or a refresh refused, the
-  server waits for the person: a note, and `/mcp login <name>` signs in again. `/mcp logout
+  server waits for the person: Clio opens its sign-in again the next time a turn needs it
+  (decision 1 of "Decisions I took while building"), and `/mcp login <name>` is the person's
+  own way. `/mcp logout
   <name>` forgets its tokens.
 
 ### 4. What each start may reach
@@ -326,9 +328,10 @@ Each with what it costs if it is wrong.
    never hands back to the person work she can do"; this replaces "a note, not a box"). When a
    chat's turn ends and a remote server it added, called or asked for waits for its sign-in or
    key, the chat opens it on a worker of its own, exactly as `/mcp login <name>` does (the pasted
-   way by itself where no browser can be opened), one at a time, once in a request of the
-   person's; the model can ask for it with `mcp_manage` `sign-in`, gated as `on`. The person
-   only approves in the browser or types the key; when it ends well the conversation goes on
+   way by itself where no browser can be opened or Clio's port is taken), one at a time, only
+   what the turn touched and at most once for each message of the person's, never for a
+   conversation marked suspect; the model can ask for it with `mcp_manage` `sign-in`, gated as
+   `on`. The person only approves in the browser or types the key; when it ends well the conversation goes on
    by itself, the model told in fixed words (also after the person's own `/mcp login` of a
    server it waited for), and never the address, a code or a token. `/mcp login` stays the
    person's own way, to sign in again or with a client registered by hand. Cost: under the

@@ -518,11 +518,39 @@ fn open_sign_ins(
     logins: &super::mcp_login::Replies,
     tx: &Sender<Input>,
 ) {
+    let (s, slot) = (session.clone(), slot.clone());
+    open_sign_ins_with(
+        d,
+        session,
+        (logins, tx),
+        move || is_open(&slot, &s),
+        Arc::new(|d: &Dirs, name: &str, note: &dyn Fn(String), ask: &Ask| {
+            super::mcp_login::open(d, name, note, ask)
+        }),
+    );
+}
+
+/// A chat's sign-in box (`login_box`).
+pub(crate) type Ask = dyn Fn(&str, super::mcp_login::Asked) -> Option<super::mcp_login::Answer>;
+
+/// What opens one sign-in (`mcp_login::open`; a test's own).
+pub(crate) type Opener =
+    Arc<dyn Fn(&Dirs, &str, &dyn Fn(String), &Ask) -> Option<Result<String, String>> + Send + Sync>;
+
+/// `open_sign_ins`, each sign-in opened by `open`; `open_now`: the session is still the chat's.
+pub(crate) fn open_sign_ins_with(
+    d: &Dirs,
+    session: &Arc<dyn Session>,
+    (logins, tx): (&super::mcp_login::Replies, &Sender<Input>),
+    open_now: impl Fn() -> bool + Send + 'static,
+    open: Opener,
+) {
     let due = session.sign_ins_due();
-    if due.is_empty() {
+    // A conversation marked suspect starts nothing (S-70).
+    if due.is_empty() || session.suspect() {
         return;
     }
-    let (d, s, slot, out) = (d.clone(), session.clone(), slot.clone(), tx.clone());
+    let (d, s, out) = (d.clone(), session.clone(), tx.clone());
     let ask = login_box(logins, tx);
     let spawned = std::thread::Builder::new()
         .name("clio-sign-in".into())
@@ -531,10 +559,10 @@ fn open_sign_ins(
                 let _ = out.send(Input::Bg(Bg::Granted(Ok(n))));
             };
             for name in due {
-                let Some(done) = super::mcp_login::open(&d, &name, &note, &ask) else {
+                let Some(done) = open(&d, &name, &note, &ask) else {
                     continue;
                 };
-                let open = is_open(&slot, &s);
+                let open = open_now();
                 let on = super::mcp_login::is_on(&d, &name);
                 let _ = out.send(Input::Bg(signed(
                     open.then_some(s.as_ref()),
