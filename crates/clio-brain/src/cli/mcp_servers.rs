@@ -4321,7 +4321,8 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let r = h.handle(mcp_call("open", "hang", json!({})));
         assert!(
             !r.ok
-                && r.content.contains("it answered with an error")
+                && r.content.contains("it answered an error.")
+                && r.content.contains("Its error: ")
                 && r.content.contains("timed out"),
             "{r:?}"
         );

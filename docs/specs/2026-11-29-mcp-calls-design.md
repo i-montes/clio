@@ -94,8 +94,9 @@ by design; the proxy has no idle limit once a tunnel is open (`pi/net.rs:319, 45
    `MAX_LIMITS.seconds` whatever its manifest says (servers added already get it at once, no new
    approval: it only widens a limit Clio set); a local one's is its manifest's. `clio mcp show`
    prints that number. The guard waits 800 s for `mcp_call` (300 + 90 + 60 + 300, and 50 to
-   spare). Clio sets `MCP_TOOL_TIMEOUT=900000` for Claude Code (`CLAUDE_CODE_ENV`), so its default
-   no longer matters.
+   spare). Clio sets `MCP_TOOL_TIMEOUT` for Claude Code (`CLAUDE_CODE_ENV`) to its own default,
+   100000000 ms, so a change of that default cannot cut a call (900000 would also cut every other
+   tool of Pi's, a subagent's 1800 s among them).
 2. **A copy found dead is started again.** Before writing a call, the pool asks the copy's process
    whether it ended (`try_wait`). If it did, the log says `stop ok: it had ended (<exit>)` and a
    new copy starts within the same window: the request never left, so this is a start, not a
@@ -156,7 +157,8 @@ the log's seconds and last words; `status`'s four process lines; the closed appr
   carry its own HTTP agent.
 - No repeat after a call may have left, even for a tool the server calls read-only: its claim is
   not proof. The model is told enough to call again itself.
-- The guard waits 800 s; Claude Code is given 900 s.
+- The guard waits 800 s; Claude Code's limit is pinned at its own default (100000000 ms), not
+  900 s: the variable limits every tool of Pi's, not only `mcp_call`.
 - The log keeps 1000 characters of last words on a failure only; the model gets 400, as today.
 - No per-server window words now: every remote server already has the most a call may have.
 

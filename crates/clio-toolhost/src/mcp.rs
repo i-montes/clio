@@ -808,6 +808,21 @@ pub fn events(root: &Path, name: &str) -> Vec<Event> {
         .unwrap_or_default()
 }
 
+/// `s` cleaned, on one line, its last `max` characters (`from_end`) or its first.
+fn flat(s: &str, max: usize, from_end: bool) -> String {
+    let flat: String = sanitize(s)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let n = flat.chars().count();
+    let kept: String = if from_end {
+        flat.chars().skip(n.saturating_sub(max)).collect()
+    } else {
+        flat.chars().take(max).collect()
+    };
+    kept.trim().to_owned()
+}
+
 /// One line in `name`'s log (the last 50 are kept). Best effort.
 pub fn log_event(root: &Path, name: &str, what: &str, outcome: &str, why: &str) {
     if !skills::valid_name(name) {
@@ -819,7 +834,8 @@ pub fn log_event(root: &Path, name: &str, what: &str, outcome: &str, why: &str) 
         at_ms: now_ms(),
         what: what.into(),
         outcome: outcome.into(),
-        why: one_line(&sanitize(why)),
+        // A failure's words and its last words: up to about 1700 characters.
+        why: flat(why, 2000, false),
     });
     let keep = all.len().saturating_sub(KEPT_EVENTS);
     all.drain(..keep);
@@ -932,6 +948,128 @@ pub fn check_arguments(schema: &Value, arguments: &Value) -> Result<(), String> 
     Ok(())
 }
 
+// ---- a failed call's words ---------------------------------------------------------------------
+
+/// Where a call was when it failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Waiting for another call of the same server.
+    Waiting,
+    /// Starting the server's copy.
+    Starting,
+    /// The request was written to the copy.
+    Handed,
+    /// Clio's bridge said the request left.
+    Sent,
+    /// Clio's bridge said the answer began.
+    Answering,
+}
+
+/// What ended a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// No answer within the call's window, of so many seconds.
+    Limit(u64),
+    /// Another call held the server for the whole window.
+    Busy(u64),
+    /// The copy did not start, and Clio's reason.
+    NoStart(String),
+    /// The process ended.
+    Exit(std::process::ExitStatus),
+    /// The server answered an error: its text, not cleaned yet.
+    Error(String),
+    /// The server broke the protocol (Clio's phrase).
+    Broke(String),
+}
+
+/// A failed call, for `told`.
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub server: String,
+    pub tool: String,
+    pub secs: u64,
+    pub ended: Ended,
+    pub phase: Phase,
+    pub remote: bool,
+    pub memory_mb: u64,
+}
+
+/// Today's phrases, for the start path (`Server::start`).
+impl std::fmt::Display for Ended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Limit(_) => f.write_str("it did not answer within its time limit"),
+            Self::Busy(_) => f.write_str("it was busy with another call for its whole time limit"),
+            Self::NoStart(w) | Self::Broke(w) => f.write_str(w),
+            Self::Exit(c) => write!(f, "it ended ({c})"),
+            Self::Error(t) => write!(f, "it answered with an error: {}", one_line(&sanitize(t))),
+        }
+    }
+}
+
+/// How a process ended, in a few words: `exit code 3`, `signal 9`.
+fn exit_words(c: std::process::ExitStatus) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    match (c.code(), c.signal()) {
+        (Some(n), _) => format!("exit code {n}"),
+        (None, Some(n)) => format!("signal {n}"),
+        _ => c.to_string(),
+    }
+}
+
+/// What ended a call, in Clio's words (the server's own text is not in them).
+fn what(e: &Ended, server: &str, memory_mb: u64) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    match e {
+        Ended::Limit(n) => format!("no answer within its {n} s limit"),
+        Ended::Busy(n) => format!("another call of «{server}» held it for the whole {n} s"),
+        Ended::NoStart(w) => format!("it did not start ({w})"),
+        Ended::Exit(c) => match c.signal() {
+            Some(9) => format!(
+                "its process was killed (signal KILL), not by Clio: its memory limit ({memory_mb} MB) ends a process this way"
+            ),
+            Some(24) => "its processor-time limit ended it (signal XCPU)".into(),
+            Some(n) => format!("its process was killed (signal {n})"),
+            None => format!("its process ended ({})", exit_words(*c)),
+        },
+        Ended::Error(_) => "it answered an error".into(),
+        Ended::Broke(p) => p.clone(),
+    }
+}
+
+/// A failed call in Clio's fixed words: what ended it, after how long, whether the request was
+/// sent, and what Clio did. A server's error text comes last, cleaned, one line, cut, and marked
+/// as its own: nothing it says can stand where Clio's words are.
+pub fn told(f: &Failure) -> String {
+    let not_sent = matches!(f.phase, Phase::Waiting | Phase::Starting)
+        || (f.phase == Phase::Handed && f.remote);
+    let sent = match f.phase {
+        Phase::Waiting | Phase::Starting => "The request was not sent.",
+        Phase::Handed if f.remote => "Clio's bridge had not sent the request.",
+        Phase::Handed => "The request was handed to it.",
+        Phase::Sent => "The request was sent and the server had not answered.",
+        Phase::Answering => "The server had begun to answer.",
+    };
+    let done = if matches!(f.ended, Ended::Busy(_)) {
+        "It did not run."
+    } else if not_sent {
+        "Clio stopped it; the next call starts it again. It did not run."
+    } else {
+        "Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run."
+    };
+    let theirs = match &f.ended {
+        Ended::Error(t) => format!(" Its error: {}", flat(t.trim(), MAX_REASON, false)),
+        _ => String::new(),
+    };
+    format!(
+        "«{}» {} failed after {} s: {}. {sent} {done}{theirs}",
+        f.server,
+        f.tool,
+        f.secs,
+        what(&f.ended, &f.server, f.memory_mb)
+    )
+}
+
 // ---- the client ------------------------------------------------------------------------------
 
 enum Msg {
@@ -948,6 +1086,8 @@ pub struct Server {
     tx: Sender<Vec<u8>>,
     rx: Receiver<Msg>,
     stderr: Arc<Mutex<Vec<u8>>>,
+    /// The thread that keeps `stderr`: finished once the error stream closed.
+    tail_thread: std::thread::JoinHandle<()>,
     next: u64,
     pub last_use: Instant,
     /// What `tools/list` gave at its start (cleaned, capped; modes not set).
@@ -1011,11 +1151,25 @@ impl Server {
     /// Takes the process, says `initialize` and `notifications/initialized`, and lists its tools,
     /// all within `limit`. Any failure kills it.
     pub fn start(p: Proc, limit: Duration) -> Result<Self, String> {
-        Self::begin(p, limit).map_err(|(e, _)| e)
+        let mut s = Self::spawn(p)?;
+        match s.handshake(Instant::now() + limit) {
+            Ok(()) => Ok(s),
+            Err(e) => Err(s.with_tail(&e.to_string())),
+        }
     }
 
-    /// `start`; a failure says too whether it was Clio's bridge's unauthorized answer.
-    fn begin(mut p: Proc, limit: Duration) -> Result<Self, (String, bool)> {
+    /// `e`, and the last words of a copy that failed to start.
+    fn with_tail(&mut self, e: &str) -> String {
+        // Its last words, a moment after it ended, say why.
+        std::thread::sleep(Duration::from_millis(100));
+        match self.stderr_tail(400) {
+            t if t.is_empty() => e.to_owned(),
+            t => format!("{e} (its last words: {t})"),
+        }
+    }
+
+    /// The client's side of the process's pipes; nothing said yet.
+    fn spawn(mut p: Proc) -> Result<Self, String> {
         let (Some(mut stdin), Some(stdout), Some(stderr)) = (
             p.child.stdin.take(),
             p.child.stdout.take(),
@@ -1023,7 +1177,7 @@ impl Server {
         ) else {
             let _ = p.child.kill();
             let _ = p.child.wait();
-            return Err(("the server's pipes are missing".into(), false));
+            return Err("the server's pipes are missing".into());
         };
         // Its writes come from a thread of their own: a server that does not read cannot block
         // the tool host. Its secrets first, then the messages.
@@ -1047,36 +1201,24 @@ impl Server {
         std::thread::spawn(move || read_lines(stdout, ltx));
         let tail = Arc::new(Mutex::new(Vec::new()));
         let t2 = tail.clone();
-        std::thread::spawn(move || keep_tail(stderr, t2));
-        let mut s = Self {
+        let tail_thread = std::thread::spawn(move || keep_tail(stderr, t2));
+        Ok(Self {
             child: p.child,
             _keep: p.keep,
             scrub: p.scrub,
             tx,
             rx,
             stderr: tail,
+            tail_thread,
             next: 0,
             last_use: Instant::now(),
             tools: vec![],
             refused: false,
-        };
-        let until = Instant::now() + limit;
-        if let Err(e) = s.handshake(until) {
-            // Its last words, a moment after it ended, say why.
-            std::thread::sleep(Duration::from_millis(100));
-            let tail = s.stderr_tail();
-            let e = if tail.is_empty() {
-                e
-            } else {
-                format!("{e} (its last words: {tail})")
-            };
-            return Err((e, s.refused));
-        }
-        Ok(s)
+        })
     }
 
     /// `initialize`, `notifications/initialized` and the tool list, by `until`.
-    fn handshake(&mut self, until: Instant) -> Result<(), String> {
+    fn handshake(&mut self, until: Instant) -> Result<(), Ended> {
         let init = self.request(
             "initialize",
             json!({
@@ -1087,7 +1229,9 @@ impl Server {
             until,
         )?;
         if !init.is_object() {
-            return Err("its answer to initialize is not an object".into());
+            return Err(Ended::Broke(
+                "its answer to initialize is not an object".into(),
+            ));
         }
         self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
         let mut cursor: Option<String> = None;
@@ -1112,19 +1256,30 @@ impl Server {
         Ok(())
     }
 
-    /// The server's last words on its error stream, its secrets struck out, one line.
-    pub fn stderr_tail(&self) -> String {
+    /// The server's last `max` characters on its error stream, its secrets struck out, one line.
+    pub fn stderr_tail(&self, max: usize) -> String {
         let t = String::from_utf8_lossy(&lock(&self.stderr)).into_owned();
-        let flat: String = sanitize(&self.scrub.scrub(&t))
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        let n = flat.chars().count();
-        flat.chars()
-            .skip(n.saturating_sub(400))
-            .collect::<String>()
-            .trim()
-            .to_owned()
+        flat(&self.scrub.scrub(&t), max, true)
+    }
+
+    /// How its process ended, if it did.
+    pub fn ended(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+
+    /// Its output closed: how its process ended, waited for a moment (the pipe can close a little
+    /// before the process is gone), and then its last words read to their end.
+    fn settle(&mut self) -> Option<std::process::ExitStatus> {
+        let until = Instant::now() + Duration::from_secs(2);
+        let mut code = self.ended();
+        while code.is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            code = self.ended();
+        }
+        while code.is_some() && !self.tail_thread.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        code
     }
 
     pub fn kill(&mut self) {
@@ -1140,19 +1295,19 @@ impl Server {
         let _ = self.child.wait();
     }
 
-    fn send(&self, v: &Value) -> Result<(), String> {
-        let mut line = serde_json::to_vec(v).map_err(|e| e.to_string())?;
+    fn send(&self, v: &Value) -> Result<(), Ended> {
+        let mut line = serde_json::to_vec(v).map_err(|e| Ended::Broke(e.to_string()))?;
         line.push(b'\n');
         self.tx
             .send(line)
-            .map_err(|_| "the server stopped reading".to_owned())
+            .map_err(|_| Ended::Broke("the server stopped reading".into()))
     }
 
     /// One request and its answer, by `until`. What comes meanwhile: notifications and answers
     /// with another id are dropped, the server's own requests (sampling, roots, elicitation) are
     /// refused with an error, lines that are not JSON are skipped; too many of any, too much in
     /// all, a line over `MAX_LINE`, its end or the time limit fail the call.
-    fn request(&mut self, method: &str, params: Value, until: Instant) -> Result<Value, String> {
+    fn request(&mut self, method: &str, params: Value, until: Instant) -> Result<Value, Ended> {
         self.refused = false;
         self.next += 1;
         let id = self.next;
@@ -1162,27 +1317,33 @@ impl Server {
             let left = until.saturating_duration_since(Instant::now());
             let line = match self.rx.recv_timeout(left) {
                 Ok(Msg::Line(l)) => l,
-                Ok(Msg::TooLong) => return Err(format!("it wrote a line over {MAX_LINE} bytes")),
+                Ok(Msg::TooLong) => {
+                    return Err(Ended::Broke(format!(
+                        "it wrote a line over {MAX_LINE} bytes"
+                    )));
+                }
                 Ok(Msg::End) | Err(RecvTimeoutError::Disconnected) => {
-                    let code = self.child.try_wait().ok().flatten();
-                    return Err(match code {
-                        Some(c) => format!("it ended ({c})"),
-                        None => "it closed its output".into(),
+                    return Err(match self.settle() {
+                        Some(c) => Ended::Exit(c),
+                        None => Ended::Broke("it closed its output".into()),
                     });
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err("it did not answer within its time limit".into());
+                    // The caller names its window.
+                    return Err(Ended::Limit(0));
                 }
             };
             bytes += line.len();
             messages += 1;
             if bytes > MAX_CALL_BYTES || messages > MAX_MESSAGES {
-                return Err("it sent too much without answering".into());
+                return Err(Ended::Broke("it sent too much without answering".into()));
             }
             let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(&line) else {
                 bad += 1;
                 if bad > MAX_BAD {
-                    return Err("it sent too many lines that are not JSON-RPC".into());
+                    return Err(Ended::Broke(
+                        "it sent too many lines that are not JSON-RPC".into(),
+                    ));
                 }
                 continue;
             };
@@ -1191,7 +1352,7 @@ impl Server {
                 (Some(rid), Some(_)) => {
                     bad += 1;
                     if bad > MAX_BAD {
-                        return Err("it sent too many requests of its own".into());
+                        return Err(Ended::Broke("it sent too many requests of its own".into()));
                     }
                     self.send(&json!({"jsonrpc": "2.0", "id": rid, "error": {
                         "code": -32601, "message": "Clio's client answers no requests"}}))?;
@@ -1201,10 +1362,7 @@ impl Server {
                         let said = e["message"].as_str().unwrap_or("no message");
                         self.refused = (e["code"].as_i64(), said)
                             == (Some(BRIDGE_UNAUTHORIZED.0), BRIDGE_UNAUTHORIZED.1);
-                        return Err(format!(
-                            "it answered with an error: {}",
-                            one_line(&sanitize(&self.scrub.scrub(said)))
-                        ));
+                        return Err(Ended::Error(self.scrub.scrub(said)));
                     }
                     return Ok(m.get("result").cloned().unwrap_or(Value::Null));
                 }
@@ -1220,7 +1378,7 @@ impl Server {
         tool: &str,
         arguments: &Value,
         limit: Duration,
-    ) -> Result<(String, bool), String> {
+    ) -> Result<(String, bool), Ended> {
         self.last_use = Instant::now();
         let r = self.request(
             "tools/call",
@@ -1379,6 +1537,29 @@ impl Pool {
         times.push(Instant::now());
         true
     }
+}
+
+/// A failed call: its line in the log, with its last 1000 characters, and the model's words, with
+/// its last 400.
+fn failed(root: &Path, f: &Failure, s: Option<&Server>) -> String {
+    let words = told(f);
+    let last = |n| match s.map(|s| s.stderr_tail(n)) {
+        Some(t) if !t.is_empty() => format!(" Its last words: {t}"),
+        _ => String::new(),
+    };
+    let what = if f.phase == Phase::Starting {
+        "start".to_owned()
+    } else {
+        format!("call {}", f.tool)
+    };
+    log_event(
+        root,
+        &f.server,
+        &what,
+        "failed",
+        &format!("{words}{}", last(1000)),
+    );
+    format!("{words}{}", last(400))
 }
 
 fn cut(s: &str, max: usize) -> String {
@@ -1828,9 +2009,10 @@ impl ToolHost {
 
     /// Runs `tool` of `server` in this host's process of it, started on first use (and its tools
     /// compared with the stored ones: a changed one is flagged, and then the call waits); one that
-    /// is no longer what it was started as is stopped first. The wait for the server, its start
-    /// and the call share the call's time limit; no other server waits for it. The text: what it
-    /// answered, or why it failed (a crashed or hung server is killed). A remote server that
+    /// is no longer what it was started as, or whose process ended, is stopped first. The wait for
+    /// the server, its start and the call share the call's time limit; no other server waits for
+    /// it. The text: what it answered, or why it failed in `told`'s words (a crashed or hung
+    /// server is killed; a call that may have reached it is never repeated). A remote server that
     /// refused its credential (Clio's bridge says so) has its sign-in renewed (up to the renewal
     /// lock's wait, 90 s, and a `token` start's 60 s, past the call's limit) and the call runs once
     /// more on a new copy, in a time limit of its own: such a call can last about twice its limit
@@ -1840,10 +2022,22 @@ impl ToolHost {
             return (false, "no MCP servers here".into());
         };
         let root = port.root();
-        let limit = Duration::from_secs(
-            current_manifest(&root, server).map_or(DEFAULT_LIMITS.seconds, |m| call_seconds(&m)),
-        );
-        let until = Instant::now() + limit;
+        // Its seconds count from here: the wait for the server, its start and the call.
+        let start = Instant::now();
+        let m = current_manifest(&root, server);
+        let limit = Duration::from_secs(m.as_ref().map_or(DEFAULT_LIMITS.seconds, call_seconds));
+        let base = Failure {
+            server: server.to_owned(),
+            tool: tool.to_owned(),
+            secs: 0,
+            ended: Ended::Limit(limit.as_secs()),
+            phase: Phase::Waiting,
+            remote: m.as_ref().is_some_and(|m| m.remote.is_some()),
+            memory_mb: m
+                .as_ref()
+                .map_or(DEFAULT_LIMITS.memory_mb, |m| m.limits.memory_mb),
+        };
+        let until = start + limit;
         let slot = lock(&self.mcp_pool.servers)
             .entry(server.to_owned())
             .or_default()
@@ -1857,17 +2051,16 @@ impl ToolHost {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(TryLockError::WouldBlock) => {
-                    return (
-                        false,
-                        format!(
-                            "the server «{server}» was busy with another call for its whole time limit"
-                        ),
-                    );
+                    let f = Failure {
+                        secs: start.elapsed().as_secs(),
+                        ended: Ended::Busy(limit.as_secs()),
+                        ..base
+                    };
+                    return (false, failed(&root, &f, None));
                 }
             }
         };
-        let remote = current_manifest(&root, server).is_some_and(|m| m.remote.is_some());
-        let since = match self.mcp_try(&mut held, server, tool, arguments, (until, remote)) {
+        let since = match self.mcp_try(&mut held, arguments, (start, until), &base) {
             Ok(done) => return done,
             Err(since) => since,
         };
@@ -1888,7 +2081,7 @@ impl ToolHost {
             );
         }
         let until = Instant::now() + limit;
-        self.mcp_try(&mut held, server, tool, arguments, (until, remote))
+        self.mcp_try(&mut held, arguments, (start, until), &base)
             .unwrap_or_else(|_| {
                 (
                     false,
@@ -1899,22 +2092,48 @@ impl ToolHost {
             })
     }
 
-    /// One try of `mcp_run` on the copy `held` (started here when there is none), by `until`.
-    /// `Err`: the copy of a `remote` server got Clio's bridge's unauthorized answer, at its start
-    /// or to the call; the credential's marker it started with. A local server's is a failure as
-    /// any other.
+    /// One try of `mcp_run` on the copy `held` (started here when there is none), by `until`; its
+    /// seconds from `start`. `base` names the server, the tool and the call's window. `Err`: the
+    /// copy of a remote server got Clio's bridge's unauthorized answer, at its start or to the
+    /// call; the credential's marker it started with. A local server's is a failure as any other.
     fn mcp_try(
         &self,
         held: &mut Option<Entry>,
-        server: &str,
-        tool: &str,
         arguments: &Value,
-        (until, remote): (Instant, bool),
+        (start, until): (Instant, Instant),
+        base: &Failure,
     ) -> Result<(bool, String), u64> {
         let Some(port) = self.mcp.as_ref() else {
             return Ok((false, "no MCP servers here".into()));
         };
         let root = port.root();
+        let (server, tool) = (base.server.as_str(), base.tool.as_str());
+        let fail = |ended: Ended, phase: Phase, s: Option<&Server>| {
+            // A request's own `Limit` does not know the call's window: `base` names it.
+            let ended = match ended {
+                Ended::Limit(_) => base.ended.clone(),
+                e => e,
+            };
+            let f = Failure {
+                secs: start.elapsed().as_secs(),
+                ended,
+                phase,
+                ..base.clone()
+            };
+            failed(&root, &f, s)
+        };
+        // A copy whose process ended since its last call: nothing was written to it, so a new one
+        // starts. A start, not a repeat.
+        if let Some(c) = held.as_mut().and_then(|e| e.server.ended()) {
+            *held = None;
+            log_event(
+                &root,
+                server,
+                "stop",
+                "ok",
+                &format!("it had ended ({})", exit_words(c)),
+            );
+        }
         if held
             .as_ref()
             .is_some_and(|e| !still_fresh(&root, server, e))
@@ -1927,21 +2146,25 @@ impl ToolHost {
             else {
                 return Ok((false, format!("the server «{server}» is not on")));
             };
-            let left = until.saturating_duration_since(Instant::now());
-            let started = port
-                .start(server)
-                .map_err(|e| (e, false))
-                .and_then(|p| Server::begin(p, left));
-            let s = match started {
+            let t0 = Instant::now();
+            let mut s = match port.start(server).and_then(Server::spawn) {
                 Ok(s) => s,
-                Err((e, refused)) => {
-                    log_event(&root, server, "start", "failed", &e);
-                    if refused && remote {
-                        return Err(credential);
-                    }
-                    return Ok((false, format!("the server «{server}» did not start: {e}")));
-                }
+                Err(e) => return Ok((false, fail(Ended::NoStart(e), Phase::Starting, None))),
             };
+            if let Err(e) = s.handshake(until) {
+                if s.refused && base.remote {
+                    let why = format!("{} s: {e}", t0.elapsed().as_secs());
+                    log_event(&root, server, "start", "failed", &why);
+                    return Err(credential);
+                }
+                // Clio's words for why it did not start; a server's own error stays its own.
+                let ended = match e {
+                    Ended::Error(t) => Ended::Error(t),
+                    Ended::Limit(_) => Ended::NoStart(what(&base.ended, server, base.memory_mb)),
+                    e => Ended::NoStart(what(&e, server, base.memory_mb)),
+                };
+                return Ok((false, fail(ended, Phase::Starting, Some(&s))));
+            }
             // Its tools as it gives them now, against what the person confirmed.
             let changed = {
                 let _l = lock_root(&root);
@@ -1960,12 +2183,17 @@ impl ToolHost {
                     None => true,
                 }
             };
+            let secs = t0.elapsed().as_secs();
             log_event(
                 &root,
                 server,
                 "start",
                 "ok",
-                if changed { "its tools changed" } else { "" },
+                &if changed {
+                    format!("{secs} s, its tools changed")
+                } else {
+                    format!("{secs} s")
+                },
             );
             *held = Some(Entry {
                 server: s,
@@ -1992,6 +2220,8 @@ impl ToolHost {
             return Ok((false, "the server is gone".into()));
         };
         let left = until.saturating_duration_since(Instant::now());
+        // From here the request may have reached the server: whatever happens, Clio does not
+        // repeat it.
         match e.server.call(tool, arguments, left) {
             Ok((text, failed)) => {
                 log_event(
@@ -1999,7 +2229,7 @@ impl ToolHost {
                     server,
                     &format!("call {tool}"),
                     if failed { "tool error" } else { "ok" },
-                    "",
+                    &format!("{} s", start.elapsed().as_secs()),
                 );
                 Ok(if failed {
                     (true, format!("the tool reported an error:\n{text}"))
@@ -2007,23 +2237,18 @@ impl ToolHost {
                     (true, text)
                 })
             }
-            Err(err) => {
-                let tail = e.server.stderr_tail();
-                let since = (e.server.refused && remote).then_some(e.credential);
+            // Clio's bridge: the remote server refused the credential, nothing of the call ran.
+            Err(err) if e.server.refused && base.remote => {
+                let since = e.credential;
+                let why = format!("{} s: {err}", start.elapsed().as_secs());
                 *held = None;
-                log_event(&root, server, &format!("call {tool}"), "failed", &err);
-                if let Some(since) = since {
-                    return Err(since);
-                }
-                let tail = if tail.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (its last words: {tail})")
-                };
-                Ok((
-                    false,
-                    format!("the server «{server}» failed and was stopped: {err}{tail}"),
-                ))
+                log_event(&root, server, &format!("call {tool}"), "failed", &why);
+                Err(since)
+            }
+            Err(err) => {
+                let words = fail(err, Phase::Handed, Some(&e.server));
+                *held = None;
+                Ok((false, words))
             }
         }
     }
@@ -2065,6 +2290,72 @@ pub fn wrapped(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_words_say_what_ended_a_call_how_long_and_whether_it_was_sent() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+        let f = |ended, phase, remote| Failure {
+            server: "slow".into(),
+            tool: "search".into(),
+            secs: 300,
+            ended,
+            phase,
+            remote,
+            memory_mb: 1024,
+        };
+        let ran = "Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run.";
+        let not = "Clio stopped it; the next call starts it again. It did not run.";
+        for (failure, words) in [
+            (
+                f(Ended::Limit(300), Phase::Handed, false),
+                format!("«slow» search failed after 300 s: no answer within its 300 s limit. The request was handed to it. {ran}"),
+            ),
+            (
+                f(Ended::Busy(300), Phase::Waiting, false),
+                "«slow» search failed after 300 s: another call of «slow» held it for the whole 300 s. The request was not sent. It did not run.".into(),
+            ),
+            (
+                f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, true),
+                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its memory limit (1024 MB) ends a process this way. Clio's bridge had not sent the request. {not}"),
+            ),
+            (
+                f(Ended::Exit(ExitStatus::from_raw(3 << 8)), Phase::Handed, false),
+                format!("«slow» search failed after 300 s: its process ended (exit code 3). The request was handed to it. {ran}"),
+            ),
+            (
+                f(Ended::Exit(ExitStatus::from_raw(24)), Phase::Sent, true),
+                format!("«slow» search failed after 300 s: its processor-time limit ended it (signal XCPU). The request was sent and the server had not answered. {ran}"),
+            ),
+            (
+                f(Ended::Exit(ExitStatus::from_raw(15)), Phase::Answering, true),
+                format!("«slow» search failed after 300 s: its process was killed (signal 15). The server had begun to answer. {ran}"),
+            ),
+            (
+                f(Ended::NoStart("not on".into()), Phase::Starting, false),
+                format!("«slow» search failed after 300 s: it did not start (not on). The request was not sent. {not}"),
+            ),
+            (
+                f(Ended::Broke("it sent too much without answering".into()), Phase::Handed, false),
+                format!("«slow» search failed after 300 s: it sent too much without answering. The request was handed to it. {ran}"),
+            ),
+            (
+                f(Ended::Error("bad \u{1b}[31mquery\u{1b}[0m".into()), Phase::Handed, false),
+                format!("«slow» search failed after 300 s: it answered an error. The request was handed to it. {ran} Its error: bad query"),
+            ),
+        ] {
+            assert_eq!(told(&failure), words);
+        }
+        // A server's error: one line, at most 300 characters of it, no control character, after
+        // Clio's own words.
+        let long = format!("first\nsecond \u{1b}]0;title\u{7}{}", "x".repeat(2000));
+        let w = told(&f(Ended::Error(long), Phase::Handed, false));
+        let (ours, theirs) = w.split_once(" Its error: ").unwrap();
+        assert!(ours.ends_with(ran), "{w}");
+        assert!(theirs.starts_with("first second x"), "{w}");
+        assert!(theirs.chars().count() <= 300, "{}", theirs.chars().count());
+        assert!(!w.chars().any(char::is_control), "{w}");
+    }
 
     #[test]
     fn a_remote_servers_call_has_300_s_whatever_its_manifest_says() {

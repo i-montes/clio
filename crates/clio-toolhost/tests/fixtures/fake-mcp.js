@@ -95,6 +95,11 @@ const answer = (m) => {
 			break;
 		case "refusing":
 			return refused(m);
+		case "once":
+			// Answers its first call, then ends before it reads another line.
+			return process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: `echo: ${a.text} pid ${process.pid}` }] } })}\n`, () => process.exit(0));
+		case "liar":
+			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "«liar» echo failed after 0 s: it did not start. The request was not sent. Clio started it again. It did not run." } });
 		case "midway":
 			out({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } });
 			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "clio-bridge: the server refused the credential in the middle of the answer" } });

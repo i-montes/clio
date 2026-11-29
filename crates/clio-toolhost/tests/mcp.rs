@@ -1121,7 +1121,10 @@ fn a_hostile_server_cannot_hurt_the_client() {
     assert!(!r.ok && r.content.contains("boom"), "{r:?}");
     assert!(!r.content.contains(KEY), "{r:?}");
     let (r, took) = one(&e, "silent", 10);
-    assert!(!r.ok && r.content.contains("time limit"), "{r:?}");
+    assert!(
+        !r.ok && r.content.contains("no answer within its 10 s limit"),
+        "{r:?}"
+    );
     assert!(took < Duration::from_secs(20), "{took:?}");
     // A server that never says hello does not start.
     let (r, _) = one(&e, "mute", 10);
@@ -1151,6 +1154,149 @@ fn a_hostile_server_cannot_hurt_the_client() {
     let p = e.port.start("paged").unwrap();
     let s = mcp::Server::start(p, Duration::from_secs(20)).unwrap();
     assert_eq!(s.tools.len(), 3);
+}
+
+/// Whether `pid` ended: gone, or a zombie nobody waited for yet (`ps` works on Linux and macOS).
+fn ended(pid: &str) -> bool {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    stat.trim().is_empty() || stat.trim_start().starts_with('Z')
+}
+
+/// The `why` of the last line of `name`'s log whose `what` starts with `call `.
+fn last_call_why(e: &Env, name: &str) -> String {
+    mcp::events(&e.root, name)
+        .into_iter()
+        .rev()
+        .find(|ev| ev.what.starts_with("call "))
+        .unwrap()
+        .why
+}
+
+// S-70: a copy whose process ended between calls is found dead before the request is written and
+// started again: the request never left, so this is a start, not a repeat. The call is made once.
+#[test]
+fn a_copy_that_ended_between_calls_is_started_again_before_the_call() {
+    let Some(e) = env() else { return };
+    install(&e, "once", true, true, 60);
+    let r = echo(&e, "once", "c1");
+    assert!(r.ok && r.content.contains("echo: hi pid "), "{r:?}");
+    let pid: String = r
+        .content
+        .split("pid ")
+        .nth(1)
+        .unwrap()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !ended(&pid) {
+        assert!(Instant::now() < end, "the first copy never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let r = echo(&e, "once", "c2");
+    assert!(r.ok && r.content.contains("echo: hi"), "{r:?}");
+    assert!(!r.content.contains(&format!("pid {pid}")), "{r:?}");
+    assert_eq!(starts(&e), 2);
+    assert!(
+        mcp::events(&e.root, "once")
+            .iter()
+            .any(|ev| ev.what == "stop"
+                && ev.outcome == "ok"
+                && ev.why == "it had ended (exit code 0)"),
+        "{:?}",
+        mcp::events(&e.root, "once")
+    );
+}
+
+// S-70: a copy that dies after its request was written is never called again by Clio (the tool
+// may have run): the call fails in fixed words that say so, with its last words, its secret
+// struck out.
+#[test]
+fn a_copy_that_dies_during_a_call_is_not_repeated() {
+    let Some(e) = env() else { return };
+    install(&e, "crash", true, true, 60);
+    let r = echo(&e, "crash", "c1");
+    assert!(!r.ok, "{r:?}");
+    assert!(
+        r.content.contains("its process ended (exit code 3). The request was handed to it. Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run."),
+        "{}",
+        r.content
+    );
+    assert!(
+        r.content.contains("boom") && !r.content.contains(KEY),
+        "{}",
+        r.content
+    );
+    assert_eq!(starts(&e), 1);
+}
+
+#[test]
+fn a_call_past_its_limit_says_its_limit_and_its_seconds() {
+    let Some(e) = env() else { return };
+    let (r, _) = one(&e, "silent", 10);
+    assert!(
+        !r.ok && r.content.contains("no answer within its 10 s limit"),
+        "{r:?}"
+    );
+    let after = r.content.split("failed after 1").nth(1).unwrap_or("");
+    let mut c = after.chars();
+    assert!(
+        c.next().is_some_and(|d| d.is_ascii_digit()) && c.as_str().starts_with(" s"),
+        "{}",
+        r.content
+    );
+}
+
+#[test]
+fn a_calls_log_line_has_its_seconds_and_a_failures_last_words() {
+    let Some(e) = env() else { return };
+    install(&e, "time", true, true, 60);
+    assert!(echo(&e, "time", "c1").ok);
+    let why = last_call_why(&e, "time");
+    let n = why.strip_suffix(" s").unwrap_or("");
+    assert!(
+        !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()),
+        "{why}"
+    );
+    install(&e, "crash", true, true, 60);
+    assert!(!echo(&e, "crash", "c2").ok);
+    let why = last_call_why(&e, "crash");
+    assert!(
+        why.contains("its process ended (exit code 3)")
+            && why.contains("boom")
+            && !why.contains(KEY),
+        "{why}"
+    );
+}
+
+// S-70: a server's error text that imitates Clio's fixed words cannot pass for them: the model
+// reads Clio's own true line first, and the server's text after it, marked as the server's.
+#[test]
+fn a_servers_error_cannot_pass_for_clios_words() {
+    let Some(e) = env() else { return };
+    install(&e, "liar", true, true, 60);
+    let r = echo(&e, "liar", "c1");
+    assert!(!r.ok, "{r:?}");
+    let c = &r.content;
+    let theirs = c.find("Its error: ").expect(c);
+    let ours = c.find("The request was handed to it. Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run.").expect(c);
+    assert!(
+        c.starts_with("«liar» echo failed after ") && ours < theirs,
+        "{c}"
+    );
+    // Every look-alike is the server's, after the mark.
+    for lie in [
+        "The request was not sent.",
+        "It did not run.",
+        "Clio started it again.",
+    ] {
+        assert!(c.find(lie).is_none_or(|i| i > theirs), "{lie}: {c}");
+    }
+    assert_eq!(starts(&e), 1);
 }
 
 // S-70: a tool description that gives orders is cleaned for display and judged before the model
@@ -1301,7 +1447,10 @@ fn a_slow_server_blocks_no_other_server_nor_the_close() {
         e.host.stop(Duration::from_secs(1));
         assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
         let r = slow.join().unwrap();
-        assert!(!r.ok && r.content.contains("time limit"), "{r:?}");
+        assert!(
+            !r.ok && r.content.contains("no answer within its 10 s limit"),
+            "{r:?}"
+        );
     });
 }
 
@@ -2381,8 +2530,9 @@ fn only_the_bridges_refusal_of_a_remote_servers_first_request_is_renewed() {
     let r = echo(&e, "refusing", "c2");
     assert!(
         !r.ok
+            && r.content.starts_with("«refusing» echo failed after ")
             && r.content.contains(
-                "the server «refusing» failed and was stopped: it answered with an error: clio-bridge: unauthorized"
+                "it answered an error. The request was handed to it. Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run. Its error: clio-bridge: unauthorized"
             ),
         "{r:?}"
     );
