@@ -402,7 +402,7 @@ mod tests {
             "services", "round", "mcp", "vault", "connect", "memory", "toolhost", "pi-net",
         ];
         // Decided at the second level, below.
-        let split = ["skills", "pi", "sessions"];
+        let split = ["skills", "pi", "sessions", "programs"];
         let free = [
             "diff", "runs", "show", "pending", "grant", "actions", "doctor",
         ];
@@ -423,7 +423,7 @@ mod tests {
         );
         // The second level, from each command's own definition: a subcommand added later fails
         // here until it is decided.
-        let levels: [(&str, &str, &str, &[&str]); 7] = [
+        let levels: [(&str, &str, &str, &[&str]); 8] = [
             (
                 "skills",
                 include_str!("cli/skills.rs"),
@@ -455,6 +455,13 @@ mod tests {
                 &[],
             ),
             ("vault", include_str!("cli/vault.rs"), "pub fn run(", &[]),
+            // S-75: which programs of the home are the person's is theirs to say.
+            (
+                "programs",
+                include_str!("cli/programs.rs"),
+                "pub fn cmd(",
+                &[],
+            ),
             (
                 "memory",
                 include_str!("cli/memory.rs"),
@@ -489,9 +496,11 @@ mod tests {
                 );
             }
         }
-        // Alone, `skills` lists, `pi` says how to use it, and `sessions restore` lists the trash.
+        // Alone, `skills` lists, `pi` says how to use it, `sessions restore` lists the trash, and
+        // `programs` lists what the person confirmed.
         for line in [
             "clio skills",
+            "clio programs",
             "clio pi",
             "clio sessions",
             "clio sessions restore",

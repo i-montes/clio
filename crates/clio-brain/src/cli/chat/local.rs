@@ -2677,6 +2677,25 @@ pub(crate) mod tests {
         assert!(!chat.go_on(Why::Checklist), "a secret waits");
         std::fs::remove_file(st.join("pending/sec1.json")).unwrap();
         assert!(chat.go_on(Why::Checklist));
+        // S-75: a program of the home waiting in its own box waits for the person like any item.
+        let v = json!({"id": "prog1", "class": "control", "tool": "exec",
+            "args": {"command": "gh pr list", "program": {"name": "gh", "path": "/h/.local/bin/gh",
+                "size": 3, "sha256": "ab", "ctime": 1, "during_conversation": false}},
+            "hash": "", "what": "", "run": "r1", "session": "s1", "created_ms": now,
+            "expires_ms": now + 3_600_000, "state": "waiting",
+            "reason": clio_toolhost::programs::UNLISTED});
+        std::fs::write(st.join("pending/prog1.json"), v.to_string()).unwrap();
+        let listed = pending::waiting(&d);
+        assert!(
+            listed
+                .iter()
+                .any(|p| clio_toolhost::pending::program_of(p).is_some()),
+            "a program item: {listed:?}"
+        );
+        assert!(!chat.go_on(Why::Checklist), "a program of the home waits");
+        assert!(!chat.go_on(Why::Repeats), "a program of the home waits");
+        std::fs::remove_file(st.join("pending/prog1.json")).unwrap();
+        assert!(chat.go_on(Why::Checklist));
         // A sign-in Clio opened for this message, its server still waiting: no.
         chat.called(&called("notes"));
         assert_eq!(opens(&d, &chat).0, ["notes"]);
