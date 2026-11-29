@@ -141,9 +141,8 @@ pub struct ModelCfg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// How hard the model thinks in a Pi session (`/effort` changes it): one of Pi's levels.
-    /// `low` by default: at Pi's own default ("medium") a reasoning model thinks for thousands
-    /// of tokens on a simple step (measured 46 s against 7 s for the same answer).
-    #[serde(default = "thinking_low")]
+    /// `medium` by default with every connector (`pi::launch::FACTORY_THINKING`).
+    #[serde(default = "factory_thinking")]
     pub thinking: String,
     /// The model last chosen for each connector (by its provider id), so `/connector` comes back
     /// to it instead of the connector's default.
@@ -151,8 +150,8 @@ pub struct ModelCfg {
     pub last: std::collections::BTreeMap<String, String>,
 }
 
-fn thinking_low() -> String {
-    "low".into()
+fn factory_thinking() -> String {
+    clio_brain::pi::launch::FACTORY_THINKING.into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -597,7 +596,7 @@ impl Config {
                 price_in_micro_per_mtok: 0,
                 price_out_micro_per_mtok: 0,
                 base_url: None,
-                thinking: thinking_low(),
+                thinking: factory_thinking(),
                 last: std::collections::BTreeMap::new(),
             },
             limits: Limits {

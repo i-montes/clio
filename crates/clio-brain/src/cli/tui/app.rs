@@ -1924,7 +1924,7 @@ fn draw_top(f: &mut Frame, area: Rect, app: &App) {
     };
     let sep = format!(" {} ", t.dot());
     let warns = warnings(app).join(&sep);
-    // With Pi, how hard the model thinks too: `claude-sonnet-5-5 · low`.
+    // With Pi, how hard the model thinks too: `claude-sonnet-5-5 · medium`.
     let model = app
         .home
         .header

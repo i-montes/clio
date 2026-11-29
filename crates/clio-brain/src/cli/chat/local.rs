@@ -4028,7 +4028,7 @@ pub(crate) mod tests {
         );
     }
 
-    // `/effort` saves `model.thinking`: a new session starts Pi with it (`low` when unset).
+    // `/effort` saves `model.thinking`: a new session starts Pi with it (`medium` when unset).
     #[test]
     fn the_thinking_level_of_the_config_reaches_pis_arguments() {
         let t = tempfile::tempdir().unwrap();
@@ -4040,10 +4040,42 @@ pub(crate) mod tests {
             "workspace": {"max_files": 1, "max_bytes": 1}
         }))
         .unwrap();
-        assert_eq!(provider_of(&src.dirs, &cfg).thinking, "low");
+        assert_eq!(provider_of(&src.dirs, &cfg).thinking, "medium");
         cfg.model.thinking = "high".into();
         // `hardened_args` puts `provider.thinking` after `--thinking` (pinned in `pi::launch`).
         assert_eq!(provider_of(&src.dirs, &cfg).thinking, "high");
+    }
+
+    // The owner's decision (2026-11-29): the factory effort is `medium`, whatever the connector.
+    #[test]
+    fn the_factory_effort_is_medium_with_every_connector() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, _) = local_source(t.path());
+        for c in &connector::CONNECTORS {
+            let mut cfg = Config::default_with(vec![]);
+            cfg.model.provider = c.provider.into();
+            cfg.model.model = c.default_model.into();
+            let got = (
+                provider_of(&src.dirs, &cfg).thinking,
+                c.pi_launch_provider(c.default_model).thinking,
+            );
+            assert_eq!(got, ("medium".into(), "medium".into()), "{}", c.name);
+        }
+    }
+
+    // A level the person saved in `config.json` stays theirs: no factory value overwrites it.
+    #[test]
+    fn a_saved_effort_stays_the_persons() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, _) = local_source(t.path());
+        let cfg: Config = serde_json::from_value(json!({
+            "model": {"provider": "claude", "model": "claude-sonnet-5-5", "prompt": "x@1",
+                "price_in_micro_per_mtok": 0, "price_out_micro_per_mtok": 0, "thinking": "low"},
+            "limits": {"max_steps": 1, "max_seconds": 1, "max_cost_micro_usd": 1},
+            "workspace": {"max_files": 1, "max_bytes": 1}
+        }))
+        .unwrap();
+        assert_eq!(provider_of(&src.dirs, &cfg).thinking, "low");
     }
 
     // S-16, S-22 (second audit, finding 1): a session file is written by Pi, which is jailed but

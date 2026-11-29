@@ -847,7 +847,7 @@ fn model_and_effort_go_to_pi_and_are_saved_as_the_default() {
     let (levels, _) = super::choices(&d, Some(&pi), Run::Effort).unwrap();
     let names: Vec<&str> = levels.iter().map(|c| c.label.as_str()).collect();
     assert_eq!(names, vec!["off", "low", "medium", "high"]);
-    assert!(levels[1].current);
+    assert!(levels[2].current, "the factory level, medium");
     assert!(super::set_effort(&d, Some(&pi), "max").is_err());
     assert_eq!(
         super::set_effort(&d, Some(&pi), "high").unwrap(),
@@ -860,12 +860,9 @@ fn model_and_effort_go_to_pi_and_are_saved_as_the_default() {
             .contains(&("set_thinking_level".into(), json!({"level": "high"})))
     );
     // Before the first message: no Pi, every level, saved for the session to come.
-    assert_eq!(
-        super::set_effort(&d, None, "medium").unwrap(),
-        "effort: medium"
-    );
+    assert_eq!(super::set_effort(&d, None, "low").unwrap(), "effort: low");
     let cfg = Config::load(&d).unwrap();
-    assert_eq!(cfg.model.thinking, "medium");
+    assert_eq!(cfg.model.thinking, "low");
     // Every other field of the file stays.
     let v: Value =
         serde_json::from_str(&std::fs::read_to_string(d.config_file()).unwrap()).unwrap();

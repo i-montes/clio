@@ -70,6 +70,9 @@ pub struct Provider {
 /// Pi's thinking levels, lowest first. A model shows only some of them (Pi says which).
 pub const THINKING: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+/// The level a session starts with when the person has not chosen one, with every connector.
+pub const FACTORY_THINKING: &str = "medium";
+
 impl Provider {
     /// The `models.json` content. The key appears only as a reference to its variable.
     pub fn models_json(&self) -> Value {
@@ -595,9 +598,9 @@ mod tests {
         assert!(a.iter().position(|x| x == "--no-extensions").unwrap() < i);
         assert!(!hardened_args(&launch(None), &[]).iter().any(|x| x == "-e"));
         assert!(!a.join(" ").contains("decoy-key"));
-        // The thinking level is the provider's (the config's `model.thinking`), `low` by default.
+        // The thinking level is the provider's (the config's `model.thinking`), `medium` by default.
         let i = a.iter().position(|x| x == "--thinking").unwrap();
-        assert_eq!(a[i + 1], "low");
+        assert_eq!(a[i + 1], FACTORY_THINKING);
         let mut l = launch(None);
         l.provider.thinking = "high".into();
         let b = hardened_args(&l, &[]);
