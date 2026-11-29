@@ -902,7 +902,11 @@ impl ToolHost {
                     "a service must be read by Clio's judge first, and the judge is off. Tell the person that services need the judge on (jev.enabled in config.json)",
                 );
             }
-            TextVerdict::NoAnswer => return fail("Clio's judge did not answer; try again later"),
+            TextVerdict::NoAnswer => {
+                return fail(
+                    "Clio's judge did not answer: go on with the rest and try this once more later in the task",
+                );
+            }
         }
         let sha256 = skills::digest(&manifest, &files);
         let id: String = std::iter::once("s".to_owned())
@@ -962,7 +966,7 @@ impl ToolHost {
         let then = if self.bypass_acts(&h.cfg.state, &req.session) {
             "if it passes, Clio registers it by herself, since the person's bypass is on, and you are told what came of it (registered, the review's findings, or a failure) in a turn she starts by herself"
         } else {
-            "then it waits for the person's approval (always, for a service). The result comes by itself with a later message"
+            "then it waits for the person's approval (a permission window never registers a service). The result comes by itself with a later message"
         };
         self.service_answer(
             req,

@@ -633,7 +633,7 @@ fn id_in(content: &str, word: usize) -> String {
 /// The whole waiting answers, as on main.
 fn waits_text(id: &str) -> String {
     format!(
-        "draft {id} of the new service «disk-check» stored. It is not registered: a reviewer checks it now, in the background, and then it waits for the person's approval (always, for a service). The result comes by itself with a later message. Go on with the rest; do not write it again until then."
+        "draft {id} of the new service «disk-check» stored. It is not registered: a reviewer checks it now, in the background, and then it waits for the person's approval (a permission window never registers a service). The result comes by itself with a later message. Go on with the rest; do not write it again until then."
     )
 }
 

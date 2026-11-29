@@ -1025,7 +1025,8 @@ fn ask_person_asks_through_pi_and_brings_back_only_the_persons_words() {
 
 // ask_person with several questions: one call asks up to 3, in order, each as Pi's own `select`
 // titled `(i of n) …`, and the model reads one line per question: the label picked, the words typed
-// or `(skipped)`. A fourth question is refused with the fixed words, and nothing is asked.
+// or `(skipped)`; all of them dismissed before the deadline, that the person skipped them (not the
+// deadline's words). A fourth question is refused with the fixed words, and nothing is asked.
 #[test]
 fn ask_person_asks_up_to_three_questions_in_one_call() {
     let Some(node) = pi_available() else {
@@ -1042,6 +1043,7 @@ fn ask_person_asks_up_to_three_questions_in_one_call() {
         "reason": "Ask what changes the work"
     });
     let model = FakeModel::scripted(vec![
+        call("ask_person", three.clone()),
         call("ask_person", three),
         call("ask_person", four),
         Turn::Text("done".into()),
@@ -1065,7 +1067,7 @@ fn ask_person_asks_up_to_three_questions_in_one_call() {
         _ => None,
     });
     assert_eq!(
-        titles,
+        titles[..3],
         [
             json!("(1 of 3) First?"),
             json!("(2 of 3) Second?"),
@@ -1073,13 +1075,15 @@ fn ask_person_asks_up_to_three_questions_in_one_call() {
         ],
         "{ev:#?}"
     );
+    assert_eq!(titles.len(), 6, "{ev:#?}");
     let ends = tool_ends(&ev);
     assert_eq!(ends[0].2, "1. B\n2. mine\n3. (skipped)", "{ev:#?}");
-    assert!(ends[1].1, "four questions are an error: {ev:#?}");
+    assert_eq!(ends[1].2, "the person skipped the questions", "{ev:#?}");
+    assert!(ends[2].1, "four questions are an error: {ev:#?}");
     assert!(
-        ends[1].2.contains("ask_person takes 1 to 3 questions, each with 2 to 4 different answers, none of them 'Other' (the person can always type their own)"),
+        ends[2].2.contains("ask_person takes 1 to 3 questions, each with 2 to 4 different answers, none of them 'Other' (the person can always type their own)"),
         "{}",
-        ends[1].2
+        ends[2].2
     );
 }
 

@@ -729,7 +729,8 @@ pub(crate) fn may_go_on(
 
 /// `Session::go_on` from the conversation's own side: what of `session` waits for the person
 /// (`host`: items, secrets apart, and a sign-in opened for this message), whether it is a round
-/// or flagged, and the stop kept from its last turn.
+/// or flagged (or holds text the judge has not answered for, as `sign_ins_due` reads it), and the
+/// stop kept from its last turn.
 fn go_on_now(
     host: Option<&HostSide>,
     session: &str,
@@ -737,6 +738,7 @@ fn go_on_now(
     kept: Option<Stop>,
     why: Why,
 ) -> bool {
+    let suspect = suspect || host.is_some_and(|h| pending::unjudged_run(&h.dirs, &h.run));
     let (waiting, secrets, sign_ins) = host.map_or((0, 0, false), |h| {
         let w = h.waiting(session);
         let secrets = w
@@ -1678,10 +1680,19 @@ impl Session for ChatSession {
                 ..RunSummary::default()
             });
         }
+        // An onward turn `go_on` allowed runs its own request and nothing else: what came in
+        // since (findings, outcomes, a window's record) stays for the next turn, so the chat's
+        // line and count ("Clio goes on with her checklist") are true of the turn that ran.
+        let onward = locked(&self.onward).take().filter(|_| text.is_empty());
         // A review's findings: data from another agent, with Clio's request to answer them. A
         // reviewer that read what is not the person's marks this session the same way, and the
         // judge reads them first; a mark that cannot be made means they are not given.
-        let findings = match locked(&self.findings).take() {
+        let queued = if onward.is_some() {
+            None
+        } else {
+            locked(&self.findings).take()
+        };
+        let findings = match queued {
             // A round's own data: judged, or the round does not start (S-71).
             Some((f, _, ask)) if self.round => Some((
                 jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, &f)
@@ -1730,6 +1741,7 @@ impl Session for ChatSession {
         let (approved, notes, summary) = self
             .host
             .as_ref()
+            .filter(|_| onward.is_none())
             .map(|h| {
                 let summary = h.take_summary(own);
                 let mut notes = std::mem::take(&mut *locked(&h.notes));
@@ -1737,10 +1749,11 @@ impl Session for ChatSession {
                 (std::mem::take(&mut *locked(&h.approved)), notes, summary)
             })
             .unwrap_or_default();
-        let acted = self
-            .host
-            .as_ref()
-            .is_some_and(|h| h.acted.swap(false, Ordering::SeqCst));
+        let acted = onward.is_none()
+            && self
+                .host
+                .as_ref()
+                .is_some_and(|h| h.acted.swap(false, Ordering::SeqCst));
         // The person answered something (a box, `clio approve`): not only bypass or a window.
         let person = by_person(approved.iter().chain(&notes));
         let told = summary.as_ref().map(|(id, _)| id.clone());
@@ -1762,8 +1775,7 @@ impl Session for ChatSession {
         if summary.is_some() {
             self.pre.reviewed(GRANT_ASK);
         }
-        // An onward turn `go_on` allowed: only an empty turn with nothing else to give runs it.
-        let onward = locked(&self.onward).take();
+        // An onward turn `go_on` allowed gives nothing else (above), so it runs.
         let onward = match approvals_turn(text, findings.is_some(), self.pre.presenting(), &data) {
             Some(true) if summary.is_none() => {
                 self.pre.reviewed(own_ask(acted, person));
@@ -2674,6 +2686,15 @@ pub(crate) mod tests {
         assert!(!chat.go_on(Why::Checklist), "flagged");
         assert!(!chat.go_on(Why::Repeats), "flagged");
         chat.marked.store(false, Ordering::SeqCst);
+        // Text the judge has not answered for: as flagged, until it does (as `sign_ins_due`).
+        let marks = d.runs.join("r1/toolhost");
+        std::fs::create_dir_all(&marks).unwrap();
+        let unjudged = format!("{{\"source\": \"{}\"}}", clio_toolhost::UNJUDGED);
+        std::fs::write(marks.join("tainted.json"), unjudged).unwrap();
+        assert!(!chat.go_on(Why::Checklist), "unjudged");
+        assert!(!chat.go_on(Why::Repeats), "unjudged");
+        std::fs::remove_file(marks.join("tainted.json")).unwrap();
+        assert!(chat.go_on(Why::Checklist));
         *locked(&chat.kept) = Some(Stop::Cost);
         assert!(!chat.go_on(Why::Checklist), "a cap's stop is kept");
         assert!(!chat.go_on(Why::Repeats), "a cap's stop is kept");

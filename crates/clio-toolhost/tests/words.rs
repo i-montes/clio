@@ -5,7 +5,7 @@
 //! builds it. What stays the person's (a secret only they type, the end of a sign-in, an
 //! approval) is said without a command, and is not banned here.
 
-const SOURCES: [(&str, &str); 24] = [
+const SOURCES: [(&str, &str); 25] = [
     ("toolhost pending.rs", include_str!("../src/pending.rs")),
     // The reasons a set-aside answer gives the model ("(reason: …)").
     ("toolhost ask.rs", include_str!("../src/ask.rs")),
@@ -34,6 +34,10 @@ const SOURCES: [(&str, &str); 24] = [
     (
         "brain cli/chat/local.rs",
         include_str!("../../clio-brain/src/cli/chat/local.rs"),
+    ),
+    (
+        "brain cli/mcp_servers.rs",
+        include_str!("../../clio-brain/src/cli/mcp_servers.rs"),
     ),
     (
         "brain cli/mcp_login.rs",
@@ -91,6 +95,10 @@ fn no_fixed_answer_hands_work_back() {
             "install one themselves with `clio mcp add",
             "(clio vault put",
             "do not write it back, ask the person for it",
+            // Where trying again is true, the answer says when: later in the task.
+            "try again later",
+            "see /mcp logs",
+            "(always, for a service)",
         ] {
             assert!(!text.contains(gone), "{file}: {gone}");
         }

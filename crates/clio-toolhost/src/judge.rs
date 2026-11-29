@@ -197,7 +197,7 @@ pub(crate) const PACE: Pace = Pace {
 };
 
 /// Why an add stops: the judge takes no call now, so every skill after would be "not judged".
-pub const REFUSING: &str = "Clio's judge is not taking calls for now (it failed several times in a row, or its budget for the day is spent): try again later";
+pub const REFUSING: &str = "Clio's judge is not taking calls for now (it failed several times in a row, or its budget for the day is spent): not done; go on with the rest of the task without it";
 
 /// How often the judging of a skill looks whether its caller went away.
 const POLL: Duration = Duration::from_millis(500);

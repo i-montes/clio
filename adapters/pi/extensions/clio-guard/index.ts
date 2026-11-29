@@ -174,6 +174,7 @@ const SEP = " — ";
 const NOBODY = "the person is not here: decide yourself and say what you assumed";
 const NO_ANSWER = "no answer: go on with your best judgment and say what you assumed";
 const SKIPPED = "the person skipped the question";
+const SKIPPED_ALL = "the person skipped the questions";
 /** Model text for a dialog: one line, no control characters, at most `max` characters. */
 const oneLine = (s: unknown, max: number) =>
 	(typeof s === "string" ? s : "").replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
@@ -690,7 +691,8 @@ export default function clioGuard(pi: ExtensionAPI) {
 				answered ||= a !== undefined;
 				lines.push(`${i + 1}. ${a === undefined ? (late() ? "(no answer)" : "(skipped)") : oneLine(a, 2000)}`);
 			}
-			return say(answered ? lines.join("\n") : NO_ANSWER);
+			// None answered: the deadline's words only when it passed, else they dismissed them all.
+			return say(answered ? lines.join("\n") : late() ? NO_ANSWER : SKIPPED_ALL);
 		},
 	});
 

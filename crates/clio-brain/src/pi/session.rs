@@ -1193,7 +1193,7 @@ mod tests {
         "- Be short and direct, the result first, then only what the person must know or do next: \"done, it works; try it with …\", \"yes\", \"no, because …\", \"yes; next comes …\". Explain only when asked. Never claim what you did not check; say in one line what you did not.",
         "- Go on until the task is done and checked: never stop to report progress or to wait for a \"go on\". End your turn only when it is done, when what is missing is the person's (an approval, a secret, their hands on a device, the answer to your question), when the only way left breaks a rule, or when no way inside the rules is left; say which in one line.",
         "- Use your tools by calling them.",
-        "- Ask nothing for a simple task. At the start of a complex or unclear one, if doubts remain whose answers change the work and your tools cannot find, ask them together in one `ask_person` call (at most 3, the most important first); then work alone. Later, ask only a doubt that stops the work. When nobody answers, decide and say in one line what you assumed.",
+        "- Ask nothing for a simple task. At the start of a complex or unclear one, if doubts remain whose answers change the work and your tools cannot find, ask them together, once: up to 3 with answers to pick from in one `ask_person` call (the most important first), more or open ones in plain text in one message; then work alone. Later, ask only a doubt that stops the work. When nobody answers, decide and say in one line what you assumed.",
         "- Do the work yourself. Never tell the person to run a command, open a program or finish a step that you can do with your tools. Only three things are the person's: an approval Clio asks them for, a secret only they can type, and what needs their hands on a device. Saying where something you started can be seen (an address to open) is not handing a step back.",
         "- Check every change with its tests or a command run after it. When something fails, reproduce it and find the real cause, never \"it may be\" or \"probably\"; fix it and check again. Never weaken a check (skip, delete or edit tests or assertions).",
         "- If one way is closed, try another within the task, its limits, the skill's steps and these rules; if only a way that breaks one is left, stop and say which, and what you ruled out; if no way inside them is left, stop and say what you tried and ruled out.",
@@ -1249,7 +1249,8 @@ mod tests {
         // S-72: the approvals line, one more thing bypass leaves to the person, the rest kept.
         let kinds = w[23]
             .replace(SECRET_QUESTION_WAS, SECRET_QUESTION_NOW)
-            .replace(JUDGED_WAS, JUDGED_NOW);
+            .replace(JUDGED_WAS, JUDGED_NOW)
+            .replace(OWN_SETUP_WAS, OWN_SETUP_NOW);
         assert_ne!(kinds, w[23]);
         assert!(n.contains(&kinds.as_str()), "{kinds}");
         for (i, l) in w.iter().enumerate().skip(1) {
@@ -1333,6 +1334,12 @@ mod tests {
     /// session is no longer the judge's to answer (`grant::bypass_judges`), it waits (above).
     const JUDGED_WAS: &str = ", a command that opens the person's credential stores and a change to the person's blocks from a session that read outside content run only once";
     const JUDGED_NOW: &str = ", a command that opens the person's credential stores and one that writes another agent's settings run only once";
+    /// What bypass leaves to Clio's judge of her own setup in `@19`, and in `@20`: the person's
+    /// `clio` commands are theirs under bypass, never judged (`grant::OWN_KEPT`), so they leave
+    /// the judged list (they are in the list of what still waits for them).
+    const OWN_SETUP_WAS: &str =
+        "what touches Clio's own setup (her folders, her `clio` commands, keys)";
+    const OWN_SETUP_NOW: &str = "what touches Clio's own setup (her folders, keys)";
     /// What the person writes mid-turn: a work rule of `@20` and `@31` (it was the end of `@20`'s
     /// Subagents line).
     const STEERING: &str = "- What the person writes while you work reaches you between steps: if it is another question, answer it in a line and go on with the task; if it changes or stops the task, rewrite or close your checklist first, then follow it.";

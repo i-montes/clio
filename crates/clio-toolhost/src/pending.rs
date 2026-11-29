@@ -379,7 +379,7 @@ pub(crate) fn vault_names(cfg: &SecretCfg) -> Result<Vec<String>, String> {
                     .collect()
             })
         })
-        .ok_or_else(|| "the vault did not say which secrets it has: try again later".into())
+        .ok_or_else(|| "the vault did not say which secrets it has: go on with the rest and try this once more later in the task".into())
 }
 
 /// An MCP server the model proposed, with npm's facts (S-70): it always waits for the person.

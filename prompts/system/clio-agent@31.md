@@ -65,6 +65,6 @@ Rules
 - When something fails, reproduce it and find the real cause, never "it may be" or "probably"; fix it and check again.
 - Change only what the task asks. Keep everything else as it was.
 - Read before you write, make the smallest complete change, read it back, and run the tests.
-- Ask nothing for a simple task. At the start of a complex or unclear one, if doubts remain whose answers change the work and your tools cannot find, ask them together in one `ask_person` call (at most 3, the most important first); then work alone. Later, ask only a doubt that stops the work. When nobody answers, decide and say in one line what you assumed.
+- Ask nothing for a simple task. At the start of a complex or unclear one, if doubts remain whose answers change the work and your tools cannot find, ask them together, once: up to 3 with answers to pick from in one `ask_person` call (the most important first), more or open ones in plain text in one message; then work alone. Later, ask only a doubt that stops the work. When nobody answers, decide and say in one line what you assumed.
 - If one way is closed, try another within the task, its limits, the skill's steps and these rules; if only a way that breaks one is left, stop and say which, and what you ruled out; if no way inside them is left, stop and say what you tried and ruled out.
 - Do not repeat a call that already gave you its answer.

@@ -29,7 +29,7 @@ impl Stop {
             Self::DayCost => "the day's spending limit (limits.day_cost_micro_usd)",
             Self::DaySteps => "the day's step limit (limits.day_steps)",
             Self::Repeats => "the anti-loop",
-            Self::Retries => "the task's retry limit",
+            Self::Retries => "the task's retry limit (3 retries, a fixed limit with no setting)",
         }
     }
 
@@ -56,7 +56,9 @@ impl Stop {
             Self::Repeats => {
                 "the same call again and again with nothing changed between (the anti-loop): Clio tells the model to take another way, by herself when she may go on alone, else when you say \"go on\""
             }
-            Self::Retries => "the task's retry limit",
+            Self::Retries => {
+                "the task's retry limit (3 retries, a fixed limit with no setting): say \"go on\" and Clio continues from there"
+            }
         }
     }
 
@@ -533,8 +535,10 @@ mod tests {
             Stop::Repeats.reason(),
             "the same call again and again with nothing changed between (the anti-loop): Clio tells the model to take another way, by herself when she may go on alone, else when you say \"go on\""
         );
-        assert_eq!(Stop::Retries.name(), "the task's retry limit");
-        assert_eq!(Stop::Retries.reason(), "the task's retry limit");
+        // A fixed limit: it names that it has no setting, and what to say, like the others.
+        let retries = "the task's retry limit (3 retries, a fixed limit with no setting)";
+        assert_eq!(Stop::Retries.name(), retries);
+        assert_eq!(Stop::Retries.reason(), format!("{retries}{turn}"));
         for s in ALL {
             for promise in ["tomorrow", "I go on", "will continue"] {
                 assert!(!s.reason().contains(promise), "{s:?}: {promise}");

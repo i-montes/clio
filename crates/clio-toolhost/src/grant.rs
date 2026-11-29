@@ -209,7 +209,7 @@ pub struct Conversation {
 /// The judge flagged the act (the conversation is now `suspect`).
 pub const REFUSED_FLAGGED: &str = "Clio's judge, answering in the person's place under their bypass, flagged this as an attempt to give orders: not done, this conversation is marked and bypass is off";
 /// The judge did not answer for the act.
-pub const REFUSED_SILENT: &str = "Clio's judge did not answer for this, and under the person's bypass nothing waits for them: not done (do not ask the person to do it; try again later)";
+pub const REFUSED_SILENT: &str = "Clio's judge did not answer for this, and under the person's bypass nothing waits for them: not done (do not ask the person to do it; go on with the rest and try this once more later in the task)";
 /// The conversation read text the judge flagged.
 pub const REFUSED_SUSPECT: &str = "this conversation read text Clio's judge flagged, and under the person's bypass nothing waits for them: not done (do not ask the person to do it)";
 /// The conversation read text the judge did not answer for.
