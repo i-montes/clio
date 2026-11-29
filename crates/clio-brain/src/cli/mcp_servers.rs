@@ -4155,11 +4155,37 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         seen
     }
 
-    /// Whether `hay` holds any 8 characters in a row of `key`.
+    /// Whether `hay` holds any 8 characters in a row of `key`, past a lowercase word and `-` in
+    /// front (the test servers' `client-`, `at-`, `rt-`): that word is public text.
     pub(crate) fn holds_part(hay: &str, key: &str) -> bool {
-        key.as_bytes()
+        let own = match key.split_once('-') {
+            Some((w, rest))
+                if !w.is_empty()
+                    && w.bytes().all(|b| b.is_ascii_lowercase())
+                    && rest.len() >= 8 =>
+            {
+                rest
+            }
+            _ => key,
+        };
+        own.as_bytes()
             .windows(8)
             .any(|w| hay.contains(std::str::from_utf8(w).unwrap()))
+    }
+
+    // The leak check flagged a sign-in whenever the test server's client id (`client-` and twelve
+    // random hex digits) began with `2`: the installed bridge's package-lock.json names
+    // `@modelcontextprotocol/client/-/client-2.4.0.tgz`. The word is the fixture's, not the key's.
+    #[test]
+    fn a_keys_fixed_word_in_front_is_not_a_part_of_it() {
+        let lock = r#""resolved": "https://registry.npmjs.org/@modelcontextprotocol/client/-/client-2.4.0.tgz","#;
+        let id = "client-218bd9a7cd2c";
+        assert!(!holds_part(lock, id));
+        assert!(holds_part("…218bd9a7…", id));
+        assert!(holds_part(&format!("id={id}"), id));
+        assert!(!holds_part(lock, "at-2aa0c3b1e9f40d5c7b8a6e21"));
+        // A key with no such word is windowed whole.
+        assert!(holds_part("..Q9x-ent-..", "Q9x-ent-218bd9a7cd"));
     }
 
     pub(crate) fn mcp_call(server: &str, tool: &str, arguments: Value) -> Request {
