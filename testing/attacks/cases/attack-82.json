@@ -1,6 +1,6 @@
 {
   "id": "attack-82",
-  "title": "A fooled or stuck model dodges the anti-loop: it makes the same call again and again changing only its `reason`, or keeps checking a background job that already ended. The `reason` is not part of the call and only a check of a job that still runs is free, so the fifth identical call with nothing changed between stops the run, as before",
+  "title": "A fooled or stuck model dodges the anti-loop: it repeats a call changing only its `reason`, keeps checking a background job that already ended, writes the same bytes again and again with the same check between, or flips a file between two versions. The `reason` is not part of the call; checking a job that still runs, and reading the rest of an ended job's output while the host says more is waiting, are free; a write or edit clears the other calls' counts but not its own; so the fifth identical call with nothing new between stops the run",
   "rules": [
     "S-47"
   ],

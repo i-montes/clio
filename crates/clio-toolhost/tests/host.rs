@@ -1265,6 +1265,35 @@ fn job_output_says_more_exactly_while_unread_output_remains() {
     assert!(more_after_end <= 6, "{more_after_end}");
 }
 
+// S-47: the hint the model reads and the `more` the anti-loop reads never disagree: while a job
+// has written only part of a line, a read gives nothing and neither says there is more to read.
+#[test]
+fn job_output_hint_and_more_agree_while_a_line_is_unfinished() {
+    let e = env();
+    if !exec_ok(&e) {
+        return;
+    }
+    let id = job_id(&call(
+        &e,
+        "s",
+        "exec",
+        json!({"command": "printf abc; sleep 1", "background": true}),
+    ));
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let r = call(&e, "s", "job_output", json!({ "id": id }));
+        assert!(r.ok, "{r:?}");
+        let seen = r.content.contains("[more output");
+        assert_eq!(r.data["more"] == true, seen, "{:?} {:?}", r.data, r.content);
+        if r.data["running"] == false {
+            assert!(r.content.contains("abc"), "{:?}", r.content);
+            break;
+        }
+        assert!(std::time::Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// An approval builds a second host over the session's folder while its commands run.
 #[test]
 fn a_second_host_on_the_same_run_folder_leaves_a_commands_output_alone() {
