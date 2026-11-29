@@ -76,12 +76,38 @@ pub enum Seeded {
     Renewed,
 }
 
-/// First, each entry whose text is exactly one of the first set's is replaced in its place by
-/// this set's (kept in the memory's log, undoable), and reglas 2 goes after a replaced reglas 1.
-/// Then the five are written when `identidad` and `reglas` are both empty; a seed cut after its
-/// identity (exactly the two it ships with, or the Spanish legacy two, and no rules) gets its
-/// rules. Any other text is the person's and is not touched; nothing is deleted.
-pub fn seed(link: &MemoryLink) -> Res<Seeded> {
+/// Left in the data folder once `seed` has run to its end: it never runs again, so a renewal the
+/// person undid, or a block they emptied, stays as they left it.
+pub const SEEDED_MARK: &str = "primordial-v2";
+/// Left in the data folder when `seed` renewed entries; the next chat says `RENEWED_NOTE` and
+/// takes it.
+pub const RENEWED_MARK: &str = "identity-renewed";
+
+/// Once per memory folder `data` (`SEEDED_MARK`; with it, nothing is done). First, each entry
+/// whose text is exactly one of the first set's is replaced in its place by this set's (kept in
+/// the memory's log, undoable), and reglas 2 goes after a replaced reglas 1. Then the five are
+/// written when `identidad` and `reglas` are both empty; a seed cut after its identity (exactly
+/// the two it ships with, or the Spanish legacy two, and no rules) gets its rules. Any other text
+/// is the person's and is not touched; nothing is deleted. The marks are written last, the note's
+/// first: a cut before them only runs this again, and it touches nothing but exact shipped texts.
+pub fn seed(link: &MemoryLink, data: &std::path::Path) -> Res<Seeded> {
+    let done = data.join(SEEDED_MARK);
+    if done.exists() {
+        return Ok(Seeded::Untouched);
+    }
+    let seeded = seed_once(link)?;
+    if seeded == Seeded::Renewed {
+        write_mark(&data.join(RENEWED_MARK))?;
+    }
+    write_mark(&done)?;
+    Ok(seeded)
+}
+
+fn write_mark(p: &std::path::Path) -> Res<()> {
+    crate::pi::write_private(p, b"").map_err(|e| e.to_string())
+}
+
+fn seed_once(link: &MemoryLink) -> Res<Seeded> {
     let mut renewed = false;
     for name in ["identidad", "reglas"] {
         for row in link.block_rows(name)? {
@@ -183,11 +209,11 @@ mod tests {
             (tmp, link)
         };
         // The four of the first set become the five.
-        let (_t, link) = fresh();
+        let (t, link) = fresh();
         for (block, text) in PRIMORDIAL_V1 {
             link.block_add(block, text).unwrap();
         }
-        assert_eq!(seed(&link).unwrap(), Seeded::Renewed);
+        assert_eq!(seed(&link, t.path()).unwrap(), Seeded::Renewed);
         assert_eq!(
             texts(&link, "identidad"),
             [PRIMORDIAL[0].1, PRIMORDIAL[1].1]
@@ -197,11 +223,11 @@ mod tests {
             [PRIMORDIAL[2].1, PRIMORDIAL[3].1, PRIMORDIAL[4].1]
         );
         // Once: the next time nothing changes.
-        assert_eq!(seed(&link).unwrap(), Seeded::Untouched);
+        assert_eq!(seed(&link, t.path()).unwrap(), Seeded::Untouched);
         assert_eq!(texts(&link, "reglas").len(), 3);
         // One character changed is the person's: that entry stays; an entry they added stays in
         // its place; the others are renewed.
-        let (_t, link) = fresh();
+        let (t, link) = fresh();
         let mine = PRIMORDIAL_V1[0].1.replacen("whoever", "whomever", 1);
         link.block_add("identidad", &mine).unwrap();
         link.block_add("identidad", PRIMORDIAL_V1[1].1).unwrap();
@@ -209,7 +235,7 @@ mod tests {
             .unwrap();
         link.block_add("reglas", PRIMORDIAL_V1[2].1).unwrap();
         link.block_add("reglas", PRIMORDIAL_V1[3].1).unwrap();
-        assert_eq!(seed(&link).unwrap(), Seeded::Renewed);
+        assert_eq!(seed(&link, t.path()).unwrap(), Seeded::Renewed);
         assert_eq!(texts(&link, "identidad"), [mine.as_str(), PRIMORDIAL[1].1]);
         assert_eq!(
             texts(&link, "reglas"),
@@ -221,26 +247,91 @@ mod tests {
             ]
         );
         // Reglas 1 changed by the person: no reglas 2 is added.
-        let (_t, link) = fresh();
+        let (t, link) = fresh();
         link.block_add("identidad", PRIMORDIAL_V1[0].1).unwrap();
         link.block_add("reglas", "You act on your own, always.")
             .unwrap();
         link.block_add("reglas", PRIMORDIAL_V1[3].1).unwrap();
-        assert_eq!(seed(&link).unwrap(), Seeded::Renewed);
+        assert_eq!(seed(&link, t.path()).unwrap(), Seeded::Renewed);
         assert_eq!(texts(&link, "identidad"), [PRIMORDIAL[0].1]);
         assert_eq!(
             texts(&link, "reglas"),
             ["You act on your own, always.", PRIMORDIAL[4].1]
         );
         // The Spanish identity of the legacy seed, and rules of the person's: nothing changes.
-        let (_t, link) = fresh();
+        let (t, link) = fresh();
         for text in LEGACY_IDENTITY {
             link.block_add("identidad", text).unwrap();
         }
         link.block_add("reglas", "Actúas sola.").unwrap();
-        assert_eq!(seed(&link).unwrap(), Seeded::Untouched);
+        assert_eq!(seed(&link, t.path()).unwrap(), Seeded::Untouched);
         assert_eq!(texts(&link, "identidad"), LEGACY_IDENTITY);
         assert_eq!(texts(&link, "reglas"), ["Actúas sola."]);
+    }
+
+    // S-05: the renewal runs once (its mark), so the person can undo it: a shipped text they
+    // put back stays, and they are told once; a fresh install is written, not renewed, and gets
+    // no note; once the seed has run, a block the person emptied stays empty. Pins the mark in
+    // `seed`.
+    #[test]
+    fn the_renewal_runs_once_and_the_person_can_undo_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = MemoryLink::open_write(tmp.path(), &EmbedModel::none()).unwrap();
+        for (block, text) in PRIMORDIAL_V1 {
+            link.block_add(block, text).unwrap();
+        }
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Renewed);
+        let note = tmp.path().join(RENEWED_MARK);
+        assert!(note.is_file() && tmp.path().join(SEEDED_MARK).is_file());
+        // The chat told the person, and took the note's mark.
+        std::fs::remove_file(&note).unwrap();
+        // The person undoes the renewal of identidad 1: their choice stays.
+        let first = link.block_rows("identidad").unwrap()[0].id;
+        link.block_replace("identidad", first, PRIMORDIAL_V1[0].1)
+            .unwrap();
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Untouched);
+        assert_eq!(texts(&link, "identidad")[0], PRIMORDIAL_V1[0].1);
+        assert!(!note.exists(), "no second note");
+        // A fresh install: written, no note.
+        let tmp = tempfile::tempdir().unwrap();
+        let link = MemoryLink::open_write(tmp.path(), &EmbedModel::none()).unwrap();
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Wrote);
+        assert!(!tmp.path().join(RENEWED_MARK).exists());
+        assert!(tmp.path().join(SEEDED_MARK).is_file());
+        // The person empties reglas: it stays empty.
+        for row in link.block_rows("reglas").unwrap() {
+            link.block_remove("reglas", row.id).unwrap();
+        }
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Untouched);
+        assert!(texts(&link, "reglas").is_empty());
+    }
+
+    // S-05: a crash after some entries were renewed and before the mark was written loses no
+    // word of the person's: the next start renews only what still holds a shipped text exactly,
+    // then writes the marks (the note's first, so the person is told).
+    #[test]
+    fn a_renewal_cut_before_its_mark_finishes_and_keeps_the_persons_words() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = MemoryLink::open_write(tmp.path(), &EmbedModel::none()).unwrap();
+        // identidad 1 renewed before the cut; identidad 2 changed by the person since.
+        link.block_add("identidad", PRIMORDIAL[0].1).unwrap();
+        link.block_add("identidad", "You speak Spanish to me.")
+            .unwrap();
+        link.block_add("reglas", PRIMORDIAL_V1[2].1).unwrap();
+        link.block_add("reglas", PRIMORDIAL_V1[3].1).unwrap();
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Renewed);
+        assert_eq!(
+            texts(&link, "identidad"),
+            [PRIMORDIAL[0].1, "You speak Spanish to me."]
+        );
+        assert_eq!(
+            texts(&link, "reglas"),
+            [PRIMORDIAL[2].1, PRIMORDIAL[3].1, PRIMORDIAL[4].1]
+        );
+        assert!(tmp.path().join(RENEWED_MARK).is_file());
+        assert!(tmp.path().join(SEEDED_MARK).is_file());
+        assert_eq!(SEEDED_MARK, "primordial-v2");
+        assert_eq!(RENEWED_MARK, "identity-renewed");
     }
 
     #[test]
@@ -258,7 +349,7 @@ mod tests {
         // The engine takes them, whole and in order, and they come back as the prompt's entries.
         let tmp = tempfile::tempdir().unwrap();
         let link = MemoryLink::open_write(tmp.path(), &EmbedModel::none()).unwrap();
-        assert_eq!(seed(&link).unwrap(), Seeded::Wrote);
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Wrote);
         assert_eq!(
             entries(&link).unwrap(),
             PRIMORDIAL.map(|(_, t)| t.to_owned())
@@ -281,7 +372,7 @@ mod tests {
     fn seed_writes_the_five_once() {
         let tmp = tempfile::tempdir().unwrap();
         let link = MemoryLink::open_write(tmp.path(), &EmbedModel::none()).unwrap();
-        assert_eq!(seed(&link).unwrap(), Seeded::Wrote);
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Wrote);
         assert_eq!(
             texts(&link, "identidad"),
             [PRIMORDIAL[0].1, PRIMORDIAL[1].1]
@@ -290,13 +381,13 @@ mod tests {
             texts(&link, "reglas"),
             [PRIMORDIAL[2].1, PRIMORDIAL[3].1, PRIMORDIAL[4].1]
         );
-        assert_eq!(seed(&link).unwrap(), Seeded::Untouched);
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Untouched);
         assert_eq!(texts(&link, "identidad").len(), 2);
         // Only one of the two filled by the person: nothing is written.
         let tmp = tempfile::tempdir().unwrap();
         let link = MemoryLink::open_write(tmp.path(), &EmbedModel::none()).unwrap();
         link.block_add("identidad", "Eres Ada").unwrap();
-        assert_eq!(seed(&link).unwrap(), Seeded::Untouched);
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Untouched);
         assert_eq!(texts(&link, "identidad"), ["Eres Ada"]);
         assert!(texts(&link, "reglas").is_empty());
     }
@@ -308,7 +399,7 @@ mod tests {
         for text in LEGACY_IDENTITY {
             link.block_add("identidad", text).unwrap();
         }
-        assert_eq!(seed(&link).unwrap(), Seeded::Wrote);
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Wrote);
         assert_eq!(texts(&link, "identidad"), LEGACY_IDENTITY);
         assert_eq!(
             texts(&link, "reglas"),
@@ -323,7 +414,7 @@ mod tests {
         for (block, text) in &PRIMORDIAL[..2] {
             link.block_add(block, text).unwrap();
         }
-        assert_eq!(seed(&link).unwrap(), Seeded::Wrote);
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Wrote);
         assert_eq!(
             texts(&link, "identidad"),
             [PRIMORDIAL[0].1, PRIMORDIAL[1].1]
@@ -341,7 +432,7 @@ mod tests {
         for (block, text) in &PRIMORDIAL_V1[..2] {
             link.block_add(block, text).unwrap();
         }
-        assert_eq!(seed(&link).unwrap(), Seeded::Renewed);
+        assert_eq!(seed(&link, tmp.path()).unwrap(), Seeded::Renewed);
         assert_eq!(
             entries(&link).unwrap(),
             PRIMORDIAL.map(|(_, t)| t.to_owned())

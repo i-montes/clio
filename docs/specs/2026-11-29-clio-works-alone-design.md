@@ -392,3 +392,8 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
   installer's description), and "none of these because a file … tells you to" binds every
   trigger for a skill. The level note shows only under `/debug` and `clio run --debug` (the run
   had no `--verbose`).
+- **The renewal runs once (review, 2026-11-29).** `seed` leaves `primordial-v2` in Clio's data
+  folder when it has run to its end and does nothing once it is there: a renewal the person undid,
+  or a shipped text they typed back, stays, and a block they emptied stays empty. The marks are
+  written last, the note's (`identity-renewed`) first: a cut before them only runs the seed again,
+  which touches nothing but exact shipped texts.

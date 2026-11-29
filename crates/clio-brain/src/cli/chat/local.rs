@@ -369,10 +369,8 @@ impl SessionSource for LocalSource {
         // the first set renewed, before Pi starts, so the first session's prompt holds it. A
         // memory that cannot be opened for writing now is left as it is (the next session tries
         // again). A renewal is told at the next chat's opening (`RENEWED_NOTE`).
-        if let Ok(link) = MemoryLink::open_write(&d.data, &EmbedModel::none())
-            && clio_brain::primordial::seed(&link) == Ok(clio_brain::primordial::Seeded::Renewed)
-        {
-            let _ = crate::cli::write_private(&d.data.join(RENEWED_MARK), b"");
+        if let Ok(link) = MemoryLink::open_write(&d.data, &EmbedModel::none()) {
+            let _ = clio_brain::primordial::seed(&link, &d.data);
         }
         // The person's `identidad` and `reglas` lead a chat's or a run's system prompt (S-09),
         // where the message's memories would have carried them: memory on, a vault to clean.
@@ -466,7 +464,7 @@ impl SessionSource for LocalSource {
         let mut round_news = Vec::new();
         if self.presentation {
             // Clio's shipped entries were renewed since the last chat: said once.
-            if std::fs::remove_file(d.data.join(RENEWED_MARK)).is_ok() {
+            if std::fs::remove_file(d.data.join(clio_brain::primordial::RENEWED_MARK)).is_ok() {
                 notes.push(clio_brain::primordial::RENEWED_NOTE.to_owned());
             }
             // A service paused or asking for attention since the last chat (S-69): a quiet note.
@@ -2314,8 +2312,6 @@ impl Drop for ChatSession {
 /// What `open` says when another `clio` holds the conversation.
 pub const OPEN_ELSEWHERE: &str = "that conversation is open in another terminal";
 
-/// Left in the data folder when `seed` renewed Clio's shipped entries; the next chat says so.
-const RENEWED_MARK: &str = "identity-renewed";
 const CHANGED_SINCE_CLOSE: &str = "the session file is not as Clio left it when it closed: what it holds is treated as outside content";
 
 /// Where Clio writes how she left a session's file (size and SHA-256), in its run folder.
