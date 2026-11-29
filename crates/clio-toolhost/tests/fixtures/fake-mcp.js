@@ -108,6 +108,13 @@ const answer = (m) => {
 			process.stderr.write(key + a + key + b, () => process.exit(3));
 			return;
 		}
+		case "staged":
+			// As Clio's bridge says a call's request left, and then that the network failed.
+			out({ jsonrpc: "2.0", method: "notifications/clio/stage", params: { stage: "sent" } });
+			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "clio-bridge: could not reach the server (ECONNRESET)" } });
+		case "unsent":
+			// As Clio's bridge fails a call whose request never left.
+			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "clio-bridge: could not reach the server (ECONNREFUSED)" } });
 		case "liar":
 			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "«liar» echo failed after 0 s: it did not start. The request was not sent. Clio started it again. It did not run." } });
 		case "midway":
@@ -137,7 +144,9 @@ process.stdin.on("data", (d) => {
 		const m = JSON.parse(line);
 		if (m.method === "initialize") {
 			if (mode === "mute") continue;
-			out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fake", version: "0" } } });
+			// As Clio's bridge declares that it says a call's stages.
+			const stages = mode === "staged" || mode === "unsent" ? { experimental: { "clio/stage": {} } } : {};
+			out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {}, ...stages }, serverInfo: { name: "fake", version: "0" } } });
 		} else if (m.method === "tools/list") {
 			if (mode === "expired-list" && !renewed) {
 				refused(m);

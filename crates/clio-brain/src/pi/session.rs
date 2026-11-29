@@ -1015,7 +1015,8 @@ mod tests {
     // once added, or with `mcp_manage`'s `sign-in`), the model never asks for, sees or passes on
     // an address, a token or a key, and never tells the person to run a command for it (no
     // `/mcp login`); a remote server is on once it has its key or sign-in, and one whose call says
-    // it waits is left meanwhile; nothing else changed.
+    // it waits is left meanwhile; a failed call is called again only when it says it did not run
+    // or the tool only reads; nothing else changed.
     #[test]
     fn the_host_prompt_only_changes_its_lines_on_mcp_servers() {
         let was = std::fs::read_to_string(format!(
@@ -1047,6 +1048,7 @@ mod tests {
             "never tell the person to run a command for it",
             "once it has its key or sign-in",
             "go on without it",
+            "call it again only when it says it did not run, or when the tool only reads",
         ] {
             assert!(new.contains(want), "{want}");
         }

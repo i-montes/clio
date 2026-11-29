@@ -15,7 +15,13 @@
 //            closes. A 401 to a call's first request (or while connecting) answers that request
 //            -32001 "clio-bridge: unauthorized" and exits 41; one later in the answer is an error.
 //            timeout_ms (per upstream request) defaults to 330000: above the pool's longest call
-//            limit (300 s), so the pool's own limit always rules first.
+//            limit (300 s), so the pool's own limit always rules first. Its `initialize` answer
+//            declares the capability `experimental["clio/stage"]`: during a `tools/call` it writes
+//            the notification `notifications/clio/stage` {"stage":"sent"} when the call's first
+//            request is written to the network, then {"stage":"answering"} when it is answered
+//            with anything but 401 (none while connecting, none for a `tools/list`). A call that
+//            fails on the network says why: `clio-bridge: could not reach the server (<code>)`,
+//            or `clio-bridge: Clio's proxy refused the connection`.
 //            No line it writes passes 1 MiB: a longer tool answer keeps its text, cut, with a note;
 //            a longer tool list is an error; an error passed on is cut to 4 KiB. A redirect is
 //            followed only within the address's origin.
@@ -24,6 +30,7 @@
 // scrubber strikes it there). `sign-in` and `token` reach only `oauth.hosts`. Started with
 // NODE_USE_ENV_PROXY=1, every request goes through HTTPS_PROXY.
 import { randomBytes } from 'node:crypto';
+import dc from 'node:diagnostics_channel';
 import { format } from 'node:util';
 import {
   AuthorizationServerMismatchError,
@@ -75,6 +82,11 @@ function unreachable(e) {
   for (let x = e; x; x = x.cause) if (NET.test(`${x.code ?? ''} ${x.message ?? ''}`)) why = x.code ?? x.message;
   return why;
 }
+// The proxy (HTTPS_PROXY) answered the tunnel with anything but 200: undici's words for it.
+const proxyRefused = (e) => {
+  for (let x = e; x; x = x.cause) if (/^Proxy response \(\d+\) !== 200 when HTTP Tunneling/.test(x.message ?? '')) return true;
+  return false;
+};
 
 function classify(e, mode) {
   if (e instanceof Fail) return e;
@@ -112,19 +124,43 @@ function firstLine() {
 // `first` follows a call: unset while connecting (any 401 then is `refused`: nothing of the call
 // ran), then `waiting` for the call's own first request (a POST, never a stream opened beside it;
 // a same-origin redirect of it hands the mark to the redirected one), `sent`, and `refused` when
-// that request's answer is 401, `ran` when it is anything else.
-function watched() {
-  const seen = { challenge: undefined, elsewhere: false, first: undefined };
+// that request's answer is 401, `ran` when it is anything else. `say(stage)`, when given and
+// `seen.staged` is set (a `tools/call`), hears once a call (`seen.said` is cleared with `first`):
+// `sent` when undici writes that request's headers to the network (its `undici:client:sendHeaders`
+// channel: a request refused while connecting never left), and `answering` when it is `ran`.
+function watched(say) {
+  const seen = { challenge: undefined, elsewhere: false, first: undefined, posting: false, staged: false, said: new Set() };
+  const tell = (stage) => {
+    if (say && seen.staged && !seen.said.has(stage)) {
+      seen.said.add(stage);
+      say(stage);
+    }
+  };
+  // One call at a time, and a POST of it only while its first request is on its way.
+  if (say) dc.subscribe('undici:client:sendHeaders', ({ request }) => seen.posting && request.method === 'POST' && tell('sent'));
   seen.fetch = async (u, init) => {
     const method = init?.method ?? (u instanceof Request ? u.method : 'GET');
     const first = seen.first === 'waiting' && method.toUpperCase() === 'POST';
-    if (first) seen.first = 'sent';
-    const res = await fetch(u, init);
+    if (first) {
+      seen.first = 'sent';
+      seen.posting = true;
+    }
+    let res;
+    try {
+      res = await fetch(u, init);
+    } finally {
+      if (first) seen.posting = false;
+    }
     const to = res.status >= 300 && res.status < 400 && res.headers.get('location');
     if (res.status === 401) {
       seen.challenge = res;
       if (first || seen.first === undefined) seen.first = 'refused';
     } else if (first) seen.first = to ? 'waiting' : 'ran';
+    if (first && seen.first === 'ran') {
+      // An answer came, so it was sent, whatever the channel said.
+      tell('sent');
+      tell('answering');
+    }
     if (to && new URL(to, String(u)).origin !== new URL(String(u)).origin) seen.elsewhere = true;
     return res;
   };
@@ -290,7 +326,9 @@ async function serve({ url, auth: a, timeout_ms: timeout = TIMEOUT_MS }) {
   else if (a?.kind === 'header') headers[a.name] = a.value;
   else if (a?.kind === 'url') url = url.replace('{key}', encodeURIComponent(a.key));
   else if (a?.kind !== 'none') throw new Fail('bad-input', 'unknown auth');
-  const seen = watched();
+  const transport = new StdioServerTransport();
+  const stage = (s) => transport.send({ jsonrpc: '2.0', method: 'notifications/clio/stage', params: { stage: s } }).catch(() => {});
+  const seen = watched(stage);
   const connect = async () => {
     let last;
     for (const [, T] of TRANSPORTS) {
@@ -306,10 +344,13 @@ async function serve({ url, auth: a, timeout_ms: timeout = TIMEOUT_MS }) {
     throw last;
   };
   let upstream;
-  // The pool sends one request at a time: what `seen` notes is this call's.
-  const call = async (use) => {
+  // The pool sends one request at a time: what `seen` notes is this call's. `staged`: its stages
+  // are said (a `tools/call`).
+  const call = async (use, staged = false) => {
     seen.challenge = undefined;
     seen.first = undefined;
+    seen.staged = staged;
+    seen.said.clear();
     try {
       upstream ??= connect().catch((e) => {
         upstream = undefined;
@@ -325,11 +366,13 @@ async function serve({ url, auth: a, timeout_ms: timeout = TIMEOUT_MS }) {
       if (seen.first === 'refused') throw new ProtocolError(-32001, 'clio-bridge: unauthorized');
       if (seen.challenge && seen.first === 'ran') throw new Error('clio-bridge: the server refused the credential in the middle of the answer');
       if (seen.elsewhere) throw new Error(`clio-bridge: ${ELSEWHERE}`);
+      if (proxyRefused(e)) throw new Error("clio-bridge: Clio's proxy refused the connection");
+      if (unreachable(e)) throw new Error(scrub(`clio-bridge: could not reach the server (${unreachable(e)})`).slice(0, 300));
       // Scrubbed before it is cut, so no credential is left half in the text.
       throw new Error(scrub(e.message).slice(0, 4096));
     }
   };
-  const server = new Server({ name: 'clio-bridge', version: '1.0.0' }, { capabilities: { tools: {} } });
+  const server = new Server({ name: 'clio-bridge', version: '1.0.0' }, { capabilities: { tools: {}, experimental: { 'clio/stage': {} } } });
   server.setRequestHandler('tools/list', (r) =>
     call(async (c) => {
       const list = await c.listTools(r.params, { timeout });
@@ -337,9 +380,8 @@ async function serve({ url, auth: a, timeout_ms: timeout = TIMEOUT_MS }) {
       return list;
     }),
   );
-  server.setRequestHandler('tools/call', (r) => call(async (c) => cap(await c.callTool(r.params, { timeout }))));
+  server.setRequestHandler('tools/call', (r) => call(async (c) => cap(await c.callTool(r.params, { timeout })), true));
   server.onclose = () => process.exit(0);
-  const transport = new StdioServerTransport();
   const send = transport.send.bind(transport);
   transport.send = async (message) => {
     await send(message);

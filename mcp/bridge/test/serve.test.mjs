@@ -1,3 +1,4 @@
+import http from 'node:http';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { KEY, startMcp, startRedirect, serveBridge } from './servers.mjs';
@@ -194,4 +195,68 @@ test('serve: a stream refused beside a call whose request got no answer is not t
   assert.ok(s.hits.gets > 0, 'a stream was opened beside the calls');
   assert.ok(call.error, JSON.stringify(call));
   assert.notEqual(call.error.code, -32001);
+});
+
+// The stages the bridge said (`notifications/clio/stage`) in its lines from `from` up to the
+// answer to `id`.
+function stages(b, id, from = 0) {
+  const msgs = b.lines.map((l) => JSON.parse(l));
+  const end = msgs.findIndex((m) => m.id === id);
+  assert.ok(end >= 0, `no answer to ${id}`);
+  return msgs.slice(from, end).filter((m) => m.method === 'notifications/clio/stage').map((m) => m.params.stage);
+}
+
+test('serve: a call says when its request left and when its answer began', T, async (t) => {
+  const s = await server(t, { era: 'modern' });
+  const b = serveBridge({ url: s.url, auth: { kind: 'none' } });
+  t.after(() => b.kill());
+  await b.initialize();
+  const list = await b.request('tools/list', {});
+  assert.deepEqual(stages(b, list.id), [], 'none while connecting, none for a tool list');
+  const from = b.lines.length;
+  const call = await b.request('tools/call', { name: 'echo', arguments: { text: 'hello' } });
+  assert.equal(call.result.content[0].text, 'echo: hello');
+  assert.deepEqual(stages(b, call.id, from), ['sent', 'answering']);
+});
+
+test('serve: a call that hangs says it was sent', T, async (t) => {
+  const s = await server(t, { era: 'modern' });
+  const b = serveBridge({ url: s.url, auth: { kind: 'none' }, timeout_ms: 2000 });
+  t.after(() => b.kill());
+  await b.initialize();
+  await b.request('tools/list', {});
+  const from = b.lines.length;
+  const call = await b.request('tools/call', { name: 'hang', arguments: {} });
+  assert.ok(call.error || call.result?.isError, JSON.stringify(call));
+  assert.ok(stages(b, call.id, from).includes('sent'), b.lines.join('\n'));
+});
+
+test('serve: a call to a server that is gone sends no stage and says why', T, async (t) => {
+  const s = await startMcp({ era: 'modern' });
+  const b = serveBridge({ url: s.url, auth: { kind: 'none' } });
+  t.after(() => b.kill());
+  await b.initialize();
+  await s.close();
+  const call = await b.request('tools/call', { name: 'echo', arguments: { text: 'lost' } });
+  assert.deepEqual(stages(b, call.id), []);
+  assert.match(call.error?.message ?? '', /^clio-bridge: could not reach the server \(/, JSON.stringify(call));
+});
+
+// A proxy that refuses every tunnel as Clio's does (403), and any plain request (405).
+async function refusingProxy(t) {
+  const p = http.createServer((req, res) => res.writeHead(405).end());
+  p.on('connect', (req, sock) => sock.end('HTTP/1.1 403 Forbidden\r\n\r\n'));
+  await new Promise((ok) => p.listen(0, '127.0.0.1', ok));
+  t.after(() => new Promise((ok) => p.close(ok)));
+  return `http://127.0.0.1:${p.address().port}`;
+}
+
+test("serve: the proxy's refusal is said", T, async (t) => {
+  const proxy = await refusingProxy(t);
+  const b = serveBridge({ url: 'https://mcp.example.com/mcp', auth: { kind: 'none' } }, { NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: proxy });
+  t.after(() => b.kill());
+  await b.initialize();
+  const call = await b.request('tools/call', { name: 'echo', arguments: { text: 'refused' } });
+  assert.deepEqual(stages(b, call.id), []);
+  assert.equal(call.error?.message, "clio-bridge: Clio's proxy refused the connection", JSON.stringify(call));
 });

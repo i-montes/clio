@@ -287,9 +287,12 @@ export function runBridge(mode, request) {
   );
 }
 
-/** Starts `serve` and speaks MCP to it: `request(method, params)` resolves with the JSON-RPC answer. */
-export function serveBridge(request) {
-  const child = spawn(process.execPath, [BRIDGE, 'serve'], { stdio: ['pipe', 'pipe', 'pipe'] });
+/**
+ * Starts `serve` (with `env` added to its environment) and speaks MCP to it: `request(method,
+ * params)` resolves with the JSON-RPC answer.
+ */
+export function serveBridge(request, env = {}) {
+  const child = spawn(process.execPath, [BRIDGE, 'serve'], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } });
   const lines = [];
   const waiting = new Map();
   let buf = '';

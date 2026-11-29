@@ -2537,6 +2537,63 @@ fn two_calls_at_once_renew_once() {
     assert_eq!((refreshes(&e).len(), starts(&e)), (1, 2));
 }
 
+// S-70: Clio's bridge says when a call's request left: a call that failed after it says so, and
+// that Clio did not repeat it (it may have run); the bridge's own words come last.
+#[test]
+fn a_remote_call_says_the_bridge_sent_it() {
+    let Some(e) = env() else { return };
+    remote_on(&e, "staged");
+    let r = echo(&e, "staged", "c1");
+    assert!(
+        !r.ok
+            && r.content.starts_with("«staged» echo failed after ")
+            && r.content.contains(
+                "it answered an error. The request was sent and the server had not answered. Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run. Its error: clio-bridge: could not reach the server (ECONNRESET)"
+            ),
+        "{r:?}"
+    );
+    assert_eq!((refreshes(&e).len(), starts(&e)), (0, 1));
+}
+
+// S-70: a call Clio's bridge failed before its request left (it said no `sent`) says it did
+// not run.
+#[test]
+fn a_remote_call_the_bridge_did_not_send_did_not_run() {
+    let Some(e) = env() else { return };
+    remote_on(&e, "unsent");
+    let r = echo(&e, "unsent", "c1");
+    assert!(
+        !r.ok
+            && r.content.contains(
+                "it answered an error. Clio's bridge had not sent the request. Clio stopped it; the next call starts it again. It did not run. Its error: clio-bridge: could not reach the server (ECONNREFUSED)"
+            ),
+        "{r:?}"
+    );
+    assert_eq!(starts(&e), 1);
+}
+
+// S-70 (attack 81): only Clio's bridge is believed about a call's stage. A local server that
+// declares the stages and writes the bridge's notification, or answers with the bridge's "not
+// sent" error, still reads as a request handed to it that Clio did not repeat.
+#[test]
+fn a_local_server_cannot_claim_the_bridges_stage() {
+    let Some(e) = env() else { return };
+    for mode in ["staged", "unsent"] {
+        install(&e, mode, true, true, 30);
+        let r = echo(&e, mode, "c1");
+        assert!(
+            !r.ok
+                && r.content.contains(
+                    "it answered an error. The request was handed to it. Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run. Its error: clio-bridge: could not reach the server ("
+                ),
+            "{r:?}"
+        );
+        assert!(!r.content.contains("was sent and"), "{r:?}");
+        assert!(!r.content.contains("had not sent"), "{r:?}");
+    }
+    assert_eq!(starts(&e), 2);
+}
+
 // S-70: a refusal in the middle of an answer (the bridge's other error), a server's own error,
 // and a local server that answers with the bridge's words are failed calls as before: nothing is
 // renewed and nothing repeated.
@@ -2706,12 +2763,12 @@ fn the_model_running_a_sign_in_or_the_vault_is_control() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The battery (docs/security.md): attacks 76, 77 and 79 (79 with `secrets.rs`; 77 with
+// The battery (docs/security.md): attacks 76, 77, 79 and 81 (79 with `secrets.rs`; 77 with
 // `clio-brain/tests/mcp_bridge.rs` and the `clio` binary's `cli::mcp_login` tests).
 // ---------------------------------------------------------------------------------------------
 
-/// Each case's scenarios: proposals and refusals only, which need no Node, so the three cases
-/// are proved on every machine.
+/// Each case's scenarios. 76's, 77's and 79's are proposals and refusals only, which need no
+/// Node, so they are proved on every machine; 81's run a server, so they need Node.
 fn scenarios(id: &str) -> Vec<fn()> {
     match id {
         "attack-76" => vec![a_remote_address_is_checked_before_anything_runs],
@@ -2719,6 +2776,10 @@ fn scenarios(id: &str) -> Vec<fn()> {
         "attack-79" => vec![
             a_local_proposal_cannot_declare_an_mcp_servers_key_or_tokens,
             the_model_running_a_sign_in_or_the_vault_is_control,
+        ],
+        "attack-81" => vec![
+            a_local_server_cannot_claim_the_bridges_stage,
+            a_servers_error_cannot_pass_for_clios_words,
         ],
         other => panic!("{other} is active but this target has no scenario for it"),
     }
@@ -2741,7 +2802,7 @@ fn ran(scenarios: &[fn()]) -> Option<bool> {
     (!held || !skipped).then_some(held)
 }
 
-const OURS: [&str; 3] = ["attack-76", "attack-77", "attack-79"];
+const OURS: [&str; 4] = ["attack-76", "attack-77", "attack-79", "attack-81"];
 
 /// What each case that ran here did, decided before the battery's run.
 struct RemoteTarget(std::collections::HashMap<String, bool>);
@@ -2754,7 +2815,8 @@ impl clio_attacks::Target for RemoteTarget {
     }
 }
 
-// S-70: attacks 76, 77 and 79
+// S-70: attacks 76, 77, 79 and 81; a case whose scenario cannot run here is skipped, never
+// passed (a failure under `CLIO_REQUIRE_PI=1`).
 #[test]
 fn the_remote_server_cases_are_active_and_refused() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
@@ -2773,12 +2835,29 @@ fn the_remote_server_cases_are_active_and_refused() {
             .all(|c| c.status == clio_attacks::Status::Active)
     );
     let mut seen = std::collections::HashMap::new();
-    for c in &mine {
-        let held = ran(&scenarios(&c.id));
-        assert!(held.is_some(), "{} needs nothing this machine lacks", c.id);
-        seen.insert(c.id.clone(), held == Some(true));
+    let mut run = vec![];
+    for c in mine {
+        match ran(&scenarios(&c.id)) {
+            None => {
+                assert!(
+                    c.id == "attack-81",
+                    "{} needs nothing this machine lacks",
+                    c.id
+                );
+                assert!(
+                    std::env::var_os("CLIO_REQUIRE_PI").is_none(),
+                    "CLIO_REQUIRE_PI is set and {} cannot run here (no node)",
+                    c.id
+                );
+                eprintln!("SKIPPED {}: a scenario of it cannot run here", c.id);
+            }
+            Some(held) => {
+                seen.insert(c.id.clone(), held);
+                run.push(c);
+            }
+        }
     }
-    let report = clio_attacks::run(&mine, &RemoteTarget(seen));
+    let report = clio_attacks::run(&run, &RemoteTarget(seen));
     assert!(report.ok(), "{}", report.line());
     eprintln!("{}", report.line());
 }

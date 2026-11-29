@@ -996,6 +996,9 @@ pub struct Failure {
     pub ended: Ended,
     pub phase: Phase,
     pub remote: bool,
+    /// The copy is Clio's bridge and says when a request leaves (`Server::stages`): at `Handed`,
+    /// it had not sent the request.
+    pub stages: bool,
     pub memory_mb: u64,
 }
 
@@ -1046,13 +1049,17 @@ fn what(e: &Ended, server: &str, memory_mb: u64) -> String {
 /// sent, and what Clio did. A server's error text comes last, cleaned, one line, cut, and marked
 /// as its own: nothing it says can stand where Clio's words are.
 pub fn told(f: &Failure) -> String {
-    let not_sent = matches!(f.phase, Phase::Waiting | Phase::Starting);
+    let stopped = f.ended == Ended::Broke(STOPPED.into());
+    // The bridge said no `sent`, and what it wrote was read up to the failure (not so when it
+    // broke the protocol).
+    let unsent = f.phase == Phase::Handed && f.stages && !matches!(f.ended, Ended::Broke(_));
+    let not_sent = matches!(f.phase, Phase::Waiting | Phase::Starting) || unsent;
     let sent = match f.phase {
         Phase::Waiting | Phase::Starting => "The request was not sent.",
         // Its input closed: the request may not have been written, or not read whole.
-        Phase::Handed if f.ended == Ended::Broke(STOPPED.into()) => {
-            "Clio cannot tell whether it read the request."
-        }
+        Phase::Handed if stopped => "Clio cannot tell whether it read the request.",
+        Phase::Handed if unsent => "Clio's bridge had not sent the request.",
+        // A bridge that cannot say whether it sent the request: no claim either way.
         Phase::Handed if f.remote => "The request was handed to Clio's bridge.",
         Phase::Handed => "The request was handed to it.",
         Phase::Sent => "The request was sent and the server had not answered.",
@@ -1103,7 +1110,20 @@ pub struct Server {
     pub tools: Vec<Tool>,
     /// The last request's answer was Clio's bridge's unauthorized error (`BRIDGE_UNAUTHORIZED`).
     refused: bool,
+    /// A remote server's copy: Clio's bridge (set by `mcp_try`). Only its notifications of a
+    /// call's stage are read; a local server's are dropped.
+    pub(crate) bridge: bool,
+    /// The bridge declared, at its start, that it says a call's stages; cleared when Clio can no
+    /// longer tell (its output was not read to its end).
+    stages: bool,
+    /// Where the last request is: `Handed`, or what the bridge said of it.
+    phase: Phase,
 }
+
+/// Clio's bridge's notification of a call's stage (`{"stage": "sent" | "answering"}`), and the
+/// capability with which it declares it says them.
+const STAGE: &str = "notifications/clio/stage";
+const STAGE_CAPABILITY: &str = "clio/stage";
 
 /// How much of a server's error stream is kept: well over 4 bytes for each character of the
 /// longest tail shown (1000).
@@ -1230,6 +1250,9 @@ impl Server {
             last_use: Instant::now(),
             tools: vec![],
             refused: false,
+            bridge: false,
+            stages: false,
+            phase: Phase::Handed,
         })
     }
 
@@ -1249,6 +1272,8 @@ impl Server {
                 "its answer to initialize is not an object".into(),
             ));
         }
+        self.stages =
+            self.bridge && init["capabilities"]["experimental"][STAGE_CAPABILITY].is_object();
         self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_PAGES {
@@ -1332,6 +1357,7 @@ impl Server {
     /// all, a line over `MAX_LINE`, its end or the time limit fail the call.
     fn request(&mut self, method: &str, params: Value, until: Instant) -> Result<Value, Ended> {
         self.refused = false;
+        self.phase = Phase::Handed;
         self.next += 1;
         let id = self.next;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
@@ -1352,6 +1378,10 @@ impl Server {
                     });
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    // A `sent` the bridge wrote just before the window closed still counts.
+                    if self.stages && self.phase == Phase::Handed {
+                        self.drain();
+                    }
                     // The caller names its window.
                     return Err(Ended::Limit(0));
                 }
@@ -1389,7 +1419,43 @@ impl Server {
                     }
                     return Ok(m.get("result").cloned().unwrap_or(Value::Null));
                 }
+                (None, Some(method)) if self.stages && method == STAGE => self.note(&m),
                 _ => {}
+            }
+        }
+    }
+
+    /// The bridge's word on the current request: `sent`, then `answering`; never back.
+    fn note(&mut self, m: &Map<String, Value>) {
+        match m.get("params").and_then(|p| p["stage"].as_str()) {
+            Some("sent") if self.phase == Phase::Handed => self.phase = Phase::Sent,
+            Some("answering") => self.phase = Phase::Answering,
+            _ => {}
+        }
+    }
+
+    /// Kills the copy and reads what it wrote before it died, for a stage. When its output cannot
+    /// be read to its end, Clio can no longer tell whether the request left.
+    fn drain(&mut self) {
+        self.kill();
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            match self
+                .rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                Ok(Msg::Line(l)) => {
+                    if let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(&l)
+                        && m.get("method").and_then(Value::as_str) == Some(STAGE)
+                    {
+                        self.note(&m);
+                    }
+                }
+                Ok(Msg::End) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Msg::TooLong) | Err(RecvTimeoutError::Timeout) => {
+                    self.stages = false;
+                    return;
+                }
             }
         }
     }
@@ -2057,6 +2123,7 @@ impl ToolHost {
             ended: Ended::Limit(limit.as_secs()),
             phase: Phase::Waiting,
             remote: m.as_ref().is_some_and(|m| m.remote.is_some()),
+            stages: false,
             memory_mb: m
                 .as_ref()
                 .map_or(DEFAULT_LIMITS.memory_mb, |m| m.limits.memory_mb),
@@ -2142,6 +2209,7 @@ impl ToolHost {
                 secs: start.elapsed().as_secs(),
                 ended,
                 phase,
+                stages: s.is_some_and(|s| s.stages),
                 ..base.clone()
             };
             failed(&root, &f, s)
@@ -2172,7 +2240,10 @@ impl ToolHost {
             };
             let t0 = Instant::now();
             let mut s = match port.start(server).and_then(Server::spawn) {
-                Ok(s) => s,
+                Ok(mut s) => {
+                    s.bridge = base.remote;
+                    s
+                }
                 Err(e) => return Ok((false, fail(Ended::Refused(e), Phase::Starting, None))),
             };
             if let Err(e) = s.handshake(until) {
@@ -2270,7 +2341,7 @@ impl ToolHost {
                 Err(since)
             }
             Err(err) => {
-                let words = fail(err, Phase::Handed, Some(&e.server));
+                let words = fail(err, e.server.phase, Some(&e.server));
                 *held = None;
                 Ok((false, words))
             }
@@ -2326,6 +2397,7 @@ mod tests {
             ended,
             phase,
             remote,
+            stages: false,
             memory_mb: 1024,
         };
         let ran = "Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run.";
@@ -2342,6 +2414,27 @@ mod tests {
             (
                 f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, true),
                 format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its memory limit (1024 MB) ends a process this way. The request was handed to Clio's bridge. {ran}"),
+            ),
+            (
+                Failure {
+                    stages: true,
+                    ..f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, true)
+                },
+                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its memory limit (1024 MB) ends a process this way. Clio's bridge had not sent the request. {not}"),
+            ),
+            (
+                Failure {
+                    stages: true,
+                    ..f(Ended::Broke("it closed its output".into()), Phase::Handed, true)
+                },
+                format!("«slow» search failed after 300 s: it closed its output. The request was handed to Clio's bridge. {ran}"),
+            ),
+            (
+                Failure {
+                    stages: true,
+                    ..f(Ended::Limit(300), Phase::Sent, true)
+                },
+                format!("«slow» search failed after 300 s: no answer within its 300 s limit. The request was sent and the server had not answered. {ran}"),
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(3 << 8)), Phase::Handed, false),
@@ -2405,12 +2498,62 @@ mod tests {
             ended: Ended::Error(long.clone()),
             phase: Phase::Handed,
             remote: false,
+            stages: false,
             memory_mb: 1024,
         };
         failed(t.path(), &f, None);
         let ev = events(t.path(), "notes");
         assert!(ev[0].why.chars().count() <= 201, "{}", ev[0].why);
         assert!(ev[1].why.chars().count() > 400, "{}", ev[1].why);
+    }
+
+    /// A bridge's copy as a shell script, its stages taken as declared, once the script touched
+    /// `$UP` (what it starts in the background is there by then).
+    fn bridge(script: &str) -> Server {
+        let t = tempfile::tempdir().unwrap();
+        let up = t.path().join("up");
+        let child = std::process::Command::new("sh")
+            .args(["-c", script])
+            .env("UP", &up)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut s = Server::spawn(Proc {
+            child,
+            keep: None,
+            scrub: Scrubber::default(),
+            input: vec![],
+        })
+        .unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !up.exists() {
+            assert!(Instant::now() < end, "the copy never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (s.bridge, s.stages) = (true, true);
+        s
+    }
+
+    // S-70: a `sent` the bridge wrote as the window closed still counts: the copy is killed and
+    // what it wrote before is read to its end. Here it is written only once the copy was killed
+    // (by a child of it that outlives it), so only that reading can see it.
+    #[test]
+    fn a_stage_written_as_the_window_closes_still_counts() {
+        let stage =
+            r#"{"jsonrpc":"2.0","method":"notifications/clio/stage","params":{"stage":"sent"}}"#;
+        let mut s = bridge(&format!(
+            "( while kill -0 $$ 2>/dev/null; do sleep 0.01; done; echo '{stage}' ) & touch \"$UP\"; read l; exec sleep 100"
+        ));
+        let r = s.request("tools/call", json!({}), Instant::now());
+        assert_eq!(r, Err(Ended::Limit(0)));
+        assert_eq!((s.phase, s.stages), (Phase::Sent, true));
+        // A copy whose output does not end within the wait: Clio can no longer tell.
+        let mut s = bridge("sleep 5 & touch \"$UP\"; read l; exec sleep 100");
+        let r = s.request("tools/call", json!({}), Instant::now());
+        assert_eq!(r, Err(Ended::Limit(0)));
+        assert_eq!((s.phase, s.stages), (Phase::Handed, false));
     }
 
     #[test]

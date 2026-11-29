@@ -105,7 +105,12 @@ by design; the proxy has no idle limit once a tunnel is open (`pi/net.rs:319, 45
 3. **The stage.** The pool tracks where a call is: waiting for the server, starting it, handed to
    it. The bridge sends `notifications/clio/stage` with `{"stage":"sent"}` when the call's first
    POST leaves and `{"stage":"answering"}` when its answer begins; the pool reads it only from a
-   remote server's copy (only the bridge writes there; a local server's is dropped). The bridge's
+   remote server's copy (only the bridge writes there; a local server's is dropped), and only
+   once the bridge declared it in its `initialize` answer (`experimental["clio/stage"]`); a
+   remote copy that did not, or whose output Clio could not read to its end, gets words that
+   claim neither way (`the request was handed to Clio's bridge`, Clio did not repeat it). The
+   `sent` stage is said when undici writes the request's headers (its `undici:client:sendHeaders`
+   channel), so a request refused while connecting never reads as sent. The bridge's
    errors keep their cause: `clio-bridge: could not reach the server (<code>)`,
    `clio-bridge: Clio's proxy refused the connection`.
 4. **The words.** One line, fixed but for numbers, names Clio checked, exit codes, and the
