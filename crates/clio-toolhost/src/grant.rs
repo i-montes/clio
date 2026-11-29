@@ -435,8 +435,19 @@ impl Kind {
     }
 
     /// Writes `w` new: its record first (one with no record of its own never opens), then its
-    /// file.
-    fn start(self, state: &Path, w: &Window) -> Result<(), String> {
+    /// file. Its id is `<opened_ms>` (`bypass-<opened_ms>`), or the first millisecond after it
+    /// whose record no one took yet (`claim`, any process): no two share a record.
+    fn start(self, state: &Path, w: &mut Window) -> Result<(), String> {
+        let prefix = if self == Self::Bypass { BYPASS_ID } else { "" };
+        let mut ms = w.opened_ms;
+        loop {
+            w.id = format!("{prefix}{ms}");
+            // Not taken and not there (the folder cannot be written): `append` says why.
+            if self.claim(state, &w.id, "jsonl") || !self.record_file(state, &w.id).exists() {
+                break;
+            }
+            ms += 1;
+        }
         self.append(state, &w.id, &json!({ "window": w }))?;
         self.write(state, w)
     }
@@ -551,8 +562,8 @@ pub fn open(state: &Path, hours: u64, by: &[String]) -> Result<Option<Window>, S
     }
     let now = now_ms();
     let len = i64::try_from(hours.saturating_mul(3_600_000)).unwrap_or(i64::MAX);
-    let w = Window {
-        id: now.to_string(),
+    let mut w = Window {
+        id: String::new(),
         opened_ms: now,
         ends_ms: now.saturating_add(len),
         mono_ms: mono_ms(),
@@ -563,7 +574,7 @@ pub fn open(state: &Path, hours: u64, by: &[String]) -> Result<Option<Window>, S
         bypass: false,
         asks_nothing: false,
     };
-    Kind::Window.start(state, &w)?;
+    Kind::Window.start(state, &mut w)?;
     Ok(Some(w))
 }
 
@@ -575,8 +586,8 @@ pub fn bypass_on(state: &Path) -> Result<Window, String> {
         return Ok(w);
     }
     let now = now_ms();
-    let w = Window {
-        id: format!("{BYPASS_ID}{now}"),
+    let mut w = Window {
+        id: String::new(),
         opened_ms: now,
         ends_ms: i64::MAX,
         mono_ms: None,
@@ -587,7 +598,7 @@ pub fn bypass_on(state: &Path) -> Result<Window, String> {
         bypass: true,
         asks_nothing: true,
     };
-    Kind::Bypass.start(state, &w)?;
+    Kind::Bypass.start(state, &mut w)?;
     Ok(w)
 }
 
@@ -1216,5 +1227,45 @@ mod tests {
         assert!(bypass_off_notice(st).is_none(), "the person turned it off");
         assert_eq!(Kind::Bypass.all(st).len(), 2);
         assert!(summary_due(st).is_none(), "bypass owes no window summary");
+    }
+
+    // Each one's record is `<id>.jsonl`: two with one id would share a record, its marks
+    // (`.told`, `.seen`) and its summary. Opened as fast as the machine can, each has its own.
+    #[test]
+    fn no_two_windows_share_an_id_however_fast_they_open() {
+        let t = tempfile::tempdir().unwrap();
+        let st = t.path();
+        let mut ids = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let w = open(st, 1, &["a1".into()]).unwrap().unwrap();
+            close(st, BY_PERSON).unwrap().unwrap();
+            assert!(w.id.parse::<i64>().is_ok(), "{}", w.id);
+            assert!(ids.insert(w.id.clone()), "{} opened twice", w.id);
+        }
+        assert_eq!(windows(st).len(), 200);
+    }
+
+    #[test]
+    fn no_two_bypasses_share_an_id_however_fast_they_open() {
+        let t = tempfile::tempdir().unwrap();
+        let st = t.path();
+        let mut ids = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let b = bypass_on(st).unwrap();
+            Kind::Bypass.close(st, BY_PERSON).unwrap().unwrap();
+            let ms = b.id.strip_prefix(BYPASS_ID).map(str::parse::<i64>);
+            assert!(matches!(ms, Some(Ok(_))), "{}", b.id);
+            assert!(ids.insert(b.id.clone()), "{} turned on twice", b.id);
+        }
+        assert_eq!(Kind::Bypass.all(st).len(), 200);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_opens_nothing_and_says_so() {
+        let t = tempfile::tempdir().unwrap();
+        let st = t.path().join("a file");
+        fs::write(&st, "").unwrap();
+        assert!(open(&st, 1, &["a1".into()]).is_err());
+        assert!(bypass_on(&st).is_err());
     }
 }
