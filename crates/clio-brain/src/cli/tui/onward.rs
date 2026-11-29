@@ -39,6 +39,9 @@ pub struct Onward {
     pub turns: u8,
     /// The person's last message was a stop (`stops`): its turn arms nothing.
     pub stopped: bool,
+    /// A cap stopped a turn since the person's last message (not the anti-loop: `Stop::Repeats`
+    /// keeps its own turn): Clio starts no turn by herself until they write (S-47).
+    pub capped: bool,
 }
 
 impl Onward {
@@ -83,6 +86,7 @@ pub fn arm(app: &mut App, s: &RunSummary) {
         return;
     }
     let c = &mut app.chat;
+    c.onward.capped |= s.stopped.is_some_and(|s| s != Stop::Repeats);
     let open = c.todo.iter().any(|(st, _)| *st != Status::Done);
     c.onward.armed = match s.stopped {
         _ if s.aborted
@@ -235,7 +239,7 @@ mod tests {
     use super::super::tests::{ch, key};
     use super::super::tests_ask::{OPTIONS, secrets, select};
     use super::super::tests_review::idle;
-    use super::super::tests_review::{PASSES, reviewed};
+    use super::super::tests_review::{FAILS, PASSES, reviewed};
     use super::*;
 
     /// What outside text put in the model's list: it must never reach a request.
@@ -700,6 +704,122 @@ mod tests {
         let (a, cmds) = turn_ends(a, "working");
         assert_eq!(onward(&cmds), vec![Why::Checklist], "{cmds:?}");
         assert_eq!(notes(&a).last(), Some(&note(1)));
+    }
+
+    /// Any turn Clio would start by herself, or hand to the runtime to start.
+    fn self_started(cmds: &[Cmd]) -> Vec<&Cmd> {
+        cmds.iter()
+            .filter(|c| {
+                matches!(c, Cmd::ChatOnward { .. } | Cmd::ReviewTurn { .. })
+                    || *c
+                        == &Cmd::ChatSend {
+                            text: String::new(),
+                        }
+            })
+            .collect()
+    }
+
+    /// A turn the person started that a cap stopped, its check answered with nothing waiting.
+    fn capped() -> App {
+        let mut a = idle();
+        a.chat.start_turn(a.now_ms);
+        feed(
+            a,
+            vec![settle("working", Some(Stop::Cost)), tick(), found(0)],
+        )
+        .0
+    }
+
+    /// The person writes `text`: the commands of their message.
+    fn writes(mut a: App, text: &str) -> (App, Vec<Cmd>) {
+        a.chat.set_input(text.into());
+        feed(a, vec![key(KeyCode::Enter)])
+    }
+
+    // S-47 S-55: while a cap's stop is kept, Clio starts no turn by herself: neither for acts done
+    // under bypass (the manage turn), nor for the person's answers in a box (the approvals turn),
+    // nor for a window's end. The person's next message is the turn, and it carries them once:
+    // nothing more starts by itself after it.
+    #[test]
+    fn after_a_cap_no_turn_of_the_approvals_starts() {
+        let answered = || {
+            let mut a = capped();
+            a.chat.approvals.answered = true;
+            a
+        };
+        for (why, a, news) in [
+            (
+                "acts done",
+                capped(),
+                vec![Input::Bg(Bg::Acted(vec![
+                    "Clio did this by herself: x".into(),
+                ]))],
+            ),
+            ("an answer", answered(), vec![]),
+            (
+                "a window ended",
+                capped(),
+                vec![Input::Bg(Bg::GrantSummary {
+                    session: "sid".into(),
+                })],
+            ),
+        ] {
+            let mut inputs = news;
+            inputs.extend([tick(), found(0), tick()]);
+            let (a, cmds) = feed(a, inputs);
+            assert!(self_started(&cmds).is_empty(), "{why}: {cmds:?}");
+            assert!(!a.chat.running, "{why}");
+            assert!(
+                !notes(&a).iter().any(|n| n.starts_with("turn started by")),
+                "{why}"
+            );
+            let (a, cmds) = writes(a, "go on");
+            assert_eq!(
+                cmds,
+                vec![Cmd::ChatSend {
+                    text: "go on".into()
+                }],
+                "{why}"
+            );
+            let (_, cmds) = feed(a, vec![settle("done", None), tick(), found(0), tick()]);
+            assert!(self_started(&cmds).is_empty(), "{why}: once: {cmds:?}");
+        }
+    }
+
+    // S-47 S-55: a review's findings after a capped turn start no turn: they go to the runtime to
+    // be given with the person's next message (the chat says so), once, and that turn is not
+    // reviewed itself.
+    #[test]
+    fn after_a_cap_a_reviews_findings_wait_for_the_person() {
+        let mut a = capped();
+        a.chat.review.running = Some(a.now_ms);
+        let (a, cmds) = feed(a, vec![reviewed(FAILS, None), tick()]);
+        assert!(self_started(&cmds).is_empty(), "{cmds:?}");
+        let held: Vec<&Cmd> = cmds
+            .iter()
+            .filter(|c| matches!(c, Cmd::HoldFindings { .. }))
+            .collect();
+        assert_eq!(held.len(), 1, "{cmds:?}");
+        assert!(a.chat.review.findings.is_none());
+        assert_eq!(
+            notes(&a).last().map(String::as_str),
+            Some(super::super::review::REVIEW_HELD)
+        );
+        let (a, cmds) = feed(a, vec![tick(), found(0)]);
+        assert!(self_started(&cmds).is_empty(), "{cmds:?}");
+        let (a, cmds) = writes(a, "go on");
+        assert_eq!(
+            cmds,
+            vec![Cmd::ChatSend {
+                text: "go on".into()
+            }]
+        );
+        let (_, cmds) = feed(a, vec![settle("fixed", None), tick(), found(0), tick()]);
+        assert!(self_started(&cmds).is_empty(), "once: {cmds:?}");
+        assert!(
+            !cmds.iter().any(|c| matches!(c, Cmd::HoldFindings { .. })),
+            "{cmds:?}"
+        );
     }
 
     #[test]

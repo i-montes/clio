@@ -1896,6 +1896,15 @@ impl Ctx {
                     text: String::new(),
                 });
             }
+            Cmd::HoldFindings {
+                findings,
+                marked,
+                ask,
+            } => {
+                if let Some(s) = self.current_chat() {
+                    s.queue_findings(&findings, marked, ask);
+                }
+            }
             Cmd::ChatAbort => {
                 if let Ok(c) = self.chat_cancel.lock() {
                     c.cancel();

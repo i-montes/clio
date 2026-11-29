@@ -254,6 +254,13 @@ pub enum Cmd {
         /// Clio's request that goes with them (`preprompt::REVIEW_ASK`).
         ask: &'static str,
     },
+    /// A review's findings after a capped turn: kept by the runtime for the person's next
+    /// message, with no turn of their own (`ReviewTurn`'s fields).
+    HoldFindings {
+        findings: String,
+        marked: Option<bool>,
+        ask: &'static str,
+    },
     /// Debug was switched; the agent reads the switch at every call.
     Debug(bool),
     /// Clear the terminal and draw everything again.

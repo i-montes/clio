@@ -76,10 +76,13 @@ pub const GRANT_TURN: &str =
 /// turn, with no words of the person, gives the model what came of each answer, or the window's
 /// record (the runtime adds Clio's request). Nothing typed, no menu, box or notice in the way,
 /// as for the review's turn, and the keys in the chat: one who went to the sessions may be
-/// leaving, and the outcomes then wait for this session.
+/// leaving, and the outcomes then wait for this session. After a cap (`Onward::capped`) none
+/// starts: the person's next message carries what came of them (a window's summary goes at the
+/// first idle moment after it).
 pub fn deliver(app: &mut App) -> Vec<Cmd> {
     let a = &app.chat.approvals;
     if !(a.answered || a.summary || a.acted)
+        || app.chat.onward.capped
         || app.screen != Screen::Chat
         || chat_waits(app)
         || app.chat.failed.is_some()

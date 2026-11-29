@@ -710,6 +710,12 @@ fn take_stop(last: &mut Option<Stop>, text: &str) -> Option<Stop> {
     if text.is_empty() { None } else { last.take() }
 }
 
+/// A cap's stop is kept (the turn was stopped by a cap and the person has not written since):
+/// Clio starts no turn by herself, of any kind. The anti-loop's stop keeps its own turn.
+fn cap_kept(kept: Option<Stop>) -> bool {
+    kept.is_some_and(|s| s != Stop::Repeats)
+}
+
 /// Whether an onward turn may start in this conversation now (`Session::go_on`).
 pub(crate) fn may_go_on(
     round: bool,
@@ -1659,6 +1665,19 @@ impl Session for ChatSession {
             .busy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A turn of Clio's own after a cap is no turn: what it would carry (findings, what came
+        // of approvals and acts) stays for the person's next message (S-47).
+        if text.is_empty()
+            && !self.round
+            && !self.pre.presenting()
+            && cap_kept(*locked(&self.last_stop))
+        {
+            locked(&self.onward).take();
+            return Ok(RunSummary {
+                handled: true,
+                ..RunSummary::default()
+            });
+        }
         // A review's findings: data from another agent, with Clio's request to answer them. A
         // reviewer that read what is not the person's marks this session the same way, and the
         // judge reads them first; a mark that cannot be made means they are not given.
@@ -2661,6 +2680,24 @@ pub(crate) mod tests {
         *locked(&chat.kept) = Some(Stop::Repeats);
         assert!(chat.go_on(Why::Repeats));
         assert!(!chat.go_on(Why::Checklist));
+    }
+
+    // S-47: a cap's stop kept holds every turn Clio would start by herself; the anti-loop's stop
+    // does not (its own turn goes on), nor does no stop.
+    #[test]
+    fn a_kept_cap_holds_every_turn_of_her_own() {
+        for s in [
+            Stop::Steps,
+            Stop::Time,
+            Stop::Cost,
+            Stop::DayCost,
+            Stop::DaySteps,
+            Stop::Retries,
+        ] {
+            assert!(cap_kept(Some(s)), "{s:?}");
+        }
+        assert!(!cap_kept(Some(Stop::Repeats)));
+        assert!(!cap_kept(None));
     }
 
     // S-47: the turn that goes on after the anti-loop takes its stop and says its own words;

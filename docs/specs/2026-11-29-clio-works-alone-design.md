@@ -411,3 +411,15 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
   or a shipped text they typed back, stays, and a block they emptied stays empty. The marks are
   written last, the note's (`identity-renewed`) first: a cut before them only runs the seed again,
   which touches nothing but exact shipped texts.
+- **After the final review (2026-11-29).** The question rule counts a question mark anywhere in
+  the model's prose, as above. A message of the person's that is a stop (a short fixed list in
+  English and Spanish, the whole message or its first words) arms no onward turn for its turn, and
+  `ONWARD_ASK`, `ONWARD_REPEATS_ASK` and the steering rule of `@20` and `@31` say to rewrite or
+  close the checklist first when the person stops or changes the task. While a cap's stop is kept
+  (a cap stopped the turn and the person has not written since), Clio starts no turn by herself,
+  of any kind: the chat holds the turns after acts, approvals and a window's end, and gives a
+  review's findings to the runtime to go with the person's next message (`HoldFindings`, with a
+  note); the runtime refuses an empty turn while the stop is kept (`cap_kept`). This replaces Task
+  3's ruling that the turn after acts done under bypass might resume capped work. `BYPASS_ON`
+  names, among what is still the person's, their own yes to a server or an address Clio found
+  elsewhere.
