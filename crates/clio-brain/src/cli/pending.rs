@@ -964,7 +964,15 @@ fn approve_cmd_with(
     if let Some(text) = block_text(dirs, &p) {
         println!("{id}:\n{text}\n");
     }
-    let question = if pending::mcp_of(&p).is_some() {
+    // A program of the home: its facts, whole, before the question (S-75).
+    if pending::program_of(&p).is_some() {
+        println!("{id}: {}", sanitize::line(&what(&p)));
+    }
+    let question = if pending::program_of(&p).is_some() {
+        Some(
+            "is this program yours? yes copies it into Clio's folder, lists it, and runs the command with its store open",
+        )
+    } else if pending::mcp_of(&p).is_some() {
         Some("download this package, list its tools (no network, no secrets) and turn it on?")
     } else if pending::service_of(&p).is_some() {
         Some("register this service exactly as shown above? it then runs on its schedule")
@@ -1318,6 +1326,37 @@ mod tests {
         );
         assert!(w.contains(WHILE_WORKING), "{w}");
         assert!(WHILE_WORKING.contains("say no unless you put it there"));
+    }
+
+    // S-75 (the review of A3): `clio approve` of a program of the home prints its facts, then
+    // asks: a no lists nothing and it still waits.
+    #[test]
+    fn clio_approve_of_a_program_shows_its_facts_and_asks_first() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        let st = state(&d);
+        std::fs::create_dir_all(st.join("pending")).unwrap();
+        let p: Pending = serde_json::from_value(json!({"id": "p1", "class": "control",
+            "tool": "exec", "args": {"command": "gh pr list", "program": {"name": "gh",
+                "path": "/home/u/.local/bin/gh", "size": 1, "sha256": "0".repeat(64),
+                "ctime": 0, "during_conversation": true}},
+            "hash": "", "what": "gh pr list", "run": "r1", "session": "s", "created_ms": 0,
+            "expires_ms": i64::MAX, "state": "waiting",
+            "reason": clio_toolhost::programs::UNLISTED}))
+        .unwrap();
+        std::fs::write(st.join("pending/p1.json"), serde_json::to_vec(&p).unwrap()).unwrap();
+        let mut asked = String::new();
+        approve_cmd_with(&d, "p1", (false, true), |q| {
+            asked = q.to_owned();
+            false
+        })
+        .unwrap();
+        assert!(asked.starts_with("is this program yours?"), "{asked}");
+        assert_eq!(
+            pending::check(&st, "p1", now_ms()).unwrap().state,
+            State::Waiting
+        );
+        assert!(clio_toolhost::programs::list(&st).is_empty());
     }
 
     // S-68: a skill set aside is registered, when the person approves it, byte for byte as it was

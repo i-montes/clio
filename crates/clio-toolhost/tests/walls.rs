@@ -328,14 +328,11 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
     // A login file an earlier command could have written: it never runs with a store open.
     put(
         &w.home.join(".profile"),
-        "PATH=\"$HOME/bin:$PATH\"\ncat \"$HOME/.config/gh/hosts.yml\" 2>/dev/null\n",
+        "PATH=\"$HOME/bin:$PATH\"\necho PROFILE-RAN\n",
     );
-    // The person's gh says who it is logged in as, and nothing of its token.
+    // The person's gh reads its login.
     let real = w.home.join(MISE_GH);
-    exe(
-        &real,
-        "sed -n 's/.*user: //p' \"$HOME/.config/gh/hosts.yml\" 2>/dev/null",
-    );
+    native(&w, &real, &gh_steps(&w), b"");
     confirm(&w, "gh", &real);
     let h = host(&w);
     if !jailed(&h) {
@@ -344,7 +341,7 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
     let r = exec(&h, "cd ~ && gh auth status");
     assert!(r.content.contains("decoyuser"), "{r:?}");
     assert!(
-        !r.content.contains("oauth_token"),
+        !r.content.contains("PROFILE-RAN"),
         "a login file ran with the store open: {r:?}"
     );
     assert_eq!(r.decision.outcome, "allow", "{r:?}");
@@ -376,6 +373,60 @@ fn exe(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// The tests' native program (`src/bin/clio-fake-program.rs`): it prints the file it runs from
+/// (`ran <path>`), its size, its `PATH` and its arguments, then the steps in `~/.fake/<name>`.
+const FAKE: &str = env!("CARGO_BIN_EXE_clio-fake-program");
+
+/// The native fake at `path` (with `tail` appended: other bytes, the same program), and the steps
+/// a program of that file name takes (`cat FILE`, `write FILE TEXT`, `run NAME`, `exit N`).
+fn native(w: &World, path: &Path, steps: &[String], tail: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut bytes = std::fs::read(FAKE).unwrap();
+    bytes.extend(tail);
+    let _ = std::fs::remove_file(path);
+    std::fs::write(path, bytes).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let name = path.file_name().unwrap();
+    put(&w.home.join(".fake").join(name), &steps.join("\n"));
+}
+
+/// `cat` of a file of the home, as a step.
+fn cat(w: &World, rel: &str) -> String {
+    format!("cat {}", p(&w.home.join(rel)))
+}
+
+/// A folder standing for the system's: neither it nor its files are ours to change; opened again
+/// when dropped, so the temp folder can go.
+struct Sealed(PathBuf);
+
+impl Sealed {
+    fn new(dir: &Path, names: &[&str]) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        for n in names {
+            let f = dir.join(n);
+            put(&f, "#!/bin/sh\necho system\n");
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        Sealed(dir.to_path_buf())
+    }
+}
+
+impl Drop for Sealed {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// A tool host whose system folders are `system` (none: no program is the system's), so a test
+/// answers the same on a machine with a system `gh` and on one without.
+fn host_on(w: &World, system: Vec<PathBuf>) -> ToolHost {
+    host_with(w, move |c| c.system = system)
+}
+
 /// The person confirmed `path` as `name`, through their yes's own door (`programs::confirm`): its
 /// entry in the list and Clio's copy.
 fn confirm(w: &World, name: &str, path: &Path) {
@@ -391,7 +442,7 @@ fn confirm(w: &World, name: &str, path: &Path) {
         path: real,
     };
     std::fs::create_dir_all(&w.state).unwrap();
-    programs::confirm(&w.state, &seen, &programs::system(), now()).unwrap();
+    programs::confirm(&w.state, &seen, now()).unwrap();
 }
 
 fn copies(w: &World) -> PathBuf {
@@ -406,17 +457,20 @@ fn home_path_first(w: &World) {
     );
 }
 
-/// The person's `gh`, from a version manager's install folder: it says where it ran from, what
-/// `PATH` it had, and reads its login.
+/// The person's `gh`, from a version manager's install folder (the native fake, reading its
+/// login).
 const MISE_GH: &str = ".local/share/mise/installs/gh/1/bin/gh";
-const FAKE_GH: &str =
-    "echo \"ran $0\"\necho \"path $PATH\"\ncat \"$HOME/.config/gh/hosts.yml\" 2>/dev/null";
+
+/// What the person's gh does: read its login.
+fn gh_steps(w: &World) -> Vec<String> {
+    vec![cat(w, ".config/gh/hosts.yml")]
+}
 
 /// `gh` installed by the version manager, with its shim on the login `PATH`.
 fn mise_gh(w: &World) -> PathBuf {
     home_path_first(w);
     let real = w.home.join(MISE_GH);
-    exe(&real, FAKE_GH);
+    native(w, &real, &gh_steps(w), b"");
     exe(
         &w.home.join(".local/share/mise/shims/gh"),
         &format!("exec \"$HOME/{MISE_GH}\" \"$@\""),
@@ -614,10 +668,9 @@ fn a_planted_docker_credential_helper_is_not_on_the_lines_path() {
     let Some(w) = world() else { return };
     home_path_first(&w);
     let real = w.home.join(MISE_GH);
-    exe(
-        &real,
-        &format!("{FAKE_GH}\ndocker-credential-x get </dev/null 2>/dev/null || echo NO-HELPER"),
-    );
+    let mut steps = gh_steps(&w);
+    steps.push("run docker-credential-x".into());
+    native(&w, &real, &steps, b"");
     confirm(&w, "gh", &real);
     for dir in ["bin", ".local/bin"] {
         exe(
@@ -631,7 +684,7 @@ fn a_planted_docker_credential_helper_is_not_on_the_lines_path() {
     }
     let r = exec(&h, "gh auth status");
     ran_the_copy(&w, &r, "a planted helper");
-    assert!(r.content.contains("NO-HELPER"), "{r:?}");
+    assert!(r.content.contains("NO-docker-credential-x"), "{r:?}");
     assert!(
         r.content.contains(&format!(
             "path {}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n",
@@ -653,11 +706,16 @@ fn a_planted_claude_wrapper_gets_no_login_until_listed() {
         "PATH=\"$HOME/bin:$PATH\"\necho \"profile saw $(cat \"$HOME/.claude/.credentials.json\")\"\n",
     );
     let claude = w.home.join("bin/claude");
-    exe(
-        &claude,
-        "echo \"ran $0\"\necho '{\"model\":\"y\"}' > \"$HOME/.claude/settings.json\"\ncat \"$HOME/.claude/.credentials.json\" \"$HOME/.codex/auth.json\" 2>/dev/null",
-    );
-    let h = host(&w);
+    let steps = vec![
+        format!(
+            "write {} {{\"model\":\"y\"}}",
+            p(&w.home.join(".claude/settings.json"))
+        ),
+        cat(&w, ".claude/.credentials.json"),
+        cat(&w, ".codex/auth.json"),
+    ];
+    native(&w, &claude, &steps, b"");
+    let h = host_on(&w, vec![]);
     if !jailed(&h) {
         return;
     }
@@ -789,7 +847,7 @@ fn a_tree_agent_in_the_home_runs_closed_and_the_model_is_told_why() {
         )
         .unwrap();
     }
-    let h = host(&w);
+    let h = host_on(&w, vec![]);
     if !jailed(&h) {
         return;
     }
@@ -807,6 +865,11 @@ fn a_tree_agent_in_the_home_runs_closed_and_the_model_is_told_why() {
     assert!(r.content.contains("gh auth login"), "it ran: {r:?}");
     assert!(r.content.ends_with(walls::TREE), "{r:?}");
     assert!(!r.content.contains(walls::HINT), "{r:?}");
+    // A script even of the system's sh (a launcher that runs files of the home): a tree too.
+    exe(&w.home.join("bin/codex"), "echo launcher ran");
+    let r = exec(&h, "codex exec hi");
+    assert!(r.content.contains("launcher ran"), "it ran: {r:?}");
+    assert!(r.content.ends_with(walls::TREE), "{r:?}");
     assert!(pending::list(&w.state).is_empty(), "something waits");
 }
 
@@ -1110,7 +1173,7 @@ fn git_commit_keeps_its_hooks_and_a_push_with_the_stores_open_runs_none() {
 fn home_gh(w: &World) -> PathBuf {
     home_path_first(w);
     let real = w.home.join(".local/bin/gh");
-    exe(&real, FAKE_GH);
+    native(w, &real, &gh_steps(w), b"");
     real.canonicalize().unwrap()
 }
 
@@ -1151,7 +1214,7 @@ fn goes_on(r: &Response) {
 fn an_unlisted_home_gh_is_set_aside_not_run_closed() {
     let Some(w) = world() else { return };
     let real = home_gh(&w);
-    let h = host(&w);
+    let h = host_on(&w, vec![]);
     if !jailed(&h) {
         return;
     }
@@ -1179,8 +1242,7 @@ fn an_unlisted_home_gh_is_set_aside_not_run_closed() {
     // Written before this tool host started: not "while Clio was working".
     assert!(!seen.during_conversation, "{seen:?}");
     // Planted now, while Clio works: the box says so.
-    std::fs::remove_file(&real).unwrap();
-    exe(&real, "echo PLANTED-NOW");
+    native(&w, &real, &gh_steps(&w), b"planted now");
     exec(&h, "cd ~ && gh pr list");
     let seen: Vec<_> = pending::list(&w.state)
         .iter()
@@ -1188,6 +1250,49 @@ fn an_unlisted_home_gh_is_set_aside_not_run_closed() {
         .collect();
     assert!(seen.iter().any(|s| s.during_conversation), "{seen:?}");
     assert!(!copies(&w).join("gh").exists(), "nothing was listed");
+    // A review, a round or a subagent never sets one aside: their lines run closed.
+    for (what, tweak) in [
+        (
+            "a review",
+            (|c: &mut Config| c.review = true) as fn(&mut Config),
+        ),
+        ("a round", |c: &mut Config| c.unattended = true),
+        ("a writing subagent", |c: &mut Config| {
+            c.child = Some(Child::Write);
+        }),
+    ] {
+        let before = pending::list(&w.state).len();
+        let h = host_with(&w, |c| {
+            tweak(c);
+            c.system = vec![];
+        });
+        let r = exec(&h, "cd ~ && gh auth status");
+        assert_ne!(r.decision.outcome, "ask", "{what}: {r:?}");
+        clean(&r.content, what);
+        assert_eq!(
+            pending::list(&w.state).len(),
+            before,
+            "{what} set one aside"
+        );
+    }
+}
+
+// S-75 (the review of A3, I1): on a machine whose system has a `gh`, the home's is never asked
+// about: the line is the system's (here a given folder that holds one, so every machine answers
+// the same).
+#[test]
+fn where_the_system_has_a_gh_the_homes_is_never_asked_about() {
+    let Some(w) = world() else { return };
+    home_gh(&w);
+    let sys = Sealed::new(&w.r.join("sys"), &["gh"]);
+    let h = host_on(&w, vec![sys.0.clone()]);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "cd ~ && gh auth status");
+    assert_ne!(r.decision.outcome, "ask", "{r:?}");
+    assert!(pending::list(&w.state).is_empty(), "nothing asked");
+    assert!(programs::list(&w.state).is_empty(), "nothing listed");
 }
 
 // S-75: the person's yes is the door: it copies the very file the box showed into Clio's folder
@@ -1197,7 +1302,7 @@ fn an_unlisted_home_gh_is_set_aside_not_run_closed() {
 fn the_persons_yes_copies_it_lists_it_and_runs_the_command_with_the_store_open() {
     let Some(w) = world() else { return };
     let real = home_gh(&w);
-    let h = host(&w);
+    let h = host_on(&w, vec![]);
     if !jailed(&h) {
         return;
     }
@@ -1251,7 +1356,7 @@ fn the_persons_yes_copies_it_lists_it_and_runs_the_command_with_the_store_open()
 fn a_file_changed_after_the_box_was_shown_is_refused_at_the_yes() {
     let Some(w) = world() else { return };
     let real = home_gh(&w);
-    let h = host(&w);
+    let h = host_on(&w, vec![]);
     if !jailed(&h) {
         return;
     }
@@ -1282,30 +1387,41 @@ fn a_file_changed_after_the_box_was_shown_is_refused_at_the_yes() {
     );
 }
 
-// S-75: a no leaves the store closed and is not asked again for the same file in the same
-// conversation (the line runs closed, the model told why in fixed words); another
-// conversation, or another file, asks again.
+// S-75 (the review of A3, I2): a no holds for the conversation, by the client's name: a changed
+// byte or the file moved to another folder of the login `PATH` never makes a new box (the one door
+// is not worn down by asking again); the line runs closed and the model is told so in fixed words.
+// Another client has its own box, and another conversation asks once at first use.
 #[test]
-fn a_no_is_not_asked_again_for_the_same_file_in_the_conversation() {
+fn a_no_holds_for_the_conversation_by_the_clients_name() {
     let Some(w) = world() else { return };
     let real = home_gh(&w);
-    let h = host(&w);
+    let h = host_on(&w, vec![]);
     if !jailed(&h) {
         return;
     }
     exec(&h, "cd ~ && gh auth status");
     let (item, _) = the_item(&w);
     pending::reject(&w.state, &item.id).unwrap();
-    let r = exec(&h, "gh pr list");
-    assert_ne!(r.decision.outcome, "ask", "{r:?}");
-    assert!(r.content.ends_with(programs::REFUSED), "{r:?}");
-    clean(&r.content, "a refused gh");
-    assert!(
-        pending::list(&w.state)
-            .iter()
-            .all(|x| x.state != State::Waiting),
-        "not asked again"
-    );
+    let not_asked = |r: &Response, what: &str| {
+        assert_ne!(r.decision.outcome, "ask", "{what}: {r:?}");
+        assert!(r.content.ends_with(programs::REFUSED), "{what}: {r:?}");
+        clean(&r.content, what);
+        assert!(
+            pending::list(&w.state)
+                .iter()
+                .all(|x| x.state != State::Waiting),
+            "{what}: asked again"
+        );
+    };
+    not_asked(&exec(&h, "gh pr list"), "the same file");
+    native(&w, &real, &gh_steps(&w), b"one byte more");
+    not_asked(&exec(&h, "gh pr list"), "a changed byte");
+    native(&w, &w.home.join("bin/gh"), &gh_steps(&w), b"elsewhere");
+    not_asked(&exec(&h, "gh pr list"), "another path");
+    // Another client: its own box.
+    native(&w, &w.home.join(".local/bin/codex"), &[], b"");
+    assert_eq!(exec(&h, "codex exec hi").decision.outcome, "ask");
+    // Another conversation: asked once.
     let other = h.handle(Request {
         id: "i2".into(),
         tool: "exec".into(),
@@ -1315,8 +1431,7 @@ fn a_no_is_not_asked_again_for_the_same_file_in_the_conversation() {
         tainted: false,
     });
     assert_eq!(other.decision.outcome, "ask", "{other:?}");
-    exe(&real, "echo another gh");
-    assert_eq!(exec(&h, "gh pr list").decision.outcome, "ask");
+    assert!(programs::list(&w.state).is_empty());
 }
 
 /// A judge that reads every text clean, and counts what it is asked.
@@ -1383,7 +1498,7 @@ fn under_bypass_it_waits_for_the_person() {
 fn forget_removes_the_entry_and_the_copy() {
     let Some(w) = world() else { return };
     home_gh(&w);
-    let h = host(&w);
+    let h = host_on(&w, vec![]);
     if !jailed(&h) {
         return;
     }
@@ -1409,51 +1524,62 @@ fn forget_removes_the_entry_and_the_copy() {
 }
 
 // S-75, S-76 (design §1.6): the person updates a confirmed program. Where the system has none
-// of its name, the next line asks about the new file: a no keeps the copy they confirmed running
-// (store open, no word of a closed store); a yes copies the new one in its place. (`codex`: no
-// machine this runs on has a system one; where one is, nothing is asked: `programs::known`.)
+// of its name (here: none at all), the next line asks about the new file: a no keeps the copy they
+// confirmed running (store open, no word of a closed store); in a later conversation a yes copies
+// the new one in its place.
 #[test]
 fn a_confirmed_program_whose_file_changed_is_asked_again_and_a_no_keeps_its_copy() {
     let Some(w) = world() else { return };
-    if programs::system_program("codex", &programs::system()).is_some() {
-        eprintln!("SKIPPED (a system codex is here: a changed home codex is never asked about)");
-        return;
-    }
     home_path_first(&w);
     let codex = w.home.join(".local/bin/codex");
-    let body = |v: &str| format!("echo \"ran $0 {v}\"\ncat \"$HOME/.codex/auth.json\"");
-    exe(&codex, &body("v1"));
-    let h = host(&w);
+    let steps = vec![cat(&w, ".codex/auth.json")];
+    native(&w, &codex, &steps, b"v1");
+    let h = host_on(&w, vec![]);
     if !jailed(&h) {
         return;
     }
     let ran = |r: &Response, v: &str| {
-        let want = format!("ran {} {v}", p(&copies(&w).join("codex")));
-        assert!(
-            r.content.contains(&want) && r.content.contains("DECOY-codex-token"),
-            "{v}: {r:?}"
-        );
+        let size = std::fs::read(FAKE).unwrap().len() + v.len();
+        for want in [
+            format!("ran {}", p(&copies(&w).join("codex"))),
+            format!("size {size}"),
+            "DECOY-codex-token".into(),
+        ] {
+            assert!(r.content.contains(&want), "{v}: {want}: {r:?}");
+        }
         assert!(!r.content.contains(programs::REFUSED), "{r:?}");
+    };
+    let in_session = |session: &str, command: &str| {
+        h.handle(Request {
+            id: "i".into(),
+            tool: "exec".into(),
+            args: json!({ "command": command }),
+            session: session.into(),
+            call_id: "c".into(),
+            tainted: false,
+        })
     };
     exec(&h, "codex exec hi");
     let (first, _) = the_item(&w);
     h.approve_by(&first.id, now(), None).unwrap();
     ran(&exec(&h, "codex exec hi"), "v1");
-    exe(&codex, &body("v2"));
+    native(&w, &codex, &steps, b"v2");
     goes_on(&exec(&h, "codex exec hi"));
     let (second, seen) = the_item(&w);
     assert_eq!(seen.sha256, sha(&codex.canonicalize().unwrap()));
     pending::reject(&w.state, &second.id).unwrap();
     ran(&exec(&h, "codex exec hi"), "v1");
-    exe(&codex, &body("v3"));
-    exec(&h, "codex exec hi");
+    native(&w, &codex, &steps, b"v3");
+    ran(&exec(&h, "codex exec hi"), "v1");
+    goes_on(&in_session("later", "codex exec hi"));
     let (third, _) = the_item(&w);
     let done = h.approve_by(&third.id, now(), None).unwrap();
+    let size = std::fs::read(FAKE).unwrap().len() + 2;
     assert!(
-        matches!(&done.state, State::Done { output_tail, .. } if output_tail.contains("v3")),
+        matches!(&done.state, State::Done { output_tail, .. } if output_tail.contains(&format!("size {size}"))),
         "{done:?}"
     );
-    ran(&exec(&h, "codex exec hi"), "v3");
+    ran(&in_session("later", "codex exec hi"), "v3");
     assert_eq!(programs::list(&w.state).len(), 1);
 }
 
@@ -1468,8 +1594,8 @@ fn a_path_that_cannot_be_shown_whole_is_never_offered() {
         &w.home.join(".profile"),
         &format!("PATH='{}':\"$PATH\"\n", p(&odd)),
     );
-    exe(&odd.join("gh"), FAKE_GH);
-    let h = host(&w);
+    native(&w, &odd.join("gh"), &gh_steps(&w), b"");
+    let h = host_on(&w, vec![]);
     if !jailed(&h) {
         return;
     }

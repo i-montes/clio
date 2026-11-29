@@ -261,6 +261,10 @@ pub struct Config {
     pub subagents: bool,
     /// How `skill_add` downloads a repository's archive (`skill_add::curl`; a test serves it).
     pub archive_get: fn(&str, &Path) -> Result<(), skill_add::Miss>,
+    /// Host mode: the folders whose programs are the system's (S-75), as a credential client's
+    /// line has them (`programs::system()`). A test gives its own, so it answers the same on every
+    /// machine.
+    pub system: Vec<PathBuf>,
 }
 
 impl Config {
@@ -286,6 +290,7 @@ impl Config {
             child: None,
             subagents: false,
             archive_get: skill_add::curl,
+            system: programs::system(),
         }
     }
 }
@@ -422,6 +427,7 @@ impl ToolHost {
         let (host, exec_status) = match cfg.host {
             Some(h) => {
                 let (mut h, status) = host::Host::new(h, &cfg.scratch, cfg.jail == JailMode::Auto);
+                h.system = cfg.system.clone();
                 let windows = windows(Some(&h.cfg.state), cfg.skills.as_deref(), &cfg.shows);
                 // There before any command runs: a folder that is missing is not mounted
                 // read-only, and a command could make it (S-68).
@@ -1230,9 +1236,9 @@ impl ToolHost {
                 && let Some(seen) = h.unlisted(c)
             {
                 let closed = !h.programs().list.iter().any(|p| p.name == seen.name);
-                if !programs::single(&seen.path, &programs::system()) {
+                if !programs::single(&seen.path) {
                     note = closed.then_some(walls::TREE);
-                } else if pending::refused(&h.cfg.state, &req.session, &seen) {
+                } else if pending::refused(&h.cfg.state, &req.session, &seen.name) {
                     note = closed.then_some(programs::REFUSED);
                 } else if programs::shown_path(&seen.path).is_some() {
                     let mut args = req.args.clone();

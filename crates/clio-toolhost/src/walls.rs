@@ -109,9 +109,10 @@ pub const WALLS: &[Wall] = &[
 /// The line the model gets when a command that ran with walls closed failed (S-75, S-76).
 pub const HINT: &str = "[clio] The person's credential stores (keys, git and cloud tokens) and other agents' settings were closed to this command. If it failed for that, run the ssh, git, gh, docker or cloud step as a command of its own: that program alone on the line (cd <folder> && before it is fine), with no script, pipe, comment, ;, $(…), variable or option that runs another program.";
 
-/// The line the model gets when a client's program in the person's home is a tree (a script and
-/// the interpreter it runs from the home): its line ran with the stores closed (S-75, S-76).
-pub const TREE: &str = "[clio] This client's program in the person's home is a folder of files (a script and the interpreter it runs from the home), not one file: Clio does not open its login or credential store for such a program yet, so it ran without them. Go on without its login, or use another client.";
+/// The line the model gets when a client's program in the person's home is a tree, not one
+/// native program (`programs::single`, in `programs::TREE_WORDS`): its line ran with the stores
+/// closed (S-75, S-76).
+pub const TREE: &str = "[clio] This client's program in the person's home is a script, or a program that runs other files from the home, not one native program: Clio does not open its login or credential store for such a program yet, so it ran without them. Go on without its login, or use another client.";
 
 /// How a client runs: a credential client or an agent (its program a system one or the person's
 /// confirmed copy, no login files, git's repository-controlled programs off), or one that talks
@@ -1306,6 +1307,8 @@ mod tests {
             "error: failed to push some refs"
         ));
         assert!(!HINT.contains('\n'));
+        // One wording of a tree, wherever it is told.
+        assert!(TREE.contains(crate::programs::TREE_WORDS) && !TREE.contains('\n'));
     }
 
     use crate::programs::tests::{Sealed, exe};

@@ -97,8 +97,10 @@ pub fn checks(
     let mut out = Vec::new();
     for p in &list {
         out.push(listed(p, &copies, system));
+        let sys = programs::system_program(&p.name, system);
         if let Some(first) = login_path.and_then(|lp| programs::resolve(&p.name, lp, run))
             && first != p.path
+            && sys.as_ref() != Some(&first)
         {
             out.push((
                 Level::Warn,
@@ -108,8 +110,9 @@ pub fn checks(
                     shown(&first)
                 ),
                 Some(format!(
-                    "If that one is yours: clio programs forget {}; the next command that needs it asks you.",
-                    p.name
+                    "If that one is yours: clio programs forget {}; {}",
+                    p.name,
+                    after_forget(&p.name, sys.is_some())
                 )),
             ));
         }
@@ -120,19 +123,32 @@ pub fn checks(
             continue;
         }
         if let Some(real) = programs::resolve(name, lp, run)
-            && !programs::single(&real, system)
+            && !programs::single(&real)
         {
             out.push((
                 Level::Warn,
                 format!(
-                    "«{name}» in your home ({}) is a folder of files (a script and the interpreter it runs from your home), not one file: Clio does not open its login or credential store yet, so its commands run without them",
-                    shown(&real)
+                    "«{name}» in your home ({}) is {}: Clio does not open its login or credential store yet, so its commands run without them",
+                    shown(&real),
+                    programs::TREE_WORDS
                 ),
                 None,
             ));
         }
     }
     out
+}
+
+/// What comes after `clio programs forget <name>`: the system's program of that name runs, or
+/// the next command that needs one of the home asks.
+fn after_forget(name: &str, system: bool) -> String {
+    if system {
+        format!(
+            "the system's {name} then runs (Clio asks about a file of your home only when the system has none)."
+        )
+    } else {
+        "the next command that needs it asks you.".to_owned()
+    }
 }
 
 /// The line of confirmed program `p`.
@@ -143,8 +159,9 @@ fn listed(p: &Program, copies: &Path, system: &[PathBuf]) -> (Level, String, Opt
             Level::Warn,
             format!("{head}: Clio's copy is missing or cut short, so its store stays closed"),
             Some(format!(
-                "clio programs forget {}; the next command that needs it asks you.",
-                p.name
+                "clio programs forget {}; {}",
+                p.name,
+                after_forget(&p.name, programs::system_program(&p.name, system).is_some())
             )),
         );
     }
@@ -210,10 +227,16 @@ mod tests {
 
     use super::*;
 
-    /// A file the system would run as a binary (no `#!`), executable.
+    /// A native program as `programs::single` reads one (a static 64-bit ELF header, then
+    /// `word`), executable: nothing in it runs.
     fn binary(path: &Path, word: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, format!("\x7fELF {word}\n")).unwrap();
+        let mut h = vec![0u8; 64];
+        h[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        h[0x20] = 64;
+        h[0x36] = 56;
+        h.extend(word.as_bytes());
+        std::fs::write(path, h).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -233,7 +256,7 @@ mod tests {
             during_conversation: false,
             path: real,
         };
-        programs::confirm(state, &seen, &[], 1).unwrap();
+        programs::confirm(state, &seen, 1).unwrap();
     }
 
     fn nothing(_: &str, _: bool) -> Option<String> {
@@ -314,7 +337,6 @@ mod tests {
         std::fs::set_permissions(sys.join("gh"), std::fs::Permissions::from_mode(0o555)).unwrap();
         std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o555)).unwrap();
         let c = checks(&state, None, &nothing, std::slice::from_ref(&sys));
-        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
             c[0].2
                 .as_deref()
@@ -322,6 +344,29 @@ mod tests {
                 .contains("clio programs forget gh"),
             "{c:?}"
         );
+        // The shell's first hit is the system's gh itself: not "another file" of the person's.
+        let sys_first = format!("{}:{}", sys.display(), bin.display());
+        let c = checks(
+            &state,
+            Some(&sys_first),
+            &nothing,
+            std::slice::from_ref(&sys),
+        );
+        assert!(
+            !c.iter()
+                .any(|(_, m, _)| m.contains("finds another file first")),
+            "{c:?}"
+        );
+        // Clio's copy gone, with a system gh: after forget the system's runs, nothing asks.
+        let copy = state.join(programs::COPIES).join("gh");
+        let kept = std::fs::read(&copy).unwrap();
+        std::fs::remove_file(&copy).unwrap();
+        let c = checks(&state, None, &nothing, std::slice::from_ref(&sys));
+        std::fs::write(&copy, kept).unwrap();
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hint = c[0].2.as_deref().unwrap();
+        assert!(hint.contains("the system's gh then runs"), "{c:?}");
+        assert!(!hint.contains("asks you"), "{c:?}");
         // A tree agent of the home: a script whose interpreter is in the home.
         let node = root.join("home/node");
         binary(&node, "node");
@@ -331,12 +376,13 @@ mod tests {
         assert!(
             c.iter().any(|(l, m, _)| *l == Level::Warn
                 && m.starts_with("«pi» in your home")
-                && m.contains("folder of files")),
+                && m.contains(programs::TREE_WORDS)),
             "{c:?}"
         );
         // Clio's copy gone: its store stays closed, and the line says so.
         std::fs::remove_file(state.join(programs::COPIES).join("gh")).unwrap();
         let c = checks(&state, None, &nothing, &[]);
         assert!(c[0].1.contains("copy is missing"), "{c:?}");
+        assert!(c[0].2.as_deref().unwrap().contains("asks you"), "{c:?}");
     }
 }

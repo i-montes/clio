@@ -43,6 +43,8 @@ pub(crate) struct Host {
     listed: std::sync::Mutex<Listed>,
     /// When this tool host started: what "written while Clio was working" counts from.
     started_ms: i64,
+    /// The folders whose programs are the system's (`Config::system`).
+    pub(crate) system: Vec<PathBuf>,
 }
 
 /// `programs.json` as last read: its stat (`None`: missing) and its entries.
@@ -182,6 +184,7 @@ impl Host {
                 login: std::sync::OnceLock::new(),
                 listed: std::sync::Mutex::new((None, vec![])),
                 started_ms: now_ms(),
+                system: crate::programs::system(),
             },
             status,
         )
@@ -229,7 +232,7 @@ impl Host {
             list: listed.1.clone(),
             copies: self.cfg.state.join(crate::programs::COPIES),
             since_ms: self.started_ms,
-            system: crate::programs::system(),
+            system: self.system.clone(),
         }
     }
 

@@ -571,16 +571,17 @@ pub fn program_of(p: &Pending) -> Option<crate::programs::Seen> {
 /// approval then runs the command, its store open. Only the person's own yes calls this.
 pub fn approve_program(state: &Path, p: &Pending) -> Result<(), String> {
     let seen = program_of(p).ok_or_else(|| format!("{} is not a program of the home", p.id))?;
-    crate::programs::confirm(state, &seen, &crate::programs::system(), now_ms()).map(drop)
+    crate::programs::confirm(state, &seen, now_ms()).map(drop)
 }
 
-/// The person said no, in `session`, to program item for this very file (its path and hash): it
-/// is not asked again in that conversation.
-pub(crate) fn refused(state: &Path, session: &str, seen: &crate::programs::Seen) -> bool {
+/// The person said no, in `session`, to a program of the home named `name`: that client is not
+/// offered again in that conversation, whatever its file's path or bytes now (a changed byte or
+/// a moved file never makes a new box: the one door is not worn down by asking again).
+pub(crate) fn refused(state: &Path, session: &str, name: &str) -> bool {
     list(state).iter().any(|q| {
         q.session == session
             && q.state == State::Rejected
-            && program_of(q).is_some_and(|s| s.path == seen.path && s.sha256 == seen.sha256)
+            && program_of(q).is_some_and(|s| s.name == name)
     })
 }
 

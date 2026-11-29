@@ -29,9 +29,9 @@ pub const COPIES: &str = "programs/bin";
 /// Why a command whose client is a program of the home nobody confirmed waits (S-75): the item's
 /// stored reason, which is how bypass and the box know it.
 pub const UNLISTED: &str = "it opens the person's credential store for a program in their home they have not confirmed as theirs";
-/// What the model is told when the person said no to that very file in this conversation: its
-/// line ran with the store closed, and it is not asked again.
-pub const REFUSED: &str = "[clio] The person said no to this program of their home as theirs, in this conversation: its store stays closed and they are not asked again. Go on without it, or use another client.";
+/// What the model is told when the person said no to a program of that client's name in this
+/// conversation: its line ran with the store closed, and nothing about it is asked again here.
+pub const REFUSED: &str = "[clio] The person said no to this client's program of their home in this conversation: its store stays closed, whatever file it is now, and they are not asked about it again in this conversation. Go on without it, or use another client.";
 /// The longest path the box shows: one longer is not offered (it would not be read whole).
 const MAX_SHOWN: usize = 512;
 
@@ -199,15 +199,10 @@ fn entry(name: &str, path: &Path, m: &fs::Metadata, confirmed_ms: i64) -> Progra
 /// The person's yes to `seen` (S-75): the file it names is copied, byte by byte, into a new file
 /// of Clio's folder (`COPIES`, created exclusively: never a link, never the person's own file
 /// renamed), and listed only if THE COPY's hash and size are the ones the box showed and it is one
-/// file (`single`). Any difference: the copy is removed, nothing is listed, the store stays closed,
-/// and the error says why. An entry of that name is replaced; the list is written whole, 0600,
-/// through a rename. `system`: `system()` but in tests.
-pub fn confirm(
-    state: &Path,
-    seen: &Seen,
-    system: &[PathBuf],
-    confirmed_ms: i64,
-) -> Result<Program, String> {
+/// native program (`single`). Any difference: the copy is removed, nothing is listed, the store
+/// stays closed, and the error says why. An entry of that name is replaced; the list is written
+/// whole, 0600, through a rename.
+pub fn confirm(state: &Path, seen: &Seen, confirmed_ms: i64) -> Result<Program, String> {
     let name = seen.name.as_str();
     if !crate::walls::client_program(name) {
         return Err(format!("«{name}» is not a client Clio knows"));
@@ -248,9 +243,9 @@ pub fn confirm(
         if size != Some(seen.size) || sha.as_deref() != Some(seen.sha256.as_str()) {
             return Err(changed());
         }
-        if !single(&tmp, system) {
+        if !single(&tmp) {
             return Err(format!(
-                "«{name}» is a folder of files (a script and the interpreter it runs from the home), not one file: Clio does not open its login or store yet; nothing was listed"
+                "«{name}» is {TREE_WORDS}: Clio does not open its login or store yet; nothing was listed"
             ));
         }
         Ok(())
@@ -260,6 +255,14 @@ pub fn confirm(
         return Err(e);
     }
     let _lock = lock(state)?;
+    // What a yes cut short left of this name (never read, never run): gone.
+    let stale = format!(".{name}.");
+    for e in fs::read_dir(&copies).into_iter().flatten().flatten() {
+        let n = e.file_name();
+        if n.to_str().is_some_and(|n| n.starts_with(&stale)) && e.path() != tmp {
+            let _ = fs::remove_file(e.path());
+        }
+    }
     fs::rename(&tmp, copies.join(name)).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("the copy cannot be put in place: {e}")
@@ -443,42 +446,104 @@ pub(crate) fn known(name: &str, list: &[Program], system: &[PathBuf]) -> Option<
     sys.map(Found::System)
 }
 
-/// `path` is one file Clio can copy and run alone: a binary, or a script whose interpreter is a
-/// system program (`#!/bin/sh`; `#!/usr/bin/env python3` with `python3` one too). Any other
-/// script runs from a folder of files, its interpreter in the home: a tree (not offered: Clio
-/// does not open a login for one yet). A file that cannot be read is neither.
-pub fn single(path: &Path, system: &[PathBuf]) -> bool {
-    let mut head = [0u8; 256];
-    let Some(n) = open(path).and_then(|mut f| f.read(&mut head).ok()) else {
-        return false;
-    };
-    let Some(rest) = head[..n].strip_prefix(b"#!") else {
-        return true;
-    };
-    // The kernel reads one line; one longer than this is not taken apart here.
-    let Some(line) = rest
-        .split(|b| *b == b'\n')
-        .next()
-        .filter(|l| l.len() < rest.len())
-        .and_then(|l| std::str::from_utf8(l).ok())
-    else {
-        return false;
-    };
-    let mut words = line.split_ascii_whitespace();
-    let Some(interpreter) = words.next().map(Path::new) else {
-        return false;
-    };
-    if !system_file(interpreter, system) {
-        return false;
+/// What a program of the home that is not one native program is, in the fixed words the model
+/// (`walls::TREE`), the person (`confirm`'s error, `clio doctor`) and the box's refusal all use.
+pub const TREE_WORDS: &str =
+    "a script, or a program that runs other files from the home, not one native program";
+
+/// `path` is one native program Clio can copy and run alone (S-75): an ELF file, static or whose
+/// loader (`PT_INTERP`) is the system's (`system_loader`). Anything else is a tree, never offered:
+/// a `#!` script whatever its interpreter (what it runs are files the box never showed), a text
+/// file a shell would run as a script, a binary whose loader is a file of the home. Off Linux
+/// there is no host jail, so no host-mode command runs, and nothing is offered.
+pub fn single(path: &Path) -> bool {
+    cfg!(target_os = "linux")
+        && open(path)
+            .and_then(|f| elf_loader(&f))
+            .is_some_and(|l| l.as_deref().is_none_or(system_loader))
+}
+
+/// The loader an ELF file names: `Some(None)` for one that names none (static), `None` for a file
+/// that is not ELF or cannot be read whole as one.
+fn elf_loader(f: &File) -> Option<Option<PathBuf>> {
+    use std::os::unix::fs::FileExt;
+    let mut h = [0u8; 64];
+    let n = f.read_at(&mut h, 0).ok()?;
+    if n < 52 || h[..4] != *b"\x7fELF" {
+        return None;
     }
-    // `env` runs the program it is given, found on the line's `PATH` (Clio's copies, then the
-    // system's): that one must be a system program too.
-    if interpreter.file_name().is_some_and(|n| n == "env") {
-        return words
-            .find(|w| !w.starts_with('-') && !w.contains('='))
-            .is_some_and(|w| system_program(w, system).is_some());
+    let le = match h[5] {
+        1 => true,
+        2 => false,
+        _ => return None,
+    };
+    let num = |b: &[u8], o: usize, w: usize| -> Option<u64> {
+        let mut x = [0u8; 8];
+        let bytes = b.get(o..o + w)?;
+        if le {
+            x[..w].copy_from_slice(bytes);
+            Some(u64::from_le_bytes(x))
+        } else {
+            x[8 - w..].copy_from_slice(bytes);
+            Some(u64::from_be_bytes(x))
+        }
+    };
+    // (offset of the table, size of an entry, how many; offsets of type, place and size in one)
+    let (phoff, phent, phnum, wide) = match h[4] {
+        2 if n == 64 => (
+            num(&h, 0x20, 8)?,
+            num(&h, 0x36, 2)?,
+            num(&h, 0x38, 2)?,
+            true,
+        ),
+        1 => (
+            num(&h, 0x1c, 4)?,
+            num(&h, 0x2a, 2)?,
+            num(&h, 0x2c, 2)?,
+            false,
+        ),
+        _ => return None,
+    };
+    if phent < if wide { 56 } else { 32 } || phnum > 4096 {
+        return None;
     }
-    true
+    let mut ph = vec![0u8; usize::try_from(phent).ok()?];
+    for i in 0..phnum {
+        f.read_exact_at(&mut ph, phoff.checked_add(i.checked_mul(phent)?)?)
+            .ok()?;
+        // PT_INTERP
+        if num(&ph, 0, 4)? != 3 {
+            continue;
+        }
+        let (at, size) = if wide {
+            (num(&ph, 8, 8)?, num(&ph, 0x20, 8)?)
+        } else {
+            (num(&ph, 4, 4)?, num(&ph, 0x10, 4)?)
+        };
+        if size == 0 || size > 4096 {
+            return None;
+        }
+        let mut s = vec![0u8; usize::try_from(size).ok()?];
+        f.read_exact_at(&mut s, at).ok()?;
+        let s = s.split(|b| *b == 0).next()?;
+        return Some(Some(PathBuf::from(std::str::from_utf8(s).ok()?)));
+    }
+    Some(None)
+}
+
+/// A loader the system's: an absolute path whose every entry, as written and where it really
+/// is, belongs to root in a folder this user cannot change. A loader of the home would run
+/// whatever a command left there.
+fn system_loader(p: &Path) -> bool {
+    use rustix::fs::{Access, access};
+    let fixed = |q: &Path| {
+        q.ancestors().filter(|a| a.parent().is_some()).all(|a| {
+            fs::symlink_metadata(a).is_ok_and(|m| m.uid() == 0)
+                && a.parent()
+                    .is_some_and(|d| access(d, Access::WRITE_OK).is_err())
+        })
+    };
+    p.is_absolute() && fixed(p) && p.canonicalize().is_ok_and(|r| fixed(&r) && r.is_file())
 }
 
 /// The first program named `name` in the system folders (`system_file`), as a system `PATH`
@@ -1366,49 +1431,91 @@ pub(crate) mod tests {
         assert_eq!(soon(move || super::pin("gh", &big, 7)), None);
     }
 
-    // S-75, S-76: one file Clio can copy is a binary or a script whose interpreter is a system
-    // program (through `env` too); a script run by an interpreter of the home is a tree.
+    /// An ELF file (64-bit, little-endian) whose loader is `interp` (`None`: static), with
+    /// `tail` after it: the shape `single` reads, with no code to run.
+    pub(crate) fn elf(interp: Option<&str>, tail: &[u8]) -> Vec<u8> {
+        let mut h = vec![0u8; 64];
+        h[..4].copy_from_slice(b"\x7fELF");
+        h[4] = 2; // 64-bit
+        h[5] = 1; // little-endian
+        h[6] = 1;
+        let phnum: u16 = u16::from(interp.is_some());
+        h[0x20..0x28].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        h[0x36..0x38].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        h[0x38..0x3a].copy_from_slice(&phnum.to_le_bytes());
+        if let Some(i) = interp {
+            let mut ph = vec![0u8; 56];
+            ph[..4].copy_from_slice(&3u32.to_le_bytes()); // PT_INTERP
+            let off = 64u64 + 56;
+            let size = i.len() as u64 + 1;
+            ph[8..16].copy_from_slice(&off.to_le_bytes());
+            ph[0x20..0x28].copy_from_slice(&size.to_le_bytes());
+            h.extend(ph);
+            h.extend(i.as_bytes());
+            h.push(0);
+        }
+        h.extend(tail);
+        h
+    }
+
+    // S-75, S-76 (the review of A3, C1): only a native program Clio can copy and run alone is
+    // offered: an ELF file, static or with the system's loader. A `#!` script is a tree, whatever
+    // its interpreter (what it runs are files the box never showed), and so is a text file a shell
+    // would run as a script, and a binary whose loader is a file of the home.
     #[test]
-    fn a_script_whose_interpreter_is_in_the_home_is_a_tree() {
+    fn only_a_native_program_with_the_systems_loader_is_one_file() {
         let t = tempfile::tempdir().unwrap();
-        let sys = Sealed::new(
-            &t.path().join("sys"),
-            &[("python3", "echo py"), ("env", "echo env")],
-        );
         let home = t.path().join("home");
-        exe(&home.join("node"), "echo node");
+        fs::create_dir_all(&home).unwrap();
         let file = |n: &str, body: &[u8]| {
             let p = home.join(n);
             fs::write(&p, body).unwrap();
             p
         };
-        let s = sys.system();
-        let py = format!("#!{}/python3\nprint(1)\n", sys.0.display());
-        assert!(single(&file("a", py.as_bytes()), &s));
-        let env = format!("#!{}/env -S python3 -u\nprint(1)\n", sys.0.display());
-        assert!(single(&file("b", env.as_bytes()), &s));
-        assert!(single(&file("c", b"\x7fELF\x02\x01\x01"), &s), "a binary");
-        let home_node = format!("#!{}\nconsole.log(1)\n", home.join("node").display());
-        assert!(!single(&file("d", home_node.as_bytes()), &s));
-        let env_node = format!("#!{}/env node\nconsole.log(1)\n", sys.0.display());
+        assert!(single(&file("static", &elf(None, b"code"))), "static");
         assert!(
-            !single(&file("e", env_node.as_bytes()), &s),
-            "node is not the system's"
+            single(&file("dyn", &elf(Some("/bin/sh"), b"code"))),
+            "the system's loader"
+        );
+        exe(&home.join("ld.so"), "echo loader");
+        let home_ld = home.join("ld.so").display().to_string();
+        assert!(
+            !single(&file("homeld", &elf(Some(&home_ld), b""))),
+            "a loader of the home"
         );
         assert!(
-            !single(&file("f", b"#!node\n"), &s),
-            "a relative interpreter"
+            !single(&file("relld", &elf(Some("ld.so"), b""))),
+            "a relative loader"
+        );
+        // A link of the home to the system's loader: a command could point it elsewhere.
+        std::os::unix::fs::symlink("/bin/sh", home.join("ld-link")).unwrap();
+        let link = home.join("ld-link").display().to_string();
+        assert!(
+            !single(&file("linkld", &elf(Some(&link), b""))),
+            "a link of the home"
+        );
+        // A loader in a folder this user cannot change, but theirs: not the system's either.
+        let sealed = Sealed::new(&t.path().join("sealed"), &[("ld.so", "echo loader")]);
+        let theirs = sealed.0.join("ld.so").display().to_string();
+        assert!(
+            !single(&file("theirs", &elf(Some(&theirs), b""))),
+            "not root's"
         );
         assert!(
-            !single(&file("g", b"#!/usr/bin/python3\n"), &[]),
-            "no system folders"
+            !single(&file("sh", b"#!/bin/sh\necho hi\n")),
+            "a script of the system's sh"
         );
-        let long = format!("#!{}/python3 {}\n", sys.0.display(), "x".repeat(300));
+        assert!(!single(&file("env", b"#!/usr/bin/env python3\nprint(1)\n")));
         assert!(
-            !single(&file("h", long.as_bytes()), &s),
-            "a line past what is read"
+            !single(&file("text", b"echo no shebang\n")),
+            "a shell runs it"
         );
-        assert!(!single(&home.join("missing"), &s));
+        assert!(!single(&file("short", b"\x7fEL")), "cut short");
+        assert!(!single(&home.join("missing")));
+        // A program header table past the end of the file: not one to trust.
+        let mut cut = elf(Some("/bin/sh"), b"");
+        cut.truncate(70);
+        assert!(!single(&file("cut", &cut)));
     }
 
     /// What the box shows for `path` as `name`, read now, as `verdict` does.
@@ -1436,10 +1543,13 @@ pub(crate) mod tests {
         let state = t.path().join("state");
         let gh = t.path().join("home/.local/bin/gh");
         fs::create_dir_all(gh.parent().unwrap()).unwrap();
-        fs::write(&gh, format!("#!{}/sh\necho home gh\n", sys.0.display())).unwrap();
+        fs::write(&gh, elf(Some("/bin/sh"), b"home gh")).unwrap();
         fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
         let shown = seen("gh", &gh);
-        let p = confirm(&state, &shown, &sys.system(), 9).unwrap();
+        // What a yes cut short left behind goes with the next one.
+        fs::create_dir_all(state.join(COPIES)).unwrap();
+        fs::write(state.join(COPIES).join(".gh.1.2"), "half").unwrap();
+        let p = confirm(&state, &shown, 9).unwrap();
         let copy = state.join(COPIES).join("gh");
         let (cm, gm) = (
             fs::symlink_metadata(&copy).unwrap(),
@@ -1468,26 +1578,24 @@ pub(crate) mod tests {
             sha256: "0".repeat(64),
             ..shown.clone()
         };
-        let err = confirm(&state, &other, &sys.system(), 10).unwrap_err();
+        let err = confirm(&state, &other, 10).unwrap_err();
         assert!(err.contains("changed"), "{err}");
         assert_eq!(list(&state), vec![p.clone()]);
         assert_eq!(hex(&fs::read(&copy).unwrap()), shown.sha256);
         assert_eq!(names(&state.join(COPIES)), ["gh"], "no half copy left");
 
-        // A script whose interpreter is in the home: a tree, never confirmed as one file.
-        let node = t.path().join("home/node");
-        exe(&node, "echo node");
+        // A script, even of the system's sh: a tree, never confirmed as one file.
         let tree = t.path().join("home/claude");
-        fs::write(&tree, format!("#!{}\n", node.display())).unwrap();
-        let err = confirm(&state, &seen("claude", &tree), &sys.system(), 11).unwrap_err();
-        assert!(err.contains("folder of files"), "{err}");
+        fs::write(&tree, format!("#!{}/sh\necho claude\n", sys.0.display())).unwrap();
+        let err = confirm(&state, &seen("claude", &tree), 11).unwrap_err();
+        assert!(err.contains(TREE_WORDS), "{err}");
         // A name that is not a client's, or that is not one file name.
         for bad in ["../gh", "gh/x", "", "mytool"] {
             let s = Seen {
                 name: bad.into(),
                 ..shown.clone()
             };
-            assert!(confirm(&state, &s, &sys.system(), 12).is_err(), "{bad}");
+            assert!(confirm(&state, &s, 12).is_err(), "{bad}");
         }
         assert_eq!(list(&state), vec![p]);
         assert_eq!(names(&state.join(COPIES)), ["gh"]);
