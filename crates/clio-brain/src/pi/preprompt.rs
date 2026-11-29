@@ -88,10 +88,10 @@ pub const MANAGE_ASK: &str = "These are the outcomes of what you asked for, done
 pub const GRANT_ASK: &str = "The person's permission window ended: what Clio approved under it without asking them follows, as data. In one or two lines, in their language, tell the person what you did under their permission and anything they must decide. Do not start anything new in this turn.";
 /// What Clio asks in a turn she starts by herself while the model's checklist is open (design
 /// 2026-11-29, section 3). Fixed: it never quotes the list, which outside text can fill.
-pub const ONWARD_ASK: &str = "Your checklist still has open items and nothing waits for the person: go on with the next one. If an item cannot be done, take it off the list and say why in one line. Do not start anything the person did not ask for.";
+pub const ONWARD_ASK: &str = "Your checklist still has open items and nothing waits for the person: go on with the next one. If the person's last message stopped or changed the task, do not go on with the old list: say so in one line and rewrite or close the list. If an item cannot be done, take it off the list and say why in one line. Do not start anything the person did not ask for.";
 /// What Clio asks in the turn she starts by herself after the anti-loop stopped the last one: that
 /// way is closed, take another to the same goal. Fixed, as `ONWARD_ASK`.
-pub const ONWARD_REPEATS_ASK: &str = "Clio stopped your last turn: you made the same call again and again with nothing changed between (the anti-loop). That way is closed: do not make that call again. Go on another way to the same goal, within the task and its rules; if none is left, say in one line what is blocked. Do not start anything the person did not ask for.";
+pub const ONWARD_REPEATS_ASK: &str = "Clio stopped your last turn: you made the same call again and again with nothing changed between (the anti-loop). That way is closed: do not make that call again. Go on another way to the same goal, within the task and its rules; if none is left, say in one line what is blocked. If the person's last message stopped or changed the task, do not go on with the old work: say so in one line and rewrite or close your checklist. Do not start anything the person did not ask for.";
 /// What Clio asks in a round (`clio-round@1`): what to look at follows, as data.
 pub const ROUND_ASK: &str = "This is your round: nobody is here. Look at each thing to watch and each thing that needs attention in the data that follows, then answer only with the round block.";
 /// What Clio asks when the person closes the session.
@@ -1340,11 +1340,11 @@ mod tests {
     fn the_onward_requests_are_fixed() {
         assert_eq!(
             ONWARD_ASK,
-            "Your checklist still has open items and nothing waits for the person: go on with the next one. If an item cannot be done, take it off the list and say why in one line. Do not start anything the person did not ask for."
+            "Your checklist still has open items and nothing waits for the person: go on with the next one. If the person's last message stopped or changed the task, do not go on with the old list: say so in one line and rewrite or close the list. If an item cannot be done, take it off the list and say why in one line. Do not start anything the person did not ask for."
         );
         assert_eq!(
             ONWARD_REPEATS_ASK,
-            "Clio stopped your last turn: you made the same call again and again with nothing changed between (the anti-loop). That way is closed: do not make that call again. Go on another way to the same goal, within the task and its rules; if none is left, say in one line what is blocked. Do not start anything the person did not ask for."
+            "Clio stopped your last turn: you made the same call again and again with nothing changed between (the anti-loop). That way is closed: do not make that call again. Go on another way to the same goal, within the task and its rules; if none is left, say in one line what is blocked. If the person's last message stopped or changed the task, do not go on with the old work: say so in one line and rewrite or close your checklist. Do not start anything the person did not ask for."
         );
     }
 

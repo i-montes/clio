@@ -208,7 +208,8 @@ for the person, no secret or sign-in pending; otherwise no turn. The request is 
 quotes the list:
 
 - `ONWARD_ASK`: "Your checklist still has open items and nothing waits for the person: go on with
-  the next one. If an item cannot be done, take it off the list and say why in one line. Do not
+  the next one. If the person's last message stopped or changed the task, do not go on with the
+  old list: say so in one line and rewrite or close the list. If an item cannot be done, take it off the list and say why in one line. Do not
   start anything the person did not ask for."
 - note `ONWARD_TURN`: "Clio goes on with her checklist ({n} of 3)"; at the bound, `ONWARD_STOPPED`:
   "Clio went on by herself 3 times and her checklist is still open: say \"go on\" to continue".
@@ -269,7 +270,7 @@ of a job that stand on their own, several at once, and to have your work checked
 change that stands on its own. While a call runs the conversation waits for it, so give each child
 only what it needs. Not for a quick look you can do yourself. Each one counts toward the limits and
 the day's budget. What the person writes while you work reaches you between steps: if it is another
-question, answer it in a line and go on with the task; if it changes or stops the task, follow it."
+question, answer it in a line and go on with the task; if it changes or stops the task, rewrite or close your checklist first, then follow it."
 When subagents stop holding the chat, three
 texts change: line 60's "waits until all of them end", line 61's "While a call runs the conversation
 waits for it" (it becomes "hand long work to subagents so you stay free for the person"), and the
@@ -339,7 +340,9 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
   `ONWARD_REPEATS_ASK`: "Clio stopped your last turn: you made the same call again and again with
   nothing changed between (the anti-loop). That way is closed: do not make that call again. Go on
   another way to the same goal, within the task and its rules; if none is left, say in one line
-  what is blocked. Do not start anything the person did not ask for." It takes the kept stop, so
+  what is blocked. If the person's last message stopped or changed the task, do not go on with
+  the old work: say so in one line and rewrite or close your checklist. Do not start anything the
+  person did not ask for." It takes the kept stop, so
   the person's next message does not tell it again. Its chat line is "Clio goes on another way
   after the anti-loop ({n} of 3)", and at the bound "Clio went on by herself 3 times and then
   the anti-loop stopped her: say \"go on\" and she is told to go another way". The person's line

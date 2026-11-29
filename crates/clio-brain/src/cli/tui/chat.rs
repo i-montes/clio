@@ -965,7 +965,7 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
     c.items.push(Item::User(text.clone()));
     // The person spoke: Clio may go on by herself again (`approvals::MAX_AUTO_TURNS`).
     c.approvals.auto_turns = 0;
-    c.onward = super::onward::Onward::default();
+    c.onward = super::onward::Onward::after(&text);
     if c.running {
         return vec![Cmd::ChatSteer { text }];
     }

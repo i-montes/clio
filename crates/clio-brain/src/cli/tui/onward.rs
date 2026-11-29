@@ -37,10 +37,45 @@ pub struct Onward {
     pub armed: Option<Why>,
     /// Onward turns since the person's last message; past `MAX_ONWARD` once the stop was said.
     pub turns: u8,
+    /// The person's last message was a stop (`stops`): its turn arms nothing.
+    pub stopped: bool,
+}
+
+impl Onward {
+    /// The state a message of the person's (`text`) starts: the count from zero, nothing armed,
+    /// and held for its turn when the message is a stop.
+    pub fn after(text: &str) -> Self {
+        Self {
+            stopped: stops(text),
+            ..Self::default()
+        }
+    }
+}
+
+/// A message of the person's that stops the task: the whole of it (trimmed, lower-cased, its
+/// punctuation dropped) is one of these words, or begins with one and then a space or a comma.
+/// Short by design: any other wording is left to the model, told to rewrite or close its list.
+pub fn stops(text: &str) -> bool {
+    const STOPS: [&str; 16] = [
+        "stop", "stop it", "wait", "cancel", "halt", "enough", "para", "para ya", "detente",
+        "alto", "espera", "cancela", "basta", "ya no", "déjalo", "dejalo",
+    ];
+    // Punctuation becomes a space, so "¡Para, eso no!" reads "para eso no".
+    let words = text
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>();
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    STOPS
+        .iter()
+        .any(|w| words == *w || words.strip_prefix(w).is_some_and(|r| r.starts_with(' ')))
 }
 
 /// A turn settled with `s`: arms an onward turn when it was not aborted, did not fail at the
-/// provider (`errors`: more turns would fail the same), did not ask the person anything, and either the anti-loop stopped it or it ended with the list open. Any other stop
+/// provider (`errors`: more turns would fail the same), did not ask the person anything, did not
+/// follow a stop of the person's (`Onward::stopped`), and either the anti-loop stopped it or it
+/// ended with the list open. Any other stop
 /// arms nothing: a cap hands control back to the person. A turn that ran nothing (`handled`)
 /// leaves what was armed; past the bound, nothing is armed until the person writes.
 pub fn arm(app: &mut App, s: &RunSummary) {
@@ -54,6 +89,7 @@ pub fn arm(app: &mut App, s: &RunSummary) {
             || c.aborting
             || !s.errors.is_empty()
             || asks(&s.text)
+            || c.onward.stopped
             || c.onward.turns > MAX_ONWARD =>
         {
             None
@@ -588,6 +624,82 @@ mod tests {
             let (_, cmds) = turn_ends(listed(idle()), text);
             assert!(onward(&cmds).is_empty(), "{text:?}: {cmds:?}");
         }
+    }
+
+    // S-55: a message of the person's that is a stop, the whole of it or its first words, in
+    // English or Spanish; anything else is not.
+    #[test]
+    fn the_stop_words() {
+        for text in [
+            "para",
+            "Para.",
+            "¡Para!",
+            "STOP",
+            "stop it",
+            "wait",
+            "Wait, not that",
+            "cancel",
+            "halt",
+            "enough!",
+            "para ya",
+            "detente",
+            "alto",
+            "espera, eso no",
+            "cancela",
+            "basta",
+            "ya no",
+            "déjalo",
+            "dejalo",
+            "Stop, leave it",
+            "  para  ",
+        ] {
+            assert!(stops(text), "{text:?}");
+        }
+        for text in [
+            "go on",
+            "stopwatch the build",
+            "waiting for CI is fine",
+            "paralelo",
+            "esperanza",
+            "altogether",
+            "do not stop",
+            "",
+            "ya",
+        ] {
+            assert!(!stops(text), "{text:?}");
+        }
+    }
+
+    // S-55: the person's stop wins over the checklist the model left open: that message's turn
+    // arms nothing (also when it steers the running turn), and the next ordinary message arms as
+    // usual.
+    #[test]
+    fn a_stop_from_the_person_arms_nothing() {
+        let send = |mut a: App, text: &str| {
+            a.chat.set_input(text.into());
+            feed(a, vec![key(KeyCode::Enter)])
+        };
+        let (a, cmds) = send(listed(idle()), "para");
+        assert_eq!(
+            cmds,
+            vec![Cmd::ChatSend {
+                text: "para".into()
+            }]
+        );
+        let (a, cmds) = turn_ends(a, "OK, I stopped.");
+        assert!(onward(&cmds).is_empty(), "{cmds:?}");
+        assert!(!notes(&a).iter().any(|n| n.starts_with("Clio goes on")));
+        // Steered into a running turn: that turn arms nothing either.
+        let (mut a, _) = send(a, "go on");
+        assert!(a.chat.running);
+        a = send(a, "Stop, leave it").0;
+        let (a, cmds) = turn_ends(a, "Stopped.");
+        assert!(onward(&cmds).is_empty(), "{cmds:?}");
+        // The next ordinary message: the list still open, it goes on as usual.
+        let (a, _) = send(a, "go on with the list");
+        let (a, cmds) = turn_ends(a, "working");
+        assert_eq!(onward(&cmds), vec![Why::Checklist], "{cmds:?}");
+        assert_eq!(notes(&a).last(), Some(&note(1)));
     }
 
     #[test]

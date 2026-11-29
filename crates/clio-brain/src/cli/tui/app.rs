@@ -1398,6 +1398,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     // front of it (`PrePrompt`), so Clio introduces herself and answers.
                     if let Some(text) = queued {
                         app.chat.start_turn(app.now_ms);
+                        app.chat.onward = super::onward::Onward::after(&text);
                         return vec![Cmd::ChatSend { text }];
                     }
                     // Clio introduces herself: a turn with no words of the person, so nothing
@@ -1591,7 +1592,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             c.start_turn(app.now_ms);
             c.approvals.auto_turns = 0;
-            c.onward = super::onward::Onward::default();
+            c.onward = super::onward::Onward::after(&text);
             vec![Cmd::ChatSend { text }]
         }
         Bg::CapSet(r) => {
