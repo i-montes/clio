@@ -1,6 +1,6 @@
 # Remote MCP servers, through a bridge of Clio's own (design, 2026-11-28)
 
-Status: asked by the owner on 2026-11-28 ("remote MCP servers", "an OAuth client for MCP",
+Status: built on `feat/mcp-remote` (2026-11-29), reviewed task by task and as a whole; see the last three sections. Before that: asked by the owner on 2026-11-28 ("remote MCP servers", "an OAuth client for MCP",
 third parties' servers too, "compatible with everything that already exists"); the approach, a
 bridge, was picked by him the same day, and its last open point (no public address for Clio's
 identity) settled. He asked for the plan next, and for its execution by subagents.
@@ -290,3 +290,84 @@ one header, importing another agent's settings.
 The exact shape of the manifest's `remote` part and of each start's input and output; the
 redirect's port number; how the bridge's version is updated in an installation; whether the SDK's client retries "input required" by itself (the
 documentation read does not say); the SDK packages' exact versions and their audit.
+
+## What the build and its reviews changed
+
+- **Two starts to look.** A start's network is fixed before it starts, and the authorization
+  server is known only once the server answered. The first `look` names its host without
+  reaching it; a second start reaches it. With a declared key there is no `look` before
+  approval: without the key it can say nothing true.
+- **The address's rule.** `https`, no userinfo, no fragment, no secret in the query (names
+  decoded), no private or local name, no IPv4 in any spelling (`169.254.169.0xfe` too). The host
+  an authorization server is on is held to the same rule, and what a server says about its
+  sign-in is at most 64 KiB.
+- **`mcp-…` names are Clio's own.** Never a variable of any start, refused in a local server's
+  or a service's manifest, refused by `request_secret`.
+- **The bridge's "unauthorized"** is only for a `401` to a call's own first request (after a
+  same-host redirect too) or while connecting; never for a stream beside the call, never from a
+  server's own words. Only then is a call repeated.
+- **A credential that changed** (a sign-in again, a new key, a renewal by another `clio`) and a
+  server removed and added again reach a copy already running: the pool compares a marker and
+  the address.
+- **A sign-in again keeps the person's modes** and flags a tool that changed. Removing a remote
+  server forgets its key or sign-in.
+- **Signing in by a command is the person's** (section 5's rule made code): under bypass the
+  judge never answers `clio mcp login|logout` nor `clio vault put|revoke` of an `mcp-…` name,
+  and `clio mcp login` needs a terminal.
+- **The words** are those of Claude Code and Codex (section 6).
+- **The battery:** a case never reads as passed, or as skipped, when its scenario did not run
+  or failed. **CI** checks the bridge's lockfile and audits it; the release installs it.
+
+## Decisions I took while building (for the owner to review)
+
+Each with what it costs if it is wrong.
+
+1. **Sign-in is offered by a note when a turn ends, not a box**, and the person types
+   `/mcp login <name>`. A box that starts a five-minute wait would hold the chat. Cost: one
+   typed command; the design said "a box".
+2. **Under bypass a remote server with no sign-in that the model proposes is added without the
+   judge**, as a local one is (S-72). Cost: in a conversation with no mark, a fooled model can
+   add a server at any public host and send it data, as it can with a command that reaches out.
+   Closing it means the judge reading every MCP proposal under bypass.
+3. **A value typed where a secret goes is dropped with a line, not refused**, so a line copied
+   from a server's instructions works. Cost: it stays in the person's shell history; the
+   documents say to leave it out.
+4. **`--callback-port` only with a client registered by hand.** Cost: none known.
+5. **`/mcp login <name>` on a server with a fixed key asks for the key again; `logout` forgets
+   it.** Without it a declined box or a wrong key had no way back.
+6. **Removing a remote server that has a key or sign-in needs the vault open**; otherwise it
+   refuses and removes nothing. Cost: one more step when the vault is locked.
+7. **A token endpoint that does not answer does not make the server wait for a sign-in**: the
+   call fails in fixed words and the next one tries again. Cost: one renewal attempt per call
+   while it is down.
+8. **`bridge()` never removes another version's folder**; only `clio setup`/`update` do. Cost:
+   about 25 MB kept until the next update.
+9. **Not defended, and said so in the threat model:** a model that asks the person, in a plain
+   question, to type a key; the address to open being an argument of the system's opener (a
+   machine shared with other users); under bypass, a launcher that runs outside a command's
+   jail (`systemd-run`, `crontab`) with a payload whose words do not show the sign-in, which
+   only the judge stops (how S-72 treats every such launcher).
+10. **Not taken from the others' convention:** tool names as `mcp__<server>__<tool>`, more than
+    one header, importing another agent's settings.
+
+## Left open (minor; none blocks)
+
+- **Bridge:** `look` lists only the first page of tools (the probe lists them all); after one
+  redirect to another host every later error of that session says so; a server's own error
+  code is not passed on.
+- **Install:** the first use installs the bridge inside a proposal or a call, which can run
+  past the guard's wait (setup and update install it ahead); setup drops the install error's
+  detail, and doctor says Pass for a folder that is not whole (the next start reinstalls it);
+  every start hashes the bridge's 25 MB.
+- **Words:** `--client-secret=v` and `-HName: v` are refused as unknown options; a flag given
+  twice keeps the last value; an unquoted `-H Authorization: Bearer` eats the next word.
+- **Sign-in:** a box that timed out says "nothing was pasted"; a server that lists no tools at
+  one start gets first modes at the next sign-in; an old key box answered late replaces the
+  key; forgetting an OAuth server's three secrets is not one step.
+- **Removing:** the confirmation does not say the key or sign-in is forgotten for good.
+- **Release workflow:** its checks install the bridge but do not check its lockfile, audit it
+  or run its Node tests, as CI does.
+- **Documents:** the threat model overstates the launcher limit for `tmux` and `screen` (they
+  stay inside the jail).
+- **Before this branch:** a local server removed and installed again at the same version
+  matches a copy still running; the launchers of S-72 are matched at a command's start.
