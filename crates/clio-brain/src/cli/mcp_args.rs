@@ -198,15 +198,17 @@ fn read(words: &[&str], of: For) -> Result<Read, String> {
                 let (name, v) = value.split_once(':').unwrap_or((&value, ""));
                 let mut v = v.trim().to_owned();
                 // Unquoted at a shell, `-H Name: value` is several words: a bare `Name:` takes
-                // the next word as its value, and a value that is only a scheme (`Bearer`) the
-                // word after it too. What is taken is dropped here, never a name.
+                // the next word as its value, and when that word is only a scheme (`Bearer`) the
+                // word after it too. What is taken is dropped here, never a name. A header given
+                // as one word (`"Authorization: Bearer"`) takes nothing more.
                 let free = |n: &&str| !n.starts_with('-') && !n.contains("://");
+                let mut given = !v.is_empty() && !scheme(&v);
                 if v.is_empty() && value.ends_with(':') {
                     v = it.next_if(free).unwrap_or_default().to_owned();
-                }
-                let mut given = !v.is_empty() && !scheme(&v);
-                if scheme(&v) && it.next_if(free).is_some() {
-                    given = true;
+                    given = !v.is_empty();
+                    if scheme(&v) {
+                        given = it.next_if(free).is_some();
+                    }
                 }
                 let bearer = name.trim().eq_ignore_ascii_case("authorization")
                     && v.split_whitespace()
@@ -996,13 +998,21 @@ mod tests {
         for line in [
             "srv https://key.example.com/mcp -H Authorization: Bearer tok",
             "srv https://key.example.com/mcp -H Authorization: bearer tok",
-            "srv https://key.example.com/mcp -H Authorization:Bearer tok",
-            "srv https://key.example.com/mcp -H 'Authorization: Bearer' tok",
             "-H Authorization: Bearer tok srv https://key.example.com/mcp",
         ] {
             let a = add(line).unwrap();
             assert_eq!(a, quoted, "{line}");
             assert!(!format!("{a:?}").contains("tok"), "{line}");
+        }
+        // Round 2: a header given as one word keeps the words after it: a scheme alone there is
+        // the value, and the next word is the server's name, as before.
+        let bearer = remote("sentry", SENTRY, Declared::Bearer, &[]);
+        for line in [
+            "-H 'Authorization: Bearer' sentry https://mcp.sentry.dev/mcp",
+            "-H Authorization:Bearer sentry https://mcp.sentry.dev/mcp",
+            "--header='Authorization: Bearer' sentry https://mcp.sentry.dev/mcp",
+        ] {
+            assert_eq!(add(line), Ok(bearer.clone()), "{line}");
         }
         let a = add("srv https://key.example.com/mcp -H X-Auth: Token tok").unwrap();
         assert_eq!(

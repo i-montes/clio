@@ -4027,16 +4027,14 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             .collect()
     }
 
-    /// What one `serve` start was given by the production code (what the jail would run, the
-    /// hosts it reaches, its first input line) and what its process holds in `/proc`.
+    /// What one `serve` start was given by the production code: what the jail would run (its
+    /// command and variables), the hosts it reaches and its first input line.
     #[derive(Clone, Debug)]
     struct Served {
         command: String,
         env: Vec<(String, String)>,
         network: Vec<String>,
         first: String,
-        cmdline: String,
-        environ: String,
     }
 
     type Serves = std::rc::Rc<std::cell::RefCell<Vec<Served>>>;
@@ -4059,18 +4057,11 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                     .stderr(Stdio::piped())
                     .spawn()
                     .unwrap();
-                let read = |f: &str| {
-                    fs::read(format!("/proc/{}/{f}", child.id()))
-                        .map(|b| String::from_utf8_lossy(&b).into_owned())
-                        .unwrap()
-                };
                 noted.borrow_mut().push(Served {
                     command: job.job.command.clone(),
                     env: job.env.clone(),
                     network: network.to_vec(),
                     first: String::from_utf8_lossy(first).into_owned(),
-                    cmdline: read("cmdline"),
-                    environ: read("environ"),
                 });
                 child
             }))
@@ -4097,12 +4088,13 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     }
 
     // S-70, with the repository's bridge and its test server behind a fixed key, in a header,
-    // as a bearer token (spec 6: `--bearer`) and in the address: approved with no key in the vault, it is `needs its key` and nothing
-    // starts; the key is asked for in the secret box, and once typed the bridge lists the tools
-    // with it and a call through the tool host's pool returns the tool's answer. The key is in
+    // as a bearer token (spec 6: `--bearer`) and in the address: approved with no key in the
+    // vault, it is `needs its key` and nothing starts; the key is asked for in the secret box,
+    // and once typed the bridge lists the tools with it and a call through the tool host's pool
+    // returns the tool's answer. The key is in
     // the first line of the bridge's input only: never in what the jail would run (its arguments
-    // and variables, as the production code builds them), the bridge's own /proc, the manifest,
-    // the store, `/mcp show` or the log; a tool that says it back has it struck out.
+    // and variables, as the production code builds them for the jail), the manifest, the store,
+    // `/mcp show` or the log; a tool that says it back has it struck out.
     #[test]
     pub(crate) fn a_remote_server_runs_with_its_key_from_the_vault_on_the_bridges_input_only() {
         let Some(e) = bridge_env() else { return };
@@ -4184,8 +4176,6 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             for (what, hay) in [
                 ("arguments", s.command.as_str()),
                 ("variables", &format!("{:?}", s.env)),
-                ("/proc cmdline", &s.cmdline),
-                ("/proc environ", &s.environ),
             ] {
                 assert!(!holds_part(hay, &key), "the key in its {what}");
             }

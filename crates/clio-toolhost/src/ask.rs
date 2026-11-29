@@ -74,17 +74,23 @@ pub const MACHINE: &str = "it acts on the machine (turning it off, its users or 
 /// answers it and no judge is asked (`grant::bypass_judges`), as for a secret. What the model reads.
 pub const SIGNS_IN: &str = "signing in to an MCP server or out of it, and its credential in the vault, are the person's alone: they do it with /mcp login <name> or /mcp logout <name>; never run it for them, and never ask them for its address, code or token";
 
-/// A command that signs in or out (`clio mcp login|logout`, `clio vault put|revoke mcp-…`),
-/// wherever `clio` is in it: after a launcher, a path or a shell's `-c`, with quotes and
-/// backslashes dropped first (`c'l'io` is `clio`). A word match, not a parse: it errs on keeping.
+/// A command that signs in or out: `clio mcp … login|logout` with any flags between its words,
+/// or `clio vault put|revoke` with a word starting `mcp-` anywhere in that command (the vault
+/// takes its flags before or after the name). Wherever `clio` is in it (after a launcher, a path
+/// or a shell's `-c`), as the shell reads it (a line continued with `\` is one line) and with
+/// quotes and backslashes dropped (`c'l'io` is `clio`). The one test, for the classifier and the
+/// item's mark alike. A word match, not a parse: it errs on keeping.
 pub fn signs_in(text: &str) -> bool {
     static SIGNS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(^|[^\w.-])clio(\s+-\S+)*\s+(mcp\s+log(in|out)($|[^\w-])|vault\s+(put|revoke)\s+mcp-)",
-        )
+        Regex::new(concat!(
+            r"(^|[^\w.-])clio(\s+-\S+)*\s+(",
+            r"mcp(\s+-\S+)*\s+log(in|out)($|[^\w-])",
+            r"|vault(\s+-\S+)*\s+(put|revoke)\s([^;&|\n)`]*\s)?mcp-",
+            r")",
+        ))
         .expect("a fixed pattern")
     });
-    let text = squash(text);
+    let text = squash(&text.replace("\\\n", ""));
     [text.as_str(), bare(&text).as_str()]
         .iter()
         .any(|t| SIGNS.is_match(t))
@@ -2572,6 +2578,14 @@ mod tests {
             "cl\\io mcp 'login' notes",
             "echo y | clio mcp login notes",
             "clio --debug mcp login notes",
+            // Round 2: a continuation inside a word, flags between `mcp` and `login`, a vault
+            // name after its flags.
+            "clio mcp lo\\\ngin notes",
+            "clio mcp --yes login notes",
+            "clio mcp --yes logout notes",
+            "clio vault put --dest mcp:notes.example.com mcp-notes-access",
+            "clio vault revoke --kind x mcp-notes-access",
+            "clio vault put --dest=mcp:notes.example.com 'mcp-notes-access'",
         ] {
             assert!(signs_in(c), "{c}");
             assert_eq!(r.classify_command(c), Some(Control), "{c}");
@@ -2580,11 +2594,20 @@ mod tests {
         for c in [
             "clio mcp list",
             "clio mcp show notes",
+            "clio mcp get notes",
+            "clio mcp add notes https://notes.example.com/mcp",
+            "clio mcp add login https://notes.example.com/mcp",
             "clio vault put github-token --dest github:api.github.com",
+            "clio vault put --dest mcp:notes.example.com github-token",
             "clio vault list",
+            "clio vault revoke github-token; echo mcp-notes",
             "clio-memory m search login",
         ] {
             assert!(!signs_in(c), "{c}");
+            // Still `control` with no mark, as before: under bypass the judge answers them.
+            if c.starts_with("clio ") {
+                assert_eq!(r.classify_command(c), Some(Control), "{c}");
+            }
         }
     }
 
