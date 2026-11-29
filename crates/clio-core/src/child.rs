@@ -29,7 +29,8 @@ pub fn terminal_held(held: bool) {
 /// front, and nothing is started. Two cases differ, as `setsid(1)`'s own `execvp` decides them: a
 /// script whose interpreter is missing starts and exits 127, and an executable file with neither
 /// `#!` nor a binary header is run by `/bin/sh` (glibc's fallback) instead of failing with "Exec
-/// format error".
+/// format error". `output` after `spawn` or `status` on the same command captures nothing for
+/// an output the caller did not set (those two set it to inherit, or to null while held).
 pub struct Command {
     inner: std::process::Command,
     program: OsString,
@@ -447,11 +448,33 @@ for what in ('flush', 'mode'):
                 let by_status = std::fs::read_to_string(&f).unwrap();
                 c.spawn().unwrap().wait().unwrap();
                 let by_spawn = std::fs::read_to_string(&f).unwrap();
+                // What the caller set stays as set: pipes the parent reads, files.
+                const BOTH: [&str; 2] = ["-c", "echo out; echo err >&2"];
+                let o = command("sh")
+                    .args(BOTH)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+                    .wait_with_output()
+                    .unwrap();
+                let piped =
+                    [o.stdout, o.stderr].map(|b| String::from_utf8_lossy(&b).trim().to_owned());
+                let files = [d.path().join("out"), d.path().join("err")];
+                command("sh")
+                    .args(BOTH)
+                    .stdout(std::fs::File::create(&files[0]).unwrap())
+                    .stderr(std::fs::File::create(&files[1]).unwrap())
+                    .status()
+                    .unwrap();
+                let filed = files.map(|f| std::fs::read_to_string(f).unwrap().trim().to_owned());
                 terminal_held(false);
                 println!(
-                    "held={held} status={} spawn={}",
+                    "held={held} status={} spawn={} set: spawn={} status={}",
                     by_status.trim(),
-                    by_spawn.trim()
+                    by_spawn.trim(),
+                    piped.join("/"),
+                    filed.join("/")
                 );
             }
             return;
@@ -461,8 +484,15 @@ for what in ('flush', 'mode'):
             return;
         };
         assert!(out.contains("1 passed"), "{out}");
-        assert!(out.contains("held=true status=[] spawn=[]"), "{out}");
-        assert!(out.contains("held=false status=[1 2] spawn=[1 2]"), "{out}");
+        let set = "set: spawn=out/err status=out/err";
+        assert!(
+            out.contains(&format!("held=true status=[] spawn=[] {set}")),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("held=false status=[1 2] spawn=[1 2] {set}")),
+            "{out}"
+        );
     }
 
     // A test that never ends in its terminal (here a program it waits for stops itself, as one
@@ -481,7 +511,8 @@ for what in ('flush', 'mode'):
             return;
         };
         assert!(
-            !out.contains("1 passed") && out.contains("deadline"),
+            !out.contains("1 passed")
+                && out.contains("\nin_a_terminal: past the deadline (5 s), killed ["),
             "{out}"
         );
         let pid = out
