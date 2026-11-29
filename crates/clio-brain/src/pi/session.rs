@@ -570,6 +570,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_guard_waits_for_an_mcp_call_longer_than_a_renewed_call() {
+        let (_, index) = GUARD_FILES[0];
+        let ms: u64 = index
+            .lines()
+            .find_map(|l| l.strip_prefix("const MCP_CALL_WAIT_MS = "))
+            .unwrap()
+            .trim_end_matches(';')
+            .replace('_', "")
+            .parse()
+            .unwrap();
+        assert_eq!(ms, 800_000);
+        let call = index
+            .lines()
+            .find(|l| l.contains("host(\"mcp_call\""))
+            .unwrap();
+        assert!(call.contains("MCP_CALL_WAIT_MS)"), "{call}");
+        // A call, the renewal lock's 90 s, a `token` start's 60 s, and the renewed call.
+        assert!(ms / 1000 >= 2 * clio_toolhost::mcp::MAX_LIMITS.seconds + 90 + 60);
+    }
+
+    #[test]
     fn the_guard_tools_are_the_ones_the_extension_registers() {
         // Same list as TOOL_NAMES in adapters/pi/extensions/clio-guard/index.ts.
         let (_, index) = GUARD_FILES[0];

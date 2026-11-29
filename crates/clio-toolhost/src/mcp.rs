@@ -53,7 +53,7 @@ pub const ANY_HOST: &str = "*";
 pub const DEFAULT_LIMITS: Limits = Limits {
     cpu_percent: 50,
     memory_mb: 1024,
-    seconds: 60,
+    seconds: 300,
 };
 /// `seconds` is a call's time limit here.
 pub const MAX_LIMITS: Limits = Limits {
@@ -559,6 +559,16 @@ pub fn check_stored(
     }
     check(&m)?;
     Ok(m)
+}
+
+/// A call's time limit, in seconds: a remote server's is the most a call may have, whatever its
+/// manifest says (servers added before kept 60); a local server's is its manifest's.
+pub fn call_seconds(m: &Manifest) -> u64 {
+    if m.remote.is_some() {
+        MAX_LIMITS.seconds
+    } else {
+        m.limits.seconds
+    }
 }
 
 /// The manifest the model's arguments describe (not checked yet).
@@ -1831,7 +1841,7 @@ impl ToolHost {
         };
         let root = port.root();
         let limit = Duration::from_secs(
-            current_manifest(&root, server).map_or(DEFAULT_LIMITS.seconds, |m| m.limits.seconds),
+            current_manifest(&root, server).map_or(DEFAULT_LIMITS.seconds, |m| call_seconds(&m)),
         );
         let until = Instant::now() + limit;
         let slot = lock(&self.mcp_pool.servers)
@@ -2050,4 +2060,25 @@ impl ToolHost {
 #[doc(hidden)]
 pub fn wrapped(text: &str) -> String {
     wrap_untrusted(clio_gateway::Source::ToolResult, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remote_servers_call_has_300_s_whatever_its_manifest_says() {
+        let mut m = manifest_of(&Map::new()).unwrap();
+        assert_eq!(m.limits.seconds, 300);
+        m.limits.seconds = 60;
+        assert_eq!(call_seconds(&m), 60);
+        m.remote = Some(Remote {
+            url: "https://mcp.example.com/mcp".into(),
+            auth: RemoteAuth::None,
+            oauth: None,
+            client_id: None,
+            callback_port: None,
+        });
+        assert_eq!(call_seconds(&m), 300);
+    }
 }

@@ -154,6 +154,9 @@ const DATA_RULE =
 const BASH_RULE =
 	"bash runs in a jail: no network, no home folder, only the working folder is visible and writable (extensions, skills, .pi, .claude, .git, .agents, .vscode, .husky, .githooks, .cargo and .devcontainer are read-only), with limits on time, processes and output. Do not ask for a command that needs more.";
 const HOST = process.env.CLIO_GUARD_HOST === "1";
+// The wait for `mcp_call`: a call (300 s), a renewed sign-in (90 + 60 s) and the renewed call
+// (300 s), and 50 to spare.
+const MCP_CALL_WAIT_MS = 800_000;
 // Tools whose result is Clio's own words or the person's, not outside content.
 const OWN_TOOLS = new Set(["ask_person", "request_secret", "todo_write", "skill_write", "skill_report", "service_write"]);
 // Tools whose result is what a command printed: outside data, wrapped as a tool's result.
@@ -1083,7 +1086,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 				content: [
 					{
 						type: "text" as const,
-						text: (await host("mcp_call", { server: params?.server ?? "", tool: params?.tool ?? "", arguments: params?.arguments ?? {} }, id, signal, 400_000)).content,
+						text: (await host("mcp_call", { server: params?.server ?? "", tool: params?.tool ?? "", arguments: params?.arguments ?? {} }, id, signal, MCP_CALL_WAIT_MS)).content,
 					},
 				],
 				details: {},

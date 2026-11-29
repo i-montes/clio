@@ -1049,7 +1049,9 @@ pub fn show_lines(d: &Dirs, name: &str, schema: bool) -> Res<Vec<String>> {
     }
     out.push(format!(
         "limits: {}% of a processor, {} MB, {} s a call",
-        mf.limits.cpu_percent, mf.limits.memory_mb, mf.limits.seconds
+        mf.limits.cpu_percent,
+        mf.limits.memory_mb,
+        m::call_seconds(&mf)
     ));
     if let Some(s) = &st {
         if mf.remote.is_none() {
@@ -4097,8 +4099,9 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
 
     /// Every `serve` start runs the repository's bridge with `node`, outside the jail (a jail
     /// never reaches the test servers on loopback), in the home and folder its jail gives it:
-    /// each noted in what this returns.
-    fn serve_seam(node: PathBuf, dir: &Path) -> Serves {
+    /// each noted in what this returns, its request line as the production code wrote it, then
+    /// given the bridge's own `timeout_ms` when there is one.
+    fn serve_seam(node: PathBuf, dir: &Path, timeout_ms: Option<u64>) -> Serves {
         use std::process::{Command, Stdio};
         let seen = Serves::default();
         let noted = seen.clone();
@@ -4123,6 +4126,11 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                     network: network.to_vec(),
                     first: String::from_utf8_lossy(first).into_owned(),
                 });
+                if let Some(ms) = timeout_ms {
+                    let mut line: Value = serde_json::from_slice(first).unwrap();
+                    line["timeout_ms"] = ms.into();
+                    *first = format!("{line}\n").into_bytes();
+                }
                 child
             }))
         });
@@ -4163,7 +4171,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let srv = fixture(&e.port.node, &dir, "key");
         let key = srv.info["key"].as_str().unwrap().to_owned();
         let url = srv.info["url"].as_str().unwrap();
-        let served = serve_seam(e.port.node.clone(), &dir);
+        let served = serve_seam(e.port.node.clone(), &dir, None);
         let st = super::super::pending::state(e.d());
         for (i, (name, url, auth, way)) in [
             (
@@ -4275,16 +4283,16 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
 
     // S-70, with the repository's bridge: a server with no sign-in is probed at approval (its
     // host only, nothing on its input but the address) and turned on; a call it never answers
-    // ends at the call's limit (the manifest's, not the bridge's own longer one), the bridge is
-    // stopped, and the next call works. The bridge writes nothing to disk: not in its home (the
+    // ends at the bridge's own time limit (given 2 s here: a remote server's call has 300 s in
+    // the pool, whatever its manifest says), the bridge is stopped, and the next call works. The bridge writes nothing to disk: not in its home (the
     // server's data folder), the folder it was installed in, nor the one it ran from.
     #[test]
-    fn an_open_remote_server_runs_with_no_credential_and_a_silent_call_ends_at_its_limit() {
+    fn an_open_remote_server_runs_with_no_credential_and_a_silent_call_ends_at_the_bridges_limit() {
         let Some(e) = bridge_env() else { return };
         let Some(dir) = repo_bridge(&e) else { return };
         let srv = fixture(&e.port.node, &dir, "open");
         let url = srv.info["url"].as_str().unwrap();
-        let served = serve_seam(e.port.node.clone(), &dir);
+        let served = serve_seam(e.port.node.clone(), &dir, Some(2000));
         let mf = remote_manifest("open", url, m::remote::RemoteAuth::None, 10);
         let installed = e.port.bridge().unwrap().parent().unwrap().to_path_buf();
         let files = |d: &Path| {
@@ -4312,7 +4320,9 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let t0 = Instant::now();
         let r = h.handle(mcp_call("open", "hang", json!({})));
         assert!(
-            !r.ok && r.content.contains("did not answer within its time limit"),
+            !r.ok
+                && r.content.contains("it answered with an error")
+                && r.content.contains("timed out"),
             "{r:?}"
         );
         assert!(
@@ -4381,6 +4391,24 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let err = e.port.start("keyed").err().unwrap();
         assert_eq!(err, m::remote::NEEDS_KEY);
         assert_eq!(starts.get(), 0);
+    }
+
+    // A remote server stored with 60 s (as every one was before) has the most a call may have.
+    #[test]
+    fn a_remote_server_stored_with_60_s_shows_300_s_a_call() {
+        let Some(e) = env() else { return };
+        vault_up(&e);
+        let mf = remote_manifest(
+            "slow",
+            "https://slow.example.com/mcp",
+            m::remote::RemoteAuth::Header {
+                name: "Authorization".into(),
+            },
+            60,
+        );
+        add_remote(&e, &mf).unwrap();
+        let shown = show_lines(e.d(), "slow", false).unwrap().join("\n");
+        assert!(shown.contains(", 300 s a call"), "{shown}");
     }
 
     // S-70, with bwrap: with no seam, an approved remote server's probe installs the bridge (the

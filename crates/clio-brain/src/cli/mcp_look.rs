@@ -193,7 +193,8 @@ pub(super) fn run(
         job.job.max_output = m::MAX_LINE;
         input.extend_from_slice(request.as_bytes());
         #[cfg(test)]
-        if let Some(child) = SERVE.with_borrow_mut(|s| s.as_mut().map(|f| f(&job, network, &input)))
+        if let Some(child) =
+            SERVE.with_borrow_mut(|s| s.as_mut().map(|f| f(&job, network, &mut input)))
         {
             drop(proxy);
             return Ok(seamed(child, &input));
@@ -260,9 +261,10 @@ fn jailed(
 }
 
 /// A start of the bridge as `serve` (or `sign-in`, `token`): what the jail would run, the hosts
-/// it reaches, and its input, to the process.
+/// it reaches, and its input, to the process. A test may change the input (a `serve` request
+/// with the bridge's own `timeout_ms`).
 #[cfg(test)]
-type Serve = Box<dyn FnMut(&clio_node::ServiceRun, &[String], &[u8]) -> std::process::Child>;
+type Serve = Box<dyn FnMut(&clio_node::ServiceRun, &[String], &mut Vec<u8>) -> std::process::Child>;
 
 #[cfg(test)]
 thread_local! {
@@ -311,12 +313,13 @@ pub fn serve(port: &Port, mf: &Manifest, home: &Path) -> Result<Proc, String> {
             }
             Prepared::Wait(why) => return Err(why),
         };
-    let request = request_line(r, &input);
+    #[cfg_attr(not(test), allow(unused_mut))]
+    let mut request = request_line(r, &input);
     input.fill(0);
     let keep = proxy.map(|p| Box::new(p) as Box<dyn Send>);
     #[cfg(test)]
     if let Some(child) =
-        SERVE.with_borrow_mut(|s| s.as_mut().map(|f| f(&job, &mf.network, &request)))
+        SERVE.with_borrow_mut(|s| s.as_mut().map(|f| f(&job, &mf.network, &mut request)))
     {
         return Ok(Proc {
             child,

@@ -16,6 +16,6 @@
   "limits": {
     "cpu_percent": 50,
     "memory_mb": 1024,
-    "seconds": 60
+    "seconds": 300
   }
 }

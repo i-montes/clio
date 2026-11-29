@@ -434,7 +434,7 @@ fn mcp_propose_sets_aside_with_npm_facts_and_downloads_nothing() {
     assert!(err.contains("clio approve"), "{err}");
     // An installed server exactly as proposed is not proposed again; the same package and
     // version with other hosts or settings is a new proposal (an update).
-    install(&e, "time", true, true, 60);
+    install(&e, "time", true, true, 300);
     let same = json!({
         "name": "time",
         "description": "The test server time, for the tests.",

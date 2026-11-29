@@ -1230,7 +1230,7 @@ fn an_mcp_server_box_shows_what_it_grants_and_is_approved_only_after_its_end() {
         "license (the package says): MIT",
         "hosts: api.github.com",
         "secret gh-token as $GITHUB_TOKEN, bound to mcp:api.github.com; it can reach api.github.com",
-        "limits: 50% of a processor, 1024 MB, 60 s a call",
+        "limits: 50% of a processor, 1024 MB, 300 s a call",
         "nothing of your home, /var, /srv, /opt, /mnt, /media, /root or other homes but the paths listed above",
         "This is someone else's code: it will hold these credentials and can send them to the hosts above.",
         "Its tools are not known yet",
