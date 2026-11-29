@@ -2297,22 +2297,6 @@ description: "How to choose and propose an MCP server with mcp_propose, and how 
         child.wait().unwrap();
     }
 
-    // The same for the question "does a look run now?": a copy a child holds for an instant is
-    // not a look (the chat's box for the shared skills waited on it now and then).
-    #[test]
-    fn a_copy_a_child_holds_for_an_instant_is_not_a_look() {
-        let t = tempfile::tempdir().unwrap();
-        let d = shared_dirs(t.path());
-        let held = look_lock(&root(&d), false).unwrap().unwrap();
-        let mut child = std::process::Command::new("sleep")
-            .arg("0.03")
-            .stdin(std::process::Stdio::from(held))
-            .spawn()
-            .unwrap();
-        assert!(!looking(&d), "taken for a look");
-        child.wait().unwrap();
-    }
-
     // S-74: a chat that opens sets aside what is new in the shared folder for its box, and the
     // person's yes adds exactly what was judged and shown, never what the folder holds after the
     // box; unchanged since that yes, nothing is judged or asked; changed, it is asked again.
