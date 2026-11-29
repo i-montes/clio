@@ -153,6 +153,8 @@ struct Inner {
     compacted: AtomicBool,
     /// A review's findings go with the next message: it carries this request (`REVIEW_ASK`).
     reviewed: Mutex<Option<&'static str>>,
+    /// Clio's request that goes first in the next message (`before`).
+    before: Mutex<Option<String>>,
     /// The person's bypass is on for this session: each message's envelope says so.
     bypass: AtomicBool,
     /// What this session has been shown: ids (never twice) and characters (up to a budget).
@@ -193,6 +195,7 @@ impl PrePrompt {
             summaries: AtomicBool::new(false),
             compacted: AtomicBool::new(false),
             reviewed: Mutex::new(None),
+            before: Mutex::new(None),
             bypass: AtomicBool::new(false),
             shown: Mutex::new((HashSet::new(), 0)),
         }))
@@ -240,6 +243,15 @@ impl PrePrompt {
         *self
             .0
             .reviewed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ask);
+    }
+
+    /// A request of Clio's that goes first in the next message (why the last turn stopped), once.
+    pub fn before(&self, ask: String) {
+        *self
+            .0
+            .before
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ask);
     }
@@ -327,7 +339,17 @@ impl PrePrompt {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        let asks: Vec<String> = first.into_iter().chain(review.map(str::to_owned)).collect();
+        let before = self
+            .0
+            .before
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let asks: Vec<String> = before
+            .into_iter()
+            .chain(first)
+            .chain(review.map(str::to_owned))
+            .collect();
         (!asks.is_empty()).then(|| asks.join(" "))
     }
 }
@@ -1218,6 +1240,23 @@ mod tests {
             "{}",
             p.text
         );
+    }
+
+    // S-47: the model hears which cap stopped its last turn, first, in the next message only
+    #[test]
+    fn a_stop_goes_in_front_of_the_next_request_once() {
+        let pre = PrePrompt::time_only();
+        let x = crate::control::Stop::Steps.to_model();
+        pre.before(x.clone());
+        pre.reviewed(MANAGE_ASK);
+        let p = pre.prepare_within("", STAMP);
+        assert!(
+            p.text
+                .contains(&format!("Clio's request: {x} {MANAGE_ASK}\n")),
+            "{}",
+            p.text
+        );
+        assert!(!pre.prepare("go on", STAMP).text.contains(&x));
     }
 
     #[test]

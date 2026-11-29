@@ -466,6 +466,53 @@ fn the_selector_lists_a_session_and_reopens_it_with_its_history() {
     w.assert_key_nowhere();
 }
 
+// S-47: a turn a cap stops says which cap and what to say, and the model hears it at the start
+// of the next message, even when the chat was closed and reopened in between.
+#[test]
+fn a_stopped_turn_says_why_and_the_next_one_carries_it() {
+    if can_run("stopped", true).is_none() {
+        return;
+    }
+    let read = json!({"name": "read", "arguments": {"reason": "mirar", "path": "app.py"}});
+    // One step is the cap: the turn stops as soon as its first call starts.
+    let script = json!([
+        {"tool_calls": [read]},
+        {"text": "sigo desde ahí", "usage": [50, 4]},
+    ]);
+    let w = World::new_with(&script.to_string(), &["--log-body"]);
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["limits"]["max_steps"] = json!(1);
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let v = w.pty_with(
+        "stopped",
+        json!({"ask": "go on", "answer": "sigo desde ahí"}),
+        &[],
+        &decoy(),
+    );
+    ok(
+        &v,
+        &["opened", "stopped", "cap_named", "reopened", "answered"],
+    );
+    assert_eq!(
+        (v["code1"].as_i64(), v["code"].as_i64()),
+        (Some(0), Some(0)),
+        "{v:#}"
+    );
+    assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
+    // The turn after the stop carries it, and the stopped turn's requests do not.
+    let told = clio_brain::control::Stop::Steps.to_model();
+    assert!(body_with(&w._provider, &told).to_string().contains("go on"));
+    let reqs = w._provider.requests();
+    assert_eq!(reqs.len(), 2, "{reqs:#?}");
+    assert!(
+        !reqs[..1]
+            .iter()
+            .any(|r| r["body"].to_string().contains(&told))
+    );
+}
+
 #[test]
 fn killing_clio_with_sigkill_leaves_no_pi_and_no_toolhost() {
     if can_run("sigkill", true).is_none() {

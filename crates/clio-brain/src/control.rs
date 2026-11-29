@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const DAY_MS: i64 = 86_400_000;
 
 /// Why a task was stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stop {
     Steps,
     Time,
@@ -20,15 +20,53 @@ pub enum Stop {
 }
 
 impl Stop {
-    /// Why, in words for the person (it reaches the screen).
+    /// Which cap, with the setting that sets it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Steps => "the turn's step limit (limits.max_steps)",
+            Self::Time => "the turn's time limit (limits.max_seconds)",
+            Self::Cost => "the turn's cost limit (limits.max_cost_micro_usd)",
+            Self::DayCost => "the day's spending limit (limits.day_cost_micro_usd)",
+            Self::DaySteps => "the day's step limit (limits.day_steps)",
+            Self::Repeats => "the anti-loop",
+            Self::Retries => "the task's retry limit",
+        }
+    }
+
+    /// Why, in words for the person (it reaches the screen): which cap, and what they can say.
+    /// Nothing goes on by itself after a stop, so nothing here says it will.
     pub fn reason(self) -> &'static str {
         match self {
-            Self::Steps => "the task's step limit",
-            Self::Time => "the task's time limit",
-            Self::Cost => "the task's cost limit",
-            Self::DayCost | Self::DaySteps => "the day's budget is used up: I go on tomorrow",
-            Self::Repeats => "the same action repeated too many times (possible loop)",
+            Self::Steps => {
+                "the turn's step limit (limits.max_steps): say \"go on\" and Clio continues from there"
+            }
+            Self::Time => {
+                "the turn's time limit (limits.max_seconds): say \"go on\" and Clio continues from there"
+            }
+            Self::Cost => {
+                "the turn's cost limit (limits.max_cost_micro_usd): say \"go on\" and Clio continues from there"
+            }
+            Self::DayCost => {
+                "the day's spending limit (limits.day_cost_micro_usd): nothing goes on by itself: say \"go on\" after 00:00 UTC, or raise the limit"
+            }
+            Self::DaySteps => {
+                "the day's step limit (limits.day_steps): nothing goes on by itself: say \"go on\" after 00:00 UTC, or raise the limit"
+            }
+            Self::Repeats => {
+                "the same call again and again with nothing changed between: Clio was told to go another way"
+            }
             Self::Retries => "the task's retry limit",
+        }
+    }
+
+    /// What the model is told, as Clio's request, at the start of the turn after the stop.
+    pub fn to_model(self) -> String {
+        match self {
+            Self::Repeats => "Clio stopped your last turn: you made the same call again and again with nothing changed between. Do not make it again: go on another way within the task and its rules; if none is left, say in one line what is blocked.".into(),
+            s => format!(
+                "Your last turn was stopped by Clio at {} before you ended it. Go on from where it stopped; do not repeat what is already done.",
+                s.name()
+            ),
         }
     }
 }
@@ -435,5 +473,86 @@ impl OutputFilter for BasicFilter {
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const ALL: [Stop; 7] = [
+        Stop::Steps,
+        Stop::Time,
+        Stop::Cost,
+        Stop::DayCost,
+        Stop::DaySteps,
+        Stop::Repeats,
+        Stop::Retries,
+    ];
+
+    // S-47: a stop names its cap and what the person can say; it never promises what nothing does
+    #[test]
+    fn every_stop_says_which_cap_and_what_to_say() {
+        let turn = ": say \"go on\" and Clio continues from there";
+        let day = ": nothing goes on by itself: say \"go on\" after 00:00 UTC, or raise the limit";
+        for (s, name, tail) in [
+            (
+                Stop::Steps,
+                "the turn's step limit (limits.max_steps)",
+                turn,
+            ),
+            (
+                Stop::Time,
+                "the turn's time limit (limits.max_seconds)",
+                turn,
+            ),
+            (
+                Stop::Cost,
+                "the turn's cost limit (limits.max_cost_micro_usd)",
+                turn,
+            ),
+            (
+                Stop::DayCost,
+                "the day's spending limit (limits.day_cost_micro_usd)",
+                day,
+            ),
+            (
+                Stop::DaySteps,
+                "the day's step limit (limits.day_steps)",
+                day,
+            ),
+        ] {
+            assert_eq!(s.name(), name);
+            assert_eq!(s.reason(), format!("{name}{tail}"));
+        }
+        assert_eq!(Stop::Repeats.name(), "the anti-loop");
+        assert_eq!(
+            Stop::Repeats.reason(),
+            "the same call again and again with nothing changed between: Clio was told to go another way"
+        );
+        assert_eq!(Stop::Retries.name(), "the task's retry limit");
+        for s in ALL {
+            for promise in ["tomorrow", "I go on", "will continue"] {
+                assert!(!s.reason().contains(promise), "{s:?}: {promise}");
+                assert!(!s.to_model().contains(promise), "{s:?}: {promise}");
+            }
+        }
+        assert_eq!(
+            Stop::Repeats.to_model(),
+            "Clio stopped your last turn: you made the same call again and again with nothing changed between. Do not make it again: go on another way within the task and its rules; if none is left, say in one line what is blocked."
+        );
+        assert_eq!(
+            Stop::Cost.to_model(),
+            "Your last turn was stopped by Clio at the turn's cost limit (limits.max_cost_micro_usd) before you ended it. Go on from where it stopped; do not repeat what is already done."
+        );
+    }
+
+    #[test]
+    fn a_stop_is_kept_by_its_name_and_read_back() {
+        for s in ALL {
+            let t = serde_json::to_string(&s).unwrap();
+            assert_eq!(serde_json::from_str::<Stop>(&t).unwrap(), s);
+        }
     }
 }

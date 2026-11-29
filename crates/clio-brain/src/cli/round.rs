@@ -351,17 +351,14 @@ pub fn budget(cfg: &Config) -> Budget {
     b
 }
 
-/// Which limit cut a round, with the key that sets it.
-fn limit(stop: Stop) -> String {
-    let key = match stop {
-        Stop::Steps => " (round.max_steps)",
-        Stop::Time => " (round.max_seconds)",
-        Stop::Cost => " (round.max_cost_micro_usd)",
-        Stop::DayCost => " (limits.day_cost_micro_usd)",
-        Stop::DaySteps => " (limits.day_steps)",
-        _ => "",
-    };
-    format!("{}{key}", stop.reason())
+/// Which limit cut a round, with the key that sets it (a chat's "go on" is not a round's).
+fn limit(stop: Stop) -> &'static str {
+    match stop {
+        Stop::Steps => "the task's step limit (round.max_steps)",
+        Stop::Time => "the task's time limit (round.max_seconds)",
+        Stop::Cost => "the task's cost limit (round.max_cost_micro_usd)",
+        s => s.name(),
+    }
 }
 
 /// Keeps a notice for the next chat; `key` empty for Clio's own.

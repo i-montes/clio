@@ -28,7 +28,7 @@ use clio_vault::SecretValue;
 
 use clio_brain::agent::AgentConfig;
 use clio_brain::connector;
-use clio_brain::control::{Budget, DayBudget};
+use clio_brain::control::{Budget, DayBudget, Stop};
 use clio_brain::memory_link::{EmbedModel, MemoryLink};
 use clio_brain::pi::PiError;
 use clio_brain::pi::budget::RunGuard;
@@ -509,6 +509,7 @@ impl SessionSource for LocalSource {
             round: self.round,
             subagents: self.presentation && !self.round,
             shared: self.looks_at_shared(),
+            last_stop: Mutex::new(kept_stop(&run_dir)),
             // Host mode, or a chat (copy mode): what waits for the person (a secret request).
             host: (host || self.presentation).then(|| HostSide {
                 dirs: self.dirs.clone(),
@@ -666,6 +667,17 @@ struct ChatSession {
     subagents: bool,
     /// A person's chat: the shared skills folder is looked at beside it (S-74).
     shared: bool,
+    /// The cap that stopped the last turn, told to the model at the start of the next one, once;
+    /// kept in the run folder too (`STOPPED`), so a chat closed and reopened still tells it.
+    last_stop: Mutex<Option<Stop>>,
+}
+
+/// Where a conversation keeps the cap that stopped its last turn until the next one starts.
+const STOPPED: &str = "stopped.json";
+
+/// The stop a conversation's last turn left untold, if any.
+fn kept_stop(run_dir: &Path) -> Option<Stop> {
+    serde_json::from_str(&std::fs::read_to_string(run_dir.join(STOPPED)).ok()?).ok()
 }
 
 /// Host mode, or a chat: what the session set aside or asked for, and what the person answered.
@@ -1629,6 +1641,12 @@ impl Session for ChatSession {
                 });
             }
         }
+        // The last turn was cut by a cap: the model hears which first, in this turn only. Being
+        // told never starts a turn by itself.
+        if let Some(stop) = locked(&self.last_stop).take() {
+            self.pre.before(stop.to_model());
+            let _ = std::fs::remove_file(self.run_dir.join(STOPPED));
+        }
         let mut given = Vec::new();
         if !data.is_empty() {
             given.push((Source::ToolResult, data.as_str()));
@@ -1704,6 +1722,13 @@ impl Session for ChatSession {
         turn.end_ms = crate::cli::now_ms();
         if let Ok(s) = &r {
             turn.answer.clone_from(&s.text);
+        }
+        if let Some(stop) = r.as_ref().ok().and_then(|s| s.stopped) {
+            *locked(&self.last_stop) = Some(stop);
+            // Best effort: not kept, it is still told in this opening of the chat.
+            if let Ok(t) = serde_json::to_string(&stop) {
+                let _ = std::fs::write(self.run_dir.join(STOPPED), t);
+            }
         }
         // Not sent after all: the summary is owed again.
         if r.is_err()

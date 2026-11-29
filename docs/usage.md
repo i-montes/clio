@@ -682,6 +682,16 @@ When it opens, `clio` is the chat alone, no lists beside it, **reopened where yo
 
 **The chat** shows the agent's text as it arrives, quiet lines for compaction and retries, notes when Pi's jail refuses a connection or the filter strikes values out of what Pi read, a note when the judge withheld outside text from the model (how many bytes, from which tool and source, and the file to read it with `less`), a note once per session when the judge is on but did not answer, a note when a turn ends with background commands still running, and a marker when the session read outside content (in the help, `F1`, which also sums up the session: tokens, cost, steps, time and context). `Enter` sends; with the agent working, `Enter` steers it and `Esc` stops the turn. `Ctrl-D` shows Pi's events below as they arrive. To reach the other screens: `Ctrl-S` opens the sessions and there `m` goes to the memory and `D` to the doctor.
 
+**When a cap stops a turn** (S-47), the chat says `the task was stopped:` and which cap, with what you can say:
+
+| Cap | What the chat says after `the task was stopped:` |
+|---|---|
+| `limits.max_steps`, `limits.max_seconds`, `limits.max_cost_micro_usd` (copy mode; host mode keeps only the cost) | `the turn's step limit (limits.max_steps): say "go on" and Clio continues from there` (and the same for time and cost) |
+| `limits.day_cost_micro_usd`, `limits.day_steps` (host mode) | `the day's spending limit (limits.day_cost_micro_usd): nothing goes on by itself: say "go on" after 00:00 UTC, or raise the limit` (and the same for steps) |
+| the anti-loop (the same call a fifth time with nothing changed between) | `the same call again and again with nothing changed between: Clio was told to go another way` |
+
+Nothing goes on by itself after a stop. The model is told at the start of the next turn, whoever starts it (your message or a turn Clio starts by herself), once, as Clio's request: which cap stopped its last turn and that the work is not finished, so it goes on instead of starting over or saying it is done (for the anti-loop: not to make that call again). The run folder keeps the stop (`stopped.json`) until that turn starts, so a chat closed and reopened in between still tells it. Being told never starts a turn.
+
 **What starts a session** (all in one place, `src/cli/chat/local.rs`): a run folder (`~/.local/share/clio/runs/<id>/`); in copy mode with a copy of the project in it (`sandbox`, so `clio diff|apply|undo <id>` work for what Pi changed), in host mode without a copy; `clio toolhost` over it (the only one that touches files and runs commands); and Pi with the `clio-guard` guard. Everything stops when you leave the session, when you quit `clio`, on a panic and also if `clio` is killed (Pi and the tool host end by themselves when their input closes; the tool host stops what it runs before it exits). A session that is not a Clio copy (another tool made it) is listed but not opened here. The key comes only from the connector's variable or from the vault, never from a file.
 
 **Pi's jail (ADR 0009).** Pi and its ~120 npm dependencies run as your user; so, on Linux, Pi starts only inside a `bwrap` jail:
@@ -798,7 +808,7 @@ clio undo <id>                 # in a host session: undoes the files it changed
 ```
 
 - **Undo** works for what Clio changed with `write`/`edit` (it keeps a copy first): it restores content and permissions, removes what it created and leaves alone a file that changed afterwards. What a console command changed has no copy.
-- **A budget per day**, not per task: `limits.day_cost_micro_usd` (3,000,000 by default) and `limits.day_steps` (1000) in `config.json`, counted across sessions in `~/.local/share/clio/host/day.json`. When it is spent, Clio says so and goes on the next day.
+- **A budget per day**, not per task: `limits.day_cost_micro_usd` (3,000,000 by default) and `limits.day_steps` (1000) in `config.json`, counted across sessions in `~/.local/share/clio/host/day.json`. When it is spent, the turn stops and says so; nothing goes on by itself: say "go on" after 00:00 UTC, or raise the limit (see "When a cap stops a turn").
 - **`~/.config/clio/host.json`** (optional; it only adds, it removes nothing of the factory list): `{"foreign": ["/srv/mailbox", "attachments"], "ask": [{"class": "send", "pattern": "^rsync .*prod:"}]}`. A `questions_per_day` from before is read and ignored, as is an `approvals.every_hours`: `approvals.grant_hours` in `config.json` took their place. `foreign` are foreign folders (reading them marks the session; by default `/var/log`, `/var/mail`, `/var/spool`, `uploads`, `Downloads`, `Descargas`); `ask` adds patterns to one of the four classes (`delete`, `spend`, `send`, `control`). Files written with the old Spanish names (`borrar`, `gastar`, `enviar`) — this one and the pending items already saved — are still read.
 - **What it does not cover:** with `sudo`, a command can do anything, also read Clio's things; with the `systemd` console, even without `sudo`, a command can reach Clio's files through `/proc/<pid>/root`. Details in `docs/threat-model.md`.
 

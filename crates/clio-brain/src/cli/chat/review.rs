@@ -567,15 +567,14 @@ fn review_budget(cfg: &Config) -> Budget {
     b
 }
 
-/// Which limit ended a review, with the key that sets it.
-fn limit(stop: Stop) -> String {
-    let key = match stop {
-        Stop::Steps => " (review.max_steps)",
-        Stop::Time => " (review.max_seconds)",
-        Stop::Cost => " (review.max_cost_micro_usd)",
-        _ => "",
-    };
-    format!("{}{key}", stop.reason())
+/// Which limit ended a review, with the key that sets it (a chat's "go on" is not a review's).
+fn limit(stop: Stop) -> &'static str {
+    match stop {
+        Stop::Steps => "the task's step limit (review.max_steps)",
+        Stop::Time => "the task's time limit (review.max_seconds)",
+        Stop::Cost => "the task's cost limit (review.max_cost_micro_usd)",
+        s => s.name(),
+    }
 }
 
 /// `review.json` in the review's folder: what was asked and what came of it.
@@ -1081,7 +1080,7 @@ mod tests {
         assert!(limit(Stop::Cost).ends_with("(review.max_cost_micro_usd)"));
         assert!(limit(Stop::Time).ends_with("(review.max_seconds)"));
         assert!(limit(Stop::Steps).ends_with("(review.max_steps)"));
-        assert_eq!(limit(Stop::DayCost), Stop::DayCost.reason());
+        assert_eq!(limit(Stop::DayCost), Stop::DayCost.name());
     }
 
     // After `/connector` (saved for the next session) and `/model` (the session switched), a

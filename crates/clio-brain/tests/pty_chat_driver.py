@@ -3,7 +3,7 @@ prints a JSON verdict. Stdlib only. Linux only (it reads /proc).
 
 usage: python3 -I pty_chat_driver.py SCENARIO CONFIG_JSON
 SCENARIO: new_chat | abort | steer | reopen | sigkill | hangup | sigterm | one_turn | reopen_turn |
-    review | approve | subagents | subagents_esc | …
+    stopped | review | approve | subagents | subagents_esc | …
 
 The terminal stream is a diff and is not parsed. In a debug build `clio` writes the text of every
 frame to the file named by CLIO_TUI_SCREEN_DUMP: that is what the waits read. Every wait is
@@ -355,6 +355,25 @@ elif scenario == "reopen_turn":
     send(fd, b"j")
     send(fd, ENTER)
     out["reopened"] = wait_screen(fd, IDLE, 60, absent=DRAWER) and idle(fd, 60)
+    out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
+    if not out["answered"]:
+        out["screen"] = screen()
+    time.sleep(0.5)
+    send(fd, CTRL_C)  # idle: Ctrl-C leaves
+    out["code"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "stopped":
+    # A turn a cap stops: the screen says which and what to say. The person leaves, reopens the
+    # session with `clio` alone, and says it (cfg "ask"); the model answers (cfg "answer").
+    out["opened"] = open_new_chat(fd)
+    out["stopped"] = ask(fd, "mira app.py", "the task was stopped: ")
+    out["cap_named"] = "limits.max_steps" in screen()
+    if not out["stopped"] or not out["cap_named"]:
+        out["screen"] = screen()
+    send(fd, CTRL_C)  # idle: Ctrl-C leaves cleanly
+    out["code1"] = wait_exit(fd, pid)
+    pid, fd = spawn(())
+    out["reopened"] = wait_screen(fd, "mira app.py", 60) and idle(fd, 60)
     out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
     if not out["answered"]:
         out["screen"] = screen()

@@ -1029,7 +1029,7 @@ impl RpcClient {
             {
                 self.kill();
                 return Err(match sum.stopped {
-                    Some(s) => PiError::Budget(s.reason().into()),
+                    Some(s) => PiError::Budget(s.name().into()),
                     None => PiError::Cancelled,
                 });
             }
