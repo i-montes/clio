@@ -414,6 +414,45 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
     assert!(pending::list(&w.state).is_empty(), "something waits");
 }
 
+// S-75 (C-1): a client never runs with a folder it gets as its working folder, however the `cd`
+// before it is spelled: a fake agent client prints where it runs and its credential file, which
+// it reads only while its stores are open.
+#[test]
+fn a_client_never_runs_inside_a_folder_it_gets() {
+    let Some(w) = world() else { return };
+    put(
+        &w.home.join("bin/claude"),
+        "#!/bin/sh\npwd\ncat \"$HOME/.claude/.credentials.json\" 2>/dev/null\n",
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            w.home.join("bin/claude"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
+    put(&w.home.join("notes/a.txt"), "x\n");
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "cd notes && claude -p x");
+    assert!(r.content.contains("DECOY-claude-token"), "{r:?}");
+    for c in [
+        "cd -- ~/.claude && claude -p x",
+        "cd -P ~/.claude && claude -p x",
+        "cd ~/.cl?ude && claude -p x",
+        "cd ~/.claude && claude -p x",
+    ] {
+        // Not pure, it names the agent's home without opening it: it waits for the person, or
+        // runs with the stores closed; never with them open.
+        let r = exec(&h, c);
+        assert!(!r.content.contains("DECOY-claude-token"), "{c}: {r:?}");
+    }
+}
+
 // S-75: a command that ran with stores closed and failed carries one fixed line on what to do;
 // one that worked, or a client's own failure, does not.
 #[test]
