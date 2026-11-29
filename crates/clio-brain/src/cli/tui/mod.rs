@@ -265,7 +265,7 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
         .name("clio-worker".into())
         .spawn(move || crate::cli::sessions::purge_trash(&trash, &clio_core::SystemClock));
     for c in app.start_cmds().into_iter().chain(resume) {
-        ctx.exec(c);
+        exec_traced(&ctx, c);
     }
     let t0 = Instant::now();
     // Only for the terminal-restoration test: a deliberate panic inside the alternate screen.
@@ -296,6 +296,7 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
                 Ok(frame) => {
                     if let Some(path) = &dump {
                         dump_screen(frame.buffer, std::path::Path::new(path));
+                        trace(format_args!("drawn"));
                     }
                 }
                 // Nothing can be shown any more: leave as if the window closed.
@@ -317,6 +318,11 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
         }
         dirty |= inputs.len() > 1;
         for i in inputs {
+            match &i {
+                Input::Key(k) => trace(format_args!("update {:?}", k.code)),
+                Input::Tick(_) => {}
+                _ => trace(format_args!("update (not a key)")),
+            }
             let (next, cmds) = update(app, i);
             app = next;
             for c in cmds {
@@ -333,7 +339,7 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
                         _ => gone.store(true, Ordering::SeqCst),
                     }
                 } else {
-                    ctx.exec(c);
+                    exec_traced(&ctx, c);
                 }
             }
         }
@@ -401,6 +407,7 @@ fn read_terminal(tx: Sender<Input>, gone: Arc<AtomicBool>, reading: Arc<AtomicBo
                     Ok(true) => event::read(),
                     Err(e) => Err(e),
                 };
+                trace(format_args!("read {ev:?}"));
                 match ev {
                     Ok(ev) => {
                         if let Some(i) = input_of(ev) {
@@ -411,6 +418,41 @@ fn read_terminal(tx: Sender<Input>, gone: Arc<AtomicBool>, reading: Arc<AtomicBo
                 }
             }
         });
+}
+
+/// `ctx.exec(c)`, its kind in the trace (only the kind: what it carries can be what was typed).
+fn exec_traced(ctx: &Ctx, c: Cmd) {
+    if cfg!(debug_assertions) {
+        let kind = format!("{c:?}");
+        trace(format_args!(
+            "exec {}",
+            kind.split(['(', ' ', '{']).next().unwrap_or("")
+        ));
+    }
+    ctx.exec(c);
+}
+
+/// Only for the pseudo-terminal tests (debug builds): one line per terminal event read, input
+/// handled, work started and frame drawn, to the file `CLIO_TUI_TRACE` names, so that a key the
+/// screen never showed says where it stopped.
+fn trace(what: std::fmt::Arguments) {
+    use std::io::Write;
+    static FILE: std::sync::OnceLock<Option<Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("CLIO_TUI_TRACE").filter(|_| cfg!(debug_assertions))?;
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path);
+        f.ok().map(Mutex::new)
+    });
+    if let Some(Ok(mut f)) = file.as_ref().map(Mutex::lock) {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let thread = std::thread::current().name().unwrap_or("?").to_owned();
+        let _ = writeln!(f, "{:.3} {thread} {what}", t.as_secs_f64());
+    }
 }
 
 /// Sets its flag when dropped, also while a panic unwinds.

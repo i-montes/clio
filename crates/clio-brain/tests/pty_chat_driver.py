@@ -58,11 +58,14 @@ def screen():
 
 def spawn(args=("--new",)):
     # `--new`: most scenarios start on a new session; `clio` alone reopens the last one.
-    env = dict(cfg["env"], CLIO_TUI_SCREEN_DUMP=cfg["dump"])
-    try:
-        os.unlink(cfg["dump"])
-    except OSError:
-        pass
+    # The trace: what `clio` read from the terminal, handled and drew (debug builds), which a key
+    # that never showed prints the end of.
+    env = dict(cfg["env"], CLIO_TUI_SCREEN_DUMP=cfg["dump"], CLIO_TUI_TRACE=cfg["dump"] + ".trace")
+    for f in (cfg["dump"], cfg["dump"] + ".trace"):
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
     pid, fd = pty.fork()
     if pid == 0:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
@@ -174,11 +177,15 @@ def open_drawer(fd):
 
 
 def where(fd):
-    """Where the last `clio` started is, for a key that never showed: each thread's state and
-    what the kernel has it wait on, and whether the terminal still reads key by key (raw)."""
+    """Where the last `clio` started is, for a key that never showed: each thread's state, what
+    the kernel has it wait on and the system call it is in (number and first argument; x86-64:
+    0 is read, 232 epoll_wait), how many typed bytes the terminal holds that nobody read yet, its
+    mode, every other process that has it open, and the end of clio's trace (what it read from
+    the terminal, handled and drew). Together they say where the key stopped."""
     pid, threads = CHILDREN[-1], {}
     try:
-        tasks, lflag = sorted(os.listdir(f"/proc/{pid}/task")), termios.tcgetattr(fd)[3]
+        tasks, attrs = sorted(os.listdir(f"/proc/{pid}/task")), termios.tcgetattr(fd)
+        tty = os.readlink(f"/proc/{pid}/fd/0")
     except (OSError, termios.error) as e:
         return {"seconds": round(time.time() - START, 1), "gone": str(e)}
     for t in tasks:
@@ -186,14 +193,44 @@ def where(fd):
             comm = open(f"/proc/{pid}/task/{t}/comm").read().strip()
             state = open(f"/proc/{pid}/task/{t}/stat").read().rsplit(")", 1)[1].split()[0]
             wchan = open(f"/proc/{pid}/task/{t}/wchan").read().strip()
+            call = " ".join(open(f"/proc/{pid}/task/{t}/syscall").read().split()[:2])
         except OSError:
             continue
-        threads[f"{t} {comm}"] = f"{state} {wchan}"
+        threads[f"{t} {comm}"] = f"{state} {wchan} (syscall {call})"
+    try:
+        tfd = os.open(tty, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            unread = struct.unpack("i", fcntl.ioctl(tfd, termios.FIONREAD, b"\0" * 4))[0]
+        finally:
+            os.close(tfd)
+    except OSError as e:
+        unread = str(e)
+    others = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == pid:
+            continue
+        try:
+            fds = [n for n in os.listdir(f"/proc/{d}/fd") if os.readlink(f"/proc/{d}/fd/{n}") == tty]
+            if fds:
+                cmd = open(f"/proc/{d}/cmdline", "rb").read().replace(b"\0", b" ")[:100].decode("utf8", "replace")
+                others[d] = f"{cmd} (fds {','.join(fds)}; {open(f'/proc/{d}/wchan').read().strip()})"
+        except OSError:
+            continue
+    try:
+        with open(cfg["dump"] + ".trace") as f:
+            trace = f.read().splitlines()[-40:]
+    except OSError:
+        trace = []
+    cc = [c if isinstance(c, int) else ord(c) for c in (attrs[6][termios.VMIN], attrs[6][termios.VTIME])]
     return {
         "seconds": round(time.time() - START, 1),
         "threads": threads,
-        "icanon": bool(lflag & termios.ICANON),
-        "echo": bool(lflag & termios.ECHO),
+        "icanon": bool(attrs[3] & termios.ICANON),
+        "echo": bool(attrs[3] & termios.ECHO),
+        "vmin_vtime": cc,
+        "unread": unread,
+        "others": others,
+        "trace": trace,
     }
 
 
