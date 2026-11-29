@@ -270,7 +270,7 @@ const MARKS: [(&str, &str); 2] = [("[secret:", " redacted"), ("[secreto:", " tac
 /// What replaces a key the vault does not know (a provider shape found in a file or an output).
 /// It says what happened and what to do in the place where the value was, because the model
 /// reads it there: it cannot see the value, and it must not write the mark back over it.
-const PATTERN_MARK: &str = "[secret:pattern redacted: it looks like a key and is not in the vault; do not write it back, ask the person for it]";
+const PATTERN_MARK: &str = "[secret:pattern redacted: it looks like a key and is not in the vault; do not write it back; if the task needs it, ask the person to store it with request_secret]";
 
 /// How many marks this filter left in `text` (`[secret:... redacted...]`, of either kind, in
 /// either spelling).

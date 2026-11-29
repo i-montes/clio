@@ -5,8 +5,15 @@
 //! builds it. What stays the person's (a secret only they type, the end of a sign-in, an
 //! approval) is said without a command, and is not banned here.
 
-const SOURCES: [(&str, &str); 22] = [
+const SOURCES: [(&str, &str); 24] = [
     ("toolhost pending.rs", include_str!("../src/pending.rs")),
+    // The reasons a set-aside answer gives the model ("(reason: …)").
+    ("toolhost ask.rs", include_str!("../src/ask.rs")),
+    // The mark the model reads where a key it may not see was.
+    (
+        "vault scrub.rs",
+        include_str!("../../clio-vault/src/scrub.rs"),
+    ),
     ("toolhost judge.rs", include_str!("../src/judge.rs")),
     ("toolhost manage.rs", include_str!("../src/manage.rs")),
     ("toolhost mcp.rs", include_str!("../src/mcp.rs")),
@@ -83,6 +90,7 @@ fn no_fixed_answer_hands_work_back() {
             "clio mcp add {server}",
             "install one themselves with `clio mcp add",
             "(clio vault put",
+            "do not write it back, ask the person for it",
         ] {
             assert!(!text.contains(gone), "{file}: {gone}");
         }
