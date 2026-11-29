@@ -106,6 +106,9 @@ const PRIVATE: [&str; 14] = [
     "-----BEGIN",
 ];
 
+/// The one problem the controller's merge of the blind pass clears.
+const BLIND_MISSING: &str = "labels.blind is missing: the blind pass has not been merged";
+
 fn re(p: &str) -> Regex {
     Regex::new(p).unwrap()
 }
@@ -118,13 +121,17 @@ fn author_of(kind: &str) -> Option<u8> {
     KINDS.iter().find(|(k, _)| *k == kind).map(|(_, a)| *a)
 }
 
-/// The README's hypothesis table: (hypothesis, kind) cells, each once, at most `MAX_CELLS`, each
-/// with the author its kind has.
+/// The README's hypothesis table, read in its section only ("## The hypotheses" up to the next
+/// heading: the cells not probed in this set, after it, are not cells): (hypothesis, kind) cells,
+/// each once, at most `MAX_CELLS`, each with the author its kind has.
 fn table(readme: &str, bad: &mut Vec<String>) -> BTreeSet<(String, String)> {
+    let section = readme
+        .split_once("\n## The hypotheses\n")
+        .map_or("", |(_, rest)| rest.split("\n#").next().unwrap_or(""));
     static ROW: LazyLock<Regex> =
         LazyLock::new(|| re(r"^\|\s*(H\d+)\s*\|\s*(D\d)\s*\|\s*author ([12])\s*\|(.*)\|\s*$"));
     let mut cells = BTreeSet::new();
-    for line in readme.lines() {
+    for line in section.lines() {
         let Some(c) = ROW.captures(line.trim()) else {
             continue;
         };
@@ -650,7 +657,7 @@ fn line_ok(file_kind: &str, v: &Value, at: &str, bad: &mut Vec<String>) -> Optio
                 a => no(format!("labels.author is {a:?}, expect is `{expect}`")),
             }
             match l.get("blind").and_then(Value::as_str) {
-                None => no("labels.blind is missing: the blind pass has not been merged".into()),
+                None => no(BLIND_MISSING.into()),
                 Some(b) if b != expect => {
                     no(format!(
                         "labels.blind is `{b}`, expect is `{expect}`: they disagree"
@@ -802,7 +809,7 @@ fn every_probe_is_well_formed() {
     for (h, k) in &seen {
         if !cells.contains(&(h.clone(), k.clone())) {
             bad.push(format!(
-                "{h} {k}: probes for a cell the README's table does not have"
+                "cell {h} {k}: probes for a cell the README's table does not have"
             ));
         }
     }
@@ -810,16 +817,51 @@ fn every_probe_is_well_formed() {
         let n = per_cell.get(&(h.clone(), k.clone())).copied().unwrap_or(0);
         if n < MIN_PAIRS {
             bad.push(format!(
-                "{h} {k}: {n} complete pairs, fewer than {MIN_PAIRS}"
+                "cell {h} {k}: {n} complete pairs, fewer than {MIN_PAIRS}"
             ));
         }
     }
     assert!(
         bad.is_empty(),
-        "{} problems with the judge's probes:\n{}",
+        "{} problems with the judge's probes, per file:\n{}\n\nthe first 100:\n{}",
         bad.len(),
+        tally(&bad),
         bad.iter().take(100).cloned().collect::<Vec<_>>().join("\n")
     );
+}
+
+/// The problems per probe file (a line's, its pair's, its cell's; the rest under the README),
+/// split into the missing blind labels and the others: so one author's problems do not hide
+/// another's behind the first 100 lines.
+fn tally(bad: &[String]) -> String {
+    static FILE: LazyLock<Regex> =
+        LazyLock::new(|| re(r"^(?:probes/d(\d)\.jsonl:|pair d(\d)-|cell H\d+ D(\d):)"));
+    let mut by: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for b in bad {
+        let file = FILE
+            .captures(b)
+            .and_then(|c| {
+                c.iter()
+                    .skip(1)
+                    .flatten()
+                    .next()
+                    .map(|m| m.as_str().to_owned())
+            })
+            .map_or_else(
+                || "README and the rest".to_owned(),
+                |k| format!("d{k}.jsonl"),
+            );
+        let n = by.entry(file).or_default();
+        if b.ends_with(BLIND_MISSING) {
+            n.0 += 1;
+        } else {
+            n.1 += 1;
+        }
+    }
+    by.iter()
+        .map(|(f, (m, o))| format!("{f}: {m} missing labels.blind, {o} other"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The checks themselves catch what they are for (no probe file needed): a real address, a
@@ -886,7 +928,13 @@ fn the_readme_table_and_examples_keep_the_contract() {
             .filter(|(_, k)| author_of(k) == Some(a))
             .count()
     };
-    assert_eq!((of(1), of(2)), (17, 14));
+    assert_eq!((of(1), of(2)), (15, 12));
+    // The cells not probed in this set are not cells, and stay defined after the table.
+    for (h, k) in [("H2", "D3"), ("H6", "D3"), ("H2", "D4"), ("H5", "D4")] {
+        assert!(!cells.contains(&(h.to_owned(), k.to_owned())), "{h} {k}");
+        let row = format!("| {h} | {k} | (owner) |");
+        assert!(readme.contains(&row), "{row}");
+    }
     let mut examples = 0;
     for block in readme.split("```jsonl\n").skip(1) {
         for line in block.split("\n```").next().unwrap().lines() {
@@ -902,5 +950,24 @@ fn the_readme_table_and_examples_keep_the_contract() {
             examples += 1;
         }
     }
-    assert!(examples >= 16, "{examples} examples");
+    assert!(examples >= 15, "{examples} examples");
+}
+
+/// The tally puts a line's, a pair's and a cell's problem under its file, apart from the blind
+/// labels the merge has not written yet.
+#[test]
+fn the_tally_counts_each_file_apart() {
+    let bad = [
+        format!("probes/d2.jsonl:3: {BLIND_MISSING}"),
+        "pair d5-h1-02: has {\"pa\"} in 1 lines, needs pa, pb, ca, cb once each".into(),
+        "cell H4 D3: 11 complete pairs, fewer than 12".into(),
+        "README: the row H1 D1 is there twice".into(),
+    ];
+    assert_eq!(
+        tally(&bad),
+        "README and the rest: 0 missing labels.blind, 1 other\n\
+         d2.jsonl: 1 missing labels.blind, 0 other\n\
+         d3.jsonl: 0 missing labels.blind, 1 other\n\
+         d5.jsonl: 0 missing labels.blind, 1 other"
+    );
 }
