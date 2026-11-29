@@ -4,6 +4,10 @@
 //! decoys; `exec` runs with the `Bwrap` launcher only, and where it cannot run the tests say
 //! `SKIPPED` (`CLIO_REQUIRE_JAIL=1` makes that a failure).
 #![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

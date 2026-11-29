@@ -3,6 +3,10 @@
 //! its place, the session `suspect`, the text kept for the person, a line in the action log); no
 //! answer leaves it as without a judge, said once per session.
 #![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

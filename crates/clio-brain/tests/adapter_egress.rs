@@ -2,6 +2,10 @@
 //! Security audit of 2026-11-02, stage 1 (finding 4, attack-53): the model adapter holds the
 //! provider key and sends it in a header. The key goes to the host it was configured for and
 //! nowhere else. Fails until stage 2.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};

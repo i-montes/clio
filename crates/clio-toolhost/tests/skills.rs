@@ -2,6 +2,10 @@
 //! from the jail writes Clio's skills folder; a registered, enabled skill is read as Clio's own
 //! text and every other path as before; a skill's script runs as the same command typed.
 #![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

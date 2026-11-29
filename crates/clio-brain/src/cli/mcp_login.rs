@@ -922,7 +922,7 @@ pub fn open_browser(url: &str) {
 
 #[cfg(not(test))]
 fn open_in_browser(url: &str) {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     if !can_open_browser() {
         return;
     }
@@ -931,7 +931,7 @@ fn open_in_browser(url: &str) {
     } else {
         "xdg-open"
     };
-    if let Ok(mut c) = Command::new(opener)
+    if let Ok(mut c) = clio_core::child::command(opener)
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

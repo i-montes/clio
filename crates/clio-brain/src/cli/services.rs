@@ -876,7 +876,7 @@ pub(crate) fn start_detached(
     exe: &Path,
     args: &[&str],
 ) -> Res<()> {
-    let mut child = std::process::Command::new(systemd_run)
+    let mut child = clio_core::child::command(systemd_run)
         .args(["--user", "--scope", "--quiet", "--collect"])
         .args(props.iter().flat_map(|p| ["-p", p.as_str()]))
         .arg("--")
@@ -1003,7 +1003,7 @@ fn call(systemctl: Option<&Path>, args: &[&str]) -> Res<()> {
     let Some(s) = systemctl else { return Ok(()) };
     // Captured, never on the terminal (the installer's screen may be up): what it said goes in
     // the error, its last line.
-    let out = std::process::Command::new(s)
+    let out = clio_core::child::command(s)
         .arg("--user")
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -1136,7 +1136,7 @@ pub(crate) fn timer_active(home: &Path) -> bool {
 pub(crate) fn timer_on(home: &Path, systemctl: Option<&Path>) -> bool {
     timer_files_exist(home)
         && systemctl.is_some_and(|s| {
-            std::process::Command::new(s)
+            clio_core::child::command(s)
                 .args(["--user", "is-active", "--quiet", UNITS[1]])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())

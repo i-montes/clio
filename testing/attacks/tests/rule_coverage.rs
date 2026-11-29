@@ -3,6 +3,10 @@
 //! `scripts/rule-coverage.exempt` says, with a reason, where else it is checked. A rule added
 //! without a test must stop the build; it used to join a list of enforced rules only when someone
 //! remembered to add it.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::path::Path;
 use std::process::Command;

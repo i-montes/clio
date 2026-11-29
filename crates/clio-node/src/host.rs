@@ -8,7 +8,6 @@
 //! folders out of an ordinary command's sight, not out of root's reach.
 
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -170,7 +169,7 @@ fn stop_units_args(ctl: &Path, pid: u32) -> Vec<String> {
 /// `sudo` and `systemctl` in the system folders.
 pub fn stop_units_of(pid: u32) {
     if let (Some(sudo), Some(ctl)) = (find_in_trusted("sudo"), find_in_trusted("systemctl")) {
-        let _ = quiet(Command::new(sudo).args(stop_units_args(&ctl, pid))).status();
+        let _ = quiet(clio_core::child::command(sudo).args(stop_units_args(&ctl, pid))).status();
     }
 }
 
@@ -207,7 +206,7 @@ pub fn stop_leftover_units() {
         return;
     };
     std::thread::spawn(move || {
-        let listed = quiet(Command::new(ctl).args([
+        let listed = quiet(clio_core::child::command(ctl).args([
             "list-units",
             "--all",
             "--plain",
@@ -242,7 +241,7 @@ impl HostJail {
     /// `Systemd` when `sudo -n true` works and `systemd-run` exists, else `Bwrap`.
     pub fn detect() -> Result<Self, String> {
         let sudo = find_in_trusted("sudo").is_some_and(|s| {
-            quiet(Command::new(s).args(["-n", "true"]))
+            quiet(clio_core::child::command(s).args(["-n", "true"]))
                 .status()
                 .is_ok_and(|st| st.success())
         });
@@ -350,7 +349,7 @@ impl HostJail {
             return false;
         };
         a.push(t.to_string_lossy().into_owned());
-        quiet(Command::new(env).args(a))
+        quiet(clio_core::child::command(env).args(a))
             .status()
             .is_ok_and(|s| s.success())
     }
@@ -734,20 +733,19 @@ impl HostJail {
     }
 
     /// Starts a service's `run` and does not wait for it (an MCP server, stage 4): the same jail
-    /// and limits as `run_service`, its standard input, output and error piped, in a process
-    /// group of its own, with an empty environment. The caller writes the secrets first on its
+    /// and limits as `run_service`, its standard input, output and error piped, in a session
+    /// and a process group of its own, with an empty environment. The caller writes the secrets first on its
     /// input (as `run_service` does), talks to it, and kills it (`kill_group`); `job.timeout` only
     /// sizes the per-process processor limit. With it, whether its limits were a cgroup's.
     pub fn spawn_service(&self, run: &ServiceRun) -> Result<(std::process::Child, bool), String> {
         let scoped = self.scope_starts(run);
         let (program, args) = self.build(&run.job, &unit_name(), Some(run), scoped)?;
-        Command::new(&program)
+        clio_core::child::command(&program)
             .args(args)
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
             .spawn()
             .map(|c| (c, scoped))
             .map_err(|e| format!("could not start {}: {e}", program.display()))
@@ -801,10 +799,9 @@ impl HostJail {
             ],
             Tools::Bwrap(_) => vec![],
         };
-        let mut cmd = Command::new(program);
-        cmd.args(args);
         run_command(
-            cmd,
+            &program,
+            &args,
             job.timeout,
             job.max_output,
             self.kill.as_deref(),

@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use crate::types::{ActionRequest, Decision};
 
@@ -14,7 +14,7 @@ pub struct GatewayClient {
 
 impl GatewayClient {
     pub fn spawn(binary: &str, rules_path: &str) -> std::io::Result<Self> {
-        let mut child = Command::new(binary)
+        let mut child = clio_core::child::command(binary)
             .arg(rules_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

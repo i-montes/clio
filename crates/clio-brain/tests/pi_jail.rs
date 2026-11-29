@@ -3,6 +3,10 @@
 //! ADR 0009, phase 3a (attack-54, S-22, S-03, S-16): Pi runs inside a `bwrap` jail. A process the
 //! jail starts cannot see the vault's sockets or the person's files, can reach the toolhost's
 //! socket, and finds the working copy read-only. If the jail cannot be built, Pi does not start.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 mod pi_support;
 

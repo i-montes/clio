@@ -6,7 +6,7 @@
 //! The envelope is the first thing in the message and has a fixed shape; [`strip`] removes only
 //! that first one, so text of the person that looks like an envelope is left alone.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const OPEN: &str = "<clio-context>\n";
@@ -160,7 +160,7 @@ fn date_output(limit: Duration) -> Option<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(
-            Command::new("date")
+            clio_core::child::command("date")
                 .arg("+%Y-%m-%d %H:%M %z")
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())

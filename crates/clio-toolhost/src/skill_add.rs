@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
@@ -639,7 +639,7 @@ fn read_archive(file: &Path, under: &str) -> Result<(Option<String>, Tree), Stri
 
 /// `untar` of `gzip -dc file`: gzip must end well too (else the download is no gzip archive).
 fn gunzip_each(file: &Path, under: &str, each: &mut Each) -> Result<Option<String>, String> {
-    let mut child = Command::new("gzip")
+    let mut child = clio_core::child::command("gzip")
         .arg("-dc")
         .arg(file)
         .stdin(Stdio::null())
@@ -687,7 +687,7 @@ pub type Get<'a> = &'a dyn Fn(&str, &Path) -> Result<(), Miss>;
 
 /// curl, as `Get`: its exit code and the HTTP status it saw say which `Miss` it was.
 pub fn curl(url: &str, file: &Path) -> Result<(), Miss> {
-    let out = Command::new("curl")
+    let out = clio_core::child::command("curl")
         .args([
             "-sSL",
             "--fail",
@@ -2188,7 +2188,7 @@ mod tests {
 
     fn gz(b: &[u8]) -> Vec<u8> {
         use std::io::Write;
-        let mut c = Command::new("gzip")
+        let mut c = std::process::Command::new("gzip")
             .arg("-c")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

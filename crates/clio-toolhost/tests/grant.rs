@@ -2,6 +2,10 @@
 //! aside runs at once, through the same path as the person's approval, recorded before it runs;
 //! a session the judge flags closes it for every conversation, and never acts under one.
 #![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -6,6 +6,10 @@
 //! `systemctl` that log their arguments and environment (`CLIO_TEST_SYSTEM`). The binaries run
 //! from the HOME's `.local/bin`, where the installer puts them. Linux only: the fake systemd and
 //! `/proc`.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};

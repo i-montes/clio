@@ -1,6 +1,10 @@
 #![allow(clippy::unwrap_used)]
 //! The vault as a real process: the `clio-vault` binary is launched as a child and spoken to over
 //! its two Unix sockets. Fake keys are built at run time.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use clio_canaries::Canaries;
 use clio_core::SystemClock;

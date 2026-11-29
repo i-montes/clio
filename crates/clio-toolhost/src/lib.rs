@@ -22,6 +22,7 @@
 //!
 //! Nothing in this crate talks to the network, except a host-mode command that asks for it. See
 //! `README.md` for the protocol.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod ask;
 pub mod catalog;

@@ -112,6 +112,8 @@ pub fn store_key(dirs: &Dirs, c: &Connector, value: &clio_vault::SecretValue) ->
 pub fn claude_sign_in(dirs: &Dirs, before: &str, ask: &str) -> Option<clio_vault::SecretValue> {
     let claude = super::home::claude_code(dirs).ok()?;
     let prefix = by_name("claude")?.key_prefix;
+    // On the terminal on purpose: Claude Code's own sign-in talks to the person (never the chat).
+    #[allow(clippy::disallowed_methods)]
     let mut cmd = std::process::Command::new(&claude);
     cmd.arg("setup-token")
         .env("HOME", super::pi::paths(dirs).home_dir());

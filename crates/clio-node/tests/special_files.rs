@@ -1,6 +1,10 @@
 #![allow(clippy::unwrap_used)]
 //! Security audit of 2026-11-02, stage 1: fails until stage 2 (one function opens files of the
 //! copy, and it refuses what is not a regular file).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::process::Command;
 use std::sync::mpsc;

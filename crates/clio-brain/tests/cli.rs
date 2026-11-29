@@ -2,6 +2,10 @@
 //! The `clio` command line end to end, with no network: a scripted adapter plays the model (a
 //! small Python program that answers from a list), the HOME is a temporary folder, and the
 //! workspace is another one. Fake secrets are built at run time.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};

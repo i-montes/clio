@@ -2,6 +2,10 @@
 //! The person's commands of the host mode on a temporary HOME: `clio pending`, `clio approve`,
 //! `clio reject`, `clio actions` and `clio undo` on a host session. What is set aside is made by
 //! a real host-mode `ToolHost` (commands off: no launcher is looked for, so no `sudo`).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

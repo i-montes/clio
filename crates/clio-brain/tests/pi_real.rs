@@ -4,6 +4,10 @@
 //! process, fail-closed checks and the API key staying out of every file. No network. Needs Node
 //! and `cd adapters/pi && npm ci --ignore-scripts` (skipped with a message otherwise;
 //! `CLIO_REQUIRE_PI=1` turns the skip into a failure).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 mod pi_support;
 

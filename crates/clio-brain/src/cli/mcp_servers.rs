@@ -615,7 +615,7 @@ pub fn ensure_browser(d: &Dirs, on: &mut dyn FnMut(u64)) -> Res<()> {
         .ok_or("Clio pins no Chromium for this system")?;
     let chrome = clio_toolhost::catalog::browser_dir(&root(d)).join(fetch::CHROME);
     if !chrome.is_file() {
-        let known = std::process::Command::new("/sbin/ldconfig")
+        let known = clio_core::child::command("/sbin/ldconfig")
             .arg("-p")
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

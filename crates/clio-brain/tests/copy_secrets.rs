@@ -1,6 +1,10 @@
 #![allow(clippy::unwrap_used)]
 //! Security audit of 2026-11-02 (finding 1, attack-52): what `clio run` copies for the agent, and
 //! what happens to a file that carries a value the filter masked.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 mod common;
 

@@ -1,1 +1,4 @@
 allow-unwrap-in-tests = true
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "start programs with clio_core::child::command: a child of Clio never has the chat's terminal" },
+]

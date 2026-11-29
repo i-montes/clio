@@ -11,7 +11,6 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -598,12 +597,12 @@ fn kill_group(pid: u32) {
 }
 
 impl RpcClient {
-    /// Starts `cmd` as the RPC process: pipes on all three streams and its own process group.
+    /// Starts `cmd` as the RPC process, pipes on all three streams. `cmd` comes from
+    /// `clio_core::child::command`: its own session and process group, which `kill` ends.
     pub fn spawn(cmd: &mut Command) -> Result<Self, PiError> {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
+            .stderr(Stdio::piped());
         let child = cmd
             .spawn()
             .map_err(|e| PiError::Spawn(format!("could not start Pi: {e}")))?;
@@ -1199,7 +1198,7 @@ mod tests {
     fn a_pi_that_does_not_read_its_input_never_blocks_the_client() {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut cmd = Command::new("sh");
+            let mut cmd = clio_core::child::command("sh");
             cmd.args(["-c", "sleep 1000"]);
             let mut c = RpcClient::spawn(&mut cmd).unwrap();
             c.timeouts.request = Duration::from_millis(40);
@@ -1228,7 +1227,7 @@ mod tests {
     fn killing_the_client_kills_the_whole_group() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("grandchild");
-        let mut cmd = Command::new("sh");
+        let mut cmd = clio_core::child::command("sh");
         cmd.args(["-c", "sleep 1000 & echo $! > \"$0\"; wait"])
             .arg(&file);
         let c = RpcClient::spawn(&mut cmd).unwrap();

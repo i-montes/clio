@@ -3,6 +3,10 @@
 //! The repository's `install.sh` with a local release (`CLIO_RELEASE_BASE`): it installs both
 //! binaries or neither, and a script cut at any point runs nothing. It runs in a new session (no
 //! terminal), so it ends by printing the command to run. Linux only: `setsid`.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

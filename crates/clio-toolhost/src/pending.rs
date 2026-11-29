@@ -691,7 +691,7 @@ pub fn local(ms: i64, fmt: &str) -> Option<String> {
     [vec![format!("--date=@{secs}")], vec!["-r".to_owned(), secs]]
         .iter()
         .find_map(|args| {
-            let o = std::process::Command::new("/bin/date")
+            let o = clio_core::child::command("/bin/date")
                 .args(args)
                 .arg(format!("+{fmt}"))
                 .stderr(std::process::Stdio::null())

@@ -8,6 +8,10 @@
 //!
 //! The interactive ones read the screen through `CLIO_TUI_SCREEN_DUMP`, which exists in debug
 //! builds only: with `--release` they say so and skip.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 mod pi_support;
 

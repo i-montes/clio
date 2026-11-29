@@ -2,6 +2,10 @@
 //! against the test servers they start on 127.0.0.1. Needs Node 22.21+ and
 //! `cd mcp/bridge && npm ci --ignore-scripts` (skipped with a message otherwise;
 //! `CLIO_REQUIRE_PI=1` turns the skip into a failure).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

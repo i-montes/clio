@@ -402,7 +402,13 @@ impl Run<'_> {
         let known = self
             .sys
             .find("ldconfig")
-            .and_then(|l| Command::new(l).arg("-p").stdin(Stdio::null()).output().ok())
+            .and_then(|l| {
+                clio_core::child::command(l)
+                    .arg("-p")
+                    .stdin(Stdio::null())
+                    .output()
+                    .ok()
+            })
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
         let os = std::fs::read_to_string(&self.sys.os_release).unwrap_or_default();
@@ -1234,7 +1240,7 @@ impl Run<'_> {
             if !on {
                 return Ok(Out::Skip(self.t(M::NoteOff)));
             }
-            let ok = Command::new(&sc)
+            let ok = clio_core::child::command(&sc)
                 .args(["--user", "restart", crate::cli::services::UNITS[1]])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -1346,6 +1352,8 @@ pub(crate) fn said(lang: Lang, e: &Fail) -> (String, String) {
 }
 
 /// Runs `c` as root (through `sudo` unless this is root), with `input` on its standard input.
+/// On the terminal on purpose: `clio setup` (never the chat) and `sudo` asks the person there.
+#[allow(clippy::disallowed_methods)]
 fn as_root(sudo: Option<&Path>, c: &[String], input: Option<&str>) -> bool {
     let mut cmd = match sudo {
         Some(s) => {

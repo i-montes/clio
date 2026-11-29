@@ -4,7 +4,6 @@
 
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use clio_brain::connector::{Connector, by_provider};
 use clio_vault::proto::Request;
@@ -474,10 +473,10 @@ fn jev_report(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
         );
         return;
     }
-    if std::process::Command::new("python3")
+    if !clio_core::child::command("python3")
         .arg("--version")
         .output()
-        .is_err()
+        .is_ok_and(|o| o.status.success())
     {
         o.say(
             Level::Warn,
@@ -831,7 +830,7 @@ fn find_host_check() -> Option<PathBuf> {
 
 fn host_lines(o: &mut Report, script: &Path) {
     // The script skips what `collect` already checked itself, so nothing appears twice.
-    let out = match Command::new("bash")
+    let out = match clio_core::child::command("bash")
         .arg(script)
         .env("CLIO_DOCTOR_EMBEDDED", "1")
         .output()

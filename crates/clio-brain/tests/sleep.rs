@@ -1,6 +1,10 @@
 #![allow(clippy::unwrap_used)] // tests: panicking is the failure mode
 //! The sleep in Clio: the merge with the person's own model (whatever connector it is), what the
 //! model is sent and what it may not do, Jev's check and the budget, and last night's line.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

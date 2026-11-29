@@ -3,6 +3,8 @@
 //! test or a benchmark run can move time by hand and get the same result twice.
 //! clio-memory and clio-trace keep their own clocks on purpose: they depend on no other Clio crate.
 
+pub mod child;
+
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};

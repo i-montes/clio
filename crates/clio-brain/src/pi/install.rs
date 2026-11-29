@@ -5,7 +5,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use super::{PiError, PiPaths, io_err, private_dir, text, write_private};
@@ -96,7 +96,7 @@ pub fn find_node(path_var: &str) -> Result<NodeInfo, PiError> {
 
 /// The version `node --version` says, of the Node at `path`.
 pub fn node_version(path: &Path) -> Result<(u32, u32, u32), PiError> {
-    let out = Command::new(path)
+    let out = clio_core::child::command(path)
         .arg("--version")
         .output()
         .map_err(|e| PiError::Node(format!("could not run {}: {e}", path.display())))?;
@@ -240,7 +240,7 @@ pub fn install(paths: &PiPaths, path_var: &str) -> Result<PiInstall, PiError> {
 }
 
 fn run_npm_ci(npm: &Path, node: &NodeInfo, cwd: &Path) -> Result<(), PiError> {
-    let mut child = Command::new(npm)
+    let mut child = clio_core::child::command(npm)
         .args([
             "ci",
             "--ignore-scripts",

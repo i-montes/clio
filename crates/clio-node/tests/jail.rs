@@ -8,6 +8,10 @@
 //! The scenarios are plain functions returning `Some(true)` when the attack was stopped,
 //! `Some(false)` when it got through, `None` when skipped. They are the scenarios of the attack
 //! cases 24 to 33 (`testing/attacks/cases`) and are also run through `clio-attacks`.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::os::unix::fs::symlink;
 use std::path::Path;

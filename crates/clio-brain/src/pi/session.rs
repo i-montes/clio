@@ -4,9 +4,8 @@
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::channel;
@@ -460,7 +459,7 @@ impl Toolhost {
             "auto"
         };
         let said_token = random_token()?;
-        let mut cmd = Command::new(exe);
+        let mut cmd = clio_core::child::command(exe);
         cmd.arg("toolhost");
         if let Some((data, model)) = memory {
             cmd.arg("--memory-data").arg(data);
@@ -540,7 +539,6 @@ impl Toolhost {
             .env("HOME", paths.home_dir())
             .env("PATH", "/usr/bin:/bin")
             .env("CLIO_TOOLHOST_SCRUB_JSON", scrub_json(key.expose()))
-            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(logf))

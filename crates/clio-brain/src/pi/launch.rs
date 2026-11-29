@@ -359,7 +359,7 @@ pub fn build(l: &Launch) -> Result<Built, PiError> {
     let cmd = match &jail {
         Some(j) => j.command(l, &r.session_id, &inner),
         None => {
-            let mut c = Command::new(&inner[0]);
+            let mut c = clio_core::child::command(&inner[0]);
             c.args(&inner[1..])
                 .env_clear()
                 .envs(hardened_env(l, &r.session_id))

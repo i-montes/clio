@@ -189,7 +189,7 @@ impl PiJail {
     /// itself, never with `--setenv`: the arguments of a process are readable by every user of
     /// the machine, and the provider's key is in that environment.
     pub fn command(&self, l: &Launch, session_id: &str, argv: &[OsString]) -> Command {
-        let mut c = Command::new(&self.bwrap);
+        let mut c = clio_core::child::command(&self.bwrap);
         // `current_dir` is for whoever looks at this process from outside (`bwrap` keeps it);
         // inside, `--chdir` puts Pi in the same folder.
         // Inside, the forwarder comes first: it listens on the jail's loopback, sends each

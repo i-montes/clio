@@ -1,5 +1,6 @@
 //! `clio`: use Clio for real on this machine. The agent works on a COPY of your project; you
 //! decide what goes back to the original. See `docs/usage.md`.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod cli;
 

@@ -47,6 +47,8 @@ fn vault_bin_from(env: Option<std::ffi::OsString>, exe: Option<PathBuf>) -> Res<
 }
 
 /// One line from stdin; with echo off when stdin is a terminal.
+/// `stty` acts on its input, the terminal: on purpose (a prompt, before or outside the chat).
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn read_secret(prompt: &str) -> Res<String> {
     let tty = std::io::stdin().is_terminal();
     if tty {
@@ -130,7 +132,7 @@ fn key_from(env: Option<String>, dirs: &Dirs, c: &Connector) -> Res<Secret> {
 /// Runs `clio-vault` with `args`, feeding `stdin` to it. Its output goes straight to the terminal.
 fn call(args: &[String], stdin: Option<&str>) -> Res<()> {
     let bin = vault_bin()?;
-    let mut c = Command::new(&bin);
+    let mut c = clio_core::child::command(&bin);
     // Without a value it reads nothing (status, list, revoke): never the terminal.
     c.args(args).stdin(if stdin.is_some() {
         Stdio::piped()
@@ -161,7 +163,7 @@ fn comm(pid: u32) -> Option<String> {
         return Some(c.trim().to_owned());
     }
     // No /proc on macOS: ps gives the command's path.
-    let o = Command::new("ps")
+    let o = clio_core::child::command("ps")
         .args(["-o", "comm=", "-p", &pid.to_string()])
         .output()
         .ok()?;
@@ -280,17 +282,9 @@ pub fn start_with(dirs: &Dirs, pass: &SecretValue) -> Res<u32> {
         .append(true)
         .open(&log)
         .map_err(|e| io_err(&log, &e))?;
-    // The server must outlive this terminal: setsid(1) on Linux; macOS has no setsid(1), so there
-    // the server gets its own process group, out of reach of the terminal's Ctrl-C and hangup.
-    let mut cmd = if cfg!(target_os = "linux") {
-        let mut c = Command::new("setsid");
-        c.arg(&bin);
-        c
-    } else {
-        let mut c = Command::new(&bin);
-        std::os::unix::process::CommandExt::process_group(&mut c, 0);
-        c
-    };
+    // The server must outlive this terminal: a session of its own (`child::command`: setsid(1) on
+    // Linux; macOS has none, so there its own process group, out of reach of Ctrl-C and hangup).
+    let mut cmd = clio_core::child::command(&bin);
     let mut child = cmd
         .args([
             "serve",
@@ -365,7 +359,7 @@ pub fn stop_server(dirs: &Dirs) -> Res<bool> {
     let Some(pid) = running(&p) else {
         return Ok(false);
     };
-    let _ = Command::new("kill")
+    let _ = clio_core::child::command("kill")
         .arg(pid.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())

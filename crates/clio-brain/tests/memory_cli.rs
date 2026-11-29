@@ -2,6 +2,10 @@
 //! `clio memory ...` and the memory in `clio run`, end to end with the real binary, a scripted
 //! adapter that also keeps every request it was sent, a temporary HOME and no network. Fake
 //! secrets are built at run time.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;

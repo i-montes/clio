@@ -1,6 +1,10 @@
 //! The tool host on its own (no Pi): what each layer does with a hostile request, over the
 //! real socket where the socket matters.
 #![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;

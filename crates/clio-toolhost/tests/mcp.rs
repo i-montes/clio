@@ -4,6 +4,10 @@
 //! starts, `ask` tools and changed ones wait for the person with the exact call, and a hostile
 //! server cannot hurt the client.
 #![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

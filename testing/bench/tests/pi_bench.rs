@@ -3,6 +3,10 @@
 //! guard and the real `clio toolhost`, against the fake model of `testing/fake-provider/` and a
 //! tiny task. Needs Node, `npm ci` in `adapters/pi`, `python3` and a built `clio` (skipped with a
 //! message otherwise; `CLIO_REQUIRE_PI=1` turns the skip into a failure).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

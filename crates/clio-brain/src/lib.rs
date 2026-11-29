@@ -1,4 +1,5 @@
 //! The brain: control layer, verification and model catalog. No I/O: time comes from a `Clock`.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod agent;
 pub mod connector;

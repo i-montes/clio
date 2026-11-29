@@ -2,6 +2,10 @@
 //! The RPC client against a fake Pi (`tests/pi_support/fake_pi.js`): framing, ids, tolerance,
 //! deadlines, cancel, `Drop`, sanitized stderr. No network, no real Pi; needs Node (skipped with
 //! a message without it, a failure with `CLIO_REQUIRE_PI=1`).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 mod pi_support;
 
@@ -15,7 +19,7 @@ use pi_support::{need, pid_alive};
 fn fake(pidfile: Option<&std::path::Path>) -> RpcClient {
     let node = pi_support::node().unwrap();
     let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi_support/fake_pi.js");
-    let mut cmd = Command::new(&node.path);
+    let mut cmd = clio_core::child::command(&node.path);
     cmd.arg(js)
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", node.dir().display()));

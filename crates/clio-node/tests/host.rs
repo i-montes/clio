@@ -4,6 +4,10 @@
 //! namespaces: where they are missing the test prints `SKIPPED`). `Systemd` needs passwordless
 //! `sudo`, so it runs for real only with `CLIO_TEST_SUDO=1`: this suite never uses `sudo` by
 //! default.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

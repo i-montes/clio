@@ -207,7 +207,7 @@ impl Sys {
         use clio_brain::pi::jail::{Status, status};
         if self.fake {
             return self.find("bwrap").is_some_and(|b| {
-                std::process::Command::new(b)
+                clio_core::child::command(b)
                     .args(["--ro-bind", "/", "/", "true"])
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
@@ -604,6 +604,8 @@ pub(crate) fn mark_version(dirs: &Dirs) {
 /// binary. Only returns on failure.
 pub(crate) fn reexec(exe: &Path, args: &[&str]) -> Res<i32> {
     use std::os::unix::process::CommandExt;
+    // Not a child: Clio itself becomes `exe`, on the person's terminal.
+    #[allow(clippy::disallowed_methods)]
     let e = std::process::Command::new(exe).args(args).exec();
     Err(format!("{}: {e}", exe.display()))
 }

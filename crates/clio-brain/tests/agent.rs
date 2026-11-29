@@ -1,6 +1,10 @@
 #![allow(clippy::unwrap_used)]
 //! The agent end to end, with scripted models and no network: triage, contract, gateway,
 //! executor and sandbox, over the real tasks of the bench.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
