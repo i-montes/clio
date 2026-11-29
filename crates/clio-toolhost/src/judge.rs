@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// How long a tool result waits for the judge: past this it goes on as if there were none.
-pub(crate) const JUDGE_TIMEOUT: Duration = Duration::from_secs(5);
+pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The judge reads at most this much in one question; a longer text is read in windows of this
 /// size, every byte of it. The judge's state takes 32 KiB and JSON escaping can swell text, so
 /// this leaves room.
