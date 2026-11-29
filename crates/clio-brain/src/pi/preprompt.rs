@@ -165,6 +165,8 @@ struct Inner {
     bypass: AtomicBool,
     /// What this session has been shown: ids (never twice) and characters (up to a budget).
     shown: Mutex<(HashSet<i64>, usize)>,
+    /// The identity entries already in the system prompt (`in_prompt`).
+    in_prompt: Mutex<Vec<String>>,
 }
 
 /// What the brain decided for one message.
@@ -204,6 +206,7 @@ impl PrePrompt {
             before: Mutex::new(None),
             bypass: AtomicBool::new(false),
             shown: Mutex::new((HashSet::new(), 0)),
+            in_prompt: Mutex::new(Vec::new()),
         }))
     }
 
@@ -251,6 +254,17 @@ impl PrePrompt {
             .reviewed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ask);
+    }
+
+    /// The texts of the person's `identidad` and `reglas` entries that this process put in the
+    /// session's system prompt: an entry with one of these exact texts is not sent again in the
+    /// message, after a compaction neither. A changed entry is not one of them: it goes as before.
+    pub fn in_prompt(&self, texts: Vec<String>) {
+        *self
+            .0
+            .in_prompt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = texts;
     }
 
     /// A request of Clio's that goes first in the next message (why the last turn stopped), once.
@@ -398,6 +412,21 @@ impl Inner {
                         chosen.push(c);
                         continue;
                     };
+                    if block != "preferencias"
+                        && self
+                            .in_prompt
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .contains(&c.text)
+                    {
+                        // Already in the system prompt; and not again as a recalled memory.
+                        self.shown
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0
+                            .insert(c.id);
+                        continue;
+                    }
                     let Some(line) = self.line(&c, usize::MAX) else {
                         continue;
                     };
@@ -767,6 +796,43 @@ mod tests {
             p.text
         );
         assert!(!r.pp.prepare("y ahora", STAMP).text.contains(IDENTITY));
+    }
+
+    #[test]
+    fn an_entry_in_the_system_prompt_is_not_sent_again() {
+        let mut o = opts(false, &[], vec![]);
+        o.fixed = vec![
+            entry(1, "Eres Clio", "identidad"),
+            entry(2, "No borras nada sin permiso", "reglas"),
+            entry(3, "Se llama Marta", "preferencias"),
+        ];
+        let r = rig(o);
+        r.pp.in_prompt(vec!["Eres Clio".to_owned()]);
+        let check = |p: &Prepared| {
+            assert!(!p.text.contains("Eres Clio"), "{}", p.text);
+            assert!(
+                p.text.contains(&format!(
+                    "{IDENTITY}[m2] No borras nada sin permiso\n{PERSON}[m3] Se llama Marta\n"
+                )),
+                "{}",
+                p.text
+            );
+        };
+        check(&r.pp.prepare("hola", STAMP));
+        // After a compaction the same: the system prompt still holds it.
+        r.pp.compacted();
+        check(&r.pp.prepare("sigue", STAMP));
+        // An entry the person changed since is not the prompt's text: it goes in the message.
+        let mut o = opts(false, &[], vec![]);
+        o.fixed = vec![entry(1, "Eres Clio, y cuidas todo", "identidad")];
+        let r = rig(o);
+        r.pp.in_prompt(vec!["Eres Clio".to_owned()]);
+        let p = r.pp.prepare("hola", STAMP);
+        assert!(
+            p.text.contains("[m1] Eres Clio, y cuidas todo"),
+            "{}",
+            p.text
+        );
     }
 
     #[test]

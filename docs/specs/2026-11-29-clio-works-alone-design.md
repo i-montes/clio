@@ -349,3 +349,22 @@ else `CLAUDE_BRIDGE_DEBUG=1` by hand) recorded in the plan's first identity step
   hands control back). A turn whose last paragraph (past a list of options) holds a question mark,
   or that failed at the provider, arms nothing. The chat sends the turn only once the check after
   the turn has answered, and shows its line and counts it only once the runtime said yes.
+- **The identity (part 2).** What the `claude` connector's model receives was observed by hand
+  (2026-11-29), with Pi 1.4.0, pi-claude-agent-sdk 0.9.2 and its bundled Claude Code 2.1.326, a
+  made-up token, the fake provider and no network (a user and network namespace): Pi was given
+  the bridge and a custom prompt (the slot the guard fills), and Claude Code, pointed at the fake
+  through a wrapper set as the bridge's `pathToClaudeCodeExecutable`, sent one request whose
+  `system` holds, in order: a billing line (`x-anthropic-billing-header: …`); "You are Claude
+  Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."; Claude Code's
+  own guidance (about 13,600 characters: System, Doing tasks, Executing actions with care, Using
+  your tools, Tone and style, Text output, Environment, Context management, then a token count);
+  and last the custom prompt, where `@20`'s opening and then the person's blocks come first. The
+  environment and the date go in the user turn as reminders. So under `claude` the model reads
+  Claude Code's identity first and Clio's last; `@20`'s opening says how the two relate. No test
+  pins it: Clio's own launch cannot reach the fake (it resets `claude-bridge.json` before each
+  launch, and the bridge strips `ANTHROPIC_BASE_URL` from Claude Code's environment, taking the
+  endpoint only from Pi's resolved credential). The blocks are composed into the prompt file
+  only for a chat or a run (not a round, a review or a subagent), only when memory goes in front
+  of messages (`jev.memory`) and the vault can clean each entry; the message leaves out an entry
+  whose text the prompt holds only in a new session. A renewal of the shipped entries leaves a
+  mark in the data folder, so the next chat says it once even when a round or a run did it.

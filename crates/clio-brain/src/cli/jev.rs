@@ -405,6 +405,33 @@ pub fn closing_to_host(socket: &Path, session: &str, token: &str) -> bool {
     ask_host(socket, &req).is_some_and(|r| r["ok"] == json!(true))
 }
 
+/// The vault's scrubber or nothing, for what goes to Jev (S-44) and for what the model is shown:
+/// a value only the vault knows cannot be struck out without it.
+fn scrubber(dirs: &Dirs) -> Scrub {
+    let vault = gateway_socket(dirs)
+        .ok()
+        .map(|s| VaultClient::new(&s).with_timeout(Duration::from_secs(2)));
+    Arc::new(move |t| match &vault {
+        Some(v) => v.scrub(t).map_err(|e| e.to_string()),
+        None => Err("no vault".into()),
+    })
+}
+
+/// The person's `identidad` and `reglas` entries for the system prompt (`primordial::entries`),
+/// each as stored and as the vault cleaned it; one the vault cannot clean is left out (it then
+/// goes in the message, where the same rule holds). Nothing without a memory or a vault.
+pub fn prompt_entries(dirs: &Dirs, project: Option<&str>) -> Vec<(String, String)> {
+    let scrub = scrubber(dirs);
+    match MemoryLink::open_read_in(&dirs.data, &EmbedModel::none(), project) {
+        Ok(Some(link)) => clio_brain::primordial::entries(&link)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|t| scrub(&t).ok().map(|c| (t, c)))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Everything that goes in front of a message in this chat.
 #[allow(clippy::too_many_arguments)]
 pub fn preprompt(
@@ -420,15 +447,7 @@ pub fn preprompt(
 ) -> PrePrompt {
     let models = MemoryLink::model_dirs(&dirs.home);
     let recall: Arc<dyn Recall> = Arc::new(MemoryRecall::new(&dirs.data, &models, project));
-    let vault = gateway_socket(dirs)
-        .ok()
-        .map(|s| VaultClient::new(&s).with_timeout(Duration::from_secs(2)));
-    // The vault's scrubber or nothing, for what goes to Jev (S-44) and for what the model is shown:
-    // a value only the vault knows cannot be struck out without it.
-    let scrub: Scrub = Arc::new(move |t| match &vault {
-        Some(v) => v.scrub(t).map_err(|e| e.to_string()),
-        None => Err("no vault".into()),
-    });
+    let scrub = scrubber(dirs);
     let (socket, id) = (toolhost.socket.clone(), session.to_owned());
     let log_file = run_dir.join("memory-inject.jsonl");
     PrePrompt::new(

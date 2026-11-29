@@ -656,6 +656,53 @@ fn clio_run_with_pi_prints_the_answer_and_the_change_shows_in_diff() {
     w.assert_key_nowhere();
 }
 
+// S-09: on a fresh memory the default entries are written before Pi starts, so the first
+// session's system prompt holds them, under its own heading; they are not sent again in the
+// message, where who the person is (`preferencias`) still goes.
+#[test]
+fn the_persons_blocks_reach_the_system_prompt() {
+    if can_run("blocks_reach", false).is_none() {
+        return;
+    }
+    let w = World::new_with(r#"[{"text":"listo","usage":[100,5]}]"#, &["--log-body"]);
+    let _vault = start_vault(&w, &format!("jev-test-{}-{}", "key", "7172"));
+    let r = w
+        .clio(&[
+            "memory",
+            "remember",
+            "Se llama Marta",
+            "--block",
+            "preferencias",
+        ])
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let o = w
+        .clio(&["run", "--harness", "pi", "--host", "hola"])
+        .env("CLIO_JAIL", "off")
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let body = body_with(&w._provider, "Se llama Marta");
+    let msgs = messages(&body);
+    let system = msgs[0]["content"].as_str().unwrap();
+    let identity = clio_brain::primordial::PRIMORDIAL[0].1;
+    let heading = clio_brain::pi::session::PERSON_HEADING;
+    assert!(system.contains("here you are Clio"), "{system}");
+    assert!(
+        system.contains(&format!("{heading}\n- {identity}\n")),
+        "{system}"
+    );
+    let user = msgs.last().unwrap()["content"].to_string();
+    assert!(!user.contains(identity), "{user}");
+    assert!(user.contains("Se llama Marta"), "{user}");
+}
+
 // Host mode: no copy; the file tools act on the person's home through the toolhost, which keeps
 // a copy and a line in the log first. `CLIO_JAIL=off`: no command, so no launcher is looked for.
 #[test]
@@ -1576,8 +1623,9 @@ fn a_memory_of_the_agent_that_jev_judges_relevant_is_shown_as_data_and_taints_th
     assert_eq!(logs.len(), 1);
     let facts = std::fs::read_to_string(&logs[0]).unwrap();
     assert!(
-        // Clio's identity (m2 to m5, written when the session opened) and then the agent's m1.
-        facts.contains("\"ids\":[2,3,4,5,1]") && !facts.contains("PostgreSQL"),
+        // Only the agent's m1: Clio's identity (written when the session opened) is in the
+        // system prompt, not in the message.
+        facts.contains("\"ids\":[1]") && !facts.contains("PostgreSQL"),
         "{facts}"
     );
 }
@@ -1976,14 +2024,32 @@ fn a_session_moves_from_claude_to_opencode() {
 
 const IDENTITY_HEADING: &str = "who you are and how you work (the person set it; follow it):\n";
 
-// Clio ships with who she is: a new machine's first message carries her identity, with authority,
-// and that taints nothing.
+/// The system text of the first request (the fake provider ran with `--log-body`).
+fn first_system(w: &World) -> String {
+    let reqs = w._provider.requests();
+    messages(&reqs[0]["body"])[0]["content"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reqs:#?}"))
+        .to_owned()
+}
+
+/// Clio's shipped identity as it leads the system prompt: the heading, then identidad 1.
+fn shipped_identity() -> String {
+    format!(
+        "{}\n- {}\n",
+        clio_brain::pi::session::PERSON_HEADING,
+        clio_brain::primordial::PRIMORDIAL[0].1
+    )
+}
+
+// Clio ships with who she is: a new machine's first session has her identity at the top of its
+// system prompt, not again in the message, and that taints nothing.
 #[test]
 fn a_new_machine_starts_with_clios_identity() {
     if can_run("identity", false).is_none() {
         return;
     }
-    let w = World::new(r#"[{"text":"listo","usage":[10,2]}]"#);
+    let w = World::new_with(r#"[{"text":"listo","usage":[10,2]}]"#, &["--log-body"]);
     // Nothing of the memory is shown that the vault did not clean first.
     let _vault = start_vault(&w, "jev-test-key-7777");
     let o = w
@@ -1991,16 +2057,10 @@ fn a_new_machine_starts_with_clios_identity() {
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let system = first_system(&w);
+    assert!(system.contains(&shipped_identity()), "{system}");
     let said = what_the_model_was_told(&w);
-    let at = said
-        .find(IDENTITY_HEADING)
-        .unwrap_or_else(|| panic!("{said}"));
-    assert!(
-        said[at..].starts_with(&format!(
-            "{IDENTITY_HEADING}[m1] You are Clio, the personal assistant"
-        )),
-        "{said}"
-    );
+    assert!(!said.contains(IDENTITY_HEADING), "{said}");
     assert!(find_files(&w.home().join(".local/share/clio"), "tainted.json").is_empty());
 }
 
@@ -2014,28 +2074,31 @@ fn told_with(w: &World, text: &str) -> String {
         .unwrap_or_else(|| panic!("no message carried {text:?}: {log}"))
 }
 
-// A session that is opened again starts again from who Clio is.
+// A session that is opened again starts again from who Clio is: a new one has it in its system
+// prompt; a reopened one may keep the prompt it began with, so its message says it again.
 #[test]
 fn a_reopened_session_is_told_who_clio_is_again() {
     if can_run("identity_reopen", true).is_none() {
         return;
     }
-    let w = World::new(
+    let w = World::new_with(
         r#"[{"text":"primera respuesta","usage":[10,2]},{"text":"segunda respuesta","usage":[10,2]}]"#,
+        &["--log-body"],
     );
     let _vault = start_vault(&w, "jev-test-key-7171");
     first_turn(&w, &[], &decoy());
     reopen(&w, &[], &decoy());
-    for asked in ["primera pregunta", "segunda pregunta"] {
-        let said = told_with(&w, asked);
-        let at = said
-            .find(IDENTITY_HEADING)
-            .unwrap_or_else(|| panic!("{said}"));
-        assert!(
-            said[at..].contains("] You are Clio, the personal assistant"),
-            "{said}"
-        );
-    }
+    assert!(first_system(&w).contains(&shipped_identity()));
+    let first = told_with(&w, "primera pregunta");
+    assert!(!first.contains(IDENTITY_HEADING), "{first}");
+    let again = told_with(&w, "segunda pregunta");
+    let at = again
+        .find(IDENTITY_HEADING)
+        .unwrap_or_else(|| panic!("{again}"));
+    assert!(
+        again[at..].contains(&format!("] {}", clio_brain::primordial::PRIMORDIAL[0].1)),
+        "{again}"
+    );
 }
 
 const PRESENTATION: &str = "This is your first conversation with this person";
@@ -2047,7 +2110,10 @@ fn clio_introduces_herself_the_first_time() {
     if can_run("present", true).is_none() {
         return;
     }
-    let w = World::new(r#"[{"text":"Hola, soy Clio. ¿Cómo te llamas?","usage":[10,2]}]"#);
+    let w = World::new_with(
+        r#"[{"text":"Hola, soy Clio. ¿Cómo te llamas?","usage":[10,2]}]"#,
+        &["--log-body"],
+    );
     let _vault = start_vault(&w, "jev-test-key-7272");
     let v = w.pty_with(
         "present",
@@ -2060,7 +2126,8 @@ fn clio_introduces_herself_the_first_time() {
     assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
     let said = what_the_model_was_told(&w);
     assert!(said.contains(PRESENTATION), "{said}");
-    assert!(said.contains(IDENTITY_HEADING), "{said}");
+    // The identity she introduces herself with leads the system prompt.
+    assert!(first_system(&w).contains(&shipped_identity()));
     assert_eq!(
         clio_brain::pi::envelope::strip(&said),
         "hola",
@@ -2126,15 +2193,15 @@ fn clio_run_on_a_new_machine_does_not_present() {
     if can_run("run_no_present", false).is_none() {
         return;
     }
-    let w = World::new(r#"[{"text":"listo","usage":[10,2]}]"#);
+    let w = World::new_with(r#"[{"text":"listo","usage":[10,2]}]"#, &["--log-body"]);
     let _vault = start_vault(&w, "jev-test-key-7474");
     let o = w
         .clio(&["run", "--harness", "pi", "haz algo"])
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(first_system(&w).contains(&shipped_identity()));
     let said = what_the_model_was_told(&w);
-    assert!(said.contains(IDENTITY_HEADING), "{said}");
     assert!(!said.contains(PRESENTATION), "{said}");
 }
 

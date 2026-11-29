@@ -2,7 +2,6 @@
 # other rule must have a test that runs, or `rule-coverage.sh` fails. One per line: the rule, two
 # spaces, the reason. The script fails if a reason is missing, if the rule now HAS a test (remove it
 # from here), or if no document defines it any more.
-S-09  CI job gate-invariants runs scripts/check-prompts.py, the secret scanner over the versioned prompts
 S-28  the nodes and the tailnet are not built yet (crates/clio-network is a placeholder)
 S-29  the nodes and the tailnet are not built yet (signed orders; crates/clio-network is a placeholder)
 S-30  the nodes and the tailnet are not built yet (the node daemon; crates/clio-network is a placeholder)

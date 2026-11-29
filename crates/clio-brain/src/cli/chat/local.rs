@@ -365,6 +365,22 @@ impl SessionSource for LocalSource {
                 subagents: self.presentation && !self.round,
             },
         )?;
+        // Clio's identity ships with her: written once, on a memory that has none, and a text of
+        // the first set renewed, before Pi starts, so the first session's prompt holds it. A
+        // memory that cannot be opened for writing now is left as it is (the next session tries
+        // again). A renewal is told at the next chat's opening (`RENEWED_NOTE`).
+        if let Ok(link) = MemoryLink::open_write(&d.data, &EmbedModel::none())
+            && clio_brain::primordial::seed(&link) == Ok(clio_brain::primordial::Seeded::Renewed)
+        {
+            let _ = crate::cli::write_private(&d.data.join(RENEWED_MARK), b"");
+        }
+        // The person's `identidad` and `reglas` lead a chat's or a run's system prompt (S-09),
+        // where the message's memories would have carried them: memory on, a vault to clean.
+        let blocks = if self.round || !cfg.jev.memory {
+            Vec::new()
+        } else {
+            jev::prompt_entries(d, project.as_deref())
+        };
         // 3. Pi
         let launch = Launch {
             guard: Some(ensure_guard(&install)?),
@@ -381,7 +397,8 @@ impl SessionSource for LocalSource {
             extra_env: if self.round {
                 round_guard_env(&paths, &toolhost)?
             } else {
-                let mut env = guard_env(&paths, &toolhost, host, self.presentation)?;
+                let clean: Vec<String> = blocks.iter().map(|(_, c)| c.clone()).collect();
+                let mut env = guard_env(&paths, &toolhost, host, self.presentation, &clean)?;
                 if self.presentation {
                     env.push((SUBAGENTS_ENV.into(), "1".into()));
                 }
@@ -402,11 +419,6 @@ impl SessionSource for LocalSource {
         // A conversation: the person answers the guard's questions (`ask_person`).
         pi.client.set_interactive(self.presentation);
         let history = pi.client.get_messages().map_err(text)?;
-        // Clio's identity ships with her: written once, on a memory that has none. A memory that
-        // cannot be opened for writing now is left as it is (the next session tries again).
-        if let Ok(link) = MemoryLink::open_write(&d.data, &EmbedModel::none()) {
-            let _ = clio_brain::primordial::seed(&link);
-        }
         // What goes in front of every message: the time, the memories, the tools (Jev optional).
         let entries = pi
             .client
@@ -425,6 +437,11 @@ impl SessionSource for LocalSource {
             cfg.ui.language.as_deref(),
         );
         pre.set_summaries(cfg.memory.session_summary);
+        // A new session's prompt holds the blocks: they are not sent again in the message. A
+        // reopened one may keep the prompt it began with (the Claude bridge does): as before.
+        if matches!(target, Target::New { .. }) {
+            pre.in_prompt(blocks.into_iter().map(|(t, _)| t).collect());
+        }
         // A session that was marked before (the service leaves the mark in the run folder) is
         // marked again in the new service: the mark does not go away by closing the chat.
         let taint_file = run_dir.join("toolhost/tainted.json");
@@ -448,6 +465,10 @@ impl SessionSource for LocalSource {
         // The person's notices go to a chat, never to `clio run` or a round, which would eat them.
         let mut round_news = Vec::new();
         if self.presentation {
+            // Clio's shipped entries were renewed since the last chat: said once.
+            if std::fs::remove_file(d.data.join(RENEWED_MARK)).is_ok() {
+                notes.push(clio_brain::primordial::RENEWED_NOTE.to_owned());
+            }
             // A service paused or asking for attention since the last chat (S-69): a quiet note.
             notes.extend(crate::cli::services::take_notices(d));
             // An MCP server turned off because its installed files changed (S-70).
@@ -2293,6 +2314,8 @@ impl Drop for ChatSession {
 /// What `open` says when another `clio` holds the conversation.
 pub const OPEN_ELSEWHERE: &str = "that conversation is open in another terminal";
 
+/// Left in the data folder when `seed` renewed Clio's shipped entries; the next chat says so.
+const RENEWED_MARK: &str = "identity-renewed";
 const CHANGED_SINCE_CLOSE: &str = "the session file is not as Clio left it when it closed: what it holds is treated as outside content";
 
 /// Where Clio writes how she left a session's file (size and SHA-256), in its run folder.
