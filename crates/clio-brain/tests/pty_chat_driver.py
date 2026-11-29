@@ -21,6 +21,8 @@ import sys
 import termios
 import time
 
+START = time.time()
+
 scenario = sys.argv[1]
 cfg = json.loads(sys.argv[2])
 ENTER, ESC, CTRL_D, CTRL_C, CTRL_S = b"\r", b"\x1b", b"\x04", b"\x03", b"\x13"
@@ -171,6 +173,30 @@ def open_drawer(fd):
     return wait_screen(fd, DRAWER, 15)
 
 
+def where(fd):
+    """Where the last `clio` started is, for a key that never showed: each thread's state and
+    what the kernel has it wait on, and whether the terminal still reads key by key (raw)."""
+    pid, threads = CHILDREN[-1], {}
+    try:
+        tasks, lflag = sorted(os.listdir(f"/proc/{pid}/task")), termios.tcgetattr(fd)[3]
+    except (OSError, termios.error) as e:
+        return {"seconds": round(time.time() - START, 1), "gone": str(e)}
+    for t in tasks:
+        try:
+            comm = open(f"/proc/{pid}/task/{t}/comm").read().strip()
+            state = open(f"/proc/{pid}/task/{t}/stat").read().rsplit(")", 1)[1].split()[0]
+            wchan = open(f"/proc/{pid}/task/{t}/wchan").read().strip()
+        except OSError:
+            continue
+        threads[f"{t} {comm}"] = f"{state} {wchan}"
+    return {
+        "seconds": round(time.time() - START, 1),
+        "threads": threads,
+        "icanon": bool(lflag & termios.ICANON),
+        "echo": bool(lflag & termios.ECHO),
+    }
+
+
 def ask(fd, text, answer, timeout=60):
     # Each key once the screen shows the ones before it (the TUI took them), and Enter only once
     # it shows them all: a key that is lost fails here, not later as a request without it.
@@ -178,6 +204,8 @@ def ask(fd, text, answer, timeout=60):
         os.write(fd, ch.encode())
         if not wait_screen(fd, text[: i + 1], 10):
             print(f"typed {text[: i + 1]!r} but the screen never showed it", file=sys.stderr)
+            # In the verdict too, which a failing test prints (its stderr it does not).
+            out["unshown"] = {"typed": text[: i + 1], "screen": screen(), "clio": where(fd)}
             return False
     send(fd, ENTER)
     return wait_screen(fd, answer, timeout) and idle(fd)
