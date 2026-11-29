@@ -125,7 +125,7 @@ export const USE_WHEN: Record<(typeof TOOL_NAMES)[number], string> = {
 	memory_pin: "pin a memory to keep it always in mind",
 	memory_block: "read whole what the person set: who Clio is, how she works, who the person is or what she watches",
 	memory_block_edit: "change, because the person asks for it here, who Clio is, how she works, what she knows about the person or what she watches",
-	ask_person: "ask the person one question with a few answers to pick from, when the doubt is real",
+	ask_person: "ask the person up to 3 questions with a few answers to pick from, when a doubt changes the work",
 	request_secret: "ask the person to put a token or key the task needs into the vault, bound to where it may be sent",
 	todo_write: "keep a short checklist of the steps of a longer job, shown to the person",
 	skill_write: "create or improve a skill: written instructions, with a check that can be run, for a kind of task that comes back",
@@ -596,70 +596,101 @@ export default function clioGuard(pi: ExtensionAPI) {
 		["name", "action"],
 	);
 
-	// One question to the person, through Pi's own dialogs (`select`, then `input` for "Other…"):
-	// in the chat it is a box the person answers; anywhere else nobody is there and it says so at
-	// once. The answer is the chosen label or the typed text, nothing else.
+	// Up to 3 questions to the person, in order, through Pi's own dialogs (`select`, then `input` for
+	// "Other…"), under one deadline: in the chat each is a box the person answers; anywhere else
+	// nobody is there and it says so at once. The answer is the chosen label or the typed text,
+	// nothing else; with several questions, one numbered line each.
+	const QUESTION = {
+		question: { type: "string", minLength: 1, maxLength: 300, description: "The question, one or two short sentences." },
+		options: {
+			type: "array",
+			minItems: 2,
+			maxItems: 4,
+			description: "2 to 4 answers; the first is the one you recommend. Do not add an 'Other' option: the person can always type their own.",
+			items: {
+				type: "object",
+				properties: {
+					label: { type: "string", minLength: 1, maxLength: 60, description: "The answer, a few words." },
+					description: { type: "string", maxLength: 120, description: "What it means or implies, one line (optional)." },
+				},
+				required: ["label"],
+				additionalProperties: false,
+			},
+		},
+	};
 	register({
 		name: "ask_person",
 		label: "ask_person",
 		description:
-			"Ask the person one question with 2 to 4 short answers to pick from (put the one you recommend first); they can always type something else instead. Only when the doubt is real and the answer changes what you do next. Never to ask for a secret.",
-		promptSnippet: "Ask the person one question with 2 to 4 answers to pick from (the first is the one you recommend).",
+			"Ask the person up to 3 questions in one box, each with 2 to 4 short answers to pick from (put the one you recommend first); they can always type something else instead. Give one `question` with its `options`, or several in `questions`. At the start of a complex task for the doubts that change the work, or later for one that stops it; never for what your tools can find. Never to ask for a secret.",
+		promptSnippet: "Ask the person up to 3 questions, each with 2 to 4 answers to pick from (the first is the one you recommend).",
 		promptGuidelines: [
-			"ask_person: only when the doubt is real and the answer changes what you do next; one question at a time; never for a secret (a key, a token, a password). The answer is the person's own words. If nobody answers, decide yourself and say what you assumed.",
+			"ask_person: never for a simple task; at the start of a complex or unclear one, ask together in one call (at most 3, the most important first) the doubts whose answers change the work and your tools cannot find; later, only a doubt that stops the work; never for a secret (a key, a token, a password). The answer is the person's own words. If nobody answers, decide yourself and say what you assumed.",
 		],
 		parameters: {
 			type: "object",
 			properties: {
-				question: { type: "string", minLength: 1, maxLength: 300, description: "The question, one or two short sentences." },
-				options: {
+				...QUESTION,
+				// No `maxItems`: a fourth question gets the words below, not the schema's.
+				questions: {
 					type: "array",
-					minItems: 2,
-					maxItems: 4,
-					description: "2 to 4 answers; the first is the one you recommend. Do not add an 'Other' option: the person can always type their own.",
-					items: {
-						type: "object",
-						properties: {
-							label: { type: "string", minLength: 1, maxLength: 60, description: "The answer, a few words." },
-							description: { type: "string", maxLength: 120, description: "What it means or implies, one line (optional)." },
-						},
-						required: ["label"],
-						additionalProperties: false,
-					},
+					minItems: 1,
+					description: "1 to 3 questions, asked in this order, instead of `question` and `options`.",
+					items: { type: "object", properties: QUESTION, required: ["question", "options"], additionalProperties: false },
 				},
 			},
-			required: ["question", "options"],
 			additionalProperties: false,
 		},
 		// biome-ignore lint/suspicious/noExplicitAny: Pi's tool context
 		execute: async (_id: string, params: any, signal: AbortSignal | undefined, _onUpdate: any, ctx: any) => {
 			const say = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
 			if (!PERSON || !ctx?.hasUI) return say(NOBODY);
-			const question = oneLine(params?.question, 300);
-			const options = (Array.isArray(params?.options) ? params.options : []).slice(0, 4).map((o: { label?: unknown; description?: unknown }) => ({
-				// The separator is ours: a label never carries it.
-				label: oneLine(o?.label, 60).replaceAll("—", "-"),
-				description: oneLine(o?.description, 120),
+			const asked: unknown[] = Array.isArray(params?.questions) ? params.questions : [params];
+			const qs = asked.slice(0, 4).map((q: any) => ({
+				question: oneLine(q?.question, 300),
+				options: (Array.isArray(q?.options) ? q.options : []).slice(0, 4).map((o: { label?: unknown; description?: unknown }) => ({
+					// The separator is ours: a label never carries it.
+					label: oneLine(o?.label, 60).replaceAll("—", "-"),
+					description: oneLine(o?.description, 120),
+				})),
 			}));
-			const labels = options.map((o: { label: string }) => o.label.toLowerCase());
-			if (!question || options.length < 2 || labels.some((l: string) => !l || l.startsWith("other")) || new Set(labels).size !== labels.length) {
-				throw new Error("ask_person needs a question and 2 to 4 different answers, none of them 'Other' (the person can always type their own)");
+			const bad = (q: { question: string; options: { label: string }[] }) => {
+				const labels = q.options.map((o) => o.label.toLowerCase());
+				return !q.question || q.options.length < 2 || labels.some((l) => !l || l.startsWith("other")) || new Set(labels).size !== labels.length;
+			};
+			if (qs.length < 1 || asked.length > 3 || (params?.questions !== undefined && params?.question !== undefined) || qs.some(bad)) {
+				throw new Error("ask_person takes 1 to 3 questions, each with 2 to 4 different answers, none of them 'Other' (the person can always type their own)");
 			}
-			const shown: string[] = options.map((o: { label: string; description: string }) => (o.description ? `${o.label}${SEP}${o.description}` : o.label));
 			const started = Date.now();
 			const left = () => ASK_TIMEOUT_MS - (Date.now() - started);
-			// Pi resolves a dialog with nothing both when the person dismisses it and when it times out.
-			const silent = () => say(left() <= 1000 ? NO_ANSWER : SKIPPED);
-			const picked = await ctx.ui.select(question, [...shown, OTHER], { timeout: ASK_TIMEOUT_MS, signal });
-			if (picked === undefined) return silent();
-			if (picked === OTHER) {
-				const typed = await ctx.ui.input(question, "Type your answer", { timeout: Math.max(left(), 1), signal });
-				const t = typeof typed === "string" ? typed.trim().slice(0, 2000) : "";
-				return t ? say(t) : silent();
+			// One question: its answer, or undefined when nothing came (the person dismissed it or the
+			// deadline passed: Pi resolves a dialog with nothing in both cases).
+			const one = async (title: string, q: (typeof qs)[number]) => {
+				const shown: string[] = q.options.map((o: { label: string; description: string }) => (o.description ? `${o.label}${SEP}${o.description}` : o.label));
+				const picked = await ctx.ui.select(title, [...shown, OTHER], { timeout: Math.max(left(), 1), signal });
+				if (picked === undefined) return undefined;
+				if (picked === OTHER) {
+					const typed = await ctx.ui.input(title, "Type your answer", { timeout: Math.max(left(), 1), signal });
+					const t = typeof typed === "string" ? typed.trim().slice(0, 2000) : "";
+					return t || undefined;
+				}
+				const i = shown.indexOf(picked);
+				if (i < 0) throw new Error("the answer is not one of the options");
+				return q.options[i].label;
+			};
+			const late = () => left() <= 1000;
+			if (qs.length === 1) {
+				const a = await one(qs[0].question, qs[0]);
+				return say(a ?? (late() ? NO_ANSWER : SKIPPED));
 			}
-			const i = shown.indexOf(picked);
-			if (i < 0) throw new Error("the answer is not one of the options");
-			return say(options[i].label);
+			const lines: string[] = [];
+			let answered = false;
+			for (const [i, q] of qs.entries()) {
+				const a = late() ? undefined : await one(`(${i + 1} of ${qs.length}) ${q.question}`, q);
+				answered ||= a !== undefined;
+				lines.push(`${i + 1}. ${a === undefined ? (late() ? "(no answer)" : "(skipped)") : oneLine(a, 2000)}`);
+			}
+			return say(answered ? lines.join("\n") : NO_ANSWER);
 		},
 	});
 
@@ -697,10 +728,10 @@ export default function clioGuard(pi: ExtensionAPI) {
 		name: "skill_write",
 		label: "skill_write",
 		description:
-			"Create a skill, or a new version of one (same name = update): instructions in SKILL.md for a kind of task, optional files (scripts, references) and a check that can be run. It is not registered at once: Clio's judge reads it, a reviewer runs the check in the background, and the result comes by itself with a later message. Before creating one, look at the skills you have: extend the one that already covers the task instead of writing a near-duplicate.",
+			"Create a skill, or a new version of one (same name = update): instructions in SKILL.md for a kind of task, optional files (scripts, references) and a check that can be run. It is not registered at once: Clio's judge reads it, a reviewer runs the check in the background, and the result comes by itself with a later message; it loads from the next session, so meanwhile finish the task with the steps you wrote. Before creating one, look at the skills you have: extend the one that already covers the task instead of writing a near-duplicate.",
 		promptSnippet: "Create or update a skill (reviewed before it is registered).",
 		promptGuidelines: [
-			"skill_write: when the person asks for a skill, or the same kind of request keeps coming back; always with a check in `verify` that can be run; never a secret in it. Never write the skills folder another way.",
+			"skill_write: when the person asks, when a kind of task will come back, or when a task needs steps or a script worth keeping; always with a check in `verify` that can be run; never a secret in it. Meanwhile finish the task with the steps you wrote. Never write the skills folder another way.",
 		],
 		parameters: {
 			type: "object",
@@ -761,10 +792,10 @@ export default function clioGuard(pi: ExtensionAPI) {
 		name: "todo_write",
 		label: "todo_write",
 		description:
-			"Write your checklist for a job of 3 or more steps; the person sees it. Each call replaces the whole list. Keep exactly one item in_progress and mark items done as you finish them.",
+			"Write your checklist for a job of 3 or more steps; the person sees it. Each call replaces the whole list. Keep exactly one item in_progress and mark items done as you finish them. Keep it until every item is done: an open item means the task is not done.",
 		promptSnippet: "Keep a checklist of a longer job's steps (each call replaces the whole list).",
 		promptGuidelines: [
-			"todo_write: for jobs of 3 or more steps; exactly one item in_progress at a time; mark each item done as soon as it is, not all at the end.",
+			"todo_write: for jobs of 3 or more steps; exactly one item in_progress at a time; mark each item done as soon as it is, not all at the end; keep it until every item is done (an open item means the task is not done).",
 		],
 		parameters: {
 			type: "object",
@@ -842,7 +873,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 				"Propose a service, or a new version of one (same name = update): a program that runs by itself on a schedule (every N minutes, hours or days; daily at a time), with no model, as the person, the machine read-only except its state folder ($CLIO_STATE_DIR) and the paths in `writes`, nothing of the home visible but its own folder and the paths in `reads`, and the network only to the hosts in `network`. Exit 0 when all is well, 10 when the person should look, anything else on a failure. It is never registered without a review: Clio's judge reads it, a reviewer runs `verify`, and then it waits for the person's approval, unless their bypass answers it (a permission window never does). The result comes by itself with a later message. Read the service-creator skill first.",
 			promptSnippet: "Propose a scheduled program (the person approves it).",
 			promptGuidelines: [
-				"service_write: only when the person wants something done again and again on a schedule; read the service-creator skill first; never a secret in it (declare it in `secrets`). Running, turning on or off, going back or removing one is `service_manage`.",
+				"service_write: when the person wants something done again and again on a schedule, or when you see that a check they rely on should run by itself (say why); read the service-creator skill first; never a secret in it (declare it in `secrets`). Running, turning on or off, going back or removing one is `service_manage`.",
 			],
 			parameters: {
 				type: "object",
@@ -936,7 +967,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 				"Propose an MCP server for the person to approve. Either a local npm package at an exact version, started with node and spoken to over its standard input and output: Clio fetches npm's facts and, once approved, installs it, lists its tools without network or secrets and turns it on. Or a remote server by its https address (url, with name and reason; header, bearer or key_in_url when it takes a fixed key): no code of it runs here, Clio's own bridge reaches it; once approved, Clio opens its sign-in or its key's box on the person's screen by herself and they approve it in their browser or type the key there (never you: you never ask for, see or pass on an address to open, a token or a key, and never tell the person to run a command for it), and Clio lists its tools. No uvx, Docker or other command. It waits for the person's approval, unless their bypass answers it (a permission window never does); read-only tools then run, the others need permission. Read the mcp-installer skill first.",
 			promptSnippet: "Propose an MCP server from npm, or a remote one by its address (the person approves).",
 			promptGuidelines: [
-				"mcp_propose: only when the person wants a server; read the mcp-installer skill first; an npm package at an exact version, only the hosts it needs, each secret bound to one host; or a remote server by its https url (header, bearer or key_in_url for a fixed key, never the key itself). The person approves it (never a permission window); Clio adds it, never you, and opens a remote server's sign-in or key's box on the person's screen herself: you never see an address, a token or a key, and never tell the person to run a command for it.",
+				"mcp_propose: when the person asks for one or when the task needs what only a server gives (Clio's catalog first); read the mcp-installer skill first; an npm package at an exact version, only the hosts it needs, each secret bound to one host; or a remote server by its https url (header, bearer or key_in_url for a fixed key, never the key itself). The person approves it (never a permission window); Clio adds it, never you, and opens a remote server's sign-in or key's box on the person's screen herself: you never see an address, a token or a key, and never tell the person to run a command for it.",
 			],
 			parameters: {
 				type: "object",

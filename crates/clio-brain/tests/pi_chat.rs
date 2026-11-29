@@ -1027,7 +1027,7 @@ fn a_round_looks_tells_once_and_changes_nothing() {
     assert!(
         messages(&body)[0]["content"]
             .to_string()
-            .contains("You act on the person's real machine")
+            .contains("You work on their real machine")
     );
     // Once: the next chat does not get them again.
     chat("¿algo más?", "nothing new");
@@ -2899,4 +2899,45 @@ fn installing_or_removing_a_server_leaves_the_prompt_prefix_as_it_was() {
     );
     assert_eq!(on, before, "a server on changes nothing in the prefix");
     assert_eq!(after, before, "removing it changes nothing either");
+}
+
+// The work rules reach the model whole: nothing in the host chat's system text (the prompt and the
+// tools' guidelines) tells it to ask one question at a time, to propose a server or a service only
+// when the person asks or wants it, or to write a skill only when a request keeps coming back.
+#[test]
+fn the_model_is_never_told_to_ask_one_at_a_time_or_only_when_asked() {
+    if can_run("never_told", true).is_none() {
+        return;
+    }
+    let w = World::new_with(r#"[{"text":"uno"}]"#, &["--log-body"]);
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let v = w.pty_with(
+        "one_turn",
+        json!({"ask": "primera pregunta", "answer": "uno"}),
+        &[],
+        &decoy(),
+    );
+    ok(&v, &["opened", "answered"]);
+    let b = body_with(&w._provider, "primera pregunta");
+    let mut system = b["messages"][0].to_string();
+    assert!(system.contains("Ask nothing for a simple task"), "{system}");
+    // The list of skills is each skill's own description (pinned by `cli::skills`), not a rule.
+    if let (Some(a), Some(z)) = (
+        system.find("<available_skills>"),
+        system.find("</available_skills>"),
+    ) {
+        system.replace_range(a..z, "");
+    }
+    for never in [
+        "one question at a time",
+        "only when the person asks for one",
+        "only when the person wants something done",
+        "keeps coming back",
+    ] {
+        assert!(!system.contains(never), "{never}: {system}");
+    }
 }

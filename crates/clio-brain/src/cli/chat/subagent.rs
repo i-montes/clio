@@ -4,7 +4,7 @@
 //! start, takes the call's arguments from the tool host (what the tool host received, so a call
 //! Pi refused runs nothing), checks them against `subagent.*`, and runs the children: each one a
 //! second agent (`review::second_agent`) in `<run>/subagents/<n>`, with its own Pi, tool host,
-//! prompt (`clio-subagent@1`) and caps, the session's marks and day budget. Readers run up to
+//! prompt (`clio-subagent@2`) and caps, the session's marks and day budget. Readers run up to
 //! `subagent.max_parallel` at once; a writer is alone in its call. The reports go back to the tool
 //! host, which marks the session, judges and wraps them before the model gets them.
 //!
