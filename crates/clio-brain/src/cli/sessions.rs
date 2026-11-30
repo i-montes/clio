@@ -261,8 +261,9 @@ fn hold_lock(lock: &Path) -> Res<Option<File>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(io_err(lock, &e)),
     };
-    rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-        .map_err(|_| OPEN_ELSEWHERE.to_owned())?;
+    if !crate::cli::lock_now(&f) {
+        return Err(OPEN_ELSEWHERE.to_owned());
+    }
     Ok(Some(f))
 }
 
