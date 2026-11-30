@@ -1478,6 +1478,12 @@ pub(crate) mod tests {
         assert!(s.ctime >= since * 1_000_000);
     }
 
+    /// A FIFO at `path`, with the system's `mkfifo` (rustix has no `mkfifoat` on macOS).
+    fn fifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.unwrap().success(), "mkfifo {}", path.display());
+    }
+
     // S-75: a FIFO planted at a listed program's place is not it, at once; a file of another
     // size is not read to learn that; a file larger than any client is not offered.
     #[test]
@@ -1487,7 +1493,7 @@ pub(crate) mod tests {
         exe(&bin.join("gh"), "echo home gh");
         let p = pin("gh", &bin.join("gh"));
         fs::remove_file(bin.join("gh")).unwrap();
-        rustix::fs::mkfifoat(rustix::fs::CWD, bin.join("gh"), rustix::fs::Mode::RWXU).unwrap();
+        fifo(&bin.join("gh"));
         let q = p.clone();
         assert!(!soon(move || unchanged(&q)));
 
@@ -1550,12 +1556,7 @@ pub(crate) mod tests {
         assert_eq!(p.sha256, hex(&fs::read(&gh).unwrap()));
         std::os::unix::fs::symlink(&gh, t.path().join("link")).unwrap();
         assert_eq!(super::pin("gh", &t.path().join("link"), 7), None);
-        rustix::fs::mkfifoat(
-            rustix::fs::CWD,
-            t.path().join("fifo"),
-            rustix::fs::Mode::RWXU,
-        )
-        .unwrap();
+        fifo(&t.path().join("fifo"));
         let fifo = t.path().join("fifo");
         assert_eq!(soon(move || super::pin("gh", &fifo, 7)), None);
         let big = t.path().join("big");
