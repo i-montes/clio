@@ -21,10 +21,10 @@ Lo que pidió, en sus palabras:
   la medida de Iván queda dentro de Clio (ni siquiera un script que revise sus sitios).
 - **Temis** es el juez de si un texto es una inyección y de lo que va a memoria.
 - El **baúl** lo abre la persona; por ahora se queda así.
-- Avisa por **Telegram**.
+- ~~Avisa por **Telegram**.~~ Quitado el 2026-11-28: no se usará Telegram. Los avisos esperan al siguiente chat.
 - La identidad vive **en la memoria** (clio-memory), no en un `SOUL.md`. Todos los agentes de la
   persona adoptan la personalidad de Clio, y la persona la cambia cuando quiera, hablando.
-- Una skill que Clio crea queda **activa de inmediato**, avisa por Telegram y **se puede deshacer**.
+- Una skill que Clio crea queda **activa de inmediato**, avisa y **se puede deshacer**.
 - **Total libertad en el servidor:** la consola es libre, puede usar `sudo`, y todo queda registrado.
 - **Pocas preguntas, y ninguna detiene el trabajo:** si Iván no mira el teléfono, Clio sigue.
 
@@ -33,17 +33,17 @@ Lo que pidió, en sus palabras:
 1. **Presentación.** La primera vez Clio se presenta, pregunta y deja en la memoria los recuerdos
    primordiales.
 2. **Manos reales.** Las herramientas de Clio actúan sobre el servidor de verdad, con red.
-3. **Telegram.** Avisos, aprobaciones de sí o no, y deshacer.
+3. ~~**Telegram.**~~ Quitado el 2026-11-28: no se usará.
 4. **La ronda.** Clio se despierta sola, revisa lo que vigila, calla si no hay nada y no repite.
 5. **Skills y herramientas propias.** Clio las escribe cuando algo se repite.
 6. **Conexiones.** GitHub, correo y Notion, cada una como skill con su llave en el baúl.
 7. **Código.** Los cambios de código salen como PR.
 
-Con 1 a 4 ya existe un agente que se despierta solo y avisa.
+Con 1, 2 y 4 ya existe un agente que se despierta solo y avisa.
 
 ## No objetivos (de este diseño)
 
-- Conversar con Clio por Telegram más allá de sí, no y deshacer.
+- Telegram, ni para avisos ni para aprobaciones (quitado el 2026-11-28).
 - Que el baúl se abra solo tras un reinicio.
 - Las políticas permanentes y la confianza ganada de la fase 5 de la lista maestra: aquí hay reglas
   fijas y simples; las políticas vendrán después sobre esto.
@@ -57,7 +57,7 @@ Con 1 a 4 ya existe un agente que se despierta solo y avisa.
 - Que un texto ajeno (un correo, un PR, una página) logre que Clio cree una skill, cambie su
   identidad o actúe hacia afuera.
 - Que Clio moleste: avisos repetidos o sin importancia.
-- Que una llave llegue al modelo, a un registro o a Telegram.
+- Que una llave llegue al modelo o a un registro.
 - Que algo hecho en el servidor no quede registrado.
 - Que Clio se quede esperando una respuesta, o que pregunte tanto que deje de ser autónoma.
 
@@ -167,8 +167,8 @@ Reglas, fijas y pocas (las decide una lista, no el modelo):
   (por defecto los registros de los servicios y las carpetas de subidas; la persona la ajusta).
 - **Aprobar sin nadie en la terminal.** La acción que necesita visto bueno se aparta, con todo lo
   necesario para ejecutarla tal cual, y la tarea sigue con lo demás y termina con un informe de lo
-  hecho y lo apartado. Un «sí» por Telegram dentro de las 24 horas la ejecuta; pasado ese tiempo
-  vence, y un «sí» tardío no hace nada salvo avisar que venció. En una sesión de terminal pregunta
+  hecho y lo apartado. Un «sí» en el siguiente chat dentro de las 24 horas la ejecuta; pasado ese
+  tiempo vence, y un «sí» tardío no hace nada salvo avisar que venció. En una sesión de terminal pregunta
   ahí mismo.
 
 Código: en un repositorio Clio trabaja en una rama y entrega un PR; nunca empuja a la rama
@@ -186,14 +186,10 @@ De paso: las copias de trabajo viejas se borran solas (más de 14 días y sin ca
 - **Para otras personas es opcional.** Cada quien pone su dirección y su llave. Sin Temis mandan las
   reglas fijas, como hoy sin Jev.
 
-### 3. Telegram
+### 3. Telegram (quitada)
 
-- **Conectar:** el token del bot va al baúl, autorizado solo hacia `api.telegram.org`. Se empareja
-  un chat con un código, y Clio solo atiende ese chat.
-- **Sale:** avisos y preguntas de sí o no. Todo texto pasa antes por el limpiador de llaves.
-- **Entra, solo del chat emparejado:** «sí», «no» y «deshacer». Lo demás se ignora en esta versión.
-- **Un servicio pequeño** siempre encendido escucha las respuestas; sin él las aprobaciones no
-  llegarían a tiempo.
+Iván decidió el 2026-11-28 que no se usará Telegram. Los avisos y lo que espera visto bueno
+se muestran la próxima vez que se abre un chat.
 
 ### 4. La ronda
 
@@ -218,7 +214,7 @@ De paso: las copias de trabajo viejas se borran solas (más de 14 días y sin ca
   cambios para poder deshacer.
 - **Cuándo la crea:** cuando la persona lo pide, o cuando Clio nota que el mismo tipo de orden se
   repite.
-- **Qué pasa al crearla:** queda activa sin pedir permiso; Clio avisa por Telegram qué hace y qué
+- **Qué pasa al crearla:** queda activa sin pedir permiso; Clio avisa en el siguiente chat qué hace y qué
   conexiones usa; «deshacer» la quita. Pi carga las skills al arrancar (Clio le pasa cada carpeta
   con `--skill`; con `--no-skills` solo se apaga la búsqueda automática), así que una skill nueva
   sirve desde la siguiente tarea o ronda, no en medio de la que la creó.
@@ -242,7 +238,7 @@ De paso: las copias de trabajo viejas se borran solas (más de 14 días y sin ca
 
 1. Recuerdos primordiales y presentación.
 2. Manos reales.
-3. Telegram.
+3. ~~Telegram.~~ Quitado.
 4. La ronda.
 5. Skills y herramientas propias.
 6. Conexiones.
@@ -258,8 +254,6 @@ plan lleva las decisiones.
   devolver; algo de la lista corta no se ejecuta sin visto bueno y la tarea sigue sin esperar;
   pasado el tope de preguntas no se pregunta más ese día; una llave nunca aparece en el entorno
   del agente.
-- **Telegram:** un chat no emparejado se ignora; una llave en un aviso sale tapada; un «sí» tardío
-  sobre una pregunta vencida no ejecuta nada.
 - **Ronda:** sin novedades no envía nada; lo mismo dos veces avisa una; lee toda la lista.
 - **Skills:** crearla avisa y deshacerla la quita; en sesión marcada espera; una que usa una
   conexión no dada se rechaza.
@@ -273,7 +267,7 @@ plan lleva las decisiones.
   Iván no las objetó).
 
 - La excepción de la sesión marcada para las skills.
-- Telegram, en esta versión, solo entiende sí, no y deshacer.
+- Sin Telegram (decidido por Iván el 2026-11-28).
 - Los seis recuerdos primordiales.
 - Qué pregunta lo decide una lista fija, no el modelo.
 - Tres rondas al día por defecto.

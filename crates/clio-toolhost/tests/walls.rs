@@ -152,6 +152,32 @@ fn p(path: &Path) -> String {
 }
 
 /// `exec` only where the launcher passed its self-test.
+/// `gh` where a line that opens a store finds it: the system's folders only (S-75: such a line
+/// runs with no login file and no `PATH` of the person's). One installed in the home (mise, a
+/// download) is not found there, and the steps that need it say so and are left out.
+fn system_gh() -> bool {
+    let found = [
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    ]
+    .iter()
+    .any(|d| Path::new(d).join("gh").is_file());
+    if !found {
+        assert!(
+            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+            "CLIO_REQUIRE_JAIL is set and gh is not installed for the whole machine"
+        );
+        eprintln!(
+            "SKIPPED (gh is not in the system's folders, the steps that run it were not tested)"
+        );
+    }
+    found
+}
+
 fn jailed(h: &ToolHost) -> bool {
     match h.exec_available() {
         Ok(()) => true,
@@ -342,22 +368,24 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
     if !jailed(&h) {
         return;
     }
-    let r = exec(&h, "cd ~ && gh auth status");
-    assert!(r.content.contains("decoyuser"), "{r:?}");
-    assert!(
-        !r.content.contains("oauth_token"),
-        "a login file ran with the store open: {r:?}"
-    );
-    assert_eq!(r.decision.outcome, "allow", "{r:?}");
-    // The same, in a script or past a pipe: closed.
-    std::fs::write(w.home.join("g.sh"), "gh auth status\n").unwrap();
-    for c in [
-        "bash g.sh",
-        "gh auth status | cat",
-        "gh auth status && echo x",
-    ] {
-        let r = exec(&h, c);
-        assert!(!r.content.contains("decoyuser"), "{c}: {r:?}");
+    if system_gh() {
+        let r = exec(&h, "cd ~ && gh auth status");
+        assert!(r.content.contains("decoyuser"), "{r:?}");
+        assert!(
+            !r.content.contains("oauth_token"),
+            "a login file ran with the store open: {r:?}"
+        );
+        assert_eq!(r.decision.outcome, "allow", "{r:?}");
+        // The same, in a script or past a pipe: closed.
+        std::fs::write(w.home.join("g.sh"), "gh auth status\n").unwrap();
+        for c in [
+            "bash g.sh",
+            "gh auth status | cat",
+            "gh auth status && echo x",
+        ] {
+            let r = exec(&h, c);
+            assert!(!r.content.contains("decoyuser"), "{c}: {r:?}");
+        }
     }
     // git's own config: through `git config`, not through anything else.
     let r = exec(&h, "git config --global core.editor vi");
@@ -392,7 +420,7 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
 fn a_failure_behind_a_closed_store_says_what_to_do() {
     let Some(w) = world() else { return };
     let h = host(&w);
-    if !jailed(&h) {
+    if !jailed(&h) || !system_gh() {
         return;
     }
     std::fs::write(w.home.join("gh.sh"), "gh auth status\n").unwrap();
