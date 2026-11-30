@@ -407,9 +407,9 @@ impl ToolHost {
     }
 
     pub(crate) fn is_suspect(&self, session: &str) -> bool {
-        lock(&self.sessions)
-            .get(session)
-            .is_some_and(|t| t.sources.contains(&"suspect"))
+        lock(&self.sessions).get(session).is_some_and(|t| {
+            t.sources.contains(&"suspect") || t.sources.contains(&crate::late::LATE)
+        })
     }
 
     /// For `filter`: when this result is one a call left to judge, asks the judge about the texts
@@ -527,7 +527,8 @@ impl ToolHost {
             // A chat reads it, marked as data; from now on its items ask the person, whatever
             // bypass or a window would answer (S-72). Said once.
             TextVerdict::NoJudge | TextVerdict::NoAnswer => {
-                self.mark(&req.session, UNJUDGED);
+                // Kept, so the judge's reading goes on after the door (`late`).
+                self.mark_unjudged(&req.session, w, text);
                 let first = {
                     let mut s = lock(&self.sessions);
                     let t = s.entry(req.session.clone()).or_default();
@@ -612,6 +613,8 @@ impl ToolHost {
             return;
         }
         self.mark(&req.session, "suspect");
+        // Its cause, for the person's box: a list's flag on a file Clio read, not a text withheld.
+        self.mark(&req.session, crate::late::CONCEALS);
         if let Some(h) = &self.host
             && let Err(e) = h.log(
                 &req.session,

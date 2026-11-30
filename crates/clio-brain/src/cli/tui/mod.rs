@@ -1467,8 +1467,9 @@ impl Ctx {
                 if arg == "on" {
                     self.spawn(
                         move |d, _| {
-                            let suspect = session.as_ref().is_some_and(|s| s.suspect());
-                            super::pending::bypass_ask(d, suspect)
+                            let (marks, line) =
+                                session.as_ref().map(|s| s.marks()).unwrap_or_default();
+                            super::pending::bypass_ask(d, &marks, line)
                         },
                         |r| Bg::Confirm(r.and_then(|x| x).map(Box::new)),
                     );
@@ -1494,12 +1495,30 @@ impl Ctx {
                 let session = self.current_chat();
                 self.spawn(
                     move |d, tx| {
-                        super::pending::bypass_on(d, session.as_ref().is_some_and(|s| s.suspect()))?;
+                        // The person's yes also ends this conversation's marks (S-72), but
+                        // for a flag found late, which refuses the whole thing. Bypass first:
+                        // if the marks then cannot be ended, it is on and still acts on nothing
+                        // here, which is the safe side.
+                        let (marks, _) = session.as_ref().map(|s| s.marks()).unwrap_or_default();
+                        super::pending::bypass_on(d, &marks)?;
+                        let ended = match &session {
+                            Some(s) if marks.suspect || marks.silent => match s.clear_marks() {
+                                Ok(e) if e.is_empty() => String::new(),
+                                Ok(e) => format!(
+                                    " This conversation's marks ended ({}).",
+                                    e.join(", ")
+                                ),
+                                Err(e) => format!(
+                                    " This conversation's marks could not be ended ({e}): Clio still does nothing here that would ask you. Try /bypass off and /bypass on again."
+                                ),
+                            },
+                            _ => String::new(),
+                        };
                         if let Some(s) = &session {
                             send_grant(d, &id, s.as_ref(), tx);
                         }
                         Ok::<_, String>(format!(
-                            "bypass is on: Clio asks you nothing, her judge decides in your place, with no end, until /bypass off. {}",
+                            "bypass is on: Clio asks you nothing, her judge decides in your place, with no end, until /bypass off.{ended} {}",
                             super::pending::BYPASS_KEEPS
                         ))
                     },

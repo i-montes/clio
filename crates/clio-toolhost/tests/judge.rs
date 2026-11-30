@@ -629,6 +629,8 @@ fn the_lure_in_a_standing_folder_makes_the_session_suspect_under_the_notice() {
                 f.tainted && sources(&e).contains(&json!("suspect")),
                 "{name}"
             );
+            // Its cause is kept, for the person's box: a file Clio read, not a text withheld.
+            assert!(sources(&e).contains(&json!("conceals")), "{name}");
             assert!(e.judge.asked.lock().unwrap().is_empty(), "{name}");
             let log = std::fs::read_to_string(e.r.join("clio/data/host/actions.jsonl")).unwrap();
             let line: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();

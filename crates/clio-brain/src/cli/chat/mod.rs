@@ -203,6 +203,16 @@ pub trait Session: Send + Sync {
     fn suspect(&self) -> bool {
         false
     }
+    /// The conversation's marks as its run folder holds them, and the line the `/bypass on` box
+    /// says first when there are any.
+    fn marks(&self) -> (crate::cli::pending::Marks, Option<String>) {
+        (crate::cli::pending::Marks::default(), None)
+    }
+    /// The person's yes in the `/bypass on` box ends this conversation's marks (the tool host's
+    /// `clear_marks`, asked with the brain's token): which ended.
+    fn clear_marks(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
     /// One of Pi's commands (`set_model`, `compact`...) for the chat's slash commands, sent only
     /// while no turn runs; Pi's `data`, or why not.
     fn command(&self, kind: &str, _fields: Value) -> Result<Value, String> {

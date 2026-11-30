@@ -30,6 +30,7 @@ pub mod grant;
 pub mod host;
 mod jobs;
 mod judge;
+mod late;
 pub mod locks;
 pub mod manage;
 pub mod mcp;
@@ -64,6 +65,7 @@ use sha2::{Digest, Sha256};
 
 pub use host::HostCfg;
 pub use judge::{AGENT_CONCEALS, AGENT_NOTICE, REFUSING, SUSPECT_REASON, UNJUDGED, verdict};
+pub use late::{CONCEALS, LATE};
 pub use memory::{
     BLOCK_NAMES, BLOCK_TAINTED, BlockEdit, CATEGORIES, Found, Judging, MemoryItem, MemoryPort,
     NOT_WORTH_REMEMBERING, Near, Origin, ProposalDraft, ProposalKind, Proposed, Saved, TextVerdict,
@@ -330,6 +332,8 @@ pub struct ToolHost {
     to_judge: Mutex<HashMap<String, judge::ToJudge>>,
     /// The service is stopping: a running command is stopped, and nothing new runs.
     stopping: std::sync::atomic::AtomicBool,
+    /// What the judge did not answer for at the door, and the reader that reads it later.
+    late: late::Late,
     /// Host mode: the commands that run in the background.
     jobs: jobs::Jobs,
     /// The working folder as configured (copy mode: what relative paths are under).
@@ -536,6 +540,7 @@ impl ToolHost {
             archive_get: cfg.archive_get,
             to_judge: Mutex::new(HashMap::new()),
             stopping: std::sync::atomic::AtomicBool::new(false),
+            late: late::Late::default(),
             jobs: jobs::Jobs::default(),
             work: cfg.work,
             skills: cfg.skills,
@@ -550,6 +555,33 @@ impl ToolHost {
     }
 
     /// For tests: how long the memory has to answer (10 s by default).
+    /// The reader's pauses after a reading the judge did not answer (tests; 60 s and 300 s).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_late_pause(mut self, first: Duration, then: Duration) -> Self {
+        self.late.pause = (first, then);
+        self
+    }
+
+    /// How long an act waits for the reader (tests; 10 s).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_late_wait(mut self, d: Duration) -> Self {
+        self.late.wait = d;
+        self
+    }
+
+    /// The reader's passes over the kept texts, and the acts that waited for it (tests).
+    #[doc(hidden)]
+    pub fn late_passes(&self) -> u64 {
+        self.late.passes.load(Ordering::SeqCst)
+    }
+
+    #[doc(hidden)]
+    pub fn late_waits(&self) -> u64 {
+        self.late.waits.load(Ordering::SeqCst)
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn with_memory_timeout(mut self, d: Duration) -> Self {
@@ -601,6 +633,7 @@ impl ToolHost {
     /// this returns once it has; waits at most `grace`.
     pub fn stop(&self, grace: Duration) {
         self.stopping.store(true, Ordering::SeqCst);
+        self.late.ring();
         let until = std::time::Instant::now() + grace;
         while std::time::Instant::now() < until {
             if self.busy.try_lock().is_ok() {
@@ -730,7 +763,9 @@ impl ToolHost {
             self.run_dir.join("tainted.json"),
             self.run_dir.join("tainted.json.tmp"),
         );
-        // Another host on the same run (an approval) may have written it: its sources stay.
+        // Another host on the same run (an approval) may have written it: its sources stay. One
+        // writer at a time: a mark that ends (`late::unmark`) must not lose one being added.
+        let _held = late::taint_lock(&self.run_dir);
         let mut all: Vec<String> = std::fs::read_to_string(&path)
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -839,6 +874,8 @@ impl ToolHost {
         // may have no time limit), so the guard's filter and job_stop are answered meanwhile.
         match req.tool.as_str() {
             "filter" => return self.filter(&req, &map, tainted),
+            // The person's yes is not kept waiting behind a command that runs.
+            "clear_marks" => return self.clear_marks(&req, &map),
             "judge" => return self.judge_op(&req, &map),
             "jobs" => return self.job_op(&req, &map),
             "job_output" | "job_stop" if !closing() => return self.job_op(&req, &map),
@@ -1316,6 +1353,11 @@ impl ToolHost {
             if req.args.get("flagged").and_then(Value::as_bool) == Some(true) {
                 self.close_window_flagged();
             }
+        }
+        // A reopened conversation whose flag came late (`late`) stays so: only `/new` ends it.
+        if req.args.get("late").and_then(Value::as_bool) == Some(true) {
+            self.mark(&req.session, "suspect");
+            self.mark(&req.session, late::LATE);
         }
         Response {
             id: req.id.clone(),

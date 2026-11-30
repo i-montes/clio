@@ -265,6 +265,8 @@ pub fn run_with(
     // `ToolHost` over this folder while this service's commands run.
     crate::jobs::remove_outputs(&cfg.run_dir);
     let host = Arc::new(ToolHost::new(cfg)?);
+    // What the judge missed at the door is read here, later (`late`).
+    host.start_reader();
     match host.exec_available() {
         Ok(()) => eprintln!("clio-toolhost: exec ({where_} passed its self-test) is available"),
         Err(why) => eprintln!("clio-toolhost: exec (bash) is NOT offered: {why}"),

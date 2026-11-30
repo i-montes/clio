@@ -2256,7 +2256,7 @@ description: "How to choose and propose an MCP server with mcp_propose, and how 
         let s = d.home.join(".agents/skills");
         put(&s.join("hi/SKILL.md"), &shared_md("hi", "Say hi."));
         assert_eq!(open_chat(&d).1.len(), 1);
-        super::super::pending::bypass_on(&d, false).unwrap();
+        super::super::pending::bypass_on(&d, &super::super::pending::Marks::default()).unwrap();
         put(&s.join("yo/SKILL.md"), &shared_md("yo", "Say yo."));
         let (notes, waiting, _) = open_chat(&d);
         assert!(waiting.is_empty(), "{waiting:?}");
