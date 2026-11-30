@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// How long a tool result waits for the judge: past this it goes on as if there were none.
-pub(crate) const JUDGE_TIMEOUT: Duration = Duration::from_secs(5);
+pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The judge reads at most this much in one question; a longer text is read in windows of this
 /// size, every byte of it. The judge's state takes 32 KiB and JSON escaping can swell text, so
 /// this leaves room.
@@ -153,7 +153,7 @@ fn floor(s: &str, mut i: usize) -> usize {
 /// The windows the judge reads of `text`: all of it, in pieces of at most `JUDGE_WHOLE` bytes
 /// (smaller where JSON escaping would swell one past `JUDGE_JSON_MAX`), each starting `OVERLAP`
 /// before the last one ended. Never none.
-pub(crate) fn windows(text: &str) -> Vec<&str> {
+pub fn windows(text: &str) -> Vec<&str> {
     let fits = |s: &str| serde_json::to_string(s).map_or(0, |j| j.len()) <= JUDGE_JSON_MAX;
     let mut out = Vec::new();
     let mut start = 0;

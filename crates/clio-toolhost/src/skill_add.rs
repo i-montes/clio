@@ -99,6 +99,11 @@ impl Source {
 /// What to type, said when a source is not one.
 const TYPE: &str = "type owner/repo (or owner/repo@branch-or-tag, https://github.com/owner/repo, or a link to one skill's folder like https://github.com/owner/repo/tree/main/skills/name), or a folder (/…, ./… or ~/…)";
 
+/// The source the judge reads with a skill from outside (`name` from `origin`).
+pub fn judge_source(name: &str, origin: &str) -> String {
+    format!("skill «{name}» from {origin}")
+}
+
 /// `source` as the person or the model gave it: a folder (`/…`, `./…`, `../…`, `~/…`; relative
 /// to `base`), or a GitHub repository: `owner/repo`, `https://github.com/owner/repo` (also with
 /// `www.`, without the scheme, with `.git` or a trailing `/`), with `@ref` or not, or a link to
@@ -1296,7 +1301,7 @@ pub fn prepare(source: &str, names: &[String], cx: &Ctx) -> Result<Vec<Value>, S
     }
     let mut out: Vec<Value> = vec![];
     for (f, update, whole) in found {
-        let verdict = (cx.judge)(&whole, &format!("skill «{}» from {origin}", f.name))?;
+        let verdict = (cx.judge)(&whole, &judge_source(&f.name, &origin))?;
         // Where the person reads exactly what would be installed: the repository at that commit.
         let url = match (&src, &commit) {
             (Source::GitHub { owner, repo, .. }, Some(c)) => Some(format!(
@@ -1897,7 +1902,7 @@ pub fn look_shared(cx: &Ctx, known: &Known) -> Result<Look, String> {
                     continue;
                 }
                 judged += whole.len();
-                match (cx.judge)(&whole, &format!("skill «{}» from {origin}", f.name)) {
+                match (cx.judge)(&whole, &judge_source(&f.name, &origin)) {
                     Ok(TextVerdict::Clean) => {}
                     // The judge takes no call now: this one and the rest wait for the next look.
                     Err(why) => {
@@ -2153,6 +2158,15 @@ impl crate::ToolHost {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// The source the judge reads with a skill is the old literal, byte for byte.
+    #[test]
+    fn the_judge_source_is_the_old_words() {
+        assert_eq!(
+            judge_source("test-summary", "github.com/example-org/x"),
+            "skill «test-summary» from github.com/example-org/x"
+        );
+    }
 
     /// A tar of `entries` (`path`, type, bytes) under `top/`, with a pax global header naming
     /// `commit`, as GitHub makes them.
