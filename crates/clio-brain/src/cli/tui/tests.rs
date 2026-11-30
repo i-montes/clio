@@ -2190,3 +2190,59 @@ fn entering_without_a_terminal_leaves_the_terminal_not_held() {
         "{out}"
     );
 }
+
+// S-75 (the review of A3): a program of the home answered among others (one yes for all) is
+// refused, in fixed words: only its own box answers it; alone it goes through.
+#[test]
+fn a_program_of_the_home_is_never_answered_in_a_batch() {
+    let item = |id: &str, program: bool| -> clio_toolhost::pending::Pending {
+        let mut args = serde_json::json!({ "command": "gh pr list" });
+        if program {
+            args["program"] = serde_json::json!({"name": "gh", "path": "/home/u/.local/bin/gh",
+                "size": 1, "sha256": "0".repeat(64), "ctime": 0, "during_conversation": false});
+        }
+        serde_json::from_value(
+            serde_json::json!({"id": id, "class": "control", "tool": "exec",
+            "args": args, "hash": "", "what": "", "run": "r", "session": "s", "created_ms": 0,
+            "expires_ms": 1, "state": "waiting",
+            "reason": program.then_some(clio_toolhost::programs::UNLISTED)}),
+        )
+        .unwrap()
+    };
+    let waiting = vec![item("p1", true), item("d1", false)];
+    // What waits is offered: the program in a box of its own, the rest in the one box.
+    let t = tempfile::tempdir().unwrap();
+    let data = t.path().join("data");
+    let d = crate::cli::home::Dirs {
+        config: t.path().join("config"),
+        runs: data.join("runs"),
+        data,
+        runtime: None,
+        home: t.path().to_path_buf(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    super::offer(&d, &waiting, false, &tx);
+    let mut own = Vec::new();
+    let mut grouped = Vec::new();
+    for i in rx.try_iter() {
+        match i {
+            Input::Bg(Bg::ChatProgram(id, what)) => own.push((id, what)),
+            Input::Bg(Bg::ChatAsks(asks)) => grouped.extend(asks.into_iter().map(|a| a.0)),
+            _ => {}
+        }
+    }
+    assert_eq!(own.len(), 1);
+    assert!(
+        own[0].0 == "p1" && own[0].1.contains("/home/u/.local/bin/gh"),
+        "{own:?}"
+    );
+    assert_eq!(grouped, ["d1"]);
+    let both = vec!["d1".to_owned(), "p1".to_owned()];
+    let why = super::not_in_a_batch(&both, &waiting, "p1").unwrap();
+    assert!(why.contains("its own box"), "{why}");
+    assert_eq!(super::not_in_a_batch(&both, &waiting, "d1"), None);
+    assert_eq!(
+        super::not_in_a_batch(&["p1".to_owned()], &waiting, "p1"),
+        None
+    );
+}

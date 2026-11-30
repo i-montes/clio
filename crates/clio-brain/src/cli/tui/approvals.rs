@@ -1273,4 +1273,61 @@ mod tests {
         );
         assert!(!seen.contains("bypass"), "{seen}");
     }
+
+    // S-75 (the review of A3): a program of the home is never a row of the one box: like a
+    // secret's, its box is its own, shows the program's facts before the answer, and only its own
+    // yes answers it; the yes to all of the rest never carries it.
+    #[test]
+    fn a_program_of_the_home_has_its_own_box() {
+        let program = || {
+            Input::Bg(Bg::ChatProgram(
+                "p1".into(),
+                "«control» is /home/u/.local/bin/gh your «gh»? · 1234 bytes · sha256 ab12ab12ab12ab12… · written 2026-11-29 10:00 · written while Clio was working (since this session of Clio started): say no unless you put it there · then it runs: gh pr list".into(),
+            ))
+        };
+        let (a, _) = feed(idle(), vec![deletes(&["a1", "b2"]), program(), program()]);
+        let c = a.confirm.as_ref().unwrap();
+        assert_eq!(
+            (c.id.as_str(), c.more.as_slice()),
+            ("a1", &["b2".to_owned()][..])
+        );
+        assert_eq!(a.asks.len(), 1, "its box once, apart");
+        assert!(a.asks[0].id == "p1" && a.asks[0].more.is_empty());
+        let t0 = a.now_ms;
+        let (a, _, t) = read_to_the_end(a, 120, 30, t0 + 2_000);
+        let (a, cmds) = feed(
+            a,
+            vec![Input::Tick(t + 2_000), ch('y'), key(KeyCode::Enter)],
+        );
+        assert_eq!(
+            cmds,
+            vec![Cmd::ChatAnswers {
+                ids: vec!["a1".into(), "b2".into()],
+                yes: true
+            }]
+        );
+        let c = a.confirm.as_ref().unwrap();
+        assert!(c.id == "p1" && c.more.is_empty(), "{c:?}");
+        let (a, seen, t) = read_to_the_end(a, 120, 30, t + 4_000);
+        let seen = seen.split_whitespace().collect::<Vec<_>>().join(" ");
+        for want in [
+            "/home/u/.local/bin/gh",
+            "1234 bytes",
+            "sha256",
+            "say no unless you put it there",
+        ] {
+            assert!(seen.contains(want), "{want}: {seen}");
+        }
+        let (_, cmds) = feed(
+            a,
+            vec![Input::Tick(t + 2_000), ch('y'), key(KeyCode::Enter)],
+        );
+        assert_eq!(
+            cmds,
+            vec![Cmd::ChatAnswer {
+                id: "p1".into(),
+                yes: true
+            }]
+        );
+    }
 }

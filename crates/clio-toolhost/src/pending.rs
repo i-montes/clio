@@ -556,6 +556,43 @@ fn approve_made(
     Ok(p)
 }
 
+/// The program of the home a command waits on (S-75): the `Seen` the box shows, from the item's
+/// arguments (fixed when it was set aside, under its hash), for an item set aside for it.
+pub fn program_of(p: &Pending) -> Option<crate::programs::Seen> {
+    (p.class == Class::Control
+        && p.tool == "exec"
+        && p.reason.as_deref() == Some(crate::programs::UNLISTED))
+    .then(|| serde_json::from_value(p.args.get("program")?.clone()).ok())
+    .flatten()
+}
+
+/// What a program item's command needs once the program is confirmed (S-75): the class it would
+/// wait as with a system client (`send`, `delete`…), fixed when it was set aside, under its hash;
+/// `None`: the yes runs it.
+pub fn program_then(p: &Pending) -> Option<&str> {
+    program_of(p)?;
+    p.args.get("then").and_then(Value::as_str)
+}
+
+/// The person's yes to program item `p` (S-75): the file is copied and listed only if it is still
+/// exactly what the box showed (`programs::confirm`: the copy's hash is the one shown); the
+/// approval then runs the command, its store open. Only the person's own yes calls this.
+pub fn approve_program(state: &Path, p: &Pending) -> Result<(), String> {
+    let seen = program_of(p).ok_or_else(|| format!("{} is not a program of the home", p.id))?;
+    crate::programs::confirm(state, &seen, now_ms()).map(drop)
+}
+
+/// The person said no, in `session`, to a program of the home named `name`: that client is not
+/// offered again in that conversation, whatever its file's path or bytes now (a changed byte or
+/// a moved file never makes a new box: the one door is not worn down by asking again).
+pub(crate) fn refused(state: &Path, session: &str, name: &str) -> bool {
+    list(state).iter().any(|q| {
+        q.session == session
+            && q.state == State::Rejected
+            && program_of(q).is_some_and(|s| s.name == name)
+    })
+}
+
 /// The person typed the value of secret request `id`: `store` puts it in the vault. Claimed
 /// first, so it is stored once; a failed store leaves it waiting.
 pub fn answer_secret(
@@ -1397,6 +1434,13 @@ impl ToolHost {
                 "{id} changed after it was set aside: it does not run"
             ));
         }
+        // Which programs of the home are theirs only the person says: never a window nor bypass.
+        let program = program_of(&p).is_some();
+        if program && granted.is_some() {
+            return Err(format!(
+                "{id} asks which program of the home is the person's: only the person confirms it"
+            ));
+        }
         // An MCP call: the exact server, tool and arguments shown, through the session's client.
         if p.tool == "mcp_call" {
             claim(state, id).map_err(|_| format!("{id} already ran"))?;
@@ -1441,6 +1485,42 @@ impl ToolHost {
         };
         // Claimed before it runs: a second approval, even from another process, finds it.
         claim(state, id).map_err(|_| format!("{id} already ran"))?;
+        // The person's yes to a program of the home: copied and listed first, as shown, or it
+        // does not run (and still waits).
+        if program && let Err(e) = approve_program(state, &p) {
+            let _ = fs::remove_file(dir(state).join(format!("{id}.ran")));
+            return Err(format!("{id}: {e}"));
+        }
+        // A command that needs its own answer (a send, a delete…) does not ride on the yes to its
+        // program: it is asked about by itself, as with a system client.
+        if let (Some(then), Some(seen)) = (program_then(&p), program_of(&p)) {
+            let said = crate::programs::confirmed_not_run(&seen.name, then);
+            // Nothing runs, so no run logs it: the yes is logged here.
+            let what = format!(
+                "the person confirmed the program «{}»",
+                self.clean(&seen.name)
+            );
+            if let Err(e) = log_line(
+                state,
+                &p.run,
+                &p.session,
+                &p.tool,
+                &what,
+                false,
+                "confirmed",
+                rule,
+                None,
+            ) {
+                eprintln!("clio-toolhost: the action log lost a line: {e}");
+            }
+            p.state = State::Done {
+                exit_code: None,
+                output_tail: said.clone(),
+            };
+            p.granted = granted;
+            save(state, &p)?;
+            return Ok((p, (true, said, Value::Null, false)));
+        }
         // Under a window, as the call it answers: its result is judged when the guard filters it.
         let (rid, call_id, args) = call.map_or_else(
             || (id.to_owned(), "approve".to_owned(), run_args(&p)),
@@ -1478,9 +1558,18 @@ impl ToolHost {
             ),
         };
         // It did not run (its line before could not be logged): it still waits.
-        let ran = ran.inspect_err(|_| {
+        let mut ran = ran.inspect_err(|_| {
             let _ = fs::remove_file(dir(state).join(format!("{id}.ran")));
         })?;
+        // A tree's or a refused client's line ran closed: the fixed note set aside with it says
+        // why, in place of `HINT`'s steps (only these words: a `note` of the model's gives none).
+        if let Some(n) = [crate::walls::TREE, crate::programs::REFUSED]
+            .into_iter()
+            .find(|n| p.args["note"] == *n)
+        {
+            let hint = format!("\n{}", crate::walls::HINT);
+            ran.1 = format!("{}\n{n}", ran.1.replace(&hint, ""));
+        }
         p.state = State::Done {
             exit_code: ran.2.get("exit_code").and_then(Value::as_i64),
             output_tail: tail(&ran.1),

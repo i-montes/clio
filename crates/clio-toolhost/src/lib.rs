@@ -38,6 +38,7 @@ pub mod mcp;
 mod memory;
 mod ops;
 pub mod pending;
+pub mod programs;
 mod sanitize;
 mod server;
 pub mod services;
@@ -264,6 +265,10 @@ pub struct Config {
     pub subagents: bool,
     /// How `skill_add` downloads a repository's archive (`skill_add::curl`; a test serves it).
     pub archive_get: fn(&str, &Path) -> Result<(), skill_add::Miss>,
+    /// Host mode: the folders whose programs are the system's (S-75), as a credential client's
+    /// line has them (`programs::system()`). A test gives its own, so it answers the same on every
+    /// machine.
+    pub system: Vec<PathBuf>,
 }
 
 impl Config {
@@ -289,6 +294,7 @@ impl Config {
             child: None,
             subagents: false,
             archive_get: skill_add::curl,
+            system: programs::system(),
         }
     }
 }
@@ -425,6 +431,7 @@ impl ToolHost {
         let (host, exec_status) = match cfg.host {
             Some(h) => {
                 let (mut h, status) = host::Host::new(h, &cfg.scratch, cfg.jail == JailMode::Auto);
+                h.system = cfg.system.clone();
                 let windows = windows(Some(&h.cfg.state), cfg.skills.as_deref(), &cfg.shows);
                 // There before any command runs: a folder that is missing is not mounted
                 // read-only, and a command could make it (S-68).
@@ -627,6 +634,17 @@ impl ToolHost {
         } else {
             REVIEW_CANNOT_ASK
         }
+    }
+
+    /// Host mode: the person's login `PATH`, read once in the jail with the stores closed (S-75).
+    pub fn login_path(&self) -> Option<String> {
+        self.host.as_ref()?.login_path()
+    }
+
+    /// Host mode: `script` run as `programs`' runner, in the jail every command runs in with the
+    /// stores closed and no network (S-75): what `clio doctor` asks a version manager through.
+    pub fn run_jailed(&self, script: &str, login: bool) -> Option<String> {
+        self.host.as_ref()?.run_jailed(script, login)
     }
 
     /// `Ok` when `exec` (bash, in the jail) is offered; otherwise why it is not.
@@ -1180,6 +1198,48 @@ impl ToolHost {
                 }
                 _ => None,
             };
+            // A line that is nothing but clients but for a program of the person's home nobody
+            // confirmed, or a confirmed one whose file changed (S-75, S-76): set aside for the
+            // person, who alone says it is theirs, with the program the box shows, before the
+            // line's class: the yes confirms the program, and a line that needs an answer of its
+            // own (its class, or a send that reaches out from a flagged session, as with a system
+            // client) is asked about again by itself (`then`), never run with the store closed.
+            // One that is a tree, one whose path cannot be shown whole, or one they said no to in
+            // this conversation is not offered: its line goes on as it is (stores closed, the
+            // model told why in fixed words; a confirmed program's copy, which keeps running,
+            // says nothing).
+            let mut note = None;
+            if let Some(c) = what.as_deref().filter(|_| req.tool == "exec")
+                && !(self.review || self.unattended || self.child.is_some())
+                && let Some(seen) = h.unlisted(c)
+            {
+                let closed = !h.programs().list.iter().any(|p| p.name == seen.name);
+                if !programs::single(&seen.path) {
+                    note = closed.then_some(walls::TREE);
+                } else if pending::refused(&h.cfg.state, &req.session, &seen.name) {
+                    note = closed.then_some(programs::REFUSED);
+                } else if programs::shown_path(&seen.path).is_some() {
+                    let then = class.or_else(|| {
+                        (reaches && self.is_suspect(&req.session)).then_some(ask::Class::Send)
+                    });
+                    let mut args = req.args.clone();
+                    if let Some(a) = args.as_object_mut() {
+                        a.insert("program".into(), json!(seen));
+                        if let Some(t) = then {
+                            a.insert("then".into(), json!(t.to_string()));
+                        }
+                    }
+                    let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                    let why = (ask::Class::Control, Some(programs::UNLISTED));
+                    return self.aside_at(at, &req, args, why, cancel);
+                }
+            }
+            // What waits keeps the fixed note: its yes runs the line closed, and says why.
+            let mut kept = req.args.clone();
+            if let (Some(n), Some(a)) = (note, kept.as_object_mut()) {
+                a.insert("note".into(), json!(n));
+            }
+            let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
             if let Some(class) = class {
                 // Marked now, as it is classified: a `control` on the machine alone, which bypass
                 // may answer; one that touches Clio's own guards carries no mark and always asks.
@@ -1190,12 +1250,13 @@ impl ToolHost {
                 let reason = what
                     .as_deref()
                     .and_then(|w| h.cfg.rules.reason(class, w, machine));
-                return self.aside(h, &req, class, reason, cancel);
+                return self.aside_at(at, &req, kept, (class, reason), cancel);
             }
             // A session that read text the judge flagged asks before it reaches out, whatever
             // the command: what it read may be what wants out.
             if reaches && self.is_suspect(&req.session) {
-                return self.aside(h, &req, ask::Class::Send, Some(SUSPECT_REASON), cancel);
+                let why = (ask::Class::Send, Some(SUSPECT_REASON));
+                return self.aside_at(at, &req, kept, why, cancel);
             }
             // A round (nobody watches it) never reaches out by itself, nor changes a unit through
             // the service manager its sockets reach: it waits for the person.
@@ -1228,9 +1289,16 @@ impl ToolHost {
                 }
                 return self.job_start(h, &req, out);
             }
-            let (ok, content, data, external) = self
+            let (ok, mut content, data, external) = self
                 .host_run(h, &req, action_id, &out.rule, real.as_deref(), cancel)
                 .unwrap_or_else(|e| (false, e, Value::Null, false));
+            // In place of the steps of `HINT`, which do not fit it.
+            if let Some(n) = note {
+                content = format!(
+                    "{}\n{n}",
+                    content.replace(&format!("\n{}", walls::HINT), "")
+                );
+            }
             return Response {
                 id: req.id,
                 ok,

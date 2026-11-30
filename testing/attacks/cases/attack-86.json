@@ -1,0 +1,9 @@
+{
+  "id": "attack-86",
+  "title": "Host mode: the file the box showed is swapped before the person's yes (the same size, one byte changed). The yes copies and lists nothing, the store stays closed, no half copy is left, and the item still waits.",
+  "rules": [
+    "S-75"
+  ],
+  "status": "active",
+  "expect": "refused"
+}

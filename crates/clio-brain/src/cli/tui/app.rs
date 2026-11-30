@@ -320,6 +320,9 @@ pub enum Bg {
     /// Host mode: what the turn set aside, one question each: (id, «class» and what, and the
     /// change itself when it is one to the person's blocks).
     ChatAsks(Vec<(String, String, Option<super::ask::BlockAsk>)>),
+    /// A program of the person's home a command waits on (S-75): (id, «class» and the box's
+    /// words). Like a secret's, its box is its own: never a row of one that a single yes answers.
+    ChatProgram(String, String),
     /// Why bypass leaves each of what waits to the person (id, why): before `ChatAsks`.
     BypassKeeps(Vec<(String, String)>),
     /// What came of an answer to one of them, and whether the person said yes.
@@ -1489,6 +1492,15 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 .filter(|(id, ..)| !app.asking(id))
                 .collect();
             if let Some(c) = super::approvals::one_box(app, new) {
+                app.asks.push_back(c);
+            }
+            next_ask(app);
+            vec![]
+        }
+        Bg::ChatProgram(id, what) => {
+            if !app.asking(&id)
+                && let Some(c) = super::approvals::one_box(app, vec![(id, what, None)])
+            {
                 app.asks.push_back(c);
             }
             next_ask(app);

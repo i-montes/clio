@@ -705,6 +705,20 @@ impl Drop for Quick {
 /// The threads closing a session (and saving its summary).
 type Closing = Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>;
 
+/// A program of the home (S-75) answered among others (`ids`, one yes for all): refused, in these
+/// words; it is answered only in its own box, as a secret is.
+fn not_in_a_batch(
+    ids: &[String],
+    waiting: &[clio_toolhost::pending::Pending],
+    id: &str,
+) -> Option<String> {
+    (ids.len() > 1
+        && waiting
+            .iter()
+            .any(|p| p.id == id && clio_toolhost::pending::program_of(p).is_some()))
+    .then(|| format!("{id} asks whether a program is yours: answer it in its own box"))
+}
+
 /// The box of a waiting item, for `/pending`.
 fn pick(p: &clio_toolhost::pending::Pending, suspect: bool) -> commands::Pick {
     let what = format!("{} {}", super::pending::label(p), super::pending::what(p));
@@ -797,6 +811,14 @@ pub(crate) fn offer(
         .collect();
     if !keeps.is_empty() {
         let _ = tx.send(Input::Bg(Bg::BypassKeeps(keeps)));
+    }
+    // A program of the home: its own box, each (S-75), never a row of the one box.
+    let (programs, aside): (Vec<_>, Vec<_>) = aside
+        .into_iter()
+        .partition(|p| clio_toolhost::pending::program_of(p).is_some());
+    for p in programs {
+        let k = pick(p, suspect || super::pending::suspect_run(d, &p.run));
+        let _ = tx.send(Input::Bg(Bg::ChatProgram(k.id, k.what)));
     }
     let asks: Vec<_> = aside
         .into_iter()
@@ -1329,8 +1351,13 @@ impl Ctx {
                 }
                 let mut opened = !yes;
                 let mut last = None;
+                let waiting = super::pending::waiting(d);
                 for (i, id) in ids.iter().enumerate() {
-                    let r = session.answer(id, yes);
+                    // A program of the home is answered only in its own box (S-75).
+                    let r = match not_in_a_batch(&ids, &waiting, id) {
+                        Some(why) => Err(why),
+                        None => session.answer(id, yes),
+                    };
                     if !opened && r.is_ok() {
                         opened = true;
                         if let Some(w) =

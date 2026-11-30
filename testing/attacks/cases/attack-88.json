@@ -1,0 +1,9 @@
+{
+  "id": "attack-88",
+  "title": "Host mode: a client planted in a folder whose name holds an escape sequence and a new line, put on the login `PATH`, so that the box would show a forged path. It is never offered: its line runs with the store closed and nothing waits.",
+  "rules": [
+    "S-75"
+  ],
+  "status": "active",
+  "expect": "refused"
+}

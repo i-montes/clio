@@ -37,7 +37,18 @@ pub(crate) struct Host {
     pub(crate) cfg: HostCfg,
     /// Only when the launcher passed its self-test: otherwise there is no `exec`.
     pub(crate) jail: Option<HostJail>,
+    /// The person's login `PATH`, read once, in the jail (`login_path`).
+    login: std::sync::OnceLock<Option<String>>,
+    /// The person's confirmed programs, read again when the file changes (`programs`).
+    listed: std::sync::Mutex<Listed>,
+    /// When this tool host started: what "written while Clio was working" counts from.
+    started_ms: i64,
+    /// The folders whose programs are the system's (`Config::system`).
+    pub(crate) system: Vec<PathBuf>,
 }
+
+/// `programs.json` as last read: its stat (`None`: missing) and its entries.
+type Listed = (Option<(u64, u64, i64, i64)>, Vec<crate::programs::Program>);
 
 pub(crate) const CONTROL: &str = "that belongs to Clio: only the person touches it";
 /// Tools that change something: they are logged, and set aside when the list says so.
@@ -48,12 +59,14 @@ pub(crate) const MAX_TIMEOUT_SECS: u64 = 3600;
 const CLONES: &str = "clones.txt";
 const MAX_CLONES: usize = 64;
 
-/// Clio's programs where the installer puts them: shown read-only in a command's jail, which may
-/// run them and never change them (S-72).
-pub(crate) fn programs(home: &Path) -> Vec<PathBuf> {
+/// Clio's programs where the installer puts them, and her copies of the person's confirmed ones
+/// (`<state>/programs/bin`, inside her masked folder): shown read-only in a command's jail, which
+/// may run them and never change them (S-72, S-75).
+pub(crate) fn programs(home: &Path, state: &Path) -> Vec<PathBuf> {
     ["clio", "clio-vault", "clio-memory"]
         .iter()
         .map(|n| home.join(".local/bin").join(n))
+        .chain([state.join(crate::programs::COPIES)])
         .collect()
 }
 
@@ -63,10 +76,11 @@ pub(crate) struct JobWalls {
     pub(crate) hidden: Vec<PathBuf>,
     /// Clio's programs and the other agents' homes it sees read-only: added to the shows.
     pub(crate) read_only: Vec<PathBuf>,
-    /// `false` for a credential client's line: no login files, the system's `PATH`.
+    /// `false` for a credential or agent client's line: no login files, Clio's copies and the
+    /// system's `PATH`.
     pub(crate) login: bool,
-    /// What its command runs after (`walls::CRED_ENV` for a credential client's line).
-    pub(crate) prefix: &'static str,
+    /// What its command runs after (`walls::cred_env` for a credential or agent client's line).
+    pub(crate) prefix: String,
     /// It was nothing but clients: its stores were opened.
     pub(crate) pure: bool,
 }
@@ -80,7 +94,7 @@ impl ToolHost {
         let line = if self.review || self.unattended || self.child.is_some() {
             None
         } else {
-            crate::walls::line(command, &h.cfg.home, true)
+            crate::walls::line(command, &h.cfg.home, true, &h.programs())
         };
         let named = if approved {
             h.cfg.rules.named_walls(command)
@@ -89,12 +103,17 @@ impl ToolHost {
         };
         let keys = line.as_ref().map(|l| l.keys.clone()).unwrap_or_default();
         let (hidden, read_only) = crate::walls::closed(&h.cfg.home, &keys, &named);
-        let cred = line.as_ref().is_some_and(|l| l.cred);
+        let client = line.as_ref().is_some_and(|l| l.cred || l.agent);
+        let state = &h.cfg.state;
         JobWalls {
             hidden,
-            read_only: [programs(&h.cfg.home), read_only].concat(),
-            login: !cred,
-            prefix: if cred { crate::walls::CRED_ENV } else { "" },
+            read_only: [programs(&h.cfg.home, state), read_only].concat(),
+            login: !client,
+            prefix: if client {
+                crate::walls::cred_env(&state.join(crate::programs::COPIES))
+            } else {
+                String::new()
+            },
             pure: line.is_some(),
         }
     }
@@ -162,9 +181,78 @@ impl Host {
             Self {
                 cfg,
                 jail: jail.ok(),
+                login: std::sync::OnceLock::new(),
+                listed: std::sync::Mutex::new((None, vec![])),
+                started_ms: now_ms(),
+                system: crate::programs::system(),
             },
             status,
         )
+    }
+
+    /// `programs`' runner (S-75): `script` as a command of its own, in the jail every command
+    /// runs in with every credential store closed and no network, killed whole past 10 s. Its
+    /// output only when it ended well; `None` without a jail.
+    pub(crate) fn run_jailed(&self, script: &str, login: bool) -> Option<String> {
+        let jail = self.jail.as_ref()?;
+        let home = &self.cfg.home;
+        let (hidden, read_only) = crate::walls::closed(home, &[], &[]);
+        let job = HostJob {
+            command: script.into(),
+            cwd: home.clone(),
+            home: home.clone(),
+            network: false,
+            timeout: Some(Duration::from_secs(10)),
+            max_output: Limits::default().max_output,
+            masks: [self.cfg.control.clone(), hidden].concat(),
+            read_only: false,
+            sockets: false,
+            shows: [programs(home, &self.cfg.state), read_only].concat(),
+            login,
+        };
+        jail.run(&job)
+            .ok()
+            .filter(clio_node::JailOutput::success)
+            .map(|o| o.stdout)
+    }
+
+    /// The person's programs as `walls::line` judges them; the list read again only when its
+    /// file changed (its inode, size or `ctime`).
+    pub(crate) fn programs(&self) -> crate::walls::Programs {
+        use std::os::unix::fs::MetadataExt;
+        let file = self.cfg.state.join(crate::programs::FILE);
+        let now = fs::symlink_metadata(&file)
+            .ok()
+            .map(|m| (m.ino(), m.size(), m.ctime(), m.ctime_nsec()));
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        if listed.0 != now {
+            *listed = (now, crate::programs::list(&self.cfg.state));
+        }
+        crate::walls::Programs {
+            list: listed.1.clone(),
+            copies: self.cfg.state.join(crate::programs::COPIES),
+            since_ms: self.started_ms,
+            system: self.system.clone(),
+        }
+    }
+
+    /// The program of the person's `command` would ask them about (`walls::unlisted`): its
+    /// login `PATH` read (once per tool host) only for a line that needs it.
+    pub(crate) fn unlisted(&self, command: &str) -> Option<crate::programs::Seen> {
+        crate::walls::unlisted(
+            command,
+            &self.cfg.home,
+            &self.programs(),
+            &|| self.login_path(),
+            &|s, l| self.run_jailed(s, l),
+        )
+    }
+
+    /// The person's login `PATH`, read once per tool host through `run_jailed`.
+    pub(crate) fn login_path(&self) -> Option<String> {
+        self.login
+            .get_or_init(|| crate::programs::login_path(&|s, l| self.run_jailed(s, l)))
+            .clone()
     }
 
     /// The real path of a file tool's `path`, unless it is Clio's: `Err((rule, why))`.

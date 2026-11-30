@@ -42,6 +42,8 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
   clio skills [off|on|undo|remove <name>]     Clio's skills: list them, turn one off or on, undo a change, remove one
   clio skills add <source> [name…] [--show]   add skills from a folder or owner/repo[@branch-or-tag] on GitHub,
                                               each on your yes at a terminal; --show prints their files, adds nothing
+  clio programs [forget <name>]               the programs of your home you confirmed as yours (Clio asks in its box the
+                                              first time a command needs one): list them, or forget one
   clio services [show|on|off|undo|remove|run|logs <name>] | enable | disable
                                               Clio's services (programs run on a schedule): list them, look at one,
                                               turn one off or on, run one now; enable/disable the timer that runs them
@@ -157,6 +159,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             | "bypass"
             | "actions"
             | "skills"
+            | "programs"
             | "services"
             | "round"
             | "mcp"
@@ -332,6 +335,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             cli::services::cmd(&dirs, &rest)?;
         }
         "round" => cli::round::cmd(&dirs, &args.rest()?)?,
+        "programs" => cli::programs::cmd(&dirs, &args.rest()?)?,
         // Its own words (Claude Code's and Codex's options, `--` before a package's command).
         "mcp" => cli::mcp_servers::cmd(&dirs, &args.into_raw())?,
         "setup" => {
@@ -398,7 +402,7 @@ mod tests {
             "services", "round", "mcp", "vault", "connect", "memory", "toolhost", "pi-net",
         ];
         // Decided at the second level, below.
-        let split = ["skills", "pi", "sessions"];
+        let split = ["skills", "pi", "sessions", "programs"];
         let free = [
             "diff", "runs", "show", "pending", "grant", "actions", "doctor",
         ];
@@ -419,7 +423,7 @@ mod tests {
         );
         // The second level, from each command's own definition: a subcommand added later fails
         // here until it is decided.
-        let levels: [(&str, &str, &str, &[&str]); 7] = [
+        let levels: [(&str, &str, &str, &[&str]); 8] = [
             (
                 "skills",
                 include_str!("cli/skills.rs"),
@@ -451,6 +455,13 @@ mod tests {
                 &[],
             ),
             ("vault", include_str!("cli/vault.rs"), "pub fn run(", &[]),
+            // S-75: which programs of the home are the person's is theirs to say.
+            (
+                "programs",
+                include_str!("cli/programs.rs"),
+                "pub fn cmd(",
+                &[],
+            ),
             (
                 "memory",
                 include_str!("cli/memory.rs"),
@@ -485,9 +496,11 @@ mod tests {
                 );
             }
         }
-        // Alone, `skills` lists, `pi` says how to use it, and `sessions restore` lists the trash.
+        // Alone, `skills` lists, `pi` says how to use it, `sessions restore` lists the trash, and
+        // `programs` lists what the person confirmed.
         for line in [
             "clio skills",
+            "clio programs",
             "clio pi",
             "clio sessions",
             "clio sessions restore",
