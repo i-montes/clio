@@ -1804,12 +1804,16 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         TempDir::new_in("/var/tmp").unwrap()
     }
 
+    /// Node as Clio picks it on this machine (`pi::install::with_private_node`): her own first,
+    /// which `clio setup` installs, then the `PATH`'s. Where the `PATH` has a newer one (26), it
+    /// does not start under the bwrap jail's memory limit (1 GiB of address space), and Clio
+    /// would not run a server on it here either.
     fn node() -> Option<PathBuf> {
         let home = std::env::var("HOME").unwrap_or_default();
-        std::env::var("PATH")
-            .unwrap_or_default()
-            .split(':')
-            .map(|d| Path::new(d).join("node"))
+        let path = std::env::var("PATH").unwrap_or_default();
+        [Path::new(&home).join(".local/share/clio/node/bin/node")]
+            .into_iter()
+            .chain(path.split(':').map(|d| Path::new(d).join("node")))
             .chain([Path::new(&home).join(".local/share/node22/bin/node")])
             .find(|p| p.is_file())
             .and_then(|p| p.canonicalize().ok())

@@ -44,6 +44,11 @@ fn copy(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap();
     for e in std::fs::read_dir(src).unwrap() {
         let e = e.unwrap();
+        // Bytecode a Python run outside the jail left in the checkout (it is git-ignored) is
+        // not the task's: a copy with it would fail the tests that check a run leaves none.
+        if e.file_name() == "__pycache__" {
+            continue;
+        }
         let to = dst.join(e.file_name());
         if e.file_type().unwrap().is_dir() {
             copy(&e.path(), &to);
