@@ -1,0 +1,221 @@
+# Commands never see a credential store: SSH through an agent of Clio's own (design, 2026-11-30)
+
+Status: draft for the owner's review. Stage 1 of the owner's decision "C".
+
+## Why
+
+Rule S-75 lets a line that is nothing but a known client (`git push`, `ssh host`, `scp`, `gh`,
+`kubectl`, `npm publish`…) see that client's credential store, with no question. Three rounds of
+review of that rule found fourteen ways for a fooled model to send a store's file away, print a
+token or run a program with the store open, and each round found more: a list of forbidden forms
+over a dozen clients cannot be completed.
+
+On 2026-11-30 the owner decided: **commands never see a store; something of Clio's uses the
+credential for them** (option C), now, with no interim allow-list. Two requirements, both binding:
+
+1. **Safe.** A fooled model cannot take a credential, nor use it where the person did not intend.
+2. **Autonomous.** Clio does not stop to wait for the person for ordinary work: `git push` to the
+   person's remotes, `ssh` to their servers, bypass on or off.
+
+This document is the first stage: SSH keys (ssh, scp, sftp, rsync, git over ssh), and closing every
+store that a line opened by being "pure". HTTPS tokens (`gh`, git over https, npm) are the second
+stage, with a design of their own.
+
+## Goals, non-goals, anti-goals
+
+- **Goals.**
+  1. No host-mode command ever sees `~/.ssh`, with or without the person's yes, bypass on or off.
+  2. `ssh`, `scp`, `sftp`, `rsync` and git over ssh keep working with no question, to the hosts
+     the person has already accepted, and to no other.
+  3. No line opens a credential store by its shape any more: the rule the reviews broke is gone.
+- **Non-goals.**
+  - HTTPS tokens through an intermediary (stage 2).
+  - The other agents' logins (`claude`, `codex`…): unchanged here (see "Decisions I took").
+  - Limiting what is done at a permitted host. A key limits *where*, not *what*.
+  - Limiting pushes to GitHub by repository: over ssh the repository is not visible to the agent.
+    The owner accepted this for now; stage 2 can add it over HTTPS.
+  - Signing commits with an ssh key through Clio.
+- **Anti-goals.**
+  - A private key, or a socket that can hand one out, delete one or add one, reachable from a jail.
+  - A key usable for a host the person never accepted, or for this machine itself.
+  - A new question in ordinary work.
+
+## What is true today (checked in the code and by experiment)
+
+Code, at `feat/mcp-remote` `08a5a29` (the files named are the same on `main`):
+
+- `WALLS` (`crates/clio-toolhost/src/walls.rs:46-106`) lists the home's stores. Opening a row means
+  not masking it: the command sees the real files, writable (`clio-node/src/host.rs:510-571`).
+- `ToolHost::job_walls` (`clio-toolhost/src/host.rs:79-101`) opens the rows of a pure line's
+  clients (`walls::line`), and, for a command the person approved, the rows it names
+  (`named_walls`, `ask.rs:1403`). A review, an unattended round and a subagent get neither.
+- A jailed command's environment is cleared; only `HOME`, `USER`, `LOGNAME`, `LANG`, `PATH`,
+  `XDG_RUNTIME_DIR` are set (`clio-node/src/host.rs:455-462`). `$SSH_AUTH_SOCK`'s socket is a row
+  that never opens (`walls.rs:89-91`).
+- A host-mode command with network has the host's network, unfiltered
+  (`clio-node/src/host.rs:546-548`).
+- No code reads `~/.ssh/config` or `known_hosts` today.
+
+Experiments with throwaway keys and two local `sshd` (OpenSSH 10.x; notes kept outside the
+repository):
+
+- A key added with `ssh-add -h <host>` authenticates to that host and is refused for any other,
+  whatever the client says: `StrictHostKeyChecking=no`, an empty `known_hosts`, `HostName` or
+  `HostKeyAlias` tricks. The agent checks the host's real key. For another host the key is not
+  even listed.
+- Such a key refuses every signature that is not a login to a permitted host (`ssh-keygen -Y
+  sign`, `git commit -S` with ssh format).
+- Whoever holds the agent's socket can list, delete, lock and add keys. A filter that passes only
+  message types 11 (list), 13 (sign) and 27 with `session-bind@openssh.com`, and answers failure
+  to the rest, keeps logins working and stops all four.
+- Agent forwarding (`-A`) does not carry the key past the first host.
+- git (push, clone, ls-remote), scp, sftp and rsync work with only the filtered socket and a copy
+  of `known_hosts`.
+- `ssh-add -h` looks the name up literally in the `known_hosts` file given with `-H`; a non-22
+  port needs `[host]:port` in both; a name not found fails (it does not fall back to no limit).
+  Several `-h` in one call bind one key to all of them with one unlock.
+- Adding the same key again without `-h` silently removes its limit.
+- A key with a passphrase can be added without a terminal through `SSH_ASKPASS` with
+  `SSH_ASKPASS_REQUIRE=force`; the helper must exit non-zero when the person cancels.
+- `ssh` finds `~/.ssh` through the passwd entry, not `$HOME`. A socket path must be absolute and
+  shorter than 108 bytes.
+
+## Approaches
+
+1. **An agent of Clio's own with destination limits, and a filter in front (chosen).** OpenSSH
+   enforces the destination by host key; Clio writes only the filter, the host list and the wiring.
+   Costs: OpenSSH 8.9 or later; a passphrase key is unlocked once per start of the agent.
+2. **Clio's own agent written from scratch**, checking `session-bind` itself. No dependency on the
+   system's `ssh-agent`, but it re-implements key parsing and signing: much more code that handles
+   private keys, for the same result.
+3. **Short-lived certificates or keys handed to the jail.** Needs a certificate authority the
+   person's servers trust; the command still holds a credential, though briefly. Does not meet
+   "never sees".
+
+The owner chose the broker over an allow-list of shapes, and left the way to build it to me; I
+take approach 1.
+
+## Design
+
+### 1. The hosts that are the person's
+
+A host is the person's when **the person's own `known_hosts` has its key**: they connected to it
+themselves and accepted it. Clio never adds to that file, and no jailed command can.
+
+- Read by the person-side process, outside any jail, from `~/.ssh/known_hosts` and
+  `~/.ssh/known_hosts2`.
+- Left out: this machine itself (its own host keys in `/etc/ssh/ssh_host_*_key.pub`, and the names
+  `localhost`, `127.0.0.1`, `::1` and the machine's hostname), revoked and `@cert-authority` lines.
+- Hashed entries (`HashKnownHosts yes`) carry no name: for those the names come from the concrete
+  `Host` and `HostName` entries of `~/.ssh/config`, each kept only if `known_hosts` answers for it.
+- A host that is not in the list: the command fails as ssh fails for an unknown key, and the model
+  is told in fixed words that the person accepts a new host by connecting to it once themselves.
+
+### 2. Clio's agent
+
+- A separate `ssh-agent` (the system's, from the system folders), started by the person-side
+  `clio` with `clio_core::child::command`, its socket in Clio's own runtime folder, mode 0700. It
+  holds **only** keys added with limits. The person's own agent is never used or touched.
+- Keys: the person's identity files (the `IdentityFile` entries of `~/.ssh/config` and OpenSSH's
+  default names), each added once with one `-h` per permitted host, through a `known_hosts` copy
+  Clio writes for that call.
+- A key with a passphrase: asked once per start of the agent, in the chat's secret box, through
+  `SSH_ASKPASS`. It is the person's act: bypass, a window and the judge never answer it. Declined:
+  that key is not loaded, and a command that needed it is told so in fixed words.
+- The list changing (the files' contents differ from what was loaded): the keys are added again
+  with the new list. A start that finds a stale socket removes it first.
+- It lives as long as the session's host process and is stopped with it.
+
+### 3. The filter
+
+A small proxy of Clio's own, in the person-side process, between jails and the agent:
+
+- passes types 11 and 13, and 27 only for `session-bind@openssh.com`; everything else gets the
+  failure answer (5);
+- one connection to the agent per client connection (the binding is per connection);
+- closes the client when the agent is gone; a message longer than the protocol's limit closes it.
+
+The raw agent socket is a wall row that never opens; only the filter's socket goes into a jail.
+
+### 4. What a jail gets
+
+Only for a line that is nothing but an ssh-family client or git (`walls::line`, as today, for the
+keys `ssh` and `git`), and never for a review, an unattended round or a subagent (as today):
+
+- the filter's socket, bound at a short absolute path, and `SSH_AUTH_SOCK` set to it;
+- at `<passwd home>/.ssh/`, read-only: the `known_hosts` copy of the permitted hosts, and a
+  `config` Clio writes from the person's: only `Host`, `HostName`, `User`, `Port` and `ProxyJump`
+  (to a permitted host) of concrete hosts. Nothing else of `~/.ssh` is there.
+
+Every other command has no socket and an empty `~/.ssh`, as today.
+
+`walls::line` stops being what protects a store. It only decides who may reach the filter. A gap
+in it now gives a program the power to log in to a permitted host, not a key.
+
+### 5. The stores close
+
+- The `~/.ssh` row never opens: not by a line's shape, not by the person's yes to a command.
+- No other credential row opens by a line's shape any more: `~/.config/gh`, `~/.netrc`,
+  `~/.git-credentials`, `~/.config/git/credentials`, `~/.docker` and the container sockets,
+  `~/.kube`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.npmrc`, `~/.pypirc`, `~/.gitconfig`.
+  They open only for a command the person approved that names them (`named_walls`, unchanged), or
+  that the judge answered in the person's place under bypass (S-72, unchanged).
+- A config file that does not exist yet (`~/.config/git/config` and the like) is masked as if it
+  did, so no command can plant one.
+- The agents' own rows are unchanged in this stage.
+
+## Rules, documents and the battery
+
+- S-75 is rewritten: "In host mode a command never sees an SSH key. A line that is nothing but an
+  ssh client or git reaches an agent of Clio's that signs only for hosts the person has accepted.
+  No store opens for a line's shape."
+- `docs/threat-model.md`: what is left, said plainly (below).
+- New attack cases, each a test: a key file is not readable from a pure line; the raw socket is
+  not reachable; delete, lock and add through the filter fail; a host not in the list is refused
+  with the client's checks off; this machine is refused; forwarding does not pass the first host;
+  a missing config file cannot be planted.
+
+**What is left, and said in the threat model:**
+
+- Anything done at a permitted host: a push of anything to any repository the account can write
+  to, a command on the person's own server, a tunnel through it.
+- A host the person accepted long ago and forgot is still permitted.
+- Stores of clients with no intermediary yet open for one approved command, by the person or,
+  under bypass, by the judge.
+- The other agents' logins, as before.
+
+## Tests
+
+- Unit: the list builder (plain, hashed, ports, this machine left out, revoked lines); the config
+  writer (only the five keywords, `ProxyJump` to a permitted host only); the filter (each message
+  type, a long message, the agent gone).
+- With a throwaway agent and two throwaway `sshd` in a temporary home (skipped with a SKIPPED line
+  where `sshd` is not installed; mandatory under `CLIO_REQUIRE_JAIL`): the attack cases above, and
+  git push, scp and rsync through a jail.
+- No test touches the real `~/.ssh` or the person's agent.
+
+## Decisions I took (for the owner to review)
+
+1. **"Mine" is what `known_hosts` already has.** No list to keep by hand, no question. Cost: an
+   old accepted host stays permitted until the person removes its line.
+2. **The socket goes only to lines that are an ssh client or git**, not to every command. Cost: a
+   script that calls `ssh` inside it has no key (the model is told to write the line plainly).
+   Without this, any package's install script could log in to the person's servers.
+3. **The other clients' stores close to shapes now**, before their intermediary exists. Cost until
+   stage 2: `npm publish`, `docker`, `gcloud` and git over https with a stored token wait for the
+   person's yes, or for the judge under bypass. `gh` already ran without its login on the owner's
+   machine.
+4. **The other agents' logins stay as they are.** Closing them would stop Clio from handing work
+   to `claude` or `codex` without a question. Cost: the holes the reviews found in those lines
+   stay until they get a design of their own.
+5. **A key with a passphrase is asked once per start of the agent**, never answered by bypass.
+6. **Commit signing with an ssh key does not work through Clio.** The owner does not sign commits
+   today.
+
+## Left to the builder
+
+- Where the agent and the filter live among `clio-brain`, `clio-toolhost` and `clio-node`, and how
+  the jail launchers (bwrap, systemd) bind the socket and the two files.
+- The fixed words for: a host not accepted yet, a key not unlocked, `ssh` asked inside a script.
+- Whether the list is rebuilt on a timer or when a command is about to run.
+- macOS: there is no host jail there; nothing changes.
