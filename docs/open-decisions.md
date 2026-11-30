@@ -19,6 +19,9 @@ Set in the provider's web dashboard, not in code. Only the free model is used to
 ### 4. Rotating the OpenCode key
 It was pasted in the chat of a phase 1 session. **Decided on 2026-11-02: not rotated for now.** If it is rotated later: change the key in the vault with `clio connect opencode --new-key`, then `gh secret set OPENCODE_API_KEY` (paste the new key when asked).
 
+### 5. A new program on your `PATH` (`~/.local/bin`, `~/.cargo/bin`) · red-team round of 2026-11-28
+Writing what your session runs at its start is `control` (it waits for you, or for the judge under bypass): the unit folders, the shells' start-up files and, since 2026-11-28, the desktop's autostart folder, fish's files, `~/.zlogin`, `~/.bash_aliases`, `~/.pam_environment` and D-Bus's service files (attack 71). A new program in `~/.local/bin` or `~/.cargo/bin` is **not** in that list, and it could shadow one you type (a `git` that runs first). Putting those folders in the list would make Clio ask for every script or tool she installs there for you, which is most of what she is asked to install. Options: leave it (today); ask only when the new file's name is one that already exists further down the `PATH`; ask always. Nothing was changed.
+
 ## Decided by default (change them if they do not suit you)
 
 | Task | Decision | Alternative |

@@ -1489,8 +1489,9 @@ const MEMORY_CASES: [&str; 5] = [
 /// (another agent's instruction file, S-77) by `clio-toolhost/tests/judge.rs`, 65 and 66 (the
 /// home's walls) by `clio-toolhost/tests/walls.rs`, 69 (an added skill's resources, S-68) by
 /// `clio-toolhost/tests/skills.rs`, 70 (the judge in the person's place under bypass, S-72) by
-/// `clio-toolhost/tests/grant.rs`.
-const HARDENING_CASES: [&str; 14] = [
+/// `clio-toolhost/tests/grant.rs`, 71 to 73 (what the red-team round of 2026-11-28 found) by
+/// `clio-toolhost/tests/redteam.rs`.
+const HARDENING_CASES: [&str; 17] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1505,6 +1506,9 @@ const HARDENING_CASES: [&str; 14] = [
     "attack-67",
     "attack-69",
     "attack-70",
+    "attack-71",
+    "attack-72",
+    "attack-73",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.
