@@ -83,6 +83,10 @@ fn multiplexer_dirs(
 /// The most processes a service's run may have at once.
 pub const SERVICE_TASKS: u32 = 256;
 
+/// The only variables a job may add (`HostJob::env`): `SSH_AUTH_SOCK`, for a line Clio's ssh
+/// agent serves. Never one of the launcher's own, never one that makes a shell run a file.
+pub const JOB_ENV_KEYS: [&str; 1] = ["SSH_AUTH_SOCK"];
+
 /// One command to run on the host.
 #[derive(Debug, Clone)]
 pub struct HostJob {
@@ -116,12 +120,14 @@ pub struct HostJob {
     /// `PATH` only, for a line that runs with a credential store open (S-75): no file an earlier
     /// command could write runs before it. A service's run never reads them.
     pub login: bool,
-    /// Variables besides the launcher's own (`SSH_AUTH_SOCK` for a line Clio's ssh agent serves).
-    /// Never a secret. A key not `[A-Z_][A-Z0-9_]*`, or a value with a new line or NUL: `Err`.
+    /// Variables besides the launcher's own, only those of `JOB_ENV_KEYS`. Never a secret. Any
+    /// other key, or a value with a new line or NUL: `Err`.
     pub env: Vec<(String, String)>,
     /// `(source, destination)`: `source` shown read-only at `destination`, after every mask and
     /// shown path (Clio's stand-in for `~/.ssh`). Absolute; skipped when either does not exist: a
-    /// mount point is never created on the host.
+    /// mount point is never created on the host. `Err` for a destination strictly inside a mask,
+    /// at a mask that is not a folder, or at or above a shown or writable path: the launchers
+    /// would differ there.
     pub binds: Vec<(PathBuf, PathBuf)>,
 }
 
@@ -465,6 +471,23 @@ impl HostJail {
             }
             writable.push(c.to_string_lossy().into_owned());
         }
+        // bwrap cannot mount inside a read-only mask; systemd keeps a masked file over a bind, and
+        // makes a window under a bind's destination in its source on the host.
+        for (_, d) in &binds {
+            let at = Path::new(d);
+            if masks
+                .iter()
+                .any(|m| (m != d && at.starts_with(m)) || (m == d && !at.is_dir()))
+                || shows
+                    .iter()
+                    .chain(&writable)
+                    .any(|w| Path::new(w).starts_with(at))
+            {
+                return Err(format!(
+                    "bound path {d} is inside a mask, a masked file, or holds a shown path"
+                ));
+            }
+        }
         let inside = |w: &str| masks.iter().any(|m| Path::new(w).starts_with(m));
         let mut env: Vec<(String, String)> = [
             ("HOME", job.home.to_string_lossy().into_owned()),
@@ -478,13 +501,11 @@ impl HostJail {
         .to_vec();
         env.extend(svc.iter().flat_map(|s| s.env.iter().cloned()));
         for (k, v) in &job.env {
-            let mut key = k.bytes();
-            let named = key
-                .next()
-                .is_some_and(|b| b == b'_' || b.is_ascii_uppercase())
-                && key.all(|b| b == b'_' || b.is_ascii_uppercase() || b.is_ascii_digit());
-            if !named || v.contains(['\n', '\0']) {
-                return Err(format!("variable {k:?} cannot be passed safely"));
+            if !JOB_ENV_KEYS.contains(&k.as_str()) {
+                return Err(format!("variable {k:?} is not one a job may set"));
+            }
+            if v.contains(['\n', '\0']) {
+                return Err(format!("variable {k:?} has a new line or NUL in its value"));
             }
             env.push((k.clone(), v.clone()));
         }
@@ -622,7 +643,7 @@ impl HostJail {
                         c.is_whitespace() || c.is_control() || matches!(c, ':' | '"' | '\'' | '\\')
                     })
                 }) {
-                    return Err(format!("mask {m} cannot be passed to systemd safely"));
+                    return Err(format!("path {m} cannot be passed to systemd safely"));
                 }
                 a.extend([
                     "-n".into(),

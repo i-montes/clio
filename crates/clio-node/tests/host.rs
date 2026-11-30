@@ -1179,13 +1179,21 @@ fn a_bind_to_a_missing_destination_creates_nothing() {
 fn a_job_gets_its_variables() {
     let Some(h) = bwrap() else { return };
     let d = TempDir::new().unwrap();
-    let mut j = job(d.path(), "echo \"$FOO\"");
-    j.env = vec![("FOO".into(), "bar".into())];
+    let mut j = job(d.path(), "echo \"$SSH_AUTH_SOCK\"");
+    j.env = vec![("SSH_AUTH_SOCK".into(), "bar".into())];
     let o = h.run(&j).unwrap();
     assert_eq!(o.stdout, "bar\n", "{o:?}");
-    for bad in [("a b", "x"), ("FOO", "a\nb")] {
+    // Only the keys of `JOB_ENV_KEYS`: never one of the launcher's own, never one that runs a file.
+    for bad in [
+        ("a b", "x"),
+        ("PATH", "/x"),
+        ("BASH_ENV", "/x"),
+        ("SSH_AUTH_SOCK", "a\nb"),
+        ("SSH_AUTH_SOCK", "a\0b"),
+    ] {
         j.env = vec![(bad.0.into(), bad.1.into())];
-        assert!(h.run(&j).is_err(), "{bad:?}");
+        // Refused by the launcher itself, before any program would see it.
+        assert!(h.args(&j).is_err() && h.run(&j).is_err(), "{bad:?}");
     }
 }
 
@@ -1230,14 +1238,82 @@ fn systemd_args_carry_binds_and_variables() {
     let (src, dst) = stand_in(&d);
     let (s, t) = (src.canonicalize().unwrap(), dst.canonicalize().unwrap());
     let mut j = job(d.path(), "true");
-    j.env = vec![("FOO".into(), "bar".into())];
+    j.env = vec![("SSH_AUTH_SOCK".into(), "bar".into())];
     j.binds = vec![(src.clone(), dst)];
     let (_, a) = h.args(&j).unwrap();
     let bind = format!("BindReadOnlyPaths={}:{}", s.display(), t.display());
     assert!(after(&a, "-p").contains(&bind.as_str()), "{a:?}");
-    assert!(after(&a, "-E").contains(&"FOO=bar"), "{a:?}");
+    assert!(after(&a, "-E").contains(&"SSH_AUTH_SOCK=bar"), "{a:?}");
     let odd = d.path().join("a:b");
     std::fs::create_dir(&odd).unwrap();
     j.binds = vec![(src, odd)];
     assert!(h.args(&j).is_err());
+}
+
+/// Each launcher that exists here (argv only: nothing runs).
+fn launchers() -> Vec<HostJail> {
+    [Launcher::Bwrap, Launcher::Systemd]
+        .into_iter()
+        .filter_map(with)
+        .collect()
+}
+
+#[test]
+fn a_bind_with_a_missing_source_is_dropped_and_a_relative_one_refused() {
+    let d = TempDir::new().unwrap();
+    let (_, dst) = stand_in(&d);
+    for h in launchers() {
+        let mut j = job(d.path(), "true");
+        j.binds = vec![(d.path().join("missing"), dst.clone())];
+        let (_, a) = h.args(&j).unwrap();
+        assert!(!a.iter().any(|x| x.contains("missing")), "{a:?}");
+        j.binds = vec![("src".into(), dst.clone())];
+        assert!(h.args(&j).is_err(), "a relative source");
+    }
+}
+
+// The layouts the two launchers would treat differently are refused in both: bwrap cannot mount
+// inside a read-only mask; systemd keeps a masked file over a bind, and mounts a window under a
+// bind inside the bind's source on the host.
+#[test]
+fn a_bind_strictly_inside_a_mask_is_refused() {
+    let d = TempDir::new().unwrap();
+    let (src, dst) = stand_in(&d);
+    for h in launchers() {
+        let mut j = job(d.path(), "true");
+        j.masks = vec![d.path().to_path_buf()];
+        j.binds = vec![(src.clone(), dst.clone())];
+        assert!(h.args(&j).is_err(), "{:?}", h.launcher());
+    }
+}
+
+#[test]
+fn a_bind_at_or_above_a_shown_or_writable_path_is_refused() {
+    let d = TempDir::new().unwrap();
+    let (src, dst) = stand_in(&d);
+    std::fs::create_dir(dst.join("in")).unwrap();
+    for h in launchers() {
+        for shown in [dst.join("in"), dst.clone()] {
+            let mut j = job(d.path(), "true");
+            j.masks = vec![dst.clone()];
+            j.shows = vec![shown];
+            j.binds = vec![(src.clone(), dst.clone())];
+            assert!(h.args(&j).is_err(), "{:?}", h.launcher());
+        }
+        let mut s = service(d.path(), "true");
+        s.job.binds = vec![(src.clone(), d.path().join("out"))];
+        assert!(h.service_args(&s, false).is_err(), "{:?}", h.launcher());
+    }
+}
+
+#[test]
+fn a_bind_over_a_masked_file_is_refused() {
+    let d = TempDir::new().unwrap();
+    let (src, dst) = stand_in(&d);
+    for h in launchers() {
+        let mut j = job(d.path(), "true");
+        j.masks = vec![dst.join("f")];
+        j.binds = vec![(src.join("f"), dst.join("f"))];
+        assert!(h.args(&j).is_err(), "{:?}", h.launcher());
+    }
 }
