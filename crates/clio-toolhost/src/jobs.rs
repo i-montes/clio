@@ -222,6 +222,8 @@ impl ToolHost {
             sockets: self.unattended,
             shows: [self.windows(), walls.read_only].concat(),
             login: walls.login,
+            env: vec![],
+            binds: vec![],
         };
         let out = Arc::new(Mutex::new(Out {
             file,

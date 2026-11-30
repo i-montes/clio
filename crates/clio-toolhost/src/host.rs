@@ -662,6 +662,8 @@ impl ToolHost {
                 sockets: self.unattended,
                 shows: [self.windows(), walls.read_only].concat(),
                 login: walls.login,
+                env: vec![],
+                binds: vec![],
             };
             let out = jail.run_until(&job, &stop)?;
             let mut result = ops::exec_result(&out, secs);

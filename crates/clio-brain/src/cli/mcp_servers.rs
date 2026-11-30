@@ -2126,6 +2126,8 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             read_only: false,
             sockets: false,
             login: true,
+            env: vec![],
+            binds: vec![],
         };
         match h.run(&j) {
             Ok(o) if o.success() => Some((h, node)),

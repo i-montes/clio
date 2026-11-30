@@ -39,6 +39,8 @@ fn job(dir: &Path, command: &str) -> HostJob {
         read_only: false,
         sockets: false,
         login: true,
+        env: vec![],
+        binds: vec![],
     }
 }
 
@@ -313,17 +315,22 @@ fn a_mask_or_folder_that_cannot_be_honoured_is_refused() {
     assert!(h.args(&j).is_err());
 }
 
-/// `Bwrap` if it really runs here (it needs unprivileged user namespaces).
+/// `Bwrap` if it really runs here (it needs unprivileged user namespaces); with
+/// `CLIO_REQUIRE_JAIL=1`, its absence is a failure.
 fn bwrap() -> Option<HostJail> {
-    let h = with(Launcher::Bwrap)?;
     let d = TempDir::new().unwrap();
-    match h.run(&job(d.path(), "true")) {
-        Ok(o) if o.success() => Some(h),
+    let h = with(Launcher::Bwrap).filter(|h| match h.run(&job(d.path(), "true")) {
+        Ok(o) if o.success() => true,
         r => {
             eprintln!("SKIPPED (bwrap cannot start here, nothing was tested): {r:?}");
-            None
+            false
         }
-    }
+    });
+    assert!(
+        h.is_some() || std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+        "CLIO_REQUIRE_JAIL is set and bwrap cannot run here"
+    );
+    h
 }
 
 /// A folder that is not under `/tmp` (the build's own tmp folder): a review's or a service's run
@@ -809,6 +816,8 @@ fn service(d: &Path, command: &str) -> ServiceRun {
             read_only: false,
             sockets: false,
             login: true,
+            env: vec![],
+            binds: vec![],
         },
         writable: vec![c(state), c(d.join("out"))],
         cpu_percent: 50,
@@ -1108,4 +1117,127 @@ fn a_service_falls_back_to_per_process_limits_when_no_scope_starts() {
             .all(|l| l.starts_with("--user --scope --quiet --collect -p MemoryMax=256M")),
         "{log}"
     );
+}
+
+// ---- a job's own variables and read-only binds ------------------------------------------------
+
+/// `d/src/f` reads `STAND-IN`, `d/dst/f` reads `REAL`; the pair binds `src` at `dst`.
+fn stand_in(d: &TempDir) -> (PathBuf, PathBuf) {
+    let (src, dst) = (d.path().join("src"), d.path().join("dst"));
+    for (p, text) in [(&src, "STAND-IN"), (&dst, "REAL")] {
+        std::fs::create_dir(p).unwrap();
+        std::fs::write(p.join("f"), text).unwrap();
+    }
+    (src, dst)
+}
+
+#[test]
+fn a_bind_shows_its_source_read_only_at_its_destination() {
+    let Some(h) = bwrap() else { return };
+    let d = TempDir::new().unwrap();
+    let (src, dst) = stand_in(&d);
+    let mut j = job(d.path(), "cat dst/f; touch dst/g");
+    j.binds = vec![(src, dst.clone())];
+    let o = h.run(&j).unwrap();
+    assert!(
+        o.stdout.contains("STAND-IN") && !o.stdout.contains("REAL"),
+        "{o:?}"
+    );
+    assert!(
+        !dst.join("g").exists() && !d.path().join("src/g").exists(),
+        "{o:?}"
+    );
+    assert_eq!(std::fs::read_to_string(dst.join("f")).unwrap(), "REAL");
+}
+
+#[test]
+fn a_bind_over_a_masked_folder_wins() {
+    let Some(h) = bwrap() else { return };
+    let d = TempDir::new().unwrap();
+    let (src, dst) = stand_in(&d);
+    let mut j = job(d.path(), "cat dst/f");
+    j.masks = vec![dst.clone()];
+    j.binds = vec![(src, dst)];
+    let o = h.run(&j).unwrap();
+    assert!(o.stdout.contains("STAND-IN"), "{o:?}");
+}
+
+#[test]
+fn a_bind_to_a_missing_destination_creates_nothing() {
+    let Some(h) = bwrap() else { return };
+    let d = TempDir::new().unwrap();
+    let (src, _) = stand_in(&d);
+    let missing = d.path().join("missing");
+    let mut j = job(d.path(), "true");
+    j.binds = vec![(src, missing.clone())];
+    let o = h.run(&j).unwrap();
+    assert!(o.success(), "{o:?}");
+    assert!(!missing.exists());
+}
+
+#[test]
+fn a_job_gets_its_variables() {
+    let Some(h) = bwrap() else { return };
+    let d = TempDir::new().unwrap();
+    let mut j = job(d.path(), "echo \"$FOO\"");
+    j.env = vec![("FOO".into(), "bar".into())];
+    let o = h.run(&j).unwrap();
+    assert_eq!(o.stdout, "bar\n", "{o:?}");
+    for bad in [("a b", "x"), ("FOO", "a\nb")] {
+        j.env = vec![(bad.0.into(), bad.1.into())];
+        assert!(h.run(&j).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_socket_shown_inside_a_mask_connects() {
+    let Some(h) = bwrap() else { return };
+    if !Path::new("/usr/bin/python3").is_file() {
+        eprintln!("SKIPPED (no python3 to connect with; nothing was tested)");
+        return;
+    }
+    let d = TempDir::new().unwrap();
+    let m = d.path().join("m");
+    std::fs::create_dir(&m).unwrap();
+    let sock = m.join("s.sock");
+    let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let mut j = job(
+        d.path(),
+        &format!(
+            "python3 -I -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); print(\"CONNECTED\")' {}",
+            sock.display()
+        ),
+    );
+    j.masks = vec![m];
+    j.shows = vec![sock];
+    let o = h.run(&j).unwrap();
+    assert!(o.stdout.contains("CONNECTED"), "{o:?}");
+    // The job has ended: its connection is already queued.
+    l.set_nonblocking(true).unwrap();
+    assert!(
+        l.accept().is_ok(),
+        "the test's own accept saw no connection"
+    );
+    assert!(l.accept().is_err(), "only one connection");
+}
+
+#[test]
+fn systemd_args_carry_binds_and_variables() {
+    let Some(h) = with(Launcher::Systemd) else {
+        return;
+    };
+    let d = TempDir::new().unwrap();
+    let (src, dst) = stand_in(&d);
+    let (s, t) = (src.canonicalize().unwrap(), dst.canonicalize().unwrap());
+    let mut j = job(d.path(), "true");
+    j.env = vec![("FOO".into(), "bar".into())];
+    j.binds = vec![(src.clone(), dst)];
+    let (_, a) = h.args(&j).unwrap();
+    let bind = format!("BindReadOnlyPaths={}:{}", s.display(), t.display());
+    assert!(after(&a, "-p").contains(&bind.as_str()), "{a:?}");
+    assert!(after(&a, "-E").contains(&"FOO=bar"), "{a:?}");
+    let odd = d.path().join("a:b");
+    std::fs::create_dir(&odd).unwrap();
+    j.binds = vec![(src, odd)];
+    assert!(h.args(&j).is_err());
 }

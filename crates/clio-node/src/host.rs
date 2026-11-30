@@ -116,6 +116,13 @@ pub struct HostJob {
     /// `PATH` only, for a line that runs with a credential store open (S-75): no file an earlier
     /// command could write runs before it. A service's run never reads them.
     pub login: bool,
+    /// Variables besides the launcher's own (`SSH_AUTH_SOCK` for a line Clio's ssh agent serves).
+    /// Never a secret. A key not `[A-Z_][A-Z0-9_]*`, or a value with a new line or NUL: `Err`.
+    pub env: Vec<(String, String)>,
+    /// `(source, destination)`: `source` shown read-only at `destination`, after every mask and
+    /// shown path (Clio's stand-in for `~/.ssh`). Absolute; skipped when either does not exist: a
+    /// mount point is never created on the host.
+    pub binds: Vec<(PathBuf, PathBuf)>,
 }
 
 /// A service's run (stage 3, S-69): `job` (its command, its files' folder as `cwd`, masks, the
@@ -437,6 +444,13 @@ impl HostJail {
         let all = masks.clone();
         masks.retain(|m| !all.iter().any(|o| o != m && Path::new(m).starts_with(o)));
         let shows = canon(&job.shows, "shown folder")?;
+        let mut binds = Vec::new();
+        for (s, d) in &job.binds {
+            let one = |p: &PathBuf| canon(std::slice::from_ref(p), "bound path");
+            if let ([s], [d]) = (&one(s)?[..], &one(d)?[..]) {
+                binds.push((s.clone(), d.clone()));
+            }
+        }
         // A service's writable paths: each must exist and be named as it is (no link in it).
         let mut writable = Vec::new();
         for w in svc.map_or(&[][..], |s| &s.writable[..]) {
@@ -463,6 +477,17 @@ impl HostJail {
         .map(|(k, v)| (k.to_owned(), v))
         .to_vec();
         env.extend(svc.iter().flat_map(|s| s.env.iter().cloned()));
+        for (k, v) in &job.env {
+            let mut key = k.bytes();
+            let named = key
+                .next()
+                .is_some_and(|b| b == b'_' || b.is_ascii_uppercase())
+                && key.all(|b| b == b'_' || b.is_ascii_uppercase() || b.is_ascii_digit());
+            if !named || v.contains(['\n', '\0']) {
+                return Err(format!("variable {k:?} cannot be passed safely"));
+            }
+            env.push((k.clone(), v.clone()));
+        }
         let mut shell = vec![
             self.bash.to_string_lossy().into_owned(),
             if svc.is_some() || !job.login {
@@ -577,6 +602,10 @@ impl HostJail {
                 for m in late {
                     mask(&mut a, m);
                 }
+                // Last: nothing bound after it covers it.
+                for (s, d) in binds {
+                    a.extend(["--ro-bind".into(), s, d]);
+                }
                 for (k, v) in env {
                     a.extend(["--setenv".into(), k, v]);
                 }
@@ -586,7 +615,9 @@ impl HostJail {
             Tools::Systemd { sudo, run, .. } => {
                 // `TemporaryFileSystem=` splits on spaces and colons and unquotes: such a path
                 // would not be masked as written.
-                if let Some(m) = masks.iter().chain(&shows).chain(&writable).find(|m| {
+                let bound = binds.iter().flat_map(|(s, d)| [s, d]);
+                let mut paths = masks.iter().chain(&shows).chain(&writable).chain(bound);
+                if let Some(m) = paths.find(|m| {
                     m.chars().any(|c| {
                         c.is_whitespace() || c.is_control() || matches!(c, ':' | '"' | '\'' | '\\')
                     })
@@ -670,6 +701,9 @@ impl HostJail {
                 }
                 for w in shows.iter().filter(|w| !inside(w)) {
                     a.extend(["-p".into(), format!("ReadOnlyPaths={w}")]);
+                }
+                for (s, d) in &binds {
+                    a.extend(["-p".into(), format!("BindReadOnlyPaths={s}:{d}")]);
                 }
                 for (k, v) in env {
                     a.extend(["-E".into(), format!("{k}={v}")]);
@@ -870,6 +904,8 @@ impl HostJail {
                 read_only: false,
                 sockets: false,
                 login: true,
+                env: vec![],
+                binds: vec![],
             })?;
             let why = match (out.exit_code, network) {
                 (Some(21), false) | (Some(20), true) => continue,

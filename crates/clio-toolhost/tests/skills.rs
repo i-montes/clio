@@ -816,6 +816,8 @@ fn a_reviews_stage_is_shown_read_only_to_its_reviewer_and_to_nobody_else() {
                     read_only: shown,
                     sockets: false,
                     login: true,
+                    env: vec![],
+                    binds: vec![],
                 };
                 let (_, a) = sd.args(&job).unwrap();
                 let bind = format!("BindReadOnlyPaths={}", st.display());

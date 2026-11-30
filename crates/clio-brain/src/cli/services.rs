@@ -823,6 +823,8 @@ impl Runner<'_> {
                 read_only: false,
                 sockets: false,
                 login: true,
+                env: vec![],
+                binds: vec![],
             },
             writable,
             cpu_percent: s.cpu_percent,
@@ -1521,6 +1523,8 @@ pub(crate) mod tests {
             read_only: false,
             sockets: false,
             login: true,
+            env: vec![],
+            binds: vec![],
         };
         match h.run(&j) {
             Ok(o) if o.success() => Some(h),
