@@ -3293,7 +3293,9 @@ fn a_child_that_reads_the_chats_terminal_takes_none_of_the_persons_keys() {
         "one_turn",
         json!({"ask": "lee mis notas", "answer": "listo",
             "before_typing": fakes.join("started").display().to_string()}),
-        &[("CLIO_JAIL", "off")],
+        // No jail of Pi's or of the commands': a runner may refuse a `bwrap` inside the fake
+        // `sudo`'s (ubuntu-26.04 does), and the jails are not what this test is about.
+        &[("CLIO_JAIL", "off"), ("CLIO_PI_JAIL", "off")],
         &decoy(),
     );
     let tty = std::fs::read_to_string(fakes.join("tty")).unwrap_or_default();
