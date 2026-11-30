@@ -197,7 +197,14 @@ fn pis_jail_reaches_the_provider_through_the_proxy_and_nothing_else() {
     // Something else on the host's loopback, and an abstract socket: both must stay out of reach.
     let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let oport = other.local_addr().unwrap().port();
-    let abstract_name = format!("clio-egress-probe-{}", std::process::id());
+    // Its own name each run: `the_pi_jail_cases_are_active_and_refused` runs this test again in
+    // this process, maybe while this one holds its socket.
+    static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let abstract_name = format!(
+        "clio-egress-probe-{}-{}",
+        std::process::id(),
+        RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    );
     let _abstract = {
         use std::os::linux::net::SocketAddrExt;
         let addr = std::os::unix::net::SocketAddr::from_abstract_name(&abstract_name).unwrap();
