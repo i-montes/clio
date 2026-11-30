@@ -3192,22 +3192,24 @@ fn the_model_is_never_told_to_ask_one_at_a_time_or_only_when_asked() {
     }
 }
 
-/// A fake `sudo` (Linux, with `/usr/bin/sudo` to put it over, in a mount namespace of `bwrap`'s
-/// only): `-n true` opens the controlling terminal and, when it is in the terminal's foreground
-/// process group, takes the first bytes typed (what a `sudo` that relays the person's terminal to
-/// its command would do), and says in `dir/tty` what it got; `dir/started` once it runs. Any
-/// other call (the self-test's `systemd-run`, a unit's stop) runs nothing. The `bwrap` prefix, or
-/// `None` (skipped) where it cannot be set up.
+/// A fake `sudo` (Linux, in a mount namespace of `bwrap`'s only, put over the file `/usr/bin/sudo`
+/// resolves to: on ubuntu-26.04 that path is a link through `/etc/alternatives`, and `bwrap`
+/// cannot mount on a link): `-n true` opens the controlling terminal and, when it is in the
+/// terminal's foreground process group, takes the first bytes typed (what a `sudo` that relays
+/// the person's terminal to its command would do), and says in `dir/tty` what it got;
+/// `dir/started` once it runs. Any other call (the self-test's `systemd-run`, a unit's stop) runs
+/// nothing. The `bwrap` prefix, or `None` (skipped) where it cannot be set up.
 fn fake_sudo(dir: &Path, test: &str) -> Option<Vec<String>> {
     let bwrap = Command::new("bwrap").arg("--version").output();
-    if !Path::new("/usr/bin/sudo").exists() || bwrap.is_err() {
+    let real = std::fs::canonicalize("/usr/bin/sudo");
+    let (Ok(real), Ok(_)) = (real, bwrap) else {
         assert!(
             std::env::var("CLIO_REQUIRE_JAIL").is_err(),
             "CLIO_REQUIRE_JAIL is set and bwrap or /usr/bin/sudo is missing: {test}"
         );
         eprintln!("SKIPPED {test}: bwrap or /usr/bin/sudo is missing");
         return None;
-    }
+    };
     let py = Command::new("python3")
         .args(["-c", "import sys; print(sys.executable)"])
         .output()
@@ -3258,7 +3260,7 @@ mark("tty", "read " + repr(got))
             "/",
             "--ro-bind",
             &fake.display().to_string(),
-            "/usr/bin/sudo",
+            &real.display().to_string(),
             "--",
         ]
         .map(String::from)
