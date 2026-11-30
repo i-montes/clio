@@ -67,6 +67,24 @@ jobs:
       # --no-fail-fast: cargo stops at the first failing test binary, and what runs after it is
       # never seen; that hid the macOS failures of whole crates for weeks.
       - run: cargo test --locked --workspace --all-features --no-fail-fast
+      # TEMPORARY (a diagnostic, removed once read): on this runner the `clio connect` and vault
+      # tests take seconds longer since programs start in a session of their own. Where?
+      - name: Where a start in a session of its own is slow (temporary)
+        if: always() && runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -qq strace >/dev/null 2>&1 || true
+          echo "== sudo, as a shell starts it"; time (sudo -n true) || true
+          echo "== sudo in a session of its own"; time (env -i /usr/bin/setsid /usr/bin/sudo -n true </dev/null >/dev/null 2>&1) || true
+          echo "== sudo, same fds, no session"; time (env -i /usr/bin/sudo -n true </dev/null >/dev/null 2>&1) || true
+          echo "== setsid alone"; time (setsid true) || true
+          cd crates/clio-brain
+          T=$(ls -t ../../target/debug/deps/cli-* | grep -v '\.d$' | head -n 1)
+          for t in a_locked_vault_is_opened_by_vault_start connect_anthropic_api_stores_and_switches; do
+            echo "== $t, plain"; time ("$T" --exact "$t" >/dev/null 2>&1) || true
+            echo "== $t, traced"
+            strace -f -tt -e trace=execve,exit_group -o /tmp/cli.trace "$T" --exact "$t" >/dev/null 2>&1 || true
+            awk '{ split($2,a,":"); t=a[1]*3600+a[2]*60+a[3]; if (NR>1 && t-p > 0.3) printf "+%.1fs\n", t-p; p=t; print substr($0,1,150) }' /tmp/cli.trace | grep -v ENOENT | head -n 150
+          done
       # The memory engine's own tests (acceptance 25, recall over 50k memories, included) run in the
       # CI of i-montes/clio-memory, the repository it lives in.
 
