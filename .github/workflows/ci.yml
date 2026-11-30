@@ -35,6 +35,12 @@ jobs:
           readlink -f /usr/bin/sudo || true
           sudo --version | head -n 1 || true
           ls -l /usr/bin/sudo /etc/alternatives/sudo || true
+          # Whether a bwrap may run inside a bwrap here, and what refuses it (a diagnostic too).
+          bwrap --version || true
+          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns || true
+          bwrap --dev-bind / / cat /proc/self/attr/current || true
+          bwrap --dev-bind / / bwrap --unshare-all --ro-bind / / true || true
+          sudo dmesg | grep -i 'apparmor.*denied' | tail -n 3 || true
           if bwrap --unshare-all --ro-bind / / true 2>/dev/null && command -v prlimit >/dev/null; then
             echo "::notice::bwrap works on this runner: the jail tests run for real and are mandatory"
             echo "CLIO_REQUIRE_JAIL=1" >> "$GITHUB_ENV"
