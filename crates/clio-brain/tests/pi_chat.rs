@@ -332,6 +332,20 @@ fn the_chat_says_when_values_were_struck_out_of_what_pi_read() {
     assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
 }
 
+// A terminal that knows kitty's keyboard protocol sends Shift+Enter as `CSI 13;2u`: the chat takes
+// it as a new line, and the two lines go to the model as one message.
+#[test]
+fn shift_enter_in_the_chat_is_a_new_line_in_the_message() {
+    if can_run("shift_enter", true).is_none() {
+        return;
+    }
+    let w = World::new_with(r#"[{"text":"recibido","usage":[10,2]}]"#, &["--log-body"]);
+    let v = w.pty_with("shift_enter", json!({"answer": "recibido"}), &[], &decoy());
+    ok(&v, &["opened", "two_lines", "answered"]);
+    assert_eq!(v["code"], json!(0), "{v:#}");
+    body_with(&w._provider, "uno\\ndos");
+}
+
 // S-05 S-16: the interface shows the session as having read outside content, and a write into .git is refused
 #[test]
 fn steering_a_running_turn_and_a_tool_line_with_its_duration() {

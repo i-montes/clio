@@ -23,8 +23,9 @@ scenario = sys.argv[1]
 cfg = json.loads(sys.argv[2])
 buf = b""
 ALT_ON, ALT_OFF = b"\x1b[?1049h", b"\x1b[?1049l"
-# The keyboard's legacy mode, pushed while the TUI runs and popped when it gives the terminal back.
-LEGACY_PUSH, LEGACY_POP = b"\x1b[>0u", b"\x1b[<1u"
+# The keyboard mode that tells keys apart (kitty's first flag), pushed while the TUI runs and popped
+# when it gives the terminal back. (The names say "legacy": it was the legacy mode until 2026-11-28.)
+LEGACY_PUSH, LEGACY_POP = b"\x1b[>1u", b"\x1b[<1u"
 CHILDREN = []
 
 
