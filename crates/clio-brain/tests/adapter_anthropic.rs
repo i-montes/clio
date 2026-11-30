@@ -3,6 +3,10 @@
 //! plain API key (`x-api-key`) and nothing that passes for another program, answers in Clio's
 //! shape, and keeps the contract of the OpenAI one: the key goes only to its server or this
 //! machine, a redirect is an error, an HTTP error never prints the body.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 mod pi_support;
 

@@ -541,6 +541,7 @@ impl<'a> Runner<'a> {
             home: self.dirs.home.clone(),
             network: &m.network,
             secrets: &m.secrets,
+            export_secrets: true,
             reads: &m.reads,
             writes: &m.writes,
             own: vec![state.clone()],
@@ -623,6 +624,10 @@ pub struct Spec<'s> {
     pub home: PathBuf,
     pub network: &'s [String],
     pub secrets: &'s [sv::SecretUse],
+    /// Its secrets read into their variables (every program but Clio's bridge). `false`: they
+    /// stay on its standard input only, raw and NUL-terminated (`Prepared::Ready.input`), for a
+    /// program that reads them itself; never a variable.
+    pub export_secrets: bool,
     pub reads: &'s [String],
     pub writes: &'s [String],
     /// Clio's folders it may write (the first is `$CLIO_STATE_DIR`): private, existing.
@@ -696,6 +701,18 @@ impl Runner<'_> {
         let scrub = Scrubber::default();
         let mut input = Vec::new();
         let mut prefix = String::new();
+        // A remote MCP server's key and tokens go raw on the bridge's input, never in a variable
+        // of anyone's program, whatever its manifest says.
+        if let Some(sec) = s
+            .secrets
+            .iter()
+            .find(|sec| s.export_secrets && sec.name.starts_with(sv::MCP_OWN))
+        {
+            return Err(format!(
+                "the secret {} is an MCP server's key or token: it is never given to a program as a variable",
+                sec.name
+            ));
+        }
         if !s.secrets.is_empty() {
             let Some(g) = &self.gateway else {
                 return Ok(Prepared::Wait(
@@ -708,7 +725,7 @@ impl Runner<'_> {
                 VaultError::Locked => "waiting for the vault (it is locked)".to_owned(),
                 VaultError::Io(_) => "waiting for the vault (it is not running)".into(),
                 _ => format!(
-                    "waiting for the secret {name} to be allowed to reach {host} (clio vault put {name} --dest {}:{host})",
+                    "waiting for the secret {name} to be allowed to reach {host} (a secret bound to {}:{host} is needed)",
                     s.tool
                 ),
             };
@@ -728,10 +745,12 @@ impl Runner<'_> {
                         scrub.add(&sec.name, v.expose());
                         input.extend_from_slice(v.expose().as_bytes());
                         input.push(0);
-                        prefix.push_str(&format!(
-                            "IFS= read -r -d '' {e} || exit 75; export {e}; ",
-                            e = sec.env
-                        ));
+                        if s.export_secrets {
+                            prefix.push_str(&format!(
+                                "IFS= read -r -d '' {e} || exit 75; export {e}; ",
+                                e = sec.env
+                            ));
+                        }
                     }
                     Err(e) => {
                         input.fill(0);
@@ -857,7 +876,7 @@ pub(crate) fn start_detached(
     exe: &Path,
     args: &[&str],
 ) -> Res<()> {
-    let mut child = std::process::Command::new(systemd_run)
+    let mut child = clio_core::child::command(systemd_run)
         .args(["--user", "--scope", "--quiet", "--collect"])
         .args(props.iter().flat_map(|p| ["-p", p.as_str()]))
         .arg("--")
@@ -984,7 +1003,7 @@ fn call(systemctl: Option<&Path>, args: &[&str]) -> Res<()> {
     let Some(s) = systemctl else { return Ok(()) };
     // Captured, never on the terminal (the installer's screen may be up): what it said goes in
     // the error, its last line.
-    let out = std::process::Command::new(s)
+    let out = clio_core::child::command(s)
         .arg("--user")
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -1078,8 +1097,8 @@ fn secret_hosts_refused_by(vault: &VaultClient, m: &Manifest) -> Option<String> 
                 &format!("service:{}", m.name),
             ) {
                 return Some(format!(
-                    "the secret {} may not go to {host}, and the service could send it to every host in network: declare only hosts the vault lets that secret go to, or ask the person to allow it (clio vault put {} --dest service:{host})",
-                    s.name, s.name
+                    "the secret {} may not go to {host}, and the service could send it to every host in network: declare only hosts the vault lets that secret go to, or ask with request_secret for a secret under another name bound to service:{host}, and declare that one",
+                    s.name
                 ));
             }
         }
@@ -1117,7 +1136,7 @@ pub(crate) fn timer_active(home: &Path) -> bool {
 pub(crate) fn timer_on(home: &Path, systemctl: Option<&Path>) -> bool {
     timer_files_exist(home)
         && systemctl.is_some_and(|s| {
-            std::process::Command::new(s)
+            clio_core::child::command(s)
                 .args(["--user", "is-active", "--quiet", UNITS[1]])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -1584,6 +1603,50 @@ pub(crate) mod tests {
         assert!(skills::record(&root(&d), "fourth").is_none());
     }
 
+    // S-70, at the start itself: an MCP server's key and tokens (`mcp-<server>-…`) are never
+    // made a variable of a program, whatever approved it: only Clio's bridge gets them, raw on
+    // its input. Refused before the vault is asked.
+    #[test]
+    fn an_mcp_servers_key_or_tokens_never_become_a_variable() {
+        let Some(jail) = bwrap() else { return };
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let r = runner(&d, &jail, t.path());
+        let network = vec!["notes.example.com".to_owned()];
+        let secrets = [clio_toolhost::services::SecretUse {
+            name: "mcp-notes-access".into(),
+            env: "NOTES_TOKEN".into(),
+            host: "notes.example.com".into(),
+        }];
+        let own = t.path().join("own");
+        mkdir_private(&own).unwrap();
+        for tool in ["mcp", "service"] {
+            let got = r.prepare(&Spec {
+                tool,
+                name: "x",
+                command: "true",
+                stdin: true,
+                cwd: own.clone(),
+                home: own.clone(),
+                network: &network,
+                secrets: &secrets,
+                export_secrets: true,
+                reads: &[],
+                writes: &[],
+                own: vec![own.clone()],
+                shows: vec![],
+                env: vec![],
+                cpu_percent: 50,
+                memory_mb: 512,
+                seconds: 10,
+            });
+            let Err(e) = got else {
+                panic!("{tool}: an mcp- secret was prepared as a variable")
+            };
+            assert!(e.contains("mcp-notes-access"), "{e}");
+        }
+    }
+
     // S-70, at the start itself: `"*"` is only an MCP server's, and only with nothing to take
     // there (a read of the home is refused; Clio's own Chromium is not).
     #[test]
@@ -1610,6 +1673,7 @@ pub(crate) mod tests {
                 home: own.clone(),
                 network: &any,
                 secrets: &[],
+                export_secrets: true,
                 reads,
                 writes: &[],
                 own: vec![own],

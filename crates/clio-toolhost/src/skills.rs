@@ -983,7 +983,9 @@ impl ToolHost {
                 );
             }
             TextVerdict::NoAnswer => {
-                return fail("Clio's judge did not answer; try again later");
+                return fail(
+                    "Clio's judge did not answer: go on with the rest and try this once more later in the task",
+                );
             }
         }
         let sha256 = digest(&skill_md, &files);

@@ -457,6 +457,44 @@ fn the_secret_box_says_where_the_value_may_go_and_shows_only_dots() {
     assert!(none_of_the_value(panic.downcast_ref::<String>().unwrap()));
 }
 
+// S-70: a sign-in's box (`/mcp login`: the address the browser stopped at, a key, a client's
+// secret) is the secret box, its value only in the command that answers the sign-in waiting on
+// its worker; it is no request of the session, so nothing counts it as an answer at work.
+#[test]
+fn a_sign_ins_box_answers_the_sign_in_and_nothing_else() {
+    let id = format!("{}7", crate::cli::mcp_login::ASK_ID);
+    let ask = Input::Bg(Bg::ChatSecrets(
+        vec![(
+            id.clone(),
+            (
+                "the address the browser stopped at".into(),
+                "Clio, to finish signing in to «notes»".into(),
+                "Paste the whole address the browser ended on.".into(),
+            ),
+        )],
+        false,
+    ));
+    let (a, _) = feed(chat(), vec![Input::Tick(100), ask]);
+    let screen = screen_text(&a, 100, 30);
+    assert!(
+        screen.contains("To sign in, Clio asks you for")
+            && screen.contains("the address the browser stopped at")
+            && screen.contains("give it to the sign-in")
+            && !screen.contains("store it in the vault"),
+        "{screen}"
+    );
+    let mut inputs = vec![Input::Tick(2_000), Input::Paste(VALUE.into())];
+    inputs.push(key(KeyCode::Enter));
+    let (a, cmds) = feed(a, inputs);
+    assert!(a.prompt.is_none() && a.answering == 0);
+    let [Cmd::ChatSecret { id: got, value, .. }] = &cmds[..] else {
+        panic!("{cmds:?}")
+    };
+    assert_eq!(got, &id);
+    assert_eq!(value.as_ref().unwrap().0.expose(), VALUE);
+    assert!(none_of_the_value(&format!("{:?}", a.chat.items)));
+}
+
 #[test]
 fn esc_declines_a_secret_and_a_suspect_session_says_so() {
     let (a, _) = feed(chat(), vec![secrets(true)]);
@@ -1192,7 +1230,7 @@ fn an_mcp_server_box_shows_what_it_grants_and_is_approved_only_after_its_end() {
         "license (the package says): MIT",
         "hosts: api.github.com",
         "secret gh-token as $GITHUB_TOKEN, bound to mcp:api.github.com; it can reach api.github.com",
-        "limits: 50% of a processor, 1024 MB, 60 s a call",
+        "limits: 50% of a processor, 1024 MB, 300 s a call",
         "nothing of your home, /var, /srv, /opt, /mnt, /media, /root or other homes but the paths listed above",
         "This is someone else's code: it will hold these credentials and can send them to the hosts above.",
         "Its tools are not known yet",
@@ -1361,6 +1399,7 @@ fn mcp_confirm_lists_every_tool_waits_in_line_and_keeps_the_timing_rule() {
         lock: String::new(),
         confirmed: false,
         tools: clio_toolhost::mcp::first_modes(tools, &[]),
+        credential: 0,
     };
     {
         let _l = clio_toolhost::mcp::lock_root(&root).unwrap();

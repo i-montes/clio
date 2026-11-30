@@ -65,3 +65,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: npm ci --ignore-scripts && npm audit --audit-level=high
         working-directory: adapters/pi
+
+  # The same for the MCP bridge's pinned SDK (S-42, S-70).
+  bridge-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: npm ci --ignore-scripts && npm audit --audit-level=high
+        working-directory: mcp/bridge

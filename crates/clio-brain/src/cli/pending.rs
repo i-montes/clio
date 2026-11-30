@@ -249,10 +249,10 @@ pub fn bypass_keeps(dirs: &Dirs, p: &Pending, suspect: bool) -> Option<&'static 
 }
 
 /// What the `/bypass on` box says, word for word (the design's).
-pub const BYPASS_BOX: &str = "With bypass on Clio asks you nothing, with no end, until `/bypass off`: her judge alone decides in your place. That includes changes to Clio's own setup (her folders, her `clio` commands, keys), programs that run outside the jail (systemd-run, D-Bus, cron, at, tmux, screen, a unit or shell start-up file), commands that open your credential stores (~/.ssh, ~/.aws, your browsers' profiles…), changes to your blocks and skills from outside. What the judge flags or does not answer for is not done, and its first flag turns bypass off.";
+pub const BYPASS_BOX: &str = "With bypass on Clio asks you nothing, with no end, until `/bypass off`: her judge alone decides in your place. That includes changes to Clio's own setup (her folders, her `clio` commands, keys), programs that run outside the jail (systemd-run, D-Bus, cron, at, tmux, screen, a unit or shell start-up file), commands that open your credential stores (~/.ssh, ~/.aws, your browsers' profiles…), skills from outside. What the judge flags or does not answer for is not done, and its first flag turns bypass off.";
 
 /// What still asks under bypass, for the box and `/bypass`.
-pub const BYPASS_KEEPS: &str = "What still asks you: a secret only you can type, and Clio's own questions. A round's items still wait for you; in a conversation the judge flagged or did not answer for, nothing is done by itself and nothing waits.";
+pub const BYPASS_KEEPS: &str = "What still asks you: a secret only you can type, Clio's own questions, and a change to your blocks from a conversation that read outside text. A round's items still wait for you; in a conversation the judge flagged or did not answer for, nothing is done by itself and nothing waits.";
 
 /// Why bypass is not turned on from a chat: the judge off, or a conversation whose flag came
 /// late (Clio had read the text: only `/new` ends that).
@@ -490,10 +490,18 @@ pub fn what(p: &Pending) -> String {
         return format!("{does} · Clio's reason: {why}");
     }
     if let Some((name, description, manifest, _)) = pending::mcp_of(p) {
-        let at = serde_json::from_str::<clio_toolhost::mcp::Manifest>(manifest)
-            .map(|m| format!(" ({}@{})", m.package, m.version))
+        let mf = serde_json::from_str::<clio_toolhost::mcp::Manifest>(manifest).ok();
+        let at = mf
+            .as_ref()
+            .map(|m| format!(" ({})", m.source()))
             .unwrap_or_default();
-        return format!("install the MCP server «{name}»{at}: {description}");
+        // Nothing of a remote server is installed.
+        let does = if mf.is_some_and(|m| m.remote.is_some()) {
+            "add"
+        } else {
+            "install"
+        };
+        return format!("{does} the MCP server «{name}»{at}: {description}");
     }
     if let Some((name, description, ..)) = pending::service_of(p) {
         return format!("register the service «{name}»: {description}");
@@ -559,8 +567,8 @@ pub fn answer_secret(dirs: &Dirs, id: &str, value: Option<&SecretValue>) -> Res<
             format!("the person declined {name}")
         }
         Some(v) => {
-            let p = pending::answer_secret(&st, id, now_ms(), |_| {
-                super::vault::store_requested(dirs, name, dest, v)
+            let p = pending::answer_secret(&st, id, now_ms(), |p| {
+                store_answer(dirs, p, name, dest, v)
             })?;
             format!(
                 "secret {name} saved, bound to {dest}{}",
@@ -569,6 +577,18 @@ pub fn answer_secret(dirs: &Dirs, id: &str, value: Option<&SecretValue>) -> Res<
         }
     };
     Ok(note)
+}
+
+/// The person's answer `v` to secret request `p` (secret `name`, bound to `dest`), stored as
+/// `clio vault put` stores it, never in place of a secret of that name; but a remote server's key
+/// Clio herself asked for (`mcp-…`, names that are Clio's own) takes the place of one a sign-out
+/// or a removal left revoked under its name.
+pub fn store_answer(dirs: &Dirs, p: &Pending, name: &str, dest: &str, v: &SecretValue) -> Res<()> {
+    if p.tool == pending::TOKEN_TOOL && name.starts_with("mcp-") {
+        super::vault::replace(dirs, name, dest, v)
+    } else {
+        super::vault::store_requested(dirs, name, dest, v)
+    }
 }
 
 /// Secret request `id` while it still waits for the person: (name, destination, why). After a
@@ -935,12 +955,13 @@ fn approve_cmd_with(
     let suspect = suspect_run(dirs, &p.run);
     let p = approve(dirs, id)?;
     println!("approved {}: {}", p.id, sanitize::multiline(&outcome(&p)));
-    // The person's yes at a terminal, once it was approved: a permission window opens, as from a
-    // box.
-    let opened = tty
+    // The person's yes at a terminal, once it ran: a permission window opens, as from a box. An
+    // MCP call closed as not run opens none, as in the chat.
+    let ran = !pending::not_run(&p);
+    let opened = (tty && ran)
         .then(|| person_said_yes(dirs, &[id.to_owned()], suspect))
         .flatten();
-    if opened.is_none() && grant_hours(dirs) > 0 && grant::current(&state(dirs)).is_none() {
+    if ran && opened.is_none() && grant_hours(dirs) > 0 && grant::current(&state(dirs)).is_none() {
         if !tty {
             println!(
                 "not at a terminal: this approves only what is listed (no permission window opens)"
@@ -1601,6 +1622,7 @@ mod tests {
             lock: String::new(),
             confirmed: true,
             tools: vec![],
+            credential: 0,
         };
         {
             let _l = clio_toolhost::mcp::lock_root(&root).unwrap();
@@ -1952,7 +1974,8 @@ mod tests {
     }
 
     // S-36: `clio approve` opens a window only at a terminal, with the judge on, and only once
-    // the approval ran: piped (or scheduled), with the judge off, or failed, it opens none.
+    // the approval ran: piped (or scheduled), with the judge off, failed, or an MCP call closed
+    // as not run, it opens none.
     #[test]
     fn clio_approve_opens_a_window_only_at_a_terminal_once_it_ran() {
         use clio_toolhost::skills::{SkillFile, compose, digest};
@@ -1984,6 +2007,28 @@ mod tests {
         assert!(grant::read(&st).is_none(), "not at a terminal");
         assert!(approve_cmd_with(&d, &skill("1. Three.", false), (true, true), |_| true).is_err());
         assert!(grant::read(&st).is_none(), "it did not run");
+        // An MCP call whose server is not there: approved, closed as not run, and no window.
+        let call = clio_toolhost::mcp::call_text("time", "now", &json!({}));
+        let args = json!({"server": "time", "tool": "now", "arguments": {}, "version": "1",
+            "call": call});
+        let hash = clio_node::Action {
+            id: String::new(),
+            tool: "mcp_call".into(),
+            args: args.clone(),
+        }
+        .hash();
+        std::fs::create_dir_all(st.join("pending")).unwrap();
+        let item = json!({"id": "call3", "class": "send", "tool": "mcp_call", "args": args,
+            "hash": hash, "what": call, "run": "r1", "session": "s1", "created_ms": now_ms(),
+            "expires_ms": now_ms() + 3_600_000, "state": "waiting"});
+        std::fs::write(st.join("pending/call3.json"), item.to_string()).unwrap();
+        approve_cmd_with(&d, "call3", (true, true), |_| true).unwrap();
+        let closed = pending::list(&st)
+            .into_iter()
+            .find(|p| p.id == "call3")
+            .unwrap();
+        assert!(pending::not_run(&closed), "{:?}", closed.state);
+        assert!(grant::read(&st).is_none(), "an MCP call that was not run");
         let id = skill("1. Four.", true);
         approve_cmd_with(&d, &id, (true, true), |_| true).unwrap();
         assert_eq!(grant::current(&st).unwrap().by, [id]);
@@ -2010,7 +2055,8 @@ mod tests {
                 if rel.contains("tests") {
                     continue;
                 }
-                let code = text.split("\nmod tests {").next().unwrap_or("");
+                // `mod tests {`, `pub(crate) mod tests {`: the tests start there.
+                let code = text.split("mod tests {").next().unwrap_or("");
                 for needle in [
                     "grant::bypass_on(",
                     "pending::bypass_on(",
@@ -2294,7 +2340,8 @@ mod tests {
                 if rel.contains("tests") {
                     continue;
                 }
-                let code = text.split("\nmod tests {").next().unwrap_or("");
+                // `mod tests {`, `pub(crate) mod tests {`: the tests start there.
+                let code = text.split("mod tests {").next().unwrap_or("");
                 for (i, _) in code.match_indices("grant::open(") {
                     opens.push((rel.clone(), i));
                 }
@@ -2352,5 +2399,41 @@ mod tests {
         let dirs = dirs_in(&t.path().canonicalize().unwrap());
         let host = host_for(&dirs, "r1").unwrap();
         assert_eq!(host.windows(), vec![crate::cli::skills::live(&dirs)]);
+    }
+
+    // S-70: what a proposed MCP server's line says approving it does: a remote server is added
+    // (nothing of it is installed), a local one installed, in the words it always had.
+    #[test]
+    fn a_remote_server_is_added_and_a_local_one_installed() {
+        use clio_toolhost::mcp::remote::RemoteAuth;
+        let t = tempfile::tempdir().unwrap();
+        let remote = super::super::mcp_servers::tests::remote_manifest(
+            "notes",
+            "https://notes.example.com/mcp",
+            RemoteAuth::None,
+            30,
+        );
+        let mut local = remote.clone();
+        local.name = "time".into();
+        local.remote = None;
+        local.package = "@example/time".into();
+        local.version = "1.0.0".into();
+        for (mf, want) in [
+            (
+                &remote,
+                "add the MCP server «notes» (https://notes.example.com/mcp): The remote test server notes.",
+            ),
+            (
+                &local,
+                "install the MCP server «time» (@example/time@1.0.0): The remote test server notes.",
+            ),
+        ] {
+            let manifest = clio_toolhost::mcp::compose(mf);
+            let args = json!({"catalog": null, "name": mf.name, "description": mf.description,
+                "skill_md": manifest, "files": [], "update": false,
+                "sha256": clio_toolhost::skills::digest(&manifest, &[])});
+            let p = pending::set_aside_mcp(t.path(), "r1", "s", args, "the tests").unwrap();
+            assert_eq!(what(&p), want);
+        }
     }
 }

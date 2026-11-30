@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -85,7 +85,7 @@ pub struct Process {
 
 impl Transport for Process {
     fn call(&self, key: &str, body: &Value, timeout: Duration) -> Result<Value, String> {
-        let mut c = Command::new(&self.python);
+        let mut c = clio_core::child::command(&self.python);
         c.arg("-I")
             .arg(&self.script)
             .env_clear()

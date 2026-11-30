@@ -453,6 +453,7 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
             Input::Bg(Bg::Approvals {
                 session: "sid".into(),
                 waiting: 1,
+                n: 0,
             }),
         ],
     );
@@ -884,6 +885,7 @@ pub(super) fn mcp_ask() -> super::ask::BlockAsk {
         reads: vec![],
         writes: vec![],
         limits: clio_toolhost::mcp::DEFAULT_LIMITS,
+        remote: None,
     };
     let md = clio_toolhost::mcp::compose(&m);
     let p = clio_toolhost::pending::Pending {
@@ -997,6 +999,7 @@ fn mcp_states(out: &mut Vec<(&'static str, App)>) {
             reads: vec![],
             writes: vec![],
             limits: clio_toolhost::mcp::DEFAULT_LIMITS,
+            remote: None,
         };
         let v = root.join("versions").join(name).join("1");
         std::fs::create_dir_all(&v).unwrap();
@@ -1018,6 +1021,7 @@ fn mcp_states(out: &mut Vec<(&'static str, App)>) {
             lock: String::new(),
             confirmed,
             tools,
+            credential: 0,
         };
         let _l = clio_toolhost::mcp::lock_root(&root).unwrap();
         clio_toolhost::mcp::save_state(&root, &st).unwrap();

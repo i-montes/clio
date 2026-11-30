@@ -1,6 +1,10 @@
 #![allow(clippy::unwrap_used)]
 //! Gateway + executor + a REAL vault process (tasks 206, 207, 257). The vault is the
 //! `clio-vault` binary launched as a child; fake keys are the decoys of `clio-canaries`.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use clio_brain::vault_link::{SecretExecutor, ToolRunner, VaultPolicy};
 use clio_canaries::Canaries;

@@ -2,6 +2,10 @@
 //! line). Read and propose only (S-25): what an agent proposes is the agent's, from outside, and
 //! waits for the person (no Jev here); nothing can promote, archive, revert, pin or purge.
 #![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 mod common;
 

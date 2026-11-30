@@ -374,6 +374,10 @@ impl ToolHost {
             job.read += buf.len() as u64;
             (buf, note, job.read < out.written)
         };
+        // For the brain's anti-loop (S-47) and the model's hint alike: reading again is new data.
+        // Only a read that moved forward says so, so a line not yet ended or a file that went
+        // missing never makes it true (nor the hint say so) for ever.
+        let waiting = more && !raw.is_empty();
         let (judge, agent) = (job.judge, job.agent);
         let what = job.what.clone();
         drop(map);
@@ -384,7 +388,7 @@ impl ToolHost {
             None => format!("[{id} still runs]"),
             Some(e) => format!("[{id} ended{}]", ending(&e)),
         };
-        let more = if more {
+        let more = if waiting {
             "\n[more output: call job_output again]"
         } else {
             ""
@@ -406,6 +410,7 @@ impl ToolHost {
                 "running": ended.is_none(),
                 "exit_code": ended.and_then(|e| e.exit_code),
                 "masked": masked,
+                "more": waiting,
             }),
             true,
         )

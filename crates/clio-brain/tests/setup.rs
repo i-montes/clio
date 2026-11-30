@@ -6,6 +6,10 @@
 //! `systemctl` that log their arguments and environment (`CLIO_TEST_SYSTEM`). The binaries run
 //! from the HOME's `.local/bin`, where the installer puts them. Linux only: the fake systemd and
 //! `/proc`.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -883,4 +887,63 @@ fn real_flow() {
     assert!(text(&m.stdout).contains("0.14.0"));
     assert!(setup_ok, "a step failed: see above");
     assert!(model_ok, "the memory's model did not install: see above");
+}
+
+// A plain command at the person's shell (`clio update --check` here) that starts a download:
+// Ctrl-C there is the terminal's SIGINT to the whole foreground process group, which the test
+// sends to the group of its own `clio` (never to a terminal). The download (a fake `curl` that
+// says its pid and waits) must stop with Clio, not run on alone.
+#[test]
+fn ctrl_c_at_a_plain_command_stops_the_download_it_started() {
+    use std::os::unix::process::CommandExt;
+    let t = tempfile::tempdir().unwrap();
+    let (home, bin) = (t.path().join("home"), t.path().join("bin"));
+    std::fs::create_dir_all(&home).unwrap();
+    let pidfile = t.path().join("curl.pid");
+    script(
+        &bin.join("curl"),
+        &format!(
+            "echo $$ > '{}.tmp'; mv '{0}.tmp' '{0}'; exec sleep 1000",
+            pidfile.display()
+        ),
+    );
+    let mut clio = Command::new(CLIO)
+        .args(["update", "--check"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("CLIO_RELEASE_BASE", "http://127.0.0.1:9")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !pidfile.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = std::fs::read_to_string(&pidfile).expect("the download never started");
+    let pid = pid.trim().to_owned();
+    let group = rustix::process::Pid::from_raw(i32::try_from(clio.id()).unwrap()).unwrap();
+    rustix::process::kill_process_group(group, rustix::process::Signal::INT).unwrap();
+    let _ = clio.wait();
+    let gone = || {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| {
+            s.rsplit(')')
+                .next()
+                .unwrap_or("")
+                .trim_start()
+                .starts_with('Z')
+        })
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    while !gone() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let alive = !gone();
+    if alive {
+        let _ = Command::new("kill").args(["-KILL", &pid]).status();
+    }
+    assert!(!alive, "the download {pid} runs on after Ctrl-C");
 }

@@ -47,6 +47,8 @@ fn vault_bin_from(env: Option<std::ffi::OsString>, exe: Option<PathBuf>) -> Res<
 }
 
 /// One line from stdin; with echo off when stdin is a terminal.
+/// `stty` acts on its input, the terminal: on purpose (a prompt, before or outside the chat).
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn read_secret(prompt: &str) -> Res<String> {
     let tty = std::io::stdin().is_terminal();
     if tty {
@@ -130,11 +132,12 @@ fn key_from(env: Option<String>, dirs: &Dirs, c: &Connector) -> Res<Secret> {
 /// Runs `clio-vault` with `args`, feeding `stdin` to it. Its output goes straight to the terminal.
 fn call(args: &[String], stdin: Option<&str>) -> Res<()> {
     let bin = vault_bin()?;
-    let mut c = Command::new(&bin);
+    let mut c = clio_core::child::command(&bin);
+    // Without a value it reads nothing (status, list, revoke): never the terminal.
     c.args(args).stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
-        Stdio::inherit()
+        Stdio::null()
     });
     let mut child = c.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
     if let (Some(text), Some(mut si)) = (stdin, child.stdin.take()) {
@@ -160,7 +163,7 @@ fn comm(pid: u32) -> Option<String> {
         return Some(c.trim().to_owned());
     }
     // No /proc on macOS: ps gives the command's path.
-    let o = Command::new("ps")
+    let o = clio_core::child::command("ps")
         .args(["-o", "comm=", "-p", &pid.to_string()])
         .output()
         .ok()?;
@@ -279,17 +282,9 @@ pub fn start_with(dirs: &Dirs, pass: &SecretValue) -> Res<u32> {
         .append(true)
         .open(&log)
         .map_err(|e| io_err(&log, &e))?;
-    // The server must outlive this terminal: setsid(1) on Linux; macOS has no setsid(1), so there
-    // the server gets its own process group, out of reach of the terminal's Ctrl-C and hangup.
-    let mut cmd = if cfg!(target_os = "linux") {
-        let mut c = Command::new("setsid");
-        c.arg(&bin);
-        c
-    } else {
-        let mut c = Command::new(&bin);
-        std::os::unix::process::CommandExt::process_group(&mut c, 0);
-        c
-    };
+    // The server must outlive this terminal: a session of its own (`child::command`: setsid(1) on
+    // Linux; macOS has none, so there its own process group, out of reach of Ctrl-C and hangup).
+    let mut cmd = clio_core::child::command(&bin);
     let mut child = cmd
         .args([
             "serve",
@@ -364,8 +359,9 @@ pub fn stop_server(dirs: &Dirs) -> Res<bool> {
     let Some(pid) = running(&p) else {
         return Ok(false);
     };
-    let _ = Command::new("kill")
+    let _ = clio_core::child::command("kill")
         .arg(pid.to_string())
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -512,12 +508,70 @@ pub fn has_model_key(dirs: &Dirs, c: &Connector) -> bool {
 
 /// Whether the running, open vault lets `tool` send secret `name` to `host`.
 pub fn allows(dirs: &Dirs, name: &str, tool: &str, host: &str) -> bool {
-    paths(dirs).is_ok_and(|p| {
-        VaultClient::new(&p.gateway)
-            .with_timeout(Duration::from_secs(2))
-            .check(name, tool, Some(host), "")
-            .is_ok()
-    })
+    lets(dirs, name, tool, host).unwrap_or(false)
+}
+
+/// `allows`, telling a vault that cannot answer (locked, not running: why, in Clio's words) from
+/// one that answers no (no such secret, or not for that host).
+pub fn lets(dirs: &Dirs, name: &str, tool: &str, host: &str) -> Res<bool> {
+    let p = paths(dirs).map_err(|_| "the vault is not running".to_owned())?;
+    match VaultClient::new(&p.gateway)
+        .with_timeout(Duration::from_secs(2))
+        .check(name, tool, Some(host), "")
+    {
+        Ok(()) => Ok(true),
+        Err(VaultError::Locked) => Err("the vault is locked".into()),
+        Err(VaultError::Io(_)) => Err("the vault is not running".into()),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The value of secret `name` as the vault gives it to `tool` for `host` (the person's own `clio`,
+/// on the gateway's socket); `None` when it has none for that host.
+pub fn value(dirs: &Dirs, name: &str, tool: &str, host: &str) -> Res<Option<SecretValue>> {
+    let p = paths(dirs).map_err(|_| "the vault is not running".to_owned())?;
+    match VaultClient::new(&p.gateway)
+        .with_timeout(Duration::from_secs(5))
+        .resolve(name, tool, host, "")
+    {
+        Ok(v) => Ok(Some(v)),
+        Err(VaultError::Locked) => Err("the vault is locked: clio vault start".into()),
+        Err(VaultError::Io(_)) => Err("the vault is not running: clio vault start".into()),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Forgets secret `name` the vault's own way (`clio vault revoke`, from this process): it is never
+/// given again. Whether there was one.
+pub fn forget(dirs: &Dirs, name: &str) -> Res<bool> {
+    let c = VaultClient::new(&paths(dirs)?.person).with_timeout(Duration::from_secs(10));
+    let r = c
+        .call(&Request::Revoke { name: name.into() })
+        .map_err(|_| "the vault is not running: clio vault start".to_owned())?;
+    match r.error.as_deref() {
+        None if r.ok => Ok(true),
+        Some("NotFound") => Ok(false),
+        Some("Locked") => Err("the vault is locked: clio vault start".into()),
+        _ => Err(format!("the vault did not forget {name}")),
+    }
+}
+
+/// Puts `value` in the vault as `name`, for `dest` only, in place of one of that name: the old one
+/// is forgotten first (`forget`), then the new one stored from this process (`put`'s way, on the
+/// person's socket). For the names that are Clio's own (`mcp-<server>-...`), never a model's.
+pub fn replace(dirs: &Dirs, name: &str, dest: &str, value: &SecretValue) -> Res<()> {
+    let d = Dest::parse(dest).ok_or_else(|| format!("{dest} is not TOOL:DOMAIN"))?;
+    forget(dirs, name)?;
+    VaultClient::new(&paths(dirs)?.person)
+        .with_timeout(Duration::from_secs(10))
+        .put(name, value, Kind::ApiKey, vec![d])
+        .map_err(|e| match e {
+            VaultError::Locked => "the vault is locked: clio vault start".into(),
+            VaultError::InvalidValue => {
+                "that is too short to be a secret: nothing was stored".into()
+            }
+            other => format!("the vault did not store it: {other}"),
+        })
 }
 
 pub fn run(dirs: &Dirs, mut args: Vec<String>) -> Res<()> {
@@ -561,6 +615,84 @@ mod tests {
             data,
             runtime: Some(root.join("run/clio")),
             home: root.to_path_buf(),
+        }
+    }
+
+    // No child of clio inherits its input (a terminal): `clio-vault status` (which reads nothing)
+    // and the `kill` that stops the server get /dev/null. Fakes stand in for both (a `clio-vault`
+    // in CLIO_VAULT_BIN, a `kill` first on the PATH, each writing where its input is), and a
+    // `sleep` copied as `clio-vault` is the server. The test runs again as a child of itself whose
+    // input is a pipe, so that an inherited input would show as that pipe.
+    // Linux only: the fakes read where their input is from /proc.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_vaults_commands_do_not_inherit_the_input() {
+        let Some(sleep) = clio_brain::pi::install::find_in_path("sleep", "/usr/bin:/bin") else {
+            eprintln!("SKIPPED (no sleep in /usr/bin or /bin; nothing was tested)");
+            return;
+        };
+        let fake = |p: &Path, then: &str| {
+            let marker = p.with_extension("stdin");
+            let body = format!(
+                "#!/bin/sh\nreadlink /proc/self/fd/0 > '{}'\n{then}\n",
+                marker.display()
+            );
+            std::fs::write(p, body).unwrap();
+            std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            marker
+        };
+        if let Some(root) = std::env::var_os("CLIO_STDIN_ROOT") {
+            let root = Path::new(&root);
+            let dirs = dirs_in(root);
+            call(&["status".into()], None).unwrap();
+            let server = root.join("clio-vault");
+            std::fs::copy(&sleep, &server).unwrap();
+            let mut child = Command::new(&server)
+                .arg("30")
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap();
+            std::fs::create_dir_all(dirs.runtime.as_ref().unwrap()).unwrap();
+            let pid = child.id();
+            // Reaped as soon as it is killed: `stop_server` waits until it is gone.
+            let reaper = std::thread::spawn(move || child.wait());
+            std::fs::write(paths(&dirs).unwrap().pid, pid.to_string()).unwrap();
+            assert!(stop_server(&dirs).unwrap());
+            let _ = reaper.join();
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let vault = fake(&t.path().join("fake-vault"), "exit 0");
+        let kill = fake(&bin.join("kill"), "exec /bin/kill \"$@\"");
+        let name = module_path!().split_once("::").unwrap().1;
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let o = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{name}::the_vaults_commands_do_not_inherit_the_input"),
+            ])
+            .env("CLIO_STDIN_ROOT", t.path())
+            .env("CLIO_VAULT_BIN", t.path().join("fake-vault"))
+            .env("PATH", path)
+            .stdin(Stdio::piped())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && said.contains("1 passed"), "{said}");
+        for m in [vault, kill] {
+            assert_eq!(
+                std::fs::read_to_string(&m).unwrap().trim(),
+                "/dev/null",
+                "{}",
+                m.display()
+            );
         }
     }
 

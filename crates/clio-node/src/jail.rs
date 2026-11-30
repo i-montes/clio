@@ -13,9 +13,9 @@
 //! no protection against a kernel bug or a side channel.
 
 use std::io::Read;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -132,7 +132,7 @@ fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
 
 /// The version of `bwrap`, refused when older than `MIN_BWRAP`.
 pub(crate) fn bwrap_version(bwrap: &Path) -> Result<(u32, u32, u32), String> {
-    let out = Command::new(bwrap)
+    let out = clio_core::child::command(bwrap)
         .arg("--version")
         .env_clear()
         .output()
@@ -202,16 +202,17 @@ impl Reaper<'_> {
     fn kill_all(&mut self) {
         // The jail's own pid namespace dies with its first process; the group kill is a belt.
         if let Some(k) = self.kill {
-            let _ = Command::new(k)
+            let _ = clio_core::child::command(k)
                 .args(["-KILL", "--"])
                 .arg(format!("-{}", self.child.id()))
+                .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
         }
         let _ = self.child.kill();
         if let Some([prog, args @ ..]) = self.stop {
-            let _ = Command::new(prog)
+            let _ = clio_core::child::command(prog)
                 .args(args)
                 .env_clear()
                 .stdin(Stdio::null())
@@ -421,10 +422,9 @@ impl Jail {
     pub fn run(&self, job: &Job) -> Result<JailOutput, String> {
         let lim = job.limits.as_ref().unwrap_or(&self.limits);
         let args = self.bwrap_args(job)?;
-        let mut cmd = Command::new(&self.bwrap);
-        cmd.args(&args);
         run_command(
-            cmd,
+            &self.bwrap,
+            &args,
             Some(lim.timeout),
             lim.max_output,
             self.kill.as_deref(),
@@ -436,13 +436,14 @@ impl Jail {
     }
 }
 
-/// Runs `cmd` (its program and arguments already set) and waits for it, keeping the tails of
-/// its output. `Err` means it could not start; a command that fails or is killed is an `Ok`.
-/// Runs `cmd` to its end, or until `timeout` (none: no limit), a flood of output, or `cancel`
+/// Runs `program` with `args` and waits for it, keeping the tails of its output. `Err` means it
+/// could not start; a command that fails or is killed is an `Ok`.
+/// Runs it to its end, or until `timeout` (none: no limit), a flood of output, or `cancel`
 /// says so (asked every 10 ms); then kills everything it started.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_command(
-    mut cmd: Command,
+    program: &Path,
+    args: &[String],
     timeout: Option<Duration>,
     max_output: usize,
     kill: Option<&Path>,
@@ -451,16 +452,18 @@ pub(crate) fn run_command(
     sink: Option<&Sink>,
     input: Option<Vec<u8>>,
 ) -> Result<JailOutput, String> {
-    let program = PathBuf::from(cmd.get_program());
-    cmd.env_clear()
+    // In a session and a process group of its own (`child::command`): the group kill reaches
+    // everything it started, and nothing of it has the chat's terminal.
+    let mut cmd = clio_core::child::command(program);
+    cmd.args(args)
+        .env_clear()
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
     // The launcher gets an EMPTY environment too: `bwrap`'s own environment stays readable
     // inside the jail as /proc/1/environ, so nothing of the caller's may be in it.
     let started = Instant::now();
@@ -602,6 +605,145 @@ impl Drop for ScratchDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Every jailed command and every launcher run (`bwrap`, `sudo systemd-run`) goes through
+    // `run_command`: run inside a terminal of its own, what it starts cannot open that terminal;
+    // stopped, the group kill ends what it started too, and the launcher's stop runs after it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_jailed_command_has_no_terminal_and_its_stop_reaches_what_it_started() {
+        let Some(kill) = find_in_trusted("kill") else {
+            eprintln!("SKIPPED (no kill in the system folders; nothing was tested)");
+            return;
+        };
+        if std::env::var_os("CLIO_TTY_CHILD").is_some() {
+            assert!(
+                clio_core::child::testing::has_terminal(),
+                "no terminal to try with"
+            );
+            let t = tempfile::tempdir().unwrap();
+            let (pidfile, stopped) = (t.path().join("pid"), t.path().join("stopped"));
+            let script = format!(
+                "{}; sleep 1000 & echo $! > '{}'; wait",
+                clio_core::child::testing::TRY_TTY,
+                pidfile.display()
+            );
+            let stop = [
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                format!("echo stopped > '{}'", stopped.display()),
+            ];
+            let o = run_command(
+                Path::new("/bin/sh"),
+                &["-c".into(), script],
+                None,
+                4096,
+                Some(&kill),
+                Some(&stop),
+                // Stopped once what it started is there: a condition, not a clock.
+                &|| std::fs::read_to_string(&pidfile).is_ok_and(|p| p.ends_with('\n')),
+                None,
+                None,
+            )
+            .unwrap();
+            let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_owned();
+            let end = Instant::now() + Duration::from_secs(10);
+            let dead = || {
+                std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| {
+                    s.rsplit(')')
+                        .next()
+                        .unwrap_or("")
+                        .trim_start()
+                        .starts_with('Z')
+                })
+            };
+            while !dead() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            println!(
+                "{} stopped={} grandchild_dead={} stop_ran={}",
+                o.stdout.trim(),
+                o.stopped,
+                dead(),
+                stopped.exists()
+            );
+            return;
+        }
+        let name = module_path!().split_once("::").unwrap().1;
+        let name = format!(
+            "{name}::a_jailed_command_has_no_terminal_and_its_stop_reaches_what_it_started"
+        );
+        let Some(out) = clio_core::child::testing::in_a_terminal(&name) else {
+            return;
+        };
+        assert!(out.contains("1 passed"), "{out}");
+        assert!(
+            out.contains("CHILD-NO-TTY stopped=true grandchild_dead=true stop_ran=true"),
+            "{out}"
+        );
+    }
+
+    // No child of clio inherits its input, which in the chat is the person's terminal: the group
+    // kill of a command that ran out of time gets /dev/null. The test runs again as a child of
+    // itself whose input is a pipe, so that an inherited input would show as that pipe.
+    // Linux only: it reads where the child's input is from /proc.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_kill_of_a_command_out_of_time_does_not_inherit_the_input() {
+        let Some(real) = find_in_trusted("kill") else {
+            eprintln!("SKIPPED (no kill in the system folders; nothing was tested)");
+            return;
+        };
+        if let Some(marker) = std::env::var_os("CLIO_STDIN_MARKER") {
+            let marker = PathBuf::from(marker);
+            let kill = marker.with_file_name("kill");
+            std::fs::write(
+                &kill,
+                format!(
+                    "#!/bin/sh\nreadlink /proc/self/fd/0 > '{}'\nexec '{}' \"$@\"\n",
+                    marker.display(),
+                    real.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&kill, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            let o = run_command(
+                Path::new("/bin/sh"),
+                &["-c".into(), "sleep 30".into()],
+                Some(Duration::from_millis(300)),
+                1024,
+                Some(&kill),
+                None,
+                &|| false,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(o.timed_out, "{o:?}");
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let marker = t.path().join("stdin");
+        let name = module_path!().split_once("::").unwrap().1;
+        let o = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{name}::the_kill_of_a_command_out_of_time_does_not_inherit_the_input"),
+            ])
+            .env("CLIO_STDIN_MARKER", &marker)
+            .stdin(Stdio::piped())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && said.contains("1 passed"), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap().trim(),
+            "/dev/null"
+        );
+    }
 
     #[test]
     fn versions_parse() {

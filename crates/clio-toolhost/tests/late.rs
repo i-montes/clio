@@ -5,8 +5,8 @@
 #![allow(clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clio_toolhost::ask::HostRules;
@@ -26,6 +26,8 @@ const ANSWERS: u8 = 1;
 struct Judge {
     mode: AtomicU8,
     calls: AtomicUsize,
+    /// When each call came.
+    at: Mutex<Vec<Instant>>,
     slow: Duration,
 }
 
@@ -43,6 +45,7 @@ impl MemoryPort for Judge {
         true
     }
     fn judge_text(&self, text: &str, _: &str) -> TextVerdict {
+        self.at.lock().unwrap().push(Instant::now());
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.mode.load(Ordering::SeqCst) == SILENT {
             return TextVerdict::NoAnswer;
@@ -76,6 +79,7 @@ fn env_slow(slow: Duration) -> Env {
         judge: Arc::new(Judge {
             mode: AtomicU8::new(SILENT),
             calls: AtomicUsize::new(0),
+            at: Mutex::new(Vec::new()),
             slow,
         }),
         r,
@@ -279,25 +283,34 @@ fn a_kept_text_with_orders_is_flagged_late() {
 #[test]
 fn a_silent_judge_leaves_the_text_and_is_not_asked_before_the_pause() {
     let e = env();
-    let h = host(&e);
+    // After the second unanswered reading the reader keeps a long pause, for the act below.
+    let h = Arc::new(
+        Arc::try_unwrap(host(&e))
+            .ok()
+            .unwrap()
+            .with_late_pause(Duration::from_millis(300), Duration::from_secs(60)),
+    );
     read_outside(&e, &h, "c1", LETTER);
     let at_door = e.judge.calls.load(Ordering::SeqCst);
     h.start_reader();
     // One reading: each window asked, and once more (the patient way), then the pause.
     assert!(until(10, || e.judge.calls.load(Ordering::SeqCst) >= at_door + 2));
-    let after_first = e.judge.calls.load(Ordering::SeqCst);
+    let after_first = at_door + 2;
     assert_eq!(kept(&e, "unjudged").len(), 1, "the text stays");
     assert!(has(&e, "unjudged"));
-    std::thread::sleep(Duration::from_millis(150));
-    assert_eq!(
-        e.judge.calls.load(Ordering::SeqCst),
-        after_first,
-        "asked again before the pause"
-    );
+    let calls = || e.judge.calls.load(Ordering::SeqCst);
+    assert!(until(10, || calls() > after_first), "never asked again");
+    // By the judge's own clock (a wait of the test's would be late on a busy machine).
+    let gap = {
+        let at = e.judge.at.lock().unwrap();
+        at[after_first] - at[after_first - 1]
+    };
     assert!(
-        until(10, || e.judge.calls.load(Ordering::SeqCst) > after_first),
-        "never asked again"
+        gap >= Duration::from_millis(300),
+        "asked again before the pause: {gap:?}"
     );
+    // That reading ends unanswered too (each window asked, and once more): the reader pauses.
+    assert!(until(10, || calls() >= after_first + 2));
     // An act under bypass is refused meanwhile, at once (nobody is reading).
     grant::bypass_on(&e.state).unwrap();
     let t = Instant::now();

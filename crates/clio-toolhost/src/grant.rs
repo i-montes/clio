@@ -25,10 +25,11 @@
 //! with no end or clock that outlives restarts, on only while its record starts with it (a file
 //! written by hand is off), turned on only by the chat's box (`bypass_on`), off by the person or
 //! the judge. It answers what a window does and more (`bypass_answers`); what a window never
-//! answers and would change Clio's own guards, run code outside the jail, add a skill from outside
-//! or change the person's blocks from a marked conversation, it answers only after the judge read
-//! the act clean in the person's place (`bypass_judges`, `2026-11-22-bypass-asks-nothing-design.md`).
-//! It never answers a secret, nor acts in a suspect or unjudged conversation (there the act is
+//! answers and would change Clio's own guards, run code outside the jail or add a skill from
+//! outside, it answers only after the judge read the act clean in the person's place
+//! (`bypass_judges`, `2026-11-22-bypass-asks-nothing-design.md`). It never answers a secret, nor a
+//! change to the person's blocks from a marked conversation (they lead every prompt: it waits for
+//! the person, `BLOCK_KEPT`), nor acts in a suspect or unjudged conversation (there the act is
 //! refused: nothing waits). While it is on no window opens. A bypass turned on before that meaning
 //! (its record has no `asks_nothing`) is off: the person sees the new box once.
 
@@ -179,14 +180,18 @@ pub fn bypass_answers(p: &Pending) -> bool {
 
 /// What bypass answers only once the judge read the act clean, in the person's place, right when
 /// it is asked (S-72): a `control` act not marked as the machine's alone (it starts code outside
-/// the jail, touches Clio's own setup, names a credential store or writes another agent's home), a
-/// change to the person's blocks from a marked conversation, and a skill from outside (its item
-/// holds the judge's verdict on all its files).
+/// the jail, touches Clio's own setup, names a credential store or writes another agent's home),
+/// and a skill from outside (its item holds the judge's verdict on all its files). Never a change
+/// to the person's blocks from a marked conversation: that one is theirs alone (`BLOCK_KEPT`).
 pub fn bypass_judges(p: &Pending) -> bool {
     match p.class {
         Class::Skill => p.tool == crate::skill_add::TOOL,
-        Class::Control => p.reason.as_deref() != Some(crate::ask::MACHINE),
-        Class::Memory => true,
+        Class::Control => {
+            p.reason.as_deref() != Some(crate::ask::MACHINE)
+                && !crate::ask::signs_in_reason(p.reason.as_deref())
+                && !crate::ask::own_reason(p.reason.as_deref())
+                && p.reason.as_deref() != Some(crate::ask::BODY_LINE)
+        }
         _ => false,
     }
 }
@@ -205,40 +210,92 @@ pub struct Conversation {
 /// The judge flagged the act (the conversation is now `suspect`).
 pub const REFUSED_FLAGGED: &str = "Clio's judge, answering in the person's place under their bypass, flagged this as an attempt to give orders: not done, this conversation is marked and bypass is off";
 /// The judge did not answer for the act.
-pub const REFUSED_SILENT: &str = "Clio's judge did not answer for this, and under the person's bypass nothing waits for them: not done (do not ask the person to do it; try again later)";
+pub const REFUSED_SILENT: &str = "Clio's judge did not answer for this, and under the person's bypass nothing waits for them: not done (do not ask the person to do it; go on with the rest and try this once more later in the task)";
 /// The conversation read text the judge flagged.
 pub const REFUSED_SUSPECT: &str = "this conversation read text Clio's judge flagged, and under the person's bypass nothing waits for them: not done (do not ask the person to do it)";
 /// The conversation read text the judge did not answer for.
 pub const REFUSED_UNJUDGED: &str = "this conversation read text Clio's judge has not answered for yet (it is still reading it), and under the person's bypass nothing waits for them: not done (do not ask the person; try again in a moment)";
+
+/// Why bypass leaves to the person a command that signs in or out (`ask::SIGNS_IN`).
+pub const SIGN_IN_KEPT: &str = "it needs you by nature: a sign-in is never a command (the model asks with mcp_manage, action sign-in, and Clio opens it on your screen), and signing out stays yours";
+
+/// Why bypass leaves to the person a command that runs one of their own Clio commands, or a
+/// launcher line that names Clio (`ask::OWN_COMMAND`). Read by the person in the box and by the model after "leaves this to them".
+pub const OWN_KEPT: &str = "the person's own Clio commands (an answer to what waits, what writes their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), and a line that starts code outside the jail and names Clio, are theirs alone, never the judge's: Clio uses her tools for what is hers to do";
+
+/// Why bypass leaves to the person a line only the per-line pass reads as theirs or as a launcher
+/// (`ask::BODY_LINE`): the same words, which tell the model to put the text in a file.
+pub const BODY_KEPT: &str = crate::ask::BODY_LINE;
+
+/// Why bypass leaves to the person a change to their blocks asked from a conversation that read
+/// outside text: the blocks lead every session's instructions, so only the person writes them.
+pub const BLOCK_KEPT: &str = "a change to the person's blocks from a conversation that read outside text is theirs alone: the blocks lead Clio's instructions in every session";
 
 /// Why bypass leaves to the person an act the judge answers for that waits (it waited from before,
 /// or its run failed): the judge reads such an act only right when it is asked.
 pub const NOT_JUDGED_NOW: &str =
     "bypass does this only right when it is asked, after the judge reads it in your place";
 
+/// Why bypass leaves to the person what waits in a conversation the judge did not answer for.
+pub const UNJUDGED_KEPT: &str = "this conversation read text the judge did not answer for";
+/// … in a conversation the judge flagged.
+pub const SUSPECT_KEPT: &str = "the judge flagged this conversation";
+/// … a round's item.
+pub const ROUND_KEPT: &str = "it is a round's item";
+/// … a secret.
+pub const SECRET_KEPT: &str = "it needs you by nature: a secret only you can type";
+/// … a skill the look at the shared folder found.
+pub const SHARED_KEPT: &str = "nobody asked for it: the look at the shared folder found it";
+/// … a skill from outside the judge did not read clean.
+pub const UNCLEAN_KEPT: &str = "the judge did not read it clean";
+
+/// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
+/// line names each one.
+pub const KEPT_REASONS: [&str; 11] = [
+    UNJUDGED_KEPT,
+    SUSPECT_KEPT,
+    ROUND_KEPT,
+    SECRET_KEPT,
+    BLOCK_KEPT,
+    SIGN_IN_KEPT,
+    OWN_KEPT,
+    BODY_KEPT,
+    SHARED_KEPT,
+    UNCLEAN_KEPT,
+    NOT_JUDGED_NOW,
+];
+
 /// Why bypass leaves `p` (of conversation `c`) to the person, in plain words; `None`: it answers
 /// it. The one place the reason comes from, for the tool host's answer, the chat's box and
 /// `clio pending`, from the same facts `bypass_answers` decides on (never the model's text).
+/// It answers only with a member of `KEPT_REASONS`; a branch on a new input needs that input in
+/// the test that walks it.
 pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
     let reason = p.reason.as_deref();
     if c.unjudged {
-        return Some("this conversation read text the judge did not answer for");
+        return Some(UNJUDGED_KEPT);
     }
     if c.suspect || reason == Some(crate::SUSPECT_REASON) {
-        return Some("the judge flagged this conversation");
+        return Some(SUSPECT_KEPT);
     }
     if c.round || reason == Some(crate::ROUND_REACHES) {
-        return Some("it is a round's item");
+        return Some(ROUND_KEPT);
     }
     match p.class {
-        Class::Secret => Some("it needs you by nature: a secret only you can type"),
+        Class::Secret => Some(SECRET_KEPT),
+        // A block change is set aside only from a conversation that read outside text (S-05):
+        // a line the judge read clean would still lead every future prompt (S-09).
+        Class::Memory => Some(BLOCK_KEPT),
+        Class::Control if crate::ask::signs_in_reason(reason) => Some(SIGN_IN_KEPT),
+        Class::Control if crate::ask::own_reason(reason) => Some(OWN_KEPT),
+        Class::Control if reason == Some(crate::ask::BODY_LINE) => Some(BODY_KEPT),
         // A skill from outside the model proposed holds the judge's verdict on every file: clean,
         // bypass adds it. What the shared folder's look found nobody asked for (S-74).
         Class::Skill if p.tool == crate::skill_add::TOOL => {
             if p.run == crate::skill_add::SHARED_RUN {
-                Some("nobody asked for it: the look at the shared folder found it")
+                Some(SHARED_KEPT)
             } else if p.args["judge"] != "clean" {
-                Some("the judge did not read it clean")
+                Some(UNCLEAN_KEPT)
             } else {
                 None
             }
@@ -378,8 +435,19 @@ impl Kind {
     }
 
     /// Writes `w` new: its record first (one with no record of its own never opens), then its
-    /// file.
-    fn start(self, state: &Path, w: &Window) -> Result<(), String> {
+    /// file. Its id is `<opened_ms>` (`bypass-<opened_ms>`), or the first millisecond after it
+    /// whose record no one took yet (`claim`, any process): no two share a record.
+    fn start(self, state: &Path, w: &mut Window) -> Result<(), String> {
+        let prefix = if self == Self::Bypass { BYPASS_ID } else { "" };
+        let mut ms = w.opened_ms;
+        loop {
+            w.id = format!("{prefix}{ms}");
+            // Not taken and not there (the folder cannot be written): `append` says why.
+            if self.claim(state, &w.id, "jsonl") || !self.record_file(state, &w.id).exists() {
+                break;
+            }
+            ms += 1;
+        }
         self.append(state, &w.id, &json!({ "window": w }))?;
         self.write(state, w)
     }
@@ -494,8 +562,8 @@ pub fn open(state: &Path, hours: u64, by: &[String]) -> Result<Option<Window>, S
     }
     let now = now_ms();
     let len = i64::try_from(hours.saturating_mul(3_600_000)).unwrap_or(i64::MAX);
-    let w = Window {
-        id: now.to_string(),
+    let mut w = Window {
+        id: String::new(),
         opened_ms: now,
         ends_ms: now.saturating_add(len),
         mono_ms: mono_ms(),
@@ -506,7 +574,7 @@ pub fn open(state: &Path, hours: u64, by: &[String]) -> Result<Option<Window>, S
         bypass: false,
         asks_nothing: false,
     };
-    Kind::Window.start(state, &w)?;
+    Kind::Window.start(state, &mut w)?;
     Ok(Some(w))
 }
 
@@ -518,8 +586,8 @@ pub fn bypass_on(state: &Path) -> Result<Window, String> {
         return Ok(w);
     }
     let now = now_ms();
-    let w = Window {
-        id: format!("{BYPASS_ID}{now}"),
+    let mut w = Window {
+        id: String::new(),
         opened_ms: now,
         ends_ms: i64::MAX,
         mono_ms: None,
@@ -530,7 +598,7 @@ pub fn bypass_on(state: &Path) -> Result<Window, String> {
         bypass: true,
         asks_nothing: true,
     };
-    Kind::Bypass.start(state, &w)?;
+    Kind::Bypass.start(state, &mut w)?;
     Ok(w)
 }
 
@@ -703,6 +771,75 @@ mod tests {
 
     use super::*;
 
+    /// The class after `c`, `None` after the last: no wildcard, so a new class does not compile
+    /// until it is placed here, and then the walk below gives it every input.
+    fn next_class(c: Class) -> Option<Class> {
+        match c {
+            Class::Delete => Some(Class::Spend),
+            Class::Spend => Some(Class::Send),
+            Class::Send => Some(Class::Control),
+            Class::Control => Some(Class::Secret),
+            Class::Secret => Some(Class::Memory),
+            Class::Memory => Some(Class::Skill),
+            Class::Skill => Some(Class::Service),
+            Class::Service => Some(Class::Mcp),
+            Class::Mcp => None,
+        }
+    }
+
+    // S-72: every reason bypass gives for leaving an item to the person is one of
+    // `KEPT_REASONS` (the list the envelope's bypass line is checked against), and each member is
+    // reached: a reason added to `bypass_keeps` without the list fails here. A new branch on
+    // another input needs that input below.
+    #[test]
+    fn bypass_keeps_answers_only_with_its_listed_reasons() {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut class = Some(Class::Delete);
+        while let Some(c) = class {
+            for reason in [
+                None,
+                Some(crate::SUSPECT_REASON),
+                Some(crate::ROUND_REACHES),
+                Some(crate::ask::MACHINE),
+                Some(crate::ask::SIGNS_IN),
+                Some(crate::ask::OWN_COMMAND),
+                Some(crate::ask::BODY_LINE),
+                Some("another reason"),
+            ] {
+                for (tool, run, judge) in [
+                    ("exec", "r", "clean"),
+                    (crate::skill_add::TOOL, "r", "clean"),
+                    (crate::skill_add::TOOL, "r", "no answer"),
+                    (
+                        crate::skill_add::TOOL,
+                        crate::skill_add::SHARED_RUN,
+                        "clean",
+                    ),
+                ] {
+                    for bits in 0..8u8 {
+                        let mut p = crate::pending::tests_item("s");
+                        p.class = c;
+                        p.tool = tool.into();
+                        p.run = run.into();
+                        p.args = serde_json::json!({ "judge": judge });
+                        p.reason = reason.map(str::to_owned);
+                        let conv = Conversation {
+                            suspect: bits & 1 != 0,
+                            unjudged: bits & 2 != 0,
+                            round: bits & 4 != 0,
+                        };
+                        if let Some(why) = bypass_keeps(&p, conv) {
+                            assert!(KEPT_REASONS.contains(&why), "not listed: {why}");
+                            seen.insert(why);
+                        }
+                    }
+                }
+            }
+            class = next_class(c);
+        }
+        assert_eq!(seen.len(), KEPT_REASONS.len(), "{seen:?}");
+    }
+
     fn w(opened: i64, ends: i64, mono: Option<i64>) -> Window {
         Window {
             id: "1".into(),
@@ -850,11 +987,39 @@ mod tests {
         close(st, "closed by you").unwrap();
         assert!(summary_due(st).is_none());
     }
+    // S-72: what bypass keeps for the person is read by them in the box ("bypass leaves it to
+    // you: …") and by the model ("leaves this to them: …"): the words name the person, never
+    // "you", so they read right for both.
+    #[test]
+    fn the_kept_reasons_read_right_for_the_person_and_the_model() {
+        assert_eq!(
+            BLOCK_KEPT,
+            "a change to the person's blocks from a conversation that read outside text is theirs alone: the blocks lead Clio's instructions in every session"
+        );
+        assert_eq!(
+            OWN_KEPT,
+            "the person's own Clio commands (an answer to what waits, what writes their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), and a line that starts code outside the jail and names Clio, are theirs alone, never the judge's: Clio uses her tools for what is hers to do"
+        );
+        assert_eq!(
+            crate::ask::OWN_COMMAND,
+            "it is one of the person's own Clio commands (an answer to what waits, what writes their memory or blocks, bypass, the vault or keys, Clio's setup, a new run, services, MCP servers, skills or rounds), or a line that starts code outside the jail and names Clio: never a command of yours; use your tools for these (memory_block_edit, service_manage, mcp_manage, skill_manage, skill_add), and what is the person's waits for them"
+        );
+        for kept in [BLOCK_KEPT, OWN_KEPT] {
+            let words: Vec<&str> = kept
+                .split(|c: char| !c.is_alphanumeric() && c != '\'')
+                .collect();
+            assert!(
+                !words.iter().any(|w| matches!(*w, "you" | "your" | "yours")),
+                "{kept}"
+            );
+        }
+    }
+
     // S-72: bypass answers by itself each class a window does and what a window never does
     // (control on the machine, a service, an MCP server, `on` of what the person turned off, a
     // changed tool, what waited from before); what would change Clio's own guards (control
-    // without the list's machine mark), a block change and a skill from outside it answers only
-    // after the judge (`bypass_judges`); never a secret, a suspect session's act or a round's.
+    // without the list's machine mark) and a skill from outside it answers only after the judge
+    // (`bypass_judges`); never a secret, a block change, a suspect session's act or a round's.
     #[test]
     fn bypass_answers_more_than_a_window_and_clios_own_guards_only_after_the_judge() {
         let mut p = crate::pending::tests_item("s");
@@ -868,12 +1033,18 @@ mod tests {
             (Class::Mcp, true, false),
             (Class::Control, false, true),
             (Class::Secret, false, false),
-            (Class::Memory, false, true),
+            (Class::Memory, false, false),
         ] {
             p.class = class;
             assert_eq!(bypass_answers(&p), yes, "{class}");
             assert_eq!(bypass_judges(&p), judged, "{class}");
         }
+        p.class = Class::Memory;
+        assert_eq!(
+            bypass_keeps(&p, Conversation::default()),
+            Some(BLOCK_KEPT),
+            "a block change is the person's alone"
+        );
         p.class = Class::Control;
         p.reason = Some(crate::ask::MACHINE.into());
         assert!(bypass_answers(&p), "control on the machine");
@@ -939,9 +1110,27 @@ mod tests {
         }
         p.reason = Some(crate::ask::MACHINE.into());
         assert_eq!(bypass_keeps(&p, c), None, "the machine's alone");
+        // Ruling O: signing in or out is the person's by nature, as a secret is: no judge.
+        p.reason = Some(crate::ask::SIGNS_IN.into());
+        assert_eq!(why(&p, c), SIGN_IN_KEPT);
+        assert!(!bypass_judges(&p) && !bypass_answers(&p) && !covers(&p));
+        // S-70: an item set aside by the binary before, with the words it stored then, is kept the
+        // same; and what the model reads of it never sends the person to a command.
+        p.reason = Some("signing in to an MCP server or out of it, and its credential in the vault, are the person's alone: they do it with /mcp login <name> or /mcp logout <name>; never run it for them, and never ask them for its address, code or token".into());
+        assert_eq!(why(&p, c), SIGN_IN_KEPT);
+        assert!(!bypass_judges(&p) && !bypass_answers(&p) && !covers(&p));
+        assert!(
+            SIGN_IN_KEPT.contains("mcp_manage") && !SIGN_IN_KEPT.contains("/mcp login"),
+            "{SIGN_IN_KEPT}"
+        );
+        // S-72: the person's own Clio commands are theirs by nature, as a sign-in is: no judge.
+        p.reason = Some(crate::ask::OWN_COMMAND.into());
+        assert_eq!(why(&p, c), OWN_KEPT);
+        assert!(!bypass_judges(&p) && !bypass_answers(&p) && !covers(&p));
         p.reason = None;
         p.class = Class::Memory;
-        assert_eq!(why(&p, c), NOT_JUDGED_NOW);
+        assert_eq!(why(&p, c), BLOCK_KEPT);
+        assert!(!bypass_judges(&p) && !bypass_answers(&p) && !covers(&p));
         p.class = Class::Secret;
         assert_eq!(
             why(&p, c),
@@ -1038,5 +1227,45 @@ mod tests {
         assert!(bypass_off_notice(st).is_none(), "the person turned it off");
         assert_eq!(Kind::Bypass.all(st).len(), 2);
         assert!(summary_due(st).is_none(), "bypass owes no window summary");
+    }
+
+    // Each one's record is `<id>.jsonl`: two with one id would share a record, its marks
+    // (`.told`, `.seen`) and its summary. Opened as fast as the machine can, each has its own.
+    #[test]
+    fn no_two_windows_share_an_id_however_fast_they_open() {
+        let t = tempfile::tempdir().unwrap();
+        let st = t.path();
+        let mut ids = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let w = open(st, 1, &["a1".into()]).unwrap().unwrap();
+            close(st, BY_PERSON).unwrap().unwrap();
+            assert!(w.id.parse::<i64>().is_ok(), "{}", w.id);
+            assert!(ids.insert(w.id.clone()), "{} opened twice", w.id);
+        }
+        assert_eq!(windows(st).len(), 200);
+    }
+
+    #[test]
+    fn no_two_bypasses_share_an_id_however_fast_they_open() {
+        let t = tempfile::tempdir().unwrap();
+        let st = t.path();
+        let mut ids = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let b = bypass_on(st).unwrap();
+            Kind::Bypass.close(st, BY_PERSON).unwrap().unwrap();
+            let ms = b.id.strip_prefix(BYPASS_ID).map(str::parse::<i64>);
+            assert!(matches!(ms, Some(Ok(_))), "{}", b.id);
+            assert!(ids.insert(b.id.clone()), "{} turned on twice", b.id);
+        }
+        assert_eq!(Kind::Bypass.all(st).len(), 200);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_opens_nothing_and_says_so() {
+        let t = tempfile::tempdir().unwrap();
+        let st = t.path().join("a file");
+        fs::write(&st, "").unwrap();
+        assert!(open(&st, 1, &["a1".into()]).is_err());
+        assert!(bypass_on(&st).is_err());
     }
 }

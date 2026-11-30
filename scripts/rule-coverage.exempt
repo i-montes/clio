@@ -2,7 +2,6 @@
 # other rule must have a test that runs, or `rule-coverage.sh` fails. One per line: the rule, two
 # spaces, the reason. The script fails if a reason is missing, if the rule now HAS a test (remove it
 # from here), or if no document defines it any more.
-S-09  CI job gate-invariants runs scripts/check-prompts.py, the secret scanner over the versioned prompts
 S-28  the nodes and the tailnet are not built yet (crates/clio-network is a placeholder)
 S-29  the nodes and the tailnet are not built yet (signed orders; crates/clio-network is a placeholder)
 S-30  the nodes and the tailnet are not built yet (the node daemon; crates/clio-network is a placeholder)
@@ -25,5 +24,4 @@ S-50  autonomy, scheduled jobs and standing policies are not built yet (crates/c
 S-51  autonomy, scheduled jobs and standing policies are not built yet (crates/clio-policy is a placeholder)
 S-52  autonomy, scheduled jobs and standing policies are not built yet (crates/clio-policy is a placeholder)
 S-53  Clio does not change itself yet; the CODEOWNERS review of protected paths is what holds it
-S-55  there is one task at a time; interrupting or reordering tasks is not built yet
 S-46  tested in i-montes/clio-memory (tests/telemetry.rs: no span or event carries memory text), the engine's own CI; Clio pins it by tag

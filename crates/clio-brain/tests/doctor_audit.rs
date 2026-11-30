@@ -1,6 +1,10 @@
 #![allow(clippy::unwrap_used)]
 //! `clio doctor` looks at what Clio itself wrote (S-18): nothing shaped like a key may sit in the
 //! run folders. The copies of projects are the person's own files, so they are not looked at.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 mod common;
 

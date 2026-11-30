@@ -17,7 +17,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, T
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -500,8 +499,10 @@ pub fn forward_main(args: Vec<String>) -> Result<i32, String> {
             std::thread::spawn(move || forward(conn, &up));
         }
     });
-    let status = Command::new(program)
+    // Its input is Pi's RPC, which `pi-net` was given.
+    let status = clio_core::child::command(program)
         .args(rest)
+        .stdin(std::process::Stdio::inherit())
         .status()
         .map_err(|e| format!("pi-net: {program}: {e}"))?;
     Ok(status.code().unwrap_or_else(|| {

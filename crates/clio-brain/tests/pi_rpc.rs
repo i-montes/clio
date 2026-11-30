@@ -2,6 +2,10 @@
 //! The RPC client against a fake Pi (`tests/pi_support/fake_pi.js`): framing, ids, tolerance,
 //! deadlines, cancel, `Drop`, sanitized stderr. No network, no real Pi; needs Node (skipped with
 //! a message without it, a failure with `CLIO_REQUIRE_PI=1`).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 mod pi_support;
 
@@ -15,7 +19,7 @@ use pi_support::{need, pid_alive};
 fn fake(pidfile: Option<&std::path::Path>) -> RpcClient {
     let node = pi_support::node().unwrap();
     let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi_support/fake_pi.js");
-    let mut cmd = Command::new(&node.path);
+    let mut cmd = clio_core::child::command(&node.path);
     cmd.arg(js)
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", node.dir().display()));
@@ -392,8 +396,17 @@ fn a_pi_that_ignores_the_abort_is_killed_and_the_error_names_the_cap() {
     };
     let t = Instant::now();
     let e = limited(&c, "deaf:10", caps(2, 4)).unwrap_err();
-    assert!(matches!(e, PiError::Budget(_)), "{e}");
-    assert!(e.to_string().contains("step limit"), "{e}");
+    assert!(
+        matches!(e, PiError::Budget(clio_brain::control::Stop::Steps)),
+        "{e}"
+    );
+    // The chat shows it: which cap, what to say, and that Pi must be opened again first.
+    let shown = e.to_string();
+    assert!(
+        shown.starts_with("the task was stopped: the turn's step limit (limits.max_steps)"),
+        "{shown}"
+    );
+    assert!(shown.contains("open this conversation again"), "{shown}");
     assert!(t.elapsed() < Duration::from_secs(5));
 }
 

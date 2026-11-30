@@ -258,10 +258,7 @@ fn the_day_counts_steps_and_cost_across_two_loads_and_resets_the_next_day() {
     let mut c = Controller::new(clock.clone(), "t2", Level::Simple, big);
     c.begin_step("c", 0, &mut second).unwrap();
     assert_eq!(c.begin_step("d", 0, &mut second), Err(Stop::DaySteps));
-    assert_eq!(
-        Stop::DaySteps.reason(),
-        "the day's budget is used up: I go on tomorrow"
-    );
+    assert!(Stop::DaySteps.reason().contains("after 00:00 UTC"));
     second.save();
 
     // The next UTC day: nothing spent, nothing done.

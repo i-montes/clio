@@ -6,7 +6,7 @@ use crate::jail::{Jail, Job, ScratchDir};
 use std::net::TcpListener;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
 const SCRIPT: &str = include_str!("selftest.py");
@@ -131,14 +131,16 @@ impl Jail {
         abs.set_nonblocking(true).map_err(|e| e.to_string())?;
 
         let victim = Victim(
-            Command::new(crate::jail::find_in_trusted("sleep").ok_or("no sleep binary")?)
-                .arg("120")
-                .env_clear()
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| e.to_string())?,
+            clio_core::child::command(
+                crate::jail::find_in_trusted("sleep").ok_or("no sleep binary")?,
+            )
+            .arg("120")
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?,
         );
         // Every variable of the caller (the real keys, the ssh agent socket, ...) must be absent.
         let bait: Vec<String> = std::env::vars_os()

@@ -17,6 +17,8 @@ fn a_mark_for_a_value_the_vault_does_not_know_says_what_to_do() {
     ));
     assert!(out.contains("[secret:pattern redacted"), "{out}");
     assert!(out.contains("vault") && out.contains("person"), "{out}");
+    // A secret is asked for with the box, never in the conversation.
+    assert!(out.contains("request_secret"), "{out}");
     assert!(!out.contains("ghp_"), "{out}");
 }
 
@@ -98,7 +100,7 @@ fn a_value_and_a_key_shape_become_the_english_marks() {
     ));
     assert_eq!(
         out,
-        "a [secret:github redacted] b [secret:pattern redacted: it looks like a key and is not in the vault; do not write it back, ask the person for it] c"
+        "a [secret:github redacted] b [secret:pattern redacted: it looks like a key and is not in the vault; do not write it back; if the task needs it, ask the person to store it with request_secret] c"
     );
     let names: Vec<_> = s.redactions().into_iter().map(|r| r.name).collect();
     assert_eq!(names, ["github", "pattern"]);

@@ -653,6 +653,13 @@ fn a_review_has_no_network_and_no_sudo_and_a_local_command_runs() {
         json!({"command": "sudo -n true"}),
         json!({"command": "echo x | sudo tee /etc/x"}),
     ] {
+        // Refused before it runs: a regression must not get as far as running `sudo`.
+        let command = args["command"].as_str().unwrap();
+        let rules = clio_toolhost::ask::HostRules::factory();
+        assert!(
+            args["network"] == true || rules.reaches_out(command) || rules.uses_sudo(command),
+            "{command}"
+        );
         let o = call(&e, "s", "exec", args.clone());
         assert!(!o.ok, "{args}: {o:?}");
         assert_eq!(o.decision.rule, "review/network", "{args}: {o:?}");
@@ -1220,6 +1227,77 @@ fn job_wait(e: &Env, session: &str, id: &str) -> (String, Value) {
         }
         assert!(std::time::Instant::now() < end, "{all}");
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+// S-47: `more` is the host's own count of unread bytes (true exactly while some remain), so the
+// brain's anti-loop can let the model read the rest of an ended job: each read moves forward and
+// the output is finite, so it cannot stay true for ever.
+#[test]
+fn job_output_says_more_exactly_while_unread_output_remains() {
+    let e = env();
+    if !exec_ok(&e) {
+        return;
+    }
+    // 300 KB in lines, more than four reads of 64 KiB.
+    let cmd = "for i in $(seq 1 3000); do printf '%099d\\n' $i; done";
+    let id = job_id(&call(
+        &e,
+        "s",
+        "exec",
+        json!({"command": cmd, "background": true}),
+    ));
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let (mut got, mut more_after_end) = (0usize, 0);
+    loop {
+        let r = call(&e, "s", "job_output", json!({ "id": id }));
+        assert!(r.ok, "{r:?}");
+        let more = r.data["more"] == true;
+        let seen = r.content.contains("[more output");
+        assert_eq!(more, seen, "{:?}, {} bytes", r.data, r.content.len());
+        got += r.content.lines().filter(|l| l.len() == 99).count();
+        if r.data["running"] == false {
+            if !more {
+                break;
+            }
+            more_after_end += 1;
+        }
+        assert!(std::time::Instant::now() < end, "{got}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(got, 3000);
+    // Once all is read, nothing is waiting, however often it is asked.
+    let again = call(&e, "s", "job_output", json!({ "id": id }));
+    assert_eq!(again.data["more"], false, "{again:?}");
+    assert!(more_after_end <= 6, "{more_after_end}");
+}
+
+// S-47: the hint the model reads and the `more` the anti-loop reads never disagree: while a job
+// has written only part of a line, a read gives nothing and neither says there is more to read.
+#[test]
+fn job_output_hint_and_more_agree_while_a_line_is_unfinished() {
+    let e = env();
+    if !exec_ok(&e) {
+        return;
+    }
+    let id = job_id(&call(
+        &e,
+        "s",
+        "exec",
+        json!({"command": "printf abc; sleep 1", "background": true}),
+    ));
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let r = call(&e, "s", "job_output", json!({ "id": id }));
+        assert!(r.ok, "{r:?}");
+        let seen = r.content.contains("[more output");
+        assert_eq!(r.data["more"] == true, seen, "{:?} {:?}", r.data, r.content);
+        if r.data["running"] == false {
+            assert!(r.content.contains("abc"), "{:?}", r.content);
+            break;
+        }
+        assert!(std::time::Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

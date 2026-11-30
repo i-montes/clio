@@ -22,6 +22,7 @@
 //!
 //! Nothing in this crate talks to the network, except a host-mode command that asks for it. See
 //! `README.md` for the protocol.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod ask;
 pub mod catalog;
@@ -1180,7 +1181,12 @@ impl ToolHost {
                 // may answer; one that touches Clio's own guards carries no mark and always asks.
                 let machine = class == ask::Class::Control
                     && what.as_deref().is_some_and(|w| h.cfg.rules.machine_only(w));
-                return self.aside(h, &req, class, machine.then_some(ask::MACHINE), cancel);
+                // Signing in or out, the person's own Clio commands and a launcher line that
+                // names Clio: theirs alone, never the judge's (Ruling O, S-72).
+                let reason = what
+                    .as_deref()
+                    .and_then(|w| h.cfg.rules.reason(class, w, machine));
+                return self.aside(h, &req, class, reason, cancel);
             }
             // A session that read text the judge flagged asks before it reaches out, whatever
             // the command: what it read may be what wants out.

@@ -220,8 +220,8 @@ pub const COMMANDS: &[Command] = &[
     c(
         "mcp",
         &[],
-        "[show | on | off | confirm | remove | logs <name> | allow | ask <name> <tool>]",
-        "MCP servers you approved: list them, confirm their tools, turn one on or off",
+        "[get | on | off | confirm | remove | logs | login | logout <name> | allow | ask <name> <tool> | add <name> <url>]",
+        "MCP servers: list them, add one (the words of Claude Code and Codex), confirm their tools, turn one on or off, sign in",
         false,
         Run::Mcp,
     ),
@@ -708,6 +708,7 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
             }
             // The tools as the server described them are read from disk first, then asked about.
             ["confirm", name] => vec![Cmd::McpConfirm((*name).to_owned())],
+            ["login", ..] => vec![Cmd::McpLogin(args.to_owned())],
             _ => vec![Cmd::Mcp(args.to_owned())],
         },
         Run::Actions => vec![Cmd::LoadActions { run: id }],

@@ -722,7 +722,8 @@ fn a_skill_draft_is_reviewed_and_its_outcome_reaches_the_person_and_the_model() 
     assert!(a.confirm.is_none());
     assert!(
         cmds.contains(&Cmd::CheckApprovals {
-            session: a.chat.session_id.clone()
+            session: a.chat.session_id.clone(),
+            n: 1,
         }),
         "{cmds:?}"
     );

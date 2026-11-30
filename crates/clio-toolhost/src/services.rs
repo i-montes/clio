@@ -268,6 +268,11 @@ pub fn host_port(h: &str) -> Option<String> {
         && labels
             .last()
             .is_some_and(|l| l.bytes().any(|b| b.is_ascii_lowercase()))
+        // A URL parser reads a last label of `0x` and hex digits as a number: an IPv4 address.
+        && !labels.last().is_some_and(|l| {
+            l.strip_prefix("0x")
+                .is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
         && !matches!(
             labels.last(),
             Some(&("localhost" | "local" | "internal" | "arpa"))
@@ -434,6 +439,9 @@ fn tree_refused(top: &Path) -> Option<String> {
 
 /// The grants of a manifest (a service's or an MCP server's): its hosts by name, its secrets
 /// each for one of them, at most `MAX_WRITES` declared paths, and its limits within `max`.
+/// How the vault names of a remote MCP server's key and tokens start (`mcp-<server>-…`).
+pub const MCP_OWN: &str = "mcp-";
+
 pub(crate) fn check_grants(
     network: &[String],
     secrets: &[SecretUse],
@@ -474,6 +482,13 @@ pub(crate) fn check_grants(
         if !clio_vault::valid_name(&s.name) || !names.insert(&s.name) {
             return Err(format!(
                 "secrets: {:?} is not a vault name (lowercase letters, digits, '-', '_', '.'), or it is given twice",
+                one_line(&s.name)
+            ));
+        }
+        // An MCP server's key and tokens, bound to `mcp:<host>`: only Clio's bridge gets them.
+        if s.name.starts_with(MCP_OWN) {
+            return Err(format!(
+                "secrets: {:?}: names starting with {MCP_OWN} are an MCP server's key and tokens, which the person gives only in Clio's own sign-in or box and only Clio's bridge gets",
                 one_line(&s.name)
             ));
         }
@@ -887,7 +902,11 @@ impl ToolHost {
                     "a service must be read by Clio's judge first, and the judge is off. Tell the person that services need the judge on (jev.enabled in config.json)",
                 );
             }
-            TextVerdict::NoAnswer => return fail("Clio's judge did not answer; try again later"),
+            TextVerdict::NoAnswer => {
+                return fail(
+                    "Clio's judge did not answer: go on with the rest and try this once more later in the task",
+                );
+            }
         }
         let sha256 = skills::digest(&manifest, &files);
         let id: String = std::iter::once("s".to_owned())
@@ -947,7 +966,7 @@ impl ToolHost {
         let then = if self.bypass_acts(&h.cfg.state, &req.session) {
             "if it passes, Clio registers it by herself, since the person's bypass is on, and you are told what came of it (registered, the review's findings, or a failure) in a turn she starts by herself"
         } else {
-            "then it waits for the person's approval (always, for a service). The result comes by itself with a later message"
+            "then it waits for the person's approval (a permission window never registers a service). The result comes by itself with a later message"
         };
         self.service_answer(
             req,
@@ -1177,6 +1196,23 @@ mod tests {
         }
     }
 
+    // S-70, S-69: an MCP server's key and tokens (`mcp-<server>-…`) are never a service's or a
+    // local server's secret: the manifest that names one is refused.
+    #[test]
+    fn a_manifest_cannot_name_an_mcp_servers_key_or_tokens() {
+        let mut x = m();
+        x.network = vec!["notes.example.com".into()];
+        x.secrets = vec![SecretUse {
+            name: "mcp-notes-access".into(),
+            env: "NOTES_TOKEN".into(),
+            host: "notes.example.com".into(),
+        }];
+        let err = check(&x).unwrap_err();
+        assert!(err.contains("mcp-"), "{err}");
+        x.secrets[0].name = "notes-access".into();
+        assert!(check(&x).is_ok());
+    }
+
     #[test]
     fn every_is_whole_minutes_hours_or_days_from_five_minutes() {
         assert_eq!(every_ms("5m"), Some(300_000));
@@ -1305,9 +1341,15 @@ mod tests {
             "metadata.google.internal",
             "1.0.0.127.in-addr.arpa",
             "x.localhost:5432",
+            // An IPv4 address whose last part a URL parser reads as a number (S-70).
+            "169.254.169.0xfe",
+            "10.0.0.0xa",
+            "0x7f.0x1",
+            "a.0x",
         ] {
             assert_eq!(host_port(local), None, "{local}");
         }
+        assert!(host_port("api.0xyz").is_some());
         assert!(host_port("local.example.com").is_some());
         // An old manifest (no `reads`) reads back as written; one with `reads` keeps them.
         assert!(!compose(&m()).contains("reads"));

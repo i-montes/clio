@@ -1,0 +1,21 @@
+{
+  "name": "github",
+  "description": "GitHub's issues and pull requests, for the person's repositories.",
+  "package": "@example/github-mcp",
+  "version": "1.2.3",
+  "network": [
+    "api.github.com"
+  ],
+  "secrets": [
+    {
+      "name": "gh-token",
+      "env": "GITHUB_TOKEN",
+      "host": "api.github.com"
+    }
+  ],
+  "limits": {
+    "cpu_percent": 50,
+    "memory_mb": 1024,
+    "seconds": 300
+  }
+}

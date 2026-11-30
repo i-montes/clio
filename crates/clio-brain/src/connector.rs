@@ -95,11 +95,17 @@ pub const CONNECTORS: [Connector; 3] = [
     },
 ];
 
-/// What Claude Code always gets, inside the jail and out: no traffic beyond the model's.
-pub const CLAUDE_CODE_ENV: [(&str, &str); 3] = [
+/// What Claude Code always gets, inside the jail and out: no traffic beyond the model's, and its
+/// hard limit on a call of Pi's tools pinned at its own default (1e8 ms), so a change of that
+/// default cuts nothing: an MCP call waits up to the guard's 800 s, a subagent its own limit
+/// (1800 s), `ask_person` the person. The variable also lifts Claude Code's own 60 s per request
+/// of its HTTP and SSE MCP transports, which does nothing here: Pi's Claude bridge
+/// (pi-claude-agent-sdk) starts it with `--strict-mcp-config`, so it has no such server.
+pub const CLAUDE_CODE_ENV: [(&str, &str); 4] = [
     ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
     ("DISABLE_AUTOUPDATER", "1"),
     ("DISABLE_TELEMETRY", "1"),
+    ("MCP_TOOL_TIMEOUT", "100000000"),
 ];
 
 pub fn by_name(name: &str) -> Option<&'static Connector> {
@@ -158,9 +164,7 @@ impl Connector {
             } else {
                 vec![]
             },
-            // A reasoning model thinks for thousands of tokens on a simple step at Pi's default
-            // ("medium"): measured 46 s against 7 s at "low" for the same answer.
-            thinking: "low".into(),
+            thinking: crate::pi::launch::FACTORY_THINKING.into(),
         }
     }
 }
@@ -201,6 +205,28 @@ mod tests {
         assert!(a.pi_extension.is_none());
         assert_eq!((a.secret, a.domain), ("anthropic-api", "api.anthropic.com"));
         assert_eq!(a.default_model, "claude-sonnet-5-5");
+    }
+
+    #[test]
+    fn claude_code_is_told_how_long_a_tool_may_take() {
+        let p = by_name("claude")
+            .unwrap()
+            .pi_launch_provider("claude-sonnet-5-5");
+        let ms: u64 = p
+            .child_env
+            .iter()
+            .find(|(k, _)| k == "MCP_TOOL_TIMEOUT")
+            .unwrap()
+            .1
+            .parse()
+            .unwrap();
+        // Claude Code's own default: above the guard's 800 s for an MCP call and a subagent's
+        // 1800 s.
+        assert_eq!(ms, 100_000_000);
+        let other = by_name("anthropic-api")
+            .unwrap()
+            .pi_launch_provider("claude-sonnet-5-5");
+        assert!(other.child_env.is_empty());
     }
 
     #[test]

@@ -2,6 +2,10 @@
 //! `LinkPort`: the tool host's memory over a real database (read only). Memories of every state,
 //! origin and scope; nothing here may leak which of "missing", "quarantined", "archived" or
 //! "another scope's" a memory is, or write a byte.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;

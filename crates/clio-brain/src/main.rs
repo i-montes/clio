@@ -1,5 +1,6 @@
 //! `clio`: use Clio for real on this machine. The agent works on a COPY of your project; you
 //! decide what goes back to the original. See `docs/usage.md`.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod cli;
 
@@ -46,10 +47,16 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
                                               turn one off or on, run one now; enable/disable the timer that runs them
   clio round [now]                            the round (Clio looks by herself at what she watches, from the
                                               services timer): the last rounds and what each told; now: one now
-  clio mcp [show [--schema]|on|off|confirm|remove|logs <name> | allow|ask <name> <tool> | add [<name>]] [--yes]
-                                              MCP servers (npm packages the model proposed and you approved):
-                                              list them, confirm their tools, turn one on or off, set a tool free or ask;
-                                              add: Clio's catalog, and installs one of it (the box, then its token)
+  clio mcp [list | get [--schema]|on|off|confirm|remove|logs <name> | allow|ask <name> <tool> | add [<name>]] [--yes]
+  clio mcp add <name> <url> [-t http|sse] [-H \"<header>: <value>\" | --bearer] [--client-id <id> [--callback-port <port>]]
+  clio mcp add <name> -- npx -y <package>@<version> [args…] | add-json <name> <json|->
+  clio mcp login <name> [--client-id <id> [--callback-port <port>]] [--no-browser] | logout <name>
+                                              MCP servers (the model proposed or you added, and you approved): list them,
+                                              confirm their tools, turn one on or off, set a tool free or ask;
+                                              add: Clio's catalog, and installs one of it (the box, then its token);
+                                              add <name> <url>: proposes a remote server by its https address (the words
+                                              of Claude Code and Codex; a key or a client's secret is never an argument:
+                                              the box asks for it); -- npx: an npm package at an exact version
   clio runs [--all] [--json] | clio show <id> [--json]
   clio connect opencode|claude|anthropic-api [--model M] [--new-key]
                                               picks the model (opencode, your Claude subscription or the Anthropic API) and keeps its key in the vault
@@ -239,7 +246,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
                 );
             }
             if harness_for(harness.as_deref(), mode, &dirs)? == chat::Harness::Pi {
-                return chat::run::run(dirs, workspace, &instruction, mode);
+                return chat::run::run(dirs, workspace, &instruction, mode, dbg);
             }
             return runs::run(
                 &dirs,
@@ -325,14 +332,8 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             cli::services::cmd(&dirs, &rest)?;
         }
         "round" => cli::round::cmd(&dirs, &args.rest()?)?,
-        "mcp" => {
-            let yes = args.flag("--yes");
-            let mut rest = args.rest()?;
-            if yes {
-                rest.push("--yes".into());
-            }
-            cli::mcp_servers::cmd(&dirs, &rest)?;
-        }
+        // Its own words (Claude Code's and Codex's options, `--` before a package's command).
+        "mcp" => cli::mcp_servers::cmd(&dirs, &args.into_raw())?,
         "setup" => {
             if args.flag("--help") {
                 println!("{}", cli::setup::USAGE);
@@ -379,6 +380,147 @@ fn error_line(e: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::error_line;
+
+    // S-72: every command of `clio` is classified for the model's `bash`: the person's own are
+    // kept for them, under bypass too (`clio_toolhost::ask::persons_own`); the others are free.
+    // Walks the dispatcher's own list, so a command added without a decision here fails.
+    #[test]
+    fn every_clio_command_is_decided_for_the_models_bash() {
+        let src = include_str!("main.rs");
+        let from = src
+            .find("    if !matches!(\n        cmd.as_str(),")
+            .unwrap();
+        let list = &src[from..from + src[from..].find(") {").unwrap()];
+        let commands: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        assert!(commands.len() > 20, "{commands:?}");
+        let own = [
+            "init", "setup", "update", "run", "apply", "undo", "approve", "reject", "bypass",
+            "services", "round", "mcp", "vault", "connect", "memory", "toolhost", "pi-net",
+        ];
+        // Decided at the second level, below.
+        let split = ["skills", "pi", "sessions"];
+        let free = [
+            "diff", "runs", "show", "pending", "grant", "actions", "doctor",
+        ];
+        for c in &commands {
+            let line = format!("clio {c} x");
+            if own.contains(c) {
+                assert!(clio_toolhost::ask::persons_own(&line), "{c}");
+            } else if free.contains(c) {
+                assert!(!clio_toolhost::ask::persons_own(&line), "{c}");
+            } else if !split.contains(c) {
+                panic!("clio {c}: decide whether it is the person's own (ask::persons_own)");
+            }
+        }
+        assert_eq!(
+            commands.len(),
+            own.len() + split.len() + free.len(),
+            "{commands:?}"
+        );
+        // The second level, from each command's own definition: a subcommand added later fails
+        // here until it is decided.
+        let levels: [(&str, &str, &str, &[&str]); 7] = [
+            (
+                "skills",
+                include_str!("cli/skills.rs"),
+                "pub fn cmd(",
+                &["list"],
+            ),
+            (
+                "pi",
+                include_str!("cli/pi.rs"),
+                "pub fn run(",
+                &["doctor", "sessions"],
+            ),
+            (
+                "sessions",
+                include_str!("cli/sessions.rs"),
+                "pub fn run(",
+                &[],
+            ),
+            (
+                "mcp",
+                include_str!("cli/mcp_servers.rs"),
+                "pub fn cmd(",
+                &[],
+            ),
+            (
+                "services",
+                include_str!("cli/services.rs"),
+                "pub fn cmd(",
+                &[],
+            ),
+            ("vault", include_str!("cli/vault.rs"), "pub fn run(", &[]),
+            (
+                "memory",
+                include_str!("cli/memory.rs"),
+                "pub fn run(",
+                &[
+                    "help",
+                    "search",
+                    "list",
+                    "show",
+                    "identity",
+                    "review",
+                    "history",
+                    "context",
+                    "conflicts",
+                    "review-due",
+                    "timeline",
+                    "stats",
+                    "project",
+                    "projects",
+                ],
+            ),
+        ];
+        for (cmd, src, from, free) in levels {
+            let subs = arms(src, from);
+            assert!(!subs.is_empty(), "clio {cmd}: no subcommands found");
+            for sub in subs {
+                let line = format!("clio {cmd} {sub} x");
+                assert_eq!(
+                    clio_toolhost::ask::persons_own(&line),
+                    !free.contains(&sub.as_str()),
+                    "{line}: decide whether it is the person's own (ask::persons_own)"
+                );
+            }
+        }
+        // Alone, `skills` lists, `pi` says how to use it, and `sessions restore` lists the trash.
+        for line in [
+            "clio skills",
+            "clio pi",
+            "clio sessions",
+            "clio sessions restore",
+        ] {
+            assert!(!clio_toolhost::ask::persons_own(line), "{line}");
+        }
+    }
+
+    /// The words a command's dispatcher matches (`"x" =>`, `Some("x") =>`, `"x" | …`, `c == "x"`)
+    /// in the body of the function that starts with `from`.
+    fn arms(src: &str, from: &str) -> Vec<String> {
+        let at = src.find(from).unwrap();
+        let body = &src[at..at + src[at..].find("\n}\n").unwrap()];
+        let parts: Vec<&str> = body.split('"').collect();
+        let mut out: Vec<String> = Vec::new();
+        for i in (1..parts.len()).step_by(2) {
+            let word = parts[i];
+            let after = parts
+                .get(i + 1)
+                .map_or("", |a| a.trim_start_matches(')').trim_start());
+            let arm = after.starts_with("=>")
+                || after.starts_with('|')
+                || parts[i - 1].trim_end().ends_with("==");
+            if arm
+                && !word.is_empty()
+                && word.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                && !out.iter().any(|o| o == word)
+            {
+                out.push(word.to_owned());
+            }
+        }
+        out
+    }
 
     // S-36 (second audit, finding 2): an error that names a file never carries terminal control.
     #[test]

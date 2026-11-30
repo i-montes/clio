@@ -21,7 +21,7 @@ const DAY_MS: i64 = 24 * 3600 * 1000;
 /// How many items of one session may wait for the person at once.
 pub const MAX_WAITING: usize = 20;
 /// What the model is told past it.
-const TOO_MANY: &str = "too many actions wait for the person: wait for their answers";
+const TOO_MANY: &str = "too many actions wait for the person's approval: go on with what does not need it; nothing more is set aside until they answer";
 /// An item this long past its time (answered or not) is removed when the store is read.
 const KEEP_MS: i64 = 7 * DAY_MS;
 /// What is kept of an approved action's output.
@@ -297,10 +297,25 @@ pub fn request_token(
     e: &crate::catalog::Entry,
     s: &crate::catalog::Secret,
 ) -> Result<Pending, String> {
+    let why = crate::catalog::token_why(e, s);
+    request_server_secret(state, (run, session), &e.name, (&s.name, &s.host), &why)
+}
+
+/// Leaves, for `session` of `run`, the request for secret `name` of MCP server `server`, bound to
+/// `mcp:<host>`, with `why` (Clio's words, never the model's or a server's): one waits per secret
+/// (this session's is kept; another's gives way to it). A catalog server's token and a remote
+/// server's key alike.
+pub fn request_server_secret(
+    state: &Path,
+    (run, session): (&str, &str),
+    server: &str,
+    (name, host): (&str, &str),
+    why: &str,
+) -> Result<Pending, String> {
     for o in list(state) {
         if o.tool == TOKEN_TOOL
             && o.state == State::Waiting
-            && o.args["name"] == s.name.as_str()
+            && o.args["name"] == name
             && (o.run != run || o.session != session)
         {
             let _ = reject(state, &o.id);
@@ -314,13 +329,13 @@ pub fn request_token(
             class: Class::Secret,
             tool: TOKEN_TOOL.into(),
             args: json!({
-                "name": s.name,
-                "destination": format!("mcp:{}", s.host),
-                "why": crate::catalog::token_why(e, s),
-                "server": e.name,
+                "name": name,
+                "destination": format!("mcp:{host}"),
+                "why": why,
+                "server": server,
             }),
             hash: String::new(),
-            what: s.name.clone(),
+            what: name.to_owned(),
             run: run.to_owned(),
             session: session.to_owned(),
             created_ms: now,
@@ -345,10 +360,10 @@ pub(crate) fn vault_names(cfg: &SecretCfg) -> Result<Vec<String>, String> {
         .map(|d| d["locked"].as_bool() == Some(false));
     match open {
         None => return Err(
-            "the vault is not running, so nothing can be stored: ask the person to start it (`clio vault start`)".into(),
+            "the vault is not running, so nothing can be stored: only the person can start it, with their passphrase; say so once and go on with what does not need it".into(),
         ),
         Some(false) => return Err(
-            "the vault is locked, so nothing can be stored: ask the person to unlock it (`clio vault start`)".into(),
+            "the vault is locked, so nothing can be stored: only the person can unlock it, with their passphrase; say so once and go on with what does not need it".into(),
         ),
         Some(true) => {}
     }
@@ -364,7 +379,7 @@ pub(crate) fn vault_names(cfg: &SecretCfg) -> Result<Vec<String>, String> {
                     .collect()
             })
         })
-        .ok_or_else(|| "the vault did not say which secrets it has: try again later".into())
+        .ok_or_else(|| "the vault did not say which secrets it has: go on with the rest and try this once more later in the task".into())
 }
 
 /// An MCP server the model proposed, with npm's facts (S-70): it always waits for the person.
@@ -587,6 +602,32 @@ pub(crate) fn aside_text(p: &Pending) -> String {
     )
 }
 
+/// The answer to the model when the same MCP call already waits (`p`): one id, one outcome.
+pub(crate) fn already_text(p: &Pending) -> String {
+    let min = p.created_ms.div_euclid(60_000);
+    format!(
+        "already waiting as {} (set aside at {:02}:{:02} UTC): it is not set aside twice. Go on with the rest and say so at the end.",
+        p.id,
+        min.div_euclid(60).rem_euclid(24),
+        min.rem_euclid(60)
+    )
+}
+
+/// What follows the words of an MCP call closed as not run (`not_run`), wherever it is told.
+pub const NOT_RUN_CLOSED: &str = "it is closed, and the same call asked again is a new item";
+
+/// `p` is an MCP call the person approved that could not run: closed as `not run`, never again.
+pub fn not_run(p: &Pending) -> bool {
+    p.tool == "mcp_call"
+        && matches!(
+            p.state,
+            State::Done {
+                exit_code: None,
+                ..
+            }
+        )
+}
+
 /// What `p` does, its command or its path (a secret request: its name), read from its arguments
 /// every time it is shown or approved: never from the stored `what`, which a rewritten file could
 /// make say something else.
@@ -650,7 +691,7 @@ pub fn local(ms: i64, fmt: &str) -> Option<String> {
     [vec![format!("--date=@{secs}")], vec!["-r".to_owned(), secs]]
         .iter()
         .find_map(|args| {
-            let o = std::process::Command::new("/bin/date")
+            let o = clio_core::child::command("/bin/date")
                 .args(args)
                 .arg(format!("+{fmt}"))
                 .stderr(std::process::Stdio::null())
@@ -753,6 +794,7 @@ fn is_zero(n: &u64) -> bool {
 fn not_waiting(p: &Pending) -> String {
     match p.state {
         State::Waiting => format!("{} is waiting", p.id),
+        State::Done { .. } if not_run(p) => format!("{} was not run; {NOT_RUN_CLOSED}", p.id),
         State::Done { .. } => format!("{} already ran", p.id),
         State::Rejected => format!("{} was rejected: it does not run", p.id),
         State::Expired => format!("{} expired: it did not run", p.id),
@@ -806,7 +848,12 @@ pub fn reject(state: &Path, id: &str) -> Result<Pending, String> {
 
 /// Saves `p` (id and hash are filled here), or returns the one already waiting for the same
 /// action in the same session. A session with `MAX_WAITING` items waiting gets no more.
-pub(crate) fn set_aside(state: &Path, mut p: Pending) -> Result<Pending, String> {
+pub(crate) fn set_aside(state: &Path, p: Pending) -> Result<Pending, String> {
+    set_aside_or_found(state, p).map(|(p, _)| p)
+}
+
+/// `set_aside`, and whether what it gives back is the one already waiting (`true`).
+fn set_aside_or_found(state: &Path, mut p: Pending) -> Result<(Pending, bool), String> {
     p.hash = hash_of(&p.tool, &p.args);
     let all = list(state);
     p.seq = all.iter().map(|o| o.seq).max().unwrap_or(0) + 1;
@@ -817,7 +864,7 @@ pub(crate) fn set_aside(state: &Path, mut p: Pending) -> Result<Pending, String>
         })
         .collect();
     if let Some(old) = waiting.iter().find(|o| o.hash == p.hash) {
-        return Ok(old.clone());
+        return Ok((old.clone(), true));
     }
     if waiting.len() >= MAX_WAITING {
         return Err(TOO_MANY.into());
@@ -831,7 +878,7 @@ pub(crate) fn set_aside(state: &Path, mut p: Pending) -> Result<Pending, String>
         }
     }
     save(state, &p)?;
-    Ok(p)
+    Ok((p, false))
 }
 
 /// A secret's destination, strict: the vault binds the value to the host and every name under it,
@@ -991,8 +1038,8 @@ impl ToolHost {
                 );
             }
         };
-        let (content, rule) = match set_aside(state, draft) {
-            Ok(p) => {
+        let (content, rule) = match set_aside_or_found(state, draft) {
+            Ok((p, found)) => {
                 if let Err(e) = log_line(
                     state,
                     run,
@@ -1008,6 +1055,10 @@ impl ToolHost {
                 }
                 match self.granted(state, req, &p, judged, cancel) {
                     Ok(done) => return done,
+                    // `set_aside` gave back the same call, already waiting.
+                    Err(None) if found && req.tool == "mcp_call" => {
+                        (already_text(&p), "host/aside")
+                    }
                     Err(None) => (self.kept_text(state, &p), "host/aside"),
                     Err(Some(why)) => (
                         format!(
@@ -1123,7 +1174,8 @@ impl ToolHost {
     /// Bypass is on, or a permission window is open (`grant`): what was just set aside (`p`, for
     /// call `req`) is approved by it at once when it may answer it (`grant::answering`; or bypass,
     /// for an act the judge just read clean in the person's place: `judged`; a window never
-    /// control, a block change, a service or an MCP server), through the same path as the person's
+    /// control, a service or an MCP server; neither ever a block change, `grant::BLOCK_KEPT`,
+    /// nor one of the person's own Clio commands, `grant::OWN_KEPT`), through the same path as the person's
     /// yes, recorded in its record before it runs, and its real result goes back as the call's
     /// own. Never in a `suspect` session, never in a review or a round, never with the judge off
     /// (it then closes). `Err(None)`: it waits; `Err(Some(why))`: it could not do it, and it waits.
@@ -1140,7 +1192,9 @@ impl ToolHost {
         if crate::grant::current(state).is_some() && !self.bypass_here(state) {
             self.wait_reader(&req.session);
         }
-        if !self.acts_unasked(&req.session) {
+        // A block change waits for the person's own yes (`grant::BLOCK_KEPT`): `answering` and
+        // `bypass_judges` never give it; said here too, so no change below can write one.
+        if !self.acts_unasked(&req.session) || p.class == Class::Memory {
             return Err(None);
         }
         let w = crate::grant::answering(state, p)
@@ -1162,44 +1216,49 @@ impl ToolHost {
         }
         let w = kind.begin(state, p, &p.what).ok_or(None)?;
         let now = now_ms();
-        let ran = match (&self.memory, p.class) {
-            // A block change is written, not run: as the person's yes writes it.
-            (Some(port), Class::Memory) => {
-                let (st, id, by) = (state.to_owned(), p.id.clone(), w.id.clone());
-                self.ask_port_for(
-                    port,
-                    move |m| approve_block(&st, &id, now, m, Some(&by)),
-                    self.memory_timeout * 3,
-                )
-                .map(|q| match q.state {
-                    State::Done { output_tail, .. } => (true, output_tail, Value::Null, false),
-                    _ => (true, String::new(), Value::Null, false),
-                })
-            }
-            _ => self
-                .approve_as(&p.id, now, Some(&w.id), Some((req, cancel)))
-                .map(|(_, ran)| ran),
-        };
+        let ran = self
+            .approve_as(&p.id, now, Some(&w.id), Some((req, cancel)))
+            .map(|(_, ran)| ran);
         let (ok, content, data, external) = ran.map_err(|e| {
             crate::grant::done(state, &w, &p.id, crate::grant::NOT_RUN);
             Some(e)
         })?;
         let code = data.get("exit_code").and_then(Value::as_i64);
-        crate::grant::done(state, &w, &p.id, &crate::grant::outcome(ok, code));
+        // An MCP call that could not run (Clio's own words, not the server's) was closed.
+        let closed = p.tool == "mcp_call" && !external;
+        crate::grant::done(
+            state,
+            &w,
+            &p.id,
+            &if closed {
+                crate::grant::NOT_RUN.to_owned()
+            } else {
+                crate::grant::outcome(ok, code)
+            },
+        );
         let rule = approved_rule(Some(&w.id), "");
-        if p.tool == "mcp_call" {
+        if p.tool == "mcp_call" && external {
             return Ok(self.mcp_outside(req, ok, rule, &content, &p.what));
         }
+        let ran = if closed {
+            "but it could not run"
+        } else {
+            "so it ran"
+        };
         let reason = if w.bypass {
-            "approved under the person's bypass (their standing yes), so it ran".to_owned()
+            format!("approved under the person's bypass (their standing yes), {ran}")
         } else {
             let left = crate::grant::left_text(w.ends_ms - now);
-            format!("approved under the person's permission window ({left} left), so it ran")
+            format!("approved under the person's permission window ({left} left), {ran}")
         };
         Ok(Response {
             id: req.id.clone(),
             ok,
-            content,
+            content: if closed {
+                format!("approved {}: {}\n{content}", p.id, p.what)
+            } else {
+                content
+            },
             data,
             decision: DecisionOut {
                 outcome: "allow".into(),
@@ -1336,30 +1395,36 @@ impl ToolHost {
         // An MCP call: the exact server, tool and arguments shown, through the session's client.
         if p.tool == "mcp_call" {
             claim(state, id).map_err(|_| format!("{id} already ran"))?;
-            let (ok, raw) = self.mcp_approved(&p.args).inspect_err(|_| {
-                let _ = fs::remove_file(dir(state).join(format!("{id}.ran")));
-            })?;
-            let text = self.clean(&raw);
+            // One that cannot run is closed, its claim kept: the same call again is a new item.
+            let (ran, exit_code, outcome) = match self.mcp_approved(&p.args) {
+                Ok((ok, raw)) => (
+                    (ok, raw, Value::Null, true),
+                    Some(i64::from(!ok)),
+                    if ok { "approved" } else { "failed" },
+                ),
+                Err(why) => (
+                    (
+                        false,
+                        self.clean(&format!("not run: {why}")),
+                        Value::Null,
+                        false,
+                    ),
+                    None,
+                    "not run",
+                ),
+            };
             if let Err(e) = log_line(
-                state,
-                &p.run,
-                &p.session,
-                "mcp_call",
-                &p.what,
-                false,
-                if ok { "approved" } else { "failed" },
-                rule,
-                None,
+                state, &p.run, &p.session, "mcp_call", &p.what, false, outcome, rule, None,
             ) {
                 eprintln!("clio-toolhost: the action log lost a line: {e}");
             }
             p.state = State::Done {
-                exit_code: Some(i64::from(!ok)),
-                output_tail: tail(&text),
+                exit_code,
+                output_tail: tail(&self.clean(&ran.1)),
             };
             p.granted = granted;
             save(state, &p)?;
-            return Ok((p, (ok, raw, Value::Null, true)));
+            return Ok((p, ran));
         }
         if p.tool == "exec" {
             self.exec_available()
@@ -1440,6 +1505,13 @@ impl ToolHost {
                 "`name` must be 1 to 64 lowercase letters, digits, '-', '_' or '.'".into(),
             );
         }
+        // An MCP server's key and tokens are Clio's own names: only the person gives them, with
+        // `/mcp login` (S-70).
+        if name.starts_with(crate::services::MCP_OWN) {
+            return refuse(
+                "names starting with mcp- are an MCP server's key and tokens: Clio asks the person for them herself, on her own screen (mcp_manage sign-in opens it); do not ask for them".into(),
+            );
+        }
         let Some(dest) = destination(arg("destination")) else {
             return refuse(
                 "`destination` must be TOOL:HOST, as in http_fetch:api.github.com: the tool in a-z and '_', the host a full name with a dot inside (a-z, 0-9, '-' and '.'), never a bare suffix such as com".into(),
@@ -1460,7 +1532,7 @@ impl ToolHost {
         };
         if names.iter().any(|n| n == name) {
             return refuse(format!(
-                "a secret named {name} already exists: pick another name, or ask the person to run `clio vault put {name}`"
+                "a secret named {name} is already in the vault: use it (its destination is fixed), or pick another name for a new one"
             ));
         }
         let now = now_ms();
@@ -1565,6 +1637,31 @@ mod tests {
         assert!(run_args(&p).get("timeout").is_none());
     }
 
+    // One id, one outcome: a call already waiting says its id and when it was set aside (UTC);
+    // only an MCP call closed without running reads as "not run".
+    #[test]
+    fn a_call_already_waiting_says_its_id_and_time_and_only_an_mcp_call_is_not_run() {
+        let mut p = tests_item("s");
+        p.id = "ab12".into();
+        p.created_ms = 3 * DAY_MS + (13 * 60 + 5) * 60_000 + 59_999;
+        assert_eq!(
+            already_text(&p),
+            "already waiting as ab12 (set aside at 13:05 UTC): it is not set aside twice. Go on with the rest and say so at the end."
+        );
+        p.state = State::Done {
+            exit_code: None,
+            output_tail: "not run: x".into(),
+        };
+        assert!(!not_run(&p), "a command is not an MCP call");
+        p.tool = "mcp_call".into();
+        assert!(not_run(&p));
+        p.state = State::Done {
+            exit_code: Some(1),
+            output_tail: "it failed".into(),
+        };
+        assert!(!not_run(&p), "it ran");
+    }
+
     /// Items written before the classes had English names (`borrar`, `gastar`, `enviar`) still
     /// load, and are written back with the English name.
     #[test]
@@ -1606,7 +1703,7 @@ mod tests {
             .collect();
         assert_eq!(
             set_aside(t.path(), item("s", 99, now)).unwrap_err(),
-            "too many actions wait for the person: wait for their answers"
+            "too many actions wait for the person's approval: go on with what does not need it; nothing more is set aside until they answer"
         );
         assert_eq!(set_aside(t.path(), item("s", 3, now)).unwrap().id, ids[3]);
         assert!(set_aside(t.path(), item("other", 99, now)).is_ok());

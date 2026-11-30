@@ -19,6 +19,9 @@ const SHOWN_RAW: usize = 1200;
 const HOUR_MS: u64 = 3_600_000;
 /// The chat's line for a turn the review started (it has no words of the person).
 pub const REVIEW_TURN: &str = "turn started by the review: Clio answers its findings";
+/// The note after a cap or the person's stop (`Onward::holds`): the findings start no turn
+/// (S-47, S-55).
+pub const REVIEW_HELD: &str = "Clio starts no turn by herself until you write: the review's findings go to her with your next message";
 /// How such a turn's message starts in the session file, after Clio's envelope.
 pub const FINDINGS_MARK: &str = "<<<UNTRUSTED-DATA subagent-summary";
 
@@ -293,7 +296,9 @@ fn skill_ended(app: &mut App, rv: &Reviewed, outcome: &SkillOutcome) {
 }
 
 /// Findings waiting go to the model once the chat is idle and the person is not typing: an
-/// automatic turn, shown as the review's. A message of the person's waiting goes first.
+/// automatic turn, shown as the review's. A message of the person's waiting goes first. After a
+/// cap or the person's stop (`Onward::holds`) they start no turn: the runtime keeps them for the person's next
+/// message, and that turn is not reviewed itself.
 pub fn deliver(app: &mut App) -> Vec<Cmd> {
     if app.chat.review.findings.is_none()
         || super::app::chat_waits(app)
@@ -308,6 +313,15 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
     let Some((findings, marked, ask)) = app.chat.review.findings.take() else {
         return vec![];
     };
+    if app.chat.onward.holds() {
+        app.chat.items.push(Item::Note(REVIEW_HELD.into()));
+        app.chat.review.answering = true;
+        return vec![Cmd::HoldFindings {
+            findings,
+            marked,
+            ask,
+        }];
+    }
     app.chat.items.push(Item::Note(REVIEW_TURN.into()));
     app.chat.review.answering = true;
     app.chat.scroll = 0;
@@ -349,6 +363,12 @@ pub fn ended(app: &mut App, session: &str, result: Result<Box<Reviewed>, String>
             return;
         }
     };
+    // A reviewer that ended suspect flagged the conversation (the runtime did): nothing goes on
+    // by itself in it, before the next check says so too.
+    if rv.marked == Some(true) {
+        app.chat.approvals.suspect = true;
+    }
+    let r = &mut app.chat.review;
     let u = &mut r.usage;
     u.input += rv.usage.input;
     u.output += rv.usage.output;

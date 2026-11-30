@@ -276,7 +276,9 @@ dependencies = [
 name = "clio-core"
 version = "0.9.1"
 dependencies = [
+ "rustix",
  "serde",
+ "tempfile",
 ]
 
 [[package]]

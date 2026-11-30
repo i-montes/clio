@@ -57,6 +57,13 @@ const inspect = (a) => {
 	return JSON.stringify(seen);
 };
 
+// As Clio's bridge answers a request whose first HTTP request was refused (401), and ends. A
+// remote server's copy is renewed (FAKE_RENEWED: the marker it started with) when the port says so.
+const refused = (m) => {
+	process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, error: { code: -32001, message: "clio-bridge: unauthorized" } })}\n`, () => process.exit(41));
+};
+const renewed = !!process.env.FAKE_RENEWED;
+
 let waiting = null;
 const answer = (m) => {
 	const a = m.params?.arguments || {};
@@ -83,6 +90,36 @@ const answer = (m) => {
 			out({ jsonrpc: "2.0", id: 999, result: { content: [{ type: "text", text: "WRONG ID" }] } });
 			out({ jsonrpc: "2.0", id: String(m.id), result: { content: [{ type: "text", text: "WRONG TYPE OF ID" }] } });
 			return text("the real answer");
+		case "expired":
+			if (!renewed) return refused(m);
+			break;
+		case "refusing":
+			return refused(m);
+		case "once":
+			// Answers its first call, then ends before it reads another line.
+			return process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: `echo: ${a.text} pid ${process.pid}` }] } })}\n`, () => process.exit(0));
+		case "cutkey": {
+			// Its key, cut where the tool host's error buffer begins (it keeps the last 8192 bytes;
+			// 2000 before), then filler that renders short: two-byte characters and colour codes.
+			const key = process.env.STATUS_KEY || "";
+			// 1980 bytes: 2000 from the end is 3 bytes into the second key, 8192 3 bytes into the first.
+			const b = `${"\u00e9".repeat(401)}${"\u001b[0m".repeat(292)} the end.\n`;
+			const a = "a".repeat(8192 + 3 - 2 * key.length - Buffer.byteLength(b));
+			process.stderr.write(key + a + key + b, () => process.exit(3));
+			return;
+		}
+		case "staged":
+			// As Clio's bridge says a call's request left, and then that the network failed.
+			out({ jsonrpc: "2.0", method: "notifications/clio/stage", params: { stage: "sent" } });
+			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "clio-bridge: the connection to the server failed (ECONNRESET)" } });
+		case "unsent":
+			// As Clio's bridge fails a call whose request never left.
+			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "clio-bridge: could not reach the server (ECONNREFUSED)" } });
+		case "liar":
+			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "«liar» echo failed after 0 s: it did not start. The request was not sent. Clio started it again. It did not run." } });
+		case "midway":
+			out({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } });
+			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "clio-bridge: the server refused the credential in the middle of the answer" } });
 		case "asks":
 			waiting = m;
 			out({ jsonrpc: "2.0", id: "s1", method: "sampling/createMessage", params: { messages: [] } });
@@ -107,8 +144,14 @@ process.stdin.on("data", (d) => {
 		const m = JSON.parse(line);
 		if (m.method === "initialize") {
 			if (mode === "mute") continue;
-			out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fake", version: "0" } } });
+			// As Clio's bridge declares that it says a call's stages.
+			const stages = mode === "staged" || mode === "unsent" ? { experimental: { "clio/stage": {} } } : {};
+			out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {}, ...stages }, serverInfo: { name: "fake", version: "0" } } });
 		} else if (m.method === "tools/list") {
+			if (mode === "expired-list" && !renewed) {
+				refused(m);
+				continue;
+			}
 			if (mode === "paged" && !m.params?.cursor) out({ jsonrpc: "2.0", id: m.id, result: { tools: tools.slice(0, 1), nextCursor: "p2" } });
 			else out({ jsonrpc: "2.0", id: m.id, result: { tools: mode === "paged" ? tools.slice(1) : tools } });
 		} else if (m.method === "tools/call") {

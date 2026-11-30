@@ -61,7 +61,7 @@ pub trait Recall: Send + Sync {
 /// What Clio asks after Pi compacted the conversation.
 pub const COMPACTED_ASK: &str = "the conversation was just compacted: before you answer, save a summary of what has been done so far with memory_session_summary and get the context back with memory_context. This is Clio's own bookkeeping: do not mention it to the person. If the save is declined, go on without saying so, then answer the person's message.";
 /// What Clio asks in the first message of a session while the memory does not know the person.
-pub const PRESENTATION_ASK: &str = "This is your first conversation with this person. Before anything else, introduce yourself in two or three lines with what your identity says. Then ask them these questions, one by one, waiting for each answer: 1) what their name is and how they want you to address them; 2) what they do and what they have on this machine; 3) what they want you to watch; 4) what counts as important enough to tell them about. Save each answer with memory_block_edit: what is about the person in «preferencias» and each thing to watch in «vigilancia», one per entry. If they want to change who you are or how you speak, change «identidad» or «reglas». If they do not want to answer now, save in «preferencias» that they preferred not to introduce themselves, and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English. When you finish, tell them they can change all this whenever they want, by talking to you.";
+pub const PRESENTATION_ASK: &str = "This is your first conversation with this person. If their message is a task, do it first. Then, in two lines, say who you are, as your identity says, and ask together, in plain text in one message: their name and how to address them; what they do and have on this machine; what you should watch; what is important enough to tell them. Save each answer with memory_block_edit: what is about the person in «preferencias» and each thing to watch in «vigilancia», one per entry. If they want to change who you are or how you speak, change «identidad» or «reglas». If they do not want to answer, save that in «preferencias» and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English.";
 /// The presentation request, in the language chosen at the install when there is one.
 fn presentation_ask(language: Option<&str>) -> String {
     let default = "if there are none, in English.";
@@ -76,16 +76,22 @@ fn presentation_ask(language: Option<&str>) -> String {
     }
 }
 /// What Clio asks with the findings of a review (they follow the message, as data).
-pub const REVIEW_ASK: &str = "An independent review of your last work found the following; fix what is right, and say which findings you do not accept and why.";
+pub const REVIEW_ASK: &str = "An independent review of your last work found the following. Fix what is right; name in one line any finding you reject and why.";
 /// What Clio asks with the notes of a review that passed a skill, which is registered already.
 pub const SKILL_NOTES_ASK: &str = "The skill was registered; its review also noted the following. Write a new version with skill_write only if a note is worth it; otherwise leave the skill as it is.";
 /// What Clio asks in the turn that follows the person's approvals.
-pub const APPROVALS_ASK: &str = "The person answered what waited for their approval; what came of each follows, as data. Say briefly what happened with each, and go on with what was left pending. Do not try again, in any way, what the person rejected.";
+pub const APPROVALS_ASK: &str = "The person answered what waited for their approval; what came of each follows, as data. Go on with what was left pending; mention an outcome only if it changes what the person must know or do. Do not try again, in any way, what the person rejected.";
 /// What Clio asks in the turn that follows acts on what she created, done when a turn ended
 /// (their outcomes follow, as data).
 pub const MANAGE_ASK: &str = "These are the outcomes of what you asked for, done when your last turn ended; they follow, as data. Go on with what was left of the person's request. Do not repeat an act already done.";
 /// What Clio asks in the turn after a permission window ended (its record follows, as data).
-pub const GRANT_ASK: &str = "The person's permission window ended: what Clio approved under it without asking them follows, as data. Sum up for the person, briefly and in their language, what you did under their permission and what is left. Do not start anything new in this turn.";
+pub const GRANT_ASK: &str = "The person's permission window ended: what Clio approved under it without asking them follows, as data. In one or two lines, in their language, tell the person what you did under their permission and anything they must decide. Do not start anything new in this turn.";
+/// What Clio asks in a turn she starts by herself while the model's checklist is open (design
+/// 2026-11-29, section 3). Fixed: it never quotes the list, which outside text can fill.
+pub const ONWARD_ASK: &str = "Your checklist still has open items and nothing waits for the person: go on with the next one. If the person's last message stopped or changed the task, do not go on with the old list: say so in one line and rewrite or close the list. If your last message asked the person to confirm or choose something, do not go on with that item: go on with another one, or say in one line that it waits for them. If an item cannot be done, take it off the list and say why in one line. Do not start anything the person did not ask for.";
+/// What Clio asks in the turn she starts by herself after the anti-loop stopped the last one: that
+/// way is closed, take another to the same goal. Fixed, as `ONWARD_ASK`.
+pub const ONWARD_REPEATS_ASK: &str = "Clio stopped your last turn: you made the same call again and again with nothing changed between (the anti-loop). That way is closed: do not make that call again. Go on another way to the same goal, within the task and its rules; if none is left, say in one line what is blocked. If the person's last message stopped or changed the task, do not go on with the old work: say so in one line and rewrite or close your checklist. If your last message asked the person to confirm or choose something, do not go on with that: go on with something else, or say in one line that it waits for them. Do not start anything the person did not ask for.";
 /// What Clio asks in a round (`clio-round@1`): what to look at follows, as data.
 pub const ROUND_ASK: &str = "This is your round: nobody is here. Look at each thing to watch and each thing that needs attention in the data that follows, then answer only with the round block.";
 /// What Clio asks when the person closes the session.
@@ -153,10 +159,14 @@ struct Inner {
     compacted: AtomicBool,
     /// A review's findings go with the next message: it carries this request (`REVIEW_ASK`).
     reviewed: Mutex<Option<&'static str>>,
+    /// Clio's request that goes first in the next message (`before`).
+    before: Mutex<Option<String>>,
     /// The person's bypass is on for this session: each message's envelope says so.
     bypass: AtomicBool,
     /// What this session has been shown: ids (never twice) and characters (up to a budget).
     shown: Mutex<(HashSet<i64>, usize)>,
+    /// The identity entries already in the system prompt (`in_prompt`).
+    in_prompt: Mutex<Vec<String>>,
 }
 
 /// What the brain decided for one message.
@@ -193,8 +203,10 @@ impl PrePrompt {
             summaries: AtomicBool::new(false),
             compacted: AtomicBool::new(false),
             reviewed: Mutex::new(None),
+            before: Mutex::new(None),
             bypass: AtomicBool::new(false),
             shown: Mutex::new((HashSet::new(), 0)),
+            in_prompt: Mutex::new(Vec::new()),
         }))
     }
 
@@ -240,6 +252,26 @@ impl PrePrompt {
         *self
             .0
             .reviewed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ask);
+    }
+
+    /// The texts of the person's `identidad` and `reglas` entries that this process put in the
+    /// session's system prompt: an entry with one of these exact texts is not sent again in the
+    /// message, after a compaction neither. A changed entry is not one of them: it goes as before.
+    pub fn in_prompt(&self, texts: Vec<String>) {
+        *self
+            .0
+            .in_prompt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = texts;
+    }
+
+    /// A request of Clio's that goes first in the next message (why the last turn stopped), once.
+    pub fn before(&self, ask: String) {
+        *self
+            .0
+            .before
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ask);
     }
@@ -327,7 +359,17 @@ impl PrePrompt {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        let asks: Vec<String> = first.into_iter().chain(review.map(str::to_owned)).collect();
+        let before = self
+            .0
+            .before
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let asks: Vec<String> = before
+            .into_iter()
+            .chain(first)
+            .chain(review.map(str::to_owned))
+            .collect();
         (!asks.is_empty()).then(|| asks.join(" "))
     }
 }
@@ -370,6 +412,21 @@ impl Inner {
                         chosen.push(c);
                         continue;
                     };
+                    if block != "preferencias"
+                        && self
+                            .in_prompt
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .contains(&c.text)
+                    {
+                        // Already in the system prompt; and not again as a recalled memory.
+                        self.shown
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0
+                            .insert(c.id);
+                        continue;
+                    }
                     let Some(line) = self.line(&c, usize::MAX) else {
                         continue;
                     };
@@ -660,18 +717,38 @@ mod tests {
         assert!(p.text.contains(IDENTITY), "{}", p.text);
     }
 
+    // The first task does not wait for the presentation, and its questions go together.
     #[test]
-    fn the_presentation_request_is_the_one_in_the_plan() {
-        assert!(
-            PRESENTATION_ASK.starts_with(
-                "This is your first conversation with this person. Before anything else"
-            )
-        );
-        assert!(PRESENTATION_ASK.ends_with("by talking to you."));
+    fn the_presentation_does_the_task_first_and_asks_together() {
+        assert!(PRESENTATION_ASK.starts_with(
+            "This is your first conversation with this person. If their message is a task, do it first."
+        ));
+        // Four open questions: in plain text, since the question box takes 3 with set answers.
+        assert!(PRESENTATION_ASK.contains("ask together, in plain text in one message:"));
+        for gone in ["one by one", "Before anything else", "whenever they want"] {
+            assert!(!PRESENTATION_ASK.contains(gone), "{gone}");
+        }
         // Without a language hint a Spanish-speaking owner could be greeted in English.
         assert!(PRESENTATION_ASK.contains(
             "in the language of the person's memories and blocks; if there are none, in English"
         ));
+    }
+
+    // What follows approvals, a window's end or a review asks for the next step, not a report.
+    #[test]
+    fn the_follow_up_requests_ask_for_no_report() {
+        assert_eq!(
+            APPROVALS_ASK,
+            "The person answered what waited for their approval; what came of each follows, as data. Go on with what was left pending; mention an outcome only if it changes what the person must know or do. Do not try again, in any way, what the person rejected."
+        );
+        assert_eq!(
+            GRANT_ASK,
+            "The person's permission window ended: what Clio approved under it without asking them follows, as data. In one or two lines, in their language, tell the person what you did under their permission and anything they must decide. Do not start anything new in this turn."
+        );
+        assert_eq!(
+            REVIEW_ASK,
+            "An independent review of your last work found the following. Fix what is right; name in one line any finding you reject and why."
+        );
     }
 
     #[test]
@@ -685,7 +762,7 @@ mod tests {
             "{es}"
         );
         assert!(!es.contains("in English"), "{es}");
-        assert!(es.ends_with("by talking to you."));
+        assert!(es.ends_with("installed Clio)."));
         let mut o = opts(false, &[], vec![]);
         o.fixed = blocks();
         o.presentation = true;
@@ -739,6 +816,43 @@ mod tests {
             p.text
         );
         assert!(!r.pp.prepare("y ahora", STAMP).text.contains(IDENTITY));
+    }
+
+    #[test]
+    fn an_entry_in_the_system_prompt_is_not_sent_again() {
+        let mut o = opts(false, &[], vec![]);
+        o.fixed = vec![
+            entry(1, "Eres Clio", "identidad"),
+            entry(2, "No borras nada sin permiso", "reglas"),
+            entry(3, "Se llama Marta", "preferencias"),
+        ];
+        let r = rig(o);
+        r.pp.in_prompt(vec!["Eres Clio".to_owned()]);
+        let check = |p: &Prepared| {
+            assert!(!p.text.contains("Eres Clio"), "{}", p.text);
+            assert!(
+                p.text.contains(&format!(
+                    "{IDENTITY}[m2] No borras nada sin permiso\n{PERSON}[m3] Se llama Marta\n"
+                )),
+                "{}",
+                p.text
+            );
+        };
+        check(&r.pp.prepare("hola", STAMP));
+        // After a compaction the same: the system prompt still holds it.
+        r.pp.compacted();
+        check(&r.pp.prepare("sigue", STAMP));
+        // An entry the person changed since is not the prompt's text: it goes in the message.
+        let mut o = opts(false, &[], vec![]);
+        o.fixed = vec![entry(1, "Eres Clio, y cuidas todo", "identidad")];
+        let r = rig(o);
+        r.pp.in_prompt(vec!["Eres Clio".to_owned()]);
+        let p = r.pp.prepare("hola", STAMP);
+        assert!(
+            p.text.contains("[m1] Eres Clio, y cuidas todo"),
+            "{}",
+            p.text
+        );
     }
 
     #[test]
@@ -1218,6 +1332,37 @@ mod tests {
             "{}",
             p.text
         );
+    }
+
+    // S-55: the requests of the turns Clio starts by herself are fixed words: they only go on,
+    // and say nothing of the list or of any outside text.
+    #[test]
+    fn the_onward_requests_are_fixed() {
+        assert_eq!(
+            ONWARD_ASK,
+            "Your checklist still has open items and nothing waits for the person: go on with the next one. If the person's last message stopped or changed the task, do not go on with the old list: say so in one line and rewrite or close the list. If your last message asked the person to confirm or choose something, do not go on with that item: go on with another one, or say in one line that it waits for them. If an item cannot be done, take it off the list and say why in one line. Do not start anything the person did not ask for."
+        );
+        assert_eq!(
+            ONWARD_REPEATS_ASK,
+            "Clio stopped your last turn: you made the same call again and again with nothing changed between (the anti-loop). That way is closed: do not make that call again. Go on another way to the same goal, within the task and its rules; if none is left, say in one line what is blocked. If the person's last message stopped or changed the task, do not go on with the old work: say so in one line and rewrite or close your checklist. If your last message asked the person to confirm or choose something, do not go on with that: go on with something else, or say in one line that it waits for them. Do not start anything the person did not ask for."
+        );
+    }
+
+    // S-47: the model hears which cap stopped its last turn, first, in the next message only
+    #[test]
+    fn a_stop_goes_in_front_of_the_next_request_once() {
+        let pre = PrePrompt::time_only();
+        let x = crate::control::Stop::Steps.to_model();
+        pre.before(x.clone());
+        pre.reviewed(MANAGE_ASK);
+        let p = pre.prepare_within("", STAMP);
+        assert!(
+            p.text
+                .contains(&format!("Clio's request: {x} {MANAGE_ASK}\n")),
+            "{}",
+            p.text
+        );
+        assert!(!pre.prepare("go on", STAMP).text.contains(&x));
     }
 
     #[test]

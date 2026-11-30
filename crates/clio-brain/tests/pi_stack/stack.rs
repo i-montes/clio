@@ -1023,6 +1023,70 @@ fn ask_person_asks_through_pi_and_brings_back_only_the_persons_words() {
     );
 }
 
+// ask_person with several questions: one call asks up to 3, in order, each as Pi's own `select`
+// titled `(i of n) …`, and the model reads one line per question: the label picked, the words typed
+// or `(skipped)`; all of them dismissed before the deadline, that the person skipped them (not the
+// deadline's words). A fourth question is refused with the fixed words, and nothing is asked.
+#[test]
+fn ask_person_asks_up_to_three_questions_in_one_call() {
+    let Some(node) = pi_available() else {
+        return;
+    };
+    let w = world();
+    let q = |text: &str| json!({"question": text, "options": [{"label": "A"}, {"label": "B"}]});
+    let three = json!({
+        "questions": [q("First?"), q("Second?"), q("Third?")],
+        "reason": "Ask what changes the work"
+    });
+    let four = json!({
+        "questions": [q("First?"), q("Second?"), q("Third?"), q("Fourth?")],
+        "reason": "Ask what changes the work"
+    });
+    let model = FakeModel::scripted(vec![
+        call("ask_person", three.clone()),
+        call("ask_person", three),
+        call("ask_person", four),
+        Turn::Text("done".into()),
+    ]);
+    let person = Opts {
+        person: true,
+        ..Opts::default()
+    };
+    let mut s = stack(&node, &w, &model, false, &person);
+    let mut titles = Vec::new();
+    let ev = s.pi.prompt_with("ask me", |e| match e["method"].as_str() {
+        Some("select") => {
+            titles.push(e["title"].clone());
+            Some(match titles.len() {
+                1 => json!({"value": "B"}),
+                2 => json!({"value": "Other…"}),
+                _ => json!({"cancelled": true}),
+            })
+        }
+        Some("input") => Some(json!({"value": "mine"})),
+        _ => None,
+    });
+    assert_eq!(
+        titles[..3],
+        [
+            json!("(1 of 3) First?"),
+            json!("(2 of 3) Second?"),
+            json!("(3 of 3) Third?")
+        ],
+        "{ev:#?}"
+    );
+    assert_eq!(titles.len(), 6, "{ev:#?}");
+    let ends = tool_ends(&ev);
+    assert_eq!(ends[0].2, "1. B\n2. mine\n3. (skipped)", "{ev:#?}");
+    assert_eq!(ends[1].2, "the person skipped the questions", "{ev:#?}");
+    assert!(ends[2].1, "four questions are an error: {ev:#?}");
+    assert!(
+        ends[2].2.contains("ask_person takes 1 to 3 questions, each with 2 to 4 different answers, none of them 'Other' (the person can always type their own)"),
+        "{}",
+        ends[2].2
+    );
+}
+
 // todo_write: each call replaces the list, which goes to the client as Pi's widget `clio-todo`
 // (one marked line per item); the model reads a one-line count, its own words.
 #[test]
@@ -1063,6 +1127,17 @@ fn todo_write_shows_the_whole_list_as_the_guards_widget() {
     assert_eq!(
         tool_ends(&ev)[0].2,
         "checklist saved: 1 done, 1 in progress, 1 pending"
+    );
+    // One truth with the steering rule: the list is kept until it is done or the person stops or
+    // changes the task; then it is rewritten or closed, never an unfinished item marked done.
+    let sent = serde_json::to_string(&model.requests()[0]).unwrap();
+    assert!(
+        sent.contains("Keep it until every item is done (an open item means the task is not done) or until the person stops or changes the task: then rewrite it, or send an empty list to close it, never marking an unfinished item done."),
+        "{sent}"
+    );
+    assert!(
+        !sent.contains("Keep it until every item is done: an open item"),
+        "{sent}"
     );
 }
 

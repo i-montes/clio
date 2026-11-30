@@ -19,6 +19,11 @@ use super::chat::Item;
 pub struct Approvals {
     /// What waits is looked at once the chat is idle: it opened, a turn ended, a draft waits.
     pub check: bool,
+    /// A check was asked (`Cmd::CheckApprovals`) and its answer (`Bg::Approvals`) is not in yet:
+    /// what it finds (boxes, the window, the mark) arrives from its own thread until then.
+    pub checking: bool,
+    /// The number of the last check asked (`Cmd::CheckApprovals`): only its answer counts.
+    pub asked: u64,
     /// What waits for the person in this session, as of the last check, less what was answered
     /// since: the status line.
     pub waiting: usize,
@@ -63,6 +68,9 @@ pub const MANAGE_TURN: &str = "turn started by what Clio did: she goes on with y
 pub const MAX_AUTO_TURNS: u8 = 6;
 /// The note when she stops.
 pub const MANAGE_STOPPED: &str = "Clio stopped going on by herself after 6 turns in a row without a message from you: say how to go on";
+/// What the chat says, once, when what Clio did or the person's answers would have started a turn
+/// after a cap or the person's stop (`Onward::holds`): none starts (S-47, S-55).
+pub const ACTS_HELD: &str = "Clio starts no turn by herself until you write: what came of her acts and your answers goes to her with your next message";
 /// The note of the turn that sums up a permission window that ended.
 pub const GRANT_TURN: &str =
     "turn started by the end of your permission window: Clio sums up what she did without asking";
@@ -71,7 +79,9 @@ pub const GRANT_TURN: &str =
 /// turn, with no words of the person, gives the model what came of each answer, or the window's
 /// record (the runtime adds Clio's request). Nothing typed, no menu, box or notice in the way,
 /// as for the review's turn, and the keys in the chat: one who went to the sessions may be
-/// leaving, and the outcomes then wait for this session.
+/// leaving, and the outcomes then wait for this session. After a cap or a stop (`Onward::holds`) none
+/// starts: the person's next message carries what came of them (a window's summary goes at the
+/// first idle moment after it).
 pub fn deliver(app: &mut App) -> Vec<Cmd> {
     let a = &app.chat.approvals;
     if !(a.answered || a.summary || a.acted)
@@ -83,6 +93,14 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
         || app.modal.is_some()
         || app.notice.is_some()
     {
+        return vec![];
+    }
+    // Where a turn would start: after a cap or the person's stop none does, said once.
+    if app.chat.onward.holds() {
+        if (a.answered || a.acted) && !app.chat.onward.held_said {
+            app.chat.onward.held_said = true;
+            app.chat.items.push(Item::Note(ACTS_HELD.into()));
+        }
         return vec![];
     }
     let note = if a.summary {
@@ -122,19 +140,24 @@ pub fn check(app: &mut App) -> Vec<Cmd> {
     }
     let a = &mut app.chat.approvals;
     a.check = false;
+    a.checking = true;
+    a.asked += 1;
     a.last_ms = Some(app.now_ms);
     if ended {
         a.grant_ends = None;
     }
     vec![Cmd::CheckApprovals {
         session: app.chat.session_id.clone(),
+        n: a.asked,
     }]
 }
 
-/// What the check found: `waiting` items in all.
-pub fn checked(app: &mut App, session: &str, waiting: usize) {
-    if session == app.chat.session_id {
+/// What check `n` found: `waiting` items in all. Only the last check's answer counts: an older
+/// one says nothing of what a newer check finds.
+pub fn checked(app: &mut App, session: &str, waiting: usize, n: u64) {
+    if session == app.chat.session_id && n == app.chat.approvals.asked {
         app.chat.approvals.waiting = waiting;
+        app.chat.approvals.checking = false;
     }
 }
 
@@ -356,6 +379,7 @@ mod tests {
         Input::Bg(Bg::Approvals {
             session: "sid".into(),
             waiting,
+            n: 0,
         })
     }
 
@@ -514,7 +538,8 @@ mod tests {
         a.chat.running = false;
         let (_, cmds) = feed(a, vec![key(KeyCode::Down)]);
         assert!(cmds.contains(&Cmd::CheckApprovals {
-            session: "sid".into()
+            session: "sid".into(),
+            n: 1,
         }));
     }
 
@@ -530,7 +555,8 @@ mod tests {
         a.chat.running = false;
         let (_, cmds) = feed(a, vec![key(KeyCode::Down)]);
         assert!(cmds.contains(&Cmd::CheckApprovals {
-            session: "sid".into()
+            session: "sid".into(),
+            n: 1,
         }));
         // The runtime sends the end on the wall clock; the chat's clock counts from its start.
         let mut a = idle();

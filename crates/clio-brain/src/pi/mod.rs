@@ -60,8 +60,9 @@ pub enum PiError {
     Verification(String),
     /// The caller cancelled.
     Cancelled,
-    /// A budget cap cut the run (S-47) and Pi did not stop when asked: it was killed.
-    Budget(String),
+    /// A budget cap cut the run (S-47) and Pi did not stop when asked: it was killed. Its words
+    /// are the chat's; a review, a subagent or a round words the cap with its own keys.
+    Budget(crate::control::Stop),
 }
 
 impl fmt::Display for PiError {
@@ -77,7 +78,11 @@ impl fmt::Display for PiError {
             Self::Protocol(m) => write!(f, "broken Pi protocol: {m}"),
             Self::Verification(m) => write!(f, "Pi did not meet the request, stopped: {m}"),
             Self::Cancelled => f.write_str("cancelado"),
-            Self::Budget(m) => write!(f, "the task budget ran out: {m}"),
+            Self::Budget(s) => write!(
+                f,
+                "the task was stopped: {} (Pi did not stop when asked and was ended: open this conversation again first)",
+                s.reason()
+            ),
         }
     }
 }

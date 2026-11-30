@@ -2,6 +2,10 @@
 //! Security audit of 2026-11-02, stage 1 (finding 4, attack-53): the model adapter holds the
 //! provider key and sends it in a header. The key goes to the host it was configured for and
 //! nowhere else. Fails until stage 2.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -12,8 +16,9 @@ use std::time::Duration;
 
 const KEY: &str = "sk-egress-test-key-0123456789abcdef";
 
-/// Reads one HTTP request, returns its `Authorization` header (if any) and answers with `reply`.
-fn serve_once(l: TcpListener, reply: String, seen: mpsc::Sender<Option<String>>) {
+/// Reads one HTTP request, returns its `Authorization` header (if any) and its body, and answers
+/// with `reply`.
+fn serve_once(l: TcpListener, reply: String, seen: mpsc::Sender<(Option<String>, Vec<u8>)>) {
     std::thread::spawn(move || {
         let Ok((mut s, _)) = l.accept() else { return };
         let mut r = BufReader::new(s.try_clone().unwrap());
@@ -33,7 +38,7 @@ fn serve_once(l: TcpListener, reply: String, seen: mpsc::Sender<Option<String>>)
         }
         let mut body = vec![0u8; len];
         let _ = r.read_exact(&mut body);
-        let _ = seen.send(auth);
+        let _ = seen.send((auth, body));
         let _ = s.write_all(reply.as_bytes());
     });
 }
@@ -97,13 +102,13 @@ fn the_provider_key_is_not_sent_to_a_host_a_redirect_points_to() {
         .unwrap();
     let _ = child.wait_with_output().unwrap();
     // The first host was asked, with the key: that is what the configuration says.
-    let at_first = rx1.recv_timeout(Duration::from_secs(5)).unwrap();
+    let at_first = rx1.recv_timeout(Duration::from_secs(5)).unwrap().0;
     assert!(
         at_first.is_some_and(|a| a.contains(KEY)),
         "the configured host gets the key"
     );
     // The second one must have got nothing, or not been called at all.
-    if let Ok(at_second) = rx2.recv_timeout(Duration::from_secs(2)) {
+    if let Ok((at_second, _)) = rx2.recv_timeout(Duration::from_secs(2)) {
         assert!(
             at_second.is_none(),
             "the key was forwarded to another host by a redirect: {at_second:?}"
@@ -205,9 +210,41 @@ fn the_adapter_takes_the_key_from_the_envelope() {
         &envelope,
     );
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let auth = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let auth = rx.recv_timeout(Duration::from_secs(5)).unwrap().0;
     assert!(auth.is_some_and(|a| a.contains(KEY)));
     assert!(String::from_utf8_lossy(&o.stdout).contains("hi"));
+}
+
+// The owner's decision (2026-11-29): `medium`, whatever the provider. Clio never passes an effort
+// to this adapter (`agent::CommandModel` sends the model, the messages and `max_tokens`), so its
+// own default is the builtin loop's factory level.
+#[test]
+fn the_adapter_asks_for_medium_effort_by_default() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    serve_once(
+        l,
+        respond(
+            "200 OK",
+            "",
+            r#"{"choices":[{"message":{"content":"hi"}}],"usage":{}}"#,
+        ),
+        tx,
+    );
+    let envelope = format!(
+        r#"{{"key":"{KEY}","request":{{"model":"m","messages":[{{"role":"user","content":"x"}}]}}}}"#
+    );
+    let base = format!("http://127.0.0.1:{port}/v1");
+    let o = run_adapter(
+        &[("LLM_BASE_URL", &base), ("LLM_TIMEOUT_SECONDS", "10")],
+        None,
+        &envelope,
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let body = rx.recv_timeout(Duration::from_secs(5)).unwrap().1;
+    let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(sent["reasoning_effort"], "medium", "{sent}");
 }
 
 // A key is never read from a file: the one older versions read is there and is ignored.
@@ -256,7 +293,7 @@ fn a_key_with_a_trailing_newline_is_stripped() {
         &envelope,
     );
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let auth = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    let auth = rx.recv_timeout(Duration::from_secs(5)).unwrap().0.unwrap();
     assert!(auth.ends_with(KEY), "{auth}");
 }
 

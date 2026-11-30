@@ -24,6 +24,15 @@ use serde_json::Value;
 use super::Res;
 use super::home::{Dirs, Mode};
 
+/// Why Clio goes on by herself after a turn ended (`Cmd::ChatOnward`, design 2026-11-29 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The model's own checklist still has open items.
+    Checklist,
+    /// The anti-loop stopped the last turn (`Stop::Repeats`).
+    Repeats,
+}
+
 /// Which agent runs under the interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harness {
@@ -131,6 +140,9 @@ pub struct Opened {
     pub presentation: bool,
     /// Quiet notes for the chat (the session file changed after it was closed).
     pub notes: Vec<String>,
+    /// A cap's stop is kept from its last turn (`stopped.json`): the chat starts no turn by itself
+    /// until the person writes.
+    pub capped: bool,
 }
 
 /// An open session. Every method may be called from any thread: `steer` comes while another
@@ -180,6 +192,18 @@ pub trait Session: Send + Sync {
     fn granted_news(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The remote MCP servers whose sign-in (or key's box) Clio opens by herself now, one after
+    /// another (`SignIns::due`): this conversation added, called or asked to sign in to each, and
+    /// each waits for it.
+    fn sign_ins_due(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// A sign-in of remote server `name` ended (`on`: it is on now; `clio`: Clio opened it by
+    /// herself): whether the model hears of it in a turn Clio starts by herself (`SignIns::ended`,
+    /// its fixed words queued for that turn).
+    fn signed_in(&self, _name: &str, _on: bool, _clio: bool) -> bool {
+        false
+    }
     /// A permission window that ended (`w`, with `acts`): its record goes with the next turn Clio
     /// starts by herself, as data, with her request to sum it up for the person, if this
     /// conversation may tell it (`pending::may_tell`). Whether it was queued.
@@ -198,6 +222,11 @@ pub trait Session: Send + Sync {
         _value: Option<&clio_vault::SecretValue>,
     ) -> Result<String, String> {
         Err(format!("{id} is not of this session"))
+    }
+    /// Whether Clio may start an onward turn now (`Why`): checked again by the runtime before it
+    /// runs, and a yes lets the next empty-text `run_prompt` go on with its fixed request.
+    fn go_on(&self, _why: Why) -> bool {
+        false
     }
     /// The judge flagged this session (`suspect`): a secret box says so.
     fn suspect(&self) -> bool {
@@ -415,10 +444,125 @@ pub fn sources(dirs: Arc<Dirs>, mode: Option<Mode>) -> Vec<Box<dyn SessionSource
     ]
 }
 
+/// The remote MCP servers a conversation waits on (S-70): each it added, called or asked to sign in
+/// to (`mcp_manage` `sign-in`), until it is signed in and on. Clio opens only what the turn that
+/// just ended touched (its calls, its approvals, its sign-in requests), and a server's sign-in at
+/// most once for each message of the person's: one that did not end well opens again only when a
+/// turn of a later message needs it.
+#[derive(Debug, Default)]
+pub struct SignIns {
+    waits: std::collections::BTreeSet<String>,
+    touched: std::collections::BTreeSet<String>,
+    asked: std::collections::BTreeSet<String>,
+    opened: std::collections::BTreeSet<String>,
+}
+
+impl SignIns {
+    /// The conversation added or called `name` (`asked`: asked to sign in to it).
+    pub fn wait(&mut self, name: &str, asked: bool) {
+        self.waits.insert(name.to_owned());
+        self.touched.insert(name.to_owned());
+        if asked {
+            self.asked.insert(name.to_owned());
+        }
+    }
+
+    /// A sign-in Clio opened for this message of the person's still `waits` (its sign-in or key):
+    /// nothing goes on by itself meanwhile.
+    pub fn waiting(&self, waits: impl Fn(&str) -> bool) -> bool {
+        self.opened.iter().any(|n| waits(n))
+    }
+
+    /// The person wrote: a new message, in which Clio may open again what she opened before.
+    pub fn person_spoke(&mut self) {
+        self.opened.clear();
+    }
+
+    /// What Clio opens now, of what was touched since the last call: each that waits for its
+    /// sign-in or key (`waits`), not opened for this message yet; one whose key's box is open
+    /// already (`boxed`: its approval's) counts as opened and is left to it. And what the model
+    /// asked for again though it was opened for this message (nothing opens for it).
+    pub fn due(
+        &mut self,
+        waits: impl Fn(&str) -> bool,
+        boxed: impl Fn(&str) -> bool,
+    ) -> (Vec<String>, Vec<String>) {
+        let (touched, asked) = (
+            std::mem::take(&mut self.touched),
+            std::mem::take(&mut self.asked),
+        );
+        let (mut open, mut again) = (vec![], vec![]);
+        for n in touched.into_iter().filter(|n| waits(n)) {
+            if !self.opened.insert(n.clone()) {
+                if asked.contains(&n) {
+                    again.push(n);
+                }
+            } else if !boxed(&n) {
+                open.push(n);
+            }
+        }
+        (open, again)
+    }
+
+    /// A sign-in of `name` ended (`on`: it is on; `clio`: Clio opened it): the model's fixed words
+    /// for a turn Clio starts by herself, when the conversation waited on it and it is on, or Clio
+    /// opened it and it is not; `None`: nothing to tell (the person signed in to one this
+    /// conversation does not wait on, or theirs failed).
+    pub fn ended(&mut self, name: &str, on: bool, clio: bool) -> Option<String> {
+        if on {
+            (self.waits.remove(name) || clio).then(|| crate::cli::mcp_login::signed_words(name))
+        } else {
+            clio.then(|| crate::cli::mcp_login::unfinished_words(name))
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    // S-70: Clio opens what the turn just ended touched and that waits (one whose key's box is
+    // open already is left to it), once for a message of the person's: a new message alone opens
+    // nothing, the model asking again for one opened for this message opens nothing (it is said),
+    // and a turn of a later message that needs it opens it again. A sign-in that ends with the
+    // server on goes on with fixed words when the conversation waited on it; one Clio opened that
+    // did not, with the words that it was not finished; the person's own sign-in of a server the
+    // conversation never waited on, nothing.
+    #[test]
+    fn clio_opens_what_the_turn_touched_once_a_message() {
+        let mut s = SignIns::default();
+        let none = |_: &str| false;
+        let waits = |n: &str| n != "gone";
+        let boxed = |n: &str| n == "keyed";
+        let nothing: (Vec<String>, Vec<String>) = (vec![], vec![]);
+        assert_eq!(s.due(waits, none), nothing, "it touched nothing");
+        for n in ["notes", "keyed", "gone"] {
+            s.wait(n, false);
+        }
+        assert_eq!(s.due(waits, boxed), (vec!["notes".into()], vec![]));
+        assert_eq!(s.due(waits, none), nothing, "only what the turn touched");
+        s.wait("notes", true);
+        assert_eq!(
+            s.due(waits, none),
+            (vec![], vec!["notes".into()]),
+            "not again"
+        );
+        assert_eq!(
+            s.ended("notes", false, true),
+            Some(crate::cli::mcp_login::unfinished_words("notes"))
+        );
+        s.person_spoke();
+        assert_eq!(s.due(waits, none), nothing, "a new message alone");
+        s.wait("notes", false);
+        assert_eq!(s.due(waits, none), (vec!["notes".into()], vec![]));
+        let words = s.ended("notes", true, false).unwrap();
+        assert_eq!(words, crate::cli::mcp_login::signed_words("notes"));
+        assert!(words.contains("«notes» is signed in and on"), "{words}");
+        assert_eq!(s.ended("notes", true, false), None, "once");
+        assert_eq!(s.ended("other", true, false), None);
+        assert_eq!(s.ended("keyed", false, false), None);
+    }
 
     #[test]
     fn the_remote_source_lists_nothing_and_never_opens() {

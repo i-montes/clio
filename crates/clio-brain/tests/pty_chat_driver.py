@@ -3,7 +3,7 @@ prints a JSON verdict. Stdlib only. Linux only (it reads /proc).
 
 usage: python3 -I pty_chat_driver.py SCENARIO CONFIG_JSON
 SCENARIO: new_chat | abort | steer | reopen | sigkill | hangup | sigterm | one_turn | reopen_turn |
-    review | approve | subagents | subagents_esc | …
+    stopped | onward | review | approve | subagents | subagents_esc | …
 
 The terminal stream is a diff and is not parsed. In a debug build `clio` writes the text of every
 frame to the file named by CLIO_TUI_SCREEN_DUMP: that is what the waits read. Every wait is
@@ -20,6 +20,8 @@ import struct
 import sys
 import termios
 import time
+
+START = time.time()
 
 scenario = sys.argv[1]
 cfg = json.loads(sys.argv[2])
@@ -56,11 +58,14 @@ def screen():
 
 def spawn(args=("--new",)):
     # `--new`: most scenarios start on a new session; `clio` alone reopens the last one.
-    env = dict(cfg["env"], CLIO_TUI_SCREEN_DUMP=cfg["dump"])
-    try:
-        os.unlink(cfg["dump"])
-    except OSError:
-        pass
+    # The trace: what `clio` read from the terminal, handled and drew (debug builds), which a key
+    # that never showed prints the end of.
+    env = dict(cfg["env"], CLIO_TUI_SCREEN_DUMP=cfg["dump"], CLIO_TUI_TRACE=cfg["dump"] + ".trace")
+    for f in (cfg["dump"], cfg["dump"] + ".trace"):
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
     pid, fd = pty.fork()
     if pid == 0:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
@@ -171,6 +176,64 @@ def open_drawer(fd):
     return wait_screen(fd, DRAWER, 15)
 
 
+def where(fd):
+    """Where the last `clio` started is, for a key that never showed: each thread's state, what
+    the kernel has it wait on and the system call it is in (number and first argument; x86-64:
+    0 is read, 232 epoll_wait), how many typed bytes the terminal holds that nobody read yet, its
+    mode, every other process that has it open, and the end of clio's trace (what it read from
+    the terminal, handled and drew). Together they say where the key stopped."""
+    pid, threads = CHILDREN[-1], {}
+    try:
+        tasks, attrs = sorted(os.listdir(f"/proc/{pid}/task")), termios.tcgetattr(fd)
+        tty = os.readlink(f"/proc/{pid}/fd/0")
+    except (OSError, termios.error) as e:
+        return {"seconds": round(time.time() - START, 1), "gone": str(e)}
+    for t in tasks:
+        try:
+            comm = open(f"/proc/{pid}/task/{t}/comm").read().strip()
+            state = open(f"/proc/{pid}/task/{t}/stat").read().rsplit(")", 1)[1].split()[0]
+            wchan = open(f"/proc/{pid}/task/{t}/wchan").read().strip()
+            call = " ".join(open(f"/proc/{pid}/task/{t}/syscall").read().split()[:2])
+        except OSError:
+            continue
+        threads[f"{t} {comm}"] = f"{state} {wchan} (syscall {call})"
+    try:
+        tfd = os.open(tty, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            unread = struct.unpack("i", fcntl.ioctl(tfd, termios.FIONREAD, b"\0" * 4))[0]
+        finally:
+            os.close(tfd)
+    except OSError as e:
+        unread = str(e)
+    others = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == pid:
+            continue
+        try:
+            fds = [n for n in os.listdir(f"/proc/{d}/fd") if os.readlink(f"/proc/{d}/fd/{n}") == tty]
+            if fds:
+                cmd = open(f"/proc/{d}/cmdline", "rb").read().replace(b"\0", b" ")[:100].decode("utf8", "replace")
+                others[d] = f"{cmd} (fds {','.join(fds)}; {open(f'/proc/{d}/wchan').read().strip()})"
+        except OSError:
+            continue
+    try:
+        with open(cfg["dump"] + ".trace") as f:
+            trace = f.read().splitlines()[-40:]
+    except OSError:
+        trace = []
+    cc = [c if isinstance(c, int) else ord(c) for c in (attrs[6][termios.VMIN], attrs[6][termios.VTIME])]
+    return {
+        "seconds": round(time.time() - START, 1),
+        "threads": threads,
+        "icanon": bool(attrs[3] & termios.ICANON),
+        "echo": bool(attrs[3] & termios.ECHO),
+        "vmin_vtime": cc,
+        "unread": unread,
+        "others": others,
+        "trace": trace,
+    }
+
+
 def ask(fd, text, answer, timeout=60):
     # Each key once the screen shows the ones before it (the TUI took them), and Enter only once
     # it shows them all: a key that is lost fails here, not later as a request without it.
@@ -178,6 +241,8 @@ def ask(fd, text, answer, timeout=60):
         os.write(fd, ch.encode())
         if not wait_screen(fd, text[: i + 1], 10):
             print(f"typed {text[: i + 1]!r} but the screen never showed it", file=sys.stderr)
+            # In the verdict too, which a failing test prints (its stderr it does not).
+            out["unshown"] = {"typed": text[: i + 1], "screen": screen(), "clio": where(fd)}
             return False
     send(fd, ENTER)
     return wait_screen(fd, answer, timeout) and idle(fd)
@@ -301,6 +366,12 @@ elif scenario == "drawer_reopen":
 elif scenario == "one_turn":
     # A new session, one turn (cfg "ask" / "answer"), and leave.
     out["opened"] = open_new_chat(fd)
+    # cfg "before_typing": a file a child of clio makes once it runs; the keys wait for it.
+    if cfg.get("before_typing"):
+        end = time.time() + 30
+        while not os.path.exists(cfg["before_typing"]) and time.time() < end:
+            pump(fd)
+        out["child_ran"] = os.path.exists(cfg["before_typing"])
     out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
     if not out["answered"]:
         out["screen"] = screen()
@@ -329,6 +400,38 @@ elif scenario == "reopen_turn":
     out["reopened"] = wait_screen(fd, IDLE, 60, absent=DRAWER) and idle(fd, 60)
     out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
     if not out["answered"]:
+        out["screen"] = screen()
+    time.sleep(0.5)
+    send(fd, CTRL_C)  # idle: Ctrl-C leaves
+    out["code"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "stopped":
+    # A turn a cap stops: the screen says which and what to say. The person leaves, reopens the
+    # session with `clio` alone, and says it (cfg "ask"); the model answers (cfg "answer").
+    out["opened"] = open_new_chat(fd)
+    out["stopped"] = ask(fd, "mira app.py", "the task was stopped: ")
+    out["cap_named"] = "limits.max_steps" in screen()
+    if not out["stopped"] or not out["cap_named"]:
+        out["screen"] = screen()
+    send(fd, CTRL_C)  # idle: Ctrl-C leaves cleanly
+    out["code1"] = wait_exit(fd, pid)
+    pid, fd = spawn(())
+    out["reopened"] = wait_screen(fd, "mira app.py", 60) and idle(fd, 60)
+    out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
+    if not out["answered"]:
+        out["screen"] = screen()
+    time.sleep(0.5)
+    send(fd, CTRL_C)  # idle: Ctrl-C leaves
+    out["code"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "onward":
+    # A turn that leaves the model's checklist open (cfg "ask" / "answer"): Clio goes on by
+    # herself, three times at most, then says so; then leave.
+    out["opened"] = open_new_chat(fd)
+    out["answered"] = ask(fd, cfg["ask"], cfg["answer"], 60)
+    out["third"] = wait_screen(fd, "(3 of 3)", 60)
+    out["stopped"] = wait_screen(fd, cfg["stopped"], 30) and idle(fd)
+    if not out["third"] or not out["stopped"]:
         out["screen"] = screen()
     time.sleep(0.5)
     send(fd, CTRL_C)  # idle: Ctrl-C leaves
@@ -466,8 +569,10 @@ elif scenario == "subagents_esc":
     out["command_ran"] = bool(sleeping())
     send(fd, ESC)
     out["idle_again"] = idle(fd, 60)
+    # The child's Pi and tool host go first; its command's jail is torn down after them, so the
+    # wait is for both, not for the agents alone.
     end = time.time() + 20
-    while time.time() < end and agents() > 2:
+    while time.time() < end and (agents() > 2 or sleeping()):
         pump(fd)
     out["child_gone"] = agents() == 2
     if not out["child_gone"]:

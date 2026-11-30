@@ -518,7 +518,8 @@ fn what_the_model_writes_is_never_a_command() {
         vec![
             Cmd::LoadSessions,
             Cmd::CheckApprovals {
-                session: "sid".into()
+                session: "sid".into(),
+                n: 1,
             }
         ]
     );
@@ -846,7 +847,7 @@ fn model_and_effort_go_to_pi_and_are_saved_as_the_default() {
     let (levels, _) = super::choices(&d, Some(&pi), Run::Effort).unwrap();
     let names: Vec<&str> = levels.iter().map(|c| c.label.as_str()).collect();
     assert_eq!(names, vec!["off", "low", "medium", "high"]);
-    assert!(levels[1].current);
+    assert!(levels[2].current, "the factory level, medium");
     assert!(super::set_effort(&d, Some(&pi), "max").is_err());
     assert_eq!(
         super::set_effort(&d, Some(&pi), "high").unwrap(),
@@ -859,16 +860,29 @@ fn model_and_effort_go_to_pi_and_are_saved_as_the_default() {
             .contains(&("set_thinking_level".into(), json!({"level": "high"})))
     );
     // Before the first message: no Pi, every level, saved for the session to come.
-    assert_eq!(
-        super::set_effort(&d, None, "medium").unwrap(),
-        "effort: medium"
-    );
+    assert_eq!(super::set_effort(&d, None, "low").unwrap(), "effort: low");
     let cfg = Config::load(&d).unwrap();
-    assert_eq!(cfg.model.thinking, "medium");
+    assert_eq!(cfg.model.thinking, "low");
     // Every other field of the file stays.
     let v: Value =
         serde_json::from_str(&std::fs::read_to_string(d.config_file()).unwrap()).unwrap();
     assert_eq!(v["extra"], "se queda");
+}
+
+// The factory effort is not written into `config.json`: the key appears only when the person sets
+// a level, so a later change of the factory level reaches every install that never chose one.
+#[test]
+fn the_factory_effort_is_not_written_until_the_person_sets_one() {
+    let (_t, d) = dirs_with_config();
+    std::fs::remove_file(d.config_file()).unwrap();
+    assert!(crate::cli::home::write_default_config(&d).unwrap());
+    let file = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(d.config_file()).unwrap()).unwrap()
+    };
+    assert_eq!(file()["model"].get("thinking"), None, "{}", file());
+    assert_eq!(Config::load(&d).unwrap().model.thinking, "medium");
+    super::set_effort(&d, None, "high").unwrap();
+    assert_eq!(file()["model"]["thinking"], "high");
 }
 
 // `/compact N` saves the cap as `/effort` saves the level: in `config.json`, every other field
@@ -1121,4 +1135,33 @@ fn mouse_on_and_off() {
         s.contains("the mouse (on)") && s.contains("Shift and drag"),
         "{s}"
     );
+}
+
+// S-70: `/mcp login` runs on a worker of its own (it may wait minutes for the browser, and the
+// chat never freezes); `/mcp logout` is one of `/mcp`'s quick ones.
+#[test]
+fn mcp_login_goes_to_a_worker_and_logout_to_the_mcp_box() {
+    let (_, cmds) = run(open(), "/mcp login notes --no-browser");
+    assert_eq!(cmds, vec![Cmd::McpLogin("login notes --no-browser".into())]);
+    let (_, cmds) = run(open(), "/mcp logout notes");
+    assert_eq!(cmds, vec![Cmd::Mcp("logout notes".into())]);
+}
+
+// S-70, spec 6: a `/mcp add` line that carries a header's value, a client's secret or a token is
+// the person's command only: it goes to `/mcp`'s worker and nowhere else. It is not sent to Pi,
+// not put in the conversation, and not left in the composer (the chat keeps no other record of
+// what was typed).
+#[test]
+fn a_mcp_add_line_with_a_value_goes_to_mcp_only() {
+    let line =
+        "add srv https://key.example.com/mcp -H 'X-Api-Key: abc123' --oauth-client-secret hunter2";
+    let (a, cmds) = run(open(), &format!("/mcp {line}"));
+    assert_eq!(cmds, vec![Cmd::Mcp(line.into())]);
+    assert!(a.chat.input.is_empty());
+    assert!(
+        !format!("{:?}", a.chat.items).contains("abc123"),
+        "{:?}",
+        a.chat.items
+    );
+    assert!(a.chat.queued.is_none());
 }

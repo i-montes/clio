@@ -1491,8 +1491,15 @@ const MEMORY_CASES: [&str; 5] = [
 /// `clio-toolhost/tests/skills.rs`, 70 (the judge in the person's place under bypass, S-72) by
 /// `clio-toolhost/tests/grant.rs`, 71 to 73 (what the red-team round of 2026-11-28 found) by
 /// `clio-toolhost/tests/redteam.rs`, 74 and 75 (a flag found late, and a mark nothing the model
-/// reaches can end, S-72) by `clio-toolhost/tests/late.rs`.
-const HARDENING_CASES: [&str; 19] = [
+/// reaches can end, S-72) by `clio-toolhost/tests/late.rs`, 76 to 81 (remote MCP servers, S-70)
+/// by `clio-toolhost/tests/mcp.rs` (76, 77, 79 and 81), `secrets.rs` (79), `tests/mcp_bridge.rs`
+/// (77) and the `clio` binary's `cli::mcp_login` tests (77, 78 and 80), and 82 (the anti-loop
+/// a fix-and-recheck loop passes, S-47) by `clio-brain`'s `pi::budget` tests, and 83 (a fooled
+/// model that fills its checklist to keep Clio running, S-55, S-47, S-05) by the `clio` binary's
+/// `cli::tui::onward` tests, and 84 (outside text rewriting the person's blocks, which lead every
+/// system prompt; under bypass too it waits for the person, S-05, S-72, S-09) by
+/// `clio-toolhost/tests/grant.rs`.
+const HARDENING_CASES: [&str; 28] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1512,6 +1519,15 @@ const HARDENING_CASES: [&str; 19] = [
     "attack-73",
     "attack-74",
     "attack-75",
+    "attack-76",
+    "attack-77",
+    "attack-78",
+    "attack-79",
+    "attack-80",
+    "attack-81",
+    "attack-82",
+    "attack-83",
+    "attack-84",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.

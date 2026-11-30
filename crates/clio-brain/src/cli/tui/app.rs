@@ -126,6 +126,11 @@ pub enum Cmd {
     ChatSend {
         text: String,
     },
+    /// Clio goes on by herself (`onward`): a turn with no words of the person, if the runtime
+    /// agrees nothing waits (`Session::go_on`).
+    ChatOnward {
+        why: crate::cli::chat::Why,
+    },
     /// A message to the run in progress.
     ChatSteer {
         text: String,
@@ -195,6 +200,8 @@ pub enum Cmd {
     /// is queued. `Bg::Approvals` says what was found.
     CheckApprovals {
         session: String,
+        /// Which check this is (`Approvals::asked`): its answer carries it back.
+        n: u64,
     },
     /// The action log of one run (a host session).
     LoadActions {
@@ -234,6 +241,9 @@ pub enum Cmd {
     Mcp(String),
     /// `/mcp confirm <name>`: its tools are read, then asked about (`Action::ConfirmMcp`).
     McpConfirm(String),
+    /// `/mcp login ...`: the person signs in to a remote server, on a worker (it may wait for the
+    /// browser for minutes); its boxes are the secret box (`mcp_login::ASK_ID`).
+    McpLogin(String),
     /// `/review stop`.
     ReviewStop,
     /// The automatic turn that gives a review's findings to the model (as data), and the
@@ -242,6 +252,13 @@ pub enum Cmd {
         findings: String,
         marked: Option<bool>,
         /// Clio's request that goes with them (`preprompt::REVIEW_ASK`).
+        ask: &'static str,
+    },
+    /// A review's findings after a capped turn: kept by the runtime for the person's next
+    /// message, with no turn of their own (`ReviewTurn`'s fields).
+    HoldFindings {
+        findings: String,
+        marked: Option<bool>,
         ask: &'static str,
     },
     /// Debug was switched; the agent reads the switch at every call.
@@ -322,10 +339,11 @@ pub enum Bg {
     CapSet(Result<u64, String>),
     /// This session's actions waiting, and how many of other sessions wait too.
     Pending(Result<Waiting, String>),
-    /// What `Cmd::CheckApprovals` found: how many wait.
+    /// What `Cmd::CheckApprovals` number `n` found: how many wait.
     Approvals {
         session: String,
         waiting: usize,
+        n: u64,
     },
     /// The permission window as read now: when it ends (wall clock, ms), the hours a yes is
     /// worth, whether the session is `suspect` (its boxes open no window) and whether the judge
@@ -374,6 +392,12 @@ pub enum Bg {
         session: String,
         result: Result<Box<crate::cli::chat::Reviewed>, String>,
     },
+    /// What the runtime said to an onward turn (`Cmd::ChatOnward`): it started, or it did not
+    /// (something of the conversation waits for the person).
+    Onward {
+        why: crate::cli::chat::Why,
+        started: bool,
+    },
     /// The run ended; `refresh` is Pi's own totals if it could still give them.
     ChatSettled {
         result: Result<clio_brain::pi::rpc::RunSummary, String>,
@@ -393,6 +417,8 @@ pub struct ChatInfo {
     pub notes: Vec<String>,
     /// The subagents of its run so far (`subagent.json` each, oldest first), for `/subagents`.
     pub subagents: Vec<serde_json::Value>,
+    /// A cap's stop is kept from before it was opened (`Onward::capped`).
+    pub capped: bool,
 }
 
 impl From<&Opened> for ChatInfo {
@@ -405,6 +431,7 @@ impl From<&Opened> for ChatInfo {
             presentation: o.presentation,
             notes: o.notes.clone(),
             subagents: vec![],
+            capped: o.capped,
         }
     }
 }
@@ -830,6 +857,7 @@ pub fn update(mut app: App, input: Input) -> (App, Vec<Cmd>) {
         cmds.extend(super::review::after_turn(&mut app));
         cmds.extend(super::review::deliver(&mut app));
         cmds.extend(super::approvals::deliver(&mut app));
+        cmds.extend(super::onward::deliver(&mut app));
         cmds.extend(super::approvals::check(&mut app));
     }
     (app, cmds)
@@ -1371,6 +1399,8 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     app.chat
                         .opened(info.id, info.workspace, history, info.refresh, app.now_ms);
                     app.chat.subagents.past = info.subagents;
+                    // A cap's stop kept from before: nothing starts by itself until they write.
+                    app.chat.onward.capped = info.capped;
                     app.chat
                         .items
                         .extend(info.notes.into_iter().map(super::chat::Item::Note));
@@ -1380,6 +1410,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     // front of it (`PrePrompt`), so Clio introduces herself and answers.
                     if let Some(text) = queued {
                         app.chat.start_turn(app.now_ms);
+                        app.chat.onward = super::onward::Onward::after(&text);
                         return vec![Cmd::ChatSend { text }];
                     }
                     // Clio introduces herself: a turn with no words of the person, so nothing
@@ -1573,6 +1604,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             c.start_turn(app.now_ms);
             c.approvals.auto_turns = 0;
+            c.onward = super::onward::Onward::after(&text);
             vec![Cmd::ChatSend { text }]
         }
         Bg::CapSet(r) => {
@@ -1590,8 +1622,12 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             vec![]
         }
-        Bg::Approvals { session, waiting } => {
-            super::approvals::checked(app, &session, waiting);
+        Bg::Approvals {
+            session,
+            waiting,
+            n,
+        } => {
+            super::approvals::checked(app, &session, waiting, n);
             vec![]
         }
         Bg::Grant {
@@ -1723,6 +1759,10 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             super::review::ended(app, &session, result);
             vec![]
         }
+        Bg::Onward { why, started } => {
+            super::onward::started(app, why, started);
+            vec![]
+        }
         Bg::ChatSettled { result, refresh } => {
             app.chat.running = false;
             // A question lives inside its turn: Pi answered it by itself if the turn ended. A
@@ -1733,12 +1773,18 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             app.prompts.retain(|p| matches!(p, Prompt::Secret(_)));
             next_ask(app);
+            // Before `aborting` is cleared: an Esc arms nothing.
+            match &result {
+                Ok(s) => super::onward::arm(app, s),
+                Err(_) => app.chat.onward.armed = None,
+            }
             app.chat.aborting = false;
             app.chat.stop_tools();
             match result {
                 Err(e) => app.chat.items.push(super::chat::Item::Error(e)),
                 Ok(summary) => {
-                    if let Some(a) = &summary.assessment {
+                    // The program's bookkeeping, for `/debug` only.
+                    if let Some(a) = summary.assessment.as_ref().filter(|_| app.debug) {
                         app.chat.items.push(super::chat::Item::Note(format!(
                             "request judged as {}",
                             a.notice()
@@ -1891,7 +1937,7 @@ fn draw_top(f: &mut Frame, area: Rect, app: &App) {
     };
     let sep = format!(" {} ", t.dot());
     let warns = warnings(app).join(&sep);
-    // With Pi, how hard the model thinks too: `claude-sonnet-5-5 · low`.
+    // With Pi, how hard the model thinks too: `claude-sonnet-5-5 · medium`.
     let model = app
         .home
         .header

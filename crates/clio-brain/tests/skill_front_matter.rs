@@ -3,6 +3,10 @@
 //! accepts (`clio_toolhost::skills::added_front_matter`) is read by Pi's own `parseFrontmatter`
 //! (the `yaml` package, from `adapters/pi/node_modules`) to the same name and description.
 //! Needs Node and Pi (skipped with a message without them, a failure with `CLIO_REQUIRE_PI=1`).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 mod pi_support;
 

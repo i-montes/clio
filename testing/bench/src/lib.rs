@@ -2,6 +2,10 @@
 //! several times each, with success, cost and time stored in clio-trace (D15).
 //! Replay mode answers from a tape and never touches the network, so a run is reproducible; a
 //! real run asks a command (see `CommandLlm`).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the bench starts Clio and its checks itself"
+)]
 
 pub mod agent_bench;
 pub mod pi_bench;

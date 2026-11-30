@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use clio_node::jail::Jail;
@@ -188,8 +188,13 @@ impl PiJail {
     /// `argv` run inside the jail with Pi's environment. The environment is set on `bwrap`
     /// itself, never with `--setenv`: the arguments of a process are readable by every user of
     /// the machine, and the provider's key is in that environment.
-    pub fn command(&self, l: &Launch, session_id: &str, argv: &[OsString]) -> Command {
-        let mut c = Command::new(&self.bwrap);
+    pub fn command(
+        &self,
+        l: &Launch,
+        session_id: &str,
+        argv: &[OsString],
+    ) -> clio_core::child::Command {
+        let mut c = clio_core::child::command(&self.bwrap);
         // `current_dir` is for whoever looks at this process from outside (`bwrap` keeps it);
         // inside, `--chdir` puts Pi in the same folder.
         // Inside, the forwarder comes first: it listens on the jail's loopback, sends each
@@ -682,7 +687,10 @@ mod tests {
         std::fs::create_dir(&mcp).unwrap();
         assert_eq!(refuse_odd_claude_paths(&cwd).unwrap_err().to_string(), odd);
         std::fs::remove_dir(&mcp).unwrap();
-        let fifo = Command::new("mkfifo").arg(&mcp).status().unwrap();
+        let fifo = std::process::Command::new("mkfifo")
+            .arg(&mcp)
+            .status()
+            .unwrap();
         assert!(fifo.success());
         assert_eq!(refuse_odd_claude_paths(&cwd).unwrap_err().to_string(), odd);
         std::fs::remove_file(&mcp).unwrap();
@@ -718,7 +726,7 @@ mod tests {
     #[test]
     fn the_probe_script_has_no_unbalanced_quotes() {
         // `sh -n` parses without running: a typo in the probe would otherwise look like a jail failure.
-        let o = Command::new("/bin/sh")
+        let o = std::process::Command::new("/bin/sh")
             .args(["-n", "-c", PROBE])
             .output()
             .unwrap_or_else(|e| panic!("sh: {e}"));

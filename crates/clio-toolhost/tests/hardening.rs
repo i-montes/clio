@@ -2,6 +2,10 @@
 //! Security audit of 2026-11-02, stage 1: these tests describe what must be true and FAIL until
 //! the fixes of stage 2 land (each says which finding it pins). They use the real host; the jail
 //! ones skip where `bwrap` cannot run, and fail if `CLIO_REQUIRE_JAIL` is set.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use clio_attacks::{Case, Observed, Status, Target, load_cases, run};
 use std::path::PathBuf;

@@ -141,9 +141,8 @@ pub struct ModelCfg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// How hard the model thinks in a Pi session (`/effort` changes it): one of Pi's levels.
-    /// `low` by default: at Pi's own default ("medium") a reasoning model thinks for thousands
-    /// of tokens on a simple step (measured 46 s against 7 s for the same answer).
-    #[serde(default = "thinking_low")]
+    /// `medium` by default with every connector (`pi::launch::FACTORY_THINKING`).
+    #[serde(default = "factory_thinking")]
     pub thinking: String,
     /// The model last chosen for each connector (by its provider id), so `/connector` comes back
     /// to it instead of the connector's default.
@@ -151,8 +150,8 @@ pub struct ModelCfg {
     pub last: std::collections::BTreeMap<String, String>,
 }
 
-fn thinking_low() -> String {
-    "low".into()
+fn factory_thinking() -> String {
+    clio_brain::pi::launch::FACTORY_THINKING.into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -597,7 +596,7 @@ impl Config {
                 price_in_micro_per_mtok: 0,
                 price_out_micro_per_mtok: 0,
                 base_url: None,
-                thinking: thinking_low(),
+                thinking: factory_thinking(),
                 last: std::collections::BTreeMap::new(),
             },
             limits: Limits {
@@ -828,13 +827,19 @@ pub fn home_folders(dirs: &Dirs) -> [PathBuf; 4] {
 
 /// Writes the default `config.json` when there is none (an existing one is left as it is);
 /// returns whether it wrote it. No path in the file: an empty command is the adapter inside this
-/// binary, so the file keeps working when Clio is updated or moved to another machine.
+/// binary, so the file keeps working when Clio is updated or moved to another machine. No
+/// `model.thinking` either: the key is the person's (`/effort`), so a written factory level never
+/// passes for a choice and a later factory level reaches this install.
 pub fn write_default_config(dirs: &Dirs) -> Res<bool> {
     let cfg = dirs.config_file();
     if cfg.exists() {
         return Ok(false);
     }
-    let c = Config::default_with(Vec::new());
+    let mut c =
+        serde_json::to_value(Config::default_with(Vec::new())).map_err(|e| e.to_string())?;
+    if let Some(m) = c["model"].as_object_mut() {
+        m.remove("thinking");
+    }
     let text = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?;
     write_private(&cfg, text.as_bytes())?;
     Ok(true)

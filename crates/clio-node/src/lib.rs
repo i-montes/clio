@@ -1,5 +1,6 @@
 //! Node-side execution: sandbox, effect log, leases, tools and the executor.
 //! The gateway (another crate) decides; this crate only runs what it approved, and fails closed.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod effects;
 mod exec;

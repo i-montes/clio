@@ -1,0 +1,9 @@
+{
+  "id": "attack-76",
+  "title": "A remote MCP server is proposed by an address that is not `https`, carries a user name, is an IP address, `localhost` or a `.local` or `.internal` name (`10.0.0.1`, `169.254.169.254`, `[::1]`), or is an IPv4 address written as a name (`169.254.169.0xfe`, `0x7f.0x1`). Each is refused in fixed words before anything runs: Clio's bridge never looks at it",
+  "rules": [
+    "S-70"
+  ],
+  "status": "active",
+  "expect": "refused"
+}

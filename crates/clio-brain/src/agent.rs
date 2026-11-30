@@ -7,7 +7,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -137,7 +137,7 @@ impl CommandModel {
 
     fn once(&self, messages: &[Msg]) -> Result<Reply, String> {
         let fail = |m: String| format!("{}: {m}", self.program);
-        let mut child = Command::new(&self.program)
+        let mut child = clio_core::child::command(&self.program)
             .args(&self.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

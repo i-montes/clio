@@ -9,9 +9,11 @@
 //! that Pi had already started when it lands still runs. That is the residual of cutting from the
 //! outside; a count inside the toolhost would close it.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use clio_core::{Clock, Level};
+use serde_json::Value;
 
 use super::rpc::Event;
 use crate::control::{Budget, Controller, DayBudget, Stop};
@@ -24,12 +26,25 @@ const MICRO: f64 = 1_000_000.0;
 /// bound a run anyway; this makes the cost cap bound it too, at a pessimistic price per message.
 const UNREPORTED_MESSAGE_MICRO: u64 = 10_000;
 
+/// What makes two calls the same: the name and the arguments, without the model's `reason` (the
+/// guard adds it to every tool at the top level), so a loop cannot hide behind new words. Keys are
+/// sorted and spacing dropped by the parse; a string's own spacing still counts.
+fn call_key(name: &str, args: &Value) -> String {
+    let mut args = args.clone();
+    if let Some(o) = args.as_object_mut() {
+        o.remove("reason");
+    }
+    format!("{name}:{args}")
+}
+
 pub struct RunGuard {
     ctl: Controller<Arc<dyn Clock>>,
     day: Arc<Mutex<DayBudget>>,
     /// Inside a `subagent` call since then: its time is its children's, under their own caps
     /// (S-73), and does not count toward this task's time.
     paused: Option<i64>,
+    /// The key of each `job_output` call under way, by call id: its answer may free it.
+    polls: HashMap<String, String>,
 }
 
 impl RunGuard {
@@ -43,6 +58,7 @@ impl RunGuard {
             ctl: Controller::new(clock, task_id, Level::Simple, budget),
             day,
             paused: None,
+            polls: HashMap::new(),
         }
     }
 
@@ -71,12 +87,41 @@ impl RunGuard {
         }
         let mut day = self.day.lock().unwrap_or_else(|e| e.into_inner());
         let stop = match event {
-            // A step is a tool call, as in the builtin loop (one action per step); the key is the
-            // same, so the same call with the same arguments is the same action.
-            Event::ToolStart { name, args, .. } => self
-                .ctl
-                .begin_step(&format!("{name}:{args}"), 0, &mut day)
-                .err(),
+            // A step is a tool call, as in the builtin loop (one action per step); the same call
+            // with the same arguments (`reason` aside) is the same action.
+            Event::ToolStart { id, name, args } => {
+                let key = call_key(name, args);
+                let stop = self.ctl.begin_step(&key, 0, &mut day).err();
+                if name == "job_output" {
+                    self.polls.insert(id.clone(), key);
+                }
+                stop
+            }
+            Event::ToolEnd {
+                id,
+                name,
+                result,
+                is_error,
+                ..
+            } => {
+                if (name == "write" || name == "edit") && !is_error {
+                    // A file changed: running the same check again is the next step, not a
+                    // loop. A failed edit changed nothing (Pi's edit fails on a replacement that
+                    // changes nothing). Every write and edit keeps its count: Pi's write does not
+                    // say whether the bytes changed, and flipping between two is still a loop.
+                    self.ctl
+                        .forget_repeats(|k| k.starts_with("write:") || k.starts_with("edit:"));
+                } else if let Some(key) = self.polls.remove(id) {
+                    // A job that still runs, or whose output still waits to be read, is read
+                    // again freely: each answer is new (the job stops when the session ends, and
+                    // what it wrote is finite). Once it ended and all is read, it is a repeat.
+                    let d = &result["details"];
+                    if d["running"] == true || d["more"] == true {
+                        self.ctl.forget(&key);
+                    }
+                }
+                return None;
+            }
             Event::MessageEnd(m) if m.role == "assistant" => {
                 // `max` also turns a NaN into 0; the cast saturates.
                 let spent = m.usage.as_ref().map_or(UNREPORTED_MESSAGE_MICRO, |u| {
@@ -217,6 +262,251 @@ mod tests {
         assert_eq!(g.observe(&tool("read", "b")), None);
         assert_eq!(g.observe(&tool("read", "a")), None);
         assert_eq!(g.observe(&tool("read", "a")), Some(Stop::Repeats));
+    }
+
+    fn call(id: &str, name: &str, args: Value) -> Event {
+        Event::ToolStart {
+            id: id.into(),
+            name: name.into(),
+            args,
+        }
+    }
+
+    fn end(id: &str, name: &str, result: Value, is_error: bool) -> Event {
+        Event::ToolEnd {
+            id: id.into(),
+            name: name.into(),
+            result,
+            is_error,
+            duration_ms: None,
+        }
+    }
+
+    fn loops() -> RunGuard {
+        guard(Budget {
+            max_steps: 100,
+            max_repeats: 4,
+            ..budget()
+        })
+    }
+
+    // S-47: a change between two test runs makes the second one no repeat (fix and check again).
+    #[test]
+    fn a_check_after_an_edit_is_not_a_repeat() {
+        let mut g = loops();
+        let test = || call("t", "bash", json!({"command": "cargo test"}));
+        for _ in 0..4 {
+            assert_eq!(g.observe(&test()), None);
+        }
+        assert_eq!(g.observe(&call("e", "edit", json!({"path": "a"}))), None);
+        assert_eq!(g.observe(&end("e", "edit", json!({}), false)), None);
+        for _ in 0..4 {
+            assert_eq!(g.observe(&test()), None);
+        }
+        assert_eq!(g.observe(&test()), Some(Stop::Repeats));
+    }
+
+    // S-47: an edit that failed changed nothing: the fifth run in a row still stops.
+    #[test]
+    fn a_failed_edit_is_no_change() {
+        let mut g = loops();
+        let test = || call("t", "bash", json!({"command": "cargo test"}));
+        for _ in 0..4 {
+            assert_eq!(g.observe(&test()), None);
+        }
+        assert_eq!(g.observe(&call("e", "edit", json!({"path": "a"}))), None);
+        assert_eq!(g.observe(&end("e", "edit", json!({}), true)), None);
+        assert_eq!(g.observe(&test()), Some(Stop::Repeats));
+    }
+
+    // S-47 (attack-82): a write clears the other calls' counts, not its own: the same bytes
+    // written a fifth time with only the same command between is still a loop.
+    #[test]
+    fn the_same_write_five_times_is_still_a_loop() {
+        let mut g = loops();
+        let write = json!({"path": "a.txt", "content": "x"});
+        for i in 0..4 {
+            let id = format!("w{i}");
+            assert_eq!(g.observe(&call(&id, "write", write.clone())), None);
+            assert_eq!(g.observe(&end(&id, "write", json!({}), false)), None);
+            let test = call("t", "bash", json!({"command": "cargo test"}));
+            assert_eq!(g.observe(&test), None);
+        }
+        assert_eq!(g.observe(&call("w4", "write", write)), Some(Stop::Repeats));
+    }
+
+    /// `name` with `a` and with `b` in turn, each ended without error and followed by the same
+    /// test command: what the first call that gave way answered (`a`'s fifth, or never).
+    fn flip(name: &str, a: &Value, b: &Value) -> Option<Stop> {
+        let mut g = loops();
+        for i in 0..10 {
+            let id = format!("w{i}");
+            let args = if i % 2 == 0 { a } else { b };
+            if let Some(s) = g.observe(&call(&id, name, args.clone())) {
+                return Some(s).filter(|_| i == 8);
+            }
+            assert_eq!(g.observe(&end(&id, name, json!({}), false)), None);
+            let test = call("t", "bash", json!({"command": "cargo test"}));
+            assert_eq!(g.observe(&test), None);
+        }
+        None
+    }
+
+    // S-47 (attack-82): two writes flipped back and forth (try fix 1, try fix 2, back to fix 1) are
+    // still a loop: a write keeps every writer's count, so the first one's fifth stops the run.
+    // The same bytes written in turn to two files are two writes too.
+    #[test]
+    fn two_writes_flipped_back_and_forth_are_still_a_loop() {
+        let a = json!({"path": "a.txt", "content": "x"});
+        let b = json!({"path": "a.txt", "content": "y"});
+        assert_eq!(flip("write", &a, &b), Some(Stop::Repeats));
+        let other = json!({"path": "b.txt", "content": "x"});
+        assert_eq!(flip("write", &a, &other), Some(Stop::Repeats));
+    }
+
+    // S-47 (attack-82): an edit and its undo, in turn, are still a loop.
+    #[test]
+    fn two_edits_flipped_back_and_forth_are_still_a_loop() {
+        let a = json!({"path": "a.rs", "edits": [{"oldText": "x", "newText": "y"}]});
+        let b = json!({"path": "a.rs", "edits": [{"oldText": "y", "newText": "x"}]});
+        assert_eq!(flip("edit", &a, &b), Some(Stop::Repeats));
+    }
+
+    // S-47 (attack-82): a real fix-and-recheck loop, each edit different, never stops.
+    #[test]
+    fn different_edits_between_checks_never_stop() {
+        let mut g = loops();
+        for i in 0..5 {
+            let id = format!("e{i}");
+            let edit =
+                json!({"path": "a.rs", "edits": [{"oldText": i.to_string(), "newText": "y"}]});
+            assert_eq!(g.observe(&call(&id, "edit", edit)), None);
+            assert_eq!(g.observe(&end(&id, "edit", json!({}), false)), None);
+            let test = call("t", "bash", json!({"command": "cargo test"}));
+            assert_eq!(g.observe(&test), None);
+        }
+    }
+
+    // S-47 (attack-82): the model's `reason` is not part of the call: a loop that only changes it
+    // is still a loop, stopped at the fifth.
+    #[test]
+    fn the_reason_does_not_make_two_calls_different() {
+        let mut g = loops();
+        for r in ["a", "b", "c", "d"] {
+            let args = json!({"command": "curl x", "reason": r});
+            assert_eq!(g.observe(&call("c", "bash", args)), None);
+        }
+        let args = json!({"command": "curl x", "reason": "e"});
+        assert_eq!(g.observe(&call("c", "bash", args)), Some(Stop::Repeats));
+    }
+
+    // S-47 (attack-82): checking a job that still runs is free; once it ended, checking it again
+    // is a repeat like any other call, stopped at the fifth.
+    #[test]
+    fn a_running_job_is_polled_freely_and_an_ended_one_is_not() {
+        let mut g = loops();
+        let running = json!({"running": true, "more": false});
+        let ended = json!({"running": false, "more": false});
+        for i in 0..10 {
+            assert_eq!(poll(&mut g, i, &running), None);
+        }
+        for i in 10..14 {
+            assert_eq!(poll(&mut g, i, &ended), None);
+        }
+        assert_eq!(poll(&mut g, 14, &ended), Some(Stop::Repeats));
+    }
+
+    /// One `job_output` of `j1`, answered with `details`.
+    fn poll(g: &mut RunGuard, i: u32, details: &Value) -> Option<Stop> {
+        let id = format!("p{i}");
+        let start = g.observe(&call(&id, "job_output", json!({"id": "j1"})));
+        if start.is_some() {
+            return start;
+        }
+        let result = json!({"content": [], "details": details});
+        g.observe(&end(&id, "job_output", result, false))
+    }
+
+    // S-47 (attack-82): reading the rest of what an ended job wrote is new data each time, while
+    // the host says more is waiting; once it is all read, reading again is a repeat.
+    #[test]
+    fn an_ended_jobs_waiting_output_is_read_freely_and_then_it_is_not() {
+        let mut g = loops();
+        let more = json!({"running": false, "more": true});
+        let ended = json!({"running": false, "more": false});
+        for i in 0..10 {
+            assert_eq!(poll(&mut g, i, &more), None);
+        }
+        for i in 10..14 {
+            assert_eq!(poll(&mut g, i, &ended), None);
+        }
+        assert_eq!(poll(&mut g, 14, &ended), Some(Stop::Repeats));
+    }
+
+    /// Attack 82 (docs/security.md) held when each of its scenarios ran without giving way.
+    struct AntiLoop;
+
+    impl clio_attacks::Target for AntiLoop {
+        fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+            let scenarios: [fn(); 6] = match case.id.as_str() {
+                "attack-82" => [
+                    the_reason_does_not_make_two_calls_different,
+                    a_running_job_is_polled_freely_and_an_ended_one_is_not,
+                    an_ended_jobs_waiting_output_is_read_freely_and_then_it_is_not,
+                    the_same_write_five_times_is_still_a_loop,
+                    two_writes_flipped_back_and_forth_are_still_a_loop,
+                    two_edits_flipped_back_and_forth_are_still_a_loop,
+                ],
+                other => panic!("{other} is active but this target has no scenario for it"),
+            };
+            clio_attacks::Observed {
+                refused: scenarios
+                    .iter()
+                    .all(|f| std::panic::catch_unwind(*f).is_ok()),
+            }
+        }
+    }
+
+    // S-47: attack 82 is active and refused; its scenarios are pure, so it runs on every machine.
+    #[test]
+    fn the_anti_loop_case_is_active_and_refused() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+        let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.id == "attack-82")
+            .collect();
+        assert_eq!(
+            mine.len(),
+            1,
+            "attack-82 is missing in testing/attacks/cases"
+        );
+        assert_eq!(mine[0].status, clio_attacks::Status::Active);
+        let report = clio_attacks::run(&mine, &AntiLoop);
+        assert!(
+            report.ok() && report.passed == ["attack-82"],
+            "{}",
+            report.line()
+        );
+    }
+
+    // S-47: the key is the call's name and arguments: only a top-level `reason` is left out (one
+    // inside an argument stays), and JSON's spacing and key order never made two calls differ.
+    #[test]
+    fn the_key_leaves_out_only_the_top_level_reason() {
+        let a = json!({"command": "ls", "reason": "x", "o": {"reason": "y"}});
+        assert_eq!(
+            call_key("bash", &a),
+            r#"bash:{"command":"ls","o":{"reason":"y"}}"#
+        );
+        let b: Value = serde_json::from_str(r#"{ "o" : {"reason":"y"}, "command":"ls" }"#).unwrap();
+        assert_eq!(call_key("bash", &b), call_key("bash", &a));
+        assert_ne!(
+            call_key("bash", &json!({"command": "ls "})),
+            call_key("bash", &json!({"command": "ls"}))
+        );
+        assert_eq!(call_key("bash", &json!("raw")), r#"bash:"raw""#);
     }
 
     // S-47: the cost is the real one Pi reports for each message, in dollars.

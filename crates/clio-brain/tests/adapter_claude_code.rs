@@ -3,6 +3,10 @@
 //! runs the official Claude Code (`claude -p`) with the subscription token only in its
 //! environment, never calls the API itself, and answers in Clio's shape. Here a fake `claude`
 //! records what it was given and answers a scripted JSON.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;

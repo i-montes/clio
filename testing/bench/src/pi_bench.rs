@@ -1,7 +1,7 @@
 //! The bench with Pi as the harness (`clio-bench agent --harness pi`): the same lifecycle as
 //! `clio run --harness pi` (`clio toolhost` on the working copy, hardened Pi with the guard, the
 //! twelve tools, `--thinking low`), driven to `agent_settled` under the task's limits. The task's
-//! prompt is sent as is; the system prompt is the one the guard checks (`clio-agent@30`).
+//! prompt is sent as is; the system prompt is the one the guard checks (`clio-agent@31`).
 //! The API key comes only from `OPENCODE_API_KEY`; it is
 //! handed to Pi and the toolhost through their environment and never printed or written.
 
@@ -137,7 +137,7 @@ impl PiBench {
         let launch = Launch {
             guard: Some(ensure_guard(&self.install)?),
             guard_tools: GUARD_TOOLS.map(String::from).to_vec(),
-            extra_env: guard_env(&self.paths, &toolhost, false, false)?,
+            extra_env: guard_env(&self.paths, &toolhost, false, false, &[])?,
             provider: self.provider.clone(),
             api_key: Some(self.key.clone()),
             cwd: work.to_path_buf(),

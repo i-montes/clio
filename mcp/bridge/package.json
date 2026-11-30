@@ -1,0 +1,12 @@
+{
+  "name": "clio-mcp-bridge",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Clio's bridge to remote MCP servers: a local stdio server to Clio, the official MCP client to the outside.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0"
+  }
+}

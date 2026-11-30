@@ -3,6 +3,10 @@
 //! covers it, and a judge that does not answer withholds the text. Commands run with `bwrap` only
 //! where it works here (else the parts that need them say `SKIPPED`).
 #![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
 
 use std::path::PathBuf;
 use std::sync::Arc;

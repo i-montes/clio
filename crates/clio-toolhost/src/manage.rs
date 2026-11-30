@@ -86,7 +86,7 @@ pub fn kind(tool: &str) -> Option<Kind> {
         "mcp_manage" => (
             "mcp",
             "MCP server",
-            &["status", "logs", "off", "on", "remove"],
+            &["status", "logs", "off", "on", "remove", "sign-in"],
             Class::Mcp,
         ),
         _ => return None,
@@ -177,6 +177,9 @@ pub fn what(p: &Pending) -> Option<(String, String)> {
             n("version")
         ),
         "off" => format!("turn the {word} «{name}» off"),
+        "sign-in" => format!(
+            "open the sign-in of the {word} «{name}» on your screen (you approve it in your browser, or type its key in Clio's box)"
+        ),
         "run" if p.args["reaches"].is_string() => format!(
             "run the service «{name}» now (it reaches {}{})",
             s("reaches"),
@@ -269,7 +272,7 @@ impl ToolHost {
         }
         if !self.may_manage(&req.session) {
             return fail(&format!(
-                "at most {PER_HOUR} calls of service_manage, skill_manage and mcp_manage an hour in a session: wait, or ask the person"
+                "at most {PER_HOUR} calls of service_manage, skill_manage and mcp_manage an hour in a session: go on with the rest; try again once the oldest of them is an hour old"
             ));
         }
         if list {
@@ -284,6 +287,12 @@ impl ToolHost {
             );
         };
         let suspect = self.is_suspect(&req.session);
+        // A conversation marked suspect proposes and starts nothing (S-70).
+        if action == "sign-in" && suspect {
+            return fail(
+                "this conversation read text that tried to give orders, so Clio opens no sign-in from it",
+            );
+        }
         if action == "status" || (action == "logs" && !suspect) {
             return self.manage_read(req, &k, &root, Some((&rec, action)));
         }
@@ -300,6 +309,7 @@ impl ToolHost {
             "undo" if prev.is_none() => Some(format!(
                 "«{name}» has no earlier version: `remove` takes it away"
             )),
+            "sign-in" => sign_in_plain(&root, name, on, off_why),
             "on" if k.class == Class::Mcp
                 && !mcp::load_state(&root, name).is_some_and(|s| s.confirmed) =>
             {
@@ -441,10 +451,17 @@ impl ToolHost {
                         "{n} [{}] version {}{}",
                         state_word(&r),
                         r["current"],
-                        st.as_ref().map_or_else(String::new, |s| format!(
-                            " · {}@{}",
-                            s.package, s.version
-                        ))
+                        // A remote server's package is its address, with no version.
+                        st.as_ref()
+                            .map_or_else(String::new, |s| if s.version.is_empty() {
+                                format!(" · {}", s.package)
+                            } else {
+                                format!(" · {}@{}", s.package, s.version)
+                            })
+                    ));
+                    out.push(format!(
+                        "  {}",
+                        self.mcp_pool.process_line(&n, mcp::is_on(root, &n))
                     ));
                     for t in st.iter().flat_map(|s| &s.tools) {
                         out.push(format!(
@@ -633,7 +650,13 @@ impl ToolHost {
                 }
                 let st = &h.cfg.state;
                 let bypass = crate::grant::Kind::Bypass;
-                match self.answered_later(st, &p) {
+                let later = self.answered_later(st, &p);
+                match later {
+                    _ if action == "sign-in" => crate::mcp::remote::sign_in_aside(
+                        &p.id,
+                        &p.what,
+                        matches!(later, Some(crate::grant::Kind::Bypass)),
+                    ),
                     // Bypass does it when this turn ends: said as it will happen.
                     Some(crate::grant::Kind::Bypass) => format!(
                         "set aside {}: «{}» is done by Clio by herself when this turn ends, under the person's bypass; you hear what came of it right after, in a turn she starts by herself. Do not ask the person for it.",
@@ -670,6 +693,32 @@ impl ToolHost {
             tainted: self.is_tainted(&req.session),
             external: false,
         }
+    }
+}
+
+/// Why `sign-in` of server `name` (`on`, else off for `off`) opens nothing: it is local, signs in
+/// with nothing, or waits for neither a sign-in nor a key. `None`: it waits for one.
+fn sign_in_plain(root: &Path, name: &str, on: bool, off: &str) -> Option<String> {
+    let Some(r) = mcp::current_manifest(root, name).and_then(|m| m.remote) else {
+        return Some(format!(
+            "«{name}» is a local server: it has no sign-in, and nothing was opened"
+        ));
+    };
+    if r.auth == mcp::RemoteAuth::None {
+        return Some(format!(
+            "«{name}» signs in with nothing: nothing was opened"
+        ));
+    }
+    match (on, mcp::remote::waits(off)) {
+        (false, Some(_)) => None,
+        _ => Some(format!(
+            "«{name}» does not wait for a sign-in or a key (it is {}): nothing was opened",
+            if on {
+                "on".to_owned()
+            } else {
+                format!("off: {off}")
+            }
+        )),
     }
 }
 

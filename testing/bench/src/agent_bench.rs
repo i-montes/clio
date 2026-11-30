@@ -1,6 +1,10 @@
 //! The bench with the real agent: each run copies the task's `workspace/` to a private folder,
 //! lets the `AgentLoop` work there, then runs the task's hidden check on what it left behind.
 //! The agent never sees `check.py`, `solution/` or `bad_solutions/`: it only gets the copy.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the bench starts Clio and its checks itself"
+)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

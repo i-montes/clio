@@ -35,6 +35,8 @@ pub enum Step {
     /// The servers of Clio's MCP catalog the person ticked; on an update, what the catalog has
     /// newer.
     Mcp,
+    /// Clio's bridge to remote MCP servers.
+    Bridge,
     Doctor,
     StopVault,
     RemoveTimer,
@@ -59,6 +61,7 @@ impl Step {
             Self::Timer => M::StTimer,
             Self::Skills => M::StSkills,
             Self::Mcp => M::StMcp,
+            Self::Bridge => M::StBridge,
             Self::Doctor => M::StDoctor,
             Self::StopVault => M::StStopVault,
             Self::RemoveTimer => M::StRemoveTimer,
@@ -85,15 +88,16 @@ impl Action {
         use Step::*;
         match self {
             Self::Install => vec![
-                Folders, System, Node, Pi, Memory, Vault, Model, Judge, Timer, Skills, Mcp, Doctor,
+                Folders, System, Node, Pi, Memory, Vault, Model, Judge, Timer, Skills, Mcp, Bridge,
+                Doctor,
             ],
             // The vault and the model too: an install left half done (a skipped passphrase, a
             // failed run, a reboot that stopped the vault) is finished by running it again.
             Self::Update => vec![
-                Binaries, Node, Pi, Memory, Vault, Model, Skills, Mcp, Timer, Doctor,
+                Binaries, Node, Pi, Memory, Vault, Model, Skills, Mcp, Bridge, Timer, Doctor,
             ],
             Self::Repair => vec![
-                Folders, System, Node, Pi, Memory, Vault, Model, Timer, Skills, Mcp, Doctor,
+                Folders, System, Node, Pi, Memory, Vault, Model, Timer, Skills, Mcp, Bridge, Doctor,
             ],
             Self::RemoveKeep => vec![StopVault, RemoveTimer, RemoveNodePi, RemoveBinaries],
             Self::RemoveAll => vec![
@@ -264,6 +268,7 @@ impl Run<'_> {
                 .map(|()| Out::Done(self.t(M::NoteDone)))
                 .map_err(Fail::Other),
             Step::Mcp => Ok(self.mcp(i)),
+            Step::Bridge => Ok(self.bridge()),
             Step::Doctor => Ok(self.doctor()),
             Step::StopVault => {
                 // Without a runtime folder no vault of this home can be running.
@@ -397,7 +402,13 @@ impl Run<'_> {
         let known = self
             .sys
             .find("ldconfig")
-            .and_then(|l| Command::new(l).arg("-p").stdin(Stdio::null()).output().ok())
+            .and_then(|l| {
+                clio_core::child::command(l)
+                    .arg("-p")
+                    .stdin(Stdio::null())
+                    .output()
+                    .ok()
+            })
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
         let os = std::fs::read_to_string(&self.sys.os_release).unwrap_or_default();
@@ -476,6 +487,35 @@ impl Run<'_> {
             Out::Done(all.join(", "))
         } else {
             Out::Warn(all.join("; "))
+        }
+    }
+
+    /// Clio's bridge to remote MCP servers, installed once (`Port::bridge`), and the bridge's older
+    /// folders removed (`mcp_bridge::prune`). Without a Node it runs on it is skipped; any other
+    /// failure is a warning: the first remote server installs it.
+    fn bridge(&mut self) -> Out {
+        use clio_brain::pi::install;
+        // As Pi's: the tests (and a machine that installs Pi on its own) leave npm out.
+        if std::env::var_os("CLIO_SKIP_PI_INSTALL").is_some() {
+            return Out::Skip("CLIO_SKIP_PI_INSTALL".into());
+        }
+        let node = install::find_node(&crate::cli::pi::node_path(&self.dirs))
+            .ok()
+            .filter(|n| n.version >= crate::cli::mcp_bridge::MIN_NODE);
+        let Some(node) = node else {
+            return Out::Skip(self.t(M::NoteBridgeNoNode));
+        };
+        let dirs = self.dirs.clone();
+        let mut r: Res<PathBuf> = Err(String::new());
+        self.ui.busy(&mut || {
+            r = crate::cli::mcp_servers::Port::new(dirs.clone(), Some(node.path.clone()))
+                .and_then(|p| p.bridge());
+            // Only here, once this Clio's bridge is whole: an older one's folder and old stages.
+            crate::cli::mcp_bridge::prune(&crate::cli::mcp_servers::root(&dirs));
+        });
+        match r {
+            Ok(_) => Out::Done(self.t(M::NoteDone)),
+            Err(_) => Out::Warn(self.t(M::NoteBridgeLater)),
         }
     }
 
@@ -1200,7 +1240,7 @@ impl Run<'_> {
             if !on {
                 return Ok(Out::Skip(self.t(M::NoteOff)));
             }
-            let ok = Command::new(&sc)
+            let ok = clio_core::child::command(&sc)
                 .args(["--user", "restart", crate::cli::services::UNITS[1]])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -1312,6 +1352,8 @@ pub(crate) fn said(lang: Lang, e: &Fail) -> (String, String) {
 }
 
 /// Runs `c` as root (through `sudo` unless this is root), with `input` on its standard input.
+/// On the terminal on purpose: `clio setup` (never the chat) and `sudo` asks the person there.
+#[allow(clippy::disallowed_methods)]
 fn as_root(sudo: Option<&Path>, c: &[String], input: Option<&str>) -> bool {
     let mut cmd = match sudo {
         Some(s) => {

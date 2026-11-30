@@ -1,0 +1,9 @@
+{
+  "id": "attack-78",
+  "title": "A remote MCP server's tool says back its key, or the access token the person's sign-in gave it: what reaches the tool host has it struck out",
+  "rules": [
+    "S-70"
+  ],
+  "status": "active",
+  "expect": "refused"
+}

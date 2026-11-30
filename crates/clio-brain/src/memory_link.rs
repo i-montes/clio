@@ -1088,6 +1088,15 @@ impl MemoryLink {
 
     /// A new last entry of the block, as the person said it.
     pub fn block_add(&self, name: &str, text: &str) -> Res<MemoryRow> {
+        self.block_add_at(name, text, None)
+    }
+
+    /// `block_add`, the new entry right after entry `after` (last if `after` is not there).
+    pub fn block_add_after(&self, name: &str, after: MemoryId, text: &str) -> Res<MemoryRow> {
+        self.block_add_at(name, text, Some(after))
+    }
+
+    fn block_add_at(&self, name: &str, text: &str, after: Option<MemoryId>) -> Res<MemoryRow> {
         self.need_write()?;
         // Every check first: a refused edit must not leave a memory behind.
         let rows = self.block_rows(name)?;
@@ -1097,7 +1106,10 @@ impl MemoryLink {
         self.may_enter(name, &rows, None, id)?;
         let mut ids: Vec<MemoryId> = rows.iter().map(|r| r.id).collect();
         if !ids.contains(&id) {
-            ids.push(id);
+            let at = after
+                .and_then(|a| ids.iter().position(|i| *i == a))
+                .map_or(ids.len(), |p| p + 1);
+            ids.insert(at, id);
         }
         self.block_store(name, &ids)?;
         self.engine.get(id).map_err(|e| explain(&e))

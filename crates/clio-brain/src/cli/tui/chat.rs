@@ -219,6 +219,8 @@ pub struct Chat {
     pub subagents: super::subagents::Subagents,
     /// What of this session waits for the person, and when Clio asks.
     pub approvals: super::approvals::Approvals,
+    /// Clio going on by herself while her checklist is open.
+    pub onward: super::onward::Onward,
 }
 
 impl Default for Chat {
@@ -277,6 +279,7 @@ impl Chat {
             review: super::review::Review::default(),
             subagents: super::subagents::Subagents::default(),
             approvals: super::approvals::Approvals::default(),
+            onward: super::onward::Onward::default(),
         }
     }
 
@@ -829,8 +832,12 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
 }
 
 fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
-    // Esc stops an automatic compaction (a `/compact` the person asked for is waited for).
     let c = &mut app.chat;
+    // Esc drops a turn Clio would start by herself: she goes on only once the person writes.
+    if k.code == KeyCode::Esc {
+        c.onward.armed = None;
+    }
+    // Esc stops an automatic compaction (a `/compact` the person asked for is waited for).
     if k.code == KeyCode::Esc && c.compacting && c.auto_compact && !c.running && !c.aborting {
         c.aborting = true;
         c.items
@@ -958,6 +965,7 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
     c.items.push(Item::User(text.clone()));
     // The person spoke: Clio may go on by herself again (`approvals::MAX_AUTO_TURNS`).
     c.approvals.auto_turns = 0;
+    c.onward = super::onward::Onward::after(&text);
     if c.running {
         return vec![Cmd::ChatSteer { text }];
     }
@@ -2156,6 +2164,7 @@ mod tests {
                 presentation,
                 notes: vec![],
                 subagents: vec![],
+                capped: false,
             };
             update(
                 app,
@@ -2339,20 +2348,22 @@ mod tests {
         assert!(!clean.chat.items.iter().any(|i| matches!(i, Item::Error(_))));
     }
 
-    // The person sees the level their request was judged at, and a run that was not assessed
-    // (a bare client) says nothing.
+    // The level a request was judged at is a note for `/debug` only: a turn ends on Clio's
+    // answer, not on the program's bookkeeping; a run that was not assessed says nothing.
     #[test]
-    fn a_settled_run_says_the_level_it_was_judged_at() {
+    fn the_level_note_shows_only_under_debug() {
         use clio_brain::pi::level::Assessor;
         let assessed = Assessor::new(std::sync::Arc::new(clio_core::SystemClock))
             .assess("Borra la carpeta de pruebas");
-        let settle = |assessment| {
+        let settle = |assessment, debug| {
             let summary = clio_brain::pi::rpc::RunSummary {
                 assessment,
                 ..Default::default()
             };
+            let mut app = open_chat();
+            app.debug = debug;
             let (app, _) = super::super::app::update(
-                open_chat(),
+                app,
                 super::super::app::Input::Bg(super::super::app::Bg::ChatSettled {
                     result: Ok(summary),
                     refresh: None,
@@ -2360,17 +2371,16 @@ mod tests {
             );
             app
         };
-        let judged = settle(Some(assessed));
-        assert!(
-            judged
-                .chat
+        let noted = |app: &App| {
+            app.chat
                 .items
                 .iter()
-                .any(|i| matches!(i, Item::Note(m) if m.contains("level 2"))),
-            "the chat shows the level"
-        );
+                .any(|i| matches!(i, Item::Note(m) if m.contains("request judged as level 2")))
+        };
+        assert!(noted(&settle(Some(assessed.clone()), true)), "under /debug");
+        assert!(!noted(&settle(Some(assessed), false)), "not without it");
         assert!(
-            !settle(None)
+            !settle(None, true)
                 .chat
                 .items
                 .iter()
@@ -2842,6 +2852,7 @@ mod tests {
             presentation: true,
             notes: vec![],
             subagents: vec![],
+            capped: false,
         };
         let (app, cmds) = update(
             app,

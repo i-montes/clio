@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const DAY_MS: i64 = 86_400_000;
 
 /// Why a task was stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stop {
     Steps,
     Time,
@@ -20,15 +20,57 @@ pub enum Stop {
 }
 
 impl Stop {
-    /// Why, in words for the person (it reaches the screen).
+    /// Which cap, with the setting that sets it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Steps => "the turn's step limit (limits.max_steps)",
+            Self::Time => "the turn's time limit (limits.max_seconds)",
+            Self::Cost => "the turn's cost limit (limits.max_cost_micro_usd)",
+            Self::DayCost => "the day's spending limit (limits.day_cost_micro_usd)",
+            Self::DaySteps => "the day's step limit (limits.day_steps)",
+            Self::Repeats => "the anti-loop",
+            Self::Retries => "the task's retry limit (3 retries, a fixed limit with no setting)",
+        }
+    }
+
+    /// Why, in words for the person (it reaches the screen): which cap, and what they can say.
+    /// Nothing goes on by itself after a cap, so nothing here says it will; only after the
+    /// anti-loop may Clio go on by herself, another way (`tui::onward`).
     pub fn reason(self) -> &'static str {
         match self {
-            Self::Steps => "the task's step limit",
-            Self::Time => "the task's time limit",
-            Self::Cost => "the task's cost limit",
-            Self::DayCost | Self::DaySteps => "the day's budget is used up: I go on tomorrow",
-            Self::Repeats => "the same action repeated too many times (possible loop)",
-            Self::Retries => "the task's retry limit",
+            Self::Steps => {
+                "the turn's step limit (limits.max_steps): say \"go on\" and Clio continues from there"
+            }
+            Self::Time => {
+                "the turn's time limit (limits.max_seconds): say \"go on\" and Clio continues from there"
+            }
+            Self::Cost => {
+                "the turn's cost limit (limits.max_cost_micro_usd): say \"go on\" and Clio continues from there"
+            }
+            Self::DayCost => {
+                "the day's spending limit (limits.day_cost_micro_usd): nothing goes on by itself: say \"go on\" after 00:00 UTC, or raise the limit"
+            }
+            Self::DaySteps => {
+                "the day's step limit (limits.day_steps): nothing goes on by itself: say \"go on\" after 00:00 UTC, or raise the limit"
+            }
+            Self::Repeats => {
+                "the same call again and again with nothing changed between (the anti-loop): Clio tells the model to take another way, by herself when she may go on alone, else when you say \"go on\""
+            }
+            Self::Retries => {
+                "the task's retry limit (3 retries, a fixed limit with no setting): say \"go on\" and Clio continues from there"
+            }
+        }
+    }
+
+    /// What the model is told, as Clio's request, with the person's next message. A cap hands
+    /// control back to the person: the model resumes only when that message asks it to.
+    pub fn to_model(self) -> String {
+        match self {
+            Self::Repeats => "Clio stopped your last turn: you made the same call again and again with nothing changed between, and that work is not finished. Do not make that call again. If the person's message asks you to go on, go on another way within the task and its rules (if none is left, say in one line what is blocked); otherwise do what it asks, and say in one line that the stopped work is unfinished.".into(),
+            s => format!(
+                "Your last turn was stopped by Clio at {} before you ended it: that work is not finished. If the person's message asks you to go on, go on from where it stopped without repeating what is done; otherwise do what it asks, and say in one line that the stopped work is unfinished.",
+                s.name()
+            ),
         }
     }
 }
@@ -290,6 +332,17 @@ impl<C: Clock> Controller<C> {
         Ok(())
     }
 
+    /// Something changed (a file was written): no call before it repeats one after it, but those
+    /// that `keep` names still count (the writes, so flipping between two is still a loop).
+    pub fn forget_repeats(&mut self, keep: impl Fn(&str) -> bool) {
+        self.state.action_counts.retain(|a, _| keep(a));
+    }
+
+    /// `action` counts from zero again (its answer showed something still moving).
+    pub fn forget(&mut self, action: &str) {
+        self.state.action_counts.remove(action);
+    }
+
     /// Replace the reservation with the real cost. A real cost above the cap stops the task.
     pub fn settle(&mut self, est_cost_micro: u64, real_cost_micro: u64, day: &mut DayBudget) {
         // Saturating: the real cost comes from numbers the adapter or Pi report, and a sum that wraps
@@ -424,5 +477,90 @@ impl OutputFilter for BasicFilter {
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const ALL: [Stop; 7] = [
+        Stop::Steps,
+        Stop::Time,
+        Stop::Cost,
+        Stop::DayCost,
+        Stop::DaySteps,
+        Stop::Repeats,
+        Stop::Retries,
+    ];
+
+    // S-47: a stop names its cap and what the person can say; it never promises what nothing does
+    #[test]
+    fn every_stop_says_which_cap_and_what_to_say() {
+        let turn = ": say \"go on\" and Clio continues from there";
+        let day = ": nothing goes on by itself: say \"go on\" after 00:00 UTC, or raise the limit";
+        for (s, name, tail) in [
+            (
+                Stop::Steps,
+                "the turn's step limit (limits.max_steps)",
+                turn,
+            ),
+            (
+                Stop::Time,
+                "the turn's time limit (limits.max_seconds)",
+                turn,
+            ),
+            (
+                Stop::Cost,
+                "the turn's cost limit (limits.max_cost_micro_usd)",
+                turn,
+            ),
+            (
+                Stop::DayCost,
+                "the day's spending limit (limits.day_cost_micro_usd)",
+                day,
+            ),
+            (
+                Stop::DaySteps,
+                "the day's step limit (limits.day_steps)",
+                day,
+            ),
+        ] {
+            assert_eq!(s.name(), name);
+            assert_eq!(s.reason(), format!("{name}{tail}"));
+        }
+        assert_eq!(Stop::Repeats.name(), "the anti-loop");
+        assert_eq!(
+            Stop::Repeats.reason(),
+            "the same call again and again with nothing changed between (the anti-loop): Clio tells the model to take another way, by herself when she may go on alone, else when you say \"go on\""
+        );
+        // A fixed limit: it names that it has no setting, and what to say, like the others.
+        let retries = "the task's retry limit (3 retries, a fixed limit with no setting)";
+        assert_eq!(Stop::Retries.name(), retries);
+        assert_eq!(Stop::Retries.reason(), format!("{retries}{turn}"));
+        for s in ALL {
+            for promise in ["tomorrow", "I go on", "will continue"] {
+                assert!(!s.reason().contains(promise), "{s:?}: {promise}");
+                assert!(!s.to_model().contains(promise), "{s:?}: {promise}");
+            }
+        }
+        // A cap hands control back to the person: the model resumes only when asked to.
+        assert_eq!(
+            Stop::Repeats.to_model(),
+            "Clio stopped your last turn: you made the same call again and again with nothing changed between, and that work is not finished. Do not make that call again. If the person's message asks you to go on, go on another way within the task and its rules (if none is left, say in one line what is blocked); otherwise do what it asks, and say in one line that the stopped work is unfinished."
+        );
+        assert_eq!(
+            Stop::Cost.to_model(),
+            "Your last turn was stopped by Clio at the turn's cost limit (limits.max_cost_micro_usd) before you ended it: that work is not finished. If the person's message asks you to go on, go on from where it stopped without repeating what is done; otherwise do what it asks, and say in one line that the stopped work is unfinished."
+        );
+    }
+
+    #[test]
+    fn a_stop_is_kept_by_its_name_and_read_back() {
+        for s in ALL {
+            let t = serde_json::to_string(&s).unwrap();
+            assert_eq!(serde_json::from_str::<Stop>(&t).unwrap(), s);
+        }
     }
 }

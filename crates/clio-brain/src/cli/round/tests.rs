@@ -370,6 +370,10 @@ fn a_rounds_outcome_and_what_the_person_is_told() {
     });
     let (o, _, _) = settle(&mut st, cut, ok, now);
     assert_eq!(o, "cut by a limit: the task's step limit (round.max_steps)");
+    // Its Pi killed past the cap: the round's own key, not the chat's.
+    let killed = ran_of(Err(clio_brain::pi::PiError::Budget(Stop::Steps)));
+    let (o, _, _) = settle(&mut st, killed, ok, now);
+    assert_eq!(o, "cut by a limit: the task's step limit (round.max_steps)");
     let (o, _, _) = settle(
         &mut st,
         Ok(RunSummary {

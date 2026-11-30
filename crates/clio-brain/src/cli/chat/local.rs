@@ -28,14 +28,16 @@ use clio_vault::SecretValue;
 
 use clio_brain::agent::AgentConfig;
 use clio_brain::connector;
-use clio_brain::control::{Budget, DayBudget};
+use clio_brain::control::{Budget, DayBudget, Stop};
 use clio_brain::memory_link::{EmbedModel, MemoryLink};
 use clio_brain::pi::PiError;
 use clio_brain::pi::budget::RunGuard;
 use clio_brain::pi::install;
 use clio_brain::pi::launch::{Launch, PiProcess, Provider, SessionTarget, start, valid_id};
 use clio_brain::pi::level::{self, Assessor, run_assessed_with};
-use clio_brain::pi::preprompt::{APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, PrePrompt};
+use clio_brain::pi::preprompt::{
+    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt,
+};
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
     CHAT_GUARD_TOOLS, GUARD_TOOLS, HOST_GUARD_TOOLS, HostOpts, McpOpts, SUBAGENTS_ENV, Toolhost,
@@ -45,7 +47,7 @@ use clio_brain::pi::sessions::{SessionInfo, list_sessions};
 use clio_gateway::Source;
 use serde_json::{Value, json};
 
-use super::{Opened, Refresh, Row, RowKind, Session, SessionSource, Target};
+use super::{Opened, Refresh, Row, RowKind, Session, SessionSource, Target, Why};
 use crate::cli::Res;
 use crate::cli::home::{Config, Dirs, Limits, Mode};
 use crate::cli::jev;
@@ -363,6 +365,20 @@ impl SessionSource for LocalSource {
                 subagents: self.presentation && !self.round,
             },
         )?;
+        // Clio's identity ships with her: written once, on a memory that has none, and a text of
+        // the first set renewed, before Pi starts, so the first session's prompt holds it. A
+        // memory that cannot be opened for writing now is left as it is (the next session tries
+        // again). A renewal is told at the next chat's opening (`RENEWED_NOTE`).
+        if let Ok(link) = MemoryLink::open_write(&d.data, &EmbedModel::none()) {
+            let _ = clio_brain::primordial::seed(&link, &d.data);
+        }
+        // The person's `identidad` and `reglas` lead a chat's or a run's system prompt (S-09),
+        // where the message's memories would have carried them: memory on, a vault to clean.
+        let blocks = if self.round || !cfg.jev.memory {
+            Vec::new()
+        } else {
+            jev::prompt_entries(d, project.as_deref())
+        };
         // 3. Pi
         let launch = Launch {
             guard: Some(ensure_guard(&install)?),
@@ -379,7 +395,8 @@ impl SessionSource for LocalSource {
             extra_env: if self.round {
                 round_guard_env(&paths, &toolhost)?
             } else {
-                let mut env = guard_env(&paths, &toolhost, host, self.presentation)?;
+                let clean: Vec<String> = blocks.iter().map(|(_, c)| c.clone()).collect();
+                let mut env = guard_env(&paths, &toolhost, host, self.presentation, &clean)?;
                 if self.presentation {
                     env.push((SUBAGENTS_ENV.into(), "1".into()));
                 }
@@ -400,11 +417,6 @@ impl SessionSource for LocalSource {
         // A conversation: the person answers the guard's questions (`ask_person`).
         pi.client.set_interactive(self.presentation);
         let history = pi.client.get_messages().map_err(text)?;
-        // Clio's identity ships with her: written once, on a memory that has none. A memory that
-        // cannot be opened for writing now is left as it is (the next session tries again).
-        if let Ok(link) = MemoryLink::open_write(&d.data, &EmbedModel::none()) {
-            let _ = clio_brain::primordial::seed(&link);
-        }
         // What goes in front of every message: the time, the memories, the tools (Jev optional).
         let entries = pi
             .client
@@ -423,6 +435,11 @@ impl SessionSource for LocalSource {
             cfg.ui.language.as_deref(),
         );
         pre.set_summaries(cfg.memory.session_summary);
+        // A new session's prompt holds the blocks: they are not sent again in the message. A
+        // reopened one may keep the prompt it began with (the Claude bridge does): as before.
+        if matches!(target, Target::New { .. }) {
+            pre.in_prompt(blocks.into_iter().map(|(t, _)| t).collect());
+        }
         // A session that was marked before (the service leaves the mark in the run folder) is
         // marked again in the new service: the mark does not go away by closing the chat.
         let taint_file = run_dir.join("toolhost/tainted.json");
@@ -446,6 +463,10 @@ impl SessionSource for LocalSource {
         // The person's notices go to a chat, never to `clio run` or a round, which would eat them.
         let mut round_news = Vec::new();
         if self.presentation {
+            // Clio's shipped entries were renewed since the last chat: said once.
+            if std::fs::remove_file(d.data.join(clio_brain::primordial::RENEWED_MARK)).is_ok() {
+                notes.push(clio_brain::primordial::RENEWED_NOTE.to_owned());
+            }
             // A service paused or asking for attention since the last chat (S-69): a quiet note.
             notes.extend(crate::cli::services::take_notices(d));
             // An MCP server turned off because its installed files changed (S-70).
@@ -509,6 +530,8 @@ impl SessionSource for LocalSource {
             round: self.round,
             subagents: self.presentation && !self.round,
             shared: self.looks_at_shared(),
+            last_stop: Mutex::new(kept_stop(&run_dir)),
+            onward: Mutex::new(None),
             // Host mode, or a chat (copy mode): what waits for the person (a secret request).
             host: (host || self.presentation).then(|| HostSide {
                 dirs: self.dirs.clone(),
@@ -521,13 +544,16 @@ impl SessionSource for LocalSource {
                 told: Mutex::default(),
                 summary: Mutex::default(),
                 since_ms: crate::cli::now_ms(),
+                sign_ins: Mutex::default(),
             }),
         };
         let refresh = s.refresh().ok();
         let presentation = s.pre.presenting();
+        let capped = !s.round && cap_kept(*locked(&s.last_stop));
         Ok(Opened {
             host,
             presentation,
+            capped,
             id: s.pi.session_id.clone(),
             workspace: work.display().to_string(),
             history,
@@ -665,6 +691,98 @@ struct ChatSession {
     subagents: bool,
     /// A person's chat: the shared skills folder is looked at beside it (S-74).
     shared: bool,
+    /// The cap that stopped the last turn, told to the model at the start of the next one, once;
+    /// kept in the run folder too (`STOPPED`), so a chat closed and reopened still tells it.
+    last_stop: Mutex<Option<Stop>>,
+    /// `Session::go_on` said yes: the next empty-text turn goes on with its fixed request.
+    onward: Mutex<Option<Why>>,
+}
+
+/// Where a conversation keeps the cap that stopped its last turn until the next one starts.
+const STOPPED: &str = "stopped.json";
+
+/// The stop a conversation's last turn left untold, if any.
+fn kept_stop(run_dir: &Path) -> Option<Stop> {
+    serde_json::from_str(&std::fs::read_to_string(run_dir.join(STOPPED)).ok()?).ok()
+}
+
+/// The stop to tell in a turn: only one that carries the person's words takes it. A turn Clio
+/// starts by herself leaves it kept, so nothing resumes the stopped work without the person.
+fn take_stop(last: &mut Option<Stop>, text: &str) -> Option<Stop> {
+    if text.is_empty() { None } else { last.take() }
+}
+
+/// A cap's stop is kept (the turn was stopped by a cap and the person has not written since):
+/// Clio starts no turn by herself, of any kind. The anti-loop's stop keeps its own turn.
+fn cap_kept(kept: Option<Stop>) -> bool {
+    kept.is_some_and(|s| s != Stop::Repeats)
+}
+
+/// Whether an onward turn may start in this conversation now (`Session::go_on`).
+pub(crate) fn may_go_on(
+    round: bool,
+    suspect: bool,
+    waiting: usize,
+    secrets: usize,
+    sign_ins: bool,
+) -> bool {
+    !round && !suspect && waiting == 0 && secrets == 0 && !sign_ins
+}
+
+/// `Session::go_on` from the conversation's own side: what of `session` waits for the person
+/// (`host`: items, secrets apart, and a sign-in opened for this message), whether it is a round
+/// or flagged (or holds text the judge has not answered for, as `sign_ins_due` reads it), and the
+/// stop kept from its last turn.
+fn go_on_now(
+    host: Option<&HostSide>,
+    session: &str,
+    (round, suspect): (bool, bool),
+    kept: Option<Stop>,
+    why: Why,
+) -> bool {
+    let suspect = suspect || host.is_some_and(|h| pending::unjudged_run(&h.dirs, &h.run));
+    let (waiting, secrets, sign_ins) = host.map_or((0, 0, false), |h| {
+        let w = h.waiting(session);
+        let secrets = w
+            .iter()
+            .filter(|p| clio_toolhost::pending::secret_of(p).is_some())
+            .count();
+        (w.len() - secrets, secrets, h.sign_in_waits())
+    });
+    onward_fits(why, kept) && may_go_on(round, suspect, waiting, secrets, sign_ins)
+}
+
+/// Whether the stop kept from the last turn lets an onward turn for `why` run. A cap kept from
+/// before hands control back to the person: only the anti-loop's own stop lets the turn that goes
+/// on after it run, and the checklist's only with no stop kept.
+fn onward_fits(why: Why, kept: Option<Stop>) -> bool {
+    match why {
+        Why::Checklist => kept.is_none(),
+        Why::Repeats => kept == Some(Stop::Repeats),
+    }
+}
+
+/// The stop an onward turn takes to tell in its own words: only the turn that goes on after the
+/// anti-loop takes it (`Stop::to_model` speaks of the person's message); any other leaves it.
+fn take_repeats(last: &mut Option<Stop>, why: Option<Why>) -> Option<Stop> {
+    if why == Some(Why::Repeats) && *last == Some(Stop::Repeats) {
+        last.take()
+    } else {
+        None
+    }
+}
+
+/// What the conversation keeps after a turn that took `told`: the cap that cut it (also one
+/// that had to kill Pi), or `told` again when the turn failed (it may not have been sent).
+fn after_turn(last: &mut Option<Stop>, told: Option<Stop>, r: &Result<RunSummary, PiError>) {
+    let kept = match r {
+        Ok(s) => s.stopped,
+        Err(PiError::Budget(stop)) => Some(*stop),
+        Err(_) => told,
+    };
+    if kept.is_some() {
+        *last = kept;
+    }
 }
 
 /// Host mode, or a chat: what the session set aside or asked for, and what the person answered.
@@ -691,6 +809,8 @@ struct HostSide {
     summary: Mutex<Option<(String, String)>>,
     /// When this side was made: what finished before it is not news of this chat.
     since_ms: i64,
+    /// The remote MCP servers this conversation waits on, whose sign-in Clio opens herself.
+    sign_ins: Mutex<super::SignIns>,
 }
 
 impl HostSide {
@@ -698,7 +818,9 @@ impl HostSide {
     fn mine(&self, p: &Pending, session: &str) -> bool {
         (p.run == self.run && p.session == session)
             || (self.rounds
-                && (crate::cli::round::is_round(&self.dirs, &p.run)
+                // The person's own (`/mcp add` and the key it asks for): their box in any chat.
+                && (p.run == crate::cli::mcp_servers::PERSON
+                    || crate::cli::round::is_round(&self.dirs, &p.run)
                     // Once the look that sets them aside ended: all in one box (S-74).
                     || (p.run == crate::cli::skills::SHARED_RUN
                         && !crate::cli::skills::looking(&self.dirs))))
@@ -752,6 +874,12 @@ impl HostSide {
         // Nor does a round, which nobody watched (S-71, S-72): only the person's yes in the box.
         if crate::cli::round::is_round(&self.dirs, &p.run) {
             return Err(format!("{id}: a round's item always asks you"));
+        }
+        // Nor what the person set aside themselves (`/mcp add`): theirs to answer.
+        if p.run == crate::cli::mcp_servers::PERSON {
+            return Err(format!(
+                "{id}: you set it aside yourself, so it waits for your yes"
+            ));
         }
         // The judge off closes the window and bypass; what they may not answer, or what waited
         // from before a window opened, keeps its box.
@@ -883,9 +1011,28 @@ impl HostSide {
                 let _ = crate::cli::write_private(&file, &b);
             }
         }
+        // A server it added, or asked Clio to sign in to, approved elsewhere: opened here.
+        for p in &news {
+            if let Some((name, asked)) = sign_in_of(p) {
+                locked(&self.sign_ins).wait(&name, asked);
+            }
+        }
         news.iter()
-            .map(|p| {
-                format!(
+            .map(|p| match &p.state {
+                // An MCP call that could not run is closed: its stored words are Clio's own.
+                clio_toolhost::pending::State::Done { output_tail, .. }
+                    if clio_toolhost::pending::not_run(p) =>
+                {
+                    format!(
+                        "the person approved {} outside the chat, but it did not run: {} {}\n{}; {}",
+                        p.id,
+                        pending::label(p),
+                        pending::what(p),
+                        output_tail.trim(),
+                        clio_toolhost::pending::NOT_RUN_CLOSED
+                    )
+                }
+                _ => format!(
                     "the person approved {} outside the chat and it ran: {} {}",
                     p.id,
                     pending::label(p),
@@ -901,6 +1048,69 @@ impl HostSide {
         locked(&self.notes).push(model);
         self.acted.store(true, Ordering::SeqCst);
         chat
+    }
+
+    /// A sign-in Clio opened for this message is still off waiting for its sign-in or key.
+    fn sign_in_waits(&self) -> bool {
+        locked(&self.sign_ins).waiting(|n| crate::cli::mcp_login::waits_now(&self.dirs, n))
+    }
+
+    /// `Session::sign_ins_due` (`suspect`: the chat's mark): what the turn touched that waits now;
+    /// nothing for a conversation marked suspect or whose judge did not answer (what it touched is
+    /// dropped). What the model asked for again is said to it, in fixed words, with its next
+    /// message.
+    fn sign_ins_due(&self, suspect: bool) -> Vec<String> {
+        let d = &self.dirs;
+        let marked =
+            suspect || pending::suspect_run(d, &self.run) || pending::unjudged_run(d, &self.run);
+        let (open, again) = locked(&self.sign_ins).due(
+            |n| !marked && crate::cli::mcp_login::waits_now(d, n),
+            |n| crate::cli::mcp_login::key_box_open(d, n),
+        );
+        locked(&self.notes).extend(
+            again
+                .iter()
+                .map(|n| crate::cli::mcp_login::not_again_words(n)),
+        );
+        open
+    }
+
+    /// `Session::signed_in`: the model's fixed words, in a turn Clio starts by herself.
+    fn signed_in(&self, name: &str, on: bool, clio: bool) -> bool {
+        let words = locked(&self.sign_ins).ended(name, on, clio);
+        words.map(|w| self.acted(w, String::new())).is_some()
+    }
+
+    /// The person's yes to item `id`, or bypass's or a window's (`by`): the one path both of
+    /// `answer_as`'s branches take. A remote server it added, or asked Clio to sign in to, is one
+    /// this conversation waits on.
+    fn approve(&self, id: &str, by: Option<&str>) -> Result<Pending, String> {
+        let p = pending::approve_as(&self.dirs, id, by)?;
+        self.approved_sign_in(&p);
+        Ok(p)
+    }
+
+    /// The turn that ended made these calls: a remote server it called is one it waits on.
+    fn called(&self, calls: &[(String, String, Value)]) {
+        let mut w = locked(&self.sign_ins);
+        for (_, tool, a) in calls {
+            if let Some(server) = a["server"].as_str().filter(|_| tool == "mcp_call") {
+                w.wait(server, false);
+            }
+        }
+    }
+
+    /// The person wrote a message (`SignIns::person_spoke`).
+    fn person_spoke(&self) {
+        locked(&self.sign_ins).person_spoke();
+    }
+
+    /// Item `p` of this conversation was approved: a remote server it added, or one it asked
+    /// Clio to sign in to, is one it waits on.
+    fn approved_sign_in(&self, p: &Pending) {
+        if let Some((name, asked)) = sign_in_of(p) {
+            locked(&self.sign_ins).wait(&name, asked);
+        }
     }
 
     /// `Session::queue_summary`, for this conversation's run.
@@ -1313,6 +1523,131 @@ fn own_ask(acted: bool, answered: bool) -> &'static str {
     }
 }
 
+/// A person's chat as its own side answers it (`HostSide`: `grant`, `approve`, what it waits on),
+/// for the tests of what goes around a conversation and needs no Pi: run `r1`, session `session`.
+#[cfg(test)]
+pub(crate) struct TestChat {
+    h: HostSide,
+    session: String,
+    pub(crate) marked: AtomicBool,
+    /// The stop kept from the last turn (`ChatSession::last_stop`).
+    pub(crate) kept: Mutex<Option<Stop>>,
+}
+
+#[cfg(test)]
+impl TestChat {
+    /// On `d` (its config written with the judge on when it has none).
+    pub(crate) fn new(d: Dirs, session: &str) -> Arc<Self> {
+        if !d.config_file().exists() {
+            let mut cfg = crate::cli::home::Config::default_with(vec!["pi".into()]);
+            cfg.jev.enabled = true;
+            std::fs::create_dir_all(&d.config).unwrap_or_default();
+            let _ = std::fs::write(
+                d.config_file(),
+                serde_json::to_string(&cfg).unwrap_or_default(),
+            );
+        }
+        let _ = std::fs::create_dir_all(pending::state(&d).join("pending"));
+        Arc::new(Self {
+            h: HostSide {
+                dirs: Arc::new(d),
+                run: "r1".into(),
+                rounds: true,
+                asked: Mutex::default(),
+                approved: Mutex::default(),
+                notes: Mutex::default(),
+                acted: AtomicBool::new(false),
+                told: Mutex::default(),
+                summary: Mutex::default(),
+                since_ms: 0,
+                sign_ins: Mutex::default(),
+            },
+            session: session.into(),
+            marked: AtomicBool::new(false),
+            kept: Mutex::new(None),
+        })
+    }
+    /// A turn ended with these calls (`run_prompt`).
+    pub(crate) fn called(&self, calls: &[(String, String, Value)]) {
+        self.h.called(calls);
+    }
+    /// The person wrote a message (`run_prompt`).
+    pub(crate) fn person_spoke(&self) {
+        self.h.person_spoke();
+    }
+    /// What the model hears with its next message, taken.
+    pub(crate) fn told(&self) -> Vec<String> {
+        std::mem::take(&mut *locked(&self.h.notes))
+    }
+}
+
+#[cfg(test)]
+impl Session for TestChat {
+    fn run_prompt(
+        &self,
+        _: &str,
+        _: &Cancel,
+        _: &mut dyn FnMut(&Event),
+    ) -> Result<RunSummary, PiError> {
+        Err(PiError::Protocol("no Pi here".into()))
+    }
+    fn steer(&self, _: &str) -> Result<(), PiError> {
+        Ok(())
+    }
+    fn refresh(&self) -> Result<Refresh, PiError> {
+        Err(PiError::Protocol("no Pi here".into()))
+    }
+    fn waiting(&self) -> Vec<Pending> {
+        self.h.waiting(&self.session)
+    }
+    fn answer(&self, id: &str, yes: bool) -> Result<String, String> {
+        if yes {
+            self.h.approve(id, None).map(|p| pending::outcome(&p))
+        } else {
+            pending::reject(&self.h.dirs, id).map(|_| format!("rejected {id}"))
+        }
+    }
+    fn grant(&self, id: &str) -> Result<String, String> {
+        self.h.grant(&self.session, self.suspect(), id, |w| {
+            self.h
+                .approve(id, Some(&w.id))
+                .map(|p| pending::outcome(&p))
+        })
+    }
+    fn suspect(&self) -> bool {
+        self.marked.load(Ordering::SeqCst)
+    }
+    fn go_on(&self, why: Why) -> bool {
+        go_on_now(
+            Some(&self.h),
+            &self.session,
+            (false, self.suspect()),
+            *locked(&self.kept),
+            why,
+        )
+    }
+    fn sign_ins_due(&self) -> Vec<String> {
+        self.h.sign_ins_due(self.suspect())
+    }
+    fn signed_in(&self, name: &str, on: bool, clio: bool) -> bool {
+        self.h.signed_in(name, on, clio)
+    }
+    fn shutdown(&self) {}
+}
+
+/// The remote server pending item `p` adds (`false`) or asks Clio to sign in to (`true`).
+fn sign_in_of(p: &Pending) -> Option<(String, bool)> {
+    let name = p.args["name"].as_str()?.to_owned();
+    if p.tool == "mcp_manage" {
+        return (p.args["action"] == "sign-in").then_some((name, true));
+    }
+    let (_, _, manifest, _) = clio_toolhost::pending::mcp_of(p)?;
+    serde_json::from_str::<clio_toolhost::mcp::Manifest>(manifest)
+        .ok()?
+        .remote
+        .map(|_| (name, false))
+}
+
 pub(super) fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -1334,10 +1669,32 @@ impl Session for ChatSession {
             .busy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A turn of Clio's own after a cap is no turn: what it would carry (findings, what came
+        // of approvals and acts) stays for the person's next message (S-47).
+        if text.is_empty()
+            && !self.round
+            && !self.pre.presenting()
+            && cap_kept(*locked(&self.last_stop))
+        {
+            locked(&self.onward).take();
+            return Ok(RunSummary {
+                handled: true,
+                ..RunSummary::default()
+            });
+        }
+        // An onward turn `go_on` allowed runs its own request and nothing else: what came in
+        // since (findings, outcomes, a window's record) stays for the next turn, so the chat's
+        // line and count ("Clio goes on with her checklist") are true of the turn that ran.
+        let onward = locked(&self.onward).take().filter(|_| text.is_empty());
         // A review's findings: data from another agent, with Clio's request to answer them. A
         // reviewer that read what is not the person's marks this session the same way, and the
         // judge reads them first; a mark that cannot be made means they are not given.
-        let findings = match locked(&self.findings).take() {
+        let queued = if onward.is_some() {
+            None
+        } else {
+            locked(&self.findings).take()
+        };
+        let findings = match queued {
             // A round's own data: judged, or the round does not start (S-71).
             Some((f, _, ask)) if self.round => Some((
                 jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, &f)
@@ -1368,6 +1725,9 @@ impl Session for ChatSession {
         // Only what the person typed counts toward the closing summary.
         if !text.is_empty() {
             self.prompts.fetch_add(1, Ordering::Relaxed);
+            if let Some(h) = &self.host {
+                h.person_spoke();
+            }
         }
         let n = self.turns.fetch_add(1, Ordering::Relaxed);
         let mut guard = RunGuard::new(
@@ -1383,6 +1743,7 @@ impl Session for ChatSession {
         let (approved, notes, summary) = self
             .host
             .as_ref()
+            .filter(|_| onward.is_none())
             .map(|h| {
                 let summary = h.take_summary(own);
                 let mut notes = std::mem::take(&mut *locked(&h.notes));
@@ -1390,10 +1751,11 @@ impl Session for ChatSession {
                 (std::mem::take(&mut *locked(&h.approved)), notes, summary)
             })
             .unwrap_or_default();
-        let acted = self
-            .host
-            .as_ref()
-            .is_some_and(|h| h.acted.swap(false, Ordering::SeqCst));
+        let acted = onward.is_none()
+            && self
+                .host
+                .as_ref()
+                .is_some_and(|h| h.acted.swap(false, Ordering::SeqCst));
         // The person answered something (a box, `clio approve`): not only bypass or a window.
         let person = by_person(approved.iter().chain(&notes));
         let told = summary.as_ref().map(|(id, _)| id.clone());
@@ -1415,15 +1777,36 @@ impl Session for ChatSession {
         if summary.is_some() {
             self.pre.reviewed(GRANT_ASK);
         }
-        match approvals_turn(text, findings.is_some(), self.pre.presenting(), &data) {
-            Some(true) if summary.is_none() => self.pre.reviewed(own_ask(acted, person)),
-            Some(_) => {}
+        // An onward turn `go_on` allowed gives nothing else (above), so it runs.
+        let onward = match approvals_turn(text, findings.is_some(), self.pre.presenting(), &data) {
+            Some(true) if summary.is_none() => {
+                self.pre.reviewed(own_ask(acted, person));
+                None
+            }
+            Some(_) => None,
+            None if onward.is_some() => onward,
             None => {
                 return Ok(RunSummary {
                     handled: true,
                     ..RunSummary::default()
                 });
             }
+        };
+        // Fixed words only: nothing of the list, a file or a tool's output (S-05, S-55).
+        match onward {
+            Some(Why::Checklist) => self.pre.reviewed(ONWARD_ASK),
+            Some(Why::Repeats) => self.pre.reviewed(ONWARD_REPEATS_ASK),
+            None => {}
+        }
+        // The last turn was cut by a cap: the model hears which first, with the person's next
+        // message only. Being told never starts a turn by itself; the turn that goes on after
+        // the anti-loop tells it in its own words.
+        let told_stop = {
+            let mut last = locked(&self.last_stop);
+            take_repeats(&mut last, onward).or_else(|| take_stop(&mut last, text))
+        };
+        if let Some(stop) = told_stop.filter(|_| onward.is_none()) {
+            self.pre.before(stop.to_model());
         }
         let mut given = Vec::new();
         if !data.is_empty() {
@@ -1501,11 +1884,32 @@ impl Session for ChatSession {
         if let Ok(s) = &r {
             turn.answer.clone_from(&s.text);
         }
+        let kept = {
+            let mut last = locked(&self.last_stop);
+            after_turn(&mut last, told_stop, &r);
+            *last
+        };
+        // The file follows: written while a stop is owed, gone once it was told. A round has no
+        // next message to tell it in.
+        let file = self.run_dir.join(STOPPED);
+        match kept.map(|s| serde_json::to_string(&s)) {
+            // Best effort: not kept, it is still told in this opening of the chat.
+            Some(Ok(t)) if !self.round => {
+                let _ = std::fs::write(file, t);
+            }
+            _ => {
+                let _ = std::fs::remove_file(file);
+            }
+        }
         // Not sent after all: the summary is owed again.
         if r.is_err()
             && let (Some(id), Some(h)) = (&told, &self.host)
         {
             grant::release_summary(&pending::state(&h.dirs), id);
+        }
+        // A remote server the turn called is one this conversation waits on.
+        if let Some(h) = &self.host {
+            h.called(&turn.calls);
         }
         *locked(&self.turn) = turn;
         r
@@ -1746,6 +2150,20 @@ impl Session for ChatSession {
         out
     }
 
+    fn sign_ins_due(&self) -> Vec<String> {
+        let suspect = self.suspect();
+        self.host
+            .as_ref()
+            .map(|h| h.sign_ins_due(suspect))
+            .unwrap_or_default()
+    }
+
+    fn signed_in(&self, name: &str, on: bool, clio: bool) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|h| h.signed_in(name, on, clio))
+    }
+
     fn marks(&self) -> (pending::Marks, Option<String>) {
         let m = pending::marks_of(&self.dirs, &self.id);
         (m, pending::marks_line(&self.dirs, &self.id, &m))
@@ -1772,6 +2190,18 @@ impl Session for ChatSession {
         let note = pending::answer_secret(&h.dirs, id, value)?;
         locked(&h.notes).push(note.clone());
         Ok(note)
+    }
+
+    fn go_on(&self, why: Why) -> bool {
+        let ok = go_on_now(
+            self.host.as_ref(),
+            &self.pi.session_id,
+            (self.round, self.suspect()),
+            *locked(&self.last_stop),
+            why,
+        );
+        *locked(&self.onward) = ok.then_some(why);
+        ok
     }
 
     fn suspect(&self) -> bool {
@@ -2109,7 +2539,7 @@ impl ChatSession {
             });
         if let Some(refused) = block {
             let note = if yes {
-                match pending::approve_as(&h.dirs, id, by) {
+                match h.approve(id, by) {
                     Ok(p) => match &p.state {
                         clio_toolhost::pending::State::Done { output_tail, .. } => {
                             format!("approved {id}: {output_tail}")
@@ -2136,11 +2566,17 @@ impl ChatSession {
             return Ok(note);
         }
         // Said yes, but it could not be done: an outcome too, told as such.
-        let p = pending::approve_as(&h.dirs, id, by).inspect_err(|e| {
+        let p = h.approve(id, by).inspect_err(|e| {
             locked(&h.notes).push(format!(
                 "{who} approved {id}, but it could not be done: {e}"
             ));
         })?;
+        // An MCP call that could not run is closed under its id: Clio's own words, a failure.
+        if clio_toolhost::pending::not_run(&p) {
+            let said = format!("approved {id}: {}", pending::outcome(&p));
+            locked(&h.notes).push(format!("{who} {said}"));
+            return Err(said);
+        }
         // An MCP server's answer is outside text: the session is marked before the model reads it.
         if p.tool == "mcp_call" {
             jev::taint_session(&self.toolhost.socket, &self.pi.session_id, false);
@@ -2173,8 +2609,178 @@ impl ChatSession {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    // S-05, S-55 (attack-83): the runtime starts an onward turn only when nothing of this
+    // conversation waits for the person and it is a person's chat the judge did not flag: not a
+    // round, not suspect, no item, no secret, no sign-in.
+    #[test]
+    fn may_go_on_only_when_nothing_waits() {
+        assert!(may_go_on(false, false, 0, 0, false));
+        for (round, suspect, waiting, secrets, sign_ins) in [
+            (true, false, 0, 0, false),
+            (false, true, 0, 0, false),
+            (false, false, 1, 0, false),
+            (false, false, 0, 1, false),
+            (false, false, 0, 0, true),
+            (true, true, 3, 2, true),
+        ] {
+            assert!(
+                !may_go_on(round, suspect, waiting, secrets, sign_ins),
+                "{round} {suspect} {waiting} {secrets} {sign_ins}"
+            );
+        }
+        // A cap kept from before hands control back: only the anti-loop's own stop lets the turn
+        // that goes on after it run, and the checklist's only with no stop kept.
+        assert!(onward_fits(Why::Checklist, None));
+        assert!(onward_fits(Why::Repeats, Some(Stop::Repeats)));
+        for s in [
+            Stop::Steps,
+            Stop::Time,
+            Stop::Cost,
+            Stop::DayCost,
+            Stop::DaySteps,
+        ] {
+            assert!(!onward_fits(Why::Checklist, Some(s)), "{s:?}");
+            assert!(!onward_fits(Why::Repeats, Some(s)), "{s:?}");
+        }
+        assert!(!onward_fits(Why::Repeats, None));
+        assert!(!onward_fits(Why::Checklist, Some(Stop::Repeats)));
+    }
+
+    // S-55, S-05 (attack-83): the runtime looks again through the conversation's own side before
+    // an onward turn runs: an item of it waiting, a secret it asked for, a sign-in Clio opened for
+    // this message, the judge's mark or a cap's stop kept each say no; with none of them, yes. A
+    // server the conversation once waited on that nobody signed in to does not hold it for ever.
+    #[test]
+    pub(crate) fn go_on_says_no_while_the_conversation_waits() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, chat) = chat_waiting(t.path());
+        assert!(chat.go_on(Why::Checklist), "nothing waits");
+        let st = pending::state(&d);
+        let now = crate::cli::now_ms();
+        let write = |id: &str, class: &str, args: Value| {
+            let v = json!({"id": id, "class": class, "tool": "exec", "args": args, "hash": "",
+                "what": "", "run": "r1", "session": "s1", "created_ms": now,
+                "expires_ms": now + 3_600_000, "state": "waiting"});
+            std::fs::write(st.join(format!("pending/{id}.json")), v.to_string()).unwrap();
+        };
+        write("item1", "delete", json!({"command": "rm -r /srv/x.bak"}));
+        assert!(!chat.go_on(Why::Checklist), "an item waits");
+        std::fs::remove_file(st.join("pending/item1.json")).unwrap();
+        write(
+            "sec1",
+            "secret",
+            json!({"name": "linear", "destination": "http_fetch:api.linear.app", "why": "x"}),
+        );
+        assert!(!chat.go_on(Why::Checklist), "a secret waits");
+        std::fs::remove_file(st.join("pending/sec1.json")).unwrap();
+        assert!(chat.go_on(Why::Checklist));
+        // A sign-in Clio opened for this message, its server still waiting: no.
+        chat.called(&called("notes"));
+        assert_eq!(opens(&d, &chat).0, ["notes"]);
+        assert!(!chat.go_on(Why::Checklist), "a sign-in is open");
+        // The person's next message: that sign-in is not this message's.
+        chat.person_spoke();
+        assert!(chat.go_on(Why::Checklist), "not held for ever");
+        chat.marked.store(true, Ordering::SeqCst);
+        assert!(!chat.go_on(Why::Checklist), "flagged");
+        assert!(!chat.go_on(Why::Repeats), "flagged");
+        chat.marked.store(false, Ordering::SeqCst);
+        // Text the judge has not answered for: as flagged, until it does (as `sign_ins_due`).
+        let marks = d.runs.join("r1/toolhost");
+        std::fs::create_dir_all(&marks).unwrap();
+        let unjudged = format!("{{\"source\": \"{}\"}}", clio_toolhost::UNJUDGED);
+        std::fs::write(marks.join("tainted.json"), unjudged).unwrap();
+        assert!(!chat.go_on(Why::Checklist), "unjudged");
+        assert!(!chat.go_on(Why::Repeats), "unjudged");
+        std::fs::remove_file(marks.join("tainted.json")).unwrap();
+        assert!(chat.go_on(Why::Checklist));
+        *locked(&chat.kept) = Some(Stop::Cost);
+        assert!(!chat.go_on(Why::Checklist), "a cap's stop is kept");
+        assert!(!chat.go_on(Why::Repeats), "a cap's stop is kept");
+        *locked(&chat.kept) = Some(Stop::Repeats);
+        assert!(chat.go_on(Why::Repeats));
+        assert!(!chat.go_on(Why::Checklist));
+    }
+
+    // S-47: a cap's stop kept holds every turn Clio would start by herself; the anti-loop's stop
+    // does not (its own turn goes on), nor does no stop.
+    #[test]
+    fn a_kept_cap_holds_every_turn_of_her_own() {
+        for s in [
+            Stop::Steps,
+            Stop::Time,
+            Stop::Cost,
+            Stop::DayCost,
+            Stop::DaySteps,
+            Stop::Retries,
+        ] {
+            assert!(cap_kept(Some(s)), "{s:?}");
+        }
+        assert!(!cap_kept(Some(Stop::Repeats)));
+        assert!(!cap_kept(None));
+    }
+
+    // S-47: the turn that goes on after the anti-loop takes its stop and says its own words;
+    // the person's next message does not tell it again. Any other turn of Clio's leaves it.
+    #[test]
+    fn an_onward_turn_after_the_anti_loop_tells_it_once() {
+        let mut last = Some(Stop::Repeats);
+        assert_eq!(take_repeats(&mut last, None), None);
+        assert_eq!(take_repeats(&mut last, Some(Why::Checklist)), None);
+        assert_eq!(last, Some(Stop::Repeats));
+        assert_eq!(
+            take_repeats(&mut last, Some(Why::Repeats)),
+            Some(Stop::Repeats)
+        );
+        after_turn(&mut last, Some(Stop::Repeats), &Ok(RunSummary::default()));
+        assert_eq!(last, None);
+        assert_eq!(take_stop(&mut last, "go on"), None, "told once");
+        // The turn failed before it was sent: owed again, to the person's message.
+        let mut last = Some(Stop::Repeats);
+        let told = take_repeats(&mut last, Some(Why::Repeats));
+        after_turn(&mut last, told, &Err(PiError::Io("gone".into())));
+        assert_eq!(last, Some(Stop::Repeats));
+        let mut cost = Some(Stop::Cost);
+        assert_eq!(take_repeats(&mut cost, Some(Why::Repeats)), None);
+        assert_eq!(cost, Some(Stop::Cost));
+    }
+
+    // S-47: a stop is told only with the person's words: a turn Clio starts by herself (after
+    // bypass acts, a window's summary, the approvals) leaves it kept and untold, so nothing
+    // resumes the stopped work by itself.
+    #[test]
+    fn only_the_persons_message_carries_a_stop() {
+        let mut last = Some(Stop::Cost);
+        assert_eq!(take_stop(&mut last, ""), None);
+        let quiet = Ok(RunSummary::default());
+        after_turn(&mut last, None, &quiet);
+        assert_eq!(last, Some(Stop::Cost), "kept through a turn of Clio's own");
+        assert_eq!(take_stop(&mut last, "go on"), Some(Stop::Cost));
+        after_turn(&mut last, Some(Stop::Cost), &quiet);
+        assert_eq!(last, None, "told once");
+    }
+
+    // S-47: a stop is never lost: a turn that failed gives back the one it took, and a cap that
+    // had to kill Pi is kept like any other.
+    #[test]
+    fn a_stop_not_told_is_kept_and_a_killed_pi_keeps_its_cap() {
+        let mut last = None;
+        after_turn(&mut last, Some(Stop::Steps), &Err(PiError::Cancelled));
+        assert_eq!(last, Some(Stop::Steps), "the turn failed: owed again");
+        let mut last = None;
+        after_turn(&mut last, None, &Err(PiError::Budget(Stop::Time)));
+        assert_eq!(last, Some(Stop::Time));
+        let mut last = None;
+        let cut = Ok(RunSummary {
+            stopped: Some(Stop::Repeats),
+            ..RunSummary::default()
+        });
+        after_turn(&mut last, Some(Stop::Steps), &cut);
+        assert_eq!(last, Some(Stop::Repeats), "the newest cap");
+    }
 
     // S-68: the verdict decides: a review that passes registers a skill by itself, with or without
     // findings, and only in a clean session; a check that could not run, or a marked session,
@@ -2421,6 +3027,7 @@ mod tests {
             told: Mutex::default(),
             summary: Mutex::default(),
             since_ms: 0,
+            sign_ins: Mutex::default(),
         }
     }
 
@@ -2430,6 +3037,27 @@ mod tests {
             "args": {"command": format!("rm -r /srv/{id}.bak")}, "hash": "", "what": "",
             "run": "r1", "session": session, "created_ms": created,
             "expires_ms": created + 3_600_000, "state": "waiting"});
+        let st = pending::state(&h.dirs);
+        std::fs::write(st.join(format!("pending/{id}.json")), v.to_string()).unwrap();
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// An `ask` MCP call of `s1` waiting as `id`, set aside as the tool host does (its hash and
+    /// what it shows): with no server to run it, a yes closes it as not run.
+    fn mcp_waits(h: &HostSide, id: &str) -> Pending {
+        let call = clio_toolhost::mcp::call_text("time", "now", &json!({}));
+        let args = json!({"server": "time", "tool": "now", "arguments": {}, "version": "1",
+            "call": call});
+        let hash = clio_node::Action {
+            id: String::new(),
+            tool: "mcp_call".into(),
+            args: args.clone(),
+        }
+        .hash();
+        let now = crate::cli::now_ms();
+        let v = json!({"id": id, "class": "send", "tool": "mcp_call", "args": args,
+            "hash": hash, "what": call, "run": "r1", "session": "s1", "created_ms": now,
+            "expires_ms": now + 3_600_000, "state": "waiting"});
         let st = pending::state(&h.dirs);
         std::fs::write(st.join(format!("pending/{id}.json")), v.to_string()).unwrap();
         serde_json::from_value(v).unwrap()
@@ -2461,15 +3089,343 @@ mod tests {
             self.h.waiting("s1")
         }
         fn grant(&self, id: &str) -> Result<String, String> {
-            self.h.grant("s1", false, id, |_| {
+            self.h.grant("s1", false, id, |w| {
                 if self.fails {
                     Err(format!("{id}: npm could not fetch the package"))
+                } else if id.starts_with("call") {
+                    // As `ChatSession::answer_as`: the real yes, and a closed call is a failure.
+                    let p = self.h.approve(id, Some(&w.id))?;
+                    assert!(clio_toolhost::pending::not_run(&p), "no server to run it");
+                    Err(format!("approved {id}: {}", pending::outcome(&p)))
                 } else {
                     ran(&self.h, id, 0)
                 }
             })
         }
+        fn signed_in(&self, name: &str, on: bool, clio: bool) -> bool {
+            self.h.signed_in(name, on, clio)
+        }
         fn shutdown(&self) {}
+    }
+
+    /// Remote server `name` in `d`'s registry, off waiting for its sign-in, as its approval left it.
+    fn remote_waiting(d: &Dirs, name: &str) {
+        use clio_toolhost::mcp;
+        let root = crate::cli::mcp_servers::root(d);
+        let m = mcp::Manifest {
+            name: name.into(),
+            description: format!("The remote {name} one, for the tests."),
+            package: String::new(),
+            version: String::new(),
+            args: vec![],
+            env: Default::default(),
+            network: vec![format!("{name}.example.com")],
+            secrets: vec![],
+            reads: vec![],
+            writes: vec![],
+            limits: mcp::DEFAULT_LIMITS,
+            remote: Some(mcp::Remote {
+                url: format!("https://{name}.example.com/mcp"),
+                auth: mcp::RemoteAuth::Oauth,
+                oauth: Some(json!({"issuer": "https://auth.example.com",
+                    "authorization_endpoint": "https://auth.example.com/authorize",
+                    "token_endpoint": "https://auth.example.com/token", "hosts": ["auth.example.com"]})),
+                client_id: None,
+                callback_port: None,
+            }),
+        };
+        let v = root.join(format!("versions/{name}/1"));
+        std::fs::create_dir_all(&v).unwrap();
+        std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
+        std::fs::create_dir_all(root.join("records")).unwrap();
+        std::fs::write(
+            root.join(format!("records/{name}.json")),
+            json!({"name": name, "description": m.description, "enabled": false,
+                "off": mcp::remote::NEEDS_SIGN_IN, "current": 1,
+                "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    /// A person's chat on its own folders, with remote server `notes` waiting for its sign-in.
+    fn chat_waiting(root: &Path) -> (Dirs, Arc<TestChat>) {
+        let d = (*host_side(root).dirs).clone();
+        remote_waiting(&d, "notes");
+        let chat = TestChat::new(d.clone(), "s1");
+        (d, chat)
+    }
+
+    /// What the chat's own path opens for `chat` now (`open_sign_ins_with`): the servers its opener
+    /// was asked to open (each one "not finished": the person closed the page), and everything the
+    /// chat was sent, once its thread ended.
+    fn opens(d: &Dirs, chat: &Arc<TestChat>) -> (Vec<String>, Vec<crate::cli::tui::app::Input>) {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let noted = seen.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let session: Arc<dyn Session> = chat.clone();
+        crate::cli::tui::open_sign_ins_with(
+            d,
+            &session,
+            (&crate::cli::mcp_login::Replies::default(), &tx),
+            || true,
+            Arc::new(
+                move |_: &Dirs, name: &str, _: &dyn Fn(String), _: &crate::cli::tui::Ask| {
+                    noted.lock().unwrap().push(name.to_owned());
+                    Some(Err(
+                        "the browser did not come back within 5 minutes: nothing was stored".into(),
+                    ))
+                },
+            ),
+        );
+        drop(tx);
+        let sent = rx.iter().collect();
+        let seen = seen.lock().unwrap().clone();
+        (seen, sent)
+    }
+
+    fn called(server: &str) -> Vec<(String, String, Value)> {
+        vec![(
+            "c1".into(),
+            "mcp_call".into(),
+            json!({"server": server, "tool": "read"}),
+        )]
+    }
+
+    /// The model's `mcp_manage sign-in` of `name`, set aside by session `s1`'s tool host in `d`.
+    fn asked_sign_in(d: &Dirs, name: &str) -> Pending {
+        use clio_toolhost::{Config, HostCfg, JailMode, ToolHost, ask::HostRules};
+        let mut c = Config::new(
+            &d.home,
+            &d.home.join("scratch"),
+            &d.runs.join("r1/toolhost"),
+        );
+        c.jail = JailMode::Off;
+        c.skills = Some(crate::cli::skills::root(d));
+        c.host = Some(HostCfg {
+            home: d.home.clone(),
+            state: pending::state(d),
+            control: d.control(),
+            rules: HostRules::factory(),
+            run: "r1".into(),
+            launcher: None,
+        });
+        let r = ToolHost::new(c).unwrap().handle(clio_toolhost::Request {
+            id: "i".into(),
+            tool: "mcp_manage".into(),
+            args: json!({"name": name, "action": "sign-in", "reason": "to read the notes"}),
+            session: "s1".into(),
+            call_id: "c".into(),
+            tainted: false,
+        });
+        assert_eq!(r.decision.outcome, "ask", "{r:?}");
+        pending::waiting(d)
+            .into_iter()
+            .rfind(|p| p.tool == "mcp_manage")
+            .unwrap()
+    }
+
+    // S-70: a conversation marked suspect that called a remote server waiting for its sign-in has
+    // Clio open nothing: its opener is never asked (so no listener is bound and no browser opens),
+    // and nothing waits to open later.
+    #[test]
+    fn a_suspect_conversation_opens_no_sign_in() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, chat) = chat_waiting(t.path());
+        chat.marked.store(true, Ordering::SeqCst);
+        chat.called(&called("notes"));
+        let (seen, sent) = opens(&d, &chat);
+        assert!(seen.is_empty(), "{seen:?}");
+        assert!(sent.is_empty());
+        chat.marked.store(false, Ordering::SeqCst);
+        assert!(opens(&d, &chat).0.is_empty(), "nothing kept to open later");
+    }
+
+    // S-70: a sign-in Clio opened is not opened again when the person writes about something
+    // else: only what a turn touched (its calls, its approvals, its sign-in requests) opens.
+    #[test]
+    fn only_what_the_turn_touched_opens_and_a_new_message_alone_opens_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, chat) = chat_waiting(t.path());
+        chat.called(&called("notes"));
+        assert_eq!(opens(&d, &chat).0, ["notes"]);
+        chat.person_spoke();
+        chat.called(&[]);
+        assert!(
+            opens(&d, &chat).0.is_empty(),
+            "a message about something else"
+        );
+        chat.person_spoke();
+        chat.called(&called("notes"));
+        assert_eq!(
+            opens(&d, &chat).0,
+            ["notes"],
+            "needed again in a new message"
+        );
+    }
+
+    // S-70: for one message of the person's, a server's sign-in is opened at most once: the model
+    // asking for it again (`mcp_manage sign-in`, approved) after it was not finished opens
+    // nothing, and the model is told so in fixed words.
+    #[test]
+    fn a_sign_in_not_finished_is_not_opened_again_for_the_same_message() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, chat) = chat_waiting(t.path());
+        chat.called(&called("notes"));
+        assert_eq!(opens(&d, &chat).0, ["notes"]);
+        chat.told();
+        let p = asked_sign_in(&d, "notes");
+        chat.answer(&p.id, true).unwrap();
+        let (seen, _) = opens(&d, &chat);
+        assert!(seen.is_empty(), "{seen:?}");
+        assert_eq!(
+            chat.told(),
+            [crate::cli::mcp_login::not_again_words("notes")]
+        );
+        chat.person_spoke();
+        let p = asked_sign_in(&d, "notes");
+        chat.answer(&p.id, true).unwrap();
+        assert_eq!(opens(&d, &chat).0, ["notes"], "a new message");
+    }
+
+    // S-70: approving the model's `mcp_manage sign-in` at a terminal (`clio approve`) tells what
+    // is true: nothing opens there; Clio opens it in the chat that asked for it.
+    #[test]
+    fn a_sign_in_approved_at_a_terminal_says_it_opens_in_the_chat() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, _chat) = chat_waiting(t.path());
+        let p = asked_sign_in(&d, "notes");
+        let done = pending::approve(&d, &p.id).unwrap();
+        let said = pending::outcome(&done);
+        assert!(!said.contains(" now"), "{said}");
+        assert!(said.contains("in the chat that asked for it"), "{said}");
+    }
+
+    /// A pending item of `tool` with `args`, as the tool host leaves it.
+    fn item(tool: &str, args: Value) -> Pending {
+        serde_json::from_value(
+            json!({"id": "p1", "class": "mcp", "tool": tool, "args": args,
+            "hash": "", "what": "", "run": "r1", "session": "s1", "created_ms": 1,
+            "expires_ms": 2, "state": "waiting"}),
+        )
+        .unwrap()
+    }
+
+    // S-70: after a sign-in, the model's next request: a conversation that waited on the server
+    // (it added it, called it or asked to sign in to it) goes on by itself once it is on, whoever
+    // started the sign-in (Clio, or the person typing `/mcp login`), with fixed words that hold
+    // nothing of the address to open, a code or a token; one that did not wait on it starts no
+    // turn and the model hears nothing. The person's note is on their screen either way.
+    #[test]
+    fn a_sign_in_that_ends_well_goes_on_in_the_conversation_that_waited_on_it() {
+        use crate::cli::tui::app::Bg;
+        use crate::cli::tui::signed;
+        use clio_toolhost::mcp;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        let remote = mcp::Manifest {
+            name: "notes".into(),
+            description: "The notes, for the tests.".into(),
+            package: String::new(),
+            version: String::new(),
+            args: vec![],
+            env: Default::default(),
+            network: vec!["notes.example.com".into()],
+            secrets: vec![],
+            reads: vec![],
+            writes: vec![],
+            limits: mcp::DEFAULT_LIMITS,
+            remote: Some(mcp::Remote {
+                url: "https://notes.example.com/mcp".into(),
+                auth: mcp::RemoteAuth::Oauth,
+                oauth: None,
+                client_id: None,
+                callback_port: None,
+            }),
+        };
+        let mut local = remote.clone();
+        local.name = "time".into();
+        local.remote = None;
+        let proposal = |m: &mcp::Manifest| {
+            item(
+                "mcp_propose",
+                json!({"name": m.name, "description": m.description, "skill_md": mcp::compose(m), "files": []}),
+            )
+        };
+        let manage = |action: &str| {
+            item(
+                "mcp_manage",
+                json!({"name": "keyed", "action": action, "why": "x", "version": 1}),
+            )
+        };
+        assert_eq!(
+            sign_in_of(&proposal(&remote)),
+            Some(("notes".into(), false))
+        );
+        assert_eq!(sign_in_of(&manage("sign-in")), Some(("keyed".into(), true)));
+        assert_eq!(sign_in_of(&proposal(&local)), None);
+        assert_eq!(sign_in_of(&manage("on")), None);
+        s.h.approved_sign_in(&proposal(&remote));
+        let note = "signed in, and the tokens are in the vault: the remote MCP server «notes» (https://notes.example.com/mcp) is added and on; it offers 2 tools";
+        // The person typed `/mcp login notes` and it turned on: one turn, the model told.
+        let Bg::Acted(said) = signed(Some(&s), "notes", (false, true), Ok(note.into())) else {
+            panic!("a turn Clio starts by herself");
+        };
+        assert_eq!(said, [note]);
+        let told = std::mem::take(&mut *locked(&s.h.notes));
+        assert_eq!(told, [crate::cli::mcp_login::signed_words("notes")]);
+        assert!(s.h.acted.swap(false, Ordering::SeqCst));
+        for no in ["http", "state", "code", "token", "/mcp login"] {
+            assert!(!told[0].contains(no), "{no}: {told:?}");
+        }
+        // Signed in again later, or a server it never waited on: the note only.
+        for name in ["notes", "other"] {
+            match signed(Some(&s), name, (false, true), Ok(note.into())) {
+                Bg::Granted(Ok(n)) => assert_eq!(n, note),
+                _ => panic!("only the note"),
+            }
+        }
+        assert!(locked(&s.h.notes).is_empty());
+        assert!(!s.h.acted.load(Ordering::SeqCst));
+        // The person's own sign-in that failed: its error, nothing for the model.
+        assert!(matches!(
+            signed(
+                Some(&s),
+                "notes",
+                (false, false),
+                Err("no key was typed".into())
+            ),
+            Bg::Granted(Err(_))
+        ));
+        // One Clio opened that did not finish: the person's fixed note and the model's words.
+        s.h.approved_sign_in(&manage("sign-in"));
+        let Bg::Acted(said) = signed(
+            Some(&s),
+            "keyed",
+            (true, false),
+            Err("no key was typed".into()),
+        ) else {
+            panic!("a turn Clio starts by herself");
+        };
+        assert_eq!(
+            said,
+            [crate::cli::mcp_login::unfinished_note(
+                "keyed",
+                "no key was typed"
+            )]
+        );
+        assert_eq!(
+            *locked(&s.h.notes),
+            [crate::cli::mcp_login::unfinished_words("keyed")]
+        );
+        // No conversation open any more: the note only.
+        assert!(matches!(
+            signed(None, "keyed", (true, true), Ok(note.into())),
+            Bg::Granted(Ok(_))
+        ));
     }
 
     // S-72: the chat's check tries what bypass may answer once, and tells what came of it as
@@ -2539,6 +3495,42 @@ mod tests {
             [vec![("own1".to_owned(), grant::NOT_JUDGED_NOW.to_owned())]]
         );
         assert!(matches!(got.last(), Some(Input::Bg(Bg::ChatAsks(_)))));
+    }
+
+    // An MCP call bypass approved that could not run is closed: the person is told it was not
+    // run, why, and that the same call again is a new one; never that it asks them now.
+    #[test]
+    fn a_closed_mcp_call_bypass_approved_is_told_as_not_run_not_as_asking() {
+        use crate::cli::tui::app::Bg;
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        let p = mcp_waits(&s.h, "call1");
+        grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
+        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+            panic!("the outcome is Clio's own news");
+        };
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with(&format!(
+                "could not be done by itself: approved call1: {}\nnot run: ",
+                pending::what(&p)
+            )),
+            "{notes:?}"
+        );
+        assert!(
+            notes[0].ends_with(&format!("; {}", clio_toolhost::pending::NOT_RUN_CLOSED)),
+            "{notes:?}"
+        );
+        assert!(!notes[0].contains("it asks you now"), "{notes:?}");
+        assert_eq!(
+            clio_toolhost::pending::NOT_RUN_CLOSED,
+            "it is closed, and the same call asked again is a new item"
+        );
+        assert!(!s.waiting().iter().any(|p| p.id == "call1"));
     }
 
     // S-72: a draft bypass will approve is told to the model as such; otherwise as it waits, word
@@ -2706,11 +3698,36 @@ mod tests {
         assert_eq!(again.outside_news("s1").len(), 1);
     }
 
+    // An MCP call the person approved outside the chat that could not run is told as approved
+    // and not run, with why, and that the same call again is a new item: never that it ran.
+    #[test]
+    fn an_mcp_call_approved_outside_that_did_not_run_is_never_told_as_ran() {
+        let t = tempfile::tempdir().unwrap();
+        let h = host_side(t.path());
+        let p = mcp_waits(&h, "call2");
+        let closed = pending::approve(&h.dirs, "call2").unwrap();
+        assert!(clio_toolhost::pending::not_run(&closed));
+        std::fs::create_dir_all(h.dirs.runs.join("r1")).unwrap();
+        let news = h.outside_news("s1");
+        let clio_toolhost::pending::State::Done { output_tail, .. } = &closed.state else {
+            panic!("closed");
+        };
+        assert_eq!(
+            news,
+            [format!(
+                "the person approved call2 outside the chat, but it did not run: «send» {}\n{output_tail}; {}",
+                pending::what(&p),
+                clio_toolhost::pending::NOT_RUN_CLOSED
+            )]
+        );
+        assert!(output_tail.starts_with("not run: "), "{output_tail}");
+    }
+
     // S-72: the chat's bypass answers what waited from before it was turned on, control on the
     // machine, and records each with a fixed outcome; never, by itself, what the judge answers
-    // for only as it is asked (control without the machine's mark, a block change: the tool host
-    // does those inline), a secret, a suspect session's item, one of a session whose judge did
-    // not answer, or a round's; `granted_news`
+    // for only as it is asked (control without the machine's mark: the tool host does those
+    // inline), a block change from a marked session (only the person's yes writes it), a secret,
+    // a suspect session's item, one of a session whose judge did not answer, or a round's; `granted_news`
     // says what the tool host did under it; the judge off turns it off at the next act.
     #[test]
     fn the_chats_bypass_answers_what_waits_but_never_clios_own_guards() {
@@ -2751,7 +3768,7 @@ mod tests {
         // Why bypass leaves each to the person, from the same facts.
         for (id, why) in [
             ("own1", grant::NOT_JUDGED_NOW),
-            ("mem1", grant::NOT_JUDGED_NOW),
+            ("mem1", grant::BLOCK_KEPT),
             ("sec1", "it needs you by nature: a secret only you can type"),
         ] {
             let err = h.grant("s1", false, id, |_| ran(&h, id, 0)).unwrap_err();
@@ -3071,7 +4088,7 @@ mod tests {
         );
     }
 
-    // `/effort` saves `model.thinking`: a new session starts Pi with it (`low` when unset).
+    // `/effort` saves `model.thinking`: a new session starts Pi with it (`medium` when unset).
     #[test]
     fn the_thinking_level_of_the_config_reaches_pis_arguments() {
         let t = tempfile::tempdir().unwrap();
@@ -3083,10 +4100,42 @@ mod tests {
             "workspace": {"max_files": 1, "max_bytes": 1}
         }))
         .unwrap();
-        assert_eq!(provider_of(&src.dirs, &cfg).thinking, "low");
+        assert_eq!(provider_of(&src.dirs, &cfg).thinking, "medium");
         cfg.model.thinking = "high".into();
         // `hardened_args` puts `provider.thinking` after `--thinking` (pinned in `pi::launch`).
         assert_eq!(provider_of(&src.dirs, &cfg).thinking, "high");
+    }
+
+    // The owner's decision (2026-11-29): the factory effort is `medium`, whatever the connector.
+    #[test]
+    fn the_factory_effort_is_medium_with_every_connector() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, _) = local_source(t.path());
+        for c in &connector::CONNECTORS {
+            let mut cfg = Config::default_with(vec![]);
+            cfg.model.provider = c.provider.into();
+            cfg.model.model = c.default_model.into();
+            let got = (
+                provider_of(&src.dirs, &cfg).thinking,
+                c.pi_launch_provider(c.default_model).thinking,
+            );
+            assert_eq!(got, ("medium".into(), "medium".into()), "{}", c.name);
+        }
+    }
+
+    // A level the person saved in `config.json` stays theirs: no factory value overwrites it.
+    #[test]
+    fn a_saved_effort_stays_the_persons() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, _) = local_source(t.path());
+        let cfg: Config = serde_json::from_value(json!({
+            "model": {"provider": "claude", "model": "claude-sonnet-5-5", "prompt": "x@1",
+                "price_in_micro_per_mtok": 0, "price_out_micro_per_mtok": 0, "thinking": "low"},
+            "limits": {"max_steps": 1, "max_seconds": 1, "max_cost_micro_usd": 1},
+            "workspace": {"max_files": 1, "max_bytes": 1}
+        }))
+        .unwrap();
+        assert_eq!(provider_of(&src.dirs, &cfg).thinking, "low");
     }
 
     // S-16, S-22 (second audit, finding 1): a session file is written by Pi, which is jailed but

@@ -2152,3 +2152,41 @@ fn taking_the_terminal_asks_to_tell_keys_apart_and_giving_it_back_pops_that() {
     super::take(&mut on, true).unwrap();
     assert!(String::from_utf8(on).unwrap().contains("\x1b[?1000h"));
 }
+
+// Entering where raw mode cannot be had (no terminal) fails and leaves the terminal not held:
+// `command_foreground` still starts its program in this process's group, not one of its own.
+#[test]
+fn entering_without_a_terminal_leaves_the_terminal_not_held() {
+    const NAME: &str = "cli::tui::tests::entering_without_a_terminal_leaves_the_terminal_not_held";
+    if std::env::var_os("CLIO_NO_TTY_CHILD").is_some() {
+        if std::fs::File::open("/dev/tty").is_ok() {
+            println!("HAS-A-TERMINAL");
+            return;
+        }
+        assert!(super::Guard::enter(false).is_err());
+        let same = clio_core::child::command_foreground("sh")
+            .args(["-c", "[ $(ps -o pgid= -p $$) = $(ps -o pgid= -p $PPID) ]"])
+            .status()
+            .unwrap()
+            .success();
+        println!("SAME-GROUP={same}");
+        return;
+    }
+    // In a session of its own (Linux, `setsid(1)`) the child has no terminal, its input empty.
+    let o = clio_core::child::command(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+        .env("CLIO_NO_TTY_CHILD", "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    if out.contains("HAS-A-TERMINAL") {
+        eprintln!(
+            "SKIPPED (a failed enter leaves the terminal not held: not tested, the child still has a terminal here, no session of its own)"
+        );
+        return;
+    }
+    assert!(
+        out.contains("SAME-GROUP=true") && out.contains("1 passed"),
+        "{out}"
+    );
+}

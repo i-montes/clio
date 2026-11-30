@@ -22,6 +22,7 @@ pub mod markdown;
 pub mod memory;
 pub mod meter;
 pub mod new_run;
+pub mod onward;
 pub mod review;
 pub mod sanitize;
 pub mod sessions;
@@ -97,6 +98,7 @@ static IN_TUI: AtomicBool = AtomicBool::new(false);
 
 /// Gives the terminal back: normal screen, cooked mode, visible cursor. Safe to call twice.
 pub fn restore_terminal() {
+    clio_core::child::terminal_held(false);
     let mut out = std::io::stdout();
     // Once is enough: leaving the alternate screen again would jump the cursor back to where it
     // was saved and could overwrite the panic message that was just printed.
@@ -194,6 +196,9 @@ impl Guard {
     pub(crate) fn enter(mouse: bool) -> Res<(Self, Terminal<CrosstermBackend<Stdout>>)> {
         let e = |x: std::io::Error| format!("terminal: {x}");
         enable_raw_mode().map_err(e)?;
+        // From now on every child Clio starts is in a session of its own, its outputs not the
+        // terminal (`child`); set only once the terminal is held, so a failure leaves it unset.
+        clio_core::child::terminal_held(true);
         IN_TUI.store(true, Ordering::SeqCst);
         let guard = Self;
         let mut out = std::io::stdout();
@@ -237,6 +242,7 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
         closing: Arc::default(),
         answered: AtomicBool::new(false),
         quick: Arc::default(),
+        logins: Arc::default(),
     };
     let cwd = std::env::current_dir()
         .map(|p| p.display().to_string())
@@ -263,7 +269,7 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
         .name("clio-worker".into())
         .spawn(move || crate::cli::sessions::purge_trash(&trash, &clio_core::SystemClock));
     for c in app.start_cmds().into_iter().chain(resume) {
-        ctx.exec(c);
+        exec_traced(&ctx, c);
     }
     let t0 = Instant::now();
     // Only for the terminal-restoration test: a deliberate panic inside the alternate screen.
@@ -294,6 +300,7 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
                 Ok(frame) => {
                     if let Some(path) = &dump {
                         dump_screen(frame.buffer, std::path::Path::new(path));
+                        trace(format_args!("drawn"));
                     }
                 }
                 // Nothing can be shown any more: leave as if the window closed.
@@ -315,6 +322,11 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
         }
         dirty |= inputs.len() > 1;
         for i in inputs {
+            match &i {
+                Input::Key(k) => trace(format_args!("update {:?}", k.code)),
+                Input::Tick(_) => {}
+                _ => trace(format_args!("update (not a key)")),
+            }
             let (next, cmds) = update(app, i);
             app = next;
             for c in cmds {
@@ -331,7 +343,7 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
                         _ => gone.store(true, Ordering::SeqCst),
                     }
                 } else {
-                    ctx.exec(c);
+                    exec_traced(&ctx, c);
                 }
             }
         }
@@ -399,6 +411,7 @@ fn read_terminal(tx: Sender<Input>, gone: Arc<AtomicBool>, reading: Arc<AtomicBo
                     Ok(true) => event::read(),
                     Err(e) => Err(e),
                 };
+                trace(format_args!("read {ev:?}"));
                 match ev {
                     Ok(ev) => {
                         if let Some(i) = input_of(ev) {
@@ -409,6 +422,41 @@ fn read_terminal(tx: Sender<Input>, gone: Arc<AtomicBool>, reading: Arc<AtomicBo
                 }
             }
         });
+}
+
+/// `ctx.exec(c)`, its kind in the trace (only the kind: what it carries can be what was typed).
+fn exec_traced(ctx: &Ctx, c: Cmd) {
+    if cfg!(debug_assertions) {
+        let kind = format!("{c:?}");
+        trace(format_args!(
+            "exec {}",
+            kind.split(['(', ' ', '{']).next().unwrap_or("")
+        ));
+    }
+    ctx.exec(c);
+}
+
+/// Only for the pseudo-terminal tests (debug builds): one line per terminal event read, input
+/// handled, work started and frame drawn, to the file `CLIO_TUI_TRACE` names, so that a key the
+/// screen never showed says where it stopped.
+fn trace(what: std::fmt::Arguments) {
+    use std::io::Write;
+    static FILE: std::sync::OnceLock<Option<Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("CLIO_TUI_TRACE").filter(|_| cfg!(debug_assertions))?;
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path);
+        f.ok().map(Mutex::new)
+    });
+    if let Some(Ok(mut f)) = file.as_ref().map(Mutex::lock) {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let thread = std::thread::current().name().unwrap_or("?").to_owned();
+        let _ = writeln!(f, "{:.3} {thread} {what}", t.as_secs_f64());
+    }
 }
 
 /// Sets its flag when dropped, also while a panic unwinds.
@@ -487,6 +535,126 @@ fn manage_news(
     notes
 }
 
+/// The chat's secret box a sign-in asks in (`mcp_login::ASK_ID`): its answer goes back to the
+/// sign-in's worker through `logins`, and nowhere else.
+fn login_box(
+    logins: &super::mcp_login::Replies,
+    tx: &Sender<Input>,
+) -> impl Fn(&str, super::mcp_login::Asked) -> Option<super::mcp_login::Answer> + Send + use<> {
+    let (logins, tx) = (logins.clone(), tx.clone());
+    move |id, (what, dest, why)| {
+        let (r, waits) = std::sync::mpsc::channel();
+        logins.lock().ok()?.insert(id.to_owned(), r);
+        let ask = (what.to_owned(), dest.to_owned(), why.to_owned());
+        let _ = tx.send(Input::Bg(Bg::ChatSecrets(
+            vec![(id.to_owned(), ask)],
+            false,
+        )));
+        Some(waits)
+    }
+}
+
+/// Clio opens by herself the sign-ins `session` waits on now (`Session::sign_ins_due`), one after
+/// another on a thread of their own (each waits minutes for the browser), as `/mcp login <name>`
+/// does; what came of each goes to the chat (`signed`), a turn only while `session` is the one
+/// open.
+fn open_sign_ins(
+    d: &Dirs,
+    session: &Arc<dyn Session>,
+    slot: &Arc<Mutex<Slot>>,
+    logins: &super::mcp_login::Replies,
+    tx: &Sender<Input>,
+) {
+    let (s, slot) = (session.clone(), slot.clone());
+    open_sign_ins_with(
+        d,
+        session,
+        (logins, tx),
+        move || is_open(&slot, &s),
+        Arc::new(|d: &Dirs, name: &str, note: &dyn Fn(String), ask: &Ask| {
+            super::mcp_login::open(d, name, note, ask)
+        }),
+    );
+}
+
+/// A chat's sign-in box (`login_box`).
+pub(crate) type Ask = dyn Fn(&str, super::mcp_login::Asked) -> Option<super::mcp_login::Answer>;
+
+/// What opens one sign-in (`mcp_login::open`; a test's own).
+pub(crate) type Opener =
+    Arc<dyn Fn(&Dirs, &str, &dyn Fn(String), &Ask) -> Option<Result<String, String>> + Send + Sync>;
+
+/// `open_sign_ins`, each sign-in opened by `open`; `open_now`: the session is still the chat's.
+pub(crate) fn open_sign_ins_with(
+    d: &Dirs,
+    session: &Arc<dyn Session>,
+    (logins, tx): (&super::mcp_login::Replies, &Sender<Input>),
+    open_now: impl Fn() -> bool + Send + 'static,
+    open: Opener,
+) {
+    let due = session.sign_ins_due();
+    // A conversation marked suspect starts nothing (S-70).
+    if due.is_empty() || session.suspect() {
+        return;
+    }
+    let (d, s, out) = (d.clone(), session.clone(), tx.clone());
+    let ask = login_box(logins, tx);
+    let spawned = std::thread::Builder::new()
+        .name("clio-sign-in".into())
+        .spawn(move || {
+            let note = |n: String| {
+                let _ = out.send(Input::Bg(Bg::Granted(Ok(n))));
+            };
+            for name in due {
+                let Some(done) = open(&d, &name, &note, &ask) else {
+                    continue;
+                };
+                let open = open_now();
+                let on = super::mcp_login::is_on(&d, &name);
+                let _ = out.send(Input::Bg(signed(
+                    open.then_some(s.as_ref()),
+                    &name,
+                    (true, on),
+                    done,
+                )));
+            }
+        });
+    if let Err(e) = spawned {
+        let _ = tx.send(Input::Bg(Bg::Done(Err(format!(
+            "could not start a thread: {e}"
+        )))));
+    }
+}
+
+/// `s` is the session open in the chat.
+fn is_open(slot: &Arc<Mutex<Slot>>, s: &Arc<dyn Session>) -> bool {
+    slot.lock()
+        .ok()
+        .and_then(|g| g.session.clone())
+        .is_some_and(|c| Arc::ptr_eq(&c, s))
+}
+
+/// What came of a sign-in of remote server `name` (`clio`: Clio opened it; `on`: it is on now)
+/// for the chat: the person's note, at once, and when the conversation `s` waited on it (or Clio
+/// opened it) a turn Clio starts by herself, the model told in fixed words (`Session::signed_in`).
+pub(crate) fn signed(
+    s: Option<&dyn Session>,
+    name: &str,
+    (clio, on): (bool, bool),
+    done: Result<String, String>,
+) -> Bg {
+    let note = match done {
+        Ok(t) => t,
+        Err(e) if clio => super::mcp_login::unfinished_note(name, &e),
+        Err(e) => return Bg::Granted(Err(e)),
+    };
+    if s.is_some_and(|s| s.signed_in(name, on, clio)) {
+        Bg::Acted(vec![note])
+    } else {
+        Bg::Granted(Ok(note))
+    }
+}
+
 /// The open Pi session, if any, and which `ChatOpen` is the current one: an open that finishes
 /// after the person left (or after a newer one started) shuts its own session down.
 #[derive(Default)]
@@ -514,6 +682,8 @@ struct Ctx {
     /// Answers that only write (a block, a skill, a service, a secret) still at work: quitting
     /// waits for them, so none is left claimed and half done.
     quick: Arc<AtomicUsize>,
+    /// The sign-ins (`/mcp login`) waiting for the person's answer in a secret box, by its id.
+    logins: super::mcp_login::Replies,
 }
 
 /// One quick answer at work, counted in `Ctx::quick` until dropped (a panic too).
@@ -571,6 +741,11 @@ pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Bg> {
         }
         let note = match s.grant(&p.id) {
             Ok(n) => n,
+            // An MCP call approved that could not run is closed: no box comes for it.
+            Err(e) if closed_not_run(d, &p.id) => format!(
+                "could not be done by itself: {e}; {}",
+                clio_toolhost::pending::NOT_RUN_CLOSED
+            ),
             // Tried and failed: it asks the person from now on (`pending::tried`).
             Err(e) if super::pending::tried(d, &p) => {
                 format!("could not be done by itself: {e}; it asks you now")
@@ -581,6 +756,13 @@ pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Bg> {
         acted.get_or_insert_with(Vec::new).push(note);
     }
     acted.map(Bg::Acted)
+}
+
+/// Item `id` is an MCP call closed as not run (`pending::not_run`), as the store has it now.
+fn closed_not_run(d: &Dirs, id: &str) -> bool {
+    clio_toolhost::pending::list(&super::pending::state(d))
+        .iter()
+        .any(|q| q.id == id && clio_toolhost::pending::not_run(q))
 }
 
 /// Clio asks about everything that waits: the secrets each in their own box, the rest in ONE
@@ -1134,6 +1316,7 @@ impl Ctx {
         };
         self.answered.store(true, Ordering::SeqCst);
         let quick = Quick::start(&self.quick);
+        let (slot, logins) = (self.chat.clone(), self.logins.clone());
         self.spawn(
             move |d, tx| {
                 // A command may run for an hour: quitting stops it instead of waiting.
@@ -1177,6 +1360,8 @@ impl Ctx {
                         .collect();
                     offer(d, &secrets, session.suspect(), tx);
                 }
+                // A remote server the yes added, or asked Clio to sign in to: she opens it now.
+                open_sign_ins(d, &session, &slot, &logins, tx);
                 last.unwrap_or_else(|| Err("nothing to answer".into()))
             },
             move |r| Bg::ChatAnswered(r.and_then(|x| x), yes),
@@ -1387,9 +1572,9 @@ impl Ctx {
                 if let Ok(mut c) = self.chat_cancel.lock() {
                     *c = cancel.clone();
                 }
-                let slot = self.chat.clone();
+                let (slot, logins) = (self.chat.clone(), self.logins.clone());
                 self.spawn(
-                    move |_, tx| {
+                    move |d, tx| {
                         let mut forward = |e: &clio_brain::pi::rpc::Event| {
                             let _ = tx.send(Input::Bg(Bg::ChatEvent(e.clone())));
                             // What a permission window approved in that call: a quiet note.
@@ -1402,6 +1587,9 @@ impl Ctx {
                         let result = session
                             .run_prompt(&text, &cancel, &mut forward)
                             .map_err(|e| e.to_string());
+                        // A remote server the turn called waits for the person's sign-in or key:
+                        // Clio opens it on their screen.
+                        open_sign_ins(d, &session, &slot, &logins, tx);
                         // What the turn changed, before it settles: the judge's review asks.
                         if let Some(w) = session.last_work() {
                             let _ = tx.send(Input::Bg(Bg::TurnWork(Box::new(w))));
@@ -1427,6 +1615,16 @@ impl Ctx {
                         },
                     },
                 );
+            }
+            // The runtime looks again (a few files): a turn with no words of the person, or none.
+            Cmd::ChatOnward { why } => {
+                let started = self.current_chat().is_some_and(|s| s.go_on(why));
+                self.send(Bg::Onward { why, started });
+                if started {
+                    self.exec(Cmd::ChatSend {
+                        text: String::new(),
+                    });
+                }
             }
             Cmd::ChatSteer { text } => {
                 if let Some(session) = self.current_chat() {
@@ -1524,6 +1722,17 @@ impl Ctx {
                     },
                     |r| Bg::GrantSaid(r.and_then(|x| x)),
                 );
+            }
+            // A sign-in's box: its answer goes to the sign-in, on its worker, and nowhere else.
+            Cmd::ChatSecret { id, value, .. } if id.starts_with(super::mcp_login::ASK_ID) => {
+                let reply = self.logins.lock().ok().and_then(|mut l| l.remove(&id));
+                if let Some(r) = reply {
+                    let v = value.map(|b| {
+                        Arc::try_unwrap(b.0)
+                            .unwrap_or_else(|a| clio_vault::SecretValue::new(a.expose().to_owned()))
+                    });
+                    let _ = r.send(v);
+                }
             }
             Cmd::ChatSecret { id, name, value } => {
                 let yes = value.is_some();
@@ -1651,6 +1860,29 @@ impl Ctx {
                 move |d, _| super::mcp_servers::confirm_ask(d, &name),
                 |r| Bg::Confirm(r.and_then(|x| x).map(Box::new)),
             ),
+            // The address to open goes to the chat's notes (the person's screen), never to Pi. A
+            // conversation that waited on the server goes on by itself once it is on.
+            Cmd::McpLogin(args) => {
+                let (logins, slot, session) =
+                    (self.logins.clone(), self.chat.clone(), self.current_chat());
+                self.spawn(
+                    move |d, tx| {
+                        let note = |n: String| {
+                            let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
+                        };
+                        let done = super::mcp_login::chat(d, &args, &note, &login_box(&logins, tx));
+                        let name = super::mcp_args::words(&args)
+                            .ok()
+                            .and_then(|w| super::mcp_args::parse_login(w.get(1..)?).ok())
+                            .map(|l| l.name)
+                            .unwrap_or_default();
+                        let s = session.filter(|s| is_open(&slot, s));
+                        let on = super::mcp_login::is_on(d, &name);
+                        signed(s.as_deref(), &name, (false, on), done)
+                    },
+                    |r| r.unwrap_or_else(|e| Bg::Granted(Err(e))),
+                );
+            }
             Cmd::ReviewStop => {
                 if let Ok(c) = self.review_cancel.lock() {
                     c.cancel();
@@ -1667,6 +1899,15 @@ impl Ctx {
                 self.exec(Cmd::ChatSend {
                     text: String::new(),
                 });
+            }
+            Cmd::HoldFindings {
+                findings,
+                marked,
+                ask,
+            } => {
+                if let Some(s) = self.current_chat() {
+                    s.queue_findings(&findings, marked, ask);
+                }
             }
             Cmd::ChatAbort => {
                 if let Ok(c) = self.chat_cancel.lock() {
@@ -1818,10 +2059,11 @@ impl Ctx {
                     Bg::Pending,
                 );
             }
-            Cmd::CheckApprovals { session } => {
+            Cmd::CheckApprovals { session, n } => {
                 let Some(s) = self.current_chat() else {
                     return;
                 };
+                let (slot, logins) = (self.chat.clone(), self.logins.clone());
                 self.spawn(
                     move |d, tx| {
                         let st = super::pending::state(d);
@@ -1843,9 +2085,13 @@ impl Ctx {
                         send_grant(d, &session, s.as_ref(), tx);
                         let waiting = s.waiting();
                         offer(d, &waiting, s.suspect(), tx);
+                        // A remote server bypass added (or was asked to sign in to) waits for
+                        // its sign-in or key: Clio opens it on the person's screen.
+                        open_sign_ins(d, &s, &slot, &logins, tx);
                         Bg::Approvals {
                             session,
                             waiting: waiting.len(),
+                            n,
                         }
                     },
                     |r| r.unwrap_or_else(|e| Bg::Done(Err(e))),

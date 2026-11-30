@@ -649,6 +649,7 @@ impl BlockAsk {
                 "on" => " yes, turn it on",
                 "off" => " yes, turn it off",
                 "run" => " yes, run it",
+                "sign-in" => " yes, open the sign-in",
                 _ => " yes, show it",
             };
             let mut b = Self::rows(p.args["name"].as_str().unwrap_or(""), rows, yes);
@@ -1341,7 +1342,10 @@ fn secret_key(app: &mut App, k: &KeyEvent, quiet: bool) -> Vec<Cmd> {
     let Some(Prompt::Secret(s)) = app.prompt.take() else {
         return vec![];
     };
-    app.answering += 1;
+    // A sign-in's box answers the sign-in waiting for it, not a request of the session.
+    if !s.id.starts_with(super::super::mcp_login::ASK_ID) {
+        app.answering += 1;
+    }
     vec![Cmd::ChatSecret {
         id: s.id,
         name: s.name,
@@ -1371,10 +1375,19 @@ pub fn paste(app: &mut App, text: &str, quiet: bool) {
 pub fn draw_secret(f: &mut Frame, area: Rect, app: &App, s: &SecretAsk) {
     let t = app.theme;
     let w = app::dialog_inner(area);
+    // A sign-in's box (`/mcp login`): what is typed goes to the sign-in waiting for it.
+    let login = s.id.starts_with(super::super::mcp_login::ASK_ID);
     let mut rows: Vec<Line<'static>> = Vec::new();
     rows.extend(app::wrap_line(
         Line::from(vec![
-            Span::styled("Clio asks you to store the secret ", t.plain()),
+            Span::styled(
+                if login {
+                    "To sign in, Clio asks you for "
+                } else {
+                    "Clio asks you to store the secret "
+                },
+                t.plain(),
+            ),
             Span::styled(s.name.clone(), t.bold()),
         ]),
         w,
@@ -1423,7 +1436,14 @@ pub fn draw_secret(f: &mut Frame, area: Rect, app: &App, s: &SecretAsk) {
     rows.extend(app::wrap_line(
         Line::from(vec![
             Span::styled("Enter", t.key()),
-            Span::styled(" store it in the vault", t.dim()),
+            Span::styled(
+                if login {
+                    " give it to the sign-in"
+                } else {
+                    " store it in the vault"
+                },
+                t.dim(),
+            ),
             Span::styled(d, t.dim()),
             Span::styled("Esc", t.key()),
             Span::styled(" decline", t.dim()),
