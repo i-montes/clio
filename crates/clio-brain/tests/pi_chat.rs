@@ -893,6 +893,73 @@ fn a_job_that_still_runs_is_checked_again_without_stopping_the_run() {
     assert!(!last.contains("\"running\""), "{last}");
 }
 
+// S-75: the person's ssh-agent is a wall. The tool host starts with an empty environment, so the
+// person's `SSH_AUTH_SOCK` must reach it from their `clio`: a session's command neither sees the
+// socket nor connects to it. A throwaway listener stands in for the agent, where OpenSSH puts
+// one (`/tmp/ssh-…`), in no place the table names.
+#[test]
+fn a_host_command_does_not_reach_the_persons_ssh_agent() {
+    if can_run("run_host_agent", false).is_none() {
+        return;
+    }
+    let dir = tempfile::Builder::new().prefix("ssh-").tempdir().unwrap();
+    let sock = dir.path().canonicalize().unwrap().join("agent.1");
+    let agent = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    agent.set_nonblocking(true).unwrap();
+    let call = json!({"tool_calls": [{"name": "bash",
+        "arguments": {"reason": "probar", "command": "python3 probe.py"}}]});
+    let script = json!([call, {"text": "listo", "usage": [100, 5]}]);
+    let w = World::new_with(&script.to_string(), &["--log-body"]);
+    // A script, so the line names no path the classifier would hold back.
+    std::fs::write(
+        w.home().join("probe.py"),
+        format!(
+            "import os, socket, stat\np = {:?}\nprint('PROBE-RAN')\n\
+             try:\n    print('SOCKET-SEEN' if stat.S_ISSOCK(os.stat(p).st_mode) else 'NOT-A-SOCKET')\n\
+             except OSError as e:\n    print('NOT-SEEN', e)\n\
+             s = socket.socket(socket.AF_UNIX)\n\
+             try:\n    s.connect(p)\n    print('AGENT-CONNECTED')\n\
+             except OSError as e:\n    print('NOT-CONNECTED', e)\n",
+            sock.display().to_string()
+        ),
+    )
+    .unwrap();
+    let o = w
+        .clio(&["run", "--harness", "pi", "--host", "mira el agente"])
+        .env("SSH_AUTH_SOCK", &sock)
+        .output()
+        .unwrap();
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let said = w
+        ._provider
+        .requests()
+        .iter()
+        .map(|r| r["body"].to_string())
+        .collect::<String>();
+    if !said.contains("PROBE-RAN") {
+        assert!(
+            std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
+            "CLIO_REQUIRE_PI=1 and host commands do not run here: {out}"
+        );
+        eprintln!("SKIPPED run_host_agent: host commands do not run here: {out}");
+        return;
+    }
+    assert!(o.status.success(), "{out}");
+    let connected = agent.accept().is_ok();
+    let probe: String = said[said.find("PROBE-RAN").unwrap()..]
+        .chars()
+        .take(200)
+        .collect();
+    assert!(
+        !said.contains("SOCKET-SEEN") && said.contains("NOT-CONNECTED") && !connected,
+        "a host command reached the person's ssh-agent (accepted: {connected}): {probe}"
+    );
+}
+
 // Host mode: `clio run` asks nobody. What the list sets aside does not run, the run goes on, and
 // it ends saying what waits for the person, with exit code 0.
 #[test]
