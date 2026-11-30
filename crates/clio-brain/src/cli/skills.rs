@@ -820,9 +820,7 @@ pub(crate) fn remove_in(root: &Path, kind: Kind, name: &str) -> Res<String> {
         let lp = root.join("locks").join(format!("{name}.lock"));
         match fs::OpenOptions::new().write(true).open(&lp) {
             Ok(f) => {
-                if rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-                    .is_err()
-                {
+                if !crate::cli::lock_now(&f) {
                     return Err(format!("«{name}» is running now: remove it when it ends"));
                 }
                 Some(f)
@@ -1159,7 +1157,18 @@ pub fn said_no(d: &Dirs, p: &clio_toolhost::pending::Pending) -> Res<()> {
 /// The shared folder's look, one at a time across every `clio` (S-74): `None` when another holds
 /// it (`wait`: wait for it instead).
 pub(crate) fn look_lock(root: &Path, wait: bool) -> Res<Option<fs::File>> {
-    use rustix::fs::FlockOperation as Op;
+    let (f, p) = look_file(root)?;
+    if !wait {
+        return Ok(crate::cli::lock_now(&f).then_some(f));
+    }
+    match rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive) {
+        Ok(()) => Ok(Some(f)),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+/// The file the look's lock is taken on, and its path.
+fn look_file(root: &Path) -> Res<(fs::File, PathBuf)> {
     mkdir_private(root)?;
     let p = root.join(".shared.lock");
     let f = fs::OpenOptions::new()
@@ -1169,22 +1178,15 @@ pub(crate) fn look_lock(root: &Path, wait: bool) -> Res<Option<fs::File>> {
         .mode(0o600)
         .open(&p)
         .map_err(|e| io_err(&p, &e))?;
-    let op = if wait {
-        Op::LockExclusive
-    } else {
-        Op::NonBlockingLockExclusive
-    };
-    match rustix::fs::flock(&f, op) {
-        Ok(()) => Ok(Some(f)),
-        Err(e) if e == rustix::io::Errno::WOULDBLOCK => Ok(None),
-        Err(e) => Err(format!("{}: {e}", p.display())),
-    }
+    Ok((f, p))
 }
 
 /// A look at the shared folder runs now, in this `clio` or another: what it sets aside is not
 /// asked before it ends, so its box holds all of them.
 pub fn looking(d: &Dirs) -> bool {
-    matches!(look_lock(&root(d), false), Ok(None))
+    // Asked again for an instant: a child of this `clio` may hold a copy of a lock just let go
+    // (`clio_toolhost::locks`), and that is not a look.
+    look_file(&root(d)).is_ok_and(|(f, _)| !crate::cli::lock_now(&f))
 }
 
 /// The shared folder looked at (S-74) with `judge` and `clean` (`ignore`: what the person said
@@ -1333,9 +1335,11 @@ pub fn shared_open(d: &Dirs) -> Vec<String> {
 }
 
 fn shared_open_with(d: &Dirs, io: Look) -> Vec<String> {
-    let _held = match look_lock(&root(d), false) {
-        Ok(Some(f)) => f,
-        Ok(None) => return vec![],
+    // Not waiting for another look, but past a copy of the lock a child of this `clio` holds
+    // for an instant (`lock_soon`): the look runs beside the chat, a second costs it nothing.
+    let _held = match look_file(&root(d)) {
+        Ok((f, _)) if crate::cli::lock_soon(&f) => f,
+        Ok(_) => return vec![],
         Err(e) => return vec![format!("shared skills: {e}")],
     };
     let st = super::pending::state(d);
@@ -2267,6 +2271,30 @@ description: "How to choose and propose an MCP server with mcp_propose, and how 
         let (notes, waiting, _) = open_chat(&d);
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(waiting.len(), 2);
+    }
+
+    // A child this `clio` forks keeps a copy of every open file until it execs, the look's lock
+    // among them: a look that starts in that instant is not taken for another clio's and skipped.
+    // (A look of these tests failed that way now and then, when another test forked a program.)
+    #[test]
+    fn a_look_gets_its_lock_past_the_copy_a_child_holds_for_an_instant() {
+        let t = tempfile::tempdir().unwrap();
+        let d = shared_dirs(t.path());
+        put(
+            &d.home.join(".agents/skills/hi/SKILL.md"),
+            &shared_md("hi", "Say hi."),
+        );
+        let held = look_lock(&root(&d), false).unwrap().unwrap();
+        // The lock goes to a child as its standard input: this process holds no copy after the
+        // line, the child does for a fifth of a second.
+        let mut child = std::process::Command::new("sleep")
+            .arg("0.2")
+            .stdin(std::process::Stdio::from(held))
+            .spawn()
+            .unwrap();
+        assert!(looking(&d), "the child holds the lock");
+        assert_eq!(open_chat(&d).1.len(), 1, "the look was skipped");
+        child.wait().unwrap();
     }
 
     // S-74: a chat that opens sets aside what is new in the shared folder for its box, and the

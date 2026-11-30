@@ -379,9 +379,8 @@ pub fn any_open(dirs: &Dirs) -> bool {
 /// A conversation of run `run` is open in some `clio` (it holds `session.lock`).
 fn run_open(dirs: &Dirs, run: &str) -> bool {
     valid_id(run)
-        && std::fs::File::open(dirs.runs.join(run).join("session.lock")).is_ok_and(|f| {
-            rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockShared).is_err()
-        })
+        && std::fs::File::open(dirs.runs.join(run).join("session.lock"))
+            .is_ok_and(|f| !clio_toolhost::locks::try_lock(&f, true, clio_toolhost::locks::INSTANT))
 }
 
 /// What `p` does, for the person: from its arguments (`pending::shown`), key-looking values struck

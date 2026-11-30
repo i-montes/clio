@@ -1895,8 +1895,9 @@ fn hold(run_dir: &Path) -> Result<std::fs::File, String> {
         .map_err(text)?;
     // 0600 whatever the umask (S-23).
     crate::cli::set_mode(&run_dir.join("session.lock"), 0o600)?;
-    rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-        .map_err(|_| OPEN_ELSEWHERE.to_owned())?;
+    if !crate::cli::lock_now(&f) {
+        return Err(OPEN_ELSEWHERE.to_owned());
+    }
     Ok(f)
 }
 

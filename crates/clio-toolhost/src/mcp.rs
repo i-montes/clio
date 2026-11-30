@@ -636,14 +636,12 @@ pub fn lock_npm(root: &Path, wait: bool) -> Result<Option<fs::File>, String> {
         .mode(0o600)
         .open(&p)
         .map_err(|e| format!("{}: {e}", p.display()))?;
-    let how = if wait {
-        rustix::fs::FlockOperation::LockExclusive
-    } else {
-        rustix::fs::FlockOperation::NonBlockingLockExclusive
-    };
-    match rustix::fs::flock(&f, how) {
+    if !wait {
+        // Not fooled by a copy a child of this process holds for an instant (`locks`).
+        return Ok(crate::locks::try_lock(&f, false, crate::locks::INSTANT).then_some(f));
+    }
+    match rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive) {
         Ok(()) => Ok(Some(f)),
-        Err(rustix::io::Errno::WOULDBLOCK) if !wait => Ok(None),
         Err(e) => Err(format!("{}: {e}", p.display())),
     }
 }

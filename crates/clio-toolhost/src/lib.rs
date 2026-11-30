@@ -30,6 +30,7 @@ pub mod grant;
 pub mod host;
 mod jobs;
 mod judge;
+pub mod locks;
 pub mod manage;
 pub mod mcp;
 mod memory;
