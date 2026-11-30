@@ -279,7 +279,13 @@ fn a_kept_text_with_orders_is_flagged_late() {
 #[test]
 fn a_silent_judge_leaves_the_text_and_is_not_asked_before_the_pause() {
     let e = env();
-    let h = host(&e);
+    // After the second unanswered reading the reader keeps a long pause, for the act below.
+    let h = Arc::new(
+        Arc::try_unwrap(host(&e))
+            .ok()
+            .unwrap()
+            .with_late_pause(Duration::from_millis(300), Duration::from_secs(60)),
+    );
     read_outside(&e, &h, "c1", LETTER);
     let at_door = e.judge.calls.load(Ordering::SeqCst);
     h.start_reader();
@@ -298,6 +304,9 @@ fn a_silent_judge_leaves_the_text_and_is_not_asked_before_the_pause() {
         until(10, || e.judge.calls.load(Ordering::SeqCst) > after_first),
         "never asked again"
     );
+    // That reading ends unanswered too (each window asked, and once more): the reader pauses.
+    let calls = || e.judge.calls.load(Ordering::SeqCst);
+    assert!(until(10, || calls() >= after_first + 2));
     // An act under bypass is refused meanwhile, at once (nobody is reading).
     grant::bypass_on(&e.state).unwrap();
     let t = Instant::now();
