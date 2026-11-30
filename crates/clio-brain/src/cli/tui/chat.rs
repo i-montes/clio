@@ -2029,11 +2029,18 @@ mod tests {
 
     // Second audit, finding 2: Pi is jailed but not trusted, and `clio` holds what it streams. A
     // stream of huge events must leave a small state behind (the log of events keeps clips, the
-    // assistant's text has a cap) and must not cost time per byte of the event.
+    // assistant's text has a cap) and must not cost more than a few readings of the event's bytes.
     #[test]
     fn a_stream_of_huge_events_leaves_a_bounded_state() {
         let mut c = Chat::opening(1, 0);
         let huge = "x".repeat(8 << 20);
+        // What reading every event's text once costs on this machine, now: the time allowed is a
+        // multiple of it (a count of seconds failed on a busy runner).
+        let t = std::time::Instant::now();
+        for _ in 0..120 {
+            std::hint::black_box(format!("{:?}", std::hint::black_box(&huge)).len());
+        }
+        let reading = t.elapsed();
         let t = std::time::Instant::now();
         for _ in 0..40 {
             c.on_event(&Event::MessageUpdate {
@@ -2072,10 +2079,10 @@ mod tests {
             text >= MAX_HELD / 2,
             "the budget is spent, not skipped: {text}"
         );
+        let took = t.elapsed();
         assert!(
-            t.elapsed() < std::time::Duration::from_secs(5),
-            "took {:?}",
-            t.elapsed()
+            took < reading * 8 + std::time::Duration::from_secs(1),
+            "took {took:?}, and one reading of the events takes {reading:?}"
         );
         // A normal answer is shown whole.
         let mut c = Chat::opening(1, 0);
