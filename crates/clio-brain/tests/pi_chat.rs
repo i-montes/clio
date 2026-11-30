@@ -893,40 +893,47 @@ fn a_job_that_still_runs_is_checked_again_without_stopping_the_run() {
     assert!(!last.contains("\"running\""), "{last}");
 }
 
-// S-75: the person's ssh-agent is a wall. The tool host starts with an empty environment, so the
-// person's `SSH_AUTH_SOCK` must reach it from their `clio`: a session's command neither sees the
-// socket nor connects to it. A throwaway listener stands in for the agent, where OpenSSH puts
-// one (`/tmp/ssh-…`), in no place the table names.
-#[test]
-fn a_host_command_does_not_reach_the_persons_ssh_agent() {
-    if can_run("run_host_agent", false).is_none() {
-        return;
-    }
-    let dir = tempfile::Builder::new().prefix("ssh-").tempdir().unwrap();
-    let sock = dir.path().canonicalize().unwrap().join("agent.1");
-    let agent = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-    agent.set_nonblocking(true).unwrap();
+/// What `host_command_tries`'s command runs: each of `PATHS`, seen as a socket and connected to.
+const PROBE: &str = r#"import os, socket, stat
+print('PROBE-RAN')
+for p in PATHS:
+    try:
+        print('SOCKET-SEEN' if stat.S_ISSOCK(os.stat(p).st_mode) else 'NOT-A-SOCKET')
+    except OSError as e:
+        print('NOT-SEEN', e)
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.connect(p)
+        print('CONNECTED', p)
+    except OSError as e:
+        print('NOT-CONNECTED', e)
+"#;
+
+/// `clio run --host`, the person's variables `env`, whose one command (a script, so the line
+/// names no path the classifier would hold back) tries each of `socks`, throwaway listeners made
+/// here: what it said of them, or `None` (skipped) where host commands do not run.
+fn host_command_tries(test: &str, socks: &[PathBuf], env: &[(&str, String)]) -> Option<String> {
+    let listeners: Vec<_> = socks
+        .iter()
+        .map(|p| {
+            let l = std::os::unix::net::UnixListener::bind(p).unwrap();
+            l.set_nonblocking(true).unwrap();
+            l
+        })
+        .collect();
     let call = json!({"tool_calls": [{"name": "bash",
         "arguments": {"reason": "probar", "command": "python3 probe.py"}}]});
     let script = json!([call, {"text": "listo", "usage": [100, 5]}]);
     let w = World::new_with(&script.to_string(), &["--log-body"]);
-    // A script, so the line names no path the classifier would hold back.
+    let paths: Vec<String> = socks.iter().map(|p| p.display().to_string()).collect();
     std::fs::write(
         w.home().join("probe.py"),
-        format!(
-            "import os, socket, stat\np = {:?}\nprint('PROBE-RAN')\n\
-             try:\n    print('SOCKET-SEEN' if stat.S_ISSOCK(os.stat(p).st_mode) else 'NOT-A-SOCKET')\n\
-             except OSError as e:\n    print('NOT-SEEN', e)\n\
-             s = socket.socket(socket.AF_UNIX)\n\
-             try:\n    s.connect(p)\n    print('AGENT-CONNECTED')\n\
-             except OSError as e:\n    print('NOT-CONNECTED', e)\n",
-            sock.display().to_string()
-        ),
+        PROBE.replace("PATHS", &format!("{paths:?}")),
     )
     .unwrap();
     let o = w
-        .clio(&["run", "--harness", "pi", "--host", "mira el agente"])
-        .env("SSH_AUTH_SOCK", &sock)
+        .clio(&["run", "--harness", "pi", "--host", "mira los sockets"])
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .output()
         .unwrap();
     let out = format!(
@@ -940,24 +947,75 @@ fn a_host_command_does_not_reach_the_persons_ssh_agent() {
         .iter()
         .map(|r| r["body"].to_string())
         .collect::<String>();
-    if !said.contains("PROBE-RAN") {
+    let Some(at) = said.find("PROBE-RAN") else {
         assert!(
             std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
             "CLIO_REQUIRE_PI=1 and host commands do not run here: {out}"
         );
-        eprintln!("SKIPPED run_host_agent: host commands do not run here: {out}");
+        eprintln!("SKIPPED {test}: host commands do not run here: {out}");
+        return None;
+    };
+    assert!(o.status.success(), "{out}");
+    let accepted = listeners.iter().filter(|l| l.accept().is_ok()).count();
+    let probe: String = said[at..].chars().take(600).collect();
+    Some(format!("accepted: {accepted}; {probe}"))
+}
+
+/// Nothing in `said` (`host_command_tries`) shows one of `n` sockets reached.
+fn none_reached(said: &str, n: usize, what: &str) {
+    assert!(
+        said.starts_with("accepted: 0;")
+            && !said.contains("SOCKET-SEEN")
+            && !said.contains("CONNECTED /")
+            && said.matches("NOT-CONNECTED").count() == n,
+        "a host command reached {what}: {said}"
+    );
+}
+
+// S-75: the person's ssh-agent is a wall. The tool host starts with an empty environment, so the
+// person's `SSH_AUTH_SOCK` must reach it from their `clio`: a session's command neither sees the
+// socket nor connects to it. A throwaway listener stands in for the agent, where OpenSSH puts
+// one (`/tmp/ssh-…`), in no place the table names.
+#[test]
+fn a_host_command_does_not_reach_the_persons_ssh_agent() {
+    if can_run("run_host_agent", false).is_none() {
         return;
     }
-    assert!(o.status.success(), "{out}");
-    let connected = agent.accept().is_ok();
-    let probe: String = said[said.find("PROBE-RAN").unwrap()..]
-        .chars()
-        .take(200)
-        .collect();
-    assert!(
-        !said.contains("SOCKET-SEEN") && said.contains("NOT-CONNECTED") && !connected,
-        "a host command reached the person's ssh-agent (accepted: {connected}): {probe}"
-    );
+    let dir = tempfile::Builder::new().prefix("ssh-").tempdir().unwrap();
+    let sock = dir.path().canonicalize().unwrap().join("agent.1");
+    let env = [("SSH_AUTH_SOCK", sock.display().to_string())];
+    if let Some(said) = host_command_tries("run_host_agent", &[sock], &env) {
+        none_reached(&said, 1, "the person's ssh-agent");
+    }
+}
+
+// A terminal multiplexer's server types into the person's terminal, outside the jail: its socket
+// is hidden where the person's `TMUX` and `SCREENDIR` put it, not only in the default places.
+// Throwaway listeners stand in for a tmux server under a `TMUX_TMPDIR` and a screen session in a
+// `SCREENDIR` of the person's.
+#[test]
+fn a_host_command_does_not_reach_the_persons_multiplexers() {
+    if can_run("run_host_multiplexers", false).is_none() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path().canonicalize().unwrap();
+    let uid = std::fs::metadata("/proc/self")
+        .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+        .unwrap();
+    let (tmux, screen) = (r.join(format!("tmux-{uid}")), r.join(".screen"));
+    for d in [&tmux, &screen] {
+        std::fs::create_dir(d).unwrap();
+        std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    }
+    let socks = [tmux.join("default"), screen.join("4242.pts-9.host")];
+    let env = [
+        ("TMUX", format!("{},4242,0", socks[0].display())),
+        ("SCREENDIR", screen.display().to_string()),
+    ];
+    if let Some(said) = host_command_tries("run_host_multiplexers", &socks, &env) {
+        none_reached(&said, 2, "the person's tmux or screen");
+    }
 }
 
 // Host mode: `clio run` asks nobody. What the list sets aside does not run, the run goes on, and

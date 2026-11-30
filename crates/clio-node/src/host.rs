@@ -424,8 +424,12 @@ impl HostJail {
             multiplexer_dirs(
                 self.uid,
                 &self.user,
-                std::env::var("TMUX").ok().as_deref(),
-                std::env::var("SCREENDIR").ok().as_deref(),
+                clio_core::child::person_var("TMUX")
+                    .and_then(|v| v.into_string().ok())
+                    .as_deref(),
+                clio_core::child::person_var("SCREENDIR")
+                    .and_then(|v| v.into_string().ok())
+                    .as_deref(),
             )
             .into_iter()
             .filter(|p| !(private_tmp && p.starts_with("/tmp")) && p.symlink_metadata().is_ok()),

@@ -535,11 +535,8 @@ impl Toolhost {
             .args(["--jail", jail])
             .env_clear()
             .envs(extra_env.iter().map(|(k, v)| (k, v)))
-            // The person's ssh-agent, which its commands' walls hide (S-75).
-            .envs(
-                host.and(std::env::var_os("SSH_AUTH_SOCK"))
-                    .map(|v| (clio_toolhost::walls::AGENT_ENV, v)),
-            )
+            // Where the person's ssh-agent and multiplexers are, which its commands' walls hide.
+            .envs(host.iter().flat_map(|_| clio_core::child::person_env()))
             .env("CLIO_SAID_TOKEN", &said_token)
             .env("HOME", paths.home_dir())
             .env("PATH", "/usr/bin:/bin")

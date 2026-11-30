@@ -564,18 +564,13 @@ fn uid() -> u32 {
     std::fs::metadata("/proc/self").map_or(u32::MAX, |m| m.uid())
 }
 
-/// The person's `SSH_AUTH_SOCK` as their `clio` hands it to a tool host, which starts with an
-/// empty environment.
-pub const AGENT_ENV: &str = "CLIO_PERSON_SSH_AUTH_SOCK";
-
 /// A row's path on this machine; `None` when it names nothing (no `$SSH_AUTH_SOCK`).
 pub fn path_of(wall: &Wall, home: &Path) -> Option<PathBuf> {
     if let Some(rel) = wall.path.strip_prefix("~/") {
         return Some(home.join(rel));
     }
     if wall.path == "$SSH_AUTH_SOCK" {
-        return std::env::var_os(AGENT_ENV)
-            .or_else(|| std::env::var_os("SSH_AUTH_SOCK"))
+        return clio_core::child::person_var("SSH_AUTH_SOCK")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute());
     }

@@ -22,6 +22,24 @@ pub fn terminal_held(held: bool) {
     HELD.store(held, Ordering::SeqCst);
 }
 
+/// The person's variables that say where a host-mode command's walls are (S-75): their ssh-agent
+/// and their terminal multiplexers. A tool host starts with an empty environment, so the
+/// person's `clio` hands each over as `CLIO_PERSON_<name>`, a name nothing else reads.
+pub const PERSON_VARS: [&str; 3] = ["SSH_AUTH_SOCK", "TMUX", "SCREENDIR"];
+
+/// `name` (one of [`PERSON_VARS`]) as the person has it: handed over, or this process's own.
+pub fn person_var(name: &str) -> Option<OsString> {
+    std::env::var_os(format!("CLIO_PERSON_{name}")).or_else(|| std::env::var_os(name))
+}
+
+/// What the person's `clio` hands a tool host: each of [`PERSON_VARS`] it has, renamed.
+pub fn person_env() -> Vec<(String, OsString)> {
+    PERSON_VARS
+        .iter()
+        .filter_map(|n| std::env::var_os(n).map(|v| (format!("CLIO_PERSON_{n}"), v)))
+        .collect()
+}
+
 /// A program for Clio to start: [`command`] or [`command_foreground`]. The builder methods are
 /// `std::process::Command`'s; `spawn`, `output` and `status` first check, as `execvp` would with
 /// the child's `PATH`, that the program is there and can be run, so a missing one (or one without
