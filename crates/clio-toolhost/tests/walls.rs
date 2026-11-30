@@ -333,7 +333,9 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
     // The person's gh reads its login.
     let real = w.home.join(MISE_GH);
     native(&w, &real, &gh_steps(&w), b"");
-    confirm(&w, "gh", &real);
+    if !confirm(&w, "gh", &real) {
+        return;
+    }
     let h = host(&w);
     if !jailed(&h) {
         return;
@@ -428,8 +430,12 @@ fn host_on(w: &World, system: Vec<PathBuf>) -> ToolHost {
 }
 
 /// The person confirmed `path` as `name`, through their yes's own door (`programs::confirm`): its
-/// entry in the list and Clio's copy.
-fn confirm(w: &World, name: &str, path: &Path) {
+/// entry in the list and Clio's copy. `false` (a SKIPPED line) off Linux, where nothing is listed.
+fn confirm(w: &World, name: &str, path: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        eprintln!("SKIPPED (a program of the home is listed only on Linux; nothing was tested)");
+        return false;
+    }
     use std::os::unix::fs::MetadataExt;
     let real = path.canonicalize().unwrap();
     let m = std::fs::metadata(&real).unwrap();
@@ -443,6 +449,7 @@ fn confirm(w: &World, name: &str, path: &Path) {
     };
     std::fs::create_dir_all(&w.state).unwrap();
     programs::confirm(&w.state, &seen, now()).unwrap();
+    true
 }
 
 fn copies(w: &World) -> PathBuf {
@@ -496,7 +503,9 @@ fn ran_the_copy(w: &World, r: &Response, what: &str) {
 fn a_listed_gh_from_the_home_sees_its_login_and_runs_from_clios_copy() {
     let Some(w) = world() else { return };
     let real = mise_gh(&w);
-    confirm(&w, "gh", &real);
+    if !confirm(&w, "gh", &real) {
+        return;
+    }
     let h = host(&w);
     if !jailed(&h) {
         return;
@@ -549,7 +558,9 @@ fn a_planted_gh_with_no_system_gh_sees_nothing() {
 fn the_copy_is_read_only_to_every_command() {
     let Some(w) = world() else { return };
     let real = mise_gh(&w);
-    confirm(&w, "gh", &real);
+    if !confirm(&w, "gh", &real) {
+        return;
+    }
     let copy = copies(&w).join("gh");
     let list = w.state.join(programs::FILE);
     let (was_copy, was_list) = (std::fs::read(&copy).unwrap(), std::fs::read(&list).unwrap());
@@ -625,7 +636,9 @@ fn the_copy_is_read_only_to_every_command() {
 fn a_shim_rewritten_after_listing_changes_nothing() {
     let Some(w) = world() else { return };
     let real = mise_gh(&w);
-    confirm(&w, "gh", &real);
+    if !confirm(&w, "gh", &real) {
+        return;
+    }
     exe(
         &w.home.join(".local/share/mise/shims/gh"),
         "echo PLANTED-SHIM\ncat \"$HOME/.config/gh/hosts.yml\"",
@@ -645,7 +658,9 @@ fn a_shim_rewritten_after_listing_changes_nothing() {
 fn a_new_gh_earlier_on_path_does_not_run() {
     let Some(w) = world() else { return };
     let real = mise_gh(&w);
-    confirm(&w, "gh", &real);
+    if !confirm(&w, "gh", &real) {
+        return;
+    }
     let h = host(&w);
     if !jailed(&h) {
         return;
@@ -671,7 +686,9 @@ fn a_planted_docker_credential_helper_is_not_on_the_lines_path() {
     let mut steps = gh_steps(&w);
     steps.push("run docker-credential-x".into());
     native(&w, &real, &steps, b"");
-    confirm(&w, "gh", &real);
+    if !confirm(&w, "gh", &real) {
+        return;
+    }
     for dir in ["bin", ".local/bin"] {
         exe(
             &w.home.join(dir).join("docker-credential-x"),
@@ -726,7 +743,9 @@ fn a_planted_claude_wrapper_gets_no_login_until_listed() {
     untouched(&w, "a planted claude");
     let asked = the_item(&w).0;
     pending::reject(&w.state, &asked.id).unwrap();
-    confirm(&w, "claude", &claude);
+    if !confirm(&w, "claude", &claude) {
+        return;
+    }
     let r = exec(&h, "claude -p 'say hi'");
     assert!(r.ok && r.content.contains("DECOY-claude-token"), "{r:?}");
     assert!(!r.content.contains("DECOY-codex-token"), "{r:?}");
@@ -799,7 +818,9 @@ fn a_client_never_runs_inside_a_folder_it_gets() {
         .filter_map(pending::program_of)
         .collect();
     assert!(offered.is_empty(), "offered: {offered:?}");
-    confirm(&w, "claude", &claude);
+    if !confirm(&w, "claude", &claude) {
+        return;
+    }
     let r = exec(&h, "cd notes && claude -p x");
     assert!(r.content.contains("DECOY-claude-token"), "{r:?}");
     for c in &inside[..4] {

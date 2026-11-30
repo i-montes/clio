@@ -1654,6 +1654,12 @@ pub(crate) mod tests {
     // writes it (this test's own binary) passes.
     #[test]
     fn a_native_program_that_loads_from_the_home_is_not_one_file() {
+        if !cfg!(target_os = "linux") {
+            eprintln!(
+                "SKIPPED (a program of the home is listed only on Linux; nothing was tested)"
+            );
+            return;
+        }
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");
         fs::create_dir_all(home.join("lib")).unwrap();
@@ -1737,6 +1743,11 @@ pub(crate) mod tests {
             fs::write(&p, body).unwrap();
             p
         };
+        if !cfg!(target_os = "linux") {
+            // Off Linux nothing of the home is offered, whatever the file is.
+            assert!(!single(&file("static", &elf(None, b"code"))));
+            return;
+        }
         assert!(single(&file("static", &elf(None, b"code"))), "static");
         assert!(
             single(&file("dyn", &elf(Some("/bin/sh"), b"code"))),
@@ -1803,6 +1814,12 @@ pub(crate) mod tests {
     // neither copied nor listed.
     #[test]
     fn the_yes_copies_the_bytes_shown_and_nothing_else() {
+        if !cfg!(target_os = "linux") {
+            eprintln!(
+                "SKIPPED (a program of the home is listed only on Linux; nothing was tested)"
+            );
+            return;
+        }
         let t = tempfile::tempdir().unwrap();
         let sys = Sealed::new(&t.path().join("sys"), &[("sh", "echo sh")]);
         let state = t.path().join("state");

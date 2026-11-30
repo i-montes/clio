@@ -240,8 +240,15 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// The person's yes to `path` as `name`, through its own door.
-    fn confirm(state: &Path, name: &str, path: &Path) {
+    /// The person's yes to `path` as `name`, through its own door. `false` (a SKIPPED line) off
+    /// Linux, where nothing is listed.
+    fn confirm(state: &Path, name: &str, path: &Path) -> bool {
+        if !cfg!(target_os = "linux") {
+            eprintln!(
+                "SKIPPED (a program of the home is listed only on Linux; nothing was tested)"
+            );
+            return false;
+        }
         use sha2::Digest;
         let real = path.canonicalize().unwrap();
         let m = std::fs::metadata(&real).unwrap();
@@ -257,6 +264,7 @@ mod tests {
             path: real,
         };
         programs::confirm(state, &seen, 1).unwrap();
+        true
     }
 
     fn nothing(_: &str, _: bool) -> Option<String> {
@@ -273,7 +281,9 @@ mod tests {
         assert!(list_lines(&state)[0].contains("no program of your home is confirmed"));
         let gh = t.path().join("home/.local/bin/gh");
         binary(&gh, "gh");
-        confirm(&state, "gh", &gh);
+        if !confirm(&state, "gh", &gh) {
+            return;
+        }
         let l = list_lines(&state);
         assert_eq!(l.len(), 1);
         assert!(
@@ -302,7 +312,9 @@ mod tests {
         std::fs::create_dir_all(&state).unwrap();
         let (bin, early) = (root.join("home/bin"), root.join("home/early"));
         binary(&bin.join("gh"), "gh");
-        confirm(&state, "gh", &bin.join("gh"));
+        if !confirm(&state, "gh", &bin.join("gh")) {
+            return;
+        }
         let lp = format!("{}:{}", early.display(), bin.display());
         let c = checks(&state, Some(&lp), &nothing, &[]);
         assert_eq!(c.len(), 1, "{c:?}");
