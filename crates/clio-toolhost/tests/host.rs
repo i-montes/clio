@@ -1223,6 +1223,17 @@ fn job_wait(e: &Env, session: &str, id: &str) -> (String, Value) {
     }
 }
 
+/// An approval builds a second host over the session's folder while its commands run.
+#[test]
+fn a_second_host_on_the_same_run_folder_leaves_a_commands_output_alone() {
+    let e = env();
+    let file = e.run.join("jobs/j1.log");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "live").unwrap();
+    let _second = ToolHost::new(cfg(&e.r)).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "live");
+}
+
 #[test]
 fn a_background_command_is_logged_cleaned_capped_per_session_and_stopped_with_the_service() {
     let e = env();

@@ -175,7 +175,7 @@ const SKIPPED = "the person skipped the question";
 const oneLine = (s: unknown, max: number) =>
 	(typeof s === "string" ? s : "").replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 const HOST_BASH_RULE =
-	"bash runs on the person's machine, in the home folder, with the time limit you give in `timeout` (none if you give none); it has no network unless you set `network: true`, which marks the session. Clio's own folders are not visible.";
+	"bash runs on the person's machine, in the home folder, with the time limit you give in `max_seconds` (none if you give none); it has no network unless you set `network: true`, which marks the session. Clio's own folders are not visible.";
 const NETWORK = { type: "boolean", description: "the command needs the network; it marks the session" };
 const BACKGROUND = {
 	type: "boolean",
@@ -183,9 +183,11 @@ const BACKGROUND = {
 		"Start it in the background and get a job id at once (a server, a long build, a watcher). Read what it prints with job_output; stop it with job_stop. At most 4 at a time; all stop when the session ends.",
 };
 const HOST_JOBS_RULE =
-	"For long work, start bash with `background: true` and check it with job_output now and then, not in a tight loop (do something else between checks, or give the command a `timeout` instead when you just wait). Stop what you no longer need with job_stop. Everything in the background stops when the session ends.";
-// Host mode: the model decides the time limit, and none means none.
-const HOST_TIMEOUT = {
+	"For long work, start bash with `background: true` and check it with job_output now and then, not in a tight loop (do something else between checks, or give the command `max_seconds` instead when you just wait). Stop what you no longer need with job_stop. Everything in the background stops when the session ends.";
+// Host mode: the model decides the time limit, and none means none. Its name is `max_seconds`, not
+// Pi's `timeout`: the Claude bridge (pi-claude-agent-sdk, `mapToolArgs`) writes `timeout: 120` into
+// every bash call that has none, so a `timeout` that arrives is nobody's word and limits nothing.
+const HOST_MAX_SECONDS = {
 	type: "number",
 	description:
 		"Time limit in seconds. Give it when you expect the command to end by then; it is killed past it. Leave it out for long jobs (a build, du over big folders): the command then runs with no time limit until it ends or the person stops it. Never leave a server or a watcher running in the foreground.",
@@ -383,20 +385,30 @@ export default function clioGuard(pi: ExtensionAPI) {
 		execute: (id: string, params: any, signal: any, onUpdate: any, ctx: any) =>
 			createEditToolDefinition(cwd, { operations: editOps(id, signal) }).execute(id, params, signal, onUpdate, ctx),
 	});
+	// Pi's bash schema without its `timeout`: in host mode the limit has another name.
+	const { timeout: _piTimeout, ...hostBashProperties } = bash.parameters.properties;
 	register({
 		...bash,
 		...(HOST
 			? {
+					// Pi's own description ends offering its `timeout`: here the model is told `max_seconds` only.
+					description: bash.description.replace(" Optionally provide a timeout in seconds.", ""),
 					parameters: {
 						...bash.parameters,
-						properties: { ...bash.parameters.properties, timeout: HOST_TIMEOUT, network: NETWORK, ...(REVIEW || WRITER ? {} : { background: BACKGROUND }) },
+						properties: { ...hostBashProperties, max_seconds: HOST_MAX_SECONDS, network: NETWORK, ...(REVIEW || WRITER ? {} : { background: BACKGROUND }) },
 					},
 				}
 			: {}),
 		promptGuidelines: rule(bash, `bash: ${HOST ? (REVIEW || WRITER ? HOST_BASH_RULE : `${HOST_BASH_RULE} ${HOST_JOBS_RULE}`) : BASH_RULE} ${DATA_RULE}`),
 		execute: async (id: string, params: any, signal: any, onUpdate: any, ctx: any) => {
-			// Pi's own bash does not know `network` or `background`: they go to the host, not to Pi.
-			const { network, background, ...own } = params ?? {};
+			// Pi's own bash does not know `network`, `background` or `max_seconds`: they go to the
+			// host, not to Pi.
+			const { network, background, max_seconds, ...own } = params ?? {};
+			if (HOST) {
+				// The limit is `max_seconds` alone (see `HOST_MAX_SECONDS`): a `timeout` is dropped.
+				delete own.timeout;
+				if (typeof max_seconds === "number" && max_seconds > 0) own.timeout = Math.ceil(max_seconds);
+			}
 			if (HOST && !REVIEW && !WRITER && background === true) {
 				const args: Record<string, unknown> = { command: own.command, background: true };
 				if (network === true) args.network = true;

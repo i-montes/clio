@@ -505,24 +505,19 @@ fn a_folder_others_can_enter_is_refused() {
     assert!(err.contains("0700"), "{err}");
 }
 
-/// The binary: READY, answers, and exits by itself when its stdin closes (no orphan).
-#[test]
-fn the_binary_serves_and_stops_when_its_parent_lets_go() {
+/// The binary started on `r` (`work`, `scratch`, `run` under it): the child and its socket, once
+/// it said READY.
+fn binary(r: &Path, socket_dir: &Path) -> (std::process::Child, String) {
     use std::process::{Command, Stdio};
-    let t = tempfile::tempdir().unwrap();
-    let r = t.path().canonicalize().unwrap();
-    let (work, scratch, run) = (r.join("work"), r.join("scratch"), r.join("run"));
-    std::fs::create_dir(&work).unwrap();
-    let dir = private_dir(&t);
     let mut child = Command::new(env!("CARGO_BIN_EXE_clio-toolhost"))
         .args(["--socket-dir"])
-        .arg(&dir)
+        .arg(socket_dir)
         .args(["--work"])
-        .arg(&work)
+        .arg(r.join("work"))
         .args(["--scratch"])
-        .arg(&scratch)
+        .arg(r.join("scratch"))
         .args(["--run-dir"])
-        .arg(&run)
+        .arg(r.join("run"))
         .args(["--jail", "off"])
         .env_clear()
         .stdin(Stdio::piped())
@@ -538,6 +533,43 @@ fn the_binary_serves_and_stops_when_its_parent_lets_go() {
         .expect(&ready)
         .trim()
         .to_owned();
+    (child, sock)
+}
+
+/// A session that ended badly leaves its jobs' files; the next service must not trip on them.
+#[test]
+fn the_binary_starts_with_an_empty_jobs_folder_whatever_was_left_there() {
+    for file_not_folder in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path().canonicalize().unwrap();
+        std::fs::create_dir(r.join("work")).unwrap();
+        std::fs::create_dir(r.join("run")).unwrap();
+        let jobs = r.join("run/jobs");
+        if file_not_folder {
+            std::fs::write(&jobs, "x").unwrap();
+        } else {
+            std::fs::create_dir(&jobs).unwrap();
+            std::fs::write(jobs.join("j1.log"), "old").unwrap();
+        }
+        let (mut child, sock) = binary(&r, &private_dir(&t));
+        assert!(Path::new(&sock).exists());
+        assert_eq!(
+            jobs.exists(),
+            file_not_folder,
+            "a file is left, with a line on stderr"
+        );
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+    }
+}
+
+/// The binary: READY, answers, and exits by itself when its stdin closes (no orphan).
+#[test]
+fn the_binary_serves_and_stops_when_its_parent_lets_go() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path().canonicalize().unwrap();
+    std::fs::create_dir(r.join("work")).unwrap();
+    let (mut child, sock) = binary(&r, &private_dir(&t));
     let line = json!({"id":"1","tool":"fs_write","args":{"path":"x","content":"c"},"session":"s","call_id":"c"}).to_string();
     let t0 = Instant::now();
     let resp: Response = serde_json::from_str(&ask_over_socket(Path::new(&sock), &line)).unwrap();
