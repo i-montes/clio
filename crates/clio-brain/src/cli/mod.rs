@@ -97,6 +97,20 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Res<()> {
     set_mode(path, 0o600)
 }
 
+/// An exclusive lock on `f` without waiting for whoever really holds it: `false` if it is held.
+/// A child this process forks keeps a copy of every open file until it execs, a lock's among
+/// them, so for that instant a lock a thread here just let go still looks held. A refusal is
+/// asked again for a second before it counts as someone else's.
+pub(crate) fn lock_soon(f: &std::fs::File) -> bool {
+    clio_toolhost::locks::try_lock(f, false, std::time::Duration::from_secs(1))
+}
+
+/// A quick check of a lock (`clio_toolhost::locks`): exclusive, asked again for an instant, so
+/// a copy a child holds is not taken for another `clio`.
+pub(crate) fn lock_now(f: &std::fs::File) -> bool {
+    clio_toolhost::locks::try_lock(f, false, clio_toolhost::locks::INSTANT)
+}
+
 pub fn now_ms() -> i64 {
     use clio_core::Clock;
     clio_core::SystemClock.now_ms()
