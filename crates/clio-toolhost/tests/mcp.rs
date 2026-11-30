@@ -1793,7 +1793,7 @@ fn mcp_propose_says_what_bypass_will_do() {
 // told why in bypass's fixed words. A catalog server is still added when the turn ends.
 #[test]
 fn under_bypass_a_server_outside_the_catalog_waits_for_the_person() {
-    let Some(e) = env() else { return };
+    let e = proposals_env();
     let state = e.data.join("host");
     clio_toolhost::grant::bypass_on(&state).unwrap();
     for (i, ask) in [
