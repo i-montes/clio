@@ -23,6 +23,8 @@ pub const FAILURE: [u8; 5] = [0, 0, 0, 1, 5];
 pub const MAX_CLIENTS: usize = 64;
 /// A client that sends nothing, or takes no answer, for this long is closed.
 pub const CLIENT_IDLE: Duration = Duration::from_secs(60);
+/// The pause after an accept that failed.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
 const REQUEST_IDENTITIES: u8 = 11;
 const SIGN_REQUEST: u8 = 13;
@@ -77,8 +79,12 @@ pub(crate) fn serve_with(
     let live = Arc::new(AtomicUsize::new(0));
     let failed = Arc::new(AtomicUsize::new(0));
     for client in clients {
-        // An accept that failed (out of descriptors, say) loses that client only.
-        let Ok(client) = client else { continue };
+        // An accept that failed (out of descriptors, say) is tried again after a pause: on Linux
+        // the client stays queued, and trying again at once would spin.
+        let Ok(client) = client else {
+            thread::sleep(ACCEPT_BACKOFF);
+            continue;
+        };
         if failed.load(Ordering::SeqCst) > 0 {
             failed.fetch_sub(1, Ordering::SeqCst);
             if gone() {
@@ -167,6 +173,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use std::sync::mpsc::{self, Receiver};
+    use std::time::Instant;
 
     const ANSWER: [u8; 5] = [0, 0, 0, 1, 6];
     /// Only a guard against a test that would hang on a broken filter: a working one answers in
@@ -423,8 +430,11 @@ mod tests {
     #[test]
     fn a_failed_accept_does_not_end_the_filter() {
         let fake = fake();
+        let start = Instant::now();
         let (path, _dir, _ended) = filter(fake.path.clone(), || true, CLIENT_IDLE, true);
         assert_eq!(ask(&mut connect(&path), &[11]), ANSWER);
+        // A lower bound only: load can make it longer, never shorter.
+        assert!(start.elapsed() >= ACCEPT_BACKOFF);
     }
 
     #[test]
@@ -433,23 +443,40 @@ mod tests {
         let idle = Duration::from_millis(10);
         let (path, _dir, _ended) = filter(fake.path.clone(), || false, idle, false);
         let mut c = connect(&path);
-        // A length, and nothing after it.
-        c.write_all(&5_u32.to_be_bytes()).unwrap();
+        // A length, and nothing after it (the filter may have closed already: that is fine).
+        let _ = c.write_all(&5_u32.to_be_bytes());
         assert!(eof(&mut c));
         assert!(fake.seen.lock().unwrap().is_empty());
     }
 
     #[test]
     fn a_client_that_takes_no_answer_is_closed() {
-        let fake = fake();
-        let idle = Duration::from_millis(10);
-        let (path, _dir, _ended) = filter(fake.path.clone(), || false, idle, false);
+        // An agent whose every answer is as long as a message may be.
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("agent.sock");
+        let listener = UnixListener::bind(&agent).unwrap();
+        let (done, let_go) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut answer = vec![0; 4 + MAX_MESSAGE];
+            answer[..4].copy_from_slice(&(MAX_MESSAGE as u32).to_be_bytes());
+            answer[4] = 6;
+            let mut request = [0; 5];
+            while conn.read_exact(&mut request).is_ok() && conn.write_all(&answer).is_ok() {}
+            done.send(()).unwrap();
+        });
+
+        // 1024 such answers (256 MiB) asked for, all of them before the filter reads one, and none
+        // read: past any socket buffer, so the filter's write waits until its timeout closes the
+        // client and lets go of the agent. The requests being there first, no read of the filter
+        // waits, so it is the write timeout that ends it.
+        let path = dir.path().join("filter.sock");
+        let filter = UnixListener::bind(&path).unwrap();
         let mut c = connect(&path);
-        let (done, ended) = mpsc::channel();
-        // Far more answers than the sockets hold, none of them read: the filter's write waits,
-        // then it closes, and this write fails instead of waiting for ever.
-        thread::spawn(move || done.send(c.write_all(&string(&[11]).repeat(200_000)).is_err()));
-        assert!(ended.recv_timeout(GUARD).unwrap());
+        c.write_all(&string(&[11]).repeat(1024)).unwrap();
+        let idle = Duration::from_millis(10);
+        thread::spawn(move || serve_with(filter.incoming(), None, agent, || false, idle));
+        let_go.recv_timeout(GUARD).unwrap();
     }
 
     #[test]
