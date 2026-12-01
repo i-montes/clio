@@ -274,7 +274,7 @@ fn plain(w: &[String]) -> Vec<&str> {
 }
 
 /// This machine, as a host may name it: going there runs the command outside the jail.
-fn is_self(host: &str) -> bool {
+pub(crate) fn is_self(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let name = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
     host == "localhost"

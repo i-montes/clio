@@ -2,3 +2,4 @@
 //! to the hosts the person accepted, and a jail reaches them only through the filter.
 
 pub mod filter;
+pub mod hosts;
