@@ -767,7 +767,8 @@ pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Bg> {
     acted.map(Bg::Acted)
 }
 
-/// Held while the chat checks what waits (`Cmd::CheckApprovals`).
+/// Held while the chat checks what waits (`Cmd::CheckApprovals`) or answers the person's own
+/// `/mcp add` of a catalog entry.
 static ONE_CHECK: Mutex<()> = Mutex::new(());
 
 /// Item `id` is an MCP call closed as not run (`pending::not_run`), as the store has it now.
@@ -1865,7 +1866,9 @@ impl Ctx {
             ),
             Cmd::Round => self.spawn(move |d, _| super::round::chat_command(d), Bg::Modal),
             // The person's own `/mcp add <catalog name>` in an open chat is their yes (S-70): a
-            // remote server's sign-in or key's box opens at once, as after the approvals' check.
+            // remote server's sign-in opens at once, as after the approvals' check (a key's box
+            // comes with the next check). Answered under `ONE_CHECK`: a check beside it would
+            // put the item it answers in a box.
             Cmd::Mcp(args) => {
                 let chat = self
                     .current_chat()
@@ -1874,12 +1877,16 @@ impl Ctx {
                 self.spawn(
                     move |d, tx| match chat {
                         Some((s, e)) => {
+                            let one = ONE_CHECK
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                             let added = super::mcp_servers::chat_add_catalog(
                                 d,
                                 &e,
                                 s.as_ref(),
                                 &super::mcp_servers::propose_catalog,
                             );
+                            drop(one);
                             open_sign_ins(d, &s, &slot, &logins, tx);
                             added
                         }
@@ -2098,8 +2105,9 @@ impl Ctx {
                 let (slot, logins) = (self.chat.clone(), self.logins.clone());
                 self.spawn(
                     move |d, tx| {
-                        // One check at a time: two at once would put in a box an item the other
-                        // is answering (by the person's word, bypass or the window).
+                        // One check at a time, and none beside the chat's `/mcp add`: else one
+                        // would put in a box an item the other is answering (by the person's
+                        // word, bypass, the window or their own `/mcp add`).
                         let _one = ONE_CHECK
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);

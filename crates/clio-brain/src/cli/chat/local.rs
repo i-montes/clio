@@ -826,6 +826,9 @@ struct Said {
     /// The text that started it, and when.
     text: String,
     at: i64,
+    /// A turn Clio started by herself (no text): it has no words of the person, whatever they
+    /// typed late in the turn before or while it ran.
+    own: bool,
     /// What they typed while a turn ran, in order (`next` numbers it): a steer can reach the
     /// session before its turn has begun (Pi starting with the first message).
     typed: Vec<(u64, String)>,
@@ -878,6 +881,7 @@ impl HostSide {
         s.typed.retain(|(n, _)| *n > ended);
         s.text = text.to_owned();
         s.at = at_ms;
+        s.own = text.is_empty();
     }
 
     /// The person typed `text` while the turn ran: their words of this turn too, also when it
@@ -896,9 +900,12 @@ impl HostSide {
         s.ended = s.next;
     }
 
-    /// The person's own words of the last turn, and when it began.
+    /// The person's own words of the last turn, and when it began: none for Clio's own.
     fn said(&self) -> (String, i64) {
         let s = locked(&self.said);
+        if s.own {
+            return (String::new(), s.at);
+        }
         let typed = s.typed.iter().map(|(_, t)| t.as_str());
         let words = std::iter::once(s.text.as_str()).chain(typed);
         (words.collect::<Vec<_>>().join("\n"), s.at)
@@ -1803,6 +1810,13 @@ impl Session for ChatSession {
             .busy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The person's words of this turn are what they typed (`text`, and what they type while
+        // it runs), taken before anything the turn carries (findings, round news, outcomes) is
+        // read; every return below ends the turn.
+        if let Some(h) = &self.host {
+            h.turn_began(text, crate::cli::now_ms());
+        }
+        let _ends = TurnEnds(self.host.as_ref());
         // A turn of Clio's own after a cap is no turn: what it would carry (findings, what came
         // of approvals and acts) stays for the person's next message (S-47).
         if text.is_empty()
@@ -1856,10 +1870,6 @@ impl Session for ChatSession {
                     jev::judged_for_model(socket, sid, &data, "round").map_or(data, |(s, _)| s)
                 })
             });
-        if let Some(h) = &self.host {
-            h.turn_began(text, crate::cli::now_ms());
-        }
-        let _ends = TurnEnds(self.host.as_ref());
         // Only what the person typed counts toward the closing summary.
         if !text.is_empty() {
             self.prompts.fetch_add(1, Ordering::Relaxed);
@@ -3846,6 +3856,7 @@ pub(crate) mod tests {
         assert!(!h.on_word("s1", false, &p), "the name in another message");
         h.turn_began("", at);
         assert!(!h.on_word("s1", false, &p), "a turn Clio started");
+        h.turn_began("hola", at);
         h.person_added("y conecta Notion");
         assert!(h.on_word("s1", false, &p), "typed while it ran");
         assert!(!h.on_word("s2", false, &p), "another session");
@@ -3863,6 +3874,34 @@ pub(crate) mod tests {
         h.turn_ended();
         h.turn_began("otra cosa", at);
         assert!(!h.on_word("s1", false, &p), "typed in a turn that ended");
+    }
+
+    // S-70: text typed late in a turn (after it ended, while the chat still shows it running)
+    // counts for that turn and for the person's own next message, never for a turn Clio starts by
+    // herself, nor does what they type while her turn runs. (A turn that returns early began and
+    // ended as any: `run_prompt` begins it and arms its end before its first return.)
+    #[test]
+    fn late_words_count_for_their_turn_and_the_persons_next_never_for_clios_own() {
+        let t = tempfile::tempdir().unwrap();
+        let h = host_side(t.path());
+        let at = crate::cli::now_ms();
+        h.turn_began("hola", at);
+        let p = catalog_item(&h, "not1", "notion", at);
+        h.turn_ended();
+        h.person_added("y conecta Notion");
+        assert!(
+            h.on_word("s1", false, &p),
+            "late, for the turn it was typed in"
+        );
+        h.turn_began("", at);
+        let q = catalog_item(&h, "not2", "notion", at);
+        assert!(!h.on_word("s1", false, &q), "never for Clio's own turn");
+        h.person_added("conecta Notion");
+        assert!(!h.on_word("s1", false, &q), "nor typed while her turn ran");
+        h.turn_ended();
+        h.turn_began("otra cosa", at);
+        let r = catalog_item(&h, "not3", "notion", at);
+        assert!(!h.on_word("s1", false, &r), "nothing carried past her turn");
     }
 
     // S-70: the person's word adds nothing with the judge off, in a conversation flagged, or with

@@ -516,18 +516,32 @@ elif scenario == "word":
         out["then"] = ask(fd, cfg["then"], cfg["then_answer"])
     if cfg.get("approve"):
         out["write_box"] = wait_screen(fd, "y then Enter", 30)
+        # `y` arms a long box only once its end was shown.
+        for _ in range(10):
+            if "more below" not in screen():
+                break
+            send(fd, b"\x1b[6~")  # PageDown
+            pump(fd, 0.3)
         time.sleep(1.5)  # the box hears its first key after a quiet second
         send(fd, b"y")
         out["armed"] = wait_screen(fd, "other key", 10)
         send(fd, ENTER)
-        out["approvals_turn"] = wait_screen(fd, cfg["approve"], 60)
+        # The approved server's own key, asked in its box: declined.
+        if wait_screen(fd, "Clio asks you to store the secret", 15):
+            time.sleep(1.5)  # the box hears its first key after a quiet second
+            send(fd, ESC)
+            out["declined"] = True
+        # Its note can wrap behind the next box: its first words.
+        out["approvals_turn"] = wait_screen(fd, "turn started", 30) and wait_screen(
+            fd, cfg["approve"], 60
+        )
     out["box"] = None
     end = time.time() + 45
     while time.time() < end and out["box"] is None:
         s = screen()
         if "store the secret mcp-github-key" in s:
             out["box"] = "key"
-        elif "y then Enter" in s and "github" in s:
+        elif "y then Enter" in s and "«mcp · conectar GitHub»" in s:
             out["box"] = "proposal"
         else:
             pump(fd)

@@ -118,8 +118,10 @@ when all of these hold:
 - the item is a catalog entry, remote or package, so *what* is installed is Clio's and fixed;
 - the entry's name, its title or one of its aliases appears as a whole word, ignoring case and
   accents, in **the person's own message of this turn**: the text typed in the box that started
-  the turn, or typed while it ran. A turn Clio starts by herself (a continuation after a cap)
-  has none, and neither does a subagent;
+  the turn, or typed while it ran (typed just as it ends: it counts for that turn and for the
+  person's next message). A turn Clio starts by herself (a continuation after a cap, the turn
+  after an approval) has none, not even what is typed while it runs, and neither does a
+  subagent;
 - the judge is on, the conversation is not marked suspect, and it has nothing the judge has not
   read yet.
 
@@ -148,9 +150,9 @@ the person asks. Code holds the second half: such a proposal waits.
 
 - Whether the person meant "install": "don't install Notion", a question about it, or the name
   inside a block they pasted, all contain the name. What limits the harm: only the vendor's own
-  server can be installed this way, its tools ask before each call, except a remote server's
-  tools that it marks read-only and a package entry's tools that Clio's catalog lists as free,
-  and `/mcp remove` undoes it.
+  server can be installed this way, its tools ask before each call, except the ones the server
+  marks read-only and, for a package entry, the ones Clio's catalog lists as free, and
+  `/mcp remove` undoes it.
 - Which of a vendor's servers fits (read-only or full): the list has one per vendor.
 
 ## Rules, documents and the battery

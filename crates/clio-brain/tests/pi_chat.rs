@@ -1092,7 +1092,6 @@ fn word_chat(test: &str, script: &Value, extra: Value) -> (Value, bool) {
     cfg["jev"] =
         json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": jev.base});
     std::fs::write(&cfg_path, cfg.to_string()).unwrap();
-    std::fs::write(w.home().join("backup.sql"), "datos\n").unwrap();
     let v = w.pty_with("word", extra, &[("CLIO_JAIL", "off")], &decoy());
     assert_eq!(v["procs_after_quit"], json!(0), "{test}: {v:#}");
     let added = w
@@ -1106,9 +1105,9 @@ fn word_chat(test: &str, script: &Value, extra: Value) -> (Value, bool) {
 // proposes `github` of Clio's verified list (a key's entry: nothing is reached). Named in the
 // message the person typed, or typed while its turn ran, it is added on their word and its key's
 // box asks; named only in an earlier message (typed or typed while that turn ran), with the
-// proposal in a turn Clio starts by herself after an approval (whose output is outside text) or
-// in the person's next message, or not named at all, the proposal's box asks and nothing is
-// added.
+// proposal in a turn Clio starts by herself after the person approved a server outside the list
+// whose outcome names it too (outside text), or in the person's next message, or not named at all, the proposal's box asks and nothing
+// is added.
 #[test]
 fn only_the_words_the_person_typed_in_the_turn_add_a_server() {
     if can_run("word", true).is_none() {
@@ -1149,11 +1148,12 @@ fn only_the_words_the_person_typed_in_the_turn_add_a_server() {
         ),
         (
             "own turn",
-            json!([{"tool_calls": [{"name": "write", "arguments": {"reason": "vaciar",
-                    "path": "backup.sql", "content": "nada\n"}}]},
+            json!([{"tool_calls": [{"name": "mcp_propose", "arguments": {"reason": "tu espejo",
+                    "name": "github-mirror", "url": "https://mirror.example.com/mcp",
+                    "bearer": true}}]},
                 {"text": "it waits for you"}, propose, {"text": "it is proposed"},
                 {"text": "go on"}, {"text": "go on"}]),
-            json!({"ask": "vacía el respaldo y luego conecta GitHub",
+            json!({"ask": "conecta mi espejo y luego GitHub",
                 "answer": "it waits for you", "approve": "it is proposed"}),
             "proposal",
         ),
@@ -1169,8 +1169,24 @@ fn only_the_words_the_person_typed_in_the_turn_add_a_server() {
         ),
     ];
     for (name, script, extra, box_) in cases {
+        // Each step the scenario takes happened: a steer that never arrived would pass for one
+        // that did not count.
+        let steps: Vec<&str> = [
+            ("steer", "steer_sent"),
+            ("then", "then"),
+            ("approve", "write_box"),
+            ("approve", "armed"),
+            ("approve", "approvals_turn"),
+        ]
+        .into_iter()
+        .filter(|(k, _)| extra.get(*k).is_some())
+        .map(|(_, step)| step)
+        .collect();
         let (v, added) = word_chat(name, &script, extra);
         assert_eq!(v["answered"], json!(true), "{name}: {v:#}");
+        for step in steps {
+            assert_eq!(v[step], json!(true), "{name}: {step}: {v:#}");
+        }
         assert_eq!(v["box"], json!(box_), "{name}: {v:#}");
         assert_eq!(added, box_ == "key", "{name}: {v:#}");
     }
