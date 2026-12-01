@@ -5,7 +5,11 @@
 //! and a value `ssh -G` gives is written into the jail's config only when it is plain.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use clio_node::find_in_trusted;
 
@@ -28,6 +32,12 @@ pub const KEYWORDS: [&str; 13] = [
     "identityfile",
     "identitiesonly",
 ]; // plus the one `updatehostkeys no` under `Host *`
+
+/// How long one run of `ssh -G` or `ssh-keygen -F` may take (the person's `Match exec`, a name
+/// lookup); past it the host is left out.
+const DEADLINE: Duration = Duration::from_secs(10);
+/// The most recent names of `named` that are looked at.
+const MAX_NAMED: usize = 200;
 
 /// What `ssh -G` names a keyword, and how the jail's config writes it, in the block's order.
 const WRITTEN: [(&str, &str); 10] = [
@@ -97,7 +107,7 @@ pub struct List {
     pub config: String,
     /// Each identity with the lookups it may sign for.
     pub keys: Vec<Key>,
-    /// Identities with no `.pub` beside them.
+    /// Identities not used: no `.pub` beside them, or a file name an identity before them has.
     pub skipped: Vec<PathBuf>,
     /// Every file read (for the stamp).
     pub read: Vec<PathBuf>,
@@ -110,8 +120,10 @@ struct Host {
     lookup: String,
     /// Its known_hosts lines.
     lines: Vec<String>,
-    /// The block's lines (none for a `[name]:port` candidate).
+    /// The block's lines (none for a `[name]:port` candidate), identities apart.
     block: Vec<String>,
+    /// The person's config names this host's identities.
+    own_ids: bool,
     jumps: Vec<String>,
     /// The identity files that exist.
     ids: Vec<PathBuf>,
@@ -120,7 +132,13 @@ struct Host {
 /// Candidates (config `Host`/`HostName` names, `Include`d files that are a path or `<dir>/*`,
 /// `FORGES`, `named`), kept only where the person's `known_hosts`/`known_hosts2` answer
 /// (`ssh-keygen -F`), this machine left out by name and by `own_keys/ssh_host_*_key.pub`.
+/// `named` is oldest first; only its 200 most recent names are looked at. A host whose `ssh -G`
+/// or `ssh-keygen -F` takes longer than 10 s is left out.
 pub fn build(home: &Path, named: &[String], own_keys: &Path) -> List {
+    build_within(home, named, own_keys, DEADLINE)
+}
+
+fn build_within(home: &Path, named: &[String], own_keys: &Path, limit: Duration) -> List {
     let dir = home.join(".ssh");
     let config = dir.join("config");
     let files = [dir.join("known_hosts"), dir.join("known_hosts2")];
@@ -129,7 +147,11 @@ pub fn build(home: &Path, named: &[String], own_keys: &Path) -> List {
     let mut candidates = BTreeSet::new();
     config_names(&config, home, 0, &mut read, &mut candidates);
     candidates.extend(FORGES.iter().map(|s| (*s).to_owned()));
-    candidates.extend(named.iter().cloned());
+    candidates.extend(
+        named[named.len().saturating_sub(MAX_NAMED)..]
+            .iter()
+            .cloned(),
+    );
     candidates.retain(|c| valid_candidate(c));
 
     let (Some(ssh), Some(keygen)) = (find_in_trusted("ssh"), find_in_trusted("ssh-keygen")) else {
@@ -143,7 +165,11 @@ pub fn build(home: &Path, named: &[String], own_keys: &Path) -> List {
     let mut banned = BTreeSet::new();
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap_or_default();
-        for l in text.lines().filter(|l| l.starts_with("@revoked")) {
+        // ssh reads a marker after leading blanks too.
+        for l in text
+            .lines()
+            .filter(|l| l.trim_start().starts_with("@revoked"))
+        {
             banned.extend(l.split_whitespace().nth(3).map(str::to_owned));
         }
     }
@@ -170,10 +196,10 @@ pub fn build(home: &Path, named: &[String], own_keys: &Path) -> List {
     } else {
         Path::new("/dev/null")
     };
-    let found = |lookup: &str| known_lines(&keygen, &files, lookup, &banned);
+    let found = |lookup: &str| known_lines(&keygen, &files, lookup, &banned, limit);
     let mut kept: Vec<Host> = candidates
         .iter()
-        .filter_map(|c| resolve(&ssh, cfg, home, c, &found))
+        .filter_map(|c| resolve(&ssh, cfg, home, c, &found, limit))
         .collect();
 
     // A jump is reached through the jail's own block for it: it must be kept too.
@@ -190,9 +216,23 @@ pub fn build(home: &Path, named: &[String], own_keys: &Path) -> List {
         }
     }
 
-    let mut list = List::default();
+    // The jail's `~/.ssh/<name>.pub` holds one public half per file name: the first one wins it.
     let mut keys: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    let mut taken: BTreeMap<&std::ffi::OsStr, &Path> = BTreeMap::new();
     let mut skipped = BTreeSet::new();
+    for h in &kept {
+        for id in &h.ids {
+            let name = id.file_name().unwrap_or_default();
+            if public(id).is_file() && taken.get(name).is_none_or(|p| *p == id.as_path()) {
+                taken.insert(name, id);
+                keys.entry(id.clone()).or_default().insert(h.lookup.clone());
+            } else {
+                skipped.insert(id.clone());
+            }
+        }
+    }
+
+    let mut list = List::default();
     let mut config = String::new();
     for h in &kept {
         list.hosts.push(h.lookup.clone());
@@ -202,19 +242,23 @@ pub fn build(home: &Path, named: &[String], own_keys: &Path) -> List {
                 list.known_hosts.push('\n');
             }
         }
-        if !h.block.is_empty() {
+        let mut block = h.block.clone();
+        if h.own_ids {
+            let used: Vec<&PathBuf> = h.ids.iter().filter(|id| keys.contains_key(*id)).collect();
+            for id in &used {
+                let name = id.file_name().unwrap_or_default().to_string_lossy();
+                block.push(format!("IdentityFile ~/.ssh/{name}.pub"));
+            }
+            if !used.is_empty() {
+                block.push("IdentitiesOnly yes".to_owned());
+            }
+        }
+        if !block.is_empty() {
             config.push_str(&format!("Host {}\n", h.name));
-            for l in &h.block {
+            for l in &block {
                 config.push_str(&format!("  {l}\n"));
             }
             config.push('\n');
-        }
-        for id in &h.ids {
-            if public(id).is_file() {
-                keys.entry(id.clone()).or_default().insert(h.lookup.clone());
-            } else {
-                skipped.insert(id.clone());
-            }
         }
     }
     config.push_str("Host *\n  UpdateHostKeys no\n");
@@ -249,6 +293,7 @@ fn resolve(
     home: &Path,
     cand: &str,
     found: &dyn Fn(&str) -> Vec<String>,
+    limit: Duration,
 ) -> Option<Host> {
     let (name, port) = match cand.strip_prefix('[').and_then(|r| r.split_once("]:")) {
         Some((n, p)) => (n, Some(p)),
@@ -257,7 +302,7 @@ fn resolve(
     if is_self(name) {
         return None;
     }
-    let p = ssh_g(ssh, cfg, name, port)?;
+    let p = ssh_g(ssh, cfg, name, port, limit)?;
     let ids = identities(&p, home)?;
     if port.is_some() {
         // A lookup of its own: ssh's port option, with no block of the jail's.
@@ -267,6 +312,7 @@ fn resolve(
             lookup: cand.to_owned(),
             lines,
             block: Vec::new(),
+            own_ids: false,
             jumps: Vec::new(),
             ids,
         });
@@ -292,7 +338,7 @@ fn resolve(
         return None;
     }
     // What the person's config changes for this name, against no config at all.
-    let d = ssh_g(ssh, Path::new("/dev/null"), name, None)?;
+    let d = ssh_g(ssh, Path::new("/dev/null"), name, None, limit)?;
     let mut block = Vec::new();
     for (k, word) in WRITTEN {
         match one(&p, k) {
@@ -308,22 +354,12 @@ fn resolve(
     let jumps = one(&p, "proxyjump")
         .map(|v| v.split(',').map(str::to_owned).collect())
         .unwrap_or_default();
-    if all(&p, "identityfile") != all(&d, "identityfile") {
-        let mut named = false;
-        for id in ids.iter().filter(|id| public(id).is_file()) {
-            let base = id.file_name()?.to_str()?;
-            block.push(format!("IdentityFile ~/.ssh/{base}.pub"));
-            named = true;
-        }
-        if named {
-            block.push("IdentitiesOnly yes".to_owned());
-        }
-    }
     Some(Host {
         name: cand.to_owned(),
         lookup,
         lines,
         block,
+        own_ids: all(&p, "identityfile") != all(&d, "identityfile"),
         jumps,
         ids,
     })
@@ -351,18 +387,21 @@ fn identities(g: &[(String, String)], home: &Path) -> Option<Vec<PathBuf>> {
 }
 
 /// `ssh -G` for `name` with the config `cfg` (never the passwd home's by default).
-fn ssh_g(ssh: &Path, cfg: &Path, name: &str, port: Option<&str>) -> Option<Vec<(String, String)>> {
+fn ssh_g(
+    ssh: &Path,
+    cfg: &Path,
+    name: &str,
+    port: Option<&str>,
+    limit: Duration,
+) -> Option<Vec<(String, String)>> {
     let mut c = clio_core::child::command(ssh);
     c.env_clear().arg("-G").arg("-F").arg(cfg);
     if let Some(p) = port {
         c.arg("-p").arg(p);
     }
-    let out = c.arg("--").arg(name).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
+    let out = run(c.arg("--").arg(name), limit)?;
     Some(
-        String::from_utf8_lossy(&out.stdout)
+        String::from_utf8_lossy(&out)
             .lines()
             .filter_map(|l| l.split_once(' '))
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -382,39 +421,75 @@ fn all<'a>(g: &'a [(String, String)], k: &str) -> Vec<&'a str> {
 }
 
 /// The lines of `files` that answer for `lookup` (`ssh-keygen -F`, hashed ones too), with no
-/// marker line (`@cert-authority`, `@revoked`) and none carrying a `banned` key.
+/// marker line (`@cert-authority`, `@revoked`) and none carrying a `banned` key. A plain line is
+/// written for `lookup` alone (`<lookup> <type> <key>`), so the copy names no other host; a
+/// hashed one names one host already.
 fn known_lines(
     keygen: &Path,
     files: &[PathBuf],
     lookup: &str,
     banned: &BTreeSet<String>,
+    limit: Duration,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     for f in files.iter().filter(|f| f.is_file()) {
-        let Ok(out) = clio_core::child::command(keygen)
-            .env_clear()
-            .arg("-f")
-            .arg(f)
-            .arg("-F")
-            .arg(lookup)
-            .output()
-        else {
+        let mut c = clio_core::child::command(keygen);
+        c.env_clear().arg("-f").arg(f).arg("-F").arg(lookup);
+        let Some(out) = run(&mut c, limit) else {
             continue;
         };
-        for l in String::from_utf8_lossy(&out.stdout).lines() {
+        for l in String::from_utf8_lossy(&out).lines() {
+            // ssh reads a marker after leading blanks too.
+            let l = l.trim_start();
             if l.is_empty() || l.starts_with('#') || l.starts_with('@') {
                 continue;
             }
-            if l.split_whitespace()
-                .nth(2)
-                .is_some_and(|k| banned.contains(k))
-            {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let (Some(name), Some(kind), Some(key)) = (f.first(), f.get(1), f.get(2)) else {
+                continue;
+            };
+            if banned.contains(*key) {
                 continue;
             }
-            lines.push(l.to_owned());
+            let name = if name.starts_with("|1|") {
+                name
+            } else {
+                lookup
+            };
+            lines.push(format!("{name} {kind} {key}"));
         }
     }
     lines
+}
+
+/// The run's standard output, when it ended well within `limit`. Past it, the run's whole
+/// process group (the person's `Match exec` commands too) is killed and the run counts as failed.
+fn run(c: &mut clio_core::child::Command, limit: Duration) -> Option<Vec<u8>> {
+    let mut child = c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    // The end of its output is the event waited for: no polling.
+    std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = out.read_to_end(&mut b);
+        let _ = tx.send(b);
+    });
+    match rx.recv_timeout(limit) {
+        Ok(b) => child.wait().ok()?.success().then_some(b),
+        Err(_) => {
+            // `child::command` makes the child the leader of a process group of its own.
+            let _ = rustix::process::kill_process_group(
+                rustix::process::Pid::from_child(&child),
+                rustix::process::Signal::KILL,
+            );
+            let _ = child.wait();
+            None
+        }
+    }
 }
 
 /// The `Host` and `HostName` names of the person's config and of the files it includes (a path,
@@ -490,7 +565,7 @@ fn included(arg: &str, home: &Path) -> Vec<PathBuf> {
 /// `<passwd home>/.ssh`, from `ssh -G -F /dev/null -- localhost`'s `userknownhostsfile`.
 pub fn passwd_ssh_dir() -> Option<PathBuf> {
     let ssh = find_in_trusted("ssh")?;
-    let g = ssh_g(&ssh, Path::new("/dev/null"), "localhost", None)?;
+    let g = ssh_g(&ssh, Path::new("/dev/null"), "localhost", None, DEADLINE)?;
     let file = PathBuf::from(one(&g, "userknownhostsfile")?.split_whitespace().next()?);
     let dir = file.parent()?;
     (dir.is_absolute() && dir.ends_with(".ssh")).then(|| dir.to_owned())
@@ -647,6 +722,11 @@ mod tests {
             "[127.0.0.1]:2201",
             "[localhost]:2201",
             "::1",
+            "localhost.",
+            "localhost.localdomain",
+            "ip6-localhost",
+            "ip6-loopback",
+            "foo.localhost",
         ];
         if !name.is_empty() {
             selves.push(name);
@@ -678,20 +758,20 @@ mod tests {
     fn revoked_and_ca_lines_are_left_out() {
         let Some(f) = fx() else { return };
         let (k1, k2, k3) = (f.key("k1"), f.key("k2"), f.key("k3"));
+        let (k4, k5) = (f.key("k4"), f.key("k5"));
+        // ssh reads a marker after leading blanks too; `b` keeps the key that is not revoked.
         f.write(
             "known_hosts",
-            &format!("# a note\na.example {k1}\nc.example {k2}\n@cert-authority *.example {k3}\n"),
+            &format!(
+                "# a note\na.example {k1}\nc.example {k2}\nb.example {k4}\nb.example {k5}\n  \
+                 @revoked * {k5}\n\t@cert-authority *.example {k3}\n"
+            ),
         );
         f.write("known_hosts2", &format!("@revoked * {k1}\n"));
-        let list = f.build(&["a.example", "c.example"]);
-        assert!(
-            !list.known_hosts.contains("@cert-authority"),
-            "{}",
-            list.known_hosts
-        );
-        assert!(!list.known_hosts.contains('#'), "{}", list.known_hosts);
-        assert!(!list.known_hosts.contains(&k1), "{}", list.known_hosts);
-        assert_eq!(list.hosts, ["c.example"]);
+        let list = f.build(&["a.example", "b.example", "c.example"]);
+        assert_eq!(list.hosts, ["b.example", "c.example"]);
+        let want = format!("b.example {k4}\nc.example {k2}\n");
+        assert_eq!(sorted_lines(&list.known_hosts), sorted_lines(&want));
     }
 
     #[test]
@@ -915,6 +995,82 @@ mod tests {
         named.push("a.example");
         let list = f.build(&named);
         assert_eq!(list.hosts, ["a.example"]);
+    }
+
+    #[test]
+    fn the_copy_names_only_the_permitted_hosts() {
+        let Some(f) = fx() else { return };
+        let (k1, k2) = (f.key("k1"), f.key("k2"));
+        f.write(
+            "known_hosts",
+            &format!("a.example,localhost,other.example {k1}\n*.wild {k2}\n"),
+        );
+        let list = f.build(&["a.example", "x.wild"]);
+        assert_eq!(list.hosts, ["a.example", "x.wild"]);
+        let want = format!("a.example {k1}\nx.wild {k2}\n");
+        assert_eq!(sorted_lines(&list.known_hosts), sorted_lines(&want));
+    }
+
+    #[test]
+    fn a_slow_match_exec_is_cut_at_the_deadline() {
+        let Some(f) = fx() else { return };
+        let k1 = f.key("k1");
+        f.write("known_hosts", &format!("slow.example {k1}\n"));
+        f.write(
+            "config",
+            "Match host slow.example exec \"sleep 120\"\n  User slowpoke\n",
+        );
+        let named = vec!["slow.example".to_owned()];
+        // Past the deadline the run is killed and the host left out; without one, the sleep
+        // ends, the match holds and the host is permitted.
+        let list = build_within(&f.home, &named, &f.own(), Duration::from_secs(1));
+        assert!(list.hosts.is_empty(), "{list:?}");
+    }
+
+    #[test]
+    fn named_keeps_the_200_most_recent() {
+        let Some(f) = fx() else { return };
+        let k1 = f.key("k1");
+        let named: Vec<String> = (0..250).map(|i| format!("h{i:03}.example")).collect();
+        f.write(
+            "known_hosts",
+            &format!("h049.example {k1}\nh050.example {k1}\nh249.example {k1}\n"),
+        );
+        let list = build(&f.home, &named, &f.own());
+        assert_eq!(list.hosts, ["h050.example", "h249.example"]);
+    }
+
+    #[test]
+    fn two_identities_with_one_file_name_keep_the_first() {
+        let Some(f) = fx() else { return };
+        let k1 = f.key("k1");
+        f.key_at(&f.ssh().join("work"));
+        let other = f.dir.path().join("other");
+        fs::create_dir_all(&other).unwrap();
+        f.key_at(&other.join("work"));
+        f.write(
+            "known_hosts",
+            &format!("w1.example {k1}\nw2.example {k1}\n"),
+        );
+        f.write(
+            "config",
+            &format!(
+                "Host w1\n  HostName w1.example\n  IdentityFile ~/.ssh/work\n\
+                 Host w2\n  HostName w2.example\n  IdentityFile {}\n",
+                other.join("work").display()
+            ),
+        );
+        let list = f.build(&[]);
+        assert_eq!(
+            list.keys,
+            [Key {
+                private: f.ssh().join("work"),
+                public: f.ssh().join("work.pub"),
+                hosts: vec!["w1.example".into()],
+            }]
+        );
+        assert_eq!(list.skipped, [other.join("work")]);
+        assert_eq!(block(&list.config, "w2").unwrap(), ["HostName w2.example"]);
     }
 
     #[test]

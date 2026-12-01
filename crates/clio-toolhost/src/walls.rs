@@ -276,8 +276,14 @@ fn plain(w: &[String]) -> Vec<&str> {
 /// This machine, as a host may name it: going there runs the command outside the jail.
 pub(crate) fn is_self(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
+    // A trailing dot names the same host.
+    let host = host.strip_suffix('.').unwrap_or(host);
     let name = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
     host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "localhost.localdomain"
+        || host == "ip6-localhost"
+        || host == "ip6-loopback"
         || host.starts_with("127.")
         || host == "::1"
         || host == "0.0.0.0"
