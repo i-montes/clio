@@ -39,7 +39,7 @@ const READY_WITHIN: Duration = Duration::from_secs(30);
 /// How often the broker checks that its record is still its own and its agent still there.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 /// How long a start waits for another one's lock: that one waits at most `READY_WITHIN`.
-const LOCK_PATIENCE: Duration = Duration::from_secs(40);
+pub(super) const LOCK_PATIENCE: Duration = Duration::from_secs(40);
 /// The most an askpass answer may hold.
 const MAX_ANSWER: u64 = 64 * 1024;
 
@@ -152,7 +152,7 @@ pub fn start(dir: &Path, serve: &[OsString]) -> Result<Broker, String> {
         .ok_or_else(|| format!("{}: not the new broker's", record(dir).display()))
 }
 
-fn open_lock(dir: &Path) -> Result<fs::File, String> {
+pub(super) fn open_lock(dir: &Path) -> Result<fs::File, String> {
     let path = dir.join("lock");
     fs::OpenOptions::new()
         .create(true)
@@ -332,6 +332,10 @@ pub fn add(
     // Without a `-h` ssh-add would load the key for every host, and for signing.
     if hosts.is_empty() {
         return Err(format!("{}: no host to limit it to", key.display()));
+    }
+    // `-h` reads `user@host` as a limit on the user and `a>b` as a hop: only plain hosts.
+    if let Some(h) = hosts.iter().find(|h| !super::hosts::valid_candidate(h)) {
+        return Err(format!("{}: {h:?} is not a plain host", key.display()));
     }
     let mut c = ssh_add(b)?;
     c.arg("-H").arg(known_hosts);

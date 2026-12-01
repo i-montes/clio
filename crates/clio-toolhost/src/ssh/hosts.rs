@@ -35,7 +35,7 @@ pub const KEYWORDS: [&str; 13] = [
 
 /// How long one run of `ssh -G` or `ssh-keygen -F` may take (the person's `Match exec`, a name
 /// lookup); past it the host is left out.
-const DEADLINE: Duration = Duration::from_secs(10);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 /// The most recent names of `named` that are looked at.
 const MAX_NAMED: usize = 200;
 
@@ -109,7 +109,8 @@ pub struct List {
     pub keys: Vec<Key>,
     /// Identities not used: no `.pub` beside them, or a file name an identity before them has.
     pub skipped: Vec<PathBuf>,
-    /// Every file read (for the stamp).
+    /// Every file read, and the folders whose files were looked for (`~/.ssh`, an `Include`d
+    /// `<dir>/*`, `own_keys`): for the stamp.
     pub read: Vec<PathBuf>,
 }
 
@@ -135,14 +136,29 @@ struct Host {
 /// `named` is oldest first; only its 200 most recent names are looked at. A host whose `ssh -G`
 /// or `ssh-keygen -F` takes longer than 10 s is left out.
 pub fn build(home: &Path, named: &[String], own_keys: &Path) -> List {
-    build_within(home, named, own_keys, DEADLINE)
+    build_within(home, named, own_keys, DEADLINE, &[])
 }
 
-fn build_within(home: &Path, named: &[String], own_keys: &Path, limit: Duration) -> List {
+/// `build`, with `test_lab_ports`: the SSH lab's own throwaway servers, which listen on
+/// `127.0.0.1` at these ports, pass the by-name check for this machine (every other check still
+/// runs). Only `SshCfg::test_lab_loopback_ports` gives it any; product code gives none.
+pub(crate) fn build_within(
+    home: &Path,
+    named: &[String],
+    own_keys: &Path,
+    limit: Duration,
+    test_lab_ports: &[u16],
+) -> List {
     let dir = home.join(".ssh");
     let config = dir.join("config");
     let files = [dir.join("known_hosts"), dir.join("known_hosts2")];
-    let mut read = vec![config.clone(), files[0].clone(), files[1].clone()];
+    let mut read = vec![
+        config.clone(),
+        files[0].clone(),
+        files[1].clone(),
+        dir.clone(),
+        own_keys.to_owned(),
+    ];
 
     let mut candidates = BTreeSet::new();
     config_names(&config, home, 0, &mut read, &mut candidates);
@@ -199,7 +215,7 @@ fn build_within(home: &Path, named: &[String], own_keys: &Path, limit: Duration)
     let found = |lookup: &str| known_lines(&keygen, &files, lookup, &banned, limit);
     let mut kept: Vec<Host> = candidates
         .iter()
-        .filter_map(|c| resolve(&ssh, cfg, home, c, &found, limit))
+        .filter_map(|c| resolve(&ssh, cfg, home, c, &found, limit, test_lab_ports))
         .collect();
 
     // A jump is reached through the jail's own block for it: it must be kept too.
@@ -294,6 +310,7 @@ fn resolve(
     cand: &str,
     found: &dyn Fn(&str) -> Vec<String>,
     limit: Duration,
+    test_lab_ports: &[u16],
 ) -> Option<Host> {
     let (name, port) = match cand.strip_prefix('[').and_then(|r| r.split_once("]:")) {
         Some((n, p)) => (n, Some(p)),
@@ -321,7 +338,11 @@ fn resolve(
         return None;
     }
     let (hostname, port) = (one(&p, "hostname")?, one(&p, "port")?);
-    if !plain(hostname) || !valid_port(port) || is_self(hostname) {
+    let lab = hostname == "127.0.0.1"
+        && port
+            .parse::<u16>()
+            .is_ok_and(|p| test_lab_ports.contains(&p));
+    if !plain(hostname) || !valid_port(port) || (is_self(hostname) && !lab) {
         return None;
     }
     let lookup = match one(&p, "hostkeyalias") {
@@ -521,7 +542,9 @@ fn config_names(
             // OpenSSH's own bound on nested includes.
             "include" if depth < 16 => {
                 for a in args {
-                    for p in included(a, home) {
+                    let (folder, files) = included(a, home);
+                    read.extend(folder.filter(|f| !read.contains(f)));
+                    for p in files {
                         if !read.contains(&p) {
                             config_names(&p, home, depth + 1, read, out);
                         }
@@ -533,23 +556,23 @@ fn config_names(
     }
 }
 
-/// An `Include` argument's files: a path, or every file of `<dir>/*`; any other pattern is not
-/// followed.
-fn included(arg: &str, home: &Path) -> Vec<PathBuf> {
+/// An `Include` argument's files: a path, or every file of `<dir>/*` (and that folder, whose new
+/// files are a change); any other pattern is not followed.
+fn included(arg: &str, home: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
     let path = match arg.strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None => home.join(".ssh").join(arg),
     };
     let glob = |s: &str| s.contains(['*', '?', '[']);
     if !glob(arg) {
-        return vec![path];
+        return (None, vec![path]);
     }
     let (Some(parent), Some("*")) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
     else {
-        return Vec::new();
+        return (None, Vec::new());
     };
     if glob(&parent.to_string_lossy()) {
-        return Vec::new();
+        return (None, Vec::new());
     }
     let mut files: Vec<PathBuf> = std::fs::read_dir(parent)
         .into_iter()
@@ -559,7 +582,7 @@ fn included(arg: &str, home: &Path) -> Vec<PathBuf> {
         .filter(|p| p.is_file())
         .collect();
     files.sort();
-    files
+    (Some(parent.to_owned()), files)
 }
 
 /// `<passwd home>/.ssh`, from `ssh -G -F /dev/null -- localhost`'s `userknownhostsfile`.
@@ -1023,8 +1046,43 @@ mod tests {
         let named = vec!["slow.example".to_owned()];
         // Past the deadline the run is killed and the host left out; without one, the sleep
         // ends, the match holds and the host is permitted.
-        let list = build_within(&f.home, &named, &f.own(), Duration::from_secs(1));
+        let list = build_within(&f.home, &named, &f.own(), Duration::from_secs(1), &[]);
         assert!(list.hosts.is_empty(), "{list:?}");
+    }
+
+    // S-75: the lab's seam lets 127.0.0.1 at its own ports through the by-name check, and
+    // nothing else: every other check still runs, and without it nothing on loopback passes.
+    #[test]
+    fn the_lab_seam_lets_only_its_own_loopback_ports_through() {
+        let Some(f) = fx() else { return };
+        let (k1, k2) = (f.key("k1"), f.key("k2"));
+        f.write(
+            "known_hosts",
+            &format!(
+                "lab.example {k1}\nl2.example {k1}\nl3.example {k1}\nl4.example {k2}\n\
+                 [127.0.0.1]:2201 {k1}\nlocalhost {k1}\n"
+            ),
+        );
+        f.write(
+            "config",
+            "Host lab\n  HostName 127.0.0.1\n  Port 2201\n  HostKeyAlias lab.example\n\
+             Host l2\n  HostName localhost\n  Port 2201\n  HostKeyAlias l2.example\n\
+             Host l3\n  HostName 127.0.0.1\n  Port 2202\n  HostKeyAlias l3.example\n\
+             Host l4\n  HostName 127.0.0.1\n  Port 2201\n  HostKeyAlias l4.example\n\
+             Host l5\n  HostName 127.0.0.1\n  Port 2201\n  HostKeyAlias localhost\n",
+        );
+        let named = vec!["[127.0.0.1]:2201".to_owned(), "localhost".to_owned()];
+        let lab = |own: &[u16]| build_within(&f.home, &named, &f.own(), DEADLINE, own);
+        assert!(build(&f.home, &named, &f.own()).hosts.is_empty());
+        assert_eq!(lab(&[2201]).hosts, ["l4.example", "lab.example"]);
+        // This machine's own host key is banned by key, seam or not.
+        fs::create_dir_all(f.own()).unwrap();
+        fs::write(
+            f.own().join("ssh_host_ed25519_key.pub"),
+            format!("{k1} root@here\n"),
+        )
+        .unwrap();
+        assert_eq!(lab(&[2201]).hosts, ["l4.example"]);
     }
 
     #[test]

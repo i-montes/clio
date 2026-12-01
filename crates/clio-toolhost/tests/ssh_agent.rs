@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use clio_node::find_in_trusted;
 use clio_toolhost::ssh::agent::{self, Broker};
 use clio_toolhost::ssh::filter;
+use clio_toolhost::ssh::{self, KeyState, Ready, SshCfg, hosts};
 use clio_vault::SecretValue;
 use sshd::{Lab, keygen, lab, public};
 
@@ -458,4 +459,526 @@ fn a_socket_path_too_long_is_refused() {
     assert!(filter_sock.as_os_str().len() >= 100);
     let e = agent::start(&dir, &serve(&dir)).unwrap_err();
     assert!(e.contains(&filter_sock.display().to_string()), "{e}");
+}
+
+// ------------------------------------------------- keeping the agent in step with known_hosts
+
+/// The person's side of the lab: their config also names `id_ed25519` and `userpp` for every
+/// host. The lab's own clients read `client.conf`, the config without those lines (an `ssh` that
+/// read `IdentityFile ~/.ssh/…` would read the real home's), and trust both servers through a
+/// known_hosts of their own: what the person's file says decides only what the agent signs for.
+/// Clio's side lets the lab's two loopback servers through (the seam only tests set).
+fn person(lab: &Lab) -> SshCfg {
+    let conf = lab.home.join(".ssh/config");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(lab.root.join("client.conf"), &text).unwrap();
+    let kh = std::fs::read_to_string(known_hosts(lab)).unwrap();
+    std::fs::write(
+        lab.root.join("client_known_hosts"),
+        format!("{kh}{}", other_line(lab)),
+    )
+    .unwrap();
+    std::fs::write(
+        &conf,
+        format!("{text}\nHost *\n  IdentityFile ~/.ssh/id_ed25519\n  IdentityFile ~/.ssh/userpp\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(lab.root.join("etc-ssh")).unwrap();
+    SshCfg {
+        dir: lab.dir.clone(),
+        named: lab.root.join("state/ssh-named"),
+        home: lab.home.clone(),
+        own_keys: lab.root.join("etc-ssh"),
+        serve: serve(&lab.dir),
+        test_lab_loopback_ports: vec![lab.a, lab.b],
+    }
+}
+
+/// `ssh <host> echo AUTH-OK` as the lab's client, its only keys those of the agent behind `sock`.
+fn login(lab: &Lab, sock: &Path, host: &str) -> String {
+    let kh = format!(
+        "-oUserKnownHostsFile={}",
+        lab.root.join("client_known_hosts").display()
+    );
+    let out = lab
+        .ssh_using(&lab.root.join("client.conf"), &[&kh])
+        .env("SSH_AUTH_SOCK", sock)
+        .args([host, "echo AUTH-OK"])
+        .output()
+        .unwrap();
+    text(&out)
+}
+
+fn refresh(cfg: &SshCfg, named: &[&str]) -> Ready {
+    let named: Vec<String> = named.iter().map(|s| (*s).to_owned()).collect();
+    ssh::refresh(cfg, &named).unwrap()
+}
+
+/// `f` run apart, failing instead of hanging when it does not return: a broken relay makes
+/// ssh-add ask forever. Only a guard; the call takes well under a second.
+fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    const CALL_GUARD: Duration = Duration::from_secs(60);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(CALL_GUARD)
+        .unwrap_or_else(|_| panic!("the call did not return in {CALL_GUARD:?}"))
+}
+
+fn unlock(cfg: &SshCfg, key: &Path, pass: &str) -> Result<(), String> {
+    let (cfg, key, pass) = (cfg.clone(), key.to_owned(), pass.to_owned());
+    guarded(move || ssh::unlock(&cfg, &key, &SecretValue::new(pass), Path::new(TOOLHOST)))
+}
+
+/// `reload` answering each passphrase box with `pass` (`None`: declined); the keys asked for, and
+/// its lines.
+fn reload(cfg: &SshCfg, pass: Option<&str>) -> (Vec<PathBuf>, Vec<String>) {
+    let (cfg, pass) = (cfg.clone(), pass.map(str::to_owned));
+    guarded(move || {
+        let mut asked = Vec::new();
+        let lines = ssh::reload(
+            &cfg,
+            &mut |k: &Path| {
+                asked.push(k.to_owned());
+                pass.clone().map(SecretValue::new)
+            },
+            Path::new(TOOLHOST),
+        )
+        .unwrap();
+        (asked, lines)
+    })
+}
+
+/// The agent behind `sock` holds the key whose public half is `public` (no agent: it does not).
+fn holds(sock: &Path, public: &Path) -> bool {
+    let out = on(sock, "ssh-add", &["-L"], &[]);
+    let blob = std::fs::read_to_string(public).unwrap();
+    let blob = blob.split_whitespace().nth(1).unwrap().to_owned();
+    String::from_utf8_lossy(&out.stdout).contains(&blob)
+}
+
+/// The line the person's own known_hosts would have for server `b`.
+fn other_line(lab: &Lab) -> String {
+    std::fs::read_to_string(lab.root.join("srv/known_hosts_other")).unwrap()
+}
+
+fn jail(lab: &Lab, name: &str) -> String {
+    std::fs::read_to_string(lab.dir.join("jail").join(name)).unwrap()
+}
+
+fn running(lab: &Lab) -> Broker {
+    agent::running(&lab.dir).unwrap()
+}
+
+// S-75
+#[test]
+fn refresh_loads_keys_without_a_passphrase_for_their_hosts() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    lab.authorize('a', &[&public(&key(&lab, "id_ed25519"))]);
+    let r = refresh(&cfg, &[]);
+    assert_eq!(r.socket, agent::filter_socket(&lab.dir));
+    assert_eq!(r.jail, lab.dir.join("jail"));
+    assert_eq!(r.start_ms, running(&lab).start_ms);
+    let said = login(&lab, &r.socket, "permitted");
+    assert!(said.contains("AUTH-OK"), "{said}");
+    let kh = jail(&lab, "known_hosts");
+    assert_eq!(kh.lines().count(), 1, "{kh}");
+    assert!(kh.starts_with("permitted.example "), "{kh}");
+    assert!(r.jail.join("id_ed25519.pub").is_file());
+    let config = jail(&lab, "config");
+    assert!(config.contains("Host permitted\n"), "{config}");
+}
+
+// S-75
+#[test]
+fn a_passphrase_key_is_locked_until_unlocked() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    let userpp = key(&lab, "userpp");
+    lab.authorize('a', &[&public(&userpp)]);
+    let r = refresh(&cfg, &[]);
+    assert_eq!(r.locked, std::slice::from_ref(&userpp));
+    assert!(!login(&lab, &r.socket, "permitted").contains("AUTH-OK"));
+    unlock(&cfg, &userpp, lab.pass.expose()).unwrap();
+    let r = refresh(&cfg, &[]);
+    assert!(r.locked.is_empty(), "{:?}", r.locked);
+    let said = login(&lab, &r.socket, "permitted");
+    assert!(said.contains("AUTH-OK"), "{said}");
+}
+
+// S-75
+#[test]
+fn a_host_accepted_later_reaches_a_plain_key_at_once_and_waits_for_a_passphrase_key() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    let (plain, userpp) = (key(&lab, "id_ed25519"), key(&lab, "userpp"));
+    lab.authorize('a', &[&public(&plain), &public(&userpp)]);
+    lab.authorize('b', &[&public(&plain)]);
+    let r = refresh(&cfg, &[]);
+    unlock(&cfg, &userpp, lab.pass.expose()).unwrap();
+    assert!(!login(&lab, &r.socket, "other").contains("AUTH-OK"));
+
+    let mut kh = std::fs::read_to_string(known_hosts(&lab)).unwrap();
+    kh.push_str(&other_line(&lab));
+    std::fs::write(known_hosts(&lab), kh).unwrap();
+    let r = refresh(&cfg, &[]);
+    let said = login(&lab, &r.socket, "other");
+    assert!(said.contains("AUTH-OK"), "{said}");
+    assert_eq!(r.waiting, std::slice::from_ref(&userpp));
+    assert!(r.locked.is_empty(), "{:?}", r.locked);
+    // Still loaded for the host it had.
+    assert!(holds(&running(&lab).agent, &public(&userpp)));
+}
+
+// S-75
+#[test]
+fn a_host_removed_from_known_hosts_stops_at_the_next_refresh() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    let (plain, userpp) = (key(&lab, "id_ed25519"), key(&lab, "userpp"));
+    lab.authorize('a', &[&public(&plain), &public(&userpp)]);
+    let kh = std::fs::read_to_string(known_hosts(&lab)).unwrap();
+    std::fs::write(known_hosts(&lab), format!("{kh}{}", other_line(&lab))).unwrap();
+    let r = refresh(&cfg, &[]);
+    unlock(&cfg, &userpp, lab.pass.expose()).unwrap();
+    let said = login(&lab, &r.socket, "permitted");
+    assert!(said.contains("AUTH-OK"), "{said}");
+
+    std::fs::write(known_hosts(&lab), other_line(&lab)).unwrap();
+    let r = refresh(&cfg, &[]);
+    let said = login(&lab, &r.socket, "permitted");
+    assert!(!said.contains("AUTH-OK"), "{said}");
+    assert!(said.contains("Permission denied (publickey)"), "{said}");
+    assert_eq!(r.locked, std::slice::from_ref(&userpp));
+    let agent_sock = running(&lab).agent;
+    assert!(!holds(&agent_sock, &public(&userpp)));
+    // The plain key keeps the host it still has.
+    assert!(holds(&agent_sock, &public(&plain)));
+    assert!(!jail(&lab, "known_hosts").contains("permitted.example"));
+}
+
+// S-75
+#[test]
+fn an_unlock_after_the_agent_restarted_loads_nothing() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    let userpp = key(&lab, "userpp");
+    refresh(&cfg, &[]);
+    let old = running(&lab);
+    assert!(agent::stop(&lab.dir));
+    assert!(unlock(&cfg, &userpp, lab.pass.expose()).is_err());
+    // No agent was started for it, and the old one (ending) never got the key.
+    assert_eq!(agent::running(&lab.dir), None);
+    assert!(!holds(&old.agent, &public(&userpp)));
+
+    // Nor into the next agent, before a refresh lists its keys: the box was another start's.
+    let new = start(&lab);
+    assert!(unlock(&cfg, &userpp, lab.pass.expose()).is_err());
+    assert!(held(&new).is_empty(), "{:?}", held(&new));
+    let r = refresh(&cfg, &[]);
+    assert_ne!(r.start_ms, old.start_ms);
+    assert_eq!(r.locked, std::slice::from_ref(&userpp));
+    assert!(!holds(&running(&lab).agent, &public(&userpp)));
+}
+
+// S-75: a new agent holds nothing: the next refresh loads a plain key again, and a passphrase
+// key is locked until it is unlocked for this start.
+#[test]
+fn a_new_start_of_the_agent_begins_with_every_key_out() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    let (plain, userpp) = (key(&lab, "id_ed25519"), key(&lab, "userpp"));
+    lab.authorize('a', &[&public(&plain)]);
+    refresh(&cfg, &[]);
+    unlock(&cfg, &userpp, lab.pass.expose()).unwrap();
+    assert!(agent::stop(&lab.dir));
+    let r = refresh(&cfg, &[]);
+    assert_eq!(r.locked, std::slice::from_ref(&userpp));
+    let said = login(&lab, &r.socket, "permitted");
+    assert!(said.contains("AUTH-OK"), "{said}");
+    let st = ssh::status(&cfg);
+    assert!(
+        st.keys.contains(&(userpp, KeyState::Locked, 1)),
+        "{:?}",
+        st.keys
+    );
+}
+
+// S-75
+#[test]
+fn named_destinations_are_candidates() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    let host_key = other_line(&lab);
+    let host_key = host_key.split_once(' ').unwrap().1;
+    std::fs::write(known_hosts(&lab), format!("extra.example {host_key}")).unwrap();
+    let out = Command::new(find_in_trusted("ssh-keygen").unwrap())
+        .env_clear()
+        .arg("-H")
+        .arg("-f")
+        .arg(known_hosts(&lab))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let r = refresh(&cfg, &[]);
+    assert_eq!(jail(&lab, "known_hosts"), "");
+    assert!(r.locked.is_empty(), "{:?}", r.locked);
+
+    refresh(&cfg, &["extra.example", "a;b"]);
+    let kh = jail(&lab, "known_hosts");
+    assert_eq!(kh.lines().count(), 1, "{kh}");
+    assert!(kh.starts_with("|1|"), "{kh}");
+    assert_eq!(
+        std::fs::read_to_string(&cfg.named).unwrap(),
+        "extra.example\n"
+    );
+    let plain = key(&lab, "id_ed25519");
+    assert!(holds(&running(&lab).agent, &public(&plain)));
+    let st = ssh::status(&cfg);
+    assert!(
+        st.keys.contains(&(plain, KeyState::Loaded, 1)),
+        "{:?}",
+        st.keys
+    );
+}
+
+// S-75
+#[test]
+fn destinations_drop_what_is_not_a_host_name() {
+    assert_eq!(
+        ssh::destinations("git clone git@github.com:o/r.git"),
+        ["github.com"]
+    );
+    let d = ssh::destinations("ssh -p 2201 h.example uptime");
+    for h in ["h.example", "[h.example]:2201"] {
+        assert!(d.contains(&h.to_owned()), "{d:?}");
+    }
+    assert_eq!(ssh::destinations("ssh '-oProxyCommand=x' h"), ["h"]);
+    assert!(ssh::destinations("scp f 'a;b':x").is_empty());
+    // Host-shaped words only: a subcommand, a local file or a remote command is no host.
+    assert_eq!(
+        ssh::destinations("cd proj && git push ssh://git@forge.example:2222/o/r.git main"),
+        ["[forge.example]:2222", "forge.example"]
+    );
+    assert_eq!(
+        ssh::destinations("scp -P 2202 f.txt me@s.example:/tmp/"),
+        ["[s.example]:2202", "s.example"]
+    );
+    assert_eq!(
+        ssh::destinations("rsync -av proj/ r.example:/srv/proj"),
+        ["r.example"]
+    );
+    assert_eq!(ssh::destinations("sftp -i k user@f.example"), ["f.example"]);
+    for bad in [
+        "ssh -oProxyCommand=x a>b",
+        "ssh '$(x)'",
+        "ssh -- -oProxyCommand=x",
+        "git clone 'x y':r",
+        "ssh %h",
+    ] {
+        assert!(ssh::destinations(bad).is_empty(), "{bad}");
+    }
+}
+
+// S-75
+#[test]
+fn no_ssh_folder_means_no_hosts_and_no_error() {
+    let Some(lab) = lab() else { return };
+    let mut cfg = person(&lab);
+    cfg.home = lab.root.join("bare");
+    std::fs::create_dir(&cfg.home).unwrap();
+    let r = refresh(&cfg, &[]);
+    assert_eq!(jail(&lab, "known_hosts"), "");
+    assert!(r.locked.is_empty() && r.waiting.is_empty(), "{r:?}");
+    assert!(held(&running(&lab)).is_empty());
+    assert!(ssh::status(&cfg).keys.is_empty());
+}
+
+// S-75
+#[test]
+fn reload_asks_each_passphrase_and_rebinds() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    let (plain, userpp) = (key(&lab, "id_ed25519"), key(&lab, "userpp"));
+    let (asked, lines) = reload(&cfg, Some(lab.pass.expose()));
+    assert_eq!(asked, std::slice::from_ref(&userpp));
+    let b = running(&lab);
+    assert_eq!(held(&b).len(), 2, "{lines:?}");
+    assert!(holds(&b.agent, &public(&plain)) && holds(&b.agent, &public(&userpp)));
+    assert_eq!(lines.len(), 2, "{lines:?}");
+
+    let (asked, lines) = reload(&cfg, None);
+    assert_eq!(asked, std::slice::from_ref(&userpp));
+    assert!(holds(&b.agent, &public(&plain)));
+    assert!(!holds(&b.agent, &public(&userpp)));
+    let line = lines.iter().find(|l| l.contains("userpp")).unwrap();
+    assert!(line.contains("locked"), "{lines:?}");
+    assert_eq!(refresh(&cfg, &[]).locked, [userpp]);
+}
+
+// S-75
+#[test]
+fn status_names_each_key() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    assert!(!ssh::status(&cfg).running);
+    reload(&cfg, None);
+    let st = ssh::status(&cfg);
+    assert!(st.running);
+    assert_eq!(
+        st.keys,
+        [
+            (key(&lab, "id_ed25519"), KeyState::Loaded, 1),
+            (key(&lab, "userpp"), KeyState::Locked, 1)
+        ]
+    );
+    assert!(st.skipped.is_empty(), "{:?}", st.skipped);
+    assert!(st.openssh >= Some(agent::MIN_OPENSSH));
+}
+
+// S-75: what product code builds never lets this machine through: `SshCfg::new` with the lab's
+// config (`HostName 127.0.0.1` and a `HostKeyAlias`) permits nothing.
+#[test]
+fn the_product_config_permits_nothing_on_this_machine() {
+    let Some(lab) = lab() else { return };
+    let state = lab.root.join("state");
+    let made = SshCfg::new(lab.dir.clone(), &state, PathBuf::from(TOOLHOST)).unwrap();
+    assert!(made.test_lab_loopback_ports.is_empty());
+    assert_eq!(made.named, state.join("ssh-named"));
+    assert_eq!(made.own_keys, Path::new("/etc/ssh"));
+    assert_eq!(made.serve, serve(&lab.dir));
+    let cfg = SshCfg {
+        home: lab.home.clone(),
+        ..made
+    };
+    // The person's own config, as in the other tests; the seam is not taken from it.
+    person(&lab);
+    lab.authorize('a', &[&public(&key(&lab, "id_ed25519"))]);
+    let r = refresh(
+        &cfg,
+        &["permitted", &format!("[127.0.0.1]:{}", lab.a), "localhost"],
+    );
+    assert_eq!(jail(&lab, "known_hosts"), "");
+    assert!(held(&running(&lab)).is_empty());
+    assert!(!login(&lab, &r.socket, "permitted").contains("AUTH-OK"));
+}
+
+// S-75: the lab's seam lets its own loopback ports through the by-name check only: a port it does
+// not name stays out, and this machine's own host key is still banned by key.
+#[test]
+fn the_lab_seam_keeps_every_other_check() {
+    let Some(lab) = lab() else { return };
+    let mut cfg = person(&lab);
+    cfg.test_lab_loopback_ports = vec![lab.a];
+    let plain = key(&lab, "id_ed25519");
+    lab.authorize('a', &[&public(&plain)]);
+    lab.authorize('b', &[&public(&plain)]);
+    let kh = std::fs::read_to_string(known_hosts(&lab)).unwrap();
+    std::fs::write(known_hosts(&lab), format!("{kh}{}", other_line(&lab))).unwrap();
+    let r = refresh(&cfg, &[]);
+    let kh = jail(&lab, "known_hosts");
+    assert_eq!(kh.lines().count(), 1, "{kh}");
+    assert!(kh.starts_with("permitted.example "), "{kh}");
+    assert!(!login(&lab, &r.socket, "other").contains("AUTH-OK"));
+    assert!(login(&lab, &r.socket, "permitted").contains("AUTH-OK"));
+    assert!(r.jail.join("id_ed25519.pub").is_file());
+
+    // Server A's key becomes one of this machine's own: a new file in that folder, nothing else.
+    std::fs::copy(
+        lab.root.join("srv/host_a.pub"),
+        cfg.own_keys.join("ssh_host_ed25519_key.pub"),
+    )
+    .unwrap();
+    let r = refresh(&cfg, &[]);
+    assert_eq!(jail(&lab, "known_hosts"), "");
+    assert!(held(&running(&lab)).is_empty());
+    let said = login(&lab, &r.socket, "permitted");
+    assert!(said.contains("Permission denied (publickey)"), "{said}");
+    // A key no host uses any more leaves the jail's copy too.
+    assert!(!r.jail.join("id_ed25519.pub").exists());
+}
+
+// S-75: a file new in a folder the person's config includes (`Include <dir>/*`) is a change, as
+// an edit of a file named is.
+#[test]
+fn a_new_file_in_an_included_folder_is_seen() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    let conf = lab.home.join(".ssh/config");
+    let conf_d = lab.home.join(".ssh/conf.d");
+    std::fs::create_dir(&conf_d).unwrap();
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("Include {}/*\n\n{text}", conf_d.display())).unwrap();
+    let host_key = other_line(&lab);
+    let host_key = host_key.split_once(' ').unwrap().1;
+    let kh = std::fs::read_to_string(known_hosts(&lab)).unwrap();
+    std::fs::write(known_hosts(&lab), format!("{kh}extra.example {host_key}")).unwrap();
+    refresh(&cfg, &[]);
+    assert_eq!(jail(&lab, "known_hosts").lines().count(), 1);
+
+    std::fs::write(conf_d.join("extra"), "Host extra.example\n  User git\n").unwrap();
+    refresh(&cfg, &[]);
+    let kh = jail(&lab, "known_hosts");
+    assert_eq!(kh.lines().count(), 2, "{kh}");
+    assert!(kh.contains("extra.example "), "{kh}");
+}
+
+// S-75: a host the agent's `-h` would read as more than a host (`user@host` limits the user,
+// `a>b` permits forwarding from a to b) is refused before ssh-add runs: nothing is loaded.
+#[test]
+fn a_host_that_is_not_a_plain_name_never_reaches_ssh_add() {
+    let Some(lab) = lab() else { return };
+    let b = start(&lab);
+    let both = lab.root.join("both_known_hosts");
+    let kh = std::fs::read_to_string(known_hosts(&lab)).unwrap();
+    std::fs::write(&both, format!("{kh}{}", other_line(&lab))).unwrap();
+    let key = key(&lab, "id_ed25519");
+    for bad in [
+        "user@permitted.example",
+        "permitted.example>other.example",
+        "-oX",
+        "permitted.example other.example",
+    ] {
+        let hosts = vec!["permitted.example".to_owned(), bad.to_owned()];
+        assert!(agent::add(&b, &key, &hosts, &both, None).is_err(), "{bad}");
+        assert!(held(&b).is_empty(), "{bad}: {:?}", held(&b));
+    }
+}
+
+// S-75: the person-side config reads the passwd home, as `ssh -G` does, not `$HOME`.
+#[test]
+fn the_person_side_home_is_the_passwd_home() {
+    if hosts::passwd_ssh_dir().is_none() {
+        assert!(
+            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+            "CLIO_REQUIRE_JAIL is set and ssh is not in the system folders"
+        );
+        eprintln!("SKIPPED (no ssh in the system folders)");
+        return;
+    }
+    let other = tempfile::tempdir().unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "passwd_home_seen_with_another_home", "--ignored"])
+        .env("HOME", other.path())
+        .env_remove("SSH_AUTH_SOCK")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+}
+
+#[test]
+#[ignore = "run by the_person_side_home_is_the_passwd_home, with another HOME"]
+fn passwd_home_seen_with_another_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = SshCfg::new(dir.path().join("ssh"), dir.path(), PathBuf::from(TOOLHOST)).unwrap();
+    assert_eq!(Some(cfg.home.join(".ssh")), hosts::passwd_ssh_dir());
+    assert_ne!(
+        Some(cfg.home.as_os_str()),
+        std::env::var_os("HOME").as_deref()
+    );
 }

@@ -296,7 +296,11 @@ fn plain(w: &[String]) -> Vec<&str> {
 
 /// This machine, as a host may name it: going there runs the command outside the jail.
 pub(crate) fn is_self(host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
+    // `[name]:port`, as known_hosts and `ssh-add -h` write a host on another port.
+    let host = match host.strip_prefix('[').and_then(|r| r.split_once("]:")) {
+        Some((name, _)) => name,
+        None => host.trim_start_matches('[').trim_end_matches(']'),
+    };
     // A trailing dot names the same host.
     let host = host.strip_suffix('.').unwrap_or(host);
     let name = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
@@ -1265,5 +1269,33 @@ mod tests {
             "error: failed to push some refs"
         ));
         assert!(!HINT.contains('\n'));
+    }
+
+    // S-75: this machine is this machine with a port too (`[name]:port`, as known_hosts and
+    // `ssh-add -h` write it).
+    #[test]
+    fn this_machine_is_itself_in_brackets_with_a_port() {
+        for h in [
+            "[localhost]:2201",
+            "[localhost.]:22",
+            "[foo.localhost]:22",
+            "[ip6-localhost]:2222",
+            "[127.0.0.1]:2201",
+            "[127.0.0.2]:22",
+            "[::1]:2222",
+            "[0.0.0.0]:22",
+            "[localhost]",
+            "[::1]",
+        ] {
+            assert!(is_self(h), "{h}");
+        }
+        for h in [
+            "[a.example]:22",
+            "[a.example]",
+            "a.example",
+            "[localhost.example]:22",
+        ] {
+            assert!(!is_self(h), "{h}");
+        }
     }
 }

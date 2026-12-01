@@ -226,10 +226,16 @@ impl Lab {
 
     /// `ssh()` with `first` before its own options: ssh keeps the first value it is given.
     pub fn ssh_with(&self, first: &[&str]) -> Command {
+        self.ssh_using(&self.home.join(".ssh/config"), first)
+    }
+
+    /// `ssh_with` reading `config` instead of the person's: one with no `IdentityFile ~/…`, which
+    /// this client would read in the real home.
+    pub fn ssh_using(&self, config: &Path, first: &[&str]) -> Command {
         let mut c = command(find_in_trusted("ssh").unwrap());
         c.args(first)
             .arg("-F")
-            .arg(self.home.join(".ssh/config"))
+            .arg(config)
             .arg(format!(
                 "-oUserKnownHostsFile={}",
                 self.home.join(".ssh/known_hosts").display()

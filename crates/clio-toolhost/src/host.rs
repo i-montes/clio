@@ -770,6 +770,8 @@ mod tests {
             sockets: false,
             shows: walls.read_only,
             login: walls.login,
+            env: vec![],
+            binds: vec![],
         };
         let (_, a) = jail.args(&job).unwrap();
         let dir = Path::new("/etc/ssh/ssh_config.d").canonicalize().ok();

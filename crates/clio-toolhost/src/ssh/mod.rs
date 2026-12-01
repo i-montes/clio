@@ -1,6 +1,582 @@
 //! SSH through an agent of Clio's own: the person's keys stay outside every jail, each limited
 //! to the hosts the person accepted, and a jail reaches them only through the filter.
+//!
+//! This part keeps the agent in step with the person's `known_hosts`. At a line that is nothing
+//! but an ssh client or git, the tool host calls `refresh`: the broker starts if needed, and when
+//! a file the last build read changed (or the agent started again), the host list is built again
+//! under `<dir>/lock`, the jail's files are written, and each key is brought in line. No timer.
 
 pub mod agent;
 pub mod filter;
 pub mod hosts;
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use clio_vault::SecretValue;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::locks::try_lock;
+
+/// The tool of a waiting `secret` item that asks a key's passphrase.
+pub const UNLOCK_TOOL: &str = "ssh_unlock";
+
+/// The most destinations kept in `named` (the newest).
+const MAX_NAMED: usize = 256;
+
+#[derive(Debug, Clone)]
+pub struct SshCfg {
+    /// The broker's folder (`<runtime>/ssh`).
+    pub dir: PathBuf,
+    /// The destinations lines have named, one per line, oldest first.
+    pub named: PathBuf,
+    /// The passwd home: where `ssh -G` resolves `~/` and a relative `Include`.
+    pub home: PathBuf,
+    /// This machine's own host keys (`ssh_host_*_key.pub`).
+    pub own_keys: PathBuf,
+    /// The broker's command line.
+    pub serve: Vec<OsString>,
+    /// FOR THE SSH LAB'S TESTS ONLY, never a product setting: the ports of the lab's own
+    /// throwaway `sshd` on `127.0.0.1`, which are let through the by-name check for this machine
+    /// (every other check still runs on them). The lab cannot run its servers anywhere but on
+    /// loopback. `new`, the only constructor product code uses, leaves it empty, and nothing
+    /// outside code (no variable, file or flag) sets it.
+    pub test_lab_loopback_ports: Vec<u16>,
+}
+
+impl SshCfg {
+    /// named = `state/ssh-named`, home = the passwd home (`None` when `ssh` cannot say it),
+    /// own_keys = `/etc/ssh`, serve = `[exe, "ssh", "serve", dir]`.
+    pub fn new(dir: PathBuf, state: &Path, exe: PathBuf) -> Option<Self> {
+        let home = hosts::passwd_ssh_dir()?.parent()?.to_owned();
+        Some(Self {
+            named: state.join("ssh-named"),
+            home,
+            own_keys: PathBuf::from("/etc/ssh"),
+            serve: vec![exe.into(), "ssh".into(), "serve".into(), dir.clone().into()],
+            dir,
+            test_lab_loopback_ports: Vec::new(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ready {
+    /// The filter socket.
+    pub socket: PathBuf,
+    /// `<dir>/jail`.
+    pub jail: PathBuf,
+    /// `<passwd home>/.ssh`, when it exists.
+    pub mount: Option<PathBuf>,
+    /// Keys with a passphrase not loaded this start.
+    pub locked: Vec<PathBuf>,
+    /// Loaded keys whose new hosts wait for the next start.
+    pub waiting: Vec<PathBuf>,
+    pub start_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyState {
+    Loaded,
+    Locked,
+    Waiting,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Status {
+    pub running: bool,
+    pub keys: Vec<(PathBuf, KeyState, usize)>,
+    pub skipped: Vec<PathBuf>,
+    pub openssh: Option<(u32, u32)>,
+}
+
+/// `keys.json`: what the last build found, and what the agent of `start_ms` holds.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct State {
+    start_ms: i64,
+    stamp: String,
+    read: Vec<PathBuf>,
+    keys: BTreeMap<PathBuf, KeyRec>,
+    #[serde(default)]
+    skipped: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct KeyRec {
+    public: PathBuf,
+    hosts: Vec<String>,
+    passphrase: bool,
+    /// The hosts the agent holds it for.
+    loaded: Vec<String>,
+}
+
+impl KeyRec {
+    fn state(&self) -> KeyState {
+        if self.loaded.is_empty() {
+            KeyState::Locked
+        } else if self.hosts.iter().all(|h| self.loaded.contains(h)) {
+            KeyState::Loaded
+        } else {
+            KeyState::Waiting
+        }
+    }
+}
+
+fn keys_file(dir: &Path) -> PathBuf {
+    dir.join("keys.json")
+}
+
+fn jail_dir(dir: &Path) -> PathBuf {
+    dir.join("jail")
+}
+
+fn load(dir: &Path) -> Option<State> {
+    serde_json::from_slice(&fs::read(keys_file(dir)).ok()?).ok()
+}
+
+/// Under `<dir>/lock`.
+fn lock(dir: &Path) -> Result<fs::File, String> {
+    let f = agent::open_lock(dir)?;
+    if try_lock(&f, false, agent::LOCK_PATIENCE) {
+        Ok(f)
+    } else {
+        Err(format!("{}: held by another", dir.join("lock").display()))
+    }
+}
+
+/// `text` written to `<path>.new` (0600), then renamed over `path`.
+fn put(path: &Path, text: &[u8]) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".new");
+    let tmp = PathBuf::from(tmp);
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(text))
+        .and_then(|()| fs::rename(&tmp, path))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn save(dir: &Path, s: &State) -> Result<(), String> {
+    put(
+        &keys_file(dir),
+        &serde_json::to_vec(s).map_err(|e| e.to_string())?,
+    )
+}
+
+/// What `paths` hold now: a file's text, a folder's names, a missing path as missing. A private
+/// key (`private`) counts by its size, times and inode, never its text.
+fn stamp(paths: &[PathBuf], private: &[&PathBuf]) -> String {
+    let mut h = Sha256::new();
+    for p in paths {
+        h.update(p.as_os_str().as_encoded_bytes());
+        h.update([0]);
+        match fs::metadata(p) {
+            Ok(m) if m.is_dir() => {
+                let mut names: Vec<OsString> = fs::read_dir(p)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.file_name())
+                    .collect();
+                names.sort();
+                h.update(b"d");
+                for n in names {
+                    h.update(n.as_encoded_bytes());
+                    h.update([0]);
+                }
+            }
+            Ok(m) if private.contains(&p) => h.update(format!(
+                "k{} {} {} {} {} {}",
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+                m.ino()
+            )),
+            Ok(_) => {
+                h.update(b"f");
+                h.update(fs::read(p).unwrap_or_default());
+            }
+            Err(_) => h.update(b"-"),
+        }
+        h.update([1]);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn stamp_of(s: &State) -> String {
+    let private: Vec<&PathBuf> = s.keys.keys().chain(&s.skipped).collect();
+    stamp(&s.read, &private)
+}
+
+/// `named` read (oldest first), with the valid ones of `now` it lacks added at the end; at most
+/// `MAX_NAMED`, the newest kept. Written only when it changed.
+fn remember(path: &Path, now: &[String]) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| hosts::valid_candidate(l))
+        .map(str::to_owned)
+        .collect();
+    let before = names.len();
+    for n in now {
+        if hosts::valid_candidate(n) && !names.contains(n) {
+            names.push(n.clone());
+        }
+    }
+    if names.len() != before {
+        names.drain(..names.len().saturating_sub(MAX_NAMED));
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let text: String = names.iter().map(|n| format!("{n}\n")).collect();
+        put(path, text.as_bytes())?;
+    }
+    Ok(names)
+}
+
+fn ready(cfg: &SshCfg, s: &State) -> Ready {
+    let pass = |want: KeyState| -> Vec<PathBuf> {
+        s.keys
+            .iter()
+            .filter(|(_, r)| r.passphrase && r.state() == want)
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    Ready {
+        socket: agent::filter_socket(&cfg.dir),
+        jail: jail_dir(&cfg.dir),
+        mount: hosts::passwd_ssh_dir().filter(|p| p.is_dir()),
+        locked: pass(KeyState::Locked),
+        waiting: pass(KeyState::Waiting),
+        start_ms: s.start_ms,
+    }
+}
+
+/// Adds `named_now` (valid ones) to `named`; starts the broker if needed; when a file the last
+/// build read (or the broker's start) changed, rebuilds under `<dir>/lock`: writes `jail/`
+/// (each file to `.new` then renamed; stale `.pub` removed), and brings each key in line.
+pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
+    let b = agent::start(&cfg.dir, &cfg.serve)?;
+    let _lock = lock(&cfg.dir)?;
+    let named = remember(&cfg.named, named_now)?;
+    let mut s = load(&cfg.dir).unwrap_or_default();
+    if s.start_ms == b.start_ms && !s.stamp.is_empty() && stamp_of(&s) == s.stamp {
+        return Ok(ready(cfg, &s));
+    }
+    if s.start_ms != b.start_ms {
+        // A new agent holds nothing.
+        for r in s.keys.values_mut() {
+            r.loaded.clear();
+        }
+        s.start_ms = b.start_ms;
+    }
+
+    let list = hosts::build_within(
+        &cfg.home,
+        &named,
+        &cfg.own_keys,
+        hosts::DEADLINE,
+        &cfg.test_lab_loopback_ports,
+    );
+    let jail = jail_dir(&cfg.dir);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&jail)
+        .or_else(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => Ok(()),
+            _ => Err(e),
+        })
+        .map_err(|e| format!("{}: {e}", jail.display()))?;
+    put(&jail.join("known_hosts"), list.known_hosts.as_bytes())?;
+    put(&jail.join("config"), list.config.as_bytes())?;
+    let mut pubs = Vec::new();
+    for k in &list.keys {
+        let name = k.public.file_name().unwrap_or_default().to_owned();
+        let text = fs::read(&k.public).map_err(|e| format!("{}: {e}", k.public.display()))?;
+        put(&jail.join(&name), &text)?;
+        pubs.push(name);
+    }
+    for e in fs::read_dir(&jail).into_iter().flatten().flatten() {
+        let n = e.file_name();
+        if n.to_string_lossy().ends_with(".pub") && !pubs.contains(&n) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+
+    // Each key in line with its hosts.
+    let mut old = std::mem::take(&mut s.keys);
+    let mut keys = BTreeMap::new();
+    for k in &list.keys {
+        let loaded = old.remove(&k.private).map(|r| r.loaded).unwrap_or_default();
+        let mut hosts = k.hosts.clone();
+        hosts.sort();
+        let r = KeyRec {
+            public: k.public.clone(),
+            hosts,
+            passphrase: agent::has_passphrase(&k.private),
+            loaded,
+        };
+        keys.insert(k.private.clone(), r);
+    }
+    // Keys gone from the list, and passphrase keys with a host gone, leave the agent.
+    let gone: Vec<KeyRec> = old.into_values().filter(|r| !r.loaded.is_empty()).collect();
+    let mut failed = false;
+    for r in &gone {
+        failed |= agent::remove(&b, &r.public).is_err();
+    }
+    for r in keys.values_mut() {
+        // A host the person removed stops now: out of the agent, asked again when next needed.
+        if r.passphrase && r.loaded.iter().any(|h| !r.hosts.contains(h)) {
+            failed |= agent::remove(&b, &r.public).is_err();
+            r.loaded.clear();
+        }
+    }
+    if failed {
+        // A key the agent may still hold for a host no longer the person's: every key out.
+        agent::remove_all(&b)?;
+        for r in keys.values_mut() {
+            r.loaded.clear();
+        }
+    }
+    let kh = jail.join("known_hosts");
+    let (mut complete, mut wiped) = (true, false);
+    for (private, r) in &mut keys {
+        if !r.passphrase && r.loaded != r.hosts {
+            r.loaded.clear();
+            if agent::add(&b, private, &r.hosts, &kh, None).is_ok() {
+                r.loaded = r.hosts.clone();
+            } else {
+                complete = false;
+                // Not held with hosts it should no longer have.
+                if agent::remove(&b, &r.public).is_err() {
+                    agent::remove_all(&b)?;
+                    wiped = true;
+                }
+            }
+        }
+    }
+    if wiped {
+        for r in keys.values_mut() {
+            r.loaded.clear();
+        }
+    }
+
+    s.keys = keys;
+    s.skipped = list.skipped;
+    s.read = list.read;
+    s.read.push(cfg.named.clone());
+    // After a failure, no stamp: the next line builds again.
+    s.stamp = if complete {
+        stamp_of(&s)
+    } else {
+        String::new()
+    };
+    save(&cfg.dir, &s)?;
+    Ok(ready(cfg, &s))
+}
+
+/// The broker of `cfg` and its state, when the state is that broker's.
+fn live(cfg: &SshCfg) -> Result<(agent::Broker, State), String> {
+    let b = agent::running(&cfg.dir).ok_or("Clio's ssh agent is not running")?;
+    let s = load(&cfg.dir)
+        .filter(|s| s.start_ms == b.start_ms)
+        .ok_or("Clio's ssh agent started again since its keys were listed")?;
+    Ok((b, s))
+}
+
+pub fn unlock(cfg: &SshCfg, key: &Path, pass: &SecretValue, askpass: &Path) -> Result<(), String> {
+    let _lock = lock(&cfg.dir)?;
+    let (b, mut s) = live(cfg)?;
+    let r = s
+        .keys
+        .get_mut(key)
+        .filter(|r| r.passphrase && !r.hosts.is_empty())
+        .ok_or_else(|| format!("{}: not a locked key of Clio's agent", key.display()))?;
+    let kh = jail_dir(&cfg.dir).join("known_hosts");
+    agent::add(&b, key, &r.hosts, &kh, Some((askpass, pass)))?;
+    r.loaded = r.hosts.clone();
+    save(&cfg.dir, &s)
+}
+
+/// Every key out, then every key in again; `ask` gives a passphrase (`None`: left locked). The
+/// passphrases are asked before the agent's lock is taken, so a slow answer stops no other line.
+pub fn reload(
+    cfg: &SshCfg,
+    ask: &mut dyn FnMut(&Path) -> Option<SecretValue>,
+    askpass: &Path,
+) -> Result<Vec<String>, String> {
+    refresh(cfg, &[])?;
+    let listed = load(&cfg.dir).unwrap_or_default();
+    let mut answers: BTreeMap<PathBuf, Option<SecretValue>> = BTreeMap::new();
+    for (k, r) in &listed.keys {
+        if r.passphrase {
+            answers.insert(k.clone(), ask(k));
+        }
+    }
+    let _lock = lock(&cfg.dir)?;
+    let (b, mut s) = live(cfg)?;
+    agent::remove_all(&b)?;
+    let kh = jail_dir(&cfg.dir).join("known_hosts");
+    let mut lines = Vec::new();
+    for (k, r) in &mut s.keys {
+        r.loaded.clear();
+        let name = k.file_name().unwrap_or_default().to_string_lossy();
+        let pass = match (r.passphrase, answers.get(k)) {
+            (false, _) => None,
+            (true, Some(Some(p))) => Some((askpass, p)),
+            (true, _) => {
+                lines.push(format!("{name}: left locked (no passphrase given)"));
+                continue;
+            }
+        };
+        match agent::add(&b, k, &r.hosts, &kh, pass) {
+            Ok(()) => {
+                r.loaded = r.hosts.clone();
+                lines.push(format!("{name}: loaded for {} host(s)", r.hosts.len()));
+            }
+            Err(_) if pass.is_some() => {
+                lines.push(format!(
+                    "{name}: the passphrase did not unlock it, it stays locked"
+                ));
+            }
+            Err(e) => lines.push(format!("{name}: not loaded: {e}")),
+        }
+    }
+    save(&cfg.dir, &s)?;
+    Ok(lines)
+}
+
+pub fn status(cfg: &SshCfg) -> Status {
+    let b = agent::running(&cfg.dir);
+    let s = load(&cfg.dir).unwrap_or_default();
+    let live = b.as_ref().is_some_and(|b| b.start_ms == s.start_ms);
+    Status {
+        running: b.is_some(),
+        keys: s
+            .keys
+            .iter()
+            .map(|(k, r)| {
+                let st = if live { r.state() } else { KeyState::Locked };
+                (k.clone(), st, r.hosts.len())
+            })
+            .collect(),
+        skipped: s.skipped,
+        openssh: agent::openssh_version(),
+    }
+}
+
+/// ssh's options that take a value (`-p 22`, `-p22`).
+const SSH_VALUES: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+const SCP_VALUES: &str = "cDFiJloPSX";
+const SFTP_VALUES: &str = "BbcDFiJloPRSsX";
+
+/// The destinations a pure ssh/git line names: each word after the program that is not an
+/// option, `ssh://`/`user@`/`:path` taken off; with `-p N` (ssh) or `-P N` (scp, sftp) also
+/// `[host]:N`. Only `valid_candidate` ones. ssh, ssh-copy-id and sftp name one destination,
+/// their first such word; scp, rsync and git only words shaped as a host (`host:path`, a URL).
+pub fn destinations(command: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for w in crate::ask::split(command) {
+        let Some((program, args)) = w.split_first() else {
+            continue;
+        };
+        let (values, port_flag, first_only) = match program.as_str() {
+            "ssh" | "ssh-copy-id" => (SSH_VALUES, Some('p'), true),
+            "sftp" => (SFTP_VALUES, Some('P'), true),
+            "scp" => (SCP_VALUES, Some('P'), false),
+            "rsync" | "git" => ("", None, false),
+            _ => continue,
+        };
+        let (words, port) = operands(args, values, port_flag);
+        let words = if first_only {
+            &words[..words.len().min(1)]
+        } else {
+            &words[..]
+        };
+        for w in words {
+            let Some((host, url_port)) = host_of(w, first_only) else {
+                continue;
+            };
+            if !hosts::valid_candidate(host) {
+                continue;
+            }
+            out.push(host.to_owned());
+            for p in [url_port, port.clone()].into_iter().flatten() {
+                let h = format!("[{host}]:{p}");
+                if hosts::valid_candidate(&h) {
+                    out.push(h);
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The words that are not options or their values, and the port option's value.
+fn operands<'a>(
+    args: &'a [String],
+    values: &str,
+    port_flag: Option<char>,
+) -> (Vec<&'a str>, Option<String>) {
+    let (mut ops, mut port, mut only_ops) = (Vec::new(), None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if only_ops || !a.starts_with('-') || a == "-" {
+            ops.push(a.as_str());
+        } else if a == "--" {
+            only_ops = true;
+        } else if !a.starts_with("--") {
+            for (i, c) in a.char_indices().skip(1) {
+                if values.contains(c) {
+                    let rest = &a[i + c.len_utf8()..];
+                    let v = if rest.is_empty() {
+                        it.next().cloned()
+                    } else {
+                        Some(rest.to_owned())
+                    };
+                    if Some(c) == port_flag {
+                        port = v;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    (ops, port)
+}
+
+fn without_user(s: &str) -> &str {
+    s.rsplit_once('@').map_or(s, |(_, h)| h)
+}
+
+/// The host a word names, and a URL's port: `ssh://[user@]host[:port]/…` (also `sftp://`,
+/// `scp://`), `[user@]host:path`, or (`bare`) `[user@]host`.
+fn host_of(word: &str, bare: bool) -> Option<(&str, Option<String>)> {
+    for scheme in ["ssh://", "sftp://", "scp://"] {
+        if let Some(rest) = word.strip_prefix(scheme) {
+            let authority = without_user(rest.split('/').next().unwrap_or(rest));
+            return Some(match authority.split_once(':') {
+                Some((h, p)) => (h, Some(p.to_owned())),
+                None => (authority, None),
+            });
+        }
+    }
+    match word.split_once(':') {
+        Some((before, _)) if !before.contains('/') => Some((without_user(before), None)),
+        Some(_) => None,
+        None => bare.then(|| (without_user(word), None)),
+    }
+}
