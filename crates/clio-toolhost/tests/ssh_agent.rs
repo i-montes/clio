@@ -492,6 +492,7 @@ fn person(lab: &Lab) -> SshCfg {
         serve: serve(&lab.dir),
         jail: lab_jail(),
         control: vec![lab.dir.clone()],
+        budget: Duration::from_secs(300),
         test_lab_loopback_ports: vec![lab.a, lab.b],
         test_after_build: None,
     }
@@ -869,6 +870,8 @@ fn the_product_config_never_permits_a_name_of_this_machine() {
     assert_eq!(made.own_keys, Path::new("/etc/ssh"));
     assert_eq!(made.serve, serve(&lab.dir));
     assert!(made.jail.is_none());
+    // The bound product code always has.
+    assert_eq!(made.budget, Duration::from_secs(15));
     assert_eq!(made.control, [lab.dir.clone(), state.clone()]);
     let cfg = SshCfg {
         home: lab.home.clone(),

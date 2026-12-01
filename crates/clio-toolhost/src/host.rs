@@ -268,6 +268,10 @@ impl Host {
             if fs::symlink_metadata(&dot).is_err() {
                 let _ = fs::DirBuilder::new().mode(0o700).create(&dot);
             }
+            // Where it really is, seen before any command runs (a refusal stands for every
+            // line, `ssh::check_home`); and no copy left by a build cut short.
+            let _ = crate::ssh::check_home(s);
+            let _ = fs::remove_dir_all(s.dir.join("read"));
             s.jail = jail.as_ref().ok().cloned();
             s.control.clone_from(&cfg.control);
         }
@@ -969,6 +973,7 @@ mod tests {
                 serve: vec!["/nonexistent".into()],
                 jail: None,
                 control: vec![],
+                budget: crate::ssh::hosts::BUDGET,
                 test_lab_loopback_ports: vec![],
                 test_after_build: None,
             }),
@@ -991,7 +996,7 @@ mod tests {
                 assert!(walls.hidden.contains(d), "{line}: {}", d.display());
             }
         }
-        assert!(!dir.exists(), "something started");
+        assert!(!dir.join("broker.json").exists(), "something started");
         // As bwrap is told: each `.ssh` an empty mask, nothing bound over it, no agent variable.
         let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
             eprintln!("SKIPPED (no bwrap here, its arguments were not checked)");

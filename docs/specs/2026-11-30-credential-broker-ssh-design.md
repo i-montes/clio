@@ -129,22 +129,38 @@ themselves and accepted it. Clio never adds to that file, and no jailed command 
   (the launcher's read-only job): no network, no write, `/run` and Clio's folders and every
   credential row hidden; under bwrap no Unix socket either (a seccomp filter), while under the
   systemd launcher a socket outside `/run` and `/tmp` can still be opened (that path was not run
-  where this was built). Its `~/.ssh` is a copy Clio makes: the config, the files it includes
-  from inside `~/.ssh`, `known_hosts{,2}` and the `*.pub` files that hold a public key; nothing
-  else exists there. No jail, no list. The permitted keys come only from
+  where this was built). Its `~/.ssh` is a copy Clio makes, removed as soon as that jail has run:
+  the config, the files it includes from inside `~/.ssh` through includes that never left
+  `~/.ssh` (a file outside it is any command's to write, so nothing it names is copied), the
+  `known_hosts{,2}` that really lie in `~/.ssh`, and the `*.pub` files that hold a public key;
+  never a file that looks like a private key (a private-key header anywhere, a `.pub` beside it,
+  a name the config gives as an `IdentityFile` or ssh's default names), whatever named it.
+  Nothing else exists there. An `Include` is followed only in the forms Clio reads exactly as
+  ssh does (plain words, `=`, a `#` comment, `~/`, a path relative to `~/.ssh`, `*` and `?` in the
+  last part); a quote, an escape, `%` or `${}` expansion, `[...]` or a pattern earlier in the
+  path is not followed. No jail, no list. The permitted keys come only from
   `~/.ssh/known_hosts{,2}`, never from a `UserKnownHostsFile` the config names. Each file is read
   as a plain file of at most 1 MiB (a FIFO, a device or a larger file is refused), and a build has
-  15 s: past them it permits nothing, takes every key out and is read again at the next line.
+  15 s: past them it permits nothing and takes every key out, and that stands (later lines fail at
+  once, the reason in `clio doctor`) until a file it read changes or the person runs `clio ssh
+  reload`. An included folder of more than 1000 entries permits nothing.
   Costs: a person's `Match exec` that needs the network, a write or (under bwrap) a socket
   evaluates as it does in that jail (usually false), so a block it guards is not applied when
   Clio builds the list and its hosts may be left out; an `Include` whose pattern Clio does not
   follow (a pattern before the last part of the path, or `[...]`) is absent there, so its hosts
   are left out; a config or known_hosts over 1 MiB permits nothing; under bwrap a config that
   includes the whole `/etc/ssh/ssh_config` is refused by ssh (root's file shows as nobody's) and
-  permits nothing. The person's own `ssh` is unaffected.
+  permits nothing; a person whose file outside `~/.ssh` includes one back inside it, or whose
+  `Include` uses a form Clio does not follow, has those hosts left out; on a machine where an
+  honest build once took longer than 15 s, ssh through Clio stays off until a file changes or
+  the person reloads. The person's own `ssh` is unaffected.
 - With Clio's agent set up, `~/.ssh` is hidden from every command; Clio creates it empty (0700)
   where it does not exist, so no command can create one for a build to read. Cost: a machine with
-  no `~/.ssh` gets an empty one.
+  no `~/.ssh` gets an empty one. A `~/.ssh` that is a link to a folder works; Clio notes where it
+  leads when it first sees it, and a link that leads nowhere, to a file, or since then elsewhere
+  (a command can replace a link in the home) permits nothing until the person runs `clio ssh
+  reload`. Left: that note lives in the runtime folder, so after a restart of the machine the
+  first look trusts where the link then leads.
 - A host that is not in the list: the command fails as ssh fails for an unknown key, and the model
   is told in fixed words that the person accepts a new host by connecting to it once themselves.
 - **`~/.ssh` is the person's alone.** A command that names it is refused with fixed words (its

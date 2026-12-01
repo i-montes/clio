@@ -63,6 +63,10 @@ pub struct SshCfg {
     /// Clio's own folders, hidden in that jail (the tool host's `control`; `new`: this folder and
     /// `state`).
     pub control: Vec<PathBuf>,
+    /// How long a refresh may take from its lock (`new`: `hosts::BUDGET`, 15 s); past it nothing
+    /// is permitted until a file it read changes or the person reloads. Product code never sets
+    /// another; the lab's tests give a generous one, or a small one to show the bound.
+    pub budget: std::time::Duration,
     /// FOR THE SSH LAB'S TESTS ONLY, never a product setting: the ports of the lab's own
     /// throwaway `sshd` on `127.0.0.1`, which are let through the by-name check for this machine
     /// (every other check still runs on them). The lab cannot run its servers anywhere but on
@@ -88,6 +92,7 @@ impl SshCfg {
             serve: vec![exe.into(), "ssh".into(), "serve".into(), dir.clone().into()],
             jail: None,
             control: vec![dir.clone(), state.to_owned()],
+            budget: hosts::BUDGET,
             dir,
             test_lab_loopback_ports: Vec::new(),
             test_after_build: None,
@@ -218,15 +223,18 @@ fn stamp(paths: &[PathBuf], private: &[&PathBuf]) -> String {
         h.update(p.as_os_str().as_encoded_bytes());
         h.update([0]);
         match fs::metadata(p) {
+            // At most `MAX_LISTED` + 1 names (a larger folder is refused by the build), and the
+            // folder's own times, which change with any entry.
             Ok(m) if m.is_dir() => {
                 let mut names: Vec<OsString> = fs::read_dir(p)
                     .into_iter()
                     .flatten()
                     .flatten()
+                    .take(hosts::MAX_LISTED + 1)
                     .map(|e| e.file_name())
                     .collect();
                 names.sort();
-                h.update(b"d");
+                h.update(format!("d{} {} {}", m.mtime(), m.mtime_nsec(), m.ino()));
                 for n in names {
                     h.update(n.as_encoded_bytes());
                     h.update([0]);
@@ -313,6 +321,86 @@ fn ready(cfg: &SshCfg, s: &State) -> Ready {
     }
 }
 
+/// `<dir>/home-refused`: why `~/.ssh` was refused; it stands until the person reloads.
+fn refused_marker(cfg: &SshCfg) -> PathBuf {
+    cfg.dir.join("home-refused")
+}
+
+/// `<dir>/home-at`: where `~/.ssh` really was when Clio first saw it.
+fn home_record(cfg: &SshCfg) -> PathBuf {
+    cfg.dir.join("home-at")
+}
+
+/// `~/.ssh` (`cfg.home/.ssh`) is one Clio may read: missing (no hosts), a folder, or a link to a
+/// folder that is still where it was when first seen this start of the machine. A dangling link,
+/// a file, or a link that now leads elsewhere (a command can replace a link in the home) is
+/// refused, never created or followed, and the refusal stands (`home-refused`) until the person
+/// runs `clio ssh reload`. Called by the tool host at its start, and by every refresh.
+pub fn check_home(cfg: &SshCfg) -> Result<(), String> {
+    if let Ok(why) = fs::read_to_string(refused_marker(cfg)) {
+        return Err(why);
+    }
+    let dot = cfg.home.join(".ssh");
+    let refuse = |why: String| -> Result<(), String> {
+        let _ = fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&cfg.dir);
+        put(&refused_marker(cfg), why.as_bytes())?;
+        Err(why)
+    };
+    let real = match fs::symlink_metadata(&dot) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return refuse(format!("{}: {e}", dot.display())),
+        Ok(_) => match dot.canonicalize() {
+            Ok(r) if r.is_dir() => r,
+            _ => {
+                return refuse(format!(
+                    "{} is not a folder (a link that leads nowhere, or a file), so Clio's ssh agent permits no host until the person fixes it and runs clio ssh reload",
+                    dot.display()
+                ));
+            }
+        },
+    };
+    let at = real.as_os_str().as_encoded_bytes().to_vec();
+    match fs::read(home_record(cfg)) {
+        Ok(was) if was == at => Ok(()),
+        Ok(_) => refuse(format!(
+            "{} now leads to another folder than when Clio first read it, so Clio's ssh agent permits no host until the person runs clio ssh reload",
+            dot.display()
+        )),
+        Err(_) => {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&cfg.dir)
+                .map_err(|e| format!("{}: {e}", cfg.dir.display()))?;
+            put(&home_record(cfg), &at)
+        }
+    }
+}
+
+/// The person's reload: a refusal of `~/.ssh` and where it was, and the last build's stamp, are
+/// forgotten, so everything is read anew.
+fn forget(cfg: &SshCfg) -> Result<(), String> {
+    for f in [refused_marker(cfg), home_record(cfg)] {
+        match fs::remove_file(&f) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(format!("{}: {e}", f.display()));
+            }
+            _ => {}
+        }
+    }
+    if cfg.dir.join("lock").exists() {
+        let _lock = lock(&cfg.dir)?;
+        if let Some(mut s) = load(&cfg.dir) {
+            s.stamp.clear();
+            save(&cfg.dir, &s)?;
+        }
+    }
+    Ok(())
+}
+
 /// Adds `named_now` (valid ones) to `named`; starts the broker if needed; when a file the last
 /// build read (or the broker's start) changed, rebuilds under `<dir>/lock`: writes `jail/`
 /// (each file to `.new` then renamed; stale `.pub` removed), and brings each key in line.
@@ -321,10 +409,11 @@ fn ready(cfg: &SshCfg, s: &State) -> Ready {
 pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
     // The person's config is never read outside a jail: without one, nothing starts.
     let jail = cfg.jail.as_ref().ok_or(hosts::NO_JAIL)?;
+    check_home(cfg)?;
     let b = agent::start(&cfg.dir, &cfg.serve)?;
     let _lock = lock(&cfg.dir)?;
     // The whole build and the keys after it, from here.
-    let until = std::time::Instant::now() + hosts::BUDGET;
+    let until = std::time::Instant::now() + cfg.budget;
     let past = || std::time::Instant::now() >= until;
     let named = remember(&cfg.named, named_now)?;
     let mut s = load(&cfg.dir).unwrap_or_default();
@@ -358,8 +447,10 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
             test_lab_ports: &cfg.test_lab_loopback_ports,
         },
     );
-    // A list that permits nothing for a reason is built again at the next line.
-    let mut complete = list.problem.is_none();
+    // A list that permits nothing for a reason is built again at the next line; one that took too
+    // long is not (each line would wait the whole budget again): it is stamped, and its reason
+    // stands until a file it read changes or the person reloads.
+    let mut complete = list.problem.is_none() || list.problem.as_deref() == Some(hosts::TOO_LONG);
     if let Some(after_build) = cfg.test_after_build {
         after_build(cfg);
     }
@@ -486,7 +577,6 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
     if late {
         let _ = agent::remove_all(&b);
         keys.clear();
-        complete = false;
         problem = Some(hosts::TOO_LONG.to_owned());
         put(&jail.join("known_hosts"), b"")?;
     }
@@ -619,6 +709,9 @@ pub fn reload(
     ask: &mut dyn FnMut(&Path) -> Option<SecretValue>,
     askpass: &Path,
 ) -> Result<Vec<String>, String> {
+    // The person's own act: a reason that stood (took too long, `~/.ssh` refused) is looked at
+    // again, and `~/.ssh` as it is now is taken as theirs.
+    forget(cfg)?;
     refresh(cfg, &[])?;
     let listed = load(&cfg.dir).unwrap_or_default();
     let mut answers: BTreeMap<PathBuf, Option<SecretValue>> = BTreeMap::new();
@@ -628,11 +721,19 @@ pub fn reload(
         }
     }
     let _lock = lock(&cfg.dir)?;
+    let until = std::time::Instant::now() + cfg.budget;
     let (b, mut s) = live(cfg)?;
     agent::remove_all(&b)?;
     let kh = jail_dir(&cfg.dir).join("known_hosts");
     let mut lines = Vec::new();
     for (k, r) in &mut s.keys {
+        if std::time::Instant::now() >= until {
+            let name = k.file_name().unwrap_or_default().to_string_lossy();
+            lines.push(format!("{name}: not loaded: reloading took too long"));
+            r.loaded.clear();
+            s.stamp.clear();
+            continue;
+        }
         r.key = hosts::read_file(&r.public)
             .ok()
             .and_then(|b| key_text(&String::from_utf8_lossy(&b)))

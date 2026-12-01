@@ -84,6 +84,9 @@ fn world() -> Option<World> {
         // The tool host gives its own launcher and folders; a test calling `refresh` uses these.
         jail: Some(clio_node::HostJail::with(clio_node::Launcher::Bwrap).unwrap()),
         control: vec![data.clone(), lab.dir.clone()],
+        // Generous: no test here depends on how fast the machine is; those about the bound set
+        // a small one and plant a slow exec.
+        budget: Duration::from_secs(300),
         test_lab_loopback_ports: vec![lab.a, lab.b],
         test_after_build: None,
     };
@@ -1109,7 +1112,11 @@ fn a_build_is_one_jail_and_has_a_bound() {
     assert!(!held(&w).is_empty());
 
     std::fs::write(&extra, "Match exec \"sleep 600\"\n  User slow\n").unwrap();
-    let e = refresh(&w.cfg, &[]).unwrap_err();
+    let small = SshCfg {
+        budget: Duration::from_secs(3),
+        ..w.cfg.clone()
+    };
+    let e = refresh(&small, &[]).unwrap_err();
     assert_eq!(e, hosts::TOO_LONG);
     assert!(lock_free(&w));
     assert!(held(&w).is_empty(), "{:?}", held(&w));
@@ -1179,4 +1186,129 @@ fn a_key_file_that_never_ends_is_given_up() {
         .expect("ssh-keygen or ssh-add did not end");
     assert!(pass);
     assert!(added.unwrap_err().contains("did not end"));
+}
+
+/// How many builds ran per agent folder (`SshCfg::test_after_build`).
+static BUILDS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, usize>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn count_build(cfg: &SshCfg) {
+    *BUILDS.lock().unwrap().entry(cfg.dir.clone()).or_default() += 1;
+}
+
+fn builds(w: &World) -> usize {
+    BUILDS.lock().unwrap().get(&w.lab.dir).copied().unwrap_or(0)
+}
+
+// S-75: a build that ran out of time is not tried again at every line (each would wait the whole
+// bound): later lines fail at once, with the reason (also for `clio doctor`), until a file it read
+// changes or the person reloads.
+#[test]
+fn a_build_that_took_too_long_fails_at_once_until_a_file_changes() {
+    let Some(w) = world() else { return };
+    let extra = include_outside(&w, "Match exec \"sleep 600\"\n  User slow\n");
+    let cfg = SshCfg {
+        budget: Duration::from_secs(3),
+        test_after_build: Some(count_build),
+        ..w.cfg.clone()
+    };
+    assert_eq!(refresh(&cfg, &[]), Err(hosts::TOO_LONG.to_owned()));
+    let n = builds(&w);
+    assert!(n >= 1);
+    // Until the stamp holds (a second build may be needed when the first saw new files).
+    let mut again = 0;
+    while builds(&w) != again {
+        again = builds(&w);
+        assert_eq!(refresh(&cfg, &[]), Err(hosts::TOO_LONG.to_owned()));
+        assert!(again <= n + 1, "built at every line");
+    }
+    assert_eq!(ssh::status(&cfg).problem.as_deref(), Some(hosts::TOO_LONG));
+    // The person's reload reads everything again (and finds it still too slow).
+    let before = builds(&w);
+    let (c, ask) = (cfg.clone(), &mut |_: &Path| None);
+    assert!(ssh::reload(&c, ask, Path::new(TOOLHOST)).is_err());
+    assert_eq!(builds(&w), before + 1);
+    // A file it read changed: read again, and now it works.
+    std::fs::write(&extra, "# nothing\n").unwrap();
+    assert!(refresh(&cfg, &[]).is_ok());
+    assert_eq!(builds(&w), before + 2);
+}
+
+/// `~/.ssh` of the lab's person moved to `<root>/<name>`, and a link to it in its place.
+fn ssh_as_link(w: &World, name: &str) -> PathBuf {
+    let real = w.lab.root.join(name);
+    std::fs::rename(w.lab.home.join(".ssh"), &real).unwrap();
+    std::os::unix::fs::symlink(&real, w.lab.home.join(".ssh")).unwrap();
+    real
+}
+
+// S-75: `~/.ssh` as a link to a folder (dotfiles) works, and the folder it leads to is what every
+// line's jail hides; a link that now leads elsewhere (a command can replace a link in the home)
+// is refused, and stays refused, even led back, until the person reloads.
+#[test]
+fn an_ssh_link_to_a_folder_works_and_a_moved_one_is_refused() {
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    let real = ssh_as_link(&w, "dotssh");
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(worked(&r) && r.content.contains("AUTH-OK"), "{r:?}");
+    exec(&h, "ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/planted");
+    assert!(
+        !real.join("planted").exists(),
+        "a line wrote the real folder"
+    );
+    // Led elsewhere by a command: refused, also once led back.
+    let evil = w.lab.root.join("evil");
+    std::fs::create_dir(&evil).unwrap();
+    std::fs::remove_file(w.lab.home.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink(&evil, w.lab.home.join(".ssh")).unwrap();
+    let e = refresh(&w.cfg, &[]).unwrap_err();
+    assert!(e.contains("another folder"), "{e}");
+    std::fs::remove_file(w.lab.home.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink(&real, w.lab.home.join(".ssh")).unwrap();
+    assert_eq!(refresh(&w.cfg, &[]).unwrap_err(), e);
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(r.content.contains(ssh::NO_AGENT), "{r:?}");
+    // The person's reload takes the link as it is now.
+    let ask = &mut |_: &Path| None;
+    ssh::reload(&w.cfg, ask, Path::new(TOOLHOST)).unwrap();
+    assert!(refresh(&w.cfg, &[]).is_ok());
+}
+
+// S-75: a `~/.ssh` link that leads nowhere is never created or followed: no agent, the reason
+// said, and a folder a command then makes where it leads is not read.
+#[test]
+fn a_dangling_ssh_link_is_refused() {
+    let Some(w) = world() else { return };
+    let real = ssh_as_link(&w, "dotssh");
+    std::fs::remove_file(w.lab.home.join(".ssh")).unwrap();
+    let nowhere = w.lab.root.join("nowhere");
+    std::os::unix::fs::symlink(&nowhere, w.lab.home.join(".ssh")).unwrap();
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    assert!(!nowhere.exists(), "Clio made the folder");
+    let e = refresh(&w.cfg, &[]).unwrap_err();
+    assert!(e.contains("not a folder"), "{e}");
+    // A command makes it, with the person's real files in it: still refused.
+    std::fs::rename(&real, &nowhere).unwrap();
+    assert_eq!(refresh(&w.cfg, &[]).unwrap_err(), e);
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(r.content.contains(ssh::NO_AGENT), "{r:?}");
+}
+
+// S-75: a copy of `~/.ssh` a build cut short left behind is removed when a tool host starts.
+#[test]
+fn a_left_copy_is_removed_at_the_tool_hosts_start() {
+    let Some(w) = world() else { return };
+    let left = w.lab.dir.join("read/ssh");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("config"), "Host x\n").unwrap();
+    let _h = host(&w);
+    assert!(!w.lab.dir.join("read").exists());
 }
