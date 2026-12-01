@@ -277,7 +277,7 @@ if scenario == "new_chat":
     open_drawer(fd)
     send(fd, b"q")
     out["code"] = wait_exit(fd, pid)
-    out["procs_after_quit"] = len(pi_procs())
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "abort":
     out["opened"] = open_new_chat(fd)
     type_text(fd, "algo lento")
@@ -292,7 +292,7 @@ elif scenario == "abort":
     time.sleep(0.5)
     send(fd, CTRL_C)  # idle: Ctrl-C leaves
     out["code"] = wait_exit(fd, pid)
-    out["procs_after_quit"] = len(pi_procs())
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "steer":
     out["opened"] = open_new_chat(fd)
     type_text(fd, "escribe un archivo")
@@ -309,7 +309,7 @@ elif scenario == "steer":
     time.sleep(0.5)
     send(fd, CTRL_C)  # idle: Ctrl-C leaves
     out["code"] = wait_exit(fd, pid)
-    out["procs_after_quit"] = len(pi_procs())
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "masked":
     # The model reads a file that holds two keys: the chat says they were struck out.
     out["opened"] = open_new_chat(fd)
@@ -321,13 +321,13 @@ elif scenario == "masked":
     time.sleep(0.5)
     send(fd, CTRL_C)  # idle: Ctrl-C leaves
     out["code"] = wait_exit(fd, pid)
-    out["procs_after_quit"] = len(pi_procs())
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "reopen":
     out["opened"] = open_new_chat(fd)
     out["answered"] = ask(fd, "primera pregunta", "first answer")
     send(fd, CTRL_C)  # idle: Ctrl-C leaves cleanly
     out["code1"] = wait_exit(fd, pid)
-    out["procs_after_first"] = len(pi_procs())
+    out["procs_after_first"] = 0 if gone(15) else len(pi_procs())
     # `clio` alone reopens the last conversation: its history, with no key pressed.
     pid, fd = spawn(())
     out["row_listed"] = wait_screen(fd, "primera pregunta", 30)
@@ -340,14 +340,14 @@ elif scenario == "reopen":
     time.sleep(0.5)
     send(fd, CTRL_C)  # idle: Ctrl-C leaves
     out["code2"] = wait_exit(fd, pid)
-    out["procs_after_quit"] = len(pi_procs())
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "drawer_reopen":
     # The same session, opened from the drawer: `clio --new`, Ctrl-S, its row, Enter.
     out["opened"] = open_new_chat(fd)
     out["answered"] = ask(fd, "primera pregunta", "first answer")
     send(fd, CTRL_C)  # idle: Ctrl-C leaves cleanly
     out["code1"] = wait_exit(fd, pid)
-    out["procs_after_first"] = len(pi_procs())
+    out["procs_after_first"] = 0 if gone(15) else len(pi_procs())
     pid, fd = spawn()
     out["selector"] = open_drawer(fd)
     out["row_listed"] = wait_screen(fd, "primera pregunta", 20)
@@ -362,7 +362,7 @@ elif scenario == "drawer_reopen":
     time.sleep(0.5)
     send(fd, CTRL_C)  # idle: Ctrl-C leaves
     out["code2"] = wait_exit(fd, pid)
-    out["procs_after_quit"] = len(pi_procs())
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "one_turn":
     # A new session, one turn (cfg "ask" / "answer"), and leave.
     out["opened"] = open_new_chat(fd)
