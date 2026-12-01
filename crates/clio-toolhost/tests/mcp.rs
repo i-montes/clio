@@ -1892,13 +1892,28 @@ fn install_catalog_as(e: &Env, entry: &str, name: &str, off: &str) {
     let entry = clio_toolhost::catalog::entry(entry).unwrap();
     let mut m = clio_toolhost::catalog::manifest(&entry, &e.root);
     m.name = name.into();
+    install_entry_manifest(e, &entry, m, off);
+}
+
+/// What v0.10.0 installed as `notion` (its entry, taken from that tag), at `version`, off.
+fn install_old_notion(e: &Env, version: &str) {
+    let entry: clio_toolhost::catalog::Entry =
+        serde_json::from_str(include_str!("fixtures/notion-0.10.0.json")).unwrap();
+    let mut m = clio_toolhost::catalog::manifest(&entry, &e.root);
+    m.version = version.into();
+    install_entry_manifest(e, &entry, m, "off: turned off");
+}
+
+/// Manifest `m` of catalog entry `entry` installed as the person's `clio` leaves it, off.
+fn install_entry_manifest(e: &Env, entry: &clio_toolhost::catalog::Entry, m: Manifest, off: &str) {
+    let name = m.name.clone();
     let v = e.root.join(format!("versions/{name}/1"));
     std::fs::create_dir_all(&v).unwrap();
     std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
     std::fs::create_dir_all(e.root.join("records")).unwrap();
-    set_off(e, name, off);
+    set_off(e, &name, off);
     let st = State {
-        name: name.into(),
+        name,
         package: m.package.clone(),
         version: m.version,
         entry: format!("node_modules/{}/build/index.js", m.package),
@@ -2514,7 +2529,7 @@ fn a_listed_server_whose_sign_in_moved_is_refused_and_nothing_waits() {
         json!({"transport": "streamable", "protocol": null, "auth": auth, "tools": null,
             "oauth": null})
     };
-    for (name, answer) in [
+    for (i, (name, answer)) in [
         ("notion", vendor_look(&["auth.example.net"])),
         ("stripe", vendor_look(&["auth.example.net"])),
         // One host pinned, one not.
@@ -2524,9 +2539,12 @@ fn a_listed_server_whose_sign_in_moved_is_refused_and_nothing_waits() {
         ),
         ("notion", way("none")),
         ("notion", way("key")),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         *e.port.moved.lock().unwrap() = Some(answer.clone());
-        let r = from_list(&e, name, name);
+        let r = from_list(&e, &format!("list{i}"), name);
         assert!(
             !r.ok && r.content.contains(&mcp::remote::not_as_listed(name)),
             "{answer}: {r:?}"
@@ -2536,7 +2554,7 @@ fn a_listed_server_whose_sign_in_moved_is_refused_and_nothing_waits() {
         let entry = clio_toolhost::catalog::entry(name).unwrap();
         let mut a = remote_args(name, &entry.remote.unwrap().url);
         a["description"] = json!(entry.description.en);
-        let r = call(&e, "own", "c", "mcp_propose", a);
+        let r = call(&e, &format!("own{i}"), "c", "mcp_propose", a);
         assert!(
             !r.ok && r.content.contains(&mcp::remote::not_as_listed(name)),
             "{answer}: {r:?}"
@@ -2551,7 +2569,7 @@ fn a_listed_server_whose_sign_in_moved_is_refused_and_nothing_waits() {
     *e.port.moved.lock().unwrap() = Some(vendor_look(&["auth.example.net"]));
     let r = call(
         &e,
-        "own",
+        "mine",
         "c",
         "mcp_propose",
         remote_args("my-notion", &url),
@@ -2560,7 +2578,7 @@ fn a_listed_server_whose_sign_in_moved_is_refused_and_nothing_waits() {
     // Another address under the list's name is not the list's either.
     let r = call(
         &e,
-        "own2",
+        "mine2",
         "c",
         "mcp_propose",
         remote_args("notion", "https://open.example.com/mcp"),
@@ -2586,25 +2604,44 @@ fn a_listed_server_is_not_proposed_from_a_suspect_conversation() {
     assert!(waiting(&e).is_empty());
 }
 
-// S-70: on a machine with Notion's package installed under its old name `notion`, proposing the
-// list's `notion` says it is installed already, as the catalog's local package, and touches
-// nothing.
+// S-70: on a machine with Notion's package installed under its old name `notion` (what v0.10.0
+// installed, at its version or behind it), proposing the list's `notion` says it is installed
+// already, as the catalog's local package, and touches nothing; an update of that package under
+// that name still waits for the person.
 #[test]
 fn with_the_old_notion_package_installed_notion_is_installed_already() {
+    let local = clio_toolhost::catalog::entry("notion-local").unwrap();
+    for version in [local.version.as_str(), "2.5.0"] {
+        let e = proposals_env();
+        install_old_notion(&e, version);
+        let before = tree(&e.root);
+        let r = from_list(&e, "s", "notion");
+        assert!(
+            !r.ok
+                && r.content.contains(
+                    "«notion» is installed already, as Clio's catalog server notion-local (Notion (local package))"
+                ),
+            "{version}: {r:?}"
+        );
+        assert!(waiting(&e).is_empty());
+        assert!(e.port.looks.lock().unwrap().is_empty());
+        assert_eq!(tree(&e.root), before);
+    }
+    // The model's update of that same package, under its name: not this answer; it waits.
     let e = proposals_env();
-    install_catalog_as(&e, "notion-local", "notion", "off: turned off");
-    let before = tree(&e.root);
-    let r = from_list(&e, "s", "notion");
+    install_old_notion(&e, "2.5.0");
+    *e.port.integrity.lock().unwrap() = local.integrity.clone();
+    let mut m = clio_toolhost::catalog::manifest(&local, &e.root);
+    m.name = "notion".into();
+    let mut a = serde_json::to_value(&m).unwrap();
+    a["reason"] = json!("the person asked for the newer Notion package");
+    let r = call(&e, "s", "c", "mcp_propose", a);
     assert!(
-        !r.ok
-            && r.content.contains(
-                "«notion» is installed already, as Clio's catalog server notion-local (Notion (local package))"
-            ),
+        r.ok && r.content.contains("waits for the person's approval"),
         "{r:?}"
     );
-    assert!(waiting(&e).is_empty());
-    assert!(e.port.looks.lock().unwrap().is_empty());
-    assert_eq!(tree(&e.root), before);
+    let w = waiting(&e);
+    assert_eq!((w.len(), w[0].args["update"].as_bool()), (1, Some(true)));
     // A catalog server installed under its own name is not "another" one: a package, and the
     // list's `notion` itself after its look (`notion-local` was named `notion`, too).
     install_catalog(&e, "off: turned off");
@@ -2623,6 +2660,18 @@ fn with_the_old_notion_package_installed_notion_is_installed_already() {
     set_off(&e, "notion", mcp::remote::NEEDS_SIGN_IN);
     let r = from_list(&e, "s", "notion");
     assert!(!r.ok && r.content.contains("exactly so"), "{r:?}");
+    // The package under that name instead: the name is the list's `notion`, not another entry.
+    let mut m = clio_toolhost::catalog::manifest(&local, &e.root);
+    m.name = "notion".into();
+    let mut a = serde_json::to_value(&m).unwrap();
+    a["reason"] = json!("r");
+    let r = call(&e, "s2", "c", "mcp_propose", a);
+    assert!(
+        !r.ok
+            && r.content
+                .contains("that name is the server https://mcp.notion.com/mcp"),
+        "{r:?}"
+    );
 }
 
 // S-70: the address is checked before anything runs: https only, no user name or password in it,

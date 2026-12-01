@@ -474,9 +474,13 @@ pub fn proposal(
     check_paths(m, home, control, &root)?;
     let now = current_manifest(&root, &m.name);
     let installed = load_state(&root, &m.name).map(|s| s.package);
-    // Installed under this name as another catalog entry, found by its package (`of` names it
-    // as installed): an old `notion` is `notion-local`.
-    if let Some(e) = now.as_ref().and_then(|n| crate::catalog::of(n, &root))
+    // Installed under this name as another catalog entry (even behind its version), found by its
+    // package, and this proposal is something else: an old `notion` is `notion-local`. An
+    // update of that same package goes on.
+    if let Some(e) = now
+        .as_ref()
+        .filter(|n| n.identity() != m.identity())
+        .and_then(|n| crate::catalog::for_installed(n, &root))
         && let Some(c) = crate::catalog::under(&m.name)
             .into_iter()
             .find(|c| c.package == e.package)

@@ -55,8 +55,8 @@
       "was": ["notion"],
       "title": { "en": "Notion (local package)", "es": "Notion (paquete local)" },
       "description": {
-        "en": "Notion's own package, run on this machine with an integration token, for a machine with no browser to sign in: searches, reads and edits the pages and databases shared with its integration.",
-        "es": "El paquete de Notion, en esta máquina con un token de integración, para una máquina sin navegador con el que iniciar sesión: busca, lee y edita las páginas y bases de datos compartidas con su integración."
+        "en": "Notion's own server: search, read and edit the pages and databases shared with its integration.",
+        "es": "El servidor de Notion: busca, lee y edita las páginas y bases de datos compartidas con su integración."
       },
       "verified": "2026-11-19",
       "package": "@notionhq/notion-mcp-server",

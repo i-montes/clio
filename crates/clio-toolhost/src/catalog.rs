@@ -596,7 +596,9 @@ mod tests {
     }
 
     // A machine that installed Notion's package as `notion` keeps it as the catalog's entry
-    // `notion-local`, under its old name: its token, its free tools and its verified tree.
+    // `notion-local`, under its old name: its token, its free tools and its verified tree. The
+    // manifest is the one v0.10.0 installed (its entry, taken from that tag): what identifies an
+    // install (its description too) never changes for an entry machines already have.
     #[test]
     fn an_old_notion_install_is_still_the_local_package() {
         let root = Path::new(ROOT);
@@ -605,8 +607,10 @@ mod tests {
             local.lock(),
             Some(include_str!("../../../mcp/locks/notion-local.json"))
         );
-        let mut m = manifest(&local, root);
-        m.name = "notion".into();
+        let shipped: Entry =
+            serde_json::from_str(include_str!("../tests/fixtures/notion-0.10.0.json")).unwrap();
+        let m = manifest(&shipped, root);
+        assert_eq!(m.name, "notion");
         let e = of(&m, root).unwrap();
         assert_eq!(e.name, "notion");
         assert_eq!(e.secrets[0].name, "notion-token");
