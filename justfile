@@ -14,6 +14,12 @@ check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     scripts/rule-coverage.sh
+    python3 scripts/check-mcp-list.py --self-test
+
+# By hand, before a release (never in CI): it reaches the vendors of the catalog's remote entries,
+# reads their public sign-in metadata and says which entry changed.
+check-mcp-list:
+    python3 scripts/check-mcp-list.py
 
 test:
     cargo test --workspace --all-features

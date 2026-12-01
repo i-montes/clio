@@ -3986,6 +3986,31 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         }
     }
 
+    // S-70: `clio mcp add <a listed vendor> --yes` sets aside the catalog's address, looks at it
+    // (a canned look here, as the vendor's metadata reads), and installs it as the catalog's
+    // entry, off until the person signs in; nothing is downloaded.
+    #[test]
+    fn clio_mcp_add_of_a_listed_vendor_installs_its_entry_waiting_for_the_sign_in() {
+        let Some(e) = env() else { return };
+        let r = clio_toolhost::catalog::entry("linear")
+            .unwrap()
+            .remote
+            .unwrap();
+        let at = |p: &str| format!("https://mcp.linear.app{p}");
+        let look = json!({"transport": "streamable", "protocol": null, "auth": "oauth",
+            "tools": null, "oauth": {"issuer": at(""), "authorization_endpoint": at("/authorize"),
+            "token_endpoint": at("/token"), "registration_endpoint": at("/register"),
+            "scopes": ["read", "write"], "hosts": r.sign_in_hosts,
+            "discovery": {"authorizationServerUrl": at("")}}});
+        let seen = seam(move |_| answers(&look));
+        vault_up(&e);
+        add_cmd(e.d(), "linear", true).unwrap();
+        assert_eq!(*seen.borrow(), [vec!["mcp.linear.app".to_owned()]]);
+        assert!(installed_entry(e.d(), "linear").is_some());
+        let off = skills::record(&root(e.d()), "linear").and_then(|r| r.off);
+        assert_eq!(off.as_deref(), Some(m::remote::NEEDS_SIGN_IN));
+    }
+
     /// `add`'s words, as a chat's `/mcp add …` line (after `add`), proposed through `port`.
     fn person_add(port: &Port, line: &str) -> Res<(Pending, Vec<String>)> {
         propose_add(port, mcp_args::parse_add(&mcp_args::words(line)?)?)

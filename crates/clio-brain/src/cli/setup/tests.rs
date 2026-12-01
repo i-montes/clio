@@ -1328,9 +1328,11 @@ fn web_search_comes_ticked_and_its_token_is_asked_only_when_the_vault_lacks_it()
     let sys = fake_sys(t.path());
     let en = |m: M| m.get(Lang::En).to_owned();
     let token_title = M::McpTokenTitle.fill(Lang::En, &["Web search (Tavily)"]);
+    // The setup offers the package entries only (a remote one signs in in the chat).
     let names: Vec<String> = clio_toolhost::catalog::catalog()
         .servers
         .into_iter()
+        .filter(|e| e.remote.is_none())
         .map(|e| e.name)
         .collect();
     let ticked: Vec<bool> = names.iter().map(|n| n == "tavily").collect();

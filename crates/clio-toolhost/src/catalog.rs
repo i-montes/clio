@@ -232,15 +232,23 @@ pub fn check_entry(e: &Entry) -> Result<(), String> {
     let net = remote::check_url(&r.url, false)?;
     match &r.auth {
         RemoteAuth::Oauth
-            if !r.sign_in_hosts.is_empty() && r.sign_in_hosts.iter().all(|h| remote::public(h)) =>
+            if !r.sign_in_hosts.is_empty()
+                && r.sign_in_hosts
+                    .iter()
+                    .all(|h| !h.contains(':') && remote::public(h)) =>
         {
             Ok(())
         }
         RemoteAuth::Bearer | RemoteAuth::Header { .. } if r.sign_in_hosts.is_empty() => {
             match &r.where_ {
                 Some(w) if !w.en.is_empty() && !w.es.is_empty() => {
-                    // The chat's box shows a request's why whole up to 200 characters.
-                    if key_why(&e.name, crate::services::host_of(&net), Some(w))
+                    // The chat's box shows a request's why whole up to 200 characters, under
+                    // the longest name the server may be installed as.
+                    let name = std::iter::once(&e.name)
+                        .chain(&e.was)
+                        .max_by_key(|n| n.chars().count())
+                        .unwrap_or(&e.name);
+                    if key_why(name, crate::services::host_of(&net), Some(w))
                         .chars()
                         .count()
                         > 200
@@ -665,6 +673,126 @@ mod tests {
         let mut http = notes.clone();
         http.remote.as_mut().unwrap().url = "http://mcp.example.com/mcp".into();
         assert!(refused(&http));
+    }
+
+    // S-70: each shape an entry cannot hold is refused on its own.
+    #[test]
+    fn an_entry_holds_only_what_its_kind_holds() {
+        let c = test_catalog();
+        let (notes, keys) = (named(&c, "notes"), named(&c, "keys"));
+        let refused = |e: &Entry| check_entry(e).is_err();
+        let edit = |e: &Entry, f: &dyn Fn(&mut Entry)| {
+            let mut e = e.clone();
+            f(&mut e);
+            e
+        };
+        assert!(!refused(&notes) && !refused(&keys));
+        assert!(refused(&edit(&notes, &|e| e.aliases = vec!["Notas".into()])));
+        assert!(refused(&edit(&notes, &|e| e.aliases = vec![String::new()])));
+        assert!(refused(&edit(&notes, &|e| e.package = "pkg-mcp".into())));
+        assert!(refused(&edit(&notes, &|e| e.browser = true)));
+        let secret = Secret {
+            name: "k".into(),
+            env: "K".into(),
+            host: "keys.example.com".into(),
+            where_: keys.remote.as_ref().unwrap().where_.clone().unwrap(),
+        };
+        assert!(refused(&edit(&keys, &|e| e.secrets = vec![secret.clone()])));
+        assert!(refused(
+            &edit(&notes, &|e| e.network = vec!["mcp.example.com".into()])
+        ));
+        assert!(refused(&edit(&notes, &|e| e.args = vec!["--x".into()])));
+        assert!(refused(
+            &edit(&notes, &|e| e.source = "http://example.com/docs/mcp".into())
+        ));
+        let auth = |a: RemoteAuth| {
+            move |e: &mut Entry| {
+                let r = e.remote.as_mut().unwrap();
+                r.auth = a.clone();
+                r.sign_in_hosts.clear();
+            }
+        };
+        assert!(refused(&edit(&keys, &auth(RemoteAuth::None))));
+        assert!(refused(&edit(&keys, &auth(RemoteAuth::Url))));
+        // A sign-in host with a port never equals a host a look reports.
+        let port = |e: &mut Entry| {
+            e.remote.as_mut().unwrap().sign_in_hosts = vec!["auth.example.com:8443".into()]
+        };
+        assert!(refused(&edit(&notes, &port)));
+        // The key's box holds 200 characters, with the longest name the server may be installed
+        // under.
+        let fits = "x".repeat(200 - key_why("keys", "keys.example.com", None).chars().count() - 1);
+        let long =
+            |e: &mut Entry| e.remote.as_mut().unwrap().where_.as_mut().unwrap().en = fits.clone();
+        assert!(!refused(&edit(&keys, &long)));
+        assert!(refused(&edit(&keys, &|e| {
+            long(e);
+            e.remote
+                .as_mut()
+                .unwrap()
+                .where_
+                .as_mut()
+                .unwrap()
+                .en
+                .push('x');
+        })));
+        assert!(refused(&edit(&keys, &|e| {
+            long(e);
+            e.was = vec!["keys2".into()];
+        })));
+    }
+
+    // S-70: the shipped list's remote entries are the vendors' own servers that Clio signs in to
+    // by herself (or with a key the person pastes): Notion's among them, one word names one entry,
+    // and each sign-in is on the vendor's own domain.
+    #[test]
+    fn the_verified_list_follows_its_rule() {
+        let c = catalog();
+        let remote: Vec<&Entry> = c.servers.iter().filter(|e| e.remote.is_some()).collect();
+        assert!(!remote.is_empty());
+        let notion = remote.iter().find(|e| e.name == "notion").unwrap();
+        assert_eq!(notion.remote.as_ref().unwrap().auth, RemoteAuth::Oauth);
+        // Names and aliases are the words that name an entry: each names one. A name an entry had
+        // (`was`) is another entry's only as its name (`notion-local` was `notion`).
+        let mut words = std::collections::HashSet::new();
+        for e in &c.servers {
+            for w in std::iter::once(&e.name).chain(&e.aliases) {
+                assert!(words.insert(w.clone()), "{w} names two entries");
+            }
+        }
+        let mut was = std::collections::HashSet::new();
+        for e in &c.servers {
+            for w in &e.was {
+                assert!(was.insert(w.clone()) && *w != e.name, "{w}");
+                assert!(!c.servers.iter().any(|o| o.aliases.contains(w)), "{w}");
+            }
+        }
+        // The last two labels of a host: its domain, for the vendors listed.
+        let domain = |h: &str| {
+            let l: Vec<&str> = h.rsplitn(3, '.').take(2).collect();
+            format!("{}.{}", l[1], l[0])
+        };
+        let host = |u: &str| remote::network_of(u).unwrap();
+        for e in remote {
+            let r = e.remote.as_ref().unwrap();
+            let own = [domain(&host(&r.url)), domain(&host(&e.source))];
+            for h in &r.sign_in_hosts {
+                assert!(
+                    own.iter().any(|d| h == d || h.ends_with(&format!(".{d}"))),
+                    "{}: {h}",
+                    e.name
+                );
+            }
+            // A key's box ends with where the person gets it.
+            if let Some(w) = &r.where_ {
+                let net = remote::network_of(&r.url).unwrap();
+                assert!(
+                    key_why(&e.name, &net, Some(w)).ends_with(&w.en),
+                    "{}",
+                    e.name
+                );
+            }
+        }
     }
 
     // S-70: every entry of the shipped catalog is a manifest the tool host accepts (names, exact
