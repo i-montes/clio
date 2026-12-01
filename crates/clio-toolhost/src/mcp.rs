@@ -211,6 +211,10 @@ pub struct State {
     /// started again (Ruling M). A local server's is 0, and not written.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub credential: u64,
+    /// When a remote server's access token expires (ms since 1970), as its authorization server
+    /// said when it gave it; 0: not known. A copy is not started with it once it has.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub expires_ms: u64,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -2200,7 +2204,7 @@ impl ToolHost {
             Err(since) => since,
         };
         // Clio's bridge says the remote server refused its credential before anything of the
-        // call ran: the sign-in is renewed once, and the same call runs once more on a copy started
+        // call ran, or the credential is known to have expired: the sign-in is renewed once, and the same call runs once more on a copy started
         // with the new credential (a copy has it only from its start), in a time of its own.
         if let Err(why) = port.refresh(server, since) {
             return (
@@ -2210,7 +2214,7 @@ impl ToolHost {
                     .and_then(|r| remote::waits_line(server, r["off"].as_str()?))
                     .unwrap_or_else(|| {
                         format!(
-                            "the remote server «{server}» refused its credential, and Clio could not renew it: {why}"
+                            "the credential of the remote server «{server}» expired or was refused, and Clio could not renew it: {why}"
                         )
                     }),
             );
@@ -2221,7 +2225,7 @@ impl ToolHost {
                 (
                     false,
                     format!(
-                        "the remote server «{server}» refused its credential again after Clio renewed it: the call did not run (/mcp logs {server} says why)"
+                        "the remote server «{server}» refused its credential after Clio renewed it: the call did not run (/mcp logs {server} says why)"
                     ),
                 )
             })
@@ -2230,7 +2234,8 @@ impl ToolHost {
     /// One try of `mcp_run` on the copy `held` (started here when there is none), by `until`; its
     /// seconds from `start`. `base` names the server, the tool and the call's window. `Err`: the
     /// copy of a remote server got Clio's bridge's unauthorized answer, at its start or to the
-    /// call; the credential's marker it started with. A local server's is a failure as any other.
+    /// call, or its access token is known to have expired before a copy starts; the credential's
+    /// marker it started (or would start) with. A local server's is a failure as any other.
     fn mcp_try(
         &self,
         held: &mut Option<Entry>,
@@ -2282,6 +2287,13 @@ impl ToolHost {
             else {
                 return Ok((false, format!("the server «{server}» is not on")));
             };
+            // Its access token is known to have expired: renewed before a copy starts with it.
+            let now = u64::try_from(crate::host::now_ms()).unwrap_or(0);
+            if base.remote
+                && load_state(&root, server).is_some_and(|s| (1..=now).contains(&s.expires_ms))
+            {
+                return Err(credential);
+            }
             let t0 = Instant::now();
             let mut s = match port.start(server).and_then(Server::spawn) {
                 Ok(mut s) => {

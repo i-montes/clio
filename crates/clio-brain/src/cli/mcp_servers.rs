@@ -494,6 +494,7 @@ impl Port {
             confirmed: true,
             tools: vec![],
             credential: 0,
+            expires_ms: 0,
         };
         // The probe: no secrets, no network, an empty home of its own (never the data of a
         // version before it); only `initialize` and `tools/list`.
@@ -3105,6 +3106,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             confirmed: false,
             tools: m::first_modes(seen, &[]),
             credential: 0,
+            expires_ms: 0,
         };
         {
             let _l = m::lock_root(&root).unwrap();

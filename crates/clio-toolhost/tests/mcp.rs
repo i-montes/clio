@@ -333,6 +333,7 @@ fn install(e: &Env, name: &str, on: bool, confirmed: bool, seconds: u64) {
         confirmed,
         tools: confirmed_tools(),
         credential: 0,
+        expires_ms: 0,
     };
     let _l = mcp::lock_root(&e.root).unwrap();
     mcp::save_state(&e.root, &st).unwrap();
@@ -1908,6 +1909,7 @@ fn install_catalog(e: &Env, off: &str) {
         confirmed: true,
         tools: vec![tool("tavily_search", "Search the web.", true)],
         credential: 0,
+        expires_ms: 0,
     };
     let _l = mcp::lock_root(&e.root).unwrap();
     mcp::save_state(&e.root, &st).unwrap();
@@ -2638,6 +2640,7 @@ fn remote_on(e: &Env, name: &str) {
         confirmed: true,
         tools: confirmed_tools(),
         credential: 0,
+        expires_ms: 0,
     };
     let _l = mcp::lock_root(&e.root).unwrap();
     mcp::save_state(&e.root, &st).unwrap();
@@ -2722,9 +2725,8 @@ fn a_refusal_after_the_renewal_is_a_failed_call() {
     let r = echo(&e, "refusing", "c1");
     assert!(!r.ok, "{r:?}");
     assert!(
-        r.content.contains(
-            "the remote server «refusing» refused its credential again after Clio renewed it"
-        ),
+        r.content
+            .contains("the remote server «refusing» refused its credential after Clio renewed it"),
         "{}",
         r.content
     );
