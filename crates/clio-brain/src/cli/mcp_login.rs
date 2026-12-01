@@ -332,6 +332,9 @@ fn oauth(
     stored.map_err(|e| {
         format!("the vault did not keep what the sign-in gave ({e}): sign in again")
     })?;
+    // Best effort: if it fails, the expiry kept is the last token's, so a start may renew early
+    // or be refused once and renew; `turn_on` below needs the same state and fails as well.
+    let _ = super::mcp_look::credential_changed(&root(d), name, tokens["expires_in"].as_u64());
     act(
         d,
         ("person", "done"),
@@ -735,7 +738,8 @@ fn renew(port: &Port, mf: &Manifest) -> Res<()> {
     if let Err(e) = stored {
         return signed_out(&format!("the vault did not keep the renewed sign-in: {e}"));
     }
-    super::mcp_look::credential_changed(&root, name).map_err(|e| not_now(&root, name, &e))?;
+    super::mcp_look::credential_changed(&root, name, tokens["expires_in"].as_u64())
+        .map_err(|e| not_now(&root, name, &e))?;
     m::log_event(&root, name, "refresh", "ok", "");
     Ok(())
 }
@@ -764,7 +768,7 @@ pub fn logout(d: &Dirs, name: &str) -> Res<String> {
         .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
     let what = forget_sign_in(d, &mf)?;
     // Best effort: turned off below, a running copy stops anyway.
-    let _ = super::mcp_look::credential_changed(&root(d), name);
+    let _ = super::mcp_look::credential_changed(&root(d), name, None);
     set_on_by(d, name, false, remote::needs(&mf))?;
     m::log_event(&root(d), name, "logout", "ok", "");
     act_as(d, "mcp_logout", ("person", "done"), name);
@@ -2201,6 +2205,68 @@ mod tests {
         assert!(waits_now(e.d(), "notes"));
     }
 
+    /// When remote server `name`'s access token expires, as Clio keeps it (ms; 0: not known).
+    fn expiry(e: &Env, name: &str) -> i64 {
+        let p = e.root().join(format!("state/{name}.json"));
+        let st: Value = serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap();
+        st["expires_ms"].as_i64().unwrap_or(0)
+    }
+
+    // S-70, with the repository's bridge and its test servers: Clio keeps when the access token
+    // expires (the token endpoint's `expires_in`: 3600 s here), at the sign-in and at each
+    // renewal. A copy started once it expired renews the sign-in first (`token`, then `serve`
+    // with the new token): no request goes out with the old one, and nothing is refused. The
+    // next start (a new tool host's copy) uses the renewed token, and renews nothing.
+    #[test]
+    fn a_start_after_the_token_expired_renews_it_first() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let mut srv = fixture(&e.port.node, &dir, "oauth-localhost");
+        let mf = oauth_manifest(&e, &dir, "notes", &srv.info);
+        add_remote(&e, &mf).unwrap();
+        let starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        let hour = 3_600_000;
+        let t = super::super::now_ms();
+        assert!(sign_in(&e, "notes").contains("is added and on"));
+        free(&e, "notes");
+        let signed = expiry(&e, "notes");
+        // An hour later: the token expired at its server, and Clio knows when it did.
+        srv.tell("expire");
+        let p = e.root().join("state/notes.json");
+        let mut st: Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        st["expires_ms"] = json!(super::super::now_ms() - 1);
+        fs::write(&p, st.to_string()).unwrap();
+        let n = starts.borrow().len();
+        let r = e
+            .host()
+            .handle(mcp_call("notes", "echo", json!({"text": "hi"})));
+        assert!(r.ok && r.content.contains("echo: hi"), "{r:?}");
+        let log = m::events(&e.root(), "notes");
+        assert_eq!(modes(&starts.borrow()[n..]), ["token", "serve"], "{log:?}");
+        assert!(!log.iter().any(|l| l.outcome == "failed"), "{log:?}");
+        assert!((t + hour..=super::super::now_ms() + hour).contains(&signed));
+        let renewed = expiry(&e, "notes");
+        assert!(renewed > signed, "{renewed} {signed}");
+
+        let n = starts.borrow().len();
+        let r = e
+            .host()
+            .handle(mcp_call("notes", "echo", json!({"text": "hi"})));
+        assert!(r.ok, "{r:?}");
+        let s = starts.borrow()[n..].to_vec();
+        assert_eq!(modes(&s), ["serve"]);
+        let access = vault::value(
+            e.d(),
+            &remote::vault_name("notes", "access"),
+            "mcp",
+            "127.0.0.1",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(s[0].input.matches(access.expose()).count(), 1);
+    }
+
     // S-70: two `clio` renewing one server's sign-in at once (two ports on one data folder, in
     // two threads): one renews, the other waits for the refresh lock, sees the credential changed
     // since its copy was refused, and renews nothing; both say it is renewed.
@@ -2524,6 +2590,7 @@ mod tests {
                     confirmed: true,
                     tools: vec![],
                     credential: 0,
+                    expires_ms: 0,
                 },
             )
             .unwrap();

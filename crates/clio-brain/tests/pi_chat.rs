@@ -1135,6 +1135,7 @@ fn tavily_waiting(w: &World) -> PathBuf {
         confirmed: true,
         tools: vec![],
         credential: 0,
+        expires_ms: 0,
     };
     mcp::save_state(&root, &st).unwrap();
     root
@@ -3254,6 +3255,7 @@ fn mcp_installed(w: &World, name: &str) {
             flagged: false,
         }],
         credential: 0,
+        expires_ms: 0,
     };
     let _l = clio_toolhost::mcp::lock_root(&root).unwrap();
     clio_toolhost::mcp::save_state(&root, &st).unwrap();

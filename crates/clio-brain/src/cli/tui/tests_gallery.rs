@@ -1022,6 +1022,7 @@ fn mcp_states(out: &mut Vec<(&'static str, App)>) {
             confirmed,
             tools,
             credential: 0,
+            expires_ms: 0,
         };
         let _l = clio_toolhost::mcp::lock_root(&root).unwrap();
         clio_toolhost::mcp::save_state(&root, &st).unwrap();

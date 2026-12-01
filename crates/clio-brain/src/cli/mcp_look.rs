@@ -423,6 +423,7 @@ pub fn install(port: &Port, mf: &Manifest, manifest: &str) -> Result<String, Str
         // Never a marker a copy of a server once of this name may still run with (the pool
         // would take it for this one's): the time, which no earlier marker reached.
         credential: u64::try_from(super::now_ms()).unwrap_or(0),
+        expires_ms: 0,
     };
     {
         let _l = m::lock_root(&root)?;
@@ -585,10 +586,20 @@ pub(super) fn mark(root: &Path, name: &str) -> u64 {
     m::load_state(root, name).map_or(0, |s| s.credential)
 }
 
-/// A new credential of remote server `name` is in the vault (or none is): its marker moves.
-pub(super) fn credential_changed(root: &Path, name: &str) -> Result<(), String> {
+/// A new credential of remote server `name` is in the vault (or none is): its marker moves, and
+/// when it expires is kept: `expires_in` seconds from now, as its authorization server said
+/// (none, or 0: not known).
+pub(super) fn credential_changed(
+    root: &Path,
+    name: &str,
+    expires_in: Option<u64>,
+) -> Result<(), String> {
     let _l = m::lock_root(root)?;
     let mut st = m::load_state(root, name).ok_or("its state does not read")?;
     st.credential += 1;
+    let now = u64::try_from(super::now_ms()).unwrap_or(0);
+    st.expires_ms = expires_in
+        .filter(|s| *s > 0)
+        .map_or(0, |s| now.saturating_add(s.saturating_mul(1000)));
     m::save_state(root, &st)
 }
