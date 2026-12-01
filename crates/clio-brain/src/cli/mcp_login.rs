@@ -3253,13 +3253,14 @@ mod tests {
             .collect()
     }
 
-    // S-70, with the repository's bridge and its test servers: the owner's own scenario. The
-    // conversation proposed a remote server; under the person's bypass the check at the turn's
-    // end adds it (`grant_waiting`, the chat's own path), and the chat opens its sign-in by itself:
-    // the browser asked once for the approved authorization endpoint, the scripted browser
-    // finishes, the server turns on, and the conversation goes on in fixed words.
+    // S-70 S-72, with the repository's bridge and its test servers: the owner's own scenario. The
+    // conversation proposed a remote server outside Clio's catalog; under the person's bypass the
+    // check at the turn's end leaves it to them (`grant_waiting`, the chat's own path) and says
+    // why; the person's yes in the box adds it, and the chat opens its sign-in by itself: the
+    // browser asked once for the approved authorization endpoint, the scripted browser finishes,
+    // the server turns on, and the conversation goes on in fixed words.
     #[test]
-    fn a_server_the_turn_added_under_bypass_has_its_sign_in_opened_and_the_chat_goes_on() {
+    fn a_server_the_person_added_has_its_sign_in_opened_and_the_chat_goes_on() {
         use crate::cli::chat::Session;
         let Some(e) = bridge_env() else { return };
         let Some(dir) = repo_bridge(&e) else { return };
@@ -3271,15 +3272,19 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .to_owned();
-        proposed(&e, &mf, "r1");
+        let p = proposed(&e, &mf, "r1");
         let chat = crate::cli::chat::local::TestChat::new(e.d().clone(), "s1");
         clio_toolhost::grant::bypass_on(&super::super::pending::state(e.d())).unwrap();
-        let Some(crate::cli::tui::app::Bg::Acted(added)) =
-            crate::cli::tui::grant_waiting(e.d(), chat.as_ref())
-        else {
-            panic!("bypass adds it at the turn's end");
-        };
-        assert!(added[0].contains("is added, and off"), "{added:?}");
+        assert!(
+            crate::cli::tui::grant_waiting(e.d(), chat.as_ref()).is_none(),
+            "bypass never adds a server outside the catalog"
+        );
+        assert_eq!(
+            super::super::pending::bypass_keeps(e.d(), &p, false),
+            Some(clio_toolhost::grant::OUTSIDE_LIST_KEPT)
+        );
+        let added = chat.answer(&p.id, true).unwrap();
+        assert!(added.contains("is added, and off"), "{added}");
         assert!(waits_now(e.d(), "notes"));
         let sent = chain(&e, &dir, &srv.info["proxy"], &chat);
         assert_eq!(opened_on(&endpoint).len(), 1, "{sent:?}");

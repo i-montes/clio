@@ -535,6 +535,8 @@ impl Toolhost {
             .args(["--jail", jail])
             .env_clear()
             .envs(extra_env.iter().map(|(k, v)| (k, v)))
+            // Where the person's ssh-agent and multiplexers are, which its commands' walls hide.
+            .envs(host.iter().flat_map(|_| clio_core::child::person_env()))
             .env("CLIO_SAID_TOKEN", &said_token)
             .env("HOME", paths.home_dir())
             .env("PATH", "/usr/bin:/bin")

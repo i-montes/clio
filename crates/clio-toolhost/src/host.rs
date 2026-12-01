@@ -59,7 +59,8 @@ pub(crate) fn programs(home: &Path) -> Vec<PathBuf> {
 
 /// What a command's jail closes of the home's walls (S-74, S-75, S-76), and how it runs.
 pub(crate) struct JobWalls {
-    /// The credential stores (and daemons' sockets) it sees empty: added to the masks.
+    /// The credential stores (and daemons' sockets) it sees empty, and under bwrap the system's
+    /// ssh drop-ins (`walls::UNMAPPED`): added to the masks.
     pub(crate) hidden: Vec<PathBuf>,
     /// Clio's programs and the other agents' homes it sees read-only: added to the shows.
     pub(crate) read_only: Vec<PathBuf>,
@@ -88,7 +89,9 @@ impl ToolHost {
             vec![]
         };
         let keys = line.as_ref().map(|l| l.keys.clone()).unwrap_or_default();
-        let (hidden, read_only) = crate::walls::closed(&h.cfg.home, &keys, &named);
+        let (mut hidden, read_only) = crate::walls::closed(&h.cfg.home, &keys, &named);
+        let launcher = h.jail.as_ref().map(HostJail::launcher);
+        hidden.extend(crate::walls::unmapped(launcher, crate::walls::UNMAPPED));
         let cred = line.as_ref().is_some_and(|l| l.cred);
         JobWalls {
             hidden,
@@ -715,5 +718,68 @@ impl ToolHost {
             .execute(&action, &Approved(action.hash()))
             .map(|o| o.result)
             .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    // S-75: what a command's jail is told, with no jail run: under bwrap the system's ssh
+    // drop-in folder is hidden (an empty tmpfs) when it exists, and not named when it does not.
+    #[test]
+    fn a_commands_jail_under_bwrap_hides_the_systems_ssh_drop_ins() {
+        let jail = match HostJail::with(Launcher::Bwrap) {
+            Ok(j) => j,
+            Err(why) => {
+                assert!(
+                    std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+                    "CLIO_REQUIRE_JAIL is set and bwrap is not here: {why}"
+                );
+                eprintln!("SKIPPED (no bwrap here, its arguments were not checked): {why}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let mut c = crate::Config::new(&home, &t.path().join("scratch"), &t.path().join("run"));
+        c.jail = crate::JailMode::Off;
+        c.host = Some(HostCfg {
+            home: home.clone(),
+            state: t.path().join("state"),
+            control: vec![t.path().join("data")],
+            rules: HostRules::factory(),
+            run: "r1".into(),
+            launcher: Some(Launcher::Bwrap),
+        });
+        let mut th = ToolHost::new(c).unwrap();
+        th.host.as_mut().unwrap().jail = Some(jail.clone());
+        let h = th.host.as_ref().unwrap();
+        let walls = th.job_walls(h, "ssh -G localhost", false);
+        let job = HostJob {
+            command: "true".into(),
+            cwd: home.clone(),
+            home: home.clone(),
+            network: false,
+            timeout: None,
+            max_output: 1024,
+            masks: [h.cfg.control.clone(), walls.hidden].concat(),
+            read_only: false,
+            sockets: false,
+            shows: walls.read_only,
+            login: walls.login,
+        };
+        let (_, a) = jail.args(&job).unwrap();
+        let dir = Path::new("/etc/ssh/ssh_config.d").canonicalize().ok();
+        let hidden = |d: &Path| {
+            a.windows(2)
+                .any(|w| w[0] == "--tmpfs" && Path::new(&w[1]) == d)
+        };
+        match dir {
+            Some(d) => assert!(hidden(&d), "{a:?}"),
+            None => assert!(!a.iter().any(|x| x.contains("ssh_config.d")), "{a:?}"),
+        }
     }
 }

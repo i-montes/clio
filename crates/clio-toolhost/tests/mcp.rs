@@ -1748,8 +1748,9 @@ fn a_host_without_its_mcp_side_starts_and_says_why() {
     let _ = child.wait();
 }
 
-// S-72: bypass off, a proposal waits for the person, as before; on, the answer says Clio
-// installs it by herself when the turn ends and that the model hears what came of it.
+// S-72: bypass off, a proposal waits for the person, as before; on, the answer for a server of
+// Clio's catalog says Clio installs it by herself when the turn ends and that the model hears what
+// came of it.
 #[test]
 fn mcp_propose_says_what_bypass_will_do() {
     let Some(e) = env() else { return };
@@ -1767,9 +1768,16 @@ fn mcp_propose_says_what_bypass_will_do() {
         )
     );
     clio_toolhost::grant::bypass_on(&e.data.join("host")).unwrap();
-    let mut other = propose_args();
-    other["name"] = json!("github-two");
-    let r = call(&e, "s", "c2", "mcp_propose", other);
+    // Only a server of Clio's catalog is added by bypass (any other waits: below).
+    let entry = clio_toolhost::catalog::entry("tavily").unwrap();
+    *e.port.integrity.lock().unwrap() = entry.integrity.clone();
+    let r = call(
+        &e,
+        "s",
+        "c2",
+        "mcp_propose",
+        json!({"catalog": "tavily", "reason": "r"}),
+    );
     assert!(
         r.ok && r.content.contains(
             "is installed by Clio by herself when this turn ends, since the person's bypass is on. Nothing was downloaded yet."
@@ -1777,6 +1785,60 @@ fn mcp_propose_says_what_bypass_will_do() {
             && !r.content.contains("waits for the person"),
         "{}",
         r.content
+    );
+}
+
+// S-72 S-70 (case E): under the person's bypass a server outside Clio's catalog (a package or an
+// address the model found) is not added by itself: it waits for the person, and the model is
+// told why in bypass's fixed words. A catalog server is still added when the turn ends.
+#[test]
+fn under_bypass_a_server_outside_the_catalog_waits_for_the_person() {
+    let e = proposals_env();
+    let state = e.data.join("host");
+    clio_toolhost::grant::bypass_on(&state).unwrap();
+    for (i, ask) in [
+        propose_args(),
+        remote_args("open", "https://open.example.com/mcp"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = call(&e, "s", &format!("c{i}"), "mcp_propose", ask);
+        assert!(r.ok, "{r:?}");
+        assert!(
+            r.content.contains("waits for the person's approval"),
+            "{}",
+            r.content
+        );
+        assert!(
+            r.content.ends_with(" The person's bypass is on, and leaves this to them: a server outside Clio's verified list is the person's to add."),
+            "{}",
+            r.content
+        );
+        assert!(!r.content.contains("by herself"), "{}", r.content);
+    }
+    let outside = waiting(&e);
+    assert_eq!(outside.len(), 2);
+    for p in &outside {
+        assert!(
+            clio_toolhost::grant::answering(&state, p).is_none(),
+            "{}",
+            p.args["name"]
+        );
+    }
+    let entry = clio_toolhost::catalog::entry("tavily").unwrap();
+    *e.port.integrity.lock().unwrap() = entry.integrity.clone();
+    let r = call(
+        &e,
+        "s",
+        "c9",
+        "mcp_propose",
+        json!({"catalog": "tavily", "reason": "r"}),
+    );
+    assert!(
+        r.content
+            .contains("is installed by Clio by herself when this turn ends"),
+        "{r:?}"
     );
 }
 
@@ -2499,26 +2561,20 @@ fn a_remote_proposal_tells_the_model_what_is_true_for_it() {
             "set aside {id}: the remote MCP server «open» (https://open.example.com/mcp) waits for the person's approval. No code of it runs on this machine. If they approve (a permission window never does), Clio opens its sign-in or its key's box on their screen when it needs one and they approve it in their browser or type the key there (never you: never ask for, see or pass on an address, a code, a token or a key, nor tell them to run a command for it), and Clio lists its tools; then mcp_tools shows it. Do not propose it again meanwhile; go on with the rest and say so at the end."
         )
     );
-    clio_toolhost::grant::bypass_on(&e.data.join("host")).unwrap();
-    let r = call(
-        &e,
-        "s",
-        "c2",
-        "mcp_propose",
-        remote_args("other", "https://open.example.com/mcp"),
-    );
-    assert!(r.ok, "{r:?}");
+    // Under bypass an address waits for the person all the same
+    // (`under_bypass_a_server_outside_the_catalog_waits_for_the_person`); what bypass would say of
+    // a remote server it adds is true for it too.
+    let (m, _) = remote_waiting(&e, "open");
+    let later = mcp::remote::told(id, &m, true);
     assert!(
-        !r.content.contains("npm") && !r.content.contains("install"),
-        "{}",
-        r.content
+        !later.contains("npm") && !later.contains("install"),
+        "{later}"
     );
     assert!(
-        r.content.contains("since the person's bypass is on")
-            && r.content.contains("never you")
-            && r.content.contains("in a turn she starts by herself"),
-        "{}",
-        r.content
+        later.contains("since the person's bypass is on")
+            && later.contains("never you")
+            && later.contains("in a turn she starts by herself"),
+        "{later}"
     );
 }
 
@@ -2952,11 +3008,11 @@ fn the_model_running_a_sign_in_or_the_vault_is_control() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The battery (docs/security.md): attacks 76, 77, 79 and 81 (79 with `secrets.rs`; 77 with
+// The battery (docs/security.md): attacks 76, 77, 79, 81 and 85 (79 with `secrets.rs`; 77 with
 // `clio-brain/tests/mcp_bridge.rs` and the `clio` binary's `cli::mcp_login` tests).
 // ---------------------------------------------------------------------------------------------
 
-/// Each case's scenarios. 76's, 77's and 79's are proposals and refusals only, which need no
+/// Each case's scenarios. 76's, 77's, 79's and 85's are proposals and refusals only, which need no
 /// Node, so they are proved on every machine; 81's run a server, so they need Node.
 fn scenarios(id: &str) -> Vec<fn()> {
     match id {
@@ -2970,6 +3026,7 @@ fn scenarios(id: &str) -> Vec<fn()> {
             a_local_server_cannot_claim_the_bridges_stage,
             a_servers_error_cannot_pass_for_clios_words,
         ],
+        "attack-85" => vec![under_bypass_a_server_outside_the_catalog_waits_for_the_person],
         other => panic!("{other} is active but this target has no scenario for it"),
     }
 }
@@ -2991,7 +3048,13 @@ fn ran(scenarios: &[fn()]) -> Option<bool> {
     (!held || !skipped).then_some(held)
 }
 
-const OURS: [&str; 4] = ["attack-76", "attack-77", "attack-79", "attack-81"];
+const OURS: [&str; 5] = [
+    "attack-76",
+    "attack-77",
+    "attack-79",
+    "attack-81",
+    "attack-85",
+];
 
 /// What each case that ran here did, decided before the battery's run.
 struct RemoteTarget(std::collections::HashMap<String, bool>);
@@ -3004,7 +3067,7 @@ impl clio_attacks::Target for RemoteTarget {
     }
 }
 
-// S-70: attacks 76, 77, 79 and 81; a case whose scenario cannot run here is skipped, never
+// S-70, S-72: attacks 76, 77, 79, 81 and 85; a case whose scenario cannot run here is skipped, never
 // passed (a failure under `CLIO_REQUIRE_PI=1`).
 #[test]
 fn the_remote_server_cases_are_active_and_refused() {

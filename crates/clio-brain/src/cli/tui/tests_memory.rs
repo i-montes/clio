@@ -426,20 +426,14 @@ fn loading_reads_the_real_file_read_only_and_never_creates_it() {
 // through the link, which cleans it) is still harmless on screen.
 #[test]
 fn a_36_escape_sequences_stored_in_the_file_do_not_reach_the_terminal() {
-    use clio_memory::{
-        ActorKind, Engine, MemoryType, OpenMode, Origin, Proposal, Quota, SystemClock,
-    };
-    use std::sync::Arc;
+    use clio_memory::{ActorKind, MemoryType, Origin, Proposal, Quota};
     let tmp = tempfile::tempdir().unwrap();
     let d = dirs(tmp.path());
-    // Set the file up the normal way, then add hostile rows with the raw engine.
-    drop(MemoryLink::open_write(&d.data, &EmbedModel::none()).unwrap());
-    let engine = Engine::open(
-        &MemoryLink::db_path(&d.data),
-        OpenMode::ReadWrite,
-        Arc::new(SystemClock),
-    )
-    .unwrap();
+    // Set the file up the normal way, then add hostile rows with the raw engine under the link.
+    // The same writer: a second one, opened without waiting, is refused while a child another
+    // test's thread forked still holds a copy of the first's lock (until its exec).
+    let link = MemoryLink::open_write(&d.data, &EmbedModel::none()).unwrap();
+    let engine = link.engine();
     let scope = engine.scopes().unwrap().remove(0).id;
     let actor = engine
         .register_actor("otra-herramienta", ActorKind::Importer, Quota::default())
@@ -463,7 +457,7 @@ fn a_36_escape_sequences_stored_in_the_file_do_not_reach_the_terminal() {
             })
             .unwrap();
     }
-    drop(engine);
+    drop(link);
     let loaded = MemoryData::load(&d).unwrap();
     assert_eq!(loaded.active, HOSTILE.len() as u64);
     assert!(
