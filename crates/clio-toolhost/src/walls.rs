@@ -113,11 +113,11 @@ pub const WALLS: &[Wall] = &[
 /// show as nobody's: ssh refuses any file its system config includes from here ("Bad owner or
 /// permissions"), so no ssh, `git push` over ssh or rsync would run. The command goes without the
 /// system's ssh client settings (keep-alives and the like); the person's `~/.ssh/config` stays.
-pub const UNMAPPED: &[&str] = &["/etc/ssh/ssh_config.d"];
+pub(crate) const UNMAPPED: &[&str] = &["/etc/ssh/ssh_config.d"];
 
 /// Those of `paths` that exist, where they really are, for a jail under `launcher`: none but
 /// under `Bwrap`. Under `Systemd` the command is the real user and root's files are root's.
-pub fn unmapped(launcher: Option<clio_node::Launcher>, paths: &[&str]) -> Vec<PathBuf> {
+pub(crate) fn unmapped(launcher: Option<clio_node::Launcher>, paths: &[&str]) -> Vec<PathBuf> {
     if launcher != Some(clio_node::Launcher::Bwrap) {
         return vec![];
     }
