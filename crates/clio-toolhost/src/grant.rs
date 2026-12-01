@@ -29,9 +29,10 @@
 //! outside, it answers only after the judge read the act clean in the person's place
 //! (`bypass_judges`, `2026-11-22-bypass-asks-nothing-design.md`). It never answers a secret, nor a
 //! change to the person's blocks from a marked conversation (they lead every prompt: it waits for
-//! the person, `BLOCK_KEPT`), nor acts in a suspect or unjudged conversation (there the act is
-//! refused: nothing waits). While it is on no window opens. A bypass turned on before that meaning
-//! (its record has no `asks_nothing`) is off: the person sees the new box once.
+//! the person, `BLOCK_KEPT`), nor an MCP server outside Clio's catalog (it waits for the person,
+//! `OUTSIDE_LIST_KEPT`), nor acts in a suspect or unjudged conversation (there the act is refused:
+//! nothing waits). While it is on no window opens. A bypass turned on before that meaning (its
+//! record has no `asks_nothing`) is off: the person sees the new box once.
 
 use std::fs;
 use std::io::Write;
@@ -170,10 +171,11 @@ pub fn may_answer(w: &Window, p: &Pending) -> bool {
 }
 
 /// May bypass answer `p` by itself, with no judge asked now: what a window answers and what a
-/// window never does (`control` on the machine, a new service or MCP server or a new version, `on`
-/// of what the person turned off, `remove` or `undo` of a shipped skill, a service's `undo`, a
-/// changed MCP tool, what waited from before) and a skill from outside the judge read clean when
-/// the model proposed it. Never what `bypass_keeps` names, whatever the conversation.
+/// window never does (`control` on the machine, a new service, an MCP server of Clio's catalog or
+/// a new version, `on` of what the person turned off, `remove` or `undo` of a shipped skill, a
+/// service's `undo`, a changed MCP tool, what waited from before) and a skill from outside the
+/// judge read clean when the model proposed it. Never what `bypass_keeps` names, whatever the
+/// conversation: an MCP server outside the catalog among them (`OUTSIDE_LIST_KEPT`).
 pub fn bypass_answers(p: &Pending) -> bool {
     bypass_keeps(p, Conversation::default()).is_none()
 }
@@ -248,10 +250,13 @@ pub const SECRET_KEPT: &str = "it needs you by nature: a secret only you can typ
 pub const SHARED_KEPT: &str = "nobody asked for it: the look at the shared folder found it";
 /// … a skill from outside the judge did not read clean.
 pub const UNCLEAN_KEPT: &str = "the judge did not read it clean";
+/// … an MCP server that is not an entry of Clio's catalog (a package or an address from
+/// anywhere else).
+pub const OUTSIDE_LIST_KEPT: &str = "a server outside Clio's verified list is the person's to add";
 
 /// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
 /// line names each one.
-pub const KEPT_REASONS: [&str; 11] = [
+pub const KEPT_REASONS: [&str; 12] = [
     UNJUDGED_KEPT,
     SUSPECT_KEPT,
     ROUND_KEPT,
@@ -263,6 +268,7 @@ pub const KEPT_REASONS: [&str; 11] = [
     SHARED_KEPT,
     UNCLEAN_KEPT,
     NOT_JUDGED_NOW,
+    OUTSIDE_LIST_KEPT,
 ];
 
 /// Why bypass leaves `p` (of conversation `c`) to the person, in plain words; `None`: it answers
@@ -299,6 +305,10 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
             } else {
                 None
             }
+        }
+        // Only a proposal that is exactly a catalog entry is answered in the person's place.
+        Class::Mcp if p.tool == "mcp_propose" && !p.args["catalog"].is_string() => {
+            Some(OUTSIDE_LIST_KEPT)
         }
         _ if bypass_judges(p) => Some(NOT_JUDGED_NOW),
         _ => None,
@@ -810,6 +820,7 @@ mod tests {
                     ("exec", "r", "clean"),
                     (crate::skill_add::TOOL, "r", "clean"),
                     (crate::skill_add::TOOL, "r", "no answer"),
+                    ("mcp_propose", "r", "clean"),
                     (
                         crate::skill_add::TOOL,
                         crate::skill_add::SHARED_RUN,
@@ -838,6 +849,26 @@ mod tests {
             class = next_class(c);
         }
         assert_eq!(seen.len(), KEPT_REASONS.len(), "{seen:?}");
+    }
+
+    // S-72: bypass adds an MCP server only when the proposal is an entry of Clio's catalog; a
+    // package or an address from anywhere else waits for the person. `mcp_manage` of a server
+    // already added is not a proposal.
+    #[test]
+    fn bypass_leaves_a_server_outside_the_catalog_to_the_person() {
+        let mut p = crate::pending::tests_item("s");
+        p.class = Class::Mcp;
+        p.tool = "mcp_propose".into();
+        p.args = serde_json::json!({"catalog": null, "name": "x"});
+        let c = Conversation::default();
+        assert_eq!(bypass_keeps(&p, c), Some(OUTSIDE_LIST_KEPT));
+        assert!(!bypass_answers(&p));
+        p.args = serde_json::json!({"catalog": "tavily"});
+        assert_eq!(bypass_keeps(&p, c), None);
+        assert!(bypass_answers(&p));
+        p.tool = "mcp_manage".into();
+        p.args = serde_json::json!({"name": "x", "action": "on"});
+        assert_ne!(bypass_keeps(&p, c), Some(OUTSIDE_LIST_KEPT));
     }
 
     fn w(opened: i64, ends: i64, mono: Option<i64>) -> Window {
@@ -1016,10 +1047,10 @@ mod tests {
     }
 
     // S-72: bypass answers by itself each class a window does and what a window never does
-    // (control on the machine, a service, an MCP server, `on` of what the person turned off, a
-    // changed tool, what waited from before); what would change Clio's own guards (control
-    // without the list's machine mark) and a skill from outside it answers only after the judge
-    // (`bypass_judges`); never a secret, a block change, a suspect session's act or a round's.
+    // (control on the machine, a service, an MCP server of the catalog, `on` of what the person
+    // turned off, a changed tool, what waited from before); what would change Clio's own guards
+    // (control without the list's machine mark) and a skill from outside it answers only after the
+    // judge (`bypass_judges`); never a secret, a block change, a suspect session's act or a round's.
     #[test]
     fn bypass_answers_more_than_a_window_and_clios_own_guards_only_after_the_judge() {
         let mut p = crate::pending::tests_item("s");
