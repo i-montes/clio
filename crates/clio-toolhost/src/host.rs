@@ -59,7 +59,8 @@ pub(crate) fn programs(home: &Path) -> Vec<PathBuf> {
 
 /// What a command's jail closes of the home's walls (S-74, S-75, S-76), and how it runs.
 pub(crate) struct JobWalls {
-    /// The credential stores (and daemons' sockets) it sees empty: added to the masks.
+    /// The credential stores (and daemons' sockets) it sees empty, and under bwrap the system's
+    /// ssh drop-ins (`walls::UNMAPPED`): added to the masks.
     pub(crate) hidden: Vec<PathBuf>,
     /// Clio's programs and the other agents' homes it sees read-only: added to the shows.
     pub(crate) read_only: Vec<PathBuf>,
@@ -88,7 +89,9 @@ impl ToolHost {
             vec![]
         };
         let keys = line.as_ref().map(|l| l.keys.clone()).unwrap_or_default();
-        let (hidden, read_only) = crate::walls::closed(&h.cfg.home, &keys, &named);
+        let (mut hidden, read_only) = crate::walls::closed(&h.cfg.home, &keys, &named);
+        let launcher = h.jail.as_ref().map(HostJail::launcher);
+        hidden.extend(crate::walls::unmapped(launcher, crate::walls::UNMAPPED));
         let cred = line.as_ref().is_some_and(|l| l.cred);
         JobWalls {
             hidden,

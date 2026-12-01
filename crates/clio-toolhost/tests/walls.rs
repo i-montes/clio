@@ -73,8 +73,9 @@ fn put(p: &Path, text: &str) {
 }
 
 /// gh's login for the decoy account: `gh auth status` names `decoyuser` when it sees it, with no
-/// network, and says nobody is logged in when it does not. (No test runs `ssh`: it finds the
-/// home in the system's user list, not in `$HOME`, and would read the machine's own `~/.ssh`.)
+/// network, and says nobody is logged in when it does not. (No test runs `ssh` on its own: it
+/// finds the home in the system's user list, not in `$HOME`, and would read the machine's own
+/// `~/.ssh`. The one that runs it names the system's config with `-F` and connects nowhere: `-G`.)
 const GH_HOSTS: &str =
     "github.com:\n    user: decoyuser\n    oauth_token: DECOY-gh-token\n    git_protocol: https\n";
 
@@ -346,7 +347,7 @@ fn a_plain_program_sees_no_store_and_changes_no_agents_settings() {
 // S-75 S-76: the client cases work with no question and no pending item: `gh` sees its login
 // (and nothing else), git's own config stays the person's to change through `git config`, an
 // agent's own client sees its home writable and its own credential file (and not another's).
-// (git's and ssh's lines are in `walls::tests` and the push below: no test runs `ssh`.)
+// (git's and ssh's lines are in `walls::tests` and the push below: no test runs `ssh` to a host.)
 #[test]
 fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
     let Some(w) = world() else { return };
@@ -740,6 +741,41 @@ fn git_commit_keeps_its_hooks_and_a_push_with_the_stores_open_runs_none() {
     std::fs::write(w.home.join("p.sh"), "cd repo && git push -q origin work\n").unwrap();
     exec(&h, "bash p.sh");
     assert!(w.home.join("ran-pre-push").exists());
+}
+
+// S-75: in a jail that is a user namespace (bwrap) root's files show as nobody's, and ssh refuses
+// any file its system config includes from `/etc/ssh/ssh_config.d` ("Bad owner or permissions"):
+// the folder is hidden, so ssh runs. Only the system's config is read (`-F`), never `~/.ssh`,
+// and `-G` connects to nothing.
+#[test]
+fn ssh_in_the_jail_does_not_die_on_the_systems_own_config() {
+    let Some(w) = world() else { return };
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let Ok(dir) = Path::new("/etc/ssh/ssh_config.d").canonicalize() else {
+        eprintln!("SKIPPED (no /etc/ssh/ssh_config.d here, there is nothing to hide)");
+        return;
+    };
+    // Hidden at its real place, even where it is empty.
+    let r = exec(&h, &format!("grep -c ' {} ' /proc/self/mountinfo", p(&dir)));
+    assert_eq!(r.content.trim(), "1", "{r:?}");
+    let any = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().ends_with(".conf"));
+    if !any {
+        eprintln!("SKIPPED (/etc/ssh/ssh_config.d holds no .conf file, ssh was not run)");
+        return;
+    }
+    if !Path::new("/usr/bin/ssh").is_file() {
+        eprintln!("SKIPPED (no /usr/bin/ssh here, ssh was not run)");
+        return;
+    }
+    let r = exec(&h, "/usr/bin/ssh -F /etc/ssh/ssh_config -G localhost");
+    assert!(r.content.contains("hostname localhost"), "{r:?}");
+    assert!(!r.content.contains("Bad owner"), "{r:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
