@@ -494,6 +494,47 @@ elif scenario == "token":
     send(fd, CTRL_C)  # idle: Ctrl-C leaves
     out["code"] = wait_exit(fd, pid)
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "word":
+    # Host mode: the person's message (cfg "ask", answered with cfg "answer"); with cfg "steer",
+    # more typed while its turn runs; with cfg "then", a second message (answered with cfg
+    # "then_answer"); with cfg "approve", the turn's write is approved in its box
+    # first and the turn that starts (answered with cfg "approve") is the one that proposes. A
+    # turn proposes `github` of Clio's verified list; which box comes first once the chat is
+    # idle: its key's (added on the person's word) or the proposal's. Then SIGTERM ends Clio.
+    out["opened"] = open_new_chat(fd)
+    if cfg.get("steer"):
+        type_text(fd, cfg["ask"])
+        send(fd, ENTER)
+        out["working"] = wait_screen(fd, "working", 30)
+        type_text(fd, cfg["steer"])
+        send(fd, ENTER)
+        out["steer_sent"] = wait_screen(fd, "message sent to the agent", 15)
+        out["answered"] = wait_screen(fd, cfg["answer"], 60) and idle(fd)
+    else:
+        out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
+    if cfg.get("then"):
+        out["then"] = ask(fd, cfg["then"], cfg["then_answer"])
+    if cfg.get("approve"):
+        out["write_box"] = wait_screen(fd, "y then Enter", 30)
+        time.sleep(1.5)  # the box hears its first key after a quiet second
+        send(fd, b"y")
+        out["armed"] = wait_screen(fd, "other key", 10)
+        send(fd, ENTER)
+        out["approvals_turn"] = wait_screen(fd, cfg["approve"], 60)
+    out["box"] = None
+    end = time.time() + 45
+    while time.time() < end and out["box"] is None:
+        s = screen()
+        if "store the secret mcp-github-key" in s:
+            out["box"] = "key"
+        elif "y then Enter" in s and "github" in s:
+            out["box"] = "proposal"
+        else:
+            pump(fd)
+    out["screen"] = screen()
+    os.kill(pid, signal.SIGTERM)
+    out["code"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario in ("review_quit", "review_new"):
     # A turn that writes a file, `/review`, and while the reviewer runs (its model has it run a
     # long command) the person leaves, or starts a new session: no reviewer Pi or tool host stays.

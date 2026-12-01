@@ -815,9 +815,34 @@ struct HostSide {
     sign_ins: Mutex<super::SignIns>,
     /// The person's own words of the last turn (typed in the box that started it, or while it
     /// ran; none for a turn Clio started), and when it began (`on_word`).
-    said: Mutex<(String, i64)>,
+    said: Mutex<Said>,
     /// The items tried on the person's word: each once.
     worded: Mutex<HashSet<String>>,
+}
+
+/// The person's own words of a conversation's last turn (`HostSide::said`).
+#[derive(Default)]
+struct Said {
+    /// The text that started it, and when.
+    text: String,
+    at: i64,
+    /// What they typed while a turn ran, in order (`next` numbers it): a steer can reach the
+    /// session before its turn has begun (Pi starting with the first message).
+    typed: Vec<(u64, String)>,
+    /// Where the last turn ended in that order: what was typed before it is that turn's.
+    ended: u64,
+    next: u64,
+}
+
+/// Ends the turn `run_prompt` began (`HostSide::turn_ended`), however it returns.
+struct TurnEnds<'a>(Option<&'a HostSide>);
+
+impl Drop for TurnEnds<'_> {
+    fn drop(&mut self) {
+        if let Some(h) = self.0 {
+            h.turn_ended();
+        }
+    }
 }
 
 /// How the chat says it added a server of Clio's verified list on the person's word.
@@ -848,14 +873,35 @@ impl HostSide {
 
     /// A turn began at `at_ms` with the person's `text` (empty: a turn Clio started by herself).
     fn turn_began(&self, text: &str, at_ms: i64) {
-        *locked(&self.said) = (text.to_owned(), at_ms);
+        let mut s = locked(&self.said);
+        let ended = s.ended;
+        s.typed.retain(|(n, _)| *n > ended);
+        s.text = text.to_owned();
+        s.at = at_ms;
     }
 
-    /// The person typed `text` while the turn ran: their words of this turn too.
+    /// The person typed `text` while the turn ran: their words of this turn too, also when it
+    /// reaches here before the turn has begun.
     fn person_added(&self, text: &str) {
         let mut s = locked(&self.said);
-        s.0.push('\n');
-        s.0.push_str(text);
+        s.next += 1;
+        let n = s.next;
+        s.typed.push((n, text.to_owned()));
+    }
+
+    /// A turn ended: what is typed from now on is the next turn's.
+    fn turn_ended(&self) {
+        let mut s = locked(&self.said);
+        s.next += 1;
+        s.ended = s.next;
+    }
+
+    /// The person's own words of the last turn, and when it began.
+    fn said(&self) -> (String, i64) {
+        let s = locked(&self.said);
+        let typed = s.typed.iter().map(|(_, t)| t.as_str());
+        let words = std::iter::once(s.text.as_str()).chain(typed);
+        (words.collect::<Vec<_>>().join("\n"), s.at)
     }
 
     /// Item `p` of `session` is added on the person's word (`suspect`: the session's mark): a
@@ -865,7 +911,7 @@ impl HostSide {
     fn on_word(&self, session: &str, suspect: bool, p: &Pending) -> bool {
         use clio_toolhost::catalog;
         let d = &self.dirs;
-        let said = locked(&self.said).clone();
+        let said = self.said();
         // Exactly the entry it is marked as: never a look-alike, nor one found under a name it had.
         let listed = || {
             let e = catalog::entry(p.args["catalog"].as_str()?)?;
@@ -881,12 +927,25 @@ impl HostSide {
             && p.run == self.run
             && p.session == session
             && p.created_ms >= said.1
-            && listed().is_some_and(|e| catalog::named_in(&e, &said.0))
+            && listed().is_some_and(|e| catalog::named_in(&e, &said.0) && !self.refused(&e.name))
             && pending::judge_on(d)
             && !suspect
             && !pending::suspect_run(d, &p.run)
             && !pending::unjudged_run(d, &p.run)
             && !crate::cli::round::is_round(d, &p.run)
+    }
+
+    /// The person refused catalog entry `name` in this conversation (their no in the box): their
+    /// word no longer adds it, the box asks.
+    fn refused(&self, name: &str) -> bool {
+        clio_toolhost::pending::list(&pending::state(&self.dirs))
+            .iter()
+            .any(|q| {
+                q.run == self.run
+                    && q.tool == "mcp_propose"
+                    && q.state == clio_toolhost::pending::State::Rejected
+                    && q.args["catalog"] == name
+            })
     }
 
     /// Item `id`, waiting for `session`, is added on the person's word now (`on_word`): once.
@@ -1800,6 +1859,7 @@ impl Session for ChatSession {
         if let Some(h) = &self.host {
             h.turn_began(text, crate::cli::now_ms());
         }
+        let _ends = TurnEnds(self.host.as_ref());
         // Only what the person typed counts toward the closing summary.
         if !text.is_empty() {
             self.prompts.fetch_add(1, Ordering::Relaxed);
@@ -3794,6 +3854,15 @@ pub(crate) mod tests {
             ..p.clone()
         };
         assert!(!h.on_word("s1", false, &other), "another run");
+        // Typed while the next turn starts (it reaches here before that turn began): that
+        // turn's; typed in a turn that ended: never the next one's.
+        h.turn_ended();
+        h.person_added("conecta Notion");
+        h.turn_began("hola", at);
+        assert!(h.on_word("s1", false, &p), "typed before its turn began");
+        h.turn_ended();
+        h.turn_began("otra cosa", at);
+        assert!(!h.on_word("s1", false, &p), "typed in a turn that ended");
     }
 
     // S-70: the person's word adds nothing with the judge off, in a conversation flagged, or with
@@ -3841,6 +3910,59 @@ pub(crate) mod tests {
             ..p.clone()
         };
         assert!(!r.on_word("s1", false, &q), "a round's");
+    }
+
+    // S-70: an entry the person refused in this chat is not added on their word again: "no, no
+    // quiero Notion" after their no in the box, with the model proposing it again, goes to the box.
+    // Another conversation's refusal does not count here.
+    #[test]
+    fn an_entry_the_person_refused_is_not_added_on_their_word_again() {
+        let t = tempfile::tempdir().unwrap();
+        let h = host_side(t.path());
+        let at = crate::cli::now_ms();
+        h.turn_began("Instala el MCP de Notion", at);
+        let first = catalog_item(&h, "not1", "notion", at);
+        assert!(h.on_word("s1", false, &first));
+        clio_toolhost::pending::reject(&pending::state(&h.dirs), "not1").unwrap();
+        h.turn_began("no, no quiero Notion", at);
+        let again = catalog_item(&h, "not2", "notion", at);
+        assert!(!h.on_word("s1", false, &again), "refused in this chat");
+        let other = HostSide {
+            run: "r2".into(),
+            ..host_side(t.path())
+        };
+        other.turn_began("Instala el MCP de Notion", at);
+        let theirs = Pending {
+            run: "r2".into(),
+            ..again.clone()
+        };
+        assert!(other.on_word("s1", false, &theirs), "another conversation");
+    }
+
+    // S-70: a package entry of the list named in this turn is added on the person's word, as a
+    // vendor's server is.
+    #[test]
+    fn a_package_entry_named_in_this_turn_is_added_on_the_persons_word() {
+        use crate::cli::tui::app::Bg;
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        let at = crate::cli::now_ms();
+        for (id, name, said) in [
+            ("tav1", "tavily", "busca en la web con Tavily"),
+            ("pw1", "playwright", "abre la página con Playwright"),
+        ] {
+            s.h.turn_began(said, at);
+            let p = catalog_item(&s.h, id, name, at);
+            assert!(s.h.on_word("s1", false, &p), "{name}");
+            let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+                panic!("{name}: added on the person's word");
+            };
+            assert!(notes[0].starts_with(ON_WORD), "{notes:?}");
+        }
     }
 
     // S-70 (case B): the person named Notion, and the item is not exactly the list's entry: one

@@ -148,7 +148,9 @@ the person asks. Code holds the second half: such a proposal waits.
 
 - Whether the person meant "install": "don't install Notion", a question about it, or the name
   inside a block they pasted, all contain the name. What limits the harm: only the vendor's own
-  server can be installed this way, its tools start asking, and `/mcp remove` undoes it.
+  server can be installed this way, its tools ask before each call, except a remote server's
+  tools that it marks read-only and a package entry's tools that Clio's catalog lists as free,
+  and `/mcp remove` undoes it.
 - Which of a vendor's servers fits (read-only or full): the list has one per vendor.
 
 ## Rules, documents and the battery

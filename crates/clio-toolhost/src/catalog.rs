@@ -429,16 +429,45 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `text` names `e`: its name, `title.en`, `title.es` or an alias appears in it as whole
-/// words in a row, ignoring case and accents. Never a name it had (`was`): an old name is not a
-/// way to ask for it.
-pub fn named_in(e: &Entry, text: &str) -> bool {
-    let t = words(text);
+/// Where in words `t` `e` is named (start, length): its name, `title.en`, `title.es` or an alias.
+fn spans(e: &Entry, t: &[String]) -> Vec<(usize, usize)> {
     [&e.name, &e.title.en, &e.title.es]
         .into_iter()
         .chain(&e.aliases)
         .map(|p| words(p))
-        .any(|p| !p.is_empty() && t.windows(p.len()).any(|w| w == p.as_slice()))
+        .filter(|p| !p.is_empty())
+        .flat_map(|p| {
+            t.windows(p.len())
+                .enumerate()
+                .filter(|(_, w)| *w == p.as_slice())
+                .map(|(i, _)| (i, p.len()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Whether `text` names `e` (`named_in`), among the entries `all`.
+fn named_among(all: &[Entry], e: &Entry, text: &str) -> bool {
+    let t = words(text);
+    // A longer name of another entry that holds it is that entry's ("notion-local", "Notion
+    // (paquete local)" never name `notion`).
+    let longer: Vec<(usize, usize)> = all
+        .iter()
+        .filter(|o| o.name != e.name)
+        .flat_map(|o| spans(o, &t))
+        .collect();
+    spans(e, &t).into_iter().any(|(s, n)| {
+        !longer
+            .iter()
+            .any(|&(ls, ln)| ln > n && ls <= s && s + n <= ls + ln)
+    })
+}
+
+/// Whether `text` names `e`: its name, `title.en`, `title.es` or an alias appears in it as whole
+/// words in a row, ignoring case and accents, and not as a part of a longer name of another
+/// entry. Never a name it had (`was`): an old name is not a way to ask for it.
+pub fn named_in(e: &Entry, text: &str) -> bool {
+    named_among(&catalog().servers, e, text)
 }
 
 /// What the person's box says a remote server's key is for (`where`: its entry's, when the
@@ -619,7 +648,8 @@ mod tests {
 
     // S-70: the person names an entry by its name, its title or an alias, as whole words, in any
     // case and with or without accents; a negation or an address that holds the name still names
-    // it (what code cannot tell). A name an entry had (`was`) is not a way to ask for it.
+    // it (what code cannot tell). A name an entry had (`was`) is not a way to ask for it, and a
+    // name inside a longer name of another entry is that entry's.
     #[test]
     fn the_word_match_folds_case_and_accents_and_keeps_word_edges() {
         let entries: Vec<Entry> = serde_json::from_str(
@@ -636,6 +666,7 @@ mod tests {
         )
         .unwrap();
         let (notion, atlassian, local) = (&entries[0], &entries[1], &entries[2]);
+        let named_in = |e: &Entry, t: &str| named_among(&entries, e, t);
         for t in [
             "Instala el MCP de Notion",
             "NOTION",
@@ -665,6 +696,24 @@ mod tests {
         for t in ["notion", "Instala el MCP de Notion", "local"] {
             assert!(!named_in(local, t), "{t}");
         }
+        // A hyphenated name is one: the local package's name or title never names the vendor's
+        // server, and "notion, local" reads as the local one's name (punctuation is no word).
+        for t in [
+            "instala notion-local",
+            "Notion (paquete local)",
+            "Notion (local package)",
+            "notion, local",
+        ] {
+            assert!(named_in(local, t), "{t}");
+            assert!(!named_in(notion, t), "{t}");
+        }
+        assert!(named_in(notion, "notion y notion-local"), "both are named");
+        assert!(named_in(local, "notion y notion-local"), "both are named");
+        // The shipped list holds the same pair.
+        let (n, l) = (entry("notion").unwrap(), entry("notion-local").unwrap());
+        assert!(super::named_in(&l, "instala notion-local"));
+        assert!(!super::named_in(&n, "instala notion-local"));
+        assert!(super::named_in(&n, "instala el MCP de Notion"));
     }
 
     // An installed server keeps its name when its entry is renamed: the entry it had is found
