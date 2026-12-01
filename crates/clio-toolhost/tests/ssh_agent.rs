@@ -39,6 +39,28 @@ fn start(lab: &Lab) -> Broker {
     agent::start(&lab.dir, &serve(&lab.dir)).unwrap()
 }
 
+/// `agent::add` through the askpass relay (`TOOLHOST` answering `pass`), failing instead of hanging
+/// when it does not return: a broken relay makes ssh-add ask forever.
+fn add_relayed(b: &Broker, key: &Path, known_hosts: &Path, pass: &str) -> Result<(), String> {
+    /// Only a guard; the add takes well under a second.
+    const ADD_GUARD: Duration = Duration::from_secs(60);
+    let (b, key, known_hosts) = (b.clone(), key.to_owned(), known_hosts.to_owned());
+    let pass = SecretValue::new(pass.to_owned());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = agent::add(
+            &b,
+            &key,
+            &permitted(),
+            &known_hosts,
+            Some((Path::new(TOOLHOST), &pass)),
+        );
+        let _ = tx.send(r);
+    });
+    rx.recv_timeout(ADD_GUARD)
+        .unwrap_or_else(|_| panic!("agent::add did not return in {ADD_GUARD:?}"))
+}
+
 fn key(lab: &Lab, name: &str) -> PathBuf {
     lab.home.join(".ssh").join(name)
 }
@@ -246,14 +268,11 @@ fn a_passphrase_key_is_added_once_through_askpass() {
     assert!(!agent::has_passphrase(&self::key(&lab, "id_ed25519")));
     lab.authorize('a', &[&public(&key)]);
     let b = start(&lab);
-    agent::add(
-        &b,
-        &key,
-        &permitted(),
-        &known_hosts(&lab),
-        Some((Path::new(TOOLHOST), &lab.pass)),
-    )
-    .unwrap();
+    // Relay folders a crashed run with this pid left behind are passed over.
+    for n in 0..32 {
+        std::fs::create_dir(lab.dir.join(format!("ask-{}-{n}", std::process::id()))).unwrap();
+    }
+    add_relayed(&b, &key, &known_hosts(&lab), lab.pass.expose()).unwrap();
     let out = lab
         .ssh()
         .env("SSH_AUTH_SOCK", agent::filter_socket(&lab.dir))
@@ -263,12 +282,11 @@ fn a_passphrase_key_is_added_once_through_askpass() {
     assert!(text(&out).contains("AUTH-OK"), "{}", text(&out));
 
     // A relay for a key that asks nothing is let go of: the add returns.
-    agent::add(
+    add_relayed(
         &b,
         &self::key(&lab, "work"),
-        &permitted(),
         &known_hosts(&lab),
-        Some((Path::new(TOOLHOST), &lab.pass)),
+        lab.pass.expose(),
     )
     .unwrap();
     assert_eq!(held(&b).len(), 2, "{:?}", held(&b));
@@ -279,15 +297,13 @@ fn a_passphrase_key_is_added_once_through_askpass() {
 fn a_wrong_passphrase_is_one_try_and_ssh_add_ends() {
     let Some(lab) = lab() else { return };
     let b = start(&lab);
-    let wrong = SecretValue::new("not the passphrase".to_owned());
     // ssh-add asks again after a wrong one for as long as askpass answers: returning at all is
     // the relay answering once.
-    let r = agent::add(
+    let r = add_relayed(
         &b,
         &key(&lab, "userpp"),
-        &permitted(),
         &known_hosts(&lab),
-        Some((Path::new(TOOLHOST), &wrong)),
+        "not the passphrase",
     );
     assert!(r.is_err());
     assert!(held(&b).is_empty(), "{:?}", held(&b));
@@ -370,12 +386,36 @@ fn stop_ends_the_broker_and_the_filter() {
     let mut answer = vec![0; u32::from_be_bytes(len) as usize];
     client.read_exact(&mut answer).unwrap();
 
+    // Right after the start: the broker's own check comes 30 s after its start, so GUARD (20 s)
+    // catches a stop that sent nothing only while stop runs here, within about 10 s of it.
     assert!(agent::stop(&lab.dir));
     assert_eq!(agent::running(&lab.dir), None);
     assert!(UnixStream::connect(&filter_sock).is_err());
     // End of stream, not the guard running out (the filter's own idle limit is longer).
     assert!(GUARD < filter::CLIENT_IDLE);
     assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+}
+
+// S-75
+#[test]
+fn stop_never_signals_the_broker_of_another_folder() {
+    let Some(lab) = lab() else { return };
+    // A `clio…` process that is a broker, but not this folder's (as a reused pid could be one of
+    // the person's own Clio processes): only the command line tells them apart.
+    let other = lab.root.join("ssh2");
+    let theirs = agent::start(&other, &serve(&other)).unwrap();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&lab.dir)
+        .unwrap();
+    std::fs::write(
+        lab.dir.join("broker.json"),
+        serde_json::to_vec(&theirs).unwrap(),
+    )
+    .unwrap();
+    assert!(!agent::stop(&lab.dir));
+    assert_eq!(agent::running(&other), Some(theirs));
+    assert!(agent::stop(&other));
 }
 
 // S-75

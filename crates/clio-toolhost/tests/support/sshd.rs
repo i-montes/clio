@@ -18,6 +18,8 @@ use clio_vault::SecretValue;
 
 /// The file the replaced home holds at `~/.ssh/`, which only the lab's sshd side can see there.
 pub const MARKER: &str = "clio-lab-home";
+/// How long a server may take to say it listens or to end.
+const SSHD_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub struct Lab {
     pub root: PathBuf,
@@ -44,12 +46,34 @@ pub fn lab() -> Option<Lab> {
     if sshd().is_none() {
         missing.push("sshd");
     }
-    if !cfg!(target_os = "linux") || !missing.is_empty() {
-        let why = if cfg!(target_os = "linux") {
-            format!("missing: {}", missing.join(", "))
-        } else {
-            "not Linux".to_owned()
-        };
+    let why = if !cfg!(target_os = "linux") {
+        Some("not Linux".to_owned())
+    } else if !missing.is_empty() {
+        Some(format!("missing: {}", missing.join(", ")))
+    } else {
+        // The servers' own bwrap, run once with nothing in it.
+        let probe = command(find_in_trusted("bwrap").unwrap())
+            .args([
+                "--unshare-pid",
+                "--dev-bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "--",
+            ])
+            .arg("true")
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        (!probe.status.success()).then(|| {
+            format!(
+                "bwrap does not run: {}",
+                String::from_utf8_lossy(&probe.stderr).trim()
+            )
+        })
+    };
+    if let Some(why) = why {
         assert!(
             std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
             "CLIO_REQUIRE_JAIL is set and the SSH lab cannot run here: {why}"
@@ -105,7 +129,7 @@ pub fn lab() -> Option<Lab> {
         format!("other.example {}\n", host_key('b')),
     )
     .unwrap();
-    let git = Command::new("git")
+    let git = command("git")
         .args(["init", "-q", "--bare"])
         .arg(srv.join("repo.git"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -147,6 +171,13 @@ pub fn lab() -> Option<Lab> {
     Some(lab)
 }
 
+/// A program the lab starts: never with the person's agent in its environment.
+fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(program);
+    c.env_remove("SSH_AUTH_SOCK").stdin(Stdio::null());
+    c
+}
+
 fn sshd() -> Option<PathBuf> {
     ["/usr/sbin/sshd", "/usr/bin/sshd"]
         .into_iter()
@@ -156,7 +187,7 @@ fn sshd() -> Option<PathBuf> {
 
 /// A throwaway ed25519 key at `path` (and `path.pub`).
 pub fn keygen(path: &Path, pass: &str) {
-    let out = Command::new(find_in_trusted("ssh-keygen").unwrap())
+    let out = command(find_in_trusted("ssh-keygen").unwrap())
         .args(["-q", "-t", "ed25519", "-C", "lab", "-N", pass, "-f"])
         .arg(path)
         .env_clear()
@@ -195,7 +226,7 @@ impl Lab {
 
     /// `ssh()` with `first` before its own options: ssh keeps the first value it is given.
     pub fn ssh_with(&self, first: &[&str]) -> Command {
-        let mut c = Command::new(find_in_trusted("ssh").unwrap());
+        let mut c = command(find_in_trusted("ssh").unwrap());
         c.args(first)
             .arg("-F")
             .arg(self.home.join(".ssh/config"))
@@ -208,7 +239,6 @@ impl Lab {
                 "-oIdentityFile={}",
                 self.root.join("none").display()
             ))
-            .env_remove("SSH_AUTH_SOCK")
             .stdin(Stdio::null());
         c
     }
@@ -246,7 +276,7 @@ impl Lab {
             .unwrap();
             // sshd's `~` (the passwd home) is the lab's `remote`; the lab itself, which may live
             // under the real home, is shown again at its own path.
-            let mut child = Command::new(find_in_trusted("bwrap").unwrap())
+            let mut child = command(find_in_trusted("bwrap").unwrap())
                 .args(["--die-with-parent", "--unshare-pid", "--dev-bind", "/", "/"])
                 .args(["--proc", "/proc", "--bind"])
                 .arg(self.root.join("remote"))
@@ -279,8 +309,21 @@ impl Lab {
                 }
                 tx.take().map(|t| t.send(Err(said)));
             });
-            match rx.recv().unwrap() {
-                Ok(()) => return (child, port),
+            // Only a guard against an sshd that neither listens nor ends; nothing waits for it.
+            let said = rx.recv_timeout(SSHD_GUARD).unwrap_or_else(|_| {
+                panic!("sshd {s} neither said `Server listening` nor ended in {SSHD_GUARD:?}")
+            });
+            match said {
+                Ok(()) => {
+                    // What sshd and its sessions inherit holds no way to the person's agent.
+                    let env = std::fs::read(format!("/proc/{}/environ", child.id())).unwrap();
+                    assert!(
+                        !env.split(|c| *c == 0)
+                            .any(|v| v.starts_with(b"SSH_AUTH_SOCK=")),
+                        "sshd {s} was given SSH_AUTH_SOCK"
+                    );
+                    return (child, port);
+                }
                 Err(said) if said.contains("Address already in use") => {
                     let _ = child.wait();
                 }

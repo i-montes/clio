@@ -286,7 +286,19 @@ fn signal(b: &Broker, dir: &Path) -> bool {
     let Ok(fd) = pidfd_open(pid, PidfdFlags::empty()) else {
         return false;
     };
-    is_broker(b.pid, dir) && pidfd_send_signal(&fd, Signal::TERM).is_ok()
+    is_broker(b.pid, dir) && holds(&fd, b.pid) && pidfd_send_signal(&fd, Signal::TERM).is_ok()
+}
+
+/// The pidfd `fd` holds a live process that `/proc` numbers `pid` (its `fdinfo` says so): the
+/// `/proc` read above was of the process held.
+#[cfg(target_os = "linux")]
+fn holds(fd: &std::os::fd::OwnedFd, pid: u32) -> bool {
+    use std::os::fd::AsRawFd;
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()));
+    info.is_ok_and(|t| {
+        t.lines()
+            .any(|l| l.strip_prefix("Pid:").map(str::trim) == Some(&pid.to_string()))
+    })
 }
 
 /// shortcut: no `/proc` to check the pid against, so nothing is signalled; the broker sees its
@@ -308,7 +320,8 @@ fn is_broker(pid: u32, dir: &Path) -> bool {
 
 /// `ssh-add -H <known_hosts> -h <host>… <key>` on the raw agent; `pass`: through the askpass
 /// relay (`program` run as `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force`, `ASKPASS_ENV` = a socket
-/// in a private temp folder that answers once). Non-zero exit: `Err`.
+/// in a private temp folder that answers once). Non-zero exit: `Err`. ssh-add reads askpass's
+/// answer up to its first newline: a passphrase holding one cannot unlock its key.
 pub fn add(
     b: &Broker,
     key: &Path,
@@ -340,16 +353,20 @@ fn relayed(
     secret: &SecretValue,
 ) -> Result<(), String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    // Beside the agent's socket: Clio's own 0700 folder, and a short path.
-    let folder = b.agent.with_file_name(format!(
-        "ask-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::SeqCst)
-    ));
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&folder)
-        .map_err(|e| format!("{}: {e}", folder.display()))?;
+    // Beside the agent's socket: Clio's own 0700 folder, and a short path. A folder left by a
+    // crashed run with this pid is passed over, not reused.
+    let folder = loop {
+        let folder = b.agent.with_file_name(format!(
+            "ask-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        match fs::DirBuilder::new().mode(0o700).create(&folder) {
+            Ok(()) => break folder,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", folder.display())),
+        }
+    };
     let sock = folder.join("s");
     let r = UnixListener::bind(&sock)
         .map_err(|e| format!("{}: {e}", sock.display()))
@@ -361,9 +378,8 @@ fn relayed(
                     .env("SSH_ASKPASS_REQUIRE", "force")
                     .env(ASKPASS_ENV, &sock);
                 let r = run(c);
-                // Wakes a relay nobody called (a key with no passphrase), which answers nothing.
+                // Ends the relay's wait when nobody called it (a key with no passphrase).
                 done.store(true, Ordering::SeqCst);
-                let _ = UnixStream::connect(&sock);
                 r
             })
         });
@@ -371,14 +387,27 @@ fn relayed(
     r
 }
 
+/// How often the relay looks for its caller, or for the end of `ssh-add`.
+const RELAY_TICK: Duration = Duration::from_millis(10);
+
 fn answer_once(listener: UnixListener, secret: &SecretValue, done: &AtomicBool) {
-    let Ok((mut conn, _)) = listener.accept() else {
+    // Not blocking: the end of ssh-add (`done`) ends the wait with no wake-up that could fail.
+    if listener.set_nonblocking(true).is_err() {
         return;
+    }
+    let mut conn = loop {
+        match listener.accept() {
+            Ok((conn, _)) => break conn,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && !done.load(Ordering::SeqCst) => {
+                std::thread::sleep(RELAY_TICK);
+            }
+            Err(_) => return,
+        }
     };
     // Closed before the answer ends: ssh-add's next ask (after a wrong passphrase) finds
     // nobody, its askpass exits 1, and ssh-add ends.
     drop(listener);
-    if !done.load(Ordering::SeqCst) {
+    if !done.load(Ordering::SeqCst) && conn.set_nonblocking(false).is_ok() {
         let _ = conn.write_all(secret.expose().as_bytes());
     }
 }
@@ -416,7 +445,8 @@ fn run(c: &mut clio_core::child::Command) -> Result<(), String> {
     }
 }
 
-/// `ssh-keygen -y -P '' -f key` fails.
+/// `ssh-keygen -y -P '' -f key` fails: also when `ssh-keygen` is missing or the key cannot be
+/// read, which errs toward asking.
 pub fn has_passphrase(key: &Path) -> bool {
     let Some(keygen) = find_in_trusted("ssh-keygen") else {
         return true;
