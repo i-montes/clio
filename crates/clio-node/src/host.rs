@@ -137,6 +137,44 @@ pub struct ServiceRun {
     pub nice: bool,
 }
 
+/// Starts `c` from one thread that lives as long as this process. `bwrap --die-with-parent` ties
+/// a jail to the THREAD that started it, and a service outlives the call (and the thread) that
+/// started it: from this thread it dies with the process alone, also when it is killed. `Err`:
+/// that thread could not be made or is gone; else how the start went.
+fn spawn_kept(
+    c: clio_core::child::Command,
+) -> std::io::Result<std::io::Result<std::process::Child>> {
+    type Start = (
+        clio_core::child::Command,
+        std::sync::mpsc::Sender<std::io::Result<std::process::Child>>,
+    );
+    static KEEPER: std::sync::Mutex<Option<std::sync::mpsc::Sender<Start>>> =
+        std::sync::Mutex::new(None);
+    let keeper = {
+        let mut k = KEEPER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*k {
+            Some(tx) => tx.clone(),
+            None => {
+                let (tx, rx) = std::sync::mpsc::channel::<Start>();
+                std::thread::Builder::new()
+                    .name("clio-starter".into())
+                    .spawn(move || {
+                        for (mut c, back) in rx {
+                            let _ = back.send(c.spawn());
+                        }
+                    })?;
+                k.insert(tx).clone()
+            }
+        }
+    };
+    let gone = || std::io::Error::other("the thread that starts services is gone");
+    let (back, started) = std::sync::mpsc::channel();
+    keeper.send((c, back)).map_err(|_| gone())?;
+    started.recv().map_err(|_| gone())
+}
+
 fn unit_name() -> String {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let nanos = std::time::SystemTime::now()
@@ -743,13 +781,14 @@ impl HostJail {
     pub fn spawn_service(&self, run: &ServiceRun) -> Result<(std::process::Child, bool), String> {
         let scoped = self.scope_starts(run);
         let (program, args) = self.build(&run.job, &unit_name(), Some(run), scoped)?;
-        clio_core::child::command(&program)
-            .args(args)
+        let mut c = clio_core::child::command(&program);
+        c.args(args)
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        spawn_kept(c)
+            .map_err(|e| format!("Clio's thread that starts services failed: {e}"))?
             .map(|c| (c, scoped))
             .map_err(|e| format!("could not start {}: {e}", program.display()))
     }

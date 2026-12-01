@@ -333,6 +333,7 @@ fn install(e: &Env, name: &str, on: bool, confirmed: bool, seconds: u64) {
         confirmed,
         tools: confirmed_tools(),
         credential: 0,
+        expires_ms: 0,
     };
     let _l = mcp::lock_root(&e.root).unwrap();
     mcp::save_state(&e.root, &st).unwrap();
@@ -1248,14 +1249,25 @@ fn a_hostile_server_cannot_hurt_the_client() {
     assert_eq!(s.tools.len(), 3);
 }
 
-/// Whether `pid` ended: gone, or a zombie nobody waited for yet (`ps` works on Linux and macOS).
+/// Whether process `pid` ended as its parent sees it. On Linux: its first thread a zombie and no
+/// other thread left; its first thread alone (what `ps` shows there) reads as a zombie while the
+/// others still end, and its parent does not see it ended yet.
 fn ended(pid: &str) -> bool {
-    let out = Command::new("ps")
-        .args(["-o", "stat=", "-p", pid])
-        .output()
-        .unwrap();
-    let stat = String::from_utf8_lossy(&out.stdout);
-    stat.trim().is_empty() || stat.trim_start().starts_with('Z')
+    if !Path::new("/proc/self").exists() {
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        return stat.trim().is_empty() || stat.trim_start().starts_with('Z');
+    }
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return true;
+    };
+    let zombie = stat
+        .rsplit_once(')')
+        .is_some_and(|(_, s)| s.trim_start().starts_with('Z'));
+    zombie && std::fs::read_dir(format!("/proc/{pid}/task")).map_or(true, |t| t.count() == 1)
 }
 
 /// The `why` of the last line of `name`'s log whose `what` starts with `call `.
@@ -1897,6 +1909,7 @@ fn install_catalog(e: &Env, off: &str) {
         confirmed: true,
         tools: vec![tool("tavily_search", "Search the web.", true)],
         credential: 0,
+        expires_ms: 0,
     };
     let _l = mcp::lock_root(&e.root).unwrap();
     mcp::save_state(&e.root, &st).unwrap();
@@ -2627,6 +2640,7 @@ fn remote_on(e: &Env, name: &str) {
         confirmed: true,
         tools: confirmed_tools(),
         credential: 0,
+        expires_ms: 0,
     };
     let _l = mcp::lock_root(&e.root).unwrap();
     mcp::save_state(&e.root, &st).unwrap();
@@ -2711,9 +2725,8 @@ fn a_refusal_after_the_renewal_is_a_failed_call() {
     let r = echo(&e, "refusing", "c1");
     assert!(!r.ok, "{r:?}");
     assert!(
-        r.content.contains(
-            "the remote server «refusing» refused its credential again after Clio renewed it"
-        ),
+        r.content
+            .contains("the remote server «refusing» refused its credential after Clio renewed it"),
         "{}",
         r.content
     );
