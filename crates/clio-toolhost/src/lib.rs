@@ -43,6 +43,7 @@ mod server;
 pub mod services;
 pub mod skill_add;
 pub mod skills;
+pub mod ssh;
 pub mod subagent;
 pub mod walls;
 
