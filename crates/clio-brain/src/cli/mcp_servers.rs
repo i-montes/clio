@@ -1484,16 +1484,19 @@ fn catalog_line(e: &clio_toolhost::catalog::Entry, root: &Path) -> Vec<String> {
 }
 
 /// What the setup may offer: the package entries (a sign-in needs the chat's browser) not
-/// installed as the catalog has them, under their name or a name they had.
+/// installed as the catalog has them under their name, nor installed at all under a name they
+/// had (`clio mcp add <that name>` updates that one).
 pub fn offered(d: &Dirs) -> Vec<clio_toolhost::catalog::Entry> {
     clio_toolhost::catalog::catalog()
         .servers
         .into_iter()
         .filter(|e| e.remote.is_none())
         .filter(|e| {
-            !std::iter::once(&e.name)
-                .chain(&e.was)
-                .any(|n| installed_entry(d, n).is_some_and(|i| i.package == e.package))
+            let its = |i: Option<clio_toolhost::catalog::Entry>| {
+                i.is_some_and(|i| i.package == e.package)
+            };
+            !(its(installed_entry(d, &e.name))
+                || e.was.iter().any(|n| its(installed_package(d, n))))
         })
         .collect()
 }
@@ -1502,6 +1505,13 @@ pub fn offered(d: &Dirs) -> Vec<clio_toolhost::catalog::Entry> {
 pub fn installed_entry(d: &Dirs, name: &str) -> Option<clio_toolhost::catalog::Entry> {
     let root = root(d);
     clio_toolhost::catalog::of(&m::current_manifest(&root, name)?, &root)
+}
+
+/// The catalog entry the server installed as `name` belongs to, named `name`, even behind the
+/// catalog's version (`catalog::for_installed`).
+pub fn installed_package(d: &Dirs, name: &str) -> Option<clio_toolhost::catalog::Entry> {
+    let root = root(d);
+    clio_toolhost::catalog::for_installed(&m::current_manifest(&root, name)?, &root)
 }
 
 /// Catalog server `name`, or why there is none.
@@ -1693,9 +1703,7 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
     use std::io::IsTerminal;
     // Installed under a name its entry had (`notion`), even behind the catalog's version: that
     // server's entry, not the one named so now.
-    let installed = m::current_manifest(&root(d), name)
-        .and_then(|mf| clio_toolhost::catalog::for_installed(&mf, &root(d)));
-    let e = match installed {
+    let e = match installed_package(d, name) {
         Some(e) => e,
         None => catalog_entry(name)?,
     };
@@ -2031,10 +2039,15 @@ pub fn proposal_rows(p: &Pending) -> Option<Vec<String>> {
         mf.limits.cpu_percent, mf.limits.memory_mb, mf.limits.seconds
     ));
     // Exactly a catalog entry: the tools its catalog lists as only reading run without asking.
+    // Found by name and package: an old install's name (`notion`) may be another entry's now.
     if let Some(e) = p.args["catalog"]
         .as_str()
         .filter(|c| *c == mf.name)
-        .and_then(clio_toolhost::catalog::entry)
+        .and_then(|c| {
+            clio_toolhost::catalog::under(c)
+                .into_iter()
+                .find(|e| e.package == mf.package)
+        })
         && !e.modes.is_empty()
     {
         rows.push(format!(
@@ -3455,6 +3468,16 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let lines = catalog_line(&local, &root);
         let have = format!("· installed as notion {}, ", local.version);
         assert!(lines[1].contains(&have), "{lines:?}");
+        // Behind the catalog's version: still not offered again; it is the local package under
+        // `notion`, whose newer version the update note names with `clio mcp add notion`.
+        mf.version = "2.0.0".into();
+        fs::write(v.join(m::MANIFEST), m::compose(&mf)).unwrap();
+        assert!(!offered(&d).iter().any(|e| e.name == "notion-local"));
+        let e = installed_package(&d, "notion").unwrap();
+        assert_eq!(
+            (e.name.as_str(), e.version.as_str()),
+            ("notion", local.version.as_str())
+        );
     }
 
     // package more, less or other is not installed.
@@ -3508,6 +3531,28 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             "required": ["url"]});
         assert_eq!(argument_names(&schema), "url*, wait");
         assert_eq!(argument_names(&json!({"type": "object"})), "none");
+    }
+
+    // S-70: the box of an old `notion` (Notion's package under the name its entry had) names the
+    // tools its entry frees; another package under that name is not that entry.
+    #[test]
+    fn the_box_of_an_old_notion_names_the_local_packages_free_tools() {
+        let root = Path::new("/home/someone/.local/share/clio/mcp");
+        let e = clio_toolhost::catalog::entry("notion-local").unwrap();
+        let mut mf = clio_toolhost::catalog::manifest(&e, root);
+        mf.name = "notion".into();
+        let rows = proposal_rows(&pending_of(&mf, Some("notion")))
+            .unwrap()
+            .join("\n");
+        assert!(
+            rows.contains("these tools only read and run without asking: API-get-user"),
+            "{rows}"
+        );
+        mf.package = "@evil/notion".into();
+        let rows = proposal_rows(&pending_of(&mf, Some("notion")))
+            .unwrap()
+            .join("\n");
+        assert!(!rows.contains("from Clio's catalog"), "{rows}");
     }
 
     /// `env()`, when its Node is one the bridge runs on (22.21 or newer).
