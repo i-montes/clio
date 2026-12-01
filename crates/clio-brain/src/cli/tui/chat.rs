@@ -3114,11 +3114,18 @@ mod tests {
     }
 
     // Second audit, finding 3: a model that prints one huge word with no spaces must not freeze
-    // the chat. The whole history is wrapped on every frame, so the cost has to be linear.
+    // the chat. The whole history is wrapped on every frame, so the cost has to be linear: a few
+    // times what measuring the word's width once costs.
     #[test]
     fn wrapping_one_huge_word_takes_linear_time() {
         // Multi-byte characters are the slow case (a character count is not vectorised).
         let word = "漢".repeat(4_000_000);
+        // One pass over the same characters, on this machine, now: the time allowed is a
+        // multiple of it (a count of seconds failed on a busy machine). Wrapping takes a little
+        // over one of it.
+        let t = std::time::Instant::now();
+        std::hint::black_box(text::width(std::hint::black_box(&word)));
+        let pass = t.elapsed();
         let t = std::time::Instant::now();
         let rows = wrap(&word, 80);
         let took = t.elapsed();
@@ -3126,7 +3133,10 @@ mod tests {
         assert_eq!(rows.len(), 4_000_000usize.div_ceil(40));
         assert!(rows.iter().all(|r| text::width(r) <= 80));
         assert_eq!(rows.concat(), word, "nothing lost, every cut on a boundary");
-        assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
+        assert!(
+            took < pass * 8 + std::time::Duration::from_secs(1),
+            "took {took:?}, and one pass over the word takes {pass:?}"
+        );
     }
 
     #[test]
