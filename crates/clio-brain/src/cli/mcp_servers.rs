@@ -1421,30 +1421,74 @@ pub fn catalog_lines(d: &Dirs) -> Vec<String> {
     let mut out =
         vec!["Clio's catalog of MCP servers (clio mcp add <name> installs one):".to_owned()];
     for e in clio_toolhost::catalog::catalog().servers {
-        let m = clio_toolhost::catalog::manifest(&e, &root);
-        let have = match m::load_state(&root, &e.name) {
-            Some(s) if s.package == e.package => {
-                format!("installed {}, {}", s.version, state_word(&root, &e.name))
-            }
-            Some(_) => "the name is another server's".into(),
-            None => "not installed".into(),
-        };
         out.push(String::new());
-        out.push(format!("{}  {}: {}", e.name, e.title.en, e.description.en));
-        out.push(format!(
+        out.extend(catalog_line(&e, &root));
+    }
+    out.into_iter().map(|l| sanitize::line(&l)).collect()
+}
+
+/// Catalog server `e`'s lines in `catalog_lines`, and whether it is installed (under `root`).
+fn catalog_line(e: &clio_toolhost::catalog::Entry, root: &Path) -> Vec<String> {
+    let m = clio_toolhost::catalog::manifest(e, root);
+    let have = match m::current_manifest(root, &e.name) {
+        Some(c) if c.identity() == m.identity() => {
+            let v = if c.version.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", c.version)
+            };
+            format!("installed{v}, {}", state_word(root, &e.name))
+        }
+        Some(_) => "the name is another server's".into(),
+        None => "not installed".into(),
+    };
+    let mut out = vec![format!("{}  {}: {}", e.name, e.title.en, e.description.en)];
+    out.push(match &e.remote {
+        Some(r) => match &r.where_ {
+            Some(w) if r.sign_in_hosts.is_empty() => {
+                format!("  remote: {} · its key: {} · {have}", r.url, w.en)
+            }
+            _ => format!(
+                "  remote: {} · you sign in at {} · {have}",
+                r.url,
+                r.sign_in_hosts.join(", ")
+            ),
+        },
+        None => format!(
             "  {}@{} · hosts: {} · {have}",
             e.package,
             e.version,
             hosts_text(&m.network)
+        ),
+    });
+    for sec in &e.secrets {
+        out.push(format!(
+            "  needs its token ({}): {}",
+            sec.name, sec.where_.en
         ));
-        for sec in &e.secrets {
-            out.push(format!(
-                "  needs its token ({}): {}",
-                sec.name, sec.where_.en
-            ));
-        }
     }
-    out.into_iter().map(|l| sanitize::line(&l)).collect()
+    out
+}
+
+/// What the setup may offer: the package entries (a sign-in needs the chat's browser) not
+/// installed as the catalog has them, under their name or a name they had.
+pub fn offered(d: &Dirs) -> Vec<clio_toolhost::catalog::Entry> {
+    let root = root(d);
+    clio_toolhost::catalog::catalog()
+        .servers
+        .into_iter()
+        .filter(|e| e.remote.is_none())
+        .filter(|e| {
+            !std::iter::once(&e.name).chain(&e.was).any(|n| {
+                let as_named = clio_toolhost::catalog::Entry {
+                    name: n.clone(),
+                    ..e.clone()
+                };
+                m::current_manifest(&root, n)
+                    == Some(clio_toolhost::catalog::manifest(&as_named, &root))
+            })
+        })
+        .collect()
 }
 
 /// Catalog server `name`, or why there is none.
@@ -1517,6 +1561,10 @@ pub fn finish_catalog(
 /// Turns catalog server `e` on when the vault lets each of its secrets go to its host, else off,
 /// waiting for the ones it lacks (`Some`: why, and their names).
 fn turn_on_catalog(d: &Dirs, e: &clio_toolhost::catalog::Entry) -> Res<Option<String>> {
+    // A remote server's install already set it on, or off for its sign-in or key.
+    if e.remote.is_some() {
+        return Ok(None);
+    }
     let missing: Vec<&str> = e
         .secrets
         .iter()
@@ -1639,11 +1687,12 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
         for r in proposal_rows(&p).unwrap_or_default() {
             println!("{r}");
         }
-        if !yes
-            && !super::apply::confirm(
-                "download this package, list its tools (no network, no secrets) and turn it on?",
-            )
-        {
+        let question = if e.remote.is_some() {
+            "add this remote server (nothing of it is installed on this machine)?"
+        } else {
+            "download this package, list its tools (no network, no secrets) and turn it on?"
+        };
+        if !yes && !super::apply::confirm(question) {
             super::pending::reject(d, &p.id)?;
             println!("nothing was installed");
             return Ok(());
@@ -1674,6 +1723,16 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
         "{}",
         sanitize::multiline(&finish_catalog(d, &e, id.as_deref())?)
     );
+    if e.remote.is_some()
+        && skills::record(&root(d), &e.name)
+            .and_then(|r| r.off)
+            .is_some_and(|o| m::remote::waits(&o).is_some())
+    {
+        println!(
+            "«{}» waits for your sign-in or its key: clio mcp login {}",
+            e.name, e.name
+        );
+    }
     Ok(())
 }
 
@@ -3279,7 +3338,56 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         assert!(said.contains("clio update"), "{said}");
     }
 
-    // S-70: a catalog server's installed lockfile must be exactly the one Clio ships: one
+    // A remote catalog entry is listed by its address and where its sign-in or key is, and the
+    // setup's checklist never offers one (a sign-in needs the chat's browser).
+    #[test]
+    fn a_remote_entry_is_listed_by_its_address_and_never_offered_by_the_setup() {
+        let t = tmp();
+        let r = t.path();
+        let d = Dirs {
+            config: r.join("config"),
+            runs: r.join("data/runs"),
+            data: r.join("data"),
+            runtime: None,
+            home: r.join("home"),
+        };
+        let entry = |remote: Value| -> clio_toolhost::catalog::Entry {
+            serde_json::from_value(json!({
+                "name": "notes", "title": {"en": "Notes", "es": "Notas"},
+                "description": {"en": "The notes vendor's own server.", "es": "El servidor de notas."},
+                "verified": "2026-11-30", "source": "https://example.com/docs",
+                "remote": remote,
+            }))
+            .unwrap()
+        };
+        let oauth = entry(
+            json!({"url": "https://mcp.example.com/mcp", "auth": {"kind": "oauth"},
+            "sign_in_hosts": ["auth.example.com", "login.example.com"]}),
+        );
+        let lines = catalog_line(&oauth, &root(&d));
+        assert_eq!(lines[0], "notes  Notes: The notes vendor's own server.");
+        assert!(
+            lines[1].starts_with(
+                "  remote: https://mcp.example.com/mcp · you sign in at auth.example.com, login.example.com"
+            ),
+            "{lines:?}"
+        );
+        let key = entry(
+            json!({"url": "https://mcp.example.com/mcp", "auth": {"kind": "bearer"},
+            "where": {"en": "example.com/keys: copy your key.", "es": "example.com/keys: copia tu llave."}}),
+        );
+        let lines = catalog_line(&key, &root(&d));
+        assert!(
+            lines[1].starts_with(
+                "  remote: https://mcp.example.com/mcp · its key: example.com/keys: copy your key."
+            ),
+            "{lines:?}"
+        );
+        assert!(lines[1].ends_with("· not installed"), "{lines:?}");
+        let offered = offered(&d);
+        assert!(!offered.is_empty() && offered.iter().all(|e| e.remote.is_none()));
+    }
+
     // package more, less or other is not installed.
     #[test]
     fn a_catalog_tree_is_exactly_the_shipped_lockfile() {

@@ -4,14 +4,16 @@
 //! only read (`modes`: they start `free`), the day it was verified, whether it needs Clio's own
 //! Chromium (pinned here by revision and SHA-256), and its whole npm tree (`mcp/locks/<name>.json`,
 //! installed with `npm ci`). `clio mcp add <name>`, the installer and `mcp_propose {catalog}`
-//! compose the same manifest from it, checked as any other.
+//! compose the same manifest from it, checked as any other. A remote entry is a vendor's own
+//! server instead: its address and the hosts of its sign-in, pinned, checked by a person against
+//! the vendor's page (`source`); nothing of it is installed.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::mcp::Manifest;
+use crate::mcp::{Manifest, RemoteAuth, remote};
 use crate::services::{Limits, SecretUse};
 
 pub const CATALOG: &str = include_str!("../../../mcp/catalog.json");
@@ -48,28 +50,66 @@ pub struct Secret {
     pub where_: Text,
 }
 
+/// A vendor's own remote server.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteEntry {
+    /// The vendor's own address.
+    pub url: String,
+    /// `Oauth`, `Bearer` or `Header` only.
+    pub auth: RemoteAuth,
+    /// `Oauth`: every host its sign-in may use (issuer and endpoints).
+    #[serde(default)]
+    pub sign_in_hosts: Vec<String>,
+    /// A key's entry: where the person gets it.
+    #[serde(default, rename = "where")]
+    pub where_: Option<Text>,
+}
+
+fn default_limits() -> Limits {
+    crate::mcp::DEFAULT_LIMITS
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub name: String,
+    /// Other words people name it by, lowercase.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// Names it had: a server installed under one of them is still this entry.
+    #[serde(default)]
+    pub was: Vec<String>,
     pub title: Text,
     pub description: Text,
-    /// The day it was installed and called in Clio's jail (`YYYY-MM-DD`).
+    /// The day it was installed and called in Clio's jail, or (remote) checked against
+    /// `source` (`YYYY-MM-DD`).
     pub verified: String,
+    /// The vendor's page a remote entry was checked against.
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub remote: Option<RemoteEntry>,
+    #[serde(default)]
     pub package: String,
+    #[serde(default)]
     pub version: String,
     /// The tarball's integrity: the registry must give exactly this.
+    #[serde(default)]
     pub integrity: String,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    #[serde(default)]
     pub network: Vec<String>,
     #[serde(default)]
     pub reads: Vec<String>,
     #[serde(default)]
     pub writes: Vec<String>,
+    #[serde(default)]
     pub secrets: Vec<Secret>,
+    #[serde(default = "default_limits")]
     pub limits: Limits,
     /// The tools that only read: they start `free`.
     #[serde(default)]
@@ -141,6 +181,77 @@ pub fn entry(name: &str) -> Option<Entry> {
     catalog().servers.into_iter().find(|e| e.name == name)
 }
 
+/// The entries whose name, or a name they had (`was`), is `name`.
+pub fn under(name: &str) -> Vec<Entry> {
+    catalog()
+        .servers
+        .into_iter()
+        .filter(|e| e.name == name || e.was.iter().any(|w| w == name))
+        .collect()
+}
+
+/// An entry's own shape: a package pinned by hash, or a vendor's address with its sign-in (or
+/// where its key is) pinned; never both.
+pub fn check_entry(e: &Entry) -> Result<(), String> {
+    if e.aliases
+        .iter()
+        .any(|a| a.is_empty() || *a != a.to_lowercase())
+    {
+        return Err("aliases: lowercase and not empty".into());
+    }
+    let Some(r) = &e.remote else {
+        if e.package.is_empty() || e.version.is_empty() || e.integrity.is_empty() {
+            return Err("a package entry has its package, version and integrity".into());
+        }
+        return Ok(());
+    };
+    // Its tools are known only after a sign-in: none starts free.
+    if !e.package.is_empty()
+        || !e.version.is_empty()
+        || !e.integrity.is_empty()
+        || !e.args.is_empty()
+        || !e.env.is_empty()
+        || !e.network.is_empty()
+        || !e.reads.is_empty()
+        || !e.writes.is_empty()
+        || !e.secrets.is_empty()
+        || !e.modes.is_empty()
+        || e.browser
+    {
+        return Err("a remote entry has its address and nothing of a package".into());
+    }
+    if !e.source.starts_with("https://") {
+        return Err("source: the vendor's https page it was checked against".into());
+    }
+    let net = remote::check_url(&r.url, false)?;
+    match &r.auth {
+        RemoteAuth::Oauth
+            if !r.sign_in_hosts.is_empty() && r.sign_in_hosts.iter().all(|h| remote::public(h)) =>
+        {
+            Ok(())
+        }
+        RemoteAuth::Bearer | RemoteAuth::Header { .. } if r.sign_in_hosts.is_empty() => {
+            match &r.where_ {
+                Some(w) if !w.en.is_empty() && !w.es.is_empty() => {
+                    // The chat's box shows a request's why whole up to 200 characters.
+                    if key_why(&e.name, crate::services::host_of(&net), Some(w))
+                        .chars()
+                        .count()
+                        > 200
+                    {
+                        return Err("where: too long for the key's box".into());
+                    }
+                    Ok(())
+                }
+                _ => Err(
+                    "where: a key's entry says where the person gets it, in both languages".into(),
+                ),
+            }
+        }
+        _ => Err("remote: oauth with its sign-in hosts, or bearer or header with where".into()),
+    }
+}
+
 /// The catalog's names, for a message.
 pub fn names() -> String {
     catalog()
@@ -161,10 +272,12 @@ pub fn browser_dir(root: &Path) -> PathBuf {
 }
 
 /// The manifest `e` stands for, with Clio's browser folder (beside `root`, `<data>/mcp`) in place.
+/// A remote entry's is the one a proposal of its address makes before its first look: an OAuth
+/// server's way in is `None` until the look says there is a sign-in.
 pub fn manifest(e: &Entry, root: &Path) -> Manifest {
     let b = browser_dir(root).display().to_string();
     let fill = |v: &[String]| -> Vec<String> { v.iter().map(|s| s.replace(BROWSER, &b)).collect() };
-    Manifest {
+    let mut m = Manifest {
         name: e.name.clone(),
         description: e.description.en.clone(),
         package: e.package.clone(),
@@ -185,12 +298,84 @@ pub fn manifest(e: &Entry, root: &Path) -> Manifest {
         writes: fill(&e.writes),
         limits: e.limits,
         remote: None,
+    };
+    if let Some(r) = &e.remote {
+        m.network = remote::network_of(&r.url).into_iter().collect();
+        m.remote = Some(crate::mcp::Remote {
+            url: r.url.clone(),
+            auth: match r.auth {
+                RemoteAuth::Oauth => RemoteAuth::None,
+                _ => r.auth.clone(),
+            },
+            oauth: None,
+            client_id: None,
+            callback_port: None,
+        });
+    }
+    m
+}
+
+/// Whether what a first look found of `e`'s sign-in (`oauth`) is what `e` pins: an OAuth entry's
+/// every sign-in host is one of its own; any other entry has no sign-in.
+pub fn signs_in_as_pinned(e: &Entry, oauth: Option<&serde_json::Value>) -> bool {
+    match e.remote.as_ref() {
+        Some(r) if r.auth == RemoteAuth::Oauth => {
+            oauth.and_then(|o| o["hosts"].as_array()).is_some_and(|h| {
+                !h.is_empty()
+                    && h.iter().all(|x| {
+                        x.as_str()
+                            .is_some_and(|x| r.sign_in_hosts.iter().any(|p| p == x))
+                    })
+            })
+        }
+        _ => oauth.is_none(),
     }
 }
 
-/// The entry whose manifest is exactly `m`: only then do its integrity and modes apply.
+/// The entry of `c` that `m` is installed as, named as installed (its name or a name it had):
+/// only then do its integrity and modes apply. A remote OAuth server is it only after its first
+/// look, with the sign-in the entry pins; what that look adds is not compared.
+pub fn of_in(c: &Catalog, m: &Manifest, root: &Path) -> Option<Entry> {
+    let aside = |m: &Manifest| {
+        let mut m = m.clone();
+        if let Some(r) = &mut m.remote {
+            r.auth = RemoteAuth::None;
+            r.oauth = None;
+        }
+        m
+    };
+    c.servers
+        .iter()
+        .filter(|e| e.name == m.name || e.was.contains(&m.name))
+        .map(|e| Entry {
+            name: m.name.clone(),
+            ..e.clone()
+        })
+        .find(|e| match (&e.remote, &m.remote) {
+            (Some(r), Some(mr)) if r.auth == RemoteAuth::Oauth => {
+                mr.auth == RemoteAuth::Oauth
+                    && signs_in_as_pinned(e, mr.oauth.as_ref())
+                    && aside(&manifest(e, root)) == aside(m)
+            }
+            _ => manifest(e, root) == *m,
+        })
+}
+
+/// The shipped catalog's entry `m` is installed as (`of_in`).
 pub fn of(m: &Manifest, root: &Path) -> Option<Entry> {
-    entry(&m.name).filter(|e| manifest(e, root) == *m)
+    of_in(&catalog(), m, root)
+}
+
+/// What the person's box says a remote server's key is for (`where`: its entry's, when the
+/// catalog has it): Clio's words and the catalog's only.
+pub fn key_why(server: &str, host: &str, where_: Option<&Text>) -> String {
+    let why = format!(
+        "The remote MCP server «{server}» needs its key to turn on: it is sent only to {host}, never shown to Clio's model."
+    );
+    match where_ {
+        Some(w) => format!("{why} {}", w.en),
+        None => why,
+    }
 }
 
 /// How the record of a catalog server off for a token not in the vault starts: a call of it, or
@@ -234,6 +419,171 @@ pub fn token_asked(server: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A catalog of one remote server that signs in, one with a key, and one package that was
+    /// named `old` before.
+    const TEST: &str = r#"{
+      "browser": {"revision": "1", "files": {}},
+      "servers": [
+        {"name": "notes", "aliases": ["notas"],
+         "title": {"en": "Notes", "es": "Notas"},
+         "description": {"en": "The notes vendor's own server: reads and edits notes.", "es": "El servidor del proveedor de notas: lee y edita notas."},
+         "verified": "2026-11-30", "source": "https://example.com/docs/mcp",
+         "remote": {"url": "https://mcp.example.com/mcp", "auth": {"kind": "oauth"},
+                    "sign_in_hosts": ["auth.example.com"]}},
+        {"name": "keys",
+         "title": {"en": "Keys", "es": "Llaves"},
+         "description": {"en": "The keys vendor's own server: reads your key ring.", "es": "El servidor del proveedor de llaves: lee tu llavero."},
+         "verified": "2026-11-30", "source": "https://keys.example.com/docs",
+         "remote": {"url": "https://keys.example.com/mcp", "auth": {"kind": "bearer"},
+                    "where": {"en": "keys.example.com/settings: copy your API key.", "es": "keys.example.com/settings: copia tu API key."}}},
+        {"name": "pkg", "was": ["old"],
+         "title": {"en": "A package", "es": "Un paquete"},
+         "description": {"en": "A package server that reaches one host.", "es": "Un servidor de paquete que llega a un host."},
+         "verified": "2026-11-30", "package": "pkg-mcp", "version": "1.0.0",
+         "integrity": "sha512-QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=",
+         "network": ["api.example.com"], "secrets": [],
+         "limits": {"cpu_percent": 50, "memory_mb": 1536, "seconds": 120}}
+      ]
+    }"#;
+
+    fn test_catalog() -> Catalog {
+        serde_json::from_str(TEST).unwrap()
+    }
+
+    fn named(c: &Catalog, name: &str) -> Entry {
+        c.servers.iter().find(|e| e.name == name).unwrap().clone()
+    }
+
+    /// What a first look of an OAuth entry keeps, in the shape `remote::check_oauth` accepts.
+    fn looked(mut m: Manifest, hosts: &[&str]) -> Manifest {
+        let r = m.remote.as_mut().unwrap();
+        r.auth = crate::mcp::RemoteAuth::Oauth;
+        let (first, last) = (hosts[0], hosts[hosts.len() - 1]);
+        r.oauth = Some(serde_json::json!({
+            "issuer": format!("https://{first}"),
+            "authorization_endpoint": format!("https://{first}/authorize"),
+            "token_endpoint": format!("https://{last}/token"),
+            "registration_endpoint": format!("https://{first}/register"),
+            "scopes": ["tools"],
+            "hosts": hosts,
+            "discovery": {"authorizationServerUrl": format!("https://{first}")},
+        }));
+        m
+    }
+
+    const ROOT: &str = "/home/someone/.local/share/clio/mcp";
+
+    // S-70: a remote entry stands for the manifest a person's own proposal of that address
+    // makes before its first look: its address, its host alone, nothing of a package.
+    #[test]
+    fn a_remote_entry_reads_and_stands_for_a_remote_manifest() {
+        let c = test_catalog();
+        let root = Path::new(ROOT);
+        for e in &c.servers {
+            check_entry(e).unwrap_or_else(|why| panic!("{}: {why}", e.name));
+            crate::mcp::check(&manifest(e, root)).unwrap_or_else(|why| panic!("{}: {why}", e.name));
+        }
+        let m = manifest(&named(&c, "notes"), root);
+        let r = m.remote.as_ref().unwrap();
+        assert_eq!(r.url, "https://mcp.example.com/mcp");
+        // Before the look says there is a sign-in, the way in is none.
+        assert_eq!(r.auth, crate::mcp::RemoteAuth::None);
+        assert!(r.oauth.is_none() && r.client_id.is_none() && r.callback_port.is_none());
+        assert_eq!(m.network, ["mcp.example.com"]);
+        assert!(m.package.is_empty() && m.version.is_empty());
+        assert_eq!(m.limits, crate::mcp::DEFAULT_LIMITS);
+        // A key entry declares its way in, as a person's proposal with bearer does.
+        let k = manifest(&named(&c, "keys"), root);
+        assert_eq!(k.remote.unwrap().auth, crate::mcp::RemoteAuth::Bearer);
+        assert_eq!(k.network, ["keys.example.com"]);
+    }
+
+    // S-70: an installed remote server is the catalog's only when its address is the entry's and
+    // every host its first look found to sign in is one the entry pins.
+    #[test]
+    fn a_remote_entry_is_the_catalogs_after_its_first_look_only_with_its_pinned_sign_in() {
+        let c = test_catalog();
+        let root = Path::new(ROOT);
+        let of = |m: &Manifest| of_in(&c, m, root).map(|e| e.name);
+        let before = manifest(&named(&c, "notes"), root);
+        let pinned = looked(before.clone(), &["auth.example.com"]);
+        crate::mcp::check(&pinned).unwrap();
+        assert_eq!(of(&pinned).as_deref(), Some("notes"));
+        // Not installed as the catalog has it before its look.
+        assert_eq!(of(&before), None);
+        assert_eq!(
+            of(&looked(
+                before.clone(),
+                &["auth.example.com", "evil.example.org"]
+            )),
+            None
+        );
+        let mut none = pinned.clone();
+        none.remote.as_mut().unwrap().oauth = None;
+        assert_eq!(of(&none), None);
+        let mut no_way = pinned.clone();
+        no_way.remote.as_mut().unwrap().auth = crate::mcp::RemoteAuth::None;
+        assert_eq!(of(&no_way), None);
+        let mut moved = pinned.clone();
+        moved.remote.as_mut().unwrap().url = "https://mcp.example.com/other".into();
+        assert_eq!(of(&moved), None);
+        let mut client = pinned.clone();
+        client.remote.as_mut().unwrap().client_id = Some("mine".into());
+        assert_eq!(of(&client), None);
+        // A key entry is the catalog's as it is, and never with a sign-in.
+        let k = manifest(&named(&c, "keys"), root);
+        assert_eq!(of(&k).as_deref(), Some("keys"));
+        let mut signed = k.clone();
+        signed.remote.as_mut().unwrap().oauth = Some(serde_json::json!({"hosts": []}));
+        assert_eq!(of(&signed), None);
+        let keys = named(&c, "keys");
+        assert!(signs_in_as_pinned(&keys, None));
+        let o = pinned.remote.as_ref().unwrap().oauth.as_ref();
+        assert!(!signs_in_as_pinned(&keys, o));
+    }
+
+    // An installed server keeps its name when its entry is renamed: the entry it had is found
+    // under that name, and named as installed.
+    #[test]
+    fn an_entry_is_recognised_under_a_name_it_had_and_named_as_installed() {
+        let c = test_catalog();
+        let root = Path::new(ROOT);
+        let mut m = manifest(&named(&c, "pkg"), root);
+        assert_eq!(of_in(&c, &m, root).map(|e| e.name).as_deref(), Some("pkg"));
+        m.name = "old".into();
+        let e = of_in(&c, &m, root).unwrap();
+        assert_eq!((e.name.as_str(), e.package.as_str()), ("old", "pkg-mcp"));
+        m.name = "other".into();
+        assert!(of_in(&c, &m, root).is_none());
+    }
+
+    // S-70: an entry is a package pinned by hash or a vendor's address with its sign-in pinned,
+    // never both, never neither.
+    #[test]
+    fn an_entry_is_a_package_or_an_address_never_both() {
+        let c = test_catalog();
+        let (notes, keys, pkg) = (named(&c, "notes"), named(&c, "keys"), named(&c, "pkg"));
+        let refused = |e: &Entry| check_entry(e).is_err();
+        let mut both = pkg.clone();
+        both.remote = notes.remote.clone();
+        assert!(refused(&both));
+        let mut neither = pkg.clone();
+        neither.package.clear();
+        assert!(refused(&neither));
+        let mut no_hosts = notes.clone();
+        no_hosts.remote.as_mut().unwrap().sign_in_hosts.clear();
+        assert!(refused(&no_hosts));
+        let mut no_where = keys.clone();
+        no_where.remote.as_mut().unwrap().where_ = None;
+        assert!(refused(&no_where));
+        let mut modes = notes.clone();
+        modes.modes = vec!["read".into()];
+        assert!(refused(&modes));
+        let mut http = notes.clone();
+        http.remote.as_mut().unwrap().url = "http://mcp.example.com/mcp".into();
+        assert!(refused(&http));
+    }
+
     // S-70: every entry of the shipped catalog is a manifest the tool host accepts (names, exact
     // versions, hosts, secrets, limits, the any-host rule), with a sha512 integrity, modes that
     // name tools, and a Chromium pinned by SHA-256 for each Linux processor. The network is not
@@ -251,18 +601,21 @@ mod tests {
             let home = Path::new("/home/someone");
             crate::mcp::check_paths(&m, home, &[home.join(".local/share/clio")], root)
                 .unwrap_or_else(|why| panic!("{}: {why}", e.name));
-            // Its lockfile is the tree of exactly this package and version.
-            let lock: serde_json::Value = serde_json::from_str(e.lock().unwrap()).unwrap();
-            let top = &lock["packages"][format!("node_modules/{}", e.package)];
-            assert_eq!(top["version"], e.version.as_str(), "{}", e.name);
-            assert_eq!(top["integrity"], e.integrity.as_str(), "{}", e.name);
-            assert_eq!(
-                lock["packages"][""]["dependencies"][&e.package],
-                e.version.as_str()
-            );
+            check_entry(e).unwrap_or_else(|why| panic!("{}: {why}", e.name));
             assert!(e.age_days(0).is_some_and(|d| d < 0), "{}", e.name);
-            assert!(crate::mcp::exact_version(&e.version), "{}", e.name);
-            assert!(e.integrity.starts_with("sha512-") && e.integrity.len() > 80);
+            if e.remote.is_none() {
+                // Its lockfile is the tree of exactly this package and version.
+                let lock: serde_json::Value = serde_json::from_str(e.lock().unwrap()).unwrap();
+                let top = &lock["packages"][format!("node_modules/{}", e.package)];
+                assert_eq!(top["version"], e.version.as_str(), "{}", e.name);
+                assert_eq!(top["integrity"], e.integrity.as_str(), "{}", e.name);
+                assert_eq!(
+                    lock["packages"][""]["dependencies"][&e.package],
+                    e.version.as_str()
+                );
+                assert!(crate::mcp::exact_version(&e.version), "{}", e.name);
+                assert!(e.integrity.starts_with("sha512-") && e.integrity.len() > 80);
+            }
             assert!(e.modes.iter().all(|t| !t.is_empty()), "{}", e.name);
             for t in [&e.title, &e.description] {
                 assert!(!t.en.is_empty() && !t.es.is_empty(), "{}", e.name);
@@ -274,7 +627,19 @@ mod tests {
             }
             // A placeholder left over would reach the server as text.
             assert!(!crate::mcp::compose(&m).contains(BROWSER), "{}", e.name);
-            assert_eq!(of(&m, root).map(|x| x.name), Some(e.name.clone()));
+            let name = |m: &Manifest| of(m, root).map(|x| x.name);
+            match e.remote.as_ref().map(|r| (&r.auth, &r.sign_in_hosts)) {
+                Some((crate::mcp::RemoteAuth::Oauth, hosts)) => {
+                    // The catalog's once its first look found the sign-in it pins, and only then.
+                    let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+                    assert_eq!(name(&m), None, "{}", e.name);
+                    let pinned = looked(m.clone(), &hosts);
+                    assert_eq!(name(&pinned), Some(e.name.clone()));
+                    let outside = looked(m.clone(), &[&hosts[..], &["evil.example.org"]].concat());
+                    assert_eq!(name(&outside), None, "{}", e.name);
+                }
+                _ => assert_eq!(name(&m), Some(e.name.clone())),
+            }
             if e.browser {
                 assert!(m.reads.contains(&browser_dir(root).display().to_string()));
             }

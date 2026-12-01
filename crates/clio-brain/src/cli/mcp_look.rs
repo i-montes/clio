@@ -477,9 +477,14 @@ pub fn ask_key(d: &Dirs, p: &Pending, text: &str) -> Option<String> {
         .and_then(|(_, _, manifest, _)| serde_json::from_str::<Manifest>(manifest).ok())
         .filter(|mf| mf.remote.is_some())?;
     let c = remote::credential(&mf).filter(|_| off_for(d, &mf.name, remote::NEEDS_KEY))?;
-    let why = format!(
-        "The remote MCP server «{}» needs its key to turn on: it is sent only to {}, never shown to Clio's model.",
-        mf.name, c.host
+    let entry = clio_toolhost::catalog::of(&mf, &root(d));
+    let why = clio_toolhost::catalog::key_why(
+        &mf.name,
+        &c.host,
+        entry
+            .as_ref()
+            .and_then(|e| e.remote.as_ref())
+            .and_then(|r| r.where_.as_ref()),
     );
     let asked = clio_toolhost::pending::request_server_secret(
         &super::pending::state(d),
