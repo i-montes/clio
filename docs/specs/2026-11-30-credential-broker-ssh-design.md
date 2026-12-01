@@ -246,8 +246,8 @@ in it now gives a program the power to log in to a permitted host, not a key.
    person's yes, or for the judge under bypass. `gh` already ran without its login on the owner's
    machine.
 4. **The other agents' logins stay as they are.** Closing them would stop Clio from handing work
-   to `claude` or `codex` without a question. Cost: the holes the reviews found in those lines
-   stay until they get a design of their own.
+   to `claude` or `codex` without a question. Cost: those lines keep today's rules
+   until they get a design of their own.
 5. **A key with a passphrase is asked once per start of the agent**, never answered by bypass.
 6. **Commit signing with an ssh key does not work through Clio.** The owner does not sign commits
    today.
