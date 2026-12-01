@@ -1003,7 +1003,6 @@ pub struct Failure {
     /// The copy is Clio's bridge and says when a request leaves (`Server::stages`): at `Handed`,
     /// it had not sent the request.
     pub stages: bool,
-    pub memory_mb: u64,
 }
 
 /// Today's phrases, for the start path (`Server::start`).
@@ -1030,27 +1029,34 @@ fn exit_words(c: std::process::ExitStatus) -> String {
 }
 
 /// What ended a call, in Clio's words (the server's own text is not in them).
-fn what(e: &Ended, server: &str, memory_mb: u64) -> String {
+fn what(e: &Ended, server: &str) -> String {
     use std::os::unix::process::ExitStatusExt;
     match e {
         Ended::Limit(n) => format!("no answer within its {n} s limit"),
         Ended::Busy(n) => format!("another call of «{server}» held it for the whole {n} s"),
         Ended::NoStart(w) | Ended::Refused(w) => format!("it did not start ({w})"),
-        // A server runs in a bwrap jail, which reports a signal that ended what runs inside it as
-        // exit code 128 + the signal; Clio's limits act inside it. Per process (`prlimit`) the
-        // processor-time limit sends KILL and the memory limit refuses memory (Node then traps);
-        // in a scope the memory limit sends KILL. Only the jail's own process ends by a signal.
+        // A server runs in a bwrap jail, which reports a process inside it ended by signal n as
+        // exit code 128 + n, and its own exit code as it is: a code says what happened, a signal
+        // only maybe. Which of Clio's limits kills depends on the launcher (per process: the
+        // processor time; in a scope: the memory), so the words name none. Only the jail's own
+        // process ends by a signal, and nothing inside the jail can reach it.
         Ended::Exit(c) => match (c.code(), c.signal()) {
-            (Some(137), _) => format!(
-                "its process ended with exit code 137, as its jail reports a kill (signal KILL) inside it: its processor-time limit ends it this way, and so does its memory limit ({memory_mb} MB) when it runs in a scope"
-            ),
-            (Some(133), _) => format!(
-                "its process ended with exit code 133, as its jail reports a fatal error (signal TRAP) inside it: Node ends this way when its memory limit ({memory_mb} MB) refuses it memory"
-            ),
-            (Some(n @ 129..=192), _) => format!(
-                "its process ended with exit code {n}, as its jail reports signal {} inside it",
-                n - 128
-            ),
+            (Some(n @ 129..=192), _) => {
+                let how = match n {
+                    137 => {
+                        ", as one of Clio's limits on the server or a kill from outside Clio ends it"
+                    }
+                    133 => ", as Node ends on a fatal error such as being refused memory",
+                    _ => "",
+                };
+                let by = match n {
+                    137 => "killed (signal 9)".to_owned(),
+                    _ => format!("ended by signal {}", n - 128),
+                };
+                format!(
+                    "its process ended (exit code {n}): a jail reports a process {by} with this code{how}, and a program can also return it by itself"
+                )
+            }
             (_, Some(n)) => {
                 format!("the process of its jail was killed (signal {n}) from outside the jail")
             }
@@ -1098,7 +1104,7 @@ pub fn told(f: &Failure) -> String {
         f.server,
         f.tool,
         f.secs,
-        what(&f.ended, &f.server, f.memory_mb)
+        what(&f.ended, &f.server)
     )
 }
 
@@ -2182,9 +2188,6 @@ impl ToolHost {
             phase: Phase::Waiting,
             remote: m.as_ref().is_some_and(|m| m.remote.is_some()),
             stages: false,
-            memory_mb: m
-                .as_ref()
-                .map_or(DEFAULT_LIMITS.memory_mb, |m| m.limits.memory_mb),
         };
         let until = start + limit;
         let slot = lock(&self.mcp_pool.servers)
@@ -2322,8 +2325,8 @@ impl ToolHost {
                 // Clio's words for why it did not start; a server's own error stays its own.
                 let ended = match e {
                     Ended::Error(t) => Ended::Error(t),
-                    Ended::Limit(_) => Ended::NoStart(what(&base.ended, server, base.memory_mb)),
-                    e => Ended::NoStart(what(&e, server, base.memory_mb)),
+                    Ended::Limit(_) => Ended::NoStart(what(&base.ended, server)),
+                    e => Ended::NoStart(what(&e, server)),
                 };
                 return Ok((false, fail(ended, Phase::Starting, Some(&s))));
             }
@@ -2465,7 +2468,6 @@ mod tests {
             phase,
             remote,
             stages: false,
-            memory_mb: 1024,
         };
         let ran = "Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run.";
         let not = "Clio stopped it; the next call starts it again. It did not run.";
@@ -2480,18 +2482,22 @@ mod tests {
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(137 << 8)), Phase::Handed, true),
-                format!("«slow» search failed after 300 s: its process ended with exit code 137, as its jail reports a kill (signal KILL) inside it: its processor-time limit ends it this way, and so does its memory limit (1024 MB) when it runs in a scope. The request was handed to Clio's bridge. {ran}"),
+                format!("«slow» search failed after 300 s: its process ended (exit code 137): a jail reports a process killed (signal 9) with this code, as one of Clio's limits on the server or a kill from outside Clio ends it, and a program can also return it by itself. The request was handed to Clio's bridge. {ran}"),
             ),
             (
                 Failure {
                     stages: true,
                     ..f(Ended::Exit(ExitStatus::from_raw(137 << 8)), Phase::Handed, true)
                 },
-                format!("«slow» search failed after 300 s: its process ended with exit code 137, as its jail reports a kill (signal KILL) inside it: its processor-time limit ends it this way, and so does its memory limit (1024 MB) when it runs in a scope. Clio's bridge had not sent the request. {not}"),
+                format!("«slow» search failed after 300 s: its process ended (exit code 137): a jail reports a process killed (signal 9) with this code, as one of Clio's limits on the server or a kill from outside Clio ends it, and a program can also return it by itself. Clio's bridge had not sent the request. {not}"),
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(133 << 8)), Phase::Handed, false),
-                format!("«slow» search failed after 300 s: its process ended with exit code 133, as its jail reports a fatal error (signal TRAP) inside it: Node ends this way when its memory limit (1024 MB) refuses it memory. The request was handed to it. {ran}"),
+                format!("«slow» search failed after 300 s: its process ended (exit code 133): a jail reports a process ended by signal 5 with this code, as Node ends on a fatal error such as being refused memory, and a program can also return it by itself. The request was handed to it. {ran}"),
+            ),
+            (
+                f(Ended::Exit(ExitStatus::from_raw(130 << 8)), Phase::Handed, false),
+                format!("«slow» search failed after 300 s: its process ended (exit code 130): a jail reports a process ended by signal 2 with this code, and a program can also return it by itself. The request was handed to it. {ran}"),
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, false),
@@ -2517,7 +2523,7 @@ mod tests {
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(152 << 8)), Phase::Sent, true),
-                format!("«slow» search failed after 300 s: its process ended with exit code 152, as its jail reports signal 24 inside it. The request was sent and the server had not answered. {ran}"),
+                format!("«slow» search failed after 300 s: its process ended (exit code 152): a jail reports a process ended by signal 24 with this code, and a program can also return it by itself. The request was sent and the server had not answered. {ran}"),
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(15)), Phase::Answering, true),
@@ -2560,6 +2566,40 @@ mod tests {
         assert!(!w.chars().any(char::is_control), "{w}");
     }
 
+    // A code from 129 to 192 is said as the exit code it is, then what it may mean: a signal
+    // inside the jail, or the program's own code. None names one of Clio's limits (which exists
+    // depends on the launcher). Only the jail's own process is said killed by a signal.
+    #[test]
+    fn an_exit_code_is_said_as_it_is_and_a_signal_only_as_what_it_may_be() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+        for n in 129..=192 {
+            let w = what(&Ended::Exit(ExitStatus::from_raw(n << 8)), "s");
+            assert!(
+                w.starts_with(&format!(
+                    "its process ended (exit code {n}): a jail reports "
+                )) && w.ends_with("and a program can also return it by itself")
+                    && !w.contains("limit (")
+                    && !w.contains("processor")
+                    && !w.contains("memory limit"),
+                "{w}"
+            );
+        }
+        let w = what(&Ended::Exit(ExitStatus::from_raw(130 << 8)), "s");
+        assert!(
+            !w.contains("signal 2 inside") && !w.contains("was killed"),
+            "{w}"
+        );
+        assert_eq!(
+            what(&Ended::Exit(ExitStatus::from_raw(3 << 8)), "s"),
+            "its process ended (exit code 3)"
+        );
+        assert_eq!(
+            what(&Ended::Exit(ExitStatus::from_raw(9)), "s"),
+            "the process of its jail was killed (signal 9) from outside the jail"
+        );
+    }
+
     // Only a call's failure line keeps its long words; every other line is as short as before.
     #[test]
     fn only_a_calls_failure_keeps_a_long_line_in_the_log() {
@@ -2574,7 +2614,6 @@ mod tests {
             phase: Phase::Handed,
             remote: false,
             stages: false,
-            memory_mb: 1024,
         };
         failed(t.path(), &f, None);
         let ev = events(t.path(), "notes");

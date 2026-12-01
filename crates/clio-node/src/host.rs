@@ -139,8 +139,11 @@ pub struct ServiceRun {
 
 /// Starts `c` from one thread that lives as long as this process. `bwrap --die-with-parent` ties
 /// a jail to the THREAD that started it, and a service outlives the call (and the thread) that
-/// started it: from this thread it dies with the process alone, also when it is killed.
-fn spawn_kept(c: clio_core::child::Command) -> std::io::Result<std::process::Child> {
+/// started it: from this thread it dies with the process alone, also when it is killed. `Err`:
+/// that thread could not be made or is gone; else how the start went.
+fn spawn_kept(
+    c: clio_core::child::Command,
+) -> std::io::Result<std::io::Result<std::process::Child>> {
     type Start = (
         clio_core::child::Command,
         std::sync::mpsc::Sender<std::io::Result<std::process::Child>>,
@@ -169,7 +172,7 @@ fn spawn_kept(c: clio_core::child::Command) -> std::io::Result<std::process::Chi
     let gone = || std::io::Error::other("the thread that starts services is gone");
     let (back, started) = std::sync::mpsc::channel();
     keeper.send((c, back)).map_err(|_| gone())?;
-    started.recv().map_err(|_| gone())?
+    started.recv().map_err(|_| gone())
 }
 
 fn unit_name() -> String {
@@ -785,6 +788,7 @@ impl HostJail {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         spawn_kept(c)
+            .map_err(|e| format!("Clio's thread that starts services failed: {e}"))?
             .map(|c| (c, scoped))
             .map_err(|e| format!("could not start {}: {e}", program.display()))
     }

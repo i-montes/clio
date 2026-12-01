@@ -1275,27 +1275,41 @@ fn a_service_ends_when_the_process_that_started_it_is_killed() {
 
 // What the tool host reads when a service's process ends by a signal, under bwrap: one inside the
 // jail (Clio's processor-time limit there, a scope's out-of-memory kill, a program's own abort)
-// reads as exit code 128 + the signal; only the jail's own process killed reads as the signal.
+// reads as exit code 128 + the signal, the same as a program that returns that code itself; only
+// the jail's own process killed reads as the signal.
 #[test]
 fn a_signal_inside_a_services_jail_reads_as_128_and_its_number() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::process::ExitStatusExt;
     let Some(h) = bwrap() else { return };
     let Some(d) = outside_tmp() else { return };
-    for (sig, code) in [("KILL", 137), ("XCPU", 152), ("TRAP", 133)] {
-        let (mut c, _) = h
-            .spawn_service(&service(d.path(), &format!("kill -{sig} $$")))
-            .unwrap();
+    for (end, code) in [
+        ("kill -KILL $$", 137),
+        ("kill -XCPU $$", 152),
+        ("kill -TRAP $$", 133),
+        ("exit 130", 130),
+    ] {
+        let (mut c, _) = h.spawn_service(&service(d.path(), end)).unwrap();
         drop(c.stdin.take());
         let st = c.wait().unwrap();
-        assert_eq!((st.code(), st.signal()), (Some(code), None), "{sig}");
+        assert_eq!((st.code(), st.signal()), (Some(code), None), "{end}");
     }
     let (mut c, _) = h.spawn_service(&service(d.path(), "exec cat")).unwrap();
     let mut out = BufReader::new(c.stdout.take().unwrap());
     c.stdin.as_mut().unwrap().write_all(b"up\n").unwrap();
-    let mut line = String::new();
-    out.read_line(&mut line).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = out.read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let up = rx.recv_timeout(Duration::from_secs(60));
     c.kill().unwrap();
+    assert_eq!(
+        up.as_deref(),
+        Ok("up\n"),
+        "the service answered within 60 s"
+    );
     let st = c.wait().unwrap();
     assert_eq!((st.code(), st.signal()), (None, Some(9)));
 }
