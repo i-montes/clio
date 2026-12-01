@@ -20,8 +20,9 @@ exact version, with the hosts, secrets, paths and limits that worked:
 - `playwright`: a headless Chromium (Clio's own) that opens public web pages, reads them and acts
   on them. It reaches any public site, holds no secret and writes nothing; reading a page runs
   without asking, navigating and every action ask.
-- `notion`: Notion's own server, with the person's integration token (`notion-token`, bound to
-  `mcp:api.notion.com`).
+- `notion-local`: Notion's own package, run on this machine with the person's integration token
+  (`notion-token`, bound to `mcp:api.notion.com`), for a machine with no browser to sign in. A
+  machine that installed it before keeps it under its old name, `notion`.
 
 When the person wants one of these, or the task needs what only one of them gives, propose it with
 `mcp_propose {"catalog": "<name>", "reason": "..."}` and nothing else: Clio fills the rest with the

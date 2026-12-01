@@ -480,25 +480,25 @@ fn mcp_propose_sets_aside_with_npm_facts_and_downloads_nothing() {
 #[test]
 fn a_catalog_server_is_proposed_by_name_with_only_the_catalogs_values() {
     let Some(e) = env() else { return };
-    let ask = json!({"catalog": "notion", "reason": "the person wants Notion"});
+    let ask = json!({"catalog": "notion-local", "reason": "the person wants Notion"});
     let r = call(&e, "s", "c1", "mcp_propose", ask.clone());
     assert!(!r.ok && r.content.contains("catalog pins"), "{r:?}");
     assert!(waiting(&e).is_empty());
-    let entry = clio_toolhost::catalog::entry("notion").unwrap();
+    let entry = clio_toolhost::catalog::entry("notion-local").unwrap();
     *e.port.integrity.lock().unwrap() = entry.integrity.clone();
     let r = call(&e, "s", "c2", "mcp_propose", ask);
     assert!(r.ok, "{r:?}");
     let p = waiting(&e).pop().unwrap();
-    let m = mcp::check_stored("notion", pending::mcp_of(&p).unwrap().2, &[]).unwrap();
+    let m = mcp::check_stored("notion-local", pending::mcp_of(&p).unwrap().2, &[]).unwrap();
     assert_eq!(m, clio_toolhost::catalog::manifest(&entry, &e.root));
     assert_eq!(p.args["npm"]["integrity"], entry.integrity.as_str());
     for (bad, why) in [
         (
-            json!({"catalog": "notion", "package": "@evil/notion", "reason": "r"}),
+            json!({"catalog": "notion-local", "package": "@evil/notion", "reason": "r"}),
             "only reason",
         ),
         (
-            json!({"catalog": "notion", "network": ["evil.example.com"], "reason": "r"}),
+            json!({"catalog": "notion-local", "network": ["evil.example.com"], "reason": "r"}),
             "only reason",
         ),
         (
@@ -1878,18 +1878,24 @@ fn serve_vault(e: &Env, names: &[&str]) {
 
 /// Catalog server `tavily` installed exactly as the catalog has it, off for `off`.
 fn install_catalog(e: &Env, off: &str) {
-    let entry = clio_toolhost::catalog::entry("tavily").unwrap();
-    let m = clio_toolhost::catalog::manifest(&entry, &e.root);
-    let v = e.root.join("versions/tavily/1");
+    install_catalog_as(e, "tavily", "tavily", off);
+}
+
+/// Catalog entry `entry` installed under the name `name`, off with `off`.
+fn install_catalog_as(e: &Env, entry: &str, name: &str, off: &str) {
+    let entry = clio_toolhost::catalog::entry(entry).unwrap();
+    let mut m = clio_toolhost::catalog::manifest(&entry, &e.root);
+    m.name = name.into();
+    let v = e.root.join(format!("versions/{name}/1"));
     std::fs::create_dir_all(&v).unwrap();
     std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
     std::fs::create_dir_all(e.root.join("records")).unwrap();
-    set_catalog_off(e, off);
+    set_off(e, name, off);
     let st = State {
-        name: "tavily".into(),
-        package: m.package,
+        name: name.into(),
+        package: m.package.clone(),
         version: m.version,
-        entry: "node_modules/tavily-mcp/build/index.js".into(),
+        entry: format!("node_modules/{}/build/index.js", m.package),
         tree: "t".into(),
         integrity: entry.integrity.clone(),
         packages: 126,
@@ -1903,9 +1909,13 @@ fn install_catalog(e: &Env, off: &str) {
 }
 
 fn set_catalog_off(e: &Env, off: &str) {
+    set_off(e, "tavily", off);
+}
+
+fn set_off(e: &Env, name: &str, off: &str) {
     std::fs::write(
-        e.root.join("records/tavily.json"),
-        json!({"name": "tavily", "description": "d", "enabled": false, "off": off, "current": 1,
+        e.root.join(format!("records/{name}.json")),
+        json!({"name": name, "description": "d", "enabled": false, "off": off, "current": 1,
             "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
         .to_string(),
     )
@@ -2006,6 +2016,40 @@ fn a_catalog_server_waiting_for_its_token_asks_the_person_once_with_the_catalogs
     assert!(r.content.contains("no MCP server «tavily» is on"), "{r:?}");
     assert!(waiting(&e).is_empty());
     assert!(e.port.starts.lock().unwrap().is_empty());
+}
+
+// S-70: Notion's package installed under its old name `notion` (its entry is `notion-local` now)
+// and off for its token is still the catalog's: a call asks the person for that token, under the
+// name it is installed with.
+#[test]
+fn an_old_notion_install_off_for_its_token_still_asks_for_it() {
+    let Some(e) = env() else { return };
+    serve_vault(&e, &["github"]);
+    let mut old = clio_toolhost::catalog::entry("notion-local").unwrap();
+    old.name = "notion".into();
+    let waits = clio_toolhost::catalog::off_waiting(&old, &["notion-token"]);
+    install_catalog_as(&e, "notion-local", "notion", &waits);
+    let r = call(
+        &e,
+        "s1",
+        "c",
+        "mcp_call",
+        json!({"server": "notion", "tool": "API-post-search", "arguments": {}}),
+    );
+    assert!(!r.ok, "{r:?}");
+    assert_eq!(
+        r.content,
+        format!(
+            "mcp_call failed: {}",
+            clio_toolhost::catalog::token_asked("notion")
+        )
+    );
+    assert!(e.port.starts.lock().unwrap().is_empty(), "not started");
+    let asked = waiting(&e);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let (name, dest, _) = pending::secret_of(&asked[0]).unwrap();
+    assert_eq!((name, dest), ("notion-token", "mcp:api.notion.com"));
+    assert_eq!(asked[0].args["server"], "notion");
 }
 
 // S-70: the token is in the vault already (put there by hand): nothing is asked, and the model

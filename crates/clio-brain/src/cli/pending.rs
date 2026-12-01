@@ -1686,7 +1686,7 @@ mod tests {
         // Another catalog server's token (one not installed) turns nothing on, tavily least of
         // all.
         crate::cli::mcp_servers::set_on_by(&dirs, "tavily", false, &waits).unwrap();
-        let notion = clio_toolhost::catalog::entry("notion").unwrap();
+        let notion = clio_toolhost::catalog::entry("notion-local").unwrap();
         let p = pending::request_token(&st, ("r1", "s1"), &notion, &notion.secrets[0]).unwrap();
         let note = answer_secret(&dirs, &p.id, Some(&v)).unwrap();
         assert!(!note.contains("is on now"), "{note}");

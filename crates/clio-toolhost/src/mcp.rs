@@ -2091,10 +2091,7 @@ impl ToolHost {
     /// catalog's name, host and words, never the model's; one request a secret) and the model's
     /// line says so. `None`: an ordinary server that is off.
     fn mcp_token(&self, req: &Request, root: &Path, server: &str) -> Option<String> {
-        let e = crate::catalog::entry(server)?;
-        if current_manifest(root, server)? != crate::catalog::manifest(&e, root) {
-            return None;
-        }
+        let e = crate::catalog::of(&current_manifest(root, server)?, root)?;
         let off = record(root, server)?["off"].as_str()?.to_owned();
         if off.starts_with(crate::catalog::OFF_DECLINED) {
             return Some(format!(

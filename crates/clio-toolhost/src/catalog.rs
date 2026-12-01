@@ -17,14 +17,17 @@ use crate::mcp::{Manifest, RemoteAuth, remote};
 use crate::services::{Limits, SecretUse};
 
 pub const CATALOG: &str = include_str!("../../../mcp/catalog.json");
-/// Each entry's lockfile: the exact tree that was verified.
+/// Each entry's lockfile, by its package (an entry found under a name it had keeps its tree).
 const LOCKS: &[(&str, &str)] = &[
     (
-        "playwright",
+        "@playwright/mcp",
         include_str!("../../../mcp/locks/playwright.json"),
     ),
-    ("notion", include_str!("../../../mcp/locks/notion.json")),
-    ("tavily", include_str!("../../../mcp/locks/tavily.json")),
+    (
+        "@notionhq/notion-mcp-server",
+        include_str!("../../../mcp/locks/notion-local.json"),
+    ),
+    ("tavily-mcp", include_str!("../../../mcp/locks/tavily.json")),
 ];
 /// A browser older than this is said to be old when its server starts.
 pub const BROWSER_FRESH_DAYS: i64 = 12 * 7;
@@ -122,7 +125,10 @@ pub struct Entry {
 impl Entry {
     /// The lockfile shipped for it.
     pub fn lock(&self) -> Option<&'static str> {
-        LOCKS.iter().find(|(n, _)| *n == self.name).map(|(_, l)| *l)
+        LOCKS
+            .iter()
+            .find(|(p, _)| *p == self.package)
+            .map(|(_, l)| *l)
     }
 
     /// Days since it was verified, on `today_days` (days since 1970-01-01).
@@ -555,6 +561,25 @@ mod tests {
         assert_eq!((e.name.as_str(), e.package.as_str()), ("old", "pkg-mcp"));
         m.name = "other".into();
         assert!(of_in(&c, &m, root).is_none());
+    }
+
+    // A machine that installed Notion's package as `notion` keeps it as the catalog's entry
+    // `notion-local`, under its old name: its token, its free tools and its verified tree.
+    #[test]
+    fn an_old_notion_install_is_still_the_local_package() {
+        let root = Path::new(ROOT);
+        let local = entry("notion-local").unwrap();
+        assert_eq!(
+            local.lock(),
+            Some(include_str!("../../../mcp/locks/notion-local.json"))
+        );
+        let mut m = manifest(&local, root);
+        m.name = "notion".into();
+        let e = of(&m, root).unwrap();
+        assert_eq!(e.name, "notion");
+        assert_eq!(e.secrets[0].name, "notion-token");
+        assert!(e.lock().is_some());
+        assert!(!e.modes.is_empty());
     }
 
     // S-70: an entry is a package pinned by hash or a vendor's address with its sign-in pinned,

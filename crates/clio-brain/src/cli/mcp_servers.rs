@@ -1430,16 +1430,29 @@ pub fn catalog_lines(d: &Dirs) -> Vec<String> {
 /// Catalog server `e`'s lines in `catalog_lines`, and whether it is installed (under `root`).
 fn catalog_line(e: &clio_toolhost::catalog::Entry, root: &Path) -> Vec<String> {
     let m = clio_toolhost::catalog::manifest(e, root);
-    let have = match m::current_manifest(root, &e.name) {
-        Some(c) if c.identity() == m.identity() => {
+    // Under its name, or a name it had: a machine keeps a server under the name it installed.
+    let mine = std::iter::once(&e.name).chain(&e.was).find_map(|n| {
+        m::current_manifest(root, n)
+            .filter(|c| c.identity() == m.identity())
+            .map(|c| (n, c))
+    });
+    let have = match mine {
+        Some((n, c)) => {
+            let as_ = if *n == e.name {
+                String::new()
+            } else {
+                format!(" as {n}")
+            };
             let v = if c.version.is_empty() {
                 String::new()
             } else {
                 format!(" {}", c.version)
             };
-            format!("installed{v}, {}", state_word(root, &e.name))
+            format!("installed{as_}{v}, {}", state_word(root, n))
         }
-        Some(_) => "the name is another server's".into(),
+        None if m::current_manifest(root, &e.name).is_some() => {
+            "the name is another server's".into()
+        }
         None => "not installed".into(),
     };
     let mut out = vec![format!("{}  {}: {}", e.name, e.title.en, e.description.en)];
@@ -1473,22 +1486,22 @@ fn catalog_line(e: &clio_toolhost::catalog::Entry, root: &Path) -> Vec<String> {
 /// What the setup may offer: the package entries (a sign-in needs the chat's browser) not
 /// installed as the catalog has them, under their name or a name they had.
 pub fn offered(d: &Dirs) -> Vec<clio_toolhost::catalog::Entry> {
-    let root = root(d);
     clio_toolhost::catalog::catalog()
         .servers
         .into_iter()
         .filter(|e| e.remote.is_none())
         .filter(|e| {
-            !std::iter::once(&e.name).chain(&e.was).any(|n| {
-                let as_named = clio_toolhost::catalog::Entry {
-                    name: n.clone(),
-                    ..e.clone()
-                };
-                m::current_manifest(&root, n)
-                    == Some(clio_toolhost::catalog::manifest(&as_named, &root))
-            })
+            !std::iter::once(&e.name)
+                .chain(&e.was)
+                .any(|n| installed_entry(d, n).is_some_and(|i| i.package == e.package))
         })
         .collect()
+}
+
+/// The catalog entry the server installed as `name` is (`catalog::of`), named `name`.
+pub fn installed_entry(d: &Dirs, name: &str) -> Option<clio_toolhost::catalog::Entry> {
+    let root = root(d);
+    clio_toolhost::catalog::of(&m::current_manifest(&root, name)?, &root)
 }
 
 /// Catalog server `name`, or why there is none.
@@ -1586,12 +1599,11 @@ fn turn_on_catalog(d: &Dirs, e: &clio_toolhost::catalog::Entry) -> Res<Option<St
 /// has that secret, with that host, for an installed copy of exactly that server.
 fn token_entry(d: &Dirs, p: &Pending) -> Option<clio_toolhost::catalog::Entry> {
     let (name, dest, _) = clio_toolhost::pending::secret_of(p)?;
-    let e = clio_toolhost::catalog::entry(p.args["server"].as_str()?)?;
+    let e = installed_entry(d, p.args["server"].as_str()?)?;
     (p.tool == clio_toolhost::pending::TOKEN_TOOL
         && e.secrets
             .iter()
-            .any(|s| s.name == name && format!("mcp:{}", s.host) == dest)
-        && installed_as_catalog(d, &e))
+            .any(|s| s.name == name && format!("mcp:{}", s.host) == dest))
     .then_some(e)
 }
 
@@ -1679,7 +1691,11 @@ pub fn after_install(d: &Dirs, p: &Pending, text: String) -> String {
 /// with no echo (an empty one: later, and the server stays off), then the install and its probe.
 fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
     use std::io::IsTerminal;
-    let e = catalog_entry(name)?;
+    // Installed under a name its entry had (`notion`): that server, not the entry named so now.
+    let e = match installed_entry(d, name) {
+        Some(e) => e,
+        None => catalog_entry(name)?,
+    };
     let id = if installed_as_catalog(d, &e) {
         None
     } else {
@@ -3386,6 +3402,56 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         assert!(lines[1].ends_with("· not installed"), "{lines:?}");
         let offered = offered(&d);
         assert!(!offered.is_empty() && offered.iter().all(|e| e.remote.is_none()));
+    }
+
+    // Notion's package installed as `notion` before its entry became `notion-local`: the setup
+    // does not offer it again, it is the local package under its old name, its token request is
+    // still its own, and the catalog's list says it is installed.
+    #[test]
+    fn an_old_notion_install_is_neither_offered_again_nor_lost() {
+        let t = tmp();
+        let r = t.path();
+        let d = Dirs {
+            config: r.join("config"),
+            runs: r.join("data/runs"),
+            data: r.join("data"),
+            runtime: None,
+            home: r.join("home"),
+        };
+        let root = root(&d);
+        let local = clio_toolhost::catalog::entry("notion-local").unwrap();
+        assert!(offered(&d).iter().any(|e| e.name == "notion-local"));
+        let mut mf = clio_toolhost::catalog::manifest(&local, &root);
+        mf.name = "notion".into();
+        let v = root.join("versions/notion/1");
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join(m::MANIFEST), m::compose(&mf)).unwrap();
+        fs::create_dir_all(root.join("records")).unwrap();
+        fs::write(
+            root.join("records/notion.json"),
+            json!({"name": "notion", "description": mf.description, "enabled": true,
+                "current": 1, "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person",
+                "verdict": "approved"}]})
+            .to_string(),
+        )
+        .unwrap();
+        assert!(!offered(&d).iter().any(|e| e.name == "notion-local"));
+        let e = installed_entry(&d, "notion").unwrap();
+        assert_eq!(
+            (e.name.as_str(), e.package.as_str()),
+            ("notion", local.package.as_str())
+        );
+        let p = clio_toolhost::pending::request_token(
+            &super::super::pending::state(&d),
+            ("r1", "s1"),
+            &e,
+            &e.secrets[0],
+        )
+        .unwrap();
+        assert!(token_entry(&d, &p).is_some_and(|t| t.name == "notion"));
+        let lines = catalog_line(&local, &root);
+        let have = format!("· installed as notion {}, ", local.version);
+        assert!(lines[1].contains(&have), "{lines:?}");
     }
 
     // package more, less or other is not installed.

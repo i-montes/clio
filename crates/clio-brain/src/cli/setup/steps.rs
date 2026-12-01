@@ -531,7 +531,9 @@ impl Run<'_> {
             let Some(m) = clio_toolhost::mcp::current_manifest(&root, n) else {
                 continue;
             };
-            let entry = clio_toolhost::catalog::entry(n).filter(|e| e.package == m.package);
+            let entry = clio_toolhost::catalog::under(n)
+                .into_iter()
+                .find(|e| e.package == m.package);
             if let Some(e) = &entry
                 && fetch::version(&e.version) > fetch::version(&m.version)
             {
