@@ -1044,9 +1044,9 @@ fn what(e: &Ended, server: &str) -> String {
             (Some(n @ 129..=192), _) => {
                 let how = match n {
                     137 => {
-                        ", as one of Clio's limits on the server or a kill from outside Clio ends it"
+                        ", the way one of Clio's limits on the server or a kill from outside Clio ends a process"
                     }
-                    133 => ", as Node ends on a fatal error such as being refused memory",
+                    133 => ", the way Node ends on some fatal errors, such as being refused memory",
                     _ => "",
                 };
                 let by = match n {
@@ -2482,18 +2482,18 @@ mod tests {
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(137 << 8)), Phase::Handed, true),
-                format!("«slow» search failed after 300 s: its process ended (exit code 137): a jail reports a process killed (signal 9) with this code, as one of Clio's limits on the server or a kill from outside Clio ends it, and a program can also return it by itself. The request was handed to Clio's bridge. {ran}"),
+                format!("«slow» search failed after 300 s: its process ended (exit code 137): a jail reports a process killed (signal 9) with this code, the way one of Clio's limits on the server or a kill from outside Clio ends a process, and a program can also return it by itself. The request was handed to Clio's bridge. {ran}"),
             ),
             (
                 Failure {
                     stages: true,
                     ..f(Ended::Exit(ExitStatus::from_raw(137 << 8)), Phase::Handed, true)
                 },
-                format!("«slow» search failed after 300 s: its process ended (exit code 137): a jail reports a process killed (signal 9) with this code, as one of Clio's limits on the server or a kill from outside Clio ends it, and a program can also return it by itself. Clio's bridge had not sent the request. {not}"),
+                format!("«slow» search failed after 300 s: its process ended (exit code 137): a jail reports a process killed (signal 9) with this code, the way one of Clio's limits on the server or a kill from outside Clio ends a process, and a program can also return it by itself. Clio's bridge had not sent the request. {not}"),
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(133 << 8)), Phase::Handed, false),
-                format!("«slow» search failed after 300 s: its process ended (exit code 133): a jail reports a process ended by signal 5 with this code, as Node ends on a fatal error such as being refused memory, and a program can also return it by itself. The request was handed to it. {ran}"),
+                format!("«slow» search failed after 300 s: its process ended (exit code 133): a jail reports a process ended by signal 5 with this code, the way Node ends on some fatal errors, such as being refused memory, and a program can also return it by itself. The request was handed to it. {ran}"),
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(130 << 8)), Phase::Handed, false),
