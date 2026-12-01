@@ -45,6 +45,21 @@ fn open(w: &World) -> MemoryLink {
     MemoryLink::open_write(&w.data, &EmbedModel::none()).unwrap()
 }
 
+/// The raw engine for writing, with a clock of its own, waiting as `open_write` does: a writer
+/// just let go is refused for as long as a child another test's thread forked meanwhile holds a
+/// copy of its lock (until that child's exec).
+fn open_engine(path: &Path, clock: Arc<dyn clio_memory::Clock>) -> clio_memory::Engine {
+    for _ in 0..100 {
+        match clio_memory::Engine::open(path, clio_memory::OpenMode::ReadWrite, clock.clone()) {
+            Err(clio_memory::Error::WriterLocked) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => return r.unwrap(),
+        }
+    }
+    panic!("the memory stayed locked");
+}
+
 /// Proposes straight through the engine: the way to get a memory of a given origin, or of
 /// another scope, into the file.
 fn propose(link: &MemoryLink, scope: ScopeId, origin: MOrigin, text: &str) -> i64 {
@@ -1526,7 +1541,7 @@ fn no_neighbor_or_an_unsure_jev_notes_no_relation() {
 // tell the person, who reviews it (`clio memory review-due`, `reviewed`).
 #[test]
 fn what_is_past_its_review_cycle_says_so_and_comes_up_in_the_context() {
-    use clio_memory::{Category, Engine, FixedClock, OpenMode};
+    use clio_memory::{Category, FixedClock};
     let w = world();
     let (person, project) = {
         let l = MemoryLink::open_write_in(&w.data, &EmbedModel::none(), Some("alfa")).unwrap();
@@ -1540,12 +1555,10 @@ fn what_is_past_its_review_cycle_says_so_and_comes_up_in_the_context() {
         .unwrap()
         .as_secs() as i64;
     let old = {
-        let e = Engine::open(
+        let e = open_engine(
             &MemoryLink::db_path(&w.data),
-            OpenMode::ReadWrite,
             Arc::new(FixedClock::new(now - 200 * 86_400)),
-        )
-        .unwrap();
+        );
         let mut p = Proposal {
             scope: project,
             actor: person,
@@ -1569,12 +1582,10 @@ fn what_is_past_its_review_cycle_says_so_and_comes_up_in_the_context() {
     };
     // Nine newer memories in the project: the old one is not among the eight most recent.
     {
-        let e = Engine::open(
+        let e = open_engine(
             &MemoryLink::db_path(&w.data),
-            OpenMode::ReadWrite,
             Arc::new(clio_memory::SystemClock),
-        )
-        .unwrap();
+        );
         for i in 0..9 {
             e.propose(Proposal {
                 scope: project,
