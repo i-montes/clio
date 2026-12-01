@@ -1525,10 +1525,12 @@ pub fn catalog_entry(name: &str) -> Res<clio_toolhost::catalog::Entry> {
     })
 }
 
-/// Whether catalog server `e` is installed exactly as the catalog has it.
+/// Whether catalog server `e` is installed exactly as the catalog has it (`catalog::of`: a vendor's
+/// server keeps what its first look found of its sign-in).
 pub fn installed_as_catalog(d: &Dirs, e: &clio_toolhost::catalog::Entry) -> bool {
     let root = root(d);
-    m::current_manifest(&root, &e.name) == Some(clio_toolhost::catalog::manifest(e, &root))
+    let listed = |e: &clio_toolhost::catalog::Entry| clio_toolhost::catalog::manifest(e, &root);
+    installed_entry(d, &e.name).is_some_and(|i| listed(&i) == listed(e))
 }
 
 /// Composes catalog server `e`'s manifest and sets it aside as `mcp_propose` would, after the
@@ -4009,6 +4011,12 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         assert!(installed_entry(e.d(), "linear").is_some());
         let off = skills::record(&root(e.d()), "linear").and_then(|r| r.off);
         assert_eq!(off.as_deref(), Some(m::remote::NEEDS_SIGN_IN));
+        // Again: it is installed as the catalog has it (with what its look found), so nothing is
+        // proposed or looked at again.
+        let linear = clio_toolhost::catalog::entry("linear").unwrap();
+        assert!(installed_as_catalog(e.d(), &linear));
+        add_cmd(e.d(), "linear", true).unwrap();
+        assert_eq!(seen.borrow().len(), 1);
     }
 
     /// `add`'s words, as a chat's `/mcp add …` line (after `add`), proposed through `port`.

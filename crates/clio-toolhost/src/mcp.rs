@@ -474,6 +474,19 @@ pub fn proposal(
     check_paths(m, home, control, &root)?;
     let now = current_manifest(&root, &m.name);
     let installed = load_state(&root, &m.name).map(|s| s.package);
+    // Installed under this name as another catalog entry, found by its package (`of` names it
+    // as installed): an old `notion` is `notion-local`.
+    if let Some(e) = now.as_ref().and_then(|n| crate::catalog::of(n, &root))
+        && let Some(c) = crate::catalog::under(&m.name)
+            .into_iter()
+            .find(|c| c.package == e.package)
+            .filter(|c| c.name != m.name)
+    {
+        return Err(format!(
+            "«{}» is installed already, as Clio's catalog server {} ({}): nothing was proposed; it is the one to use (mcp_tools lists it while it is on)",
+            m.name, c.name, c.title.en
+        ));
+    }
     if let Some(other) = now
         .as_ref()
         .map(|n| n.identity().to_owned())
@@ -1760,7 +1773,7 @@ impl ToolHost {
                 "mcp/propose",
                 format!(
                     "mcp_propose failed: {}. Nothing was proposed.",
-                    one_line(&self.clean(why))
+                    one_line(&self.clean(why)).trim_end_matches('.')
                 ),
             )
         };
