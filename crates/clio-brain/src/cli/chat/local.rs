@@ -3063,6 +3063,19 @@ pub(crate) mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    /// An `mcp_propose` item of `r1`/`s1` waiting as `id`: a server of Clio's catalog
+    /// (`catalog`), or one from outside it (`None`).
+    fn proposed_item(h: &HostSide, id: &str, catalog: Option<&str>) -> Pending {
+        let now = crate::cli::now_ms();
+        let v = json!({"id": id, "class": "mcp", "tool": "mcp_propose",
+            "args": {"catalog": catalog, "name": id}, "hash": "", "what": "", "run": "r1",
+            "session": "s1", "created_ms": now, "expires_ms": now + 3_600_000,
+            "state": "waiting"});
+        let st = pending::state(&h.dirs);
+        std::fs::write(st.join(format!("pending/{id}.json")), v.to_string()).unwrap();
+        serde_json::from_value(v).unwrap()
+    }
+
     /// The chat's side of a conversation (`s1`) for the approvals' check: what waits and the
     /// bypass/window path, an act that runs (`ran`) or fails.
     struct Hosted {
@@ -3531,6 +3544,36 @@ pub(crate) mod tests {
             "it is closed, and the same call asked again is a new item"
         );
         assert!(!s.waiting().iter().any(|p| p.id == "call1"));
+    }
+
+    // S-72: under bypass the chat adds a server of Clio's catalog by itself; one from outside it
+    // keeps its box, and the person reads why.
+    #[test]
+    fn bypass_adds_a_catalog_server_and_leaves_any_other_to_the_person() {
+        let t = tempfile::tempdir().unwrap();
+        let h = host_side(t.path());
+        let outside = proposed_item(&h, "out1", None);
+        let listed = proposed_item(&h, "cat1", Some("tavily"));
+        grant::bypass_on(&pending::state(&h.dirs)).unwrap();
+        let mut ran = false;
+        let r = h.grant("s1", false, &outside.id, |_| {
+            ran = true;
+            Ok("added".into())
+        });
+        let Err(why) = r else {
+            panic!("bypass added a server outside the catalog: {r:?}");
+        };
+        assert!(
+            why.ends_with("bypass leaves it to you: a server outside Clio's verified list is the person's to add"),
+            "{why}"
+        );
+        assert!(!ran);
+        let r = h.grant("s1", false, &listed.id, |_| Ok("added".into()));
+        assert!(
+            r.as_ref()
+                .is_ok_and(|n| n.starts_with("approved under bypass: «mcp»")),
+            "{r:?}"
+        );
     }
 
     // S-72: a draft bypass will approve is told to the model as such; otherwise as it waits, word

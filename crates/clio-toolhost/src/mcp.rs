@@ -1894,7 +1894,7 @@ impl ToolHost {
         };
         // Bypass installs it by itself when this turn ends (a window never does): said as it is.
         let later = self.answered_later(&h.cfg.state, &p).is_some();
-        let text = if m.remote.is_some() {
+        let mut text = if m.remote.is_some() {
             remote::told(&p.id, &m, later)
         } else if later {
             format!(
@@ -1911,6 +1911,14 @@ impl ToolHost {
                 m.source()
             )
         };
+        // A server outside Clio's catalog waits for the person under bypass too: said why.
+        if crate::grant::Kind::Bypass.current(&h.cfg.state).is_some()
+            && let Some(why) = crate::grant::bypass_keeps(&p, crate::grant::Conversation::default())
+        {
+            text.push_str(&format!(
+                " The person's bypass is on, and leaves this to them: {why}."
+            ));
+        }
         self.mcp_answer(req, true, "mcp/propose", text)
     }
 
