@@ -128,6 +128,7 @@ fn host_with(w: &World, tweak: impl FnOnce(&mut Config)) -> ToolHost {
         rules: HostRules::factory(),
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
+        ssh: None,
     });
     tweak(&mut c);
     ToolHost::new(c).unwrap()

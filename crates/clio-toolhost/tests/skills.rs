@@ -117,6 +117,7 @@ fn env_full(host: bool, exec: bool, judge: Option<Judge>, tweak: fn(&mut Config)
             rules: HostRules::factory(),
             run: "r1".into(),
             launcher: Some(clio_node::Launcher::Bwrap),
+            ssh: None,
         });
     }
     c.archive_get = serve;
@@ -785,6 +786,7 @@ fn reviewer(e: &Env, stage: &Path) -> ToolHost {
         rules: HostRules::factory(),
         run: "r1.review-1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
+        ssh: None,
     });
     ToolHost::new(c).unwrap()
 }

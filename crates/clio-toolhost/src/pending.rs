@@ -348,6 +348,54 @@ pub fn request_server_secret(
     )
 }
 
+/// One waiting `secret` item (tool `ssh::UNLOCK_TOOL`) for `key`, unless one for this key and
+/// `start_ms` exists in any state: `Ok(None)`. So a key is asked for once per start of Clio's ssh
+/// agent, every word of the box Clio's own.
+pub fn request_ssh_unlock(
+    state: &Path,
+    (run, session): (&str, &str),
+    key: &Path,
+    start_ms: i64,
+) -> Result<Option<Pending>, String> {
+    let path = key.to_string_lossy();
+    if list(state).iter().any(|o| {
+        o.tool == crate::ssh::UNLOCK_TOOL && o.args["key"] == *path && o.args["start"] == start_ms
+    }) {
+        return Ok(None);
+    }
+    let now = now_ms();
+    set_aside(
+        state,
+        Pending {
+            id: String::new(),
+            class: Class::Secret,
+            tool: crate::ssh::UNLOCK_TOOL.into(),
+            args: json!({
+                "name": key.file_name().unwrap_or_default().to_string_lossy(),
+                "destination": "Clio's ssh agent",
+                "why": crate::ssh::UNLOCK_WHY,
+                "key": path,
+                "start": start_ms,
+            }),
+            hash: String::new(),
+            what: key
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            run: run.to_owned(),
+            session: session.to_owned(),
+            created_ms: now,
+            seq: 0,
+            expires_ms: now + DAY_MS,
+            state: State::Waiting,
+            reason: None,
+            granted: None,
+        },
+    )
+    .map(Some)
+}
+
 /// The names the vault on the person's socket holds; `Err`: why nothing can be stored now.
 pub(crate) fn vault_names(cfg: &SecretCfg) -> Result<Vec<String>, String> {
     // The person's socket, and only to ask whether the vault is open and what names it has.

@@ -587,7 +587,8 @@ fn refresh_loads_keys_without_a_passphrase_for_their_hosts() {
     let r = refresh(&cfg, &[]);
     assert_eq!(r.socket, agent::filter_socket(&lab.dir));
     assert_eq!(r.jail, lab.dir.join("jail"));
-    assert_eq!(r.mount, Some(lab.home.join(".ssh")));
+    // Where a jail's `ssh` looks: the passwd home's `.ssh`, not the folder the list was read from.
+    assert_eq!(r.mount, hosts::passwd_ssh_dir().filter(|d| d.is_dir()));
     assert_eq!(r.start_ms, running(&lab).start_ms);
     let said = login(&lab, &r.socket, "permitted");
     assert!(said.contains("AUTH-OK"), "{said}");
@@ -799,7 +800,7 @@ fn no_ssh_folder_means_no_hosts_and_no_error() {
     std::fs::create_dir(&cfg.home).unwrap();
     let r = refresh(&cfg, &[]);
     assert_eq!(jail(&lab, "known_hosts"), "");
-    assert_eq!(r.mount, None);
+    assert_eq!(r.mount, hosts::passwd_ssh_dir().filter(|d| d.is_dir()));
     assert!(r.locked.is_empty() && r.waiting.is_empty(), "{r:?}");
     assert!(held(&running(&lab)).is_empty());
     assert!(ssh::status(&cfg).keys.is_empty());

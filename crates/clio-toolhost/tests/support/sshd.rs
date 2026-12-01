@@ -268,13 +268,20 @@ impl Lab {
                 .unwrap()
                 .port();
             let conf = srv.join(format!("sshd_{s}.conf"));
+            // From OpenSSH 9.8 sshd refuses for a while a source whose logins failed (the tests'
+            // refusals all come from 127.0.0.1): the lab's servers count none.
+            let penalties = if agent::openssh_version() >= Some((9, 8)) {
+                "PerSourcePenalties no\n"
+            } else {
+                ""
+            };
             std::fs::write(
                 &conf,
                 format!(
                     "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile none\n\
                      UsePAM no\nStrictModes no\nPermitUserRC no\nAuthorizedKeysFile {}\n\
                      PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
-                     PubkeyAuthentication yes\nSubsystem sftp internal-sftp\n",
+                     PubkeyAuthentication yes\nSubsystem sftp internal-sftp\n{penalties}",
                     srv.join(format!("host_{s}")).display(),
                     srv.join(format!("authorized_keys_{s}")).display(),
                 ),

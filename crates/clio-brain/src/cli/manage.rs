@@ -359,6 +359,7 @@ mod tests {
             rules: HostRules::factory(),
             run: "r1".into(),
             launcher: None,
+            ssh: None,
         });
         ToolHost::new(c).unwrap()
     }

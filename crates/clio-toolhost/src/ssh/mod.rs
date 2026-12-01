@@ -26,6 +26,22 @@ use crate::locks::try_lock;
 /// The tool of a waiting `secret` item that asks a key's passphrase.
 pub const UNLOCK_TOOL: &str = "ssh_unlock";
 
+/// What a failed pure ssh or git line is told, at most one of them (`host_effect`).
+pub const NOT_ACCEPTED: &str = "[clio] Clio's ssh agent signs only for hosts the person accepted themselves (the host's key in their own known_hosts). If this host is new to them, they accept it by connecting to it once outside Clio: no command can add it. Do not try it another way.";
+pub const LOCKED_ASKED: &str = "[clio] A key of the person's has a passphrase and is not unlocked yet: they are asked for it when this turn ends. Go on with the rest and run this line again after their answer.";
+pub const LOCKED_RELOAD: &str = "[clio] A key of the person's has a passphrase and is not unlocked: they unlock it with clio ssh reload. Say so once and go on.";
+pub const WAITS_RESTART: &str = "[clio] This host was accepted after the person unlocked their key: that key reaches it from the agent's next start (clio ssh reload, which asks the passphrase again). Say so once and go on.";
+pub const NO_AGENT: &str = "[clio] Clio's ssh agent could not start here, so this line had no key (clio doctor says why). Say so once and go on.";
+/// Why the unlock box asks (`pending::request_ssh_unlock`).
+pub const UNLOCK_WHY: &str = "Clio's ssh agent uses this key only for the hosts in your known_hosts. Type its passphrase to unlock it until the agent stops; it is not stored.";
+
+/// `<passwd home>/.ssh`, where a jail's `ssh` looks (it reads the passwd entry, not `$HOME`):
+/// asked once per process.
+pub fn jail_ssh_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(hosts::passwd_ssh_dir).clone()
+}
+
 /// The most destinations kept in `named` (the newest).
 const MAX_NAMED: usize = 256;
 
@@ -269,7 +285,7 @@ fn ready(cfg: &SshCfg, s: &State) -> Ready {
     Ready {
         socket: agent::filter_socket(&cfg.dir),
         jail: jail_dir(&cfg.dir),
-        mount: Some(cfg.home.join(".ssh")).filter(|p| p.is_dir()),
+        mount: jail_ssh_dir().filter(|p| p.is_dir()),
         locked: pass(KeyState::Locked),
         waiting: pass(KeyState::Waiting),
         start_ms: s.start_ms,
@@ -436,6 +452,58 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
     match &s.problem {
         Some(why) => Err(why.clone()),
         None => Ok(ready(cfg, &s)),
+    }
+}
+
+/// The passphrase keys that keep the agent from signing for one of `destinations` (each as the
+/// jail's config resolves it): `(locked, waiting)`, those holding none of their hosts and those
+/// loaded for others but not that one. A key no destination would use is in neither.
+pub fn held_back(cfg: &SshCfg, destinations: &[String]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let s = load(&cfg.dir).unwrap_or_default();
+    let config = fs::read_to_string(jail_dir(&cfg.dir).join("config")).unwrap_or_default();
+    let lookups: Vec<String> = destinations.iter().map(|d| lookup(&config, d)).collect();
+    let (mut locked, mut waiting) = (Vec::new(), Vec::new());
+    for (k, r) in s.keys.iter().filter(|(_, r)| r.passphrase) {
+        if lookups
+            .iter()
+            .any(|l| r.hosts.contains(l) && !r.loaded.contains(l))
+        {
+            if r.loaded.is_empty() {
+                locked.push(k.clone());
+            } else {
+                waiting.push(k.clone());
+            }
+        }
+    }
+    (locked, waiting)
+}
+
+/// The `known_hosts` lookup the jail's `config` (as `hosts::build` writes it: one `Host <name>`
+/// per block) makes of `dest`: its `HostKeyAlias`, else its `HostName` (`[name]:port` off 22).
+fn lookup(config: &str, dest: &str) -> String {
+    if dest.starts_with('[') {
+        return dest.to_owned();
+    }
+    let (mut on, mut alias, mut name, mut port) = (false, None, None, None);
+    for l in config.lines() {
+        let mut w = l.split_whitespace();
+        let (Some(k), Some(v)) = (w.next(), w.next()) else {
+            continue;
+        };
+        match k.to_ascii_lowercase().as_str() {
+            // ssh matches a host name whatever its case.
+            "host" => on = v.eq_ignore_ascii_case(dest),
+            "hostkeyalias" if on => alias = Some(v),
+            "hostname" if on => name = Some(v),
+            "port" if on => port = Some(v),
+            _ => {}
+        }
+    }
+    let name = name.unwrap_or(dest).to_lowercase();
+    match (alias, port) {
+        (Some(a), _) => a.to_owned(),
+        (None, Some(p)) if p != "22" => format!("[{name}]:{p}"),
+        _ => name,
     }
 }
 
@@ -665,5 +733,29 @@ fn host_of(word: &str, bare: bool) -> Option<(&str, Option<String>)> {
         Some((before, _)) if !before.contains('/') => Some((without_user(before), None)),
         Some(_) => None,
         None => bare.then(|| (without_user(word), None)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // What decides which key a failed line's words name: each destination resolved as the jail's
+    // config resolves it.
+    #[test]
+    fn a_destination_is_looked_up_as_the_jails_config_resolves_it() {
+        let config = "Host w\n  HostName git.example\n  Port 2222\n\nHost a\n  HostName 127.0.0.1\n  \
+                      Port 2201\n  HostKeyAlias a.example\n\nHost g\n  HostName G.example\n\n\
+                      Host *\n  UpdateHostKeys no\n";
+        for (dest, want) in [
+            ("w", "[git.example]:2222"),
+            ("a", "a.example"),
+            ("A", "a.example"),
+            ("g", "g.example"),
+            ("plain.example", "plain.example"),
+            ("[h.example]:2201", "[h.example]:2201"),
+        ] {
+            assert_eq!(lookup(config, dest), want, "{dest}");
+        }
     }
 }

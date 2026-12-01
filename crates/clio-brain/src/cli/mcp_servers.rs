@@ -2187,6 +2187,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 rules: HostRules::factory(),
                 run: "r1".into(),
                 launcher: Some(Launcher::Bwrap),
+                ssh: None,
             });
             ToolHost::new(c).unwrap()
         }

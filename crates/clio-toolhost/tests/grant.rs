@@ -135,6 +135,7 @@ fn host_counted(
         rules: HostRules::factory().with_file(&file.to_string()).unwrap(),
         run: run.into(),
         launcher: (jail == JailMode::Auto).then_some(clio_node::Launcher::Bwrap),
+        ssh: None,
     });
     ToolHost::new(c).unwrap()
 }

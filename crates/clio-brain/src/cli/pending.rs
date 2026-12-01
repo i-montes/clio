@@ -773,6 +773,7 @@ fn host_for(dirs: &Dirs, run: &str) -> Res<ToolHost> {
         rules,
         run: run.into(),
         launcher: None,
+        ssh: None,
     });
     ToolHost::new(cfg)
 }

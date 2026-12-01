@@ -3222,6 +3222,7 @@ pub(crate) mod tests {
             rules: HostRules::factory(),
             run: "r1".into(),
             launcher: None,
+            ssh: None,
         });
         let r = ToolHost::new(c).unwrap().handle(clio_toolhost::Request {
             id: "i".into(),

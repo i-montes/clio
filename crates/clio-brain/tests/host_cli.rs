@@ -46,6 +46,7 @@ fn world() -> World {
         rules: HostRules::factory(),
         run: "20261117-120000-abcd".into(),
         launcher: None,
+        ssh: None,
     });
     World {
         host: ToolHost::new(c).unwrap(),

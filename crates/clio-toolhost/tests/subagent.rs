@@ -108,6 +108,7 @@ fn host(e: &Env, child: Option<Child>, jail: JailMode) -> ToolHost {
         } else {
             None
         },
+        ssh: None,
     });
     ToolHost::new(c).unwrap()
 }

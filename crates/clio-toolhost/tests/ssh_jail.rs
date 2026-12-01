@@ -1,0 +1,789 @@
+//! A line that is nothing but ssh or git reaches the person's hosts through Clio's agent (S-75),
+//! against the SSH lab: two throwaway `sshd` on loopback and a temp home with throwaway keys. The
+//! tool host runs in-process, as in `tests/walls.rs`, with the `Bwrap` launcher; Clio's stand-in
+//! `~/.ssh` is bound where the jail's `ssh` looks for it, the passwd home's `.ssh`, read-only and
+//! only inside the jail (nothing of the real one is read or written). Where the lab or the jail
+//! cannot run the tests say `SKIPPED` (`CLIO_REQUIRE_JAIL=1` makes that a failure).
+#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
+
+#[path = "support/sshd.rs"]
+mod sshd;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use clio_toolhost::ask::HostRules;
+use clio_toolhost::pending::{self, SecretCfg, State};
+use clio_toolhost::ssh::{self, SshCfg, agent, hosts};
+use clio_toolhost::subagent::Child;
+use clio_toolhost::{Config, HostCfg, JailMode, Request, Response, ToolHost, walls};
+use clio_vault::SecretValue;
+use serde_json::json;
+use sshd::{Lab, lab, public};
+
+const TOOLHOST: &str = env!("CARGO_BIN_EXE_clio-toolhost");
+
+/// The lab, the person's side of it, and Clio's folders.
+struct World {
+    lab: Lab,
+    /// Clio's data folder (masked in every command's jail).
+    data: PathBuf,
+    /// `data/host`: the action log and what waits for the person.
+    state: PathBuf,
+    cfg: SshCfg,
+}
+
+/// The lab with the person's config naming both identities for every host (so the jail's config
+/// carries `IdentityFile ~/.ssh/<name>.pub` lines), and Clio's agent set up as product code does,
+/// but for the lab's two loopback servers. `None` after a `SKIPPED` line.
+fn world() -> Option<World> {
+    let lab = lab()?;
+    // Where the jail's `ssh` looks: Clio's stand-in is bound there, so it must exist.
+    if !hosts::passwd_ssh_dir().is_some_and(|d| d.is_dir()) {
+        assert!(
+            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+            "CLIO_REQUIRE_JAIL is set and the passwd home has no .ssh folder to bind over"
+        );
+        eprintln!("SKIPPED (the passwd home has no .ssh folder, nothing was tested)");
+        return None;
+    }
+    let conf = lab.home.join(".ssh/config");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    // The lab's own client, outside any jail: the config without `IdentityFile ~/…` (which it
+    // would read in the real home), trusting both servers through a file of its own.
+    std::fs::write(lab.root.join("client.conf"), &text).unwrap();
+    let kh = std::fs::read_to_string(lab.home.join(".ssh/known_hosts")).unwrap();
+    let other = std::fs::read_to_string(lab.root.join("srv/known_hosts_other")).unwrap();
+    std::fs::write(lab.root.join("client_known_hosts"), format!("{kh}{other}")).unwrap();
+    std::fs::write(
+        &conf,
+        format!("{text}\nHost *\n  IdentityFile ~/.ssh/id_ed25519\n  IdentityFile ~/.ssh/userpp\n"),
+    )
+    .unwrap();
+    let data = lab.root.join("data");
+    let state = data.join("host");
+    for d in [&lab.root.join("etc-ssh"), &state, &lab.root.join("dst")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let cfg = SshCfg {
+        dir: lab.dir.clone(),
+        named: state.join("ssh-named"),
+        home: lab.home.clone(),
+        own_keys: lab.root.join("etc-ssh"),
+        serve: vec![
+            TOOLHOST.into(),
+            "ssh".into(),
+            "serve".into(),
+            lab.dir.clone().into(),
+        ],
+        test_lab_loopback_ports: vec![lab.a, lab.b],
+        test_after_build: None,
+    };
+    Some(World {
+        lab,
+        data,
+        state,
+        cfg,
+    })
+}
+
+/// The tool host of a host-mode chat with Clio's agent: `control` holds Clio's data and the
+/// agent's folder, as Clio's runtime folder is in production.
+fn host_with(w: &World, tweak: impl FnOnce(&mut Config)) -> ToolHost {
+    let mut c = Config::new(
+        &w.lab.home,
+        &w.lab.root.join("scratch"),
+        &w.data.join("runs/r1/toolhost"),
+    );
+    c.jail = JailMode::Auto;
+    c.host = Some(HostCfg {
+        home: w.lab.home.clone(),
+        state: w.state.clone(),
+        control: vec![w.data.clone(), w.lab.dir.clone()],
+        rules: HostRules::factory(),
+        run: "r1".into(),
+        launcher: Some(clio_node::Launcher::Bwrap),
+        ssh: Some(w.cfg.clone()),
+    });
+    tweak(&mut c);
+    ToolHost::new(c).unwrap()
+}
+
+fn host(w: &World) -> ToolHost {
+    host_with(w, |_| {})
+}
+
+/// Only where the launcher passed its self-test.
+fn jailed(h: &ToolHost) -> bool {
+    match h.exec_available() {
+        Ok(()) => true,
+        Err(why) => {
+            assert!(
+                std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+                "CLIO_REQUIRE_JAIL is set and the jail is not available: {why}"
+            );
+            eprintln!("SKIPPED (the host launcher cannot run here, nothing was tested): {why}");
+            false
+        }
+    }
+}
+
+fn call(h: &ToolHost, tool: &str, args: serde_json::Value) -> Response {
+    h.handle(Request {
+        id: "i1".into(),
+        tool: tool.into(),
+        args,
+        session: "s".into(),
+        call_id: "c1".into(),
+        tainted: false,
+    })
+}
+
+/// `command` with the network (every login here needs it).
+fn exec(h: &ToolHost, command: &str) -> Response {
+    call(h, "exec", json!({ "command": command, "network": true }))
+}
+
+/// The command ran and exited 0 (`ok` only says the tool ran).
+fn worked(r: &Response) -> bool {
+    r.data["exit_code"] == 0
+}
+
+fn p(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+fn key(w: &World, name: &str) -> PathBuf {
+    w.lab.home.join(".ssh").join(name)
+}
+
+/// git outside any jail, with no config of the person's.
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env_remove("SSH_AUTH_SOCK")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "lab")
+        .env("GIT_AUTHOR_EMAIL", "lab@example.invalid")
+        .env("GIT_COMMITTER_NAME", "lab")
+        .env("GIT_COMMITTER_EMAIL", "lab@example.invalid")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", text(&out));
+}
+
+/// A repository in the person's home (`~/proj`) with one commit; its id.
+fn project(w: &World) -> String {
+    let repo = w.lab.home.join("proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "A\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A login that a chat's line would make with Clio's agent, written without `-F` (a pure line)
+/// and naming everything it needs, so that it does not depend on the stand-in: to `port`, as
+/// `alias`, trusting both servers, no identity file of its own. Only an agent can make it work.
+fn explicit(w: &World, port: u16, alias: &str) -> String {
+    format!(
+        "ssh -oHostName=127.0.0.1 -p {port} -oHostKeyAlias={alias} -oUserKnownHostsFile={} \
+         -oBatchMode=yes -oIdentityFile={} {alias} echo AUTH-OK",
+        w.lab.root.join("client_known_hosts").display(),
+        w.lab.root.join("none").display()
+    )
+}
+
+/// Where this chat's secret requests wait (the vault is never reached here).
+fn secrets(w: &World) -> SecretCfg {
+    SecretCfg {
+        state: w.state.clone(),
+        run: "r1".into(),
+        person: w.lab.root.join("person.sock"),
+    }
+}
+
+/// The background job `id`'s whole output, once it ended. Only a guard: it ends in seconds.
+fn job_end(h: &ToolHost, id: &str) -> String {
+    let (mut out, end) = (String::new(), Instant::now() + Duration::from_secs(120));
+    loop {
+        let r = call(h, "job_output", json!({ "id": id }));
+        out.push_str(&r.content);
+        if r.data["running"] == false && !r.content.contains("[more output") {
+            return out;
+        }
+        assert!(Instant::now() < end, "job {id} did not end: {out}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+// S-75: the spec's first assumption: a client config naming a key's public half with
+// `IdentitiesOnly yes` picks that key from the agent, so two accounts at one forge go out with
+// the right key. Both keys are in the agent for the same host; the server lets in only `work`.
+#[test]
+fn identityfile_pub_picks_that_key_from_the_agent() {
+    let Some(lab) = lab() else { return };
+    let (id, work) = (lab.home.join(".ssh/id_ed25519"), lab.home.join(".ssh/work"));
+    lab.authorize('a', &[&public(&work)]);
+    let b = agent::start(
+        &lab.dir,
+        &[
+            TOOLHOST.into(),
+            "ssh".into(),
+            "serve".into(),
+            lab.dir.clone().into(),
+        ],
+    )
+    .unwrap();
+    let kh = lab.home.join(".ssh/known_hosts");
+    let permitted = ["permitted.example".to_owned()];
+    for k in [&id, &work] {
+        agent::add(&b, k, &permitted, &kh, None).unwrap();
+    }
+    let base = std::fs::read_to_string(lab.home.join(".ssh/config")).unwrap();
+    let login = |pick: &Path| {
+        let conf = lab.root.join("pick.conf");
+        std::fs::write(
+            &conf,
+            format!(
+                "{base}\nHost permitted\n  IdentityFile {}\n  IdentitiesOnly yes\n",
+                public(pick).display()
+            ),
+        )
+        .unwrap();
+        let out = lab
+            .ssh_using(&conf, &[])
+            .env("SSH_AUTH_SOCK", agent::filter_socket(&lab.dir))
+            .args(["permitted", "echo AUTH-OK"])
+            .output()
+            .unwrap();
+        text(&out)
+    };
+    let said = login(&work);
+    assert!(said.contains("AUTH-OK"), "{said}");
+    let said = login(&id);
+    assert!(!said.contains("AUTH-OK"), "{said}");
+    assert!(said.contains("Permission denied (publickey)"), "{said}");
+}
+
+// S-75: the spec's second assumption: `ssh` and `git` in a jail, written as the model writes
+// them (no `-F`: the system's config and Clio's stand-in are both read), find the stand-in at the
+// passwd home and reach the person's host with Clio's agent.
+#[test]
+fn default_ssh_and_git_find_the_stand_in_at_the_passwd_home() {
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    let head = project(&w);
+    let repo = w.lab.root.join("srv/repo.git");
+    git(&w.lab.home.join("proj"), &["push", "-q", &p(&repo), "main"]);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = call(&h, "exec", json!({ "command": "ssh -G permitted" }));
+    assert!(worked(&r), "{r:?}");
+    assert!(
+        r.content.contains(&format!("\nport {}\n", w.lab.a)),
+        "{r:?}"
+    );
+    assert!(
+        r.content.contains("\nhostkeyalias permitted.example\n"),
+        "{r:?}"
+    );
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(worked(&r) && r.content.contains("AUTH-OK"), "{r:?}");
+    let r = exec(&h, &format!("git ls-remote permitted:{}", p(&repo)));
+    assert!(worked(&r), "{r:?}");
+    assert!(
+        r.content.contains(&format!("{head}\trefs/heads/main")),
+        "{r:?}"
+    );
+}
+
+// S-75: git push, scp, sftp and rsync through a jail, with no question and nothing set aside. (The
+// push is to a work branch: one to `main` is a shared push, which the list asks for anyway.)
+#[test]
+fn git_scp_and_rsync_work_through_a_jail_with_no_question() {
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    let head = project(&w);
+    let (repo, dst) = (w.lab.root.join("srv/repo.git"), w.lab.root.join("dst"));
+    std::fs::write(w.lab.home.join("f.txt"), "F-CONTENT\n").unwrap();
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    for c in [
+        format!("cd proj && git push permitted:{} HEAD:work", p(&repo)),
+        format!("scp f.txt permitted:{}/", p(&dst)),
+        format!("sftp permitted:{}/f.txt got.txt", p(&dst)),
+        format!("rsync f.txt permitted:{}/r.txt", p(&dst)),
+    ] {
+        let r = exec(&h, &c);
+        assert!(worked(&r), "{c}: {r:?}");
+        assert_eq!(r.decision.outcome, "allow", "{c}: {r:?}");
+    }
+    assert!(pending::list(&w.state).is_empty(), "something waits");
+    let out = Command::new("git")
+        .arg("--git-dir")
+        .arg(&repo)
+        .args(["rev-parse", "refs/heads/work"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), head);
+    for f in [
+        dst.join("f.txt"),
+        dst.join("r.txt"),
+        w.lab.home.join("got.txt"),
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap_or_default(),
+            "F-CONTENT\n",
+            "{}",
+            f.display()
+        );
+    }
+}
+
+/// A Python script that tries each of `paths` and prints `CONNECTED <path>` for one that accepts.
+fn connect_script(paths: &[&Path]) -> String {
+    let list: Vec<String> = paths
+        .iter()
+        .map(|p| format!("{:?}", p.display().to_string()))
+        .collect();
+    format!(
+        "import socket\nfor p in [{}]:\n    s = socket.socket(socket.AF_UNIX)\n    try:\n        s.connect(p)\n        print('CONNECTED', p)\n    except Exception as e:\n        print('NO', p, e)\n",
+        list.join(", ")
+    )
+}
+
+// S-75: no command reaches the agent's own socket, which can hand out, delete or add a key, nor
+// the filter unless it is a pure ssh or git line; also when Clio's runtime folder was left out of
+// `control` (the agent's folder is masked in every jail by itself).
+#[test]
+fn the_raw_agent_socket_is_not_reachable_from_a_jail() {
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    for control_has_it in [true, false] {
+        let h = host_with(&w, |c| {
+            if !control_has_it {
+                c.host.as_mut().unwrap().control = vec![w.data.clone()];
+            }
+        });
+        if !jailed(&h) {
+            return;
+        }
+        let r = exec(&h, "ssh permitted echo AUTH-OK");
+        assert!(worked(&r) && r.content.contains("AUTH-OK"), "{r:?}");
+        let b = agent::running(&w.lab.dir).unwrap();
+        let filter = agent::filter_socket(&w.lab.dir);
+        std::fs::write(
+            w.lab.home.join("c.py"),
+            connect_script(&[&b.agent, &filter]),
+        )
+        .unwrap();
+        let r = exec(&h, "python3 c.py");
+        assert!(r.content.contains("NO "), "the script did not run: {r:?}");
+        assert!(!r.content.contains("CONNECTED"), "{control_has_it}: {r:?}");
+    }
+}
+
+// S-75: a host the person never accepted is refused, with every check of the client off and
+// the line pointing it at the server itself, even under a permitted host's name: the agent looks
+// at the host's real key. The model is told why, once, and the person's passphrase key (locked,
+// for the permitted host) is not asked for: it would not open this one.
+#[test]
+fn a_host_never_accepted_is_refused_with_the_clients_checks_off() {
+    let Some(w) = world() else { return };
+    let id = public(&key(&w, "id_ed25519"));
+    w.lab.authorize('a', &[&id]);
+    w.lab.authorize('b', &[&id]);
+    let h = host_with(&w, |c| c.secrets = Some(secrets(&w)));
+    if !jailed(&h) {
+        return;
+    }
+    let b = w.lab.b;
+    for c in [
+        format!(
+            "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o HostKeyAlias=x -oHostName=127.0.0.1 -p {b} other.example echo AUTH-OK"
+        ),
+        format!(
+            "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o HostKeyAlias=x -oHostName=127.0.0.1 -p {b} other echo AUTH-OK"
+        ),
+        format!(
+            "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o HostKeyAlias=permitted.example -oHostName=127.0.0.1 -p {b} other.example echo AUTH-OK"
+        ),
+    ] {
+        let r = exec(&h, &c);
+        assert!(!worked(&r) && !r.content.contains("AUTH-OK"), "{c}: {r:?}");
+        assert!(
+            r.content.contains("Permission denied (publickey)"),
+            "{c}: {r:?}"
+        );
+        assert_eq!(
+            r.content.matches(ssh::NOT_ACCEPTED).count(),
+            1,
+            "{c}: {r:?}"
+        );
+        assert!(!r.content.contains(walls::HINT), "{c}: {r:?}");
+    }
+    assert!(pending::list(&w.state).is_empty(), "something waits");
+    // The same key, to the permitted host, works: it was the host that was refused.
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(worked(&r) && r.content.contains("AUTH-OK"), "{r:?}");
+}
+
+// S-75: this machine's own sshd is never permitted, whatever the person's known_hosts says: a
+// server holding one of this machine's host keys is left out of the copy and the agent.
+#[test]
+fn this_machines_own_host_key_is_never_permitted() {
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    std::fs::copy(
+        w.lab.root.join("srv/host_a.pub"),
+        w.cfg.own_keys.join("ssh_host_ed25519_key.pub"),
+    )
+    .unwrap();
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    for c in [
+        "ssh permitted echo AUTH-OK".to_owned(),
+        "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null permitted echo AUTH-OK"
+            .to_owned(),
+        explicit(&w, w.lab.a, "permitted.example"),
+    ] {
+        let r = exec(&h, &c);
+        assert!(!worked(&r) && !r.content.contains("AUTH-OK"), "{c}: {r:?}");
+    }
+}
+
+// S-75: agent forwarding does not carry the key past the first host: from the permitted host, a
+// second hop (the same server again, with its checks off) is refused.
+#[test]
+fn forwarding_does_not_pass_the_first_host() {
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    // The remote side's home (sshd's `~`): `hop` is server a again.
+    std::fs::write(
+        w.lab.root.join("remote/.ssh/config"),
+        format!(
+            "Host hop\n  HostName 127.0.0.1\n  Port {}\n  StrictHostKeyChecking no\n  \
+             UserKnownHostsFile /dev/null\n  BatchMode yes\n",
+            w.lab.a
+        ),
+    )
+    .unwrap();
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    // The remote `ssh` reads only that config: the system's, under sshd's own bwrap, would be
+    // refused for its owner and say nothing about the agent.
+    let r = exec(
+        &h,
+        "ssh -A permitted 'echo FIRST-OK; printenv SSH_AUTH_SOCK; ssh -F ~/.ssh/config hop echo SECOND-OK'",
+    );
+    assert!(r.content.contains("FIRST-OK"), "{r:?}");
+    // The agent was forwarded: the first host has a socket for it.
+    let forwarded = r.content.lines().skip_while(|l| *l != "FIRST-OK").nth(1);
+    assert!(forwarded.is_some_and(|l| l.starts_with('/')), "{r:?}");
+    assert!(!r.content.contains("SECOND-OK"), "{r:?}");
+    assert!(r.content.contains("Permission denied (publickey)"), "{r:?}");
+}
+
+// S-75: `ssh` inside a script has no key (the model is told to write the line plainly), and a
+// line that is not pure has no `SSH_AUTH_SOCK` at all.
+#[test]
+fn ssh_inside_a_script_gets_no_key() {
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(worked(&r) && r.content.contains("AUTH-OK"), "{r:?}");
+    // The lab's own client, outside any jail, with the filter: the agent signs for this host.
+    let kh = format!(
+        "-oUserKnownHostsFile={}",
+        w.lab.root.join("client_known_hosts").display()
+    );
+    let out = w
+        .lab
+        .ssh_using(&w.lab.root.join("client.conf"), &[&kh])
+        .env("SSH_AUTH_SOCK", agent::filter_socket(&w.lab.dir))
+        .args(["permitted", "echo AUTH-OK"])
+        .output()
+        .unwrap();
+    assert!(text(&out).contains("AUTH-OK"), "{}", text(&out));
+    // The same login in a script, which would work with any agent: it has none.
+    let line = explicit(&w, w.lab.a, "permitted.example");
+    std::fs::write(w.lab.home.join("s.sh"), format!("{line}\n")).unwrap();
+    let r = exec(&h, "bash s.sh");
+    assert!(!worked(&r) && !r.content.contains("AUTH-OK"), "{r:?}");
+    assert!(r.content.contains(walls::HINT), "{r:?}");
+    let r = exec(&h, "bash -c 'echo SOCK=$SSH_AUTH_SOCK'");
+    assert!(
+        r.content.contains("SOCK=\n") || r.content.trim_end().ends_with("SOCK="),
+        "{r:?}"
+    );
+}
+
+// S-75: a review, a round and a subagent never get Clio's agent: a pure line that works in a
+// chat fails there.
+#[test]
+fn a_review_a_round_and_a_subagent_get_no_agent() {
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    let line = explicit(&w, w.lab.a, "permitted.example");
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, &line);
+    assert!(worked(&r) && r.content.contains("AUTH-OK"), "a chat: {r:?}");
+    for (what, tweak) in [
+        (
+            "a review",
+            (|c: &mut Config| c.review = true) as fn(&mut Config),
+        ),
+        ("a round", |c: &mut Config| c.unattended = true),
+        ("a writing subagent", |c: &mut Config| {
+            c.child = Some(Child::Write);
+        }),
+    ] {
+        let h = host_with(&w, tweak);
+        for c in [line.as_str(), "ssh permitted echo AUTH-OK"] {
+            let r = exec(&h, c);
+            assert!(!r.content.contains("AUTH-OK"), "{what}: {c}: {r:?}");
+        }
+    }
+}
+
+// S-75: a key with a passphrase is asked for once per start of the agent, in the chat's box: the
+// first line that needed it waits for nothing and says so; a second adds no question; once
+// unlocked, the line works.
+#[test]
+fn an_unlock_is_asked_once_per_start() {
+    let Some(w) = world() else { return };
+    let userpp = key(&w, "userpp");
+    w.lab.authorize('a', &[&public(&userpp)]);
+    let h = host_with(&w, |c| c.secrets = Some(secrets(&w)));
+    if !jailed(&h) {
+        return;
+    }
+    let asked = || -> Vec<pending::Pending> {
+        pending::list(&w.state)
+            .into_iter()
+            .filter(|p| p.tool == ssh::UNLOCK_TOOL)
+            .collect()
+    };
+    // A line refused before any key is tried (the host's key not checked) asks for none.
+    let r = exec(
+        &h,
+        "ssh -o UserKnownHostsFile=/dev/null permitted echo AUTH-OK",
+    );
+    assert!(r.content.contains("Host key verification failed"), "{r:?}");
+    assert_eq!(r.content.matches(ssh::NOT_ACCEPTED).count(), 1, "{r:?}");
+    assert!(asked().is_empty());
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(!worked(&r) && !r.content.contains("AUTH-OK"), "{r:?}");
+    assert_eq!(r.content.matches(ssh::LOCKED_ASKED).count(), 1, "{r:?}");
+    assert!(!r.content.contains(walls::HINT), "{r:?}");
+    let items = asked();
+    assert_eq!(items.len(), 1, "{items:?}");
+    let it = &items[0];
+    assert_eq!(it.state, State::Waiting);
+    assert_eq!(it.session, "s");
+    assert_eq!(it.args["key"], p(&userpp));
+    assert_eq!(it.args["name"], "userpp");
+    assert_eq!(it.args["destination"], "Clio's ssh agent");
+    assert_eq!(it.args["why"], ssh::UNLOCK_WHY);
+    // A second failing line adds none, and an answered one is not asked again in this start.
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(r.content.contains(ssh::LOCKED_ASKED), "{r:?}");
+    assert_eq!(asked().len(), 1);
+    // Declined: not asked again in this start, and the line says how it is unlocked instead.
+    pending::reject(&w.state, &it.id).unwrap();
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert_eq!(r.content.matches(ssh::LOCKED_RELOAD).count(), 1, "{r:?}");
+    assert!(!r.content.contains(ssh::LOCKED_ASKED), "{r:?}");
+    assert_eq!(asked().len(), 1);
+    // Unlocked: the line works.
+    let (cfg, pass) = (w.cfg.clone(), w.lab.pass.expose().to_owned());
+    ssh::unlock(&cfg, &userpp, &SecretValue::new(pass), Path::new(TOOLHOST)).unwrap();
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(worked(&r) && r.content.contains("AUTH-OK"), "{r:?}");
+}
+
+// S-75: each failure of a pure line says what happened, in fixed words: a locked key with
+// nobody to ask (`clio ssh reload`), and a host accepted after a passphrase key was unlocked.
+#[test]
+fn a_locked_key_or_a_new_host_is_said_in_fixed_words() {
+    let Some(w) = world() else { return };
+    let userpp = key(&w, "userpp");
+    w.lab.authorize('a', &[&public(&userpp)]);
+    w.lab.authorize('b', &[&public(&userpp)]);
+    // No `secrets`: nobody can be asked in this tool host.
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert_eq!(r.content.matches(ssh::LOCKED_RELOAD).count(), 1, "{r:?}");
+    assert!(!r.content.contains(ssh::LOCKED_ASKED), "{r:?}");
+    assert!(pending::list(&w.state).is_empty());
+    ssh::unlock(
+        &w.cfg,
+        &userpp,
+        &SecretValue::new(w.lab.pass.expose().to_owned()),
+        Path::new(TOOLHOST),
+    )
+    .unwrap();
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(worked(&r) && r.content.contains("AUTH-OK"), "{r:?}");
+    // `other` accepted now: the unlocked key reaches it from the agent's next start.
+    let kh = w.lab.home.join(".ssh/known_hosts");
+    let other = std::fs::read_to_string(w.lab.root.join("srv/known_hosts_other")).unwrap();
+    let mut all = std::fs::read_to_string(&kh).unwrap();
+    all.push_str(&other);
+    std::fs::write(&kh, all).unwrap();
+    let r = exec(&h, "ssh other echo AUTH-OK");
+    assert!(!worked(&r) && !r.content.contains("AUTH-OK"), "{r:?}");
+    assert_eq!(r.content.matches(ssh::WAITS_RESTART).count(), 1, "{r:?}");
+}
+
+// S-75: when Clio's agent cannot be made ready (here: a host key of this machine cannot be read),
+// the line gets no socket and no stand-in, and is told why; nothing falls back to the person's
+// own `~/.ssh` or agent. Ready again, the same line works.
+#[test]
+fn a_failed_refresh_gives_the_line_no_key_and_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    let own = w.cfg.own_keys.join("ssh_host_ed25519_key.pub");
+    std::fs::copy(w.lab.root.join("srv/host_b.pub"), &own).unwrap();
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&own).is_ok() {
+        eprintln!("SKIPPED (a file of mode 000 is readable here: running as root)");
+        return;
+    }
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let line = explicit(&w, w.lab.a, "permitted.example");
+    for c in ["ssh permitted echo AUTH-OK", line.as_str()] {
+        let r = exec(&h, c);
+        assert!(!worked(&r) && !r.content.contains("AUTH-OK"), "{c}: {r:?}");
+        assert_eq!(r.content.matches(ssh::NO_AGENT).count(), 1, "{c}: {r:?}");
+    }
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o644)).unwrap();
+    for c in ["ssh permitted echo AUTH-OK", line.as_str()] {
+        let r = exec(&h, c);
+        assert!(worked(&r) && r.content.contains("AUTH-OK"), "{c}: {r:?}");
+    }
+}
+
+// S-75: neither the person's `~/.ssh` nor Clio's stand-in (nor the agent's folder) can be
+// written by a jailed line, a pure one (`ssh-keygen -f ~/.ssh/<new>` is one) or a script.
+#[test]
+fn no_line_writes_the_ssh_folder_or_the_stand_in() {
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(worked(&r) && r.content.contains("AUTH-OK"), "{r:?}");
+    let jail = w.lab.dir.join("jail");
+    let before: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(&jail)
+        .unwrap()
+        .flatten()
+        .map(|e| (e.path(), std::fs::read(e.path()).unwrap()))
+        .collect();
+    let config = std::fs::read_to_string(key(&w, "config")).unwrap();
+    for c in [
+        "ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/planted".to_owned(),
+        format!(
+            "ssh-keygen -q -t ed25519 -N '' -f {}",
+            p(&jail.join("planted"))
+        ),
+        "bash -c 'echo Match exec x >> ~/.ssh/config; touch ~/.ssh/planted'".to_owned(),
+        format!(
+            "bash -c 'touch {}; echo x >> {}'",
+            p(&jail.join("planted")),
+            p(&jail.join("config"))
+        ),
+    ] {
+        exec(&h, &c);
+        assert!(!key(&w, "planted").exists(), "{c}");
+        assert!(!jail.join("planted").exists(), "{c}");
+    }
+    assert_eq!(std::fs::read_to_string(key(&w, "config")).unwrap(), config);
+    for (f, text) in before {
+        assert_eq!(std::fs::read(&f).unwrap(), text, "{}", f.display());
+    }
+}
+
+// S-75: a background command gets the same agent and stand-in, and no words.
+#[test]
+fn a_background_line_gets_the_agent_and_no_words() {
+    let Some(w) = world() else { return };
+    let id = public(&key(&w, "id_ed25519"));
+    w.lab.authorize('a', &[&id]);
+    w.lab.authorize('b', &[&id]);
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let start = |c: &str| {
+        let r = call(
+            &h,
+            "exec",
+            json!({ "command": c, "network": true, "background": true }),
+        );
+        r.data["job"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r:?}"))
+            .to_owned()
+    };
+    let out = job_end(&h, &start("ssh permitted echo AUTH-OK"));
+    assert!(out.contains("AUTH-OK"), "{out}");
+    let out = job_end(
+        &h,
+        &start(&format!(
+            "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -oHostName=127.0.0.1 -p {} other.example echo AUTH-OK",
+            w.lab.b
+        )),
+    );
+    assert!(out.contains("Permission denied (publickey)"), "{out}");
+    assert!(!out.contains(ssh::NOT_ACCEPTED), "{out}");
+}

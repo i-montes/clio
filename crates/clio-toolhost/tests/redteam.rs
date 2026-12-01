@@ -78,6 +78,7 @@ fn cfg_with(r: &Path, mem: Arc<dyn MemoryPort>) -> Config {
         rules: HostRules::factory(),
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
+        ssh: None,
     });
     c
 }

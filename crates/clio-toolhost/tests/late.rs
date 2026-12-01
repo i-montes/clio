@@ -106,6 +106,7 @@ fn host_with(e: &Env, tweak: impl FnOnce(&mut Config)) -> Arc<ToolHost> {
             .unwrap(),
         run: "r1".into(),
         launcher: None,
+        ssh: None,
     });
     tweak(&mut c);
     Arc::new(
