@@ -187,14 +187,14 @@ pub fn entry(name: &str) -> Option<Entry> {
     catalog().servers.into_iter().find(|e| e.name == name)
 }
 
-/// The entry of `c` that `mcp_propose {catalog}` takes for `name`: the one named so, else the
-/// one that lists it as an alias, in any case (`jira` is `atlassian`). Never by a title, nor by a
-/// name it had (`was`): `notion` is the vendor's server, not `notion-local`.
+/// The entry of `c` that `mcp_propose {catalog}` takes for `name`, in any case: the one named so,
+/// else the one that lists it as an alias (`Jira` is `atlassian`). Never by a title, nor by a name
+/// it had (`was`): `Notion` is the vendor's server, not `notion-local`.
 pub fn asked_in(c: &Catalog, name: &str) -> Option<Entry> {
     let low = name.to_lowercase();
     let s = &c.servers;
     s.iter()
-        .find(|e| e.name == name)
+        .find(|e| e.name == low)
         .or_else(|| s.iter().find(|e| e.aliases.contains(&low)))
         .cloned()
 }
@@ -913,17 +913,31 @@ mod tests {
         })));
     }
 
-    // S-70: `mcp_propose {catalog}` takes an entry's name, or an alias in any case; never a title
+    // S-70: `mcp_propose {catalog}` takes an entry's name or an alias, in any case; never a title
     // nor a name the entry had (`was`).
     #[test]
     fn a_proposal_asks_for_an_entry_by_its_name_or_an_alias_only() {
         let c = test_catalog();
         let name = |n: &str| asked_in(&c, n).map(|e| e.name);
-        for (asked, is) in [("notes", "notes"), ("notas", "notes"), ("NoTaS", "notes")] {
+        for (asked, is) in [
+            ("notes", "notes"),
+            ("Notes", "notes"),
+            ("notas", "notes"),
+            ("NoTaS", "notes"),
+            ("pkg", "pkg"),
+            ("PKG", "pkg"),
+        ] {
             assert_eq!(name(asked).as_deref(), Some(is), "{asked}");
         }
-        assert_eq!(name("pkg").as_deref(), Some("pkg"));
-        for not in ["old", "Notes", "Llaves", "A package", "Notes (x)", ""] {
+        for not in [
+            "old",
+            "OLD",
+            "Llaves",
+            "A package",
+            "Un paquete",
+            "Notes (x)",
+            "",
+        ] {
             assert_eq!(name(not), None, "{not}");
         }
     }

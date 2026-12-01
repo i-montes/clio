@@ -1878,25 +1878,40 @@ fn a_catalog_proposal_tells_the_model_the_persons_word_adds_it() {
     }));
 }
 
-// S-70: the list's entry is asked for by its name or an alias in any case (`jira` is
-// `atlassian`): what is set aside is that entry's own manifest under its own name, as the
+// S-70: the list's entry is asked for by its name or an alias, in any case (`Jira` is
+// `atlassian`, `Notion` is `notion`): what is set aside is that entry's own manifest under its own name, as the
 // person's word checks it. A name it had is not a way to ask (`notion` is the vendor's server,
 // never `notion-local`), and a name the list does not have is answered with its names and
 // aliases.
 #[test]
 fn a_catalog_proposal_takes_an_alias_and_a_wrong_name_hears_the_aliases() {
-    for asked in ["jira", "Jira", "CONFLUENCE"] {
+    for (asked, is) in [
+        ("jira", "atlassian"),
+        ("Jira", "atlassian"),
+        ("CONFLUENCE", "atlassian"),
+        ("Atlassian", "atlassian"),
+        // A name in another case is that entry's own, never one that had the name (`was`).
+        ("Notion", "notion"),
+        ("GitHub", "github"),
+    ] {
         let e = proposals_env();
         let r = from_list(&e, "s", asked);
-        assert!(r.ok && r.content.contains("«atlassian»"), "{asked}: {r:?}");
+        assert!(
+            r.ok && r.content.contains(&format!("«{is}»")),
+            "{asked}: {r:?}"
+        );
         let w = waiting(&e);
         assert_eq!(w.len(), 1);
         assert_eq!(
             (&w[0].args["name"], &w[0].args["catalog"]),
-            (&json!("atlassian"), &json!("atlassian"))
+            (&json!(is), &json!(is))
+        );
+        assert!(
+            w[0].args["npm"].is_null(),
+            "{asked}: the vendor's remote server"
         );
         let listed = clio_toolhost::catalog::proposed(&w[0], &e.root).map(|e| e.name);
-        assert_eq!(listed.as_deref(), Some("atlassian"), "{asked}");
+        assert_eq!(listed.as_deref(), Some(is), "{asked}");
     }
     let e = proposals_env();
     assert!(from_list(&e, "s", "notion").ok);
