@@ -494,6 +494,7 @@ impl Port {
             confirmed: true,
             tools: vec![],
             credential: 0,
+            expires_ms: 0,
         };
         // The probe: no secrets, no network, an empty home of its own (never the data of a
         // version before it); only `initialize` and `tools/list`.
@@ -2637,6 +2638,72 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         );
     }
 
+    /// How many of this process's threads are named `name`: a thread takes the name of the one
+    /// that started it, and Linux keeps 15 bytes of a name.
+    fn named(name: &str) -> usize {
+        fs::read_dir("/proc/self/task")
+            .unwrap()
+            .flatten()
+            .filter(|t| {
+                fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim_end() == name)
+            })
+            .count()
+    }
+
+    // S-70, with bwrap, through the tool host's socket as Pi's guard calls it: one connection per
+    // call, closed with its answer, each served on a thread of its own that ends with it. A
+    // server's copy outlives the connection whose call started it, and the next call uses it.
+    #[test]
+    fn a_servers_copy_outlives_the_connection_that_started_it() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+        let Some(e) = env() else { return };
+        installed(&e, "srv", false);
+        let dir = e.t.path().join("sock");
+        mkdir_private(&dir).unwrap();
+        // Started from a thread of a name no other test's threads have: the socket's threads,
+        // and the connections', take it.
+        const NAME: &str = "copy-outlives";
+        let host = Arc::new(e.host());
+        let server = std::thread::Builder::new()
+            .name(NAME.into())
+            .spawn(move || clio_toolhost::Server::start(host, &dir).unwrap())
+            .unwrap()
+            .join()
+            .unwrap();
+        let call = |id: &str| {
+            let mut s = UnixStream::connect(server.path()).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+            let req = json!({"id": id, "tool": "mcp_call", "session": "s", "call_id": id,
+                "args": {"server": "srv", "tool": "echo", "arguments": {"text": "hi"}}});
+            writeln!(s, "{req}").unwrap();
+            let mut line = String::new();
+            BufReader::new(&s).read_line(&mut line).unwrap();
+            let r: Value = serde_json::from_str(&line).unwrap();
+            assert!(r["ok"] == true, "{r}");
+            s
+        };
+        let first = call("c1");
+        // Its connection's thread is one of them while the connection is open.
+        let n = named(NAME);
+        drop(first);
+        let until = Instant::now() + Duration::from_secs(60);
+        while named(NAME) >= n {
+            assert!(
+                Instant::now() < until,
+                "the first call's thread did not end"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(call("c2"));
+        let log = m::events(&e.root(), "srv");
+        let starts = log.iter().filter(|l| l.what == "start").count();
+        assert!(
+            starts == 1 && !log.iter().any(|l| l.what == "stop"),
+            "{log:?}"
+        );
+    }
+
     fn propose_json(h: &ToolHost, a: Value) -> Response {
         h.handle(Request {
             id: "i".into(),
@@ -3051,6 +3118,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             confirmed: false,
             tools: m::first_modes(seen, &[]),
             credential: 0,
+            expires_ms: 0,
         };
         {
             let _l = m::lock_root(&root).unwrap();

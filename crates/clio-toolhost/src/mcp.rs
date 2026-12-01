@@ -211,6 +211,10 @@ pub struct State {
     /// started again (Ruling M). A local server's is 0, and not written.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub credential: u64,
+    /// When a remote server's access token expires (ms since 1970), as its authorization server
+    /// said when it gave it; 0: not known. A copy is not started with it once it has.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub expires_ms: u64,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -999,7 +1003,6 @@ pub struct Failure {
     /// The copy is Clio's bridge and says when a request leaves (`Server::stages`): at `Handed`,
     /// it had not sent the request.
     pub stages: bool,
-    pub memory_mb: u64,
 }
 
 /// Today's phrases, for the start path (`Server::start`).
@@ -1026,19 +1029,38 @@ fn exit_words(c: std::process::ExitStatus) -> String {
 }
 
 /// What ended a call, in Clio's words (the server's own text is not in them).
-fn what(e: &Ended, server: &str, memory_mb: u64) -> String {
+fn what(e: &Ended, server: &str) -> String {
     use std::os::unix::process::ExitStatusExt;
     match e {
         Ended::Limit(n) => format!("no answer within its {n} s limit"),
         Ended::Busy(n) => format!("another call of «{server}» held it for the whole {n} s"),
         Ended::NoStart(w) | Ended::Refused(w) => format!("it did not start ({w})"),
-        Ended::Exit(c) => match c.signal() {
-            Some(9) => format!(
-                "its process was killed (signal KILL), not by Clio: its memory limit ({memory_mb} MB) ends a process this way"
-            ),
-            Some(24) => "its processor-time limit ended it (signal XCPU)".into(),
-            Some(n) => format!("its process was killed (signal {n})"),
-            None => format!("its process ended ({})", exit_words(*c)),
+        // A server runs in a bwrap jail, which reports a process inside it ended by signal n as
+        // exit code 128 + n, and its own exit code as it is: a code says what happened, a signal
+        // only maybe. Which of Clio's limits kills depends on the launcher (per process: the
+        // processor time; in a scope: the memory), so the words name none. Only the jail's own
+        // process ends by a signal, and nothing inside the jail can reach it.
+        Ended::Exit(c) => match (c.code(), c.signal()) {
+            (Some(n @ 129..=192), _) => {
+                let how = match n {
+                    137 => {
+                        ", the way one of Clio's limits on the server or a kill from outside Clio ends a process"
+                    }
+                    133 => ", the way Node ends on some fatal errors, such as being refused memory",
+                    _ => "",
+                };
+                let by = match n {
+                    137 => "killed (signal 9)".to_owned(),
+                    _ => format!("ended by signal {}", n - 128),
+                };
+                format!(
+                    "its process ended (exit code {n}): a jail reports a process {by} with this code{how}, and a program can also return it by itself"
+                )
+            }
+            (_, Some(n)) => {
+                format!("the process of its jail was killed (signal {n}) from outside the jail")
+            }
+            _ => format!("its process ended ({})", exit_words(*c)),
         },
         Ended::Error(_) => "it answered an error".into(),
         Ended::Broke(p) => p.clone(),
@@ -1082,7 +1104,7 @@ pub fn told(f: &Failure) -> String {
         f.server,
         f.tool,
         f.secs,
-        what(&f.ended, &f.server, f.memory_mb)
+        what(&f.ended, &f.server)
     )
 }
 
@@ -2166,9 +2188,6 @@ impl ToolHost {
             phase: Phase::Waiting,
             remote: m.as_ref().is_some_and(|m| m.remote.is_some()),
             stages: false,
-            memory_mb: m
-                .as_ref()
-                .map_or(DEFAULT_LIMITS.memory_mb, |m| m.limits.memory_mb),
         };
         let until = start + limit;
         let slot = lock(&self.mcp_pool.servers)
@@ -2198,8 +2217,9 @@ impl ToolHost {
             Err(since) => since,
         };
         // Clio's bridge says the remote server refused its credential before anything of the
-        // call ran: the sign-in is renewed once, and the same call runs once more on a copy started
-        // with the new credential (a copy has it only from its start), in a time of its own.
+        // call ran, or the credential is known to have expired: the sign-in is renewed once, and
+        // the same call runs once more on a copy started with the new credential (a copy has it
+        // only from its start), in a time of its own.
         if let Err(why) = port.refresh(server, since) {
             return (
                 false,
@@ -2208,7 +2228,7 @@ impl ToolHost {
                     .and_then(|r| remote::waits_line(server, r["off"].as_str()?))
                     .unwrap_or_else(|| {
                         format!(
-                            "the remote server «{server}» refused its credential, and Clio could not renew it: {why}"
+                            "the credential of the remote server «{server}» expired or was refused, and Clio could not renew it: {why}"
                         )
                     }),
             );
@@ -2219,7 +2239,7 @@ impl ToolHost {
                 (
                     false,
                     format!(
-                        "the remote server «{server}» refused its credential again after Clio renewed it: the call did not run (/mcp logs {server} says why)"
+                        "the remote server «{server}» refused its credential after Clio renewed it: the call did not run (/mcp logs {server} says why)"
                     ),
                 )
             })
@@ -2228,7 +2248,8 @@ impl ToolHost {
     /// One try of `mcp_run` on the copy `held` (started here when there is none), by `until`; its
     /// seconds from `start`. `base` names the server, the tool and the call's window. `Err`: the
     /// copy of a remote server got Clio's bridge's unauthorized answer, at its start or to the
-    /// call; the credential's marker it started with. A local server's is a failure as any other.
+    /// call, or its access token is known to have expired before a copy starts; the credential's
+    /// marker it started (or would start) with. A local server's is a failure as any other.
     fn mcp_try(
         &self,
         held: &mut Option<Entry>,
@@ -2280,6 +2301,13 @@ impl ToolHost {
             else {
                 return Ok((false, format!("the server «{server}» is not on")));
             };
+            // Its access token is known to have expired: renewed before a copy starts with it.
+            let now = u64::try_from(crate::host::now_ms()).unwrap_or(0);
+            if base.remote
+                && load_state(&root, server).is_some_and(|s| (1..=now).contains(&s.expires_ms))
+            {
+                return Err(credential);
+            }
             let t0 = Instant::now();
             let mut s = match port.start(server).and_then(Server::spawn) {
                 Ok(mut s) => {
@@ -2297,8 +2325,8 @@ impl ToolHost {
                 // Clio's words for why it did not start; a server's own error stays its own.
                 let ended = match e {
                     Ended::Error(t) => Ended::Error(t),
-                    Ended::Limit(_) => Ended::NoStart(what(&base.ended, server, base.memory_mb)),
-                    e => Ended::NoStart(what(&e, server, base.memory_mb)),
+                    Ended::Limit(_) => Ended::NoStart(what(&base.ended, server)),
+                    e => Ended::NoStart(what(&e, server)),
                 };
                 return Ok((false, fail(ended, Phase::Starting, Some(&s))));
             }
@@ -2440,7 +2468,6 @@ mod tests {
             phase,
             remote,
             stages: false,
-            memory_mb: 1024,
         };
         let ran = "Clio stopped it; the next call starts it again. Clio did not repeat it: it may have run.";
         let not = "Clio stopped it; the next call starts it again. It did not run.";
@@ -2454,15 +2481,27 @@ mod tests {
                 "«slow» search failed after 300 s: another call of «slow» held it for the whole 300 s. The request was not sent. It did not run.".into(),
             ),
             (
-                f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, true),
-                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its memory limit (1024 MB) ends a process this way. The request was handed to Clio's bridge. {ran}"),
+                f(Ended::Exit(ExitStatus::from_raw(137 << 8)), Phase::Handed, true),
+                format!("«slow» search failed after 300 s: its process ended (exit code 137): a jail reports a process killed (signal 9) with this code, the way one of Clio's limits on the server or a kill from outside Clio ends a process, and a program can also return it by itself. The request was handed to Clio's bridge. {ran}"),
             ),
             (
                 Failure {
                     stages: true,
-                    ..f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, true)
+                    ..f(Ended::Exit(ExitStatus::from_raw(137 << 8)), Phase::Handed, true)
                 },
-                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its memory limit (1024 MB) ends a process this way. Clio's bridge had not sent the request. {not}"),
+                format!("«slow» search failed after 300 s: its process ended (exit code 137): a jail reports a process killed (signal 9) with this code, the way one of Clio's limits on the server or a kill from outside Clio ends a process, and a program can also return it by itself. Clio's bridge had not sent the request. {not}"),
+            ),
+            (
+                f(Ended::Exit(ExitStatus::from_raw(133 << 8)), Phase::Handed, false),
+                format!("«slow» search failed after 300 s: its process ended (exit code 133): a jail reports a process ended by signal 5 with this code, the way Node ends on some fatal errors, such as being refused memory, and a program can also return it by itself. The request was handed to it. {ran}"),
+            ),
+            (
+                f(Ended::Exit(ExitStatus::from_raw(130 << 8)), Phase::Handed, false),
+                format!("«slow» search failed after 300 s: its process ended (exit code 130): a jail reports a process ended by signal 2 with this code, and a program can also return it by itself. The request was handed to it. {ran}"),
+            ),
+            (
+                f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, false),
+                format!("«slow» search failed after 300 s: the process of its jail was killed (signal 9) from outside the jail. The request was handed to it. {ran}"),
             ),
             (
                 Failure {
@@ -2483,12 +2522,12 @@ mod tests {
                 format!("«slow» search failed after 300 s: its process ended (exit code 3). The request was handed to it. {ran}"),
             ),
             (
-                f(Ended::Exit(ExitStatus::from_raw(24)), Phase::Sent, true),
-                format!("«slow» search failed after 300 s: its processor-time limit ended it (signal XCPU). The request was sent and the server had not answered. {ran}"),
+                f(Ended::Exit(ExitStatus::from_raw(152 << 8)), Phase::Sent, true),
+                format!("«slow» search failed after 300 s: its process ended (exit code 152): a jail reports a process ended by signal 24 with this code, and a program can also return it by itself. The request was sent and the server had not answered. {ran}"),
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(15)), Phase::Answering, true),
-                format!("«slow» search failed after 300 s: its process was killed (signal 15). The server had begun to answer. {ran}"),
+                format!("«slow» search failed after 300 s: the process of its jail was killed (signal 15) from outside the jail. The server had begun to answer. {ran}"),
             ),
             (
                 f(Ended::Refused("not on".into()), Phase::Starting, false),
@@ -2527,6 +2566,40 @@ mod tests {
         assert!(!w.chars().any(char::is_control), "{w}");
     }
 
+    // A code from 129 to 192 is said as the exit code it is, then what it may mean: a signal
+    // inside the jail, or the program's own code. None names one of Clio's limits (which exists
+    // depends on the launcher). Only the jail's own process is said killed by a signal.
+    #[test]
+    fn an_exit_code_is_said_as_it_is_and_a_signal_only_as_what_it_may_be() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+        for n in 129..=192 {
+            let w = what(&Ended::Exit(ExitStatus::from_raw(n << 8)), "s");
+            assert!(
+                w.starts_with(&format!(
+                    "its process ended (exit code {n}): a jail reports "
+                )) && w.ends_with("and a program can also return it by itself")
+                    && !w.contains("limit (")
+                    && !w.contains("processor")
+                    && !w.contains("memory limit"),
+                "{w}"
+            );
+        }
+        let w = what(&Ended::Exit(ExitStatus::from_raw(130 << 8)), "s");
+        assert!(
+            !w.contains("signal 2 inside") && !w.contains("was killed"),
+            "{w}"
+        );
+        assert_eq!(
+            what(&Ended::Exit(ExitStatus::from_raw(3 << 8)), "s"),
+            "its process ended (exit code 3)"
+        );
+        assert_eq!(
+            what(&Ended::Exit(ExitStatus::from_raw(9)), "s"),
+            "the process of its jail was killed (signal 9) from outside the jail"
+        );
+    }
+
     // Only a call's failure line keeps its long words; every other line is as short as before.
     #[test]
     fn only_a_calls_failure_keeps_a_long_line_in_the_log() {
@@ -2541,7 +2614,6 @@ mod tests {
             phase: Phase::Handed,
             remote: false,
             stages: false,
-            memory_mb: 1024,
         };
         failed(t.path(), &f, None);
         let ev = events(t.path(), "notes");

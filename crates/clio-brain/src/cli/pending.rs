@@ -1623,6 +1623,7 @@ mod tests {
             confirmed: true,
             tools: vec![],
             credential: 0,
+            expires_ms: 0,
         };
         {
             let _l = clio_toolhost::mcp::lock_root(&root).unwrap();
