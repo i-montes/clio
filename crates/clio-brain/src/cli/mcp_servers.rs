@@ -1925,6 +1925,44 @@ pub fn chat_command(d: &Dirs, args: &str) -> Res<super::tui::commands::Modal> {
     Ok(md)
 }
 
+/// `/mcp add <name>` of a catalog entry: the entry.
+pub fn chat_catalog(args: &str) -> Option<clio_toolhost::catalog::Entry> {
+    let words = mcp_args::words(args).ok()?;
+    match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["add", name] => clio_toolhost::catalog::entry(name),
+        _ => None,
+    }
+}
+
+/// `/mcp add <name>` of catalog entry `e` in the open chat `s`: the person's own yes, answered at
+/// once through the chat's path (`propose`: `propose_catalog`).
+pub fn chat_add_catalog(
+    d: &Dirs,
+    e: &clio_toolhost::catalog::Entry,
+    s: &dyn super::chat::Session,
+    propose: &dyn Fn(&Dirs, &clio_toolhost::catalog::Entry) -> Res<Pending>,
+) -> Res<super::tui::commands::Modal> {
+    let lines = if installed_as_catalog(d, e) {
+        vec![format!("«{}» is installed already", e.name)]
+    } else {
+        let p = propose(d, e)?;
+        let mut l = proposal_rows(&p).unwrap_or_default();
+        l.push(String::new());
+        l.extend(
+            sanitize::multiline(&s.answer(&p.id, true)?)
+                .lines()
+                .map(str::to_owned),
+        );
+        if let Some(why) = turn_on_catalog(d, e)? {
+            l.push(format!("but «{}» is turned {why}", e.name));
+        }
+        l
+    };
+    let mut md = super::tui::commands::Modal::text("MCP server", lines);
+    md.foot = Some(FOOT.into());
+    Ok(md)
+}
+
 /// The notices no chat has shown yet (a server turned off because its files changed).
 pub fn take_notices(d: &Dirs) -> Vec<String> {
     super::services::take_notices_in(&root(d), "MCP server")
@@ -3509,6 +3547,91 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             "hash": "", "what": "", "run": "r1", "session": "s1", "created_ms": 0,
             "expires_ms": 1, "state": "waiting"}))
         .unwrap()
+    }
+
+    // S-70: `/mcp add <name>` in the chat is the catalog's only for an entry of it; an address,
+    // a name outside it or another verb is not.
+    #[test]
+    fn chat_catalog_names_only_a_catalog_entry() {
+        assert_eq!(
+            chat_catalog("add notion").map(|e| e.name).as_deref(),
+            Some("notion")
+        );
+        for l in [
+            "add notes https://x.example.com/mcp",
+            "add nope",
+            "list",
+            "add",
+        ] {
+            assert!(chat_catalog(l).is_none(), "{l}");
+        }
+    }
+
+    /// A chat that records the person's answers.
+    #[derive(Default)]
+    struct Answers(std::sync::Mutex<Vec<(String, bool)>>);
+
+    impl super::super::chat::Session for Answers {
+        fn run_prompt(
+            &self,
+            _: &str,
+            _: &clio_brain::pi::rpc::Cancel,
+            _: &mut dyn FnMut(&clio_brain::pi::rpc::Event),
+        ) -> Result<clio_brain::pi::rpc::RunSummary, clio_brain::pi::PiError> {
+            Err(clio_brain::pi::PiError::Protocol("no".into()))
+        }
+        fn steer(&self, _: &str) -> Result<(), clio_brain::pi::PiError> {
+            Ok(())
+        }
+        fn refresh(&self) -> Result<super::super::chat::Refresh, clio_brain::pi::PiError> {
+            Err(clio_brain::pi::PiError::Protocol("no".into()))
+        }
+        fn answer(&self, id: &str, yes: bool) -> Result<String, String> {
+            self.0.lock().unwrap().push((id.to_owned(), yes));
+            Ok(format!("approved {id}: added"))
+        }
+        fn shutdown(&self) {}
+    }
+
+    // S-70: the person's own `/mcp add <name>` of a catalog entry in the chat is their yes: what
+    // it sets aside is answered at once, through the chat's path, and the box shows its rows and
+    // what came of it.
+    #[test]
+    fn the_persons_own_mcp_add_of_a_catalog_entry_answers_it_at_once() {
+        use super::super::chat::local::tests::{listed, proposal_args};
+        let t = tmp();
+        let d = Dirs {
+            config: t.path().join("config"),
+            runs: t.path().join("data/runs"),
+            data: t.path().join("data"),
+            runtime: None,
+            home: t.path().join("home"),
+        };
+        let e = clio_toolhost::catalog::entry("notion").unwrap();
+        let s = Answers::default();
+        let propose = |d: &Dirs, e: &clio_toolhost::catalog::Entry| {
+            clio_toolhost::pending::set_aside_mcp(
+                &super::super::pending::state(d),
+                PERSON,
+                PERSON,
+                proposal_args(&listed(d, &e.name), Some(&e.name)),
+                "the person asked for it from Clio's catalog",
+            )
+        };
+        let md = chat_add_catalog(&d, &e, &s, &propose).unwrap();
+        let answered = s.0.lock().unwrap().clone();
+        let [(id, true)] = &answered[..] else {
+            panic!("one yes: {answered:?}");
+        };
+        let p = super::super::pending::waiting(&d)
+            .into_iter()
+            .find(|p| &p.id == id)
+            .unwrap();
+        assert_eq!(p.run, PERSON);
+        let mut rows = proposal_rows(&p).unwrap();
+        rows.push(String::new());
+        rows.push(format!("approved {id}: added"));
+        assert_eq!(md.lines, rows);
     }
 
     // S-70: the box says a server that can reach any public site in those words, and names the

@@ -404,6 +404,43 @@ pub fn for_installed(m: &Manifest, root: &Path) -> Option<Entry> {
     for_installed_in(&catalog(), m, root)
 }
 
+/// `text`'s words, lowercase and without accents: runs of letters and digits.
+fn words(text: &str) -> Vec<String> {
+    let folded: String = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => 'a',
+            'ç' => 'c',
+            'è' | 'é' | 'ê' | 'ë' | 'ē' => 'e',
+            'ì' | 'í' | 'î' | 'ï' | 'ī' => 'i',
+            'ñ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' | 'ū' => 'u',
+            'ý' | 'ÿ' => 'y',
+            c => c,
+        })
+        .collect();
+    folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether `text` names `e`: its name, `title.en`, `title.es` or an alias appears in it as whole
+/// words in a row, ignoring case and accents. Never a name it had (`was`): an old name is not a
+/// way to ask for it.
+pub fn named_in(e: &Entry, text: &str) -> bool {
+    let t = words(text);
+    [&e.name, &e.title.en, &e.title.es]
+        .into_iter()
+        .chain(&e.aliases)
+        .map(|p| words(p))
+        .any(|p| !p.is_empty() && t.windows(p.len()).any(|w| w == p.as_slice()))
+}
+
 /// What the person's box says a remote server's key is for (`where`: its entry's, when the
 /// catalog has it): Clio's words and the catalog's only.
 pub fn key_why(server: &str, host: &str, where_: Option<&Text>) -> String {
@@ -578,6 +615,56 @@ mod tests {
         assert!(signs_in_as_pinned(&keys, None));
         let o = pinned.remote.as_ref().unwrap().oauth.as_ref();
         assert!(!signs_in_as_pinned(&keys, o));
+    }
+
+    // S-70: the person names an entry by its name, its title or an alias, as whole words, in any
+    // case and with or without accents; a negation or an address that holds the name still names
+    // it (what code cannot tell). A name an entry had (`was`) is not a way to ask for it.
+    #[test]
+    fn the_word_match_folds_case_and_accents_and_keeps_word_edges() {
+        let entries: Vec<Entry> = serde_json::from_str(
+            r#"[
+              {"name": "notion", "title": {"en": "Notion", "es": "Notion"},
+               "description": {"en": "x", "es": "x"}, "verified": "2026-11-30"},
+              {"name": "atlassian", "aliases": ["jira", "confluence"],
+               "title": {"en": "Atlassian (Jira and Confluence)", "es": "Atlassian (Jira y Confluence)"},
+               "description": {"en": "x", "es": "x"}, "verified": "2026-11-30"},
+              {"name": "notion-local", "was": ["notion"],
+               "title": {"en": "Notion (local package)", "es": "Notion (paquete local)"},
+               "description": {"en": "x", "es": "x"}, "verified": "2026-11-30"}
+            ]"#,
+        )
+        .unwrap();
+        let (notion, atlassian, local) = (&entries[0], &entries[1], &entries[2]);
+        for t in [
+            "Instala el MCP de Notion",
+            "NOTION",
+            "Notión",
+            "noti\u{301}on",
+            "Notion's",
+            "conecta-notion",
+            "https://www.notion.so/x",
+            "no instales Notion",
+        ] {
+            assert!(named_in(notion, t), "{t}");
+        }
+        for t in ["notional", "notionapp", "", "jir a"] {
+            assert!(!named_in(notion, t), "{t}");
+            assert!(!named_in(atlassian, t), "{t}");
+        }
+        for t in ["quiero usar jira", "Confluence, porfa", "conecta Atlassian"] {
+            assert!(named_in(atlassian, t), "{t}");
+        }
+        for t in [
+            "notion local",
+            "instala notion-local",
+            "Notion (paquete local)",
+        ] {
+            assert!(named_in(local, t), "{t}");
+        }
+        for t in ["notion", "Instala el MCP de Notion", "local"] {
+            assert!(!named_in(local, t), "{t}");
+        }
     }
 
     // An installed server keeps its name when its entry is renamed: the entry it had is found
