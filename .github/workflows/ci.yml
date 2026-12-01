@@ -29,7 +29,9 @@ jobs:
       - name: Jail (bubblewrap) probe
         if: matrix.os == 'ubuntu-latest'
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap openssh-client openssh-server
+          # The runner's home is throwaway; the jail binds Clio's stand-in only over an existing ~/.ssh.
+          install -d -m 700 "$HOME/.ssh"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           # Which sudo this runner has (a diagnostic; never fails the job).
           readlink -f /usr/bin/sudo || true
