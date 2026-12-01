@@ -49,12 +49,7 @@ pub struct HostJail {
 /// A terminal multiplexer's socket folders: tmux's (`/tmp/tmux-<uid>`, and the one `$TMUX`
 /// names), screen's (`/run/screen/S-<user>`, and `$SCREENDIR`, where `$STY`'s socket is). Only
 /// folders of theirs by name: a strange `$TMUX` never hides `/` or a home.
-fn multiplexer_dirs(
-    uid: u32,
-    user: &str,
-    tmux: Option<&str>,
-    screendir: Option<&str>,
-) -> Vec<PathBuf> {
+fn multiplexer_dirs(uid: u32, user: &str, tmux: &[String], screendir: &[String]) -> Vec<PathBuf> {
     let mut v = vec![
         PathBuf::from(format!("/tmp/tmux-{uid}")),
         PathBuf::from(format!("/run/screen/S-{user}")),
@@ -62,19 +57,20 @@ fn multiplexer_dirs(
     let named = |p: &Path, f: &dyn Fn(&str) -> bool| {
         p.is_absolute() && p.file_name().and_then(|n| n.to_str()).is_some_and(f)
     };
-    if let Some(dir) = tmux
-        .and_then(|t| t.split(',').next())
-        .and_then(|s| Path::new(s).parent())
-        .filter(|d| named(d, &|n| n.starts_with("tmux-")))
-    {
-        v.push(dir.to_path_buf());
-    }
-    if let Some(dir) = screendir
-        .map(Path::new)
-        .filter(|d| named(d, &|n| n.starts_with("S-") || n == ".screen"))
-    {
-        v.push(dir.to_path_buf());
-    }
+    v.extend(
+        tmux.iter()
+            .filter_map(|t| t.split(',').next())
+            .filter_map(|s| Path::new(s).parent())
+            .filter(|d| named(d, &|n| n.starts_with("tmux-")))
+            .map(Path::to_path_buf),
+    );
+    v.extend(
+        screendir
+            .iter()
+            .map(Path::new)
+            .filter(|d| named(d, &|n| n.starts_with("S-") || n == ".screen"))
+            .map(Path::to_path_buf),
+    );
     v.sort();
     v.dedup();
     v
@@ -420,21 +416,24 @@ impl HostJail {
         // A terminal multiplexer's sockets (its server runs outside the jail and types into the
         // person's terminal), where the command shares the host's `/tmp` and `/run`.
         let private_tmp = job.read_only || svc.is_some();
+        let person = |n| -> Vec<String> {
+            clio_core::child::person_vars(n)
+                .into_iter()
+                .filter_map(|v| v.into_string().ok())
+                .collect()
+        };
         asked.extend(
-            multiplexer_dirs(
-                self.uid,
-                &self.user,
-                clio_core::child::person_var("TMUX")
-                    .and_then(|v| v.into_string().ok())
-                    .as_deref(),
-                clio_core::child::person_var("SCREENDIR")
-                    .and_then(|v| v.into_string().ok())
-                    .as_deref(),
-            )
-            .into_iter()
-            .filter(|p| !(private_tmp && p.starts_with("/tmp")) && p.symlink_metadata().is_ok()),
+            multiplexer_dirs(self.uid, &self.user, &person("TMUX"), &person("SCREENDIR"))
+                .into_iter()
+                .filter(|p| {
+                    !(private_tmp && p.starts_with("/tmp")) && p.symlink_metadata().is_ok()
+                }),
         );
         let mut masks = canon(&asked, "mask")?;
+        // A review's or a round's `/tmp` is its own: a wall under the host's names nothing there
+        // (and systemd fails the unit over a path it cannot find). A service's masks are Clio's
+        // folders, the home and `/run`, with windows inside them, and stay.
+        masks.retain(|m| !(job.read_only && Path::new(m).starts_with("/tmp")));
         // A mask inside another is hidden by it already (Clio's data inside a masked home).
         masks.sort();
         masks.dedup();
@@ -973,16 +972,17 @@ mod tests {
         use super::multiplexer_dirs;
         use std::path::PathBuf;
         let d = |v: &[&str]| v.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
         assert_eq!(
-            multiplexer_dirs(1000, "u", None, None),
+            multiplexer_dirs(1000, "u", &[], &[]),
             d(&["/run/screen/S-u", "/tmp/tmux-1000"])
         );
         assert_eq!(
             multiplexer_dirs(
                 1000,
                 "u",
-                Some("/var/tmp/tmux-1000/default,4242,0"),
-                Some("/home/u/.screen")
+                &s(&["/var/tmp/tmux-1000/default,4242,0"]),
+                &s(&["/home/u/.screen"])
             ),
             d(&[
                 "/home/u/.screen",
@@ -991,14 +991,24 @@ mod tests {
                 "/var/tmp/tmux-1000"
             ])
         );
+        // Each value counts: the handed-over one and the process's own (S-75).
+        assert_eq!(
+            multiplexer_dirs(1000, "u", &s(&["/a/tmux-1/x,1,0", "/b/tmux-2/x,1,0"]), &[]),
+            d(&[
+                "/a/tmux-1",
+                "/b/tmux-2",
+                "/run/screen/S-u",
+                "/tmp/tmux-1000"
+            ])
+        );
         // Never `/`, a home or a relative path, whatever the variables say.
-        for (t, s) in [
-            (Some("/sock,1,0"), Some("/")),
-            (Some("/home/u/sock,1,0"), Some("/home/u")),
-            (Some("tmux-1/default,1,0"), Some("S-u")),
+        for (t, sd) in [
+            ("/sock,1,0", "/"),
+            ("/home/u/sock,1,0", "/home/u"),
+            ("tmux-1/default,1,0", "S-u"),
         ] {
             assert_eq!(
-                multiplexer_dirs(1000, "u", t, s),
+                multiplexer_dirs(1000, "u", &s(&[t]), &s(&[sd])),
                 d(&["/run/screen/S-u", "/tmp/tmux-1000"])
             );
         }

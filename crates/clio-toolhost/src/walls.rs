@@ -564,19 +564,22 @@ fn uid() -> u32 {
     std::fs::metadata("/proc/self").map_or(u32::MAX, |m| m.uid())
 }
 
-/// A row's path on this machine; `None` when it names nothing (no `$SSH_AUTH_SOCK`).
-pub fn path_of(wall: &Wall, home: &Path) -> Option<PathBuf> {
+/// A row's paths on this machine: one, or for `$SSH_AUTH_SOCK` each value the person's
+/// variable has (`clio_core::child::person_vars`), none when it names nothing.
+pub fn path_of(wall: &Wall, home: &Path) -> Vec<PathBuf> {
     if let Some(rel) = wall.path.strip_prefix("~/") {
-        return Some(home.join(rel));
+        return vec![home.join(rel)];
     }
     if wall.path == "$SSH_AUTH_SOCK" {
-        return clio_core::child::person_var("SSH_AUTH_SOCK")
+        return clio_core::child::person_vars("SSH_AUTH_SOCK")
+            .into_iter()
             .map(PathBuf::from)
-            .filter(|p| p.is_absolute());
+            .filter(|p| p.is_absolute())
+            .collect();
     }
-    Some(PathBuf::from(
+    vec![PathBuf::from(
         wall.path.replace("{uid}", &uid().to_string()),
-    ))
+    )]
 }
 
 /// `p` and, when it exists, where it really is.
@@ -760,7 +763,7 @@ pub fn line(command: &str, home: &Path, at_run: bool) -> Option<Line> {
     let opened: Vec<PathBuf> = WALLS
         .iter()
         .filter(|wl| wl.closed == Hidden && wl.opens.iter().any(|k| keys.contains(k)))
-        .filter_map(|wl| path_of(wl, home))
+        .flat_map(|wl| path_of(wl, home))
         .flat_map(|p| if at_run { both(p) } else { vec![p] })
         .collect();
     let holds = |p: &Path, own: bool| {
@@ -773,7 +776,7 @@ pub fn line(command: &str, home: &Path, at_run: bool) -> Option<Line> {
     let given: Vec<PathBuf> = WALLS
         .iter()
         .filter(|wl| wl.opens.iter().any(|k| keys.contains(k)))
-        .filter_map(|wl| path_of(wl, home))
+        .flat_map(|wl| path_of(wl, home))
         .flat_map(|p| if at_run { both(p) } else { vec![p] })
         .collect();
     let homes = both(home.to_path_buf());
@@ -847,12 +850,14 @@ pub fn closed(home: &Path, open: &[&str], named: &[usize]) -> (Vec<PathBuf>, Vec
         if named.contains(&i) || wl.opens.iter().any(|k| open.contains(k)) {
             continue;
         }
-        let Some(p) = path_of(wl, home).and_then(|p| p.canonicalize().ok()) else {
-            continue;
-        };
-        match wl.closed {
-            Hidden => hidden.push(p),
-            ReadOnly => read_only.push(p),
+        for p in path_of(wl, home)
+            .iter()
+            .filter_map(|p| p.canonicalize().ok())
+        {
+            match wl.closed {
+                Hidden => hidden.push(p),
+                ReadOnly => read_only.push(p),
+            }
         }
     }
     read_only.retain(|r| !hidden.iter().any(|h| r.starts_with(h)));
@@ -1129,7 +1134,7 @@ mod tests {
         ] {
             assert!(WALLS[index(row)].opens.is_empty(), "{row}");
         }
-        assert!(path_of(&WALLS[index("~/.ssh")], home).unwrap() == home.join(".ssh"));
+        assert!(path_of(&WALLS[index("~/.ssh")], home) == [home.join(".ssh")]);
     }
 
     // S-76: a row inside a hidden one is hidden with it, never shown again read-only.

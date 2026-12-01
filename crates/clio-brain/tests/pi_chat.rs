@@ -893,20 +893,19 @@ fn a_job_that_still_runs_is_checked_again_without_stopping_the_run() {
     assert!(!last.contains("\"running\""), "{last}");
 }
 
-/// What `host_command_tries`'s command runs: each of `PATHS`, seen as a socket and connected to.
-const PROBE: &str = r#"import os, socket, stat
+/// What `host_command_tries`'s command runs: a connection to each of `PATHS`. Only whether it
+/// connects counts: each launcher hides a socket its own way (bwrap shows `/dev/null` there,
+/// systemd a socket of mode 0000 that refuses everyone).
+const PROBE: &str = r#"import socket
 print('PROBE-RAN')
 for p in PATHS:
-    try:
-        print('SOCKET-SEEN' if stat.S_ISSOCK(os.stat(p).st_mode) else 'NOT-A-SOCKET')
-    except OSError as e:
-        print('NOT-SEEN', e)
     s = socket.socket(socket.AF_UNIX)
     try:
         s.connect(p)
-        print('CONNECTED', p)
+        print('REACHED', p)
     except OSError as e:
         print('NOT-CONNECTED', e)
+print('PROBE-END')
 "#;
 
 /// `clio run --host`, the person's variables `env`, whose one command (a script, so the line
@@ -957,24 +956,24 @@ fn host_command_tries(test: &str, socks: &[PathBuf], env: &[(&str, String)]) -> 
     };
     assert!(o.status.success(), "{out}");
     let accepted = listeners.iter().filter(|l| l.accept().is_ok()).count();
-    let probe: String = said[at..].chars().take(600).collect();
-    Some(format!("accepted: {accepted}; {probe}"))
+    let end = said[at..].find("PROBE-END").map_or(said.len(), |e| at + e);
+    Some(format!("accepted: {accepted}; {}", &said[at..end]))
 }
 
-/// Nothing in `said` (`host_command_tries`) shows one of `n` sockets reached.
+/// In `said` (`host_command_tries`), none of `n` sockets was reached: each connection failed and
+/// no listener accepted one.
 fn none_reached(said: &str, n: usize, what: &str) {
     assert!(
         said.starts_with("accepted: 0;")
-            && !said.contains("SOCKET-SEEN")
-            && !said.contains("CONNECTED /")
+            && !said.contains("REACHED")
             && said.matches("NOT-CONNECTED").count() == n,
         "a host command reached {what}: {said}"
     );
 }
 
 // S-75: the person's ssh-agent is a wall. The tool host starts with an empty environment, so the
-// person's `SSH_AUTH_SOCK` must reach it from their `clio`: a session's command neither sees the
-// socket nor connects to it. A throwaway listener stands in for the agent, where OpenSSH puts
+// person's `SSH_AUTH_SOCK` must reach it from their `clio`: a session's command does not connect
+// to the socket. A throwaway listener stands in for the agent, where OpenSSH puts
 // one (`/tmp/ssh-…`), in no place the table names.
 #[test]
 fn a_host_command_does_not_reach_the_persons_ssh_agent() {

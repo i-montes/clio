@@ -27,9 +27,19 @@ pub fn terminal_held(held: bool) {
 /// person's `clio` hands each over as `CLIO_PERSON_<name>`, a name nothing else reads.
 pub const PERSON_VARS: [&str; 3] = ["SSH_AUTH_SOCK", "TMUX", "SCREENDIR"];
 
-/// `name` (one of [`PERSON_VARS`]) as the person has it: handed over, or this process's own.
-pub fn person_var(name: &str) -> Option<OsString> {
-    std::env::var_os(format!("CLIO_PERSON_{name}")).or_else(|| std::env::var_os(name))
+/// `name` (one of [`PERSON_VARS`]) as the person has it: handed over, this process's own, or
+/// both when they differ. A wall hides each: a stale handed-over value never uncovers the real one.
+pub fn person_vars(name: &str) -> Vec<OsString> {
+    person_vars_from(name, |k| std::env::var_os(k))
+}
+
+fn person_vars_from(name: &str, get: impl Fn(&str) -> Option<OsString>) -> Vec<OsString> {
+    let mut v: Vec<OsString> = [format!("CLIO_PERSON_{name}"), name.to_owned()]
+        .iter()
+        .filter_map(|k| get(k))
+        .collect();
+    v.dedup();
+    v
 }
 
 /// What the person's `clio` hands a tool host: each of [`PERSON_VARS`] it has, renamed.
@@ -367,6 +377,28 @@ sys.stdout.write(out.decode('utf8', 'replace'))
 
 #[cfg(test)]
 mod tests {
+    // S-75: both the handed-over value and the process's own count, each once.
+    #[test]
+    fn the_persons_variables_are_both_values_each_once() {
+        use std::ffi::OsString;
+        let of = |pairs: &'static [(&str, &str)]| {
+            super::person_vars_from("TMUX", move |k| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| OsString::from(v))
+            })
+        };
+        assert!(of(&[]).is_empty());
+        assert_eq!(of(&[("TMUX", "/a")]), ["/a"]);
+        assert_eq!(of(&[("CLIO_PERSON_TMUX", "/b")]), ["/b"]);
+        assert_eq!(
+            of(&[("CLIO_PERSON_TMUX", "/b"), ("TMUX", "/a")]),
+            ["/b", "/a"]
+        );
+        assert_eq!(of(&[("CLIO_PERSON_TMUX", "/a"), ("TMUX", "/a")]), ["/a"]);
+    }
+
     use super::testing::*;
     use super::*;
 
