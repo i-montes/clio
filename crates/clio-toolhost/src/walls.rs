@@ -83,6 +83,9 @@ pub const WALLS: &[Wall] = &[
     w("/run/user/{uid}/keyring", Hidden, &[]),
     w("/run/user/{uid}/gnupg", Hidden, &[]),
     w("$SSH_AUTH_SOCK", Hidden, &[]),
+    // Where the packaged agents listen, for a `clio` started without the variable.
+    w("/run/user/{uid}/ssh-agent.socket", Hidden, &[]),
+    w("/run/user/{uid}/gcr", Hidden, &[]),
     // S-76: other agents' homes (S-74's `~/.agents` among them).
     w("~/.agents", ReadOnly, &[]),
     w("~/.claude", ReadOnly, &["claude"]),
@@ -105,6 +108,24 @@ pub const WALLS: &[Wall] = &[
     w("~/.gitconfig", ReadOnly, &["gitconfig"]),
     w("~/.config/git/config", ReadOnly, &["gitconfig"]),
 ];
+
+/// Hidden in every command's jail under the `Bwrap` launcher, a user namespace where root's files
+/// show as nobody's: ssh refuses any file its system config includes from here ("Bad owner or
+/// permissions"), so no ssh, `git push` over ssh or rsync would run. The command goes without the
+/// system's ssh client settings (keep-alives and the like); the person's `~/.ssh/config` stays.
+pub(crate) const UNMAPPED: &[&str] = &["/etc/ssh/ssh_config.d"];
+
+/// Those of `paths` that exist, where they really are, for a jail under `launcher`: none but
+/// under `Bwrap`. Under `Systemd` the command is the real user and root's files are root's.
+pub(crate) fn unmapped(launcher: Option<clio_node::Launcher>, paths: &[&str]) -> Vec<PathBuf> {
+    if launcher != Some(clio_node::Launcher::Bwrap) {
+        return vec![];
+    }
+    paths
+        .iter()
+        .filter_map(|p| Path::new(p).canonicalize().ok())
+        .collect()
+}
 
 /// The line the model gets when a command that ran with walls closed failed (S-75, S-76).
 pub const HINT: &str = "[clio] The person's credential stores (keys, git and cloud tokens) and other agents' settings were closed to this command. If it failed for that, run the ssh, git, gh, docker or cloud step as a command of its own: that program alone on the line (cd <folder> && before it is fine), with no script, pipe, comment, ;, $(…), variable or option that runs another program.";
@@ -561,19 +582,22 @@ fn uid() -> u32 {
     std::fs::metadata("/proc/self").map_or(u32::MAX, |m| m.uid())
 }
 
-/// A row's path on this machine; `None` when it names nothing (no `$SSH_AUTH_SOCK`).
-pub fn path_of(wall: &Wall, home: &Path) -> Option<PathBuf> {
+/// A row's paths on this machine: one, or for `$SSH_AUTH_SOCK` each value the person's
+/// variable has (`clio_core::child::person_vars`), none when it names nothing.
+pub fn path_of(wall: &Wall, home: &Path) -> Vec<PathBuf> {
     if let Some(rel) = wall.path.strip_prefix("~/") {
-        return Some(home.join(rel));
+        return vec![home.join(rel)];
     }
     if wall.path == "$SSH_AUTH_SOCK" {
-        return std::env::var_os("SSH_AUTH_SOCK")
+        return clio_core::child::person_vars("SSH_AUTH_SOCK")
+            .into_iter()
             .map(PathBuf::from)
-            .filter(|p| p.is_absolute());
+            .filter(|p| p.is_absolute())
+            .collect();
     }
-    Some(PathBuf::from(
+    vec![PathBuf::from(
         wall.path.replace("{uid}", &uid().to_string()),
-    ))
+    )]
 }
 
 /// `p` and, when it exists, where it really is.
@@ -757,7 +781,7 @@ pub fn line(command: &str, home: &Path, at_run: bool) -> Option<Line> {
     let opened: Vec<PathBuf> = WALLS
         .iter()
         .filter(|wl| wl.closed == Hidden && wl.opens.iter().any(|k| keys.contains(k)))
-        .filter_map(|wl| path_of(wl, home))
+        .flat_map(|wl| path_of(wl, home))
         .flat_map(|p| if at_run { both(p) } else { vec![p] })
         .collect();
     let holds = |p: &Path, own: bool| {
@@ -770,7 +794,7 @@ pub fn line(command: &str, home: &Path, at_run: bool) -> Option<Line> {
     let given: Vec<PathBuf> = WALLS
         .iter()
         .filter(|wl| wl.opens.iter().any(|k| keys.contains(k)))
-        .filter_map(|wl| path_of(wl, home))
+        .flat_map(|wl| path_of(wl, home))
         .flat_map(|p| if at_run { both(p) } else { vec![p] })
         .collect();
     let homes = both(home.to_path_buf());
@@ -844,12 +868,14 @@ pub fn closed(home: &Path, open: &[&str], named: &[usize]) -> (Vec<PathBuf>, Vec
         if named.contains(&i) || wl.opens.iter().any(|k| open.contains(k)) {
             continue;
         }
-        let Some(p) = path_of(wl, home).and_then(|p| p.canonicalize().ok()) else {
-            continue;
-        };
-        match wl.closed {
-            Hidden => hidden.push(p),
-            ReadOnly => read_only.push(p),
+        for p in path_of(wl, home)
+            .iter()
+            .filter_map(|p| p.canonicalize().ok())
+        {
+            match wl.closed {
+                Hidden => hidden.push(p),
+                ReadOnly => read_only.push(p),
+            }
         }
     }
     read_only.retain(|r| !hidden.iter().any(|h| r.starts_with(h)));
@@ -1120,10 +1146,13 @@ mod tests {
             "~/.password-store",
             "~/.mozilla",
             "~/.local/share/keyrings",
+            "$SSH_AUTH_SOCK",
+            "/run/user/{uid}/ssh-agent.socket",
+            "/run/user/{uid}/gcr",
         ] {
             assert!(WALLS[index(row)].opens.is_empty(), "{row}");
         }
-        assert!(path_of(&WALLS[index("~/.ssh")], home).unwrap() == home.join(".ssh"));
+        assert!(path_of(&WALLS[index("~/.ssh")], home) == [home.join(".ssh")]);
     }
 
     // S-76: a row inside a hidden one is hidden with it, never shown again read-only.
@@ -1149,6 +1178,33 @@ mod tests {
             !ro.contains(&h.join(".claude"))
                 && hidden.iter().all(|p| !p.starts_with(h.join(".claude")))
         );
+    }
+
+    // S-75: under bwrap (a user namespace) the system's ssh drop-in folder is hidden, where it
+    // really is and only when it exists; under systemd, or with no launcher, nothing is.
+    #[test]
+    fn the_systems_ssh_drop_ins_are_hidden_under_bwrap_only() {
+        use clio_node::Launcher::{Bwrap, Systemd};
+        let t = tempfile::tempdir().unwrap();
+        let h = t.path().canonicalize().unwrap();
+        std::fs::create_dir_all(h.join("real")).unwrap();
+        std::os::unix::fs::symlink(h.join("real"), h.join("conf.d")).unwrap();
+        let (there, gone) = (p(&h.join("conf.d")), p(&h.join("gone.d")));
+        let paths = [there.as_str(), gone.as_str()];
+        assert_eq!(unmapped(Some(Bwrap), &paths), [h.join("real")]);
+        assert!(unmapped(Some(Systemd), &paths).is_empty());
+        assert!(unmapped(None, &paths).is_empty());
+        // This machine's: asked for exactly when it exists.
+        assert!(UNMAPPED.contains(&"/etc/ssh/ssh_config.d"));
+        let here = Path::new("/etc/ssh/ssh_config.d").canonicalize().ok();
+        assert_eq!(
+            unmapped(Some(Bwrap), UNMAPPED),
+            here.into_iter().collect::<Vec<_>>()
+        );
+    }
+
+    fn p(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
     }
 
     // S-75: at run time, a credential client counts only from the system folders, and a folder

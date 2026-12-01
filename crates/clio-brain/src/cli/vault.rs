@@ -658,6 +658,14 @@ mod tests {
             // Reaped as soon as it is killed: `stop_server` waits until it is gone.
             let reaper = std::thread::spawn(move || child.wait());
             std::fs::write(paths(&dirs).unwrap().pid, pid.to_string()).unwrap();
+            // `spawn` returns while the kernel is still in the child's exec: for an instant its
+            // name is still the forking thread's, and a pid that is not `clio-vault` is no vault.
+            // The stand-in is up once it is named so, as `start_with` waits for its server's socket.
+            let t = Instant::now();
+            while comm(pid).as_deref() != Some("clio-vault") {
+                assert!(t.elapsed() < Duration::from_secs(10), "{:?}", comm(pid));
+                std::thread::sleep(Duration::from_millis(5));
+            }
             assert!(stop_server(&dirs).unwrap());
             let _ = reaper.join();
             return;

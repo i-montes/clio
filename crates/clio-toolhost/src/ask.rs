@@ -1389,9 +1389,11 @@ impl HostRules {
         self.walls = crate::walls::WALLS
             .iter()
             .enumerate()
-            .filter_map(|(i, w)| {
+            .flat_map(|(i, w)| {
                 let here = w.closed == crate::walls::Closed::Hidden || w.path == "~/.agents";
-                crate::walls::path_of(w, home).map(|p| (i, Named::new(home, &p, here)))
+                crate::walls::path_of(w, home)
+                    .into_iter()
+                    .map(move |p| (i, Named::new(home, &p, here)))
             })
             .collect();
         self
