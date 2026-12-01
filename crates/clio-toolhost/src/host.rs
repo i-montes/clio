@@ -260,8 +260,14 @@ impl Host {
         };
         let status = jail.as_ref().map(|_| ()).map_err(Clone::clone);
         // Clio's agent reads the person's ssh config under this same launcher, Clio's folders
-        // hidden there; with no launcher it reads nothing (S-75).
+        // hidden there; with no launcher it reads nothing (S-75). And `~/.ssh` exists (empty,
+        // 0700, made here on the person's side when it was missing), so every line's wall hides
+        // it: no command can make one for the next build to read.
         if let Some(s) = &mut cfg.ssh {
+            let dot = s.home.join(".ssh");
+            if fs::symlink_metadata(&dot).is_err() {
+                let _ = fs::DirBuilder::new().mode(0o700).create(&dot);
+            }
             s.jail = jail.as_ref().ok().cloned();
             s.control.clone_from(&cfg.control);
         }

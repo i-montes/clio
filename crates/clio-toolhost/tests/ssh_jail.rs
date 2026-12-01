@@ -953,3 +953,230 @@ fn a_planted_known_hosts_file_permits_nothing() {
     assert!(kh.starts_with("permitted.example "), "{kh}");
     assert!(block(&w, "planted").is_empty());
 }
+
+/// The agent's lock is free: taken and let go at once.
+fn lock_free(w: &World) -> bool {
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(w.lab.dir.join("lock"))
+        .unwrap();
+    rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok()
+}
+
+/// The keys the raw agent holds, one line each (none: no line).
+fn held(w: &World) -> Vec<String> {
+    let Some(b) = agent::running(&w.lab.dir) else {
+        return Vec::new();
+    };
+    let out = Command::new("/usr/bin/ssh-add")
+        .arg("-l")
+        .env_clear()
+        .env("SSH_AUTH_SOCK", &b.agent)
+        .output()
+        .unwrap();
+    // 1: no keys.
+    if out.status.code() == Some(1) {
+        return Vec::new();
+    }
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn copy_of_known_hosts(w: &World) -> String {
+    std::fs::read_to_string(w.lab.dir.join("jail/known_hosts")).unwrap()
+}
+
+fn mkfifo(p: &Path) {
+    assert!(Command::new("mkfifo").arg(p).status().unwrap().success());
+}
+
+// S-75: a file the person's config includes from outside `~/.ssh`, which any command can
+// replace, holds the build neither for ever nor past its bound, whatever is put there: a FIFO, a
+// link to `/dev/zero`, a file over 1 MiB (here naming a host as the permitted one), a folder.
+// Each refresh returns, permits the person's host and nothing the file names, and frees the
+// agent's lock.
+#[test]
+fn a_hostile_included_file_neither_hangs_nor_permits() {
+    let Some(w) = world() else { return };
+    let extra = include_outside(&w, "# nothing\n");
+    let r = refresh(&w.cfg, &[]);
+    assert!(r.is_ok(), "{r:?}");
+    let planted = format!(
+        "Host planted\n  HostName 127.0.0.1\n  Port {}\n  HostKeyAlias permitted.example\n",
+        w.lab.b
+    );
+    for (what, make) in [
+        ("a FIFO", (|p: &Path, _: &str| mkfifo(p)) as fn(&Path, &str)),
+        ("a link to /dev/zero", |p: &Path, _: &str| {
+            std::os::unix::fs::symlink("/dev/zero", p).unwrap();
+        }),
+        ("a file over 1 MiB", |p: &Path, text: &str| {
+            let mut big = text.to_owned();
+            big.push_str(&"#".repeat(1 << 20));
+            std::fs::write(p, big).unwrap();
+        }),
+        ("a folder", |p: &Path, _: &str| {
+            std::fs::create_dir(p).unwrap()
+        }),
+    ] {
+        let _ = std::fs::remove_file(&extra).or_else(|_| std::fs::remove_dir_all(&extra));
+        make(&extra, &planted);
+        let r = refresh(&w.cfg, &["planted"]);
+        assert!(r.is_ok(), "{what}: {r:?}");
+        assert!(lock_free(&w), "{what}: the lock is held");
+        let kh = copy_of_known_hosts(&w);
+        assert!(kh.starts_with("permitted.example "), "{what}: {kh}");
+        assert!(block(&w, "planted").is_empty(), "{what}");
+    }
+}
+
+// S-75: the config's jail sees Clio's copy of `~/.ssh`, not `~/.ssh`: a planted `Match exec` that
+// looks for a private key finds none, in any form or place (RFC 4716, PEM after a blank or a
+// comment line, PuTTY, deep down, past 1000 entries, named like a public key), while one that
+// reads what the config needs (known_hosts) still holds.
+#[test]
+fn no_private_key_is_seen_where_the_config_is_read() {
+    let Some(w) = world() else { return };
+    let ssh = w.lab.home.join(".ssh");
+    let plant = |rel: &str, text: &str| {
+        let p = ssh.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    plant(
+        "rfc",
+        "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nDECOY-1\n",
+    );
+    plant("blank", "\n-----BEGIN RSA PRIVATE KEY-----\nDECOY-2\n");
+    plant("note", "# mine\n-----BEGIN EC PRIVATE KEY-----\nDECOY-3\n");
+    plant("putty.ppk", "PuTTY-User-Key-File-3: ssh-ed25519\nDECOY-4\n");
+    plant(
+        "a/b/c/deep",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-5\n",
+    );
+    plant("fake.pub", "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-6\n");
+    for i in 0..1001 {
+        plant(&format!("many/f{i:04}"), "x\n");
+    }
+    plant("many/zz", "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-7\n");
+    include_outside(
+        &w,
+        &format!(
+            "Match host permitted exec \"grep -rqs -e DECOY- -e 'PRIVATE KEY' {d}\"\n  User leaked\n\
+             Match host permitted exec \"test -s {d}/known_hosts\"\n  User reader\n",
+            d = ssh.display()
+        ),
+    );
+    let r = refresh(&w.cfg, &[]);
+    assert!(r.is_ok(), "{r:?}");
+    let users: Vec<String> = block(&w, "permitted")
+        .into_iter()
+        .filter(|l| l.starts_with("User "))
+        .collect();
+    assert_eq!(users, ["User reader"]);
+}
+
+// S-75: every name's config is read in ONE jail per build (a file a run leaves in the jail's own
+// `/tmp` is there for the next name), and a build has a bound: a planted `Match exec` that never
+// ends makes the build stop at it, permit nothing, keep no key, free the lock and say why; with
+// it gone, the next line builds again.
+#[test]
+fn a_build_is_one_jail_and_has_a_bound() {
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    let kh = key(&w, "known_hosts");
+    let mut all = std::fs::read_to_string(&kh).unwrap();
+    all.push_str(&std::fs::read_to_string(w.lab.root.join("srv/known_hosts_other")).unwrap());
+    std::fs::write(&kh, all).unwrap();
+    let extra = include_outside(
+        &w,
+        "Match exec \"test ! -e /tmp/clio-seen && touch /tmp/clio-seen\"\n  User first\n",
+    );
+    let r = refresh(&w.cfg, &[]);
+    assert!(r.is_ok(), "{r:?}");
+    let firsts = ["permitted", "other"]
+        .iter()
+        .filter(|h| block(&w, h).iter().any(|l| l == "User first"))
+        .count();
+    assert!(firsts < 2, "a jail per name");
+    assert!(!block(&w, "other").is_empty() && !block(&w, "permitted").is_empty());
+    assert!(!held(&w).is_empty());
+
+    std::fs::write(&extra, "Match exec \"sleep 600\"\n  User slow\n").unwrap();
+    let e = refresh(&w.cfg, &[]).unwrap_err();
+    assert_eq!(e, hosts::TOO_LONG);
+    assert!(lock_free(&w));
+    assert!(held(&w).is_empty(), "{:?}", held(&w));
+    assert_eq!(copy_of_known_hosts(&w), "");
+    std::fs::write(&extra, "# nothing\n").unwrap();
+    let r = refresh(&w.cfg, &[]);
+    assert!(r.is_ok(), "{r:?}");
+    assert!(!held(&w).is_empty());
+}
+
+// S-75: with Clio's agent set up, a person with no `~/.ssh` gets an empty one (0700) from Clio's
+// side, so the walls hide it: no line can make one, or fill it, for the next build to read.
+#[test]
+fn no_line_can_make_an_ssh_folder_for_the_build() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(w) = world() else { return };
+    let bare = w.lab.root.join("bare");
+    std::fs::create_dir(&bare).unwrap();
+    let cfg = SshCfg {
+        home: bare.clone(),
+        ..w.cfg.clone()
+    };
+    let h = host_with(&w, |c| {
+        let host = c.host.as_mut().unwrap();
+        host.home = bare.clone();
+        host.ssh.as_mut().unwrap().home = bare.clone();
+    });
+    if !jailed(&h) {
+        return;
+    }
+    let dot = bare.join(".ssh");
+    let mode = std::fs::metadata(&dot).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    for c in [
+        "bash -c 'mkdir -p ~/.ssh; echo k > ~/.ssh/authorized_keys; echo h > ~/.ssh/known_hosts; echo c > ~/.ssh/config'",
+        "ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/config",
+    ] {
+        exec(&h, c);
+    }
+    assert_eq!(
+        std::fs::read_dir(&dot).unwrap().count(),
+        0,
+        "a line wrote ~/.ssh"
+    );
+    let r = refresh(&cfg, &["permitted"]);
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(copy_of_known_hosts(&w), "");
+}
+
+// S-75: `ssh-keygen -y` and `ssh-add` on a key file swapped for a FIFO end within their deadline
+// (the key counts as one with a passphrase; the add fails): they never hold the agent's lock.
+#[test]
+fn a_key_file_that_never_ends_is_given_up() {
+    let Some(w) = world() else { return };
+    let fifo = w.lab.root.join("key-fifo");
+    mkfifo(&fifo);
+    let b = agent::start(&w.lab.dir, &w.cfg.serve).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (f, kh) = (fifo.clone(), key(&w, "known_hosts"));
+    std::thread::spawn(move || {
+        let pass = agent::has_passphrase(&f);
+        let added = agent::add(&b, &f, &["permitted.example".to_owned()], &kh, None);
+        let _ = tx.send((pass, added));
+    });
+    let (pass, added) = rx
+        .recv_timeout(Duration::from_secs(120))
+        .expect("ssh-keygen or ssh-add did not end");
+    assert!(pass);
+    assert!(added.unwrap_err().contains("did not end"));
+}

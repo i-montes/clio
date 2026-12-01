@@ -436,33 +436,64 @@ fn ssh_add(b: &Broker) -> Result<clio_core::child::Command, String> {
     Ok(c)
 }
 
-fn run(c: &mut clio_core::child::Command) -> Result<(), String> {
-    let out = c.output().map_err(|e| format!("ssh-add: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "ssh-add: {} ({})",
-            String::from_utf8_lossy(&out.stderr).trim(),
-            out.status
-        ))
+/// How long one `ssh-add` or `ssh-keygen -y` may take: a key file swapped for a FIFO would hold
+/// it for ever. Past it its process group is killed (`child::command` made it the leader).
+pub(super) const KEY_DEADLINE: Duration = Duration::from_secs(10);
+
+/// `c` run to its end within `KEY_DEADLINE`: its exit status and what it said on stderr.
+fn finish(c: &mut clio_core::child::Command) -> Result<(std::process::ExitStatus, String), String> {
+    let mut child = c
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let err = child.stderr.take();
+    let (tx, rx) = mpsc::channel();
+    // The end of its error output (it and what it started closed it) is the event waited for.
+    std::thread::spawn(move || {
+        let mut said = Vec::new();
+        if let Some(mut e) = err {
+            let _ = e.read_to_end(&mut said);
+        }
+        let _ = tx.send(said);
+    });
+    match rx.recv_timeout(KEY_DEADLINE) {
+        Ok(said) => {
+            let status = child.wait().map_err(|e| e.to_string())?;
+            Ok((status, String::from_utf8_lossy(&said).trim().to_owned()))
+        }
+        Err(_) => {
+            let _ = rustix::process::kill_process_group(
+                Pid::from_child(&child),
+                rustix::process::Signal::KILL,
+            );
+            let _ = child.wait();
+            Err(format!("did not end within {} s", KEY_DEADLINE.as_secs()))
+        }
     }
 }
 
-/// `ssh-keygen -y -P '' -f key` fails: also when `ssh-keygen` is missing or the key cannot be
-/// read, which errs toward asking.
+fn run(c: &mut clio_core::child::Command) -> Result<(), String> {
+    match finish(c).map_err(|e| format!("ssh-add: {e}"))? {
+        (status, _) if status.success() => Ok(()),
+        (status, said) => Err(format!("ssh-add: {said} ({status})")),
+    }
+}
+
+/// `ssh-keygen -y -P '' -f key` fails: also when `ssh-keygen` is missing, the key cannot be read
+/// or it does not end within `KEY_DEADLINE`, which errs toward asking.
 pub fn has_passphrase(key: &Path) -> bool {
     let Some(keygen) = find_in_trusted("ssh-keygen") else {
         return true;
     };
-    !clio_core::child::command(keygen)
-        .args(["-y", "-P", "", "-f"])
-        .arg(key)
-        .env_clear()
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    !finish(
+        clio_core::child::command(keygen)
+            .args(["-y", "-P", "", "-f"])
+            .arg(key)
+            .env_clear()
+            .stdout(Stdio::null()),
+    )
+    .is_ok_and(|(s, _)| s.success())
 }
 
 /// From `ssh -V`.

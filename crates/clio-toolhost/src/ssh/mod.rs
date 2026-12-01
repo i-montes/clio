@@ -241,10 +241,22 @@ fn stamp(paths: &[PathBuf], private: &[&PathBuf]) -> String {
                 m.ctime_nsec(),
                 m.ino()
             )),
-            Ok(_) => {
-                h.update(b"f");
-                h.update(fs::read(p).unwrap_or_default());
-            }
+            // Read as `hosts::read_file` reads it: a FIFO, a device or a file too large is not
+            // read, its kind and times count instead.
+            Ok(m) => match hosts::read_file(p) {
+                Ok(text) => {
+                    h.update(b"f");
+                    h.update(text);
+                }
+                Err(_) => h.update(format!(
+                    "x{:o} {} {} {} {}",
+                    m.mode(),
+                    m.len(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ino()
+                )),
+            },
             Err(_) => h.update(b"-"),
         }
         h.update([1]);
@@ -311,6 +323,9 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
     let jail = cfg.jail.as_ref().ok_or(hosts::NO_JAIL)?;
     let b = agent::start(&cfg.dir, &cfg.serve)?;
     let _lock = lock(&cfg.dir)?;
+    // The whole build and the keys after it, from here.
+    let until = std::time::Instant::now() + hosts::BUDGET;
+    let past = || std::time::Instant::now() >= until;
     let named = remember(&cfg.named, named_now)?;
     let mut s = load(&cfg.dir).unwrap_or_default();
     // What the files hold before this build reads them.
@@ -334,9 +349,14 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
         &cfg.home,
         &named,
         &cfg.own_keys,
-        hosts::DEADLINE,
-        &cfg.test_lab_loopback_ports,
-        (jail, &cfg.control),
+        &hosts::Within {
+            jail,
+            control: &cfg.control,
+            stage: &cfg.dir.join("read"),
+            per_run: hosts::DEADLINE,
+            until,
+            test_lab_ports: &cfg.test_lab_loopback_ports,
+        },
     );
     // A list that permits nothing for a reason is built again at the next line.
     let mut complete = list.problem.is_none();
@@ -359,7 +379,11 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
     let mut now: Vec<(&hosts::Key, String)> = Vec::new();
     for k in &list.keys {
         let name = k.public.file_name().unwrap_or_default().to_owned();
-        let text = fs::read(&k.public).map_err(|e| format!("{}: {e}", k.public.display()))?;
+        // A public half that is not a plain file of at most 1 MiB: that key is left out.
+        let Ok(text) = hosts::read_file(&k.public) else {
+            complete = false;
+            continue;
+        };
         put(&jail.join(&name), &text)?;
         pubs.push(name);
         match key_text(&String::from_utf8_lossy(&text)) {
@@ -379,7 +403,13 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
     let mut old = std::mem::take(&mut s.keys);
     let mut out: Vec<String> = Vec::new();
     let mut keys = BTreeMap::new();
+    let mut late = false;
     for (k, key) in now {
+        // Past the budget a key is not looked at: left out, as if gone from the list.
+        if past() {
+            late = true;
+            break;
+        }
         let loaded = match old.remove(&k.private) {
             Some(o) if o.key == key => o.loaded,
             Some(o) => {
@@ -428,7 +458,10 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
     let kh = jail.join("known_hosts");
     let mut wiped = false;
     for (private, r) in &mut keys {
-        if !r.passphrase && r.loaded != r.hosts {
+        if !r.passphrase && r.loaded != r.hosts && past() {
+            late = true;
+        }
+        if !r.passphrase && r.loaded != r.hosts && !late {
             r.loaded.clear();
             if agent::add(&b, private, &r.hosts, &kh, None).is_ok() {
                 r.loaded = r.hosts.clone();
@@ -447,10 +480,20 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
             r.loaded.clear();
         }
     }
+    // Too long: no half-done state is kept; every key out, nothing permitted, read again at the
+    // next line.
+    let mut problem = list.problem;
+    if late {
+        let _ = agent::remove_all(&b);
+        keys.clear();
+        complete = false;
+        problem = Some(hosts::TOO_LONG.to_owned());
+        put(&jail.join("known_hosts"), b"")?;
+    }
 
     s.keys = keys;
     s.skipped = list.skipped;
-    s.problem = list.problem;
+    s.problem = problem;
     s.read = list.read;
     s.read.push(cfg.named.clone());
     // Stamped only when the files this build read are as they were before it read them: an
@@ -554,7 +597,9 @@ pub fn unlock(cfg: &SshCfg, key: &Path, pass: &SecretValue, askpass: &Path) -> R
         .filter(|r| r.passphrase && !r.hosts.is_empty())
         .ok_or_else(|| format!("{}: not a locked key of Clio's agent", key.display()))?;
     // The file must still hold the key the list was built with.
-    let now = fs::read_to_string(&r.public).ok();
+    let now = hosts::read_file(&r.public)
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
     if now.as_deref().and_then(key_text).as_ref() != Some(&r.key) {
         return Err(format!(
             "{}: changed since Clio's agent listed it; run the line again",
@@ -588,10 +633,9 @@ pub fn reload(
     let kh = jail_dir(&cfg.dir).join("known_hosts");
     let mut lines = Vec::new();
     for (k, r) in &mut s.keys {
-        r.key = fs::read_to_string(&r.public)
+        r.key = hosts::read_file(&r.public)
             .ok()
-            .as_deref()
-            .and_then(key_text)
+            .and_then(|b| key_text(&String::from_utf8_lossy(&b)))
             .unwrap_or_default();
         r.loaded.clear();
         let name = k.file_name().unwrap_or_default().to_string_lossy();

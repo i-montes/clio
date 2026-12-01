@@ -11,7 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clio_node::{HostJail, HostJob, find_in_trusted};
 
@@ -19,6 +19,56 @@ use crate::walls::is_self;
 
 /// Why nothing is permitted when the person's config cannot be read in a jail.
 pub const NO_JAIL: &str = "Clio reads the person's ssh config only in a jail of its own, and that jail cannot run here, so Clio's ssh agent permits no host";
+/// Why nothing is permitted when reading the person's files took longer than `BUDGET`.
+pub const TOO_LONG: &str = "reading the person's ssh files took longer than 15 s, so Clio's ssh agent permits no host until they are read again";
+
+/// The most one file of the person's ssh files may hold: a larger one is refused, not read.
+pub(crate) const MAX_FILE: u64 = 1 << 20;
+/// The most the config and every file it includes may hold together.
+const MAX_CONFIG: u64 = 4 << 20;
+/// The most names looked at in one build (they go to one jail's command line).
+const MAX_CANDIDATES: usize = 1000;
+/// How long a whole refresh may take, from its lock. A key program already running when it ends
+/// may take 10 s more (`agent::KEY_DEADLINE`), and taking every key out 10 s: 35 s in all, under
+/// the 40 s a line waits for that lock (`agent::LOCK_PATIENCE`).
+pub(crate) const BUDGET: Duration = Duration::from_secs(15);
+
+/// A file of the person's, read as a file and nothing else: opened without blocking (a FIFO
+/// returns at once), checked on the opened descriptor to be a regular file (not a FIFO, a device
+/// a link leads to, a socket or a folder), and refused when it holds more than `MAX_FILE`.
+pub(crate) fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)?;
+    let m = f.metadata()?;
+    let refuse = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_owned());
+    if !m.is_file() {
+        return Err(refuse("not a regular file"));
+    }
+    let mut b = Vec::new();
+    f.take(MAX_FILE + 1).read_to_end(&mut b)?;
+    if b.len() as u64 > MAX_FILE {
+        return Err(refuse("larger than 1 MiB"));
+    }
+    Ok(b)
+}
+
+/// What a build may use, and until when.
+pub(crate) struct Within<'a> {
+    /// The launcher the person's config is read under, Clio's folders hidden there.
+    pub(crate) jail: &'a HostJail,
+    pub(crate) control: &'a [PathBuf],
+    /// A folder of Clio's own: what that jail sees of `~/.ssh` is copied into it.
+    pub(crate) stage: &'a Path,
+    /// The longest one program may take, and the end of the whole build.
+    pub(crate) per_run: Duration,
+    pub(crate) until: Instant,
+    /// The SSH lab's own throwaway servers on `127.0.0.1` (only `SshCfg::test_lab_loopback_ports`
+    /// gives any): they pass the by-name check for this machine, every other check still runs.
+    pub(crate) test_lab_ports: &'a [u16],
+}
 
 pub const FORGES: [&str; 4] = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
 /// The only keywords the jail's config may hold.
@@ -144,28 +194,27 @@ struct Host {
 /// `named` is oldest first; only its 200 most recent names are looked at. A host whose `ssh -G`
 /// or `ssh-keygen -F` takes longer than 10 s is left out.
 /// `ssh -G` on the person's config runs under `jail` (`Reader`), `control` (Clio's own folders)
-/// hidden there.
+/// hidden there and `stage` (Clio's own folder) holding its copy of `~/.ssh`; at most `BUDGET`.
 pub fn build(
     home: &Path,
     named: &[String],
     own_keys: &Path,
     jail: &HostJail,
     control: &[PathBuf],
+    stage: &Path,
 ) -> List {
-    build_within(home, named, own_keys, DEADLINE, &[], (jail, control))
+    let w = Within {
+        jail,
+        control,
+        stage,
+        per_run: DEADLINE,
+        until: Instant::now() + BUDGET,
+        test_lab_ports: &[],
+    };
+    build_within(home, named, own_keys, &w)
 }
 
-/// `build`, with `test_lab_ports`: the SSH lab's own throwaway servers, which listen on
-/// `127.0.0.1` at these ports, pass the by-name check for this machine (every other check still
-/// runs). Only `SshCfg::test_lab_loopback_ports` gives it any; product code gives none.
-pub(crate) fn build_within(
-    home: &Path,
-    named: &[String],
-    own_keys: &Path,
-    limit: Duration,
-    test_lab_ports: &[u16],
-    (jail, control): (&HostJail, &[PathBuf]),
-) -> List {
+pub(crate) fn build_within(home: &Path, named: &[String], own_keys: &Path, w: &Within) -> List {
     let dir = home.join(".ssh");
     let config = dir.join("config");
     let files = [dir.join("known_hosts"), dir.join("known_hosts2")];
@@ -178,7 +227,8 @@ pub(crate) fn build_within(
     ];
 
     let mut candidates = BTreeSet::new();
-    config_names(&config, home, 0, &mut read, &mut candidates);
+    let mut got = Got::default();
+    config_names(&config, home, 0, &mut read, &mut candidates, &mut got);
     candidates.extend(FORGES.iter().map(|s| (*s).to_owned()));
     candidates.extend(
         named[named.len().saturating_sub(MAX_NAMED)..]
@@ -186,6 +236,9 @@ pub(crate) fn build_within(
             .cloned(),
     );
     candidates.retain(|c| valid_candidate(c));
+    // shortcut: past MAX_CANDIDATES the names sorted last are not looked at; a person with more
+    // hosts than that would need a larger jail command line (or several).
+    let candidates: Vec<String> = candidates.into_iter().take(MAX_CANDIDATES).collect();
 
     let (Some(ssh), Some(keygen)) = (find_in_trusted("ssh"), find_in_trusted("ssh-keygen")) else {
         return List {
@@ -195,9 +248,14 @@ pub(crate) fn build_within(
     };
 
     // Lines carrying a key the person revoked, or one of this machine's own, are never copied.
+    // A known_hosts file that is not a plain file of at most 1 MiB is not used.
+    let known: Vec<(PathBuf, Vec<u8>)> = files
+        .iter()
+        .filter_map(|f| read_file(f).ok().map(|b| (f.clone(), b)))
+        .collect();
     let mut banned = BTreeSet::new();
-    for f in &files {
-        let text = std::fs::read_to_string(f).unwrap_or_default();
+    for (_, b) in &known {
+        let text = String::from_utf8_lossy(b);
         // ssh reads a marker after leading blanks too.
         for l in text
             .lines()
@@ -239,8 +297,11 @@ pub(crate) fn build_within(
     own.sort();
     for p in own {
         read.push(p.clone());
-        let key = match std::fs::read_to_string(&p) {
-            Ok(text) => text.split_whitespace().nth(1).map(str::to_owned),
+        let key = match read_file(&p) {
+            Ok(b) => String::from_utf8_lossy(&b)
+                .split_whitespace()
+                .nth(1)
+                .map(str::to_owned),
             Err(e) => return refuse(read, format!("{}: {e}", p.display())),
         };
         match key {
@@ -249,22 +310,64 @@ pub(crate) fn build_within(
         };
     }
 
-    let cfg = if config.is_file() {
+    // What the config's jail sees of `~/.ssh`, and the copies ssh-keygen reads.
+    let staged = match stage(w.stage, &dir, &got, &known) {
+        Ok(s) => s,
+        Err(e) => {
+            return List {
+                read,
+                problem: Some(format!("{NO_JAIL} ({e})")),
+                ..List::default()
+            };
+        }
+    };
+    let cfg = if got.texts.iter().any(|(p, _)| *p == config) {
         config.as_path()
     } else {
         Path::new("/dev/null")
     };
-    let found = |lookup: &str| known_lines(&keygen, &files, lookup, &banned, limit);
-    let reader = Reader::new(jail, home, control);
-    let mut kept: Vec<Host> = candidates
+    // Every name's `ssh -G` on the person's config, in one jail.
+    let runs: Vec<(&str, &str, Option<&str>)> = candidates
         .iter()
-        .filter_map(|c| resolve(&reader, &ssh, cfg, c, &found, limit, test_lab_ports))
+        .filter_map(|c| {
+            let (name, port) = split_port(c);
+            (!is_self(name)).then_some((c.as_str(), name, port))
+        })
         .collect();
-    // A run the jail could not start read nothing: never a list built without it.
-    if let Some(e) = reader.failed.into_inner() {
+    let reader = Reader::new(w, home, &got.refused);
+    let given = match reader.batch(&ssh, cfg, &runs) {
+        Ok(g) => g,
+        Err(problem) => {
+            return List {
+                read,
+                problem: Some(problem),
+                ..List::default()
+            };
+        }
+    };
+    let late = std::cell::Cell::new(false);
+    let left = || {
+        let rest = w.until.saturating_duration_since(Instant::now());
+        late.set(late.get() || rest.is_zero());
+        (!rest.is_zero()).then(|| rest.min(w.per_run))
+    };
+    let found = |lookup: &str| {
+        left().map_or_else(Vec::new, |limit| {
+            known_lines(&keygen, &staged, lookup, &banned, limit)
+        })
+    };
+    let mut kept: Vec<Host> = Vec::new();
+    for c in &candidates {
+        let Some(p) = given.get(c.as_str()) else {
+            continue;
+        };
+        let Some(limit) = left() else { break };
+        kept.extend(resolve(p, &ssh, home, c, &found, limit, w.test_lab_ports));
+    }
+    if late.get() {
         return List {
             read,
-            problem: Some(format!("{NO_JAIL} ({e})")),
+            problem: Some(TOO_LONG.to_owned()),
             ..List::default()
         };
     }
@@ -352,26 +455,30 @@ fn public(private: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// `cand` as the person's own `ssh` would reach it, if their `known_hosts` answers for it and
-/// every value the jail's block needs is plain; otherwise `None` (the host is left out).
+/// `name` and its port of a `[name]:port` candidate.
+fn split_port(cand: &str) -> (&str, Option<&str>) {
+    match cand.strip_prefix('[').and_then(|r| r.split_once("]:")) {
+        Some((n, p)) => (n, Some(p)),
+        None => (cand, None),
+    }
+}
+
+/// `cand` as the person's own `ssh` would reach it (`p`: what the config's jail said of it), if
+/// their `known_hosts` answers for it and every value the jail's block needs is plain; otherwise
+/// `None` (the host is left out).
 fn resolve(
-    reader: &Reader,
+    p: &[(String, String)],
     ssh: &Path,
-    cfg: &Path,
+    home: &Path,
     cand: &str,
     found: &dyn Fn(&str) -> Vec<String>,
     limit: Duration,
     test_lab_ports: &[u16],
 ) -> Option<Host> {
-    let (name, port) = match cand.strip_prefix('[').and_then(|r| r.split_once("]:")) {
-        Some((n, p)) => (n, Some(p)),
-        None => (cand, None),
-    };
+    let (name, port) = split_port(cand);
     if is_self(name) {
         return None;
     }
-    let home = reader.home.as_path();
-    let p = reader.ssh_g(ssh, cfg, name, port, limit)?;
     // What ssh resolves the name to (lowercase, numbers made plain: `0x7f000001` is
     // `127.0.0.1`), with a port or without.
     let this_machine = |hostname: &str, port: &str| {
@@ -381,9 +488,9 @@ fn resolve(
                 .is_ok_and(|p| test_lab_ports.contains(&p));
         is_self(hostname) && !lab
     };
-    let ids = identities(&p, home)?;
+    let ids = identities(p, home)?;
     if port.is_some() {
-        if this_machine(one(&p, "hostname")?, one(&p, "port")?) {
+        if this_machine(one(p, "hostname")?, one(p, "port")?) {
             return None;
         }
         // A lookup of its own: ssh's port option, with no block of the jail's.
@@ -398,14 +505,14 @@ fn resolve(
             ids,
         });
     }
-    if one(&p, "proxycommand").is_some_and(|v| v != "none") {
+    if one(p, "proxycommand").is_some_and(|v| v != "none") {
         return None;
     }
-    let (hostname, port) = (one(&p, "hostname")?, one(&p, "port")?);
+    let (hostname, port) = (one(p, "hostname")?, one(p, "port")?);
     if !plain(hostname) || !valid_port(port) || this_machine(hostname, port) {
         return None;
     }
-    let lookup = match one(&p, "hostkeyalias") {
+    let lookup = match one(p, "hostkeyalias") {
         Some(alias) => alias.to_owned(),
         None if port == "22" => hostname.to_owned(),
         None => format!("[{hostname}]:{port}"),
@@ -423,7 +530,7 @@ fn resolve(
     let d = ssh_g(ssh, name, None, limit)?;
     let mut block = Vec::new();
     for (k, word) in WRITTEN {
-        match one(&p, k) {
+        match one(p, k) {
             Some(v) if one(&d, k) != Some(v) => {
                 if !valid_value(k, v) {
                     return None;
@@ -433,7 +540,7 @@ fn resolve(
             _ => {}
         }
     }
-    let jumps = one(&p, "proxyjump")
+    let jumps = one(p, "proxyjump")
         .map(|v| v.split(',').map(str::to_owned).collect())
         .unwrap_or_default();
     Some(Host {
@@ -441,7 +548,7 @@ fn resolve(
         lookup,
         lines,
         block,
-        own_ids: all(&p, "identityfile") != all(&d, "identityfile"),
+        own_ids: all(p, "identityfile") != all(&d, "identityfile"),
         jumps,
         ids,
     })
@@ -468,119 +575,241 @@ fn identities(g: &[(String, String)], home: &Path) -> Option<Vec<PathBuf>> {
     Some(ids)
 }
 
-/// Where `ssh -G` reads the person's config: the launcher's read-only job (a review's): the
-/// machine read-only, a private `/tmp` and `/dev`, `/run` hidden, no new privileges, no network,
-/// no Unix socket under bwrap; Clio's folders (`control`), every credential row of the walls but
-/// `~/.ssh`, the system's ssh drop-ins under bwrap (`walls::UNMAPPED`), the passwd home's `.ssh`
-/// when it is not this home's, and every private key file of `~/.ssh` hidden. What a `Match exec`
-/// there can still learn is what the config itself needs: `~/.ssh` without its private keys, and
-/// the rest of the readable machine.
+/// Where `ssh -G` reads the person's config: ONE launcher job per build (a review's shape): the
+/// machine read-only, a private `/tmp` and `/dev`, `/run` hidden, no new privileges, no network
+/// (and under bwrap no Unix socket: a seccomp filter; under systemd a socket outside `/run` and
+/// `/tmp` can still be opened); Clio's folders (`control`), every credential row of the walls but
+/// `~/.ssh`, and under bwrap the system's ssh drop-ins (`walls::UNMAPPED`) hidden. `~/.ssh` (the
+/// home's, and the passwd home's when it is another) is Clio's copy (`stage`): the config, the
+/// files it includes from inside `~/.ssh`, `known_hosts{,2}` and the `*.pub` files that hold a
+/// public key, nothing else. An included file elsewhere that `read_file` refused shows empty.
 struct Reader<'a> {
-    jail: &'a HostJail,
+    w: &'a Within<'a>,
     home: PathBuf,
     masks: Vec<PathBuf>,
-    /// Why a run could not start in the jail: the build then permits nothing.
-    failed: std::cell::RefCell<Option<String>>,
+    binds: Vec<(PathBuf, PathBuf)>,
 }
 
 impl<'a> Reader<'a> {
-    fn new(jail: &'a HostJail, home: &Path, control: &[PathBuf]) -> Self {
-        let mut masks = control.to_vec();
+    fn new(w: &'a Within<'a>, home: &Path, refused: &[PathBuf]) -> Self {
+        let mut masks = w.control.to_vec();
         masks.extend(crate::walls::closed(home, &["ssh"], &[]).0);
         masks.extend(crate::walls::unmapped(
-            Some(jail.launcher()),
+            Some(w.jail.launcher()),
             crate::walls::UNMAPPED,
         ));
-        let own = home.join(".ssh");
-        masks.extend(
-            super::jail_ssh_dir().filter(|d| d.canonicalize().ok() != own.canonicalize().ok()),
+        let mut dests = vec![home.join(".ssh")];
+        dests.extend(super::jail_ssh_dir());
+        dests.dedup_by(|a, b| a.canonicalize().ok() == b.canonicalize().ok());
+        masks.extend(dests.iter().cloned());
+        let mut binds: Vec<(PathBuf, PathBuf)> = dests
+            .into_iter()
+            .map(|d| (w.stage.join("ssh"), d))
+            .collect();
+        // A refused file the config includes from elsewhere reads empty (a FIFO would hang ssh,
+        // `/dev/null` would be refused as nobody's); a folder ssh passes over by itself.
+        binds.extend(
+            refused
+                .iter()
+                .filter(|p| !p.starts_with("/tmp") && !p.is_dir())
+                .map(|p| (w.stage.join("empty"), p.clone())),
         );
-        masks.extend(private_keys(&own));
         Self {
-            jail,
+            w,
             home: home.to_owned(),
             masks,
-            failed: std::cell::RefCell::new(None),
+            binds,
         }
     }
 
-    /// `ssh -G -F cfg [-p port] -- name` in the jail; its standard output when it ended well
-    /// within `limit` (the launcher kills its own process group, and stops its unit, past it).
-    fn ssh_g(
+    /// `ssh -G -F cfg [-p port] -- name` for each of `runs` (`(candidate, name, port)`) in one
+    /// jail, each cut at `per_run` (`timeout -s KILL`), the whole at `until`; the parsed output of
+    /// each candidate whose run ended well. `Err`: the problem that permits nothing (no jail, too
+    /// long, too much output).
+    fn batch(
         &self,
         ssh: &Path,
         cfg: &Path,
-        name: &str,
-        port: Option<&str>,
-        limit: Duration,
-    ) -> Option<Vec<(String, String)>> {
+        runs: &[(&str, &str, Option<&str>)],
+    ) -> Result<BTreeMap<String, Vec<(String, String)>>, String> {
         let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-        let mut line = format!(
-            "exec {} -G -F {}",
-            q(&ssh.to_string_lossy()),
-            q(&cfg.to_string_lossy())
-        );
-        if let Some(p) = port {
-            line.push_str(&format!(" -p {}", q(p)));
+        let cut = find_in_trusted("timeout").map_or_else(String::new, |t| {
+            format!(
+                "{} -s KILL {} ",
+                q(&t.to_string_lossy()),
+                self.w.per_run.as_secs().max(1)
+            )
+        });
+        let (ssh, cfg) = (q(&ssh.to_string_lossy()), q(&cfg.to_string_lossy()));
+        let mut script = String::new();
+        for (i, (_, name, port)) in runs.iter().enumerate() {
+            let p = port.map_or_else(String::new, |p| format!(" -p {}", q(p)));
+            script.push_str(&format!(
+                "echo '@@clio {i}'; {cut}{ssh} -G -F {cfg}{p} -- {}; echo \"@@end {i} $?\"\n",
+                q(name)
+            ));
         }
-        line.push_str(&format!(" -- {}", q(name)));
+        let rest = self.w.until.saturating_duration_since(Instant::now());
+        if rest.is_zero() {
+            return Err(TOO_LONG.to_owned());
+        }
         let job = HostJob {
-            command: line,
+            command: script,
             cwd: self.home.clone(),
             home: self.home.clone(),
             network: false,
-            timeout: Some(limit),
-            max_output: 1 << 20,
+            timeout: Some(rest),
+            max_output: 8 << 20,
             masks: self.masks.clone(),
             read_only: true,
             sockets: false,
             shows: vec![],
             login: false,
             env: vec![],
-            binds: vec![],
+            binds: self.binds.clone(),
         };
-        match self.jail.run(&job) {
-            Err(e) => {
-                self.failed.borrow_mut().get_or_insert(e);
-                None
-            }
-            Ok(o) => (o.success() && !o.truncated).then(|| parse_g(o.stdout.as_bytes())),
+        let o = self
+            .w
+            .jail
+            .run(&job)
+            .map_err(|e| format!("{NO_JAIL} ({e})"))?;
+        if o.timed_out {
+            return Err(TOO_LONG.to_owned());
         }
+        if o.truncated || o.flooded || !o.success() {
+            return Err(format!(
+                "{NO_JAIL} (the jail that reads the config did not end well: {})",
+                o.stderr.lines().last().unwrap_or("").trim()
+            ));
+        }
+        // Between our own markers: OpenSSH sends an exec's output to /dev/null, and every line
+        // `ssh -G` prints starts with a keyword, never with `@`.
+        let mut out = BTreeMap::new();
+        let (mut at, mut lines): (Option<usize>, Vec<&str>) = (None, Vec::new());
+        for l in o.stdout.lines() {
+            if let Some(i) = l.strip_prefix("@@clio ").and_then(|n| n.parse().ok()) {
+                (at, lines) = (Some(i), Vec::new());
+            } else if let Some((i, rc)) = l.strip_prefix("@@end ").and_then(|r| r.split_once(' ')) {
+                if at.is_some_and(|a| a.to_string() == i) && rc == "0" {
+                    let cand = runs[at.unwrap_or(0)].0.to_owned();
+                    out.insert(cand, parse_g(lines.join("\n").as_bytes()));
+                }
+                at = None;
+            } else if at.is_some() {
+                lines.push(l);
+            }
+        }
+        Ok(out)
     }
 }
 
-/// The private key files of `dir` (two levels down at most): a file with a `<file>.pub` beside
-/// it, or one whose first line says it is a private key. `ssh -G` reads none of them.
-fn private_keys(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut todo = vec![(dir.to_path_buf(), 0)];
-    while let Some((d, depth)) = todo.pop() {
-        for e in std::fs::read_dir(&d)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .take(1000)
+/// Clio's copy of what the config's jail may see of `dir` (`~/.ssh`), in `stage/ssh`, made anew:
+/// the config and the files it includes from inside `dir` (as `config_names` read them, never a
+/// path through `..`), `known_hosts{,2}` (`known`), and each `*.pub` of `dir` that holds only
+/// public keys; and `stage/empty`. Every file 0600. The paths of the known_hosts copies.
+fn stage(
+    stage: &Path,
+    dir: &Path,
+    got: &Got,
+    known: &[(PathBuf, Vec<u8>)],
+) -> Result<Vec<PathBuf>, String> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let e = |p: &Path, x: std::io::Error| format!("{}: {x}", p.display());
+    match std::fs::remove_dir_all(stage) {
+        Err(x) if x.kind() != std::io::ErrorKind::NotFound => return Err(e(stage, x)),
+        _ => {}
+    }
+    let mk = |d: &Path| {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(d)
+            .map_err(|x| e(d, x))
+    };
+    let put = |rel: &Path, bytes: &[u8]| -> Result<PathBuf, String> {
+        let to = stage.join("ssh").join(rel);
+        if let Some(parent) = to.parent() {
+            mk(parent)?;
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&to)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
+            .map_err(|x| e(&to, x))?;
+        Ok(to)
+    };
+    mk(&stage.join("ssh"))?;
+    let plain = |rel: &Path| {
+        rel.components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    };
+    let mut done: BTreeSet<PathBuf> = BTreeSet::new();
+    for (p, bytes) in &got.texts {
+        if let Ok(rel) = p.strip_prefix(dir)
+            && plain(rel)
+            && done.insert(rel.to_owned())
         {
-            let p = e.path();
-            match std::fs::metadata(&p) {
-                Ok(m) if m.is_dir() && depth < 2 => todo.push((p, depth + 1)),
-                Ok(m) if m.is_file() && p.extension().is_none_or(|x| x != "pub") => {
-                    let mut head = [0u8; 64];
-                    let n = std::fs::File::open(&p)
-                        .and_then(|mut f| f.read(&mut head))
-                        .unwrap_or(0);
-                    let head = String::from_utf8_lossy(&head[..n]);
-                    let key = (head.starts_with("-----BEGIN ") && head.contains("PRIVATE KEY"))
-                        || head.starts_with("PuTTY-User-Key-File");
-                    if key || public(&p).is_file() {
-                        out.push(p);
-                    }
-                }
-                _ => {}
-            }
+            put(rel, bytes)?;
         }
     }
-    out
+    let mut copies = Vec::new();
+    for (p, bytes) in known {
+        if let Ok(rel) = p.strip_prefix(dir)
+            && done.insert(rel.to_owned())
+        {
+            copies.push(put(rel, bytes)?);
+        }
+    }
+    for entry in std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(1000)
+    {
+        let name = entry.file_name();
+        let rel = Path::new(&name);
+        if rel.extension().is_some_and(|x| x == "pub")
+            && !done.contains(rel)
+            && let Ok(bytes) = read_file(&entry.path())
+            && public_only(&bytes)
+        {
+            put(rel, &bytes)?;
+        }
+    }
+    let empty = stage.join("empty");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&empty)
+        .map_err(|x| e(&empty, x))?;
+    Ok(copies)
+}
+
+/// Every line of `b` that is not blank is `<key type> <base64> [comment]`: a public key file.
+fn public_only(b: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(b);
+    let mut any = false;
+    for l in text.lines().filter(|l| !l.trim().is_empty()) {
+        let mut w = l.split_whitespace();
+        let (Some(kind), Some(blob)) = (w.next(), w.next()) else {
+            return false;
+        };
+        let kind_ok = ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-"]
+            .iter()
+            .any(|k| kind.starts_with(k));
+        let blob_ok = blob.len() >= 16
+            && blob
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='));
+        if !kind_ok || !blob_ok {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 fn parse_g(out: &[u8]) -> Vec<(String, String)> {
@@ -691,21 +920,44 @@ fn run(c: &mut clio_core::child::Command, limit: Duration) -> Option<Vec<u8>> {
     }
 }
 
+/// What `config_names` read: each file's bytes (in reading order), the files it refused (not a
+/// regular file, too large, past `MAX_CONFIG`), and how much it read.
+#[derive(Default)]
+struct Got {
+    texts: Vec<(PathBuf, Vec<u8>)>,
+    refused: Vec<PathBuf>,
+    total: u64,
+}
+
 /// The `Host` and `HostName` names of the person's config and of the files it includes (a path,
-/// or every file of `<dir>/*`), as candidates.
+/// or every file of `<dir>/<pattern>` with `*` and `?` in the last part only), as candidates.
+/// Each file through `read_file`; an included file it refuses is not read (and reads empty in the
+/// config's jail).
 fn config_names(
     path: &Path,
     home: &Path,
     depth: usize,
     read: &mut Vec<PathBuf>,
     out: &mut BTreeSet<String>,
+    got: &mut Got,
 ) {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
+    let bytes = match read_file(path) {
+        Ok(b) if got.total + b.len() as u64 <= MAX_CONFIG => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        _ => {
+            got.refused.push(path.to_owned());
+            if depth > 0 {
+                read.push(path.to_owned());
+            }
+            return;
+        }
     };
+    got.total += bytes.len() as u64;
     if depth > 0 {
         read.push(path.to_owned());
     }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    got.texts.push((path.to_owned(), bytes));
     for line in text.lines() {
         let line = line.trim();
         let mut it = line.splitn(2, |c: char| c.is_whitespace() || c == '=');
@@ -724,7 +976,7 @@ fn config_names(
                     read.extend(folder.filter(|f| !read.contains(f)));
                     for p in files {
                         if !read.contains(&p) {
-                            config_names(&p, home, depth + 1, read, out);
+                            config_names(&p, home, depth + 1, read, out, got);
                         }
                     }
                 }
@@ -734,8 +986,10 @@ fn config_names(
     }
 }
 
-/// An `Include` argument's files: a path, or every file of `<dir>/*` (and that folder, whose new
-/// files are a change); any other pattern is not followed.
+/// An `Include` argument's files: a path, or the entries of `<dir>` its last part matches (`*`
+/// and `?`; a name starting with `.` only when the pattern does, as ssh's glob), with that folder
+/// (whose new entries are a change). A pattern elsewhere in the path is not followed: what it
+/// would include is absent from the config's jail too, so its hosts are left out.
 fn included(arg: &str, home: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
     let path = match arg.strip_prefix("~/") {
         Some(rest) => home.join(rest),
@@ -745,22 +999,42 @@ fn included(arg: &str, home: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
     if !glob(arg) {
         return (None, vec![path]);
     }
-    let (Some(parent), Some("*")) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+    let (Some(parent), Some(pattern)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
     else {
         return (None, Vec::new());
     };
-    if glob(&parent.to_string_lossy()) {
+    if glob(&parent.to_string_lossy()) || pattern.contains('[') {
         return (None, Vec::new());
     }
     let mut files: Vec<PathBuf> = std::fs::read_dir(parent)
         .into_iter()
         .flatten()
         .flatten()
+        .take(1000)
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            (pattern.starts_with('.') || !name.starts_with('.')) && matches(pattern, &name)
+        })
         .map(|e| e.path())
-        .filter(|p| p.is_file())
         .collect();
     files.sort();
     (Some(parent.to_owned()), files)
+}
+
+/// `name` against a pattern of `*` (any run) and `?` (one character).
+fn matches(pattern: &str, name: &str) -> bool {
+    match pattern.chars().next() {
+        None => name.is_empty(),
+        Some('*') => (0..=name.len())
+            .filter(|i| name.is_char_boundary(*i))
+            .any(|i| matches(&pattern[1..], &name[i..])),
+        Some(c) => {
+            let mut n = name.chars();
+            n.next().is_some_and(|x| c == '?' || c == x)
+                && matches(&pattern[c.len_utf8()..], n.as_str())
+        }
+    }
 }
 
 /// `<passwd home>/.ssh`, from `ssh -G -F /dev/null -- localhost`'s `userknownhostsfile`.
@@ -853,9 +1127,21 @@ mod tests {
             self.dir.path().join("own")
         }
 
+        /// Clio's own folder for the config jail's copy of `~/.ssh`.
+        fn stage(&self) -> PathBuf {
+            self.dir.path().join("stage")
+        }
+
         fn build(&self, named: &[&str]) -> List {
             let named: Vec<String> = named.iter().map(|s| (*s).to_owned()).collect();
-            build(&self.home, &named, &self.own(), &self.jail, &[])
+            build(
+                &self.home,
+                &named,
+                &self.own(),
+                &self.jail,
+                &[],
+                &self.stage(),
+            )
         }
     }
 
@@ -1239,14 +1525,16 @@ mod tests {
         let named = vec!["slow.example".to_owned()];
         // Past the deadline the run is killed and the host left out; without one, the sleep
         // ends, the match holds and the host is permitted.
-        let list = build_within(
-            &f.home,
-            &named,
-            &f.own(),
-            Duration::from_secs(1),
-            &[],
-            (&f.jail, &[]),
-        );
+        let stage = f.stage();
+        let w = Within {
+            jail: &f.jail,
+            control: &[],
+            stage: &stage,
+            per_run: Duration::from_secs(1),
+            until: Instant::now() + BUDGET,
+            test_lab_ports: &[],
+        };
+        let list = build_within(&f.home, &named, &f.own(), &w);
         assert!(list.hosts.is_empty(), "{list:?}");
     }
 
@@ -1272,10 +1560,20 @@ mod tests {
              Host l5\n  HostName 127.0.0.1\n  Port 2201\n  HostKeyAlias localhost\n",
         );
         let named = vec!["[127.0.0.1]:2201".to_owned(), "localhost".to_owned()];
-        let lab =
-            |own: &[u16]| build_within(&f.home, &named, &f.own(), DEADLINE, own, (&f.jail, &[]));
+        let lab = |own: &[u16]| {
+            let stage = f.stage();
+            let w = Within {
+                jail: &f.jail,
+                control: &[],
+                stage: &stage,
+                per_run: DEADLINE,
+                until: Instant::now() + BUDGET,
+                test_lab_ports: own,
+            };
+            build_within(&f.home, &named, &f.own(), &w)
+        };
         assert!(
-            build(&f.home, &named, &f.own(), &f.jail, &[])
+            build(&f.home, &named, &f.own(), &f.jail, &[], &f.stage())
                 .hosts
                 .is_empty()
         );
@@ -1391,7 +1689,7 @@ mod tests {
             "known_hosts",
             &format!("h049.example {k1}\nh050.example {k1}\nh249.example {k1}\n"),
         );
-        let list = build(&f.home, &named, &f.own(), &f.jail, &[]);
+        let list = build(&f.home, &named, &f.own(), &f.jail, &[], &f.stage());
         assert_eq!(list.hosts, ["h050.example", "h249.example"]);
     }
 
@@ -1438,38 +1736,66 @@ mod tests {
     }
 
     // S-75: the jail the person's config is read in hides Clio's folders, every credential row
-    // but `~/.ssh`, the private keys inside `~/.ssh` (by a `.pub` beside them or by their first
-    // line), the passwd home's `.ssh` when it is another, and under bwrap the system's ssh
-    // drop-ins; the config, its known_hosts and the public halves stay readable. The launcher is
-    // told: the machine read-only, no network, `/run` hidden, a `/tmp` of its own.
+    // but `~/.ssh` and under bwrap the system's ssh drop-ins; its `~/.ssh` (the home's and the
+    // passwd home's) is Clio's copy holding only the config, what it includes from there,
+    // known_hosts and the `*.pub` files that hold public keys: no private key in any form, none
+    // deep down, none named like a public key. The launcher is told: the machine read-only, no
+    // network, `/run` hidden, a `/tmp` of its own, the copy bound over each `.ssh`.
     #[test]
-    fn the_config_is_read_in_a_jail_that_hides_keys_and_clio() {
+    fn the_config_is_read_in_a_jail_that_sees_a_copy_of_ssh_without_keys() {
         let Some(f) = fx() else { return };
         f.key_at(&f.ssh().join("id_x"));
         f.write("raw", "-----BEGIN OPENSSH PRIVATE KEY-----\nxx\n");
-        f.write("config", "Host a\n  HostName a.example\n");
+        f.write("rfc", "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nxx\n");
+        f.write("blank", "\n-----BEGIN RSA PRIVATE KEY-----\nxx\n");
+        f.write("a/b/c/deep", "-----BEGIN RSA PRIVATE KEY-----\n");
+        f.write("fake.pub", "-----BEGIN OPENSSH PRIVATE KEY-----\nxx\n");
+        f.write("conf.d/x.conf", "Host b\n  HostName b.example\n");
+        f.write(
+            "config",
+            "Include conf.d/*.conf\nHost a\n  HostName a.example\n",
+        );
         f.write("known_hosts", "a.example ssh-ed25519 AAAA\n");
-        f.write("conf.d/deep_key", "-----BEGIN RSA PRIVATE KEY-----\n");
         fs::create_dir_all(f.home.join(".aws")).unwrap();
         let control = f.dir.path().join("clio-data");
         fs::create_dir_all(&control).unwrap();
-        let r = Reader::new(&f.jail, &f.home, std::slice::from_ref(&control));
+        let list = f.build(&[]);
+        assert!(list.problem.is_none(), "{list:?}");
+        let copy = f.stage().join("ssh");
+        let mut seen: Vec<String> = Vec::new();
+        let mut todo = vec![copy.clone()];
+        while let Some(d) = todo.pop() {
+            for e in fs::read_dir(&d).unwrap().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    todo.push(e.path());
+                } else {
+                    seen.push(e.path().strip_prefix(&copy).unwrap().display().to_string());
+                }
+            }
+        }
+        seen.sort();
+        assert_eq!(seen, ["conf.d/x.conf", "config", "id_x.pub", "known_hosts"]);
+        let stage = f.stage();
+        let w = Within {
+            jail: &f.jail,
+            control: std::slice::from_ref(&control),
+            stage: &stage,
+            per_run: DEADLINE,
+            until: Instant::now() + BUDGET,
+            test_lab_ports: &[],
+        };
+        let r = Reader::new(&w, &f.home, &[]);
         let has = |p: &Path| r.masks.iter().any(|m| m == p);
-        for p in [
-            control.clone(),
-            f.home.join(".aws"),
-            f.ssh().join("id_x"),
-            f.ssh().join("raw"),
-            f.ssh().join("conf.d/deep_key"),
-        ] {
+        for p in [control.clone(), f.home.join(".aws"), f.ssh()] {
             assert!(has(&p), "{} not hidden: {:?}", p.display(), r.masks);
         }
-        for p in ["config", "known_hosts", "id_x.pub", "conf.d"] {
-            assert!(!has(&f.ssh().join(p)), "{p} hidden");
-        }
-        assert!(!has(&f.ssh()));
+        assert!(r.binds.contains(&(copy.clone(), f.ssh())), "{:?}", r.binds);
         if let Some(d) = crate::ssh::jail_ssh_dir() {
-            assert!(has(&d), "the passwd home's .ssh is readable");
+            assert!(
+                has(&d) && r.binds.contains(&(copy.clone(), d)),
+                "{:?}",
+                r.binds
+            );
         }
         if let Ok(d) = Path::new("/etc/ssh/ssh_config.d").canonicalize() {
             assert!(has(&d), "{:?}", r.masks);
@@ -1487,7 +1813,7 @@ mod tests {
             shows: vec![],
             login: false,
             env: vec![],
-            binds: vec![],
+            binds: r.binds.clone(),
         };
         let (_, a) = f.jail.args(&job).unwrap();
         let pair = |x: &str, y: &str| a.windows(2).any(|w| w[0] == x && w[1] == y);
@@ -1495,5 +1821,67 @@ mod tests {
         assert!(a.iter().any(|x| x == "--unshare-net"), "{a:?}");
         assert!(pair("--tmpfs", "/run") && pair("--tmpfs", "/tmp"), "{a:?}");
         assert!(!a.iter().any(|x| x == "--bind"), "{a:?}");
+        let copy = copy.canonicalize().unwrap().to_string_lossy().into_owned();
+        let ssh = f
+            .ssh()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            a.windows(3).any(|w| w == ["--ro-bind", &copy, &ssh]),
+            "{a:?}"
+        );
+    }
+
+    /// `f` run apart, failing instead of hanging when it does not return within `secs`.
+    fn within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(Duration::from_secs(secs))
+            .expect("did not return in time")
+    }
+
+    // S-75: a file of the person's ssh files is read as a plain file and nothing else, whatever a
+    // command put in its place: a FIFO (no writer), a link to `/dev/zero`, a folder or more than
+    // 1 MiB is refused at once; a plain file, or a link to one, is read.
+    #[test]
+    fn a_file_that_is_not_a_plain_small_file_is_refused_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let p = |n: &str| d.path().join(n);
+        let made = clio_core::child::command(find_in_trusted("mkfifo").unwrap())
+            .arg(p("fifo"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        std::os::unix::fs::symlink("/dev/zero", p("zero")).unwrap();
+        fs::create_dir(p("dir")).unwrap();
+        fs::write(p("big"), vec![b'#'; (MAX_FILE + 1) as usize]).unwrap();
+        fs::write(p("ok"), "Host a\n").unwrap();
+        std::os::unix::fs::symlink(p("ok"), p("link")).unwrap();
+        for n in ["fifo", "zero", "dir", "big"] {
+            let path = p(n);
+            assert!(within(20, move || read_file(&path)).is_err(), "{n}");
+        }
+        for n in ["ok", "link"] {
+            assert_eq!(read_file(&p(n)).unwrap(), b"Host a\n", "{n}");
+        }
+    }
+
+    #[test]
+    fn an_include_pattern_matches_as_ssh_globs_it() {
+        for (pat, name, want) in [
+            ("*", "a", true),
+            ("*.conf", "x.conf", true),
+            ("*.conf", "x.conf.bak", false),
+            ("h?st", "host", true),
+            ("h?st", "hst", false),
+            ("a*b*c", "aXbYc", true),
+            ("", "", true),
+        ] {
+            assert_eq!(matches(pat, name), want, "{pat} {name}");
+        }
     }
 }
