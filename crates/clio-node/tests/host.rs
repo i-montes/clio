@@ -313,6 +313,39 @@ fn a_mask_or_folder_that_cannot_be_honoured_is_refused() {
     assert!(h.args(&j).is_err());
 }
 
+// A read-only job's `/tmp` is its own: a mask under the host's `/tmp` (an agent's socket in
+// `/tmp/ssh-…`) is left out there, where it names nothing and systemd would fail the unit over
+// it; elsewhere, and in a job that shares `/tmp`, it stays. Built only, in both launchers.
+#[test]
+fn a_mask_under_tmp_is_left_out_where_the_job_has_a_tmp_of_its_own() {
+    let Some(out) = outside_tmp() else { return };
+    let tmp = tempfile::Builder::new()
+        .prefix("ssh-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let sock = tmp.path().canonicalize().unwrap().join("agent.1");
+    let kept = out.path().canonicalize().unwrap().join("kept");
+    for f in [&sock, &kept] {
+        std::fs::write(f, "").unwrap();
+    }
+    for l in [Launcher::Bwrap, Launcher::Systemd] {
+        let Some(h) = with(l) else { continue };
+        for read_only in [false, true] {
+            let mut j = job(out.path(), "true");
+            j.masks = vec![sock.clone(), kept.clone()];
+            j.read_only = read_only;
+            let (_, a) = h.args(&j).unwrap();
+            let has = |p: &Path| a.iter().any(|x| x.contains(p.to_string_lossy().as_ref()));
+            assert!(has(&kept), "{l:?}: {a:?}");
+            assert_eq!(
+                has(&sock),
+                !read_only,
+                "{l:?}, read-only {read_only}: {a:?}"
+            );
+        }
+    }
+}
+
 /// `Bwrap` if it really runs here (it needs unprivileged user namespaces).
 fn bwrap() -> Option<HostJail> {
     let h = with(Launcher::Bwrap)?;
