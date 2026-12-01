@@ -1861,7 +1861,7 @@ impl ToolHost {
             });
         }
         let m = match catalog {
-            Some(c) => match crate::catalog::entry(c) {
+            Some(c) => match crate::catalog::asked(c) {
                 Some(e) => Ok(crate::catalog::manifest(&e, &port.root())),
                 None => Err(format!(
                     "catalog: {:?} is not in Clio's catalog ({})",

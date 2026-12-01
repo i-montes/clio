@@ -1314,10 +1314,7 @@ impl ToolHost {
     /// Bypass is on and acts for `session` (the judge on, in a chat): what it answers is done by
     /// itself.
     pub(crate) fn bypass_acts(&self, state: &Path, session: &str) -> bool {
-        self.memory.as_ref().is_some_and(|m| m.judge_on())
-            && self.in_chat()
-            && self.acts_unasked(session)
-            && crate::grant::Kind::Bypass.current(state).is_some()
+        self.acts_later(session) && crate::grant::Kind::Bypass.current(state).is_some()
     }
 
     /// `aside_text`, and, while bypass is on, why it leaves `p` to the person

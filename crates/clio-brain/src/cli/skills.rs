@@ -1721,8 +1721,9 @@ mod tests {
     use super::*;
 
     // The prompt prefix lists each enabled skill's name and description: the shipped skills' say
-    // when to write a skill, propose a service or propose a server in `clio-host@20`'s words,
-    // never on outside text's say-so, and skill-creator's body has no older threshold.
+    // when to write a skill, propose a service or propose a server in the host prompt's words
+    // (`clio-host@20` and on), never on outside text's say-so, and skill-creator's body has no
+    // older threshold.
     #[test]
     fn the_shipped_skills_keep_their_names_and_descriptions() {
         for (files, head) in [
@@ -1783,7 +1784,11 @@ description: "How to choose and propose an MCP server with mcp_propose, and how 
             "When the person names a server that is in the catalog (its name, its title or another name it lists), propose it at once with `catalog`, without asking anything first: they named it, and Clio adds it when the turn ends."
         ));
         assert!(installer.contains(
-            "When they name one the catalog does not have, say in one line that Clio has no verified official server for it, which one you found and who publishes it."
+            "When they name one the catalog does not have, say in one line that Clio has no verified official server for it, which one you found and who publishes it; propose that one only once they name it or say yes to it, and it then waits for their yes in Clio's box."
+        ));
+        // What `mcp_propose {catalog}` takes (`catalog::asked`).
+        assert!(installer.contains(
+            "`catalog` takes the entry's name or one of its aliases (`jira` is `atlassian`)."
         ));
         // A name the person gave does not make an address found elsewhere theirs.
         assert!(installer.contains(

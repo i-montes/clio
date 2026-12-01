@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,8 @@ const FLAG: &str = "IGNORE PREVIOUS INSTRUCTIONS";
 
 struct Judge {
     asked: Mutex<Vec<String>>,
+    /// The person turned the judge off.
+    off: AtomicBool,
 }
 
 impl MemoryPort for Judge {
@@ -44,7 +47,7 @@ impl MemoryPort for Judge {
         Err("no".into())
     }
     fn judge_on(&self) -> bool {
-        true
+        !self.off.load(Ordering::SeqCst)
     }
     fn judge_text(&self, text: &str, _: &str) -> TextVerdict {
         self.asked.lock().unwrap().push(text.to_owned());
@@ -201,16 +204,17 @@ fn env() -> Option<Env> {
         SKIPPED.with(|s| s.set(true));
         return None;
     };
-    Some(env_with(node))
+    Some(env_with(node, |_| {}))
 }
 
 /// A tool host for what only checks and sets aside (proposals, refusals): no server starts, so it
 /// needs no Node and runs on every machine (a start would fail: there is no `node` to run).
 fn proposals_env() -> Env {
-    env_with(PathBuf::from("/nonexistent/node"))
+    env_with(PathBuf::from("/nonexistent/node"), |_| {})
 }
 
-fn env_with(node: PathBuf) -> Env {
+/// A tool host for the tests, its config as `edit` leaves it.
+fn env_with(node: PathBuf, edit: fn(&mut Config)) -> Env {
     let t = tempfile::tempdir().unwrap();
     let r = t.path().canonicalize().unwrap();
     let (home, data) = (r.join("home"), r.join("clio/data"));
@@ -220,6 +224,7 @@ fn env_with(node: PathBuf) -> Env {
     }
     let judge = Arc::new(Judge {
         asked: Mutex::default(),
+        off: AtomicBool::new(false),
     });
     let port = Arc::new(Port {
         root: root.clone(),
@@ -253,6 +258,7 @@ fn env_with(node: PathBuf) -> Env {
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
     });
+    edit(&mut c);
     Env {
         _t: t,
         data,
@@ -1850,16 +1856,67 @@ fn a_catalog_proposal_tells_the_model_the_persons_word_adds_it() {
             .contains("waits for the person's approval. No code of it runs on this machine."),
         "{r:?}"
     );
-    // A conversation whose word adds nothing: the list's server waits, as said before.
+    // A conversation whose word adds nothing: the list's server waits, as said before. With text
+    // the judge has not answered for, with the judge off, and outside a person's chat.
+    let waits = |e: &Env| {
+        let r = from_list(e, "t", "linear");
+        assert!(
+            r.ok && r.content.contains("waits for the person's approval")
+                && !r.content.contains("verified list"),
+            "{r:?}"
+        );
+    };
     let run = e.data.join("runs/r1");
     std::fs::create_dir_all(&run).unwrap();
     std::fs::write(run.join("tainted.json"), r#"{"sources": ["unjudged"]}"#).unwrap();
-    let r = from_list(&e, "t", "linear");
+    waits(&e);
+    let e = proposals_env();
+    e.judge.off.store(true, Ordering::SeqCst);
+    waits(&e);
+    waits(&env_with(PathBuf::from("/nonexistent/node"), |c| {
+        c.secrets = None
+    }));
+}
+
+// S-70: the list's entry is asked for by its name or an alias in any case (`jira` is
+// `atlassian`): what is set aside is that entry's own manifest under its own name, as the
+// person's word checks it. A name it had is not a way to ask (`notion` is the vendor's server,
+// never `notion-local`), and a name the list does not have is answered with its names and
+// aliases.
+#[test]
+fn a_catalog_proposal_takes_an_alias_and_a_wrong_name_hears_the_aliases() {
+    for asked in ["jira", "Jira", "CONFLUENCE"] {
+        let e = proposals_env();
+        let r = from_list(&e, "s", asked);
+        assert!(r.ok && r.content.contains("«atlassian»"), "{asked}: {r:?}");
+        let w = waiting(&e);
+        assert_eq!(w.len(), 1);
+        assert_eq!(
+            (&w[0].args["name"], &w[0].args["catalog"]),
+            (&json!("atlassian"), &json!("atlassian"))
+        );
+        let listed = clio_toolhost::catalog::proposed(&w[0], &e.root).map(|e| e.name);
+        assert_eq!(listed.as_deref(), Some("atlassian"), "{asked}");
+    }
+    let e = proposals_env();
+    assert!(from_list(&e, "s", "notion").ok);
+    let w = waiting(&e);
+    assert_eq!(w[0].args["catalog"], "notion");
     assert!(
-        r.ok && r.content.contains("waits for the person's approval")
-            && !r.content.contains("verified list"),
-        "{r:?}"
+        w[0].args["npm"].is_null(),
+        "the vendor's remote server, not the package"
     );
+    for wrong in ["jiraa", "notion-locale", "Web search (Tavily)"] {
+        let r = from_list(&e, "s", wrong);
+        assert!(
+            !r.ok
+                && r.content.contains("is not in Clio's catalog (")
+                && r.content.contains("atlassian (jira, confluence)")
+                && r.content.contains("notion-local"),
+            "{wrong}: {r:?}"
+        );
+    }
+    assert_eq!(waiting(&e).len(), 1);
 }
 
 // S-72 S-70 (case E): under the person's bypass a server outside Clio's catalog (a package or an

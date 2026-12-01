@@ -187,6 +187,23 @@ pub fn entry(name: &str) -> Option<Entry> {
     catalog().servers.into_iter().find(|e| e.name == name)
 }
 
+/// The entry of `c` that `mcp_propose {catalog}` takes for `name`: the one named so, else the
+/// one that lists it as an alias, in any case (`jira` is `atlassian`). Never by a title, nor by a
+/// name it had (`was`): `notion` is the vendor's server, not `notion-local`.
+pub fn asked_in(c: &Catalog, name: &str) -> Option<Entry> {
+    let low = name.to_lowercase();
+    let s = &c.servers;
+    s.iter()
+        .find(|e| e.name == name)
+        .or_else(|| s.iter().find(|e| e.aliases.contains(&low)))
+        .cloned()
+}
+
+/// The shipped catalog's entry asked for as `name` (`asked_in`).
+pub fn asked(name: &str) -> Option<Entry> {
+    asked_in(&catalog(), name)
+}
+
 /// The entries whose name, or a name they had (`was`), is `name`.
 pub fn under(name: &str) -> Vec<Entry> {
     catalog()
@@ -266,12 +283,15 @@ pub fn check_entry(e: &Entry) -> Result<(), String> {
     }
 }
 
-/// The catalog's names, for a message.
+/// The catalog's names, each with its aliases (`atlassian (jira, confluence)`), for a message.
 pub fn names() -> String {
     catalog()
         .servers
         .iter()
-        .map(|e| e.name.as_str())
+        .map(|e| match e.aliases.as_slice() {
+            [] => e.name.clone(),
+            a => format!("{} ({})", e.name, a.join(", ")),
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -891,6 +911,21 @@ mod tests {
             long(e);
             e.was = vec!["keys2".into()];
         })));
+    }
+
+    // S-70: `mcp_propose {catalog}` takes an entry's name, or an alias in any case; never a title
+    // nor a name the entry had (`was`).
+    #[test]
+    fn a_proposal_asks_for_an_entry_by_its_name_or_an_alias_only() {
+        let c = test_catalog();
+        let name = |n: &str| asked_in(&c, n).map(|e| e.name);
+        for (asked, is) in [("notes", "notes"), ("notas", "notes"), ("NoTaS", "notes")] {
+            assert_eq!(name(asked).as_deref(), Some(is), "{asked}");
+        }
+        assert_eq!(name("pkg").as_deref(), Some("pkg"));
+        for not in ["old", "Notes", "Llaves", "A package", "Notes (x)", ""] {
+            assert_eq!(name(not), None, "{not}");
+        }
     }
 
     // S-70: the shipped list's remote entries are the vendors' own servers that Clio signs in to
