@@ -118,10 +118,10 @@ when all of these hold:
 - the item is a catalog entry, remote or package, so *what* is installed is Clio's and fixed;
 - the entry's name, its title or one of its aliases appears as a whole word, ignoring case and
   accents, in **the person's own message of this turn**: the text typed in the box that started
-  the turn, or typed while it ran (typed just as it ends: it counts for that turn and for the
-  person's next message). A turn Clio starts by herself (a continuation after a cap, the turn
-  after an approval) has none, not even what is typed while it runs, and neither does a
-  subagent;
+  the turn, or typed while it ran (typed just as it ends: it counts for that turn, and for the
+  person's next message unless a turn Clio starts by herself comes between). A turn Clio starts
+  by herself (a continuation after a cap, the turn after an approval) has none, not even what is
+  typed while it runs, and neither does a subagent;
 - the judge is on, the conversation is not marked suspect, and it has nothing the judge has not
   read yet.
 

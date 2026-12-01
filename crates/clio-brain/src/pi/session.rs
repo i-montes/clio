@@ -77,8 +77,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@20";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@20.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@21";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@21.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -691,7 +691,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 31\n"));
-        assert!(HOST_PROMPT.starts_with("version: 20\n"));
+        assert!(HOST_PROMPT.starts_with("version: 21\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1353,6 +1353,31 @@ mod tests {
         prompt[from..from + len].to_owned()
     }
 
+    // S-70: `clio-host@21` is `@20` with only its MCP servers section changed: a server the person
+    // named is proposed at once, and bypass adds one of Clio's catalog, never another one.
+    #[test]
+    fn the_new_host_prompt_only_changes_its_mcp_servers_section() {
+        let (was, new) = (file("clio-host@20.md"), file("clio-host@21.md"));
+        assert!(new.starts_with("version: 21\n"));
+        let cut = |t: &str| {
+            let from = t.find("\nMCP servers\n").unwrap();
+            let to = t.find("\n\nSubagents\n").unwrap();
+            assert!(from < to);
+            (
+                format!("{}{}", &t[t.find('\n').unwrap()..from], &t[to..]),
+                t[from..to].to_owned(),
+            )
+        };
+        let ((w, _), (n, section)) = (cut(&was), cut(&new));
+        assert_eq!(n, w);
+        for said in [
+            "at once, without asking anything first",
+            "never another one",
+        ] {
+            assert!(section.contains(said), "{said}");
+        }
+    }
+
     // `clio-agent@31` (a folder's copy) takes `@20`'s opening and its brevity, finishing, asking
     // and closed-way lines, keeps its own lines on tests, and its tool lines say what the guard
     // says; nothing else changed.
@@ -1477,7 +1502,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@20", "clio-agent@31")
+            ("clio-host@21", "clio-agent@31")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

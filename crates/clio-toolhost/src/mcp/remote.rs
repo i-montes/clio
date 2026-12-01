@@ -580,7 +580,7 @@ pub fn not_as_listed(name: &str) -> String {
 }
 
 /// What a remote server's sign-in or key never is the model's.
-const NEVER_YOU: &str = "never you: never ask for, see or pass on an address, a code, a token or a key, nor tell them to run a command for it";
+pub(crate) const NEVER_YOU: &str = "never you: never ask for, see or pass on an address, a code, a token or a key, nor tell them to run a command for it";
 
 /// What the model is told of remote proposal `id` (`later`: the person's bypass answers it when
 /// the turn ends): nothing of the server's runs on the machine, and Clio opens its key's box or

@@ -920,14 +920,7 @@ impl HostSide {
         let d = &self.dirs;
         let said = self.said();
         // Exactly the entry it is marked as: never a look-alike, nor one found under a name it had.
-        let listed = || {
-            let e = catalog::entry(p.args["catalog"].as_str()?)?;
-            let (_, _, manifest, _) = clio_toolhost::pending::mcp_of(p)?;
-            let m: clio_toolhost::mcp::Manifest = serde_json::from_str(manifest).ok()?;
-            let root = crate::cli::mcp_servers::root(d);
-            let of = catalog::of(&m, &root)?;
-            (catalog::manifest(&of, &root) == catalog::manifest(&e, &root)).then_some(e)
-        };
+        let listed = || catalog::proposed(p, &crate::cli::mcp_servers::root(d));
         self.rounds
             && p.class == clio_toolhost::ask::Class::Mcp
             && p.tool == "mcp_propose"

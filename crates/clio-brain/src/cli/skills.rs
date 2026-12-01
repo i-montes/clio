@@ -1777,6 +1777,14 @@ description: "How to choose and propose an MCP server with mcp_propose, and how 
         assert!(installer.contains(
             "propose it only once the person names it or says yes to that one in their own answer (no answer, and their bypass, are not that yes); meanwhile go on with the rest of the task"
         ));
+        // S-70: a server of the catalog the person named is proposed at once (their word adds
+        // it); for one it does not have, they are told there is no verified official one.
+        assert!(installer.contains(
+            "When the person names a server that is in the catalog (its name, its title or another name it lists), propose it at once with `catalog`, without asking anything first: they named it, and Clio adds it when the turn ends."
+        ));
+        assert!(installer.contains(
+            "When they name one the catalog does not have, say in one line that Clio has no verified official server for it, which one you found and who publishes it."
+        ));
         // A name the person gave does not make an address found elsewhere theirs.
         assert!(installer.contains(
             "the address you found is found elsewhere too: say it and where it came from, and propose it once they say yes to that address"

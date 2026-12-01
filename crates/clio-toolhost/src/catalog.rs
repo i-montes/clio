@@ -380,6 +380,17 @@ pub fn of(m: &Manifest, root: &Path) -> Option<Entry> {
     of_in(&catalog(), m, root)
 }
 
+/// The entry pending proposal `p` is exactly, under the name it is marked with (`catalog`), its
+/// whole manifest compared: never a look-alike, nor one found under a name it had. What the
+/// person's word may add, and what `mcp_propose` tells the model so.
+pub fn proposed(p: &crate::pending::Pending, root: &Path) -> Option<Entry> {
+    let e = entry(p.args["catalog"].as_str()?)?;
+    let (_, _, m, _) = crate::pending::mcp_of(p)?;
+    let m: Manifest = serde_json::from_str(m).ok()?;
+    let of = of(&m, root)?;
+    (manifest(&of, root) == manifest(&e, root)).then_some(e)
+}
+
 /// The entry of `c` that installed server `m` belongs to, named as installed: the one it is
 /// (`of_in`), else the package entry under its name or a name it had with its package (an
 /// install behind the catalog's version). What `clio mcp add <its name>` updates.

@@ -526,11 +526,11 @@ elif scenario == "word":
         send(fd, b"y")
         out["armed"] = wait_screen(fd, "other key", 10)
         send(fd, ENTER)
-        # The approved server's own key, asked in its box: declined.
-        if wait_screen(fd, "Clio asks you to store the secret", 15):
+        # The approved server's own key, asked in its box (it always comes): declined.
+        out["declined"] = wait_screen(fd, "Clio asks you to store the secret", 60)
+        if out["declined"]:
             time.sleep(1.5)  # the box hears its first key after a quiet second
             send(fd, ESC)
-            out["declined"] = True
         # Its note can wrap behind the next box: its first words.
         out["approvals_turn"] = wait_screen(fd, "turn started", 30) and wait_screen(
             fd, cfg["approve"], 60

@@ -1794,6 +1794,74 @@ fn mcp_propose_says_what_bypass_will_do() {
     );
 }
 
+// S-70: with bypass off, the answer for exactly an entry of Clio's verified list says what the
+// chat does with it: added when the turn ends if the person named it in their own message, else
+// it waits in Clio's box; its sign-in or key is Clio's to open, and nothing is to be said added
+// until the model is told. Any other proposal keeps its words, and so does a conversation where
+// the person's word cannot add anything (here: one with text the judge has not answered for).
+#[test]
+fn a_catalog_proposal_tells_the_model_the_persons_word_adds_it() {
+    let e = proposals_env();
+    let told = |id: &str, name: &str, source: &str| {
+        format!(
+            "set aside {id}: «{name}» ({source}) is in Clio's verified list. If the person named it in their own message of this turn and has not said no to it in this chat, Clio adds it by herself when this turn ends; else it waits for their yes in Clio's box (a permission window never adds it). If it needs a sign-in or a key, Clio opens it on the person's screen herself (never you: never ask for, see or pass on an address, a code, a token or a key, nor tell them to run a command for it). You are told what came of it later (an add in a turn Clio starts by herself; then mcp_tools shows it): until then never say it was added. Do not propose it again meanwhile; go on with the rest."
+        )
+    };
+    let id_of = |r: &Response| {
+        r.content
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .trim_end_matches(':')
+            .to_owned()
+    };
+    let tavily = clio_toolhost::catalog::entry("tavily").unwrap();
+    *e.port.integrity.lock().unwrap() = tavily.integrity.clone();
+    let r = from_list(&e, "s", "tavily");
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        r.content,
+        told(&id_of(&r), "tavily", "tavily-mcp@0.2.22"),
+        "the version the catalog pins"
+    );
+    let notion = clio_toolhost::catalog::entry("notion").unwrap();
+    let r = from_list(&e, "s", "notion");
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        r.content,
+        told(&id_of(&r), "notion", &notion.remote.unwrap().url)
+    );
+    // Not the list's: today's words.
+    let r = call(&e, "s", "c", "mcp_propose", propose_args());
+    assert!(
+        r.content
+            .contains("waits for the person's approval. Nothing was downloaded."),
+        "{r:?}"
+    );
+    let r = call(
+        &e,
+        "s",
+        "c",
+        "mcp_propose",
+        remote_args("open", "https://open.example.com/mcp"),
+    );
+    assert!(
+        r.content
+            .contains("waits for the person's approval. No code of it runs on this machine."),
+        "{r:?}"
+    );
+    // A conversation whose word adds nothing: the list's server waits, as said before.
+    let run = e.data.join("runs/r1");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("tainted.json"), r#"{"sources": ["unjudged"]}"#).unwrap();
+    let r = from_list(&e, "t", "linear");
+    assert!(
+        r.ok && r.content.contains("waits for the person's approval")
+            && !r.content.contains("verified list"),
+        "{r:?}"
+    );
+}
+
 // S-72 S-70 (case E): under the person's bypass a server outside Clio's catalog (a package or an
 // address the model found) is not added by itself: it waits for the person, and the model is
 // told why in bypass's fixed words. A catalog server is still added when the turn ends.

@@ -1230,8 +1230,8 @@ fn word_chat(test: &str, script: &Value, extra: Value) -> (Value, bool) {
 // message the person typed, or typed while its turn ran, it is added on their word and its key's
 // box asks; named only in an earlier message (typed or typed while that turn ran), with the
 // proposal in a turn Clio starts by herself after the person approved a server outside the list
-// whose outcome names it too (outside text), or in the person's next message, or not named at all, the proposal's box asks and nothing
-// is added.
+// whose outcome names it too (outside text), or in the person's next message, or not named at
+// all, the proposal's box asks and nothing is added.
 #[test]
 fn only_the_words_the_person_typed_in_the_turn_add_a_server() {
     if can_run("word", true).is_none() {
@@ -1300,6 +1300,7 @@ fn only_the_words_the_person_typed_in_the_turn_add_a_server() {
             ("then", "then"),
             ("approve", "write_box"),
             ("approve", "armed"),
+            ("approve", "declined"),
             ("approve", "approvals_turn"),
         ]
         .into_iter()

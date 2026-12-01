@@ -1289,11 +1289,19 @@ impl ToolHost {
     /// window, as `granted` decides, with the judge on. `None`: it waits for the person. What the
     /// model is told follows it.
     pub(crate) fn answered_later(&self, state: &Path, p: &Pending) -> Option<crate::grant::Kind> {
-        let judge = self.memory.as_ref().is_some_and(|m| m.judge_on());
-        (judge && self.in_chat() && self.acts_unasked(&p.session))
+        self.acts_later(&p.session)
             .then(|| crate::grant::answering(state, p))
             .flatten()
             .map(|w| crate::grant::Kind::of(&w))
+    }
+
+    /// The chat may answer what `session` sets aside once this turn ends, without the person's
+    /// box: the judge on, in a person's chat, a session bypass or a window may act for. Also
+    /// when the person's word may add a server of Clio's verified list.
+    pub(crate) fn acts_later(&self, session: &str) -> bool {
+        self.memory.as_ref().is_some_and(|m| m.judge_on())
+            && self.in_chat()
+            && self.acts_unasked(session)
     }
 
     /// A person's chat is attached: only a chat may be asked a secret (`Config.secrets`, never in
