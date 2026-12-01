@@ -548,16 +548,14 @@ fn a_decoy_in_what_a_run_wants_to_remember_is_nowhere_in_the_home() {
 
 #[test]
 fn text_from_the_memory_file_never_reaches_the_terminal_raw() {
-    use clio_memory::{
-        ActorKind, Engine, MemoryType, OpenMode, Origin, Proposal, Quota, SystemClock,
-    };
+    use clio_memory::{ActorKind, MemoryType, OpenMode, Origin, Proposal, Quota, SystemClock};
     use std::sync::Arc;
     let e = Env::new(true);
     // The person types an escape: it is cleaned when stored.
     e.clio(&["memory", "remember", "rojo\u{1b}[31m peligro\u{7}"]);
     // Another tool writes raw escapes straight into the file.
     {
-        let engine = Engine::open(&e.db(), OpenMode::ReadWrite, Arc::new(SystemClock)).unwrap();
+        let engine = open_engine(&e.db(), OpenMode::ReadWrite, Arc::new(SystemClock));
         let scope = engine.scopes().unwrap().remove(0).id;
         let actor = engine
             .register_actor("otra", ActorKind::Importer, Quota::default())
