@@ -1033,8 +1033,10 @@ fn what(e: &Ended, server: &str, memory_mb: u64) -> String {
         Ended::Busy(n) => format!("another call of «{server}» held it for the whole {n} s"),
         Ended::NoStart(w) | Ended::Refused(w) => format!("it did not start ({w})"),
         Ended::Exit(c) => match c.signal() {
+            // Per process (`prlimit`), the processor-time limit sends KILL and the memory limit
+            // makes an allocation fail; in a scope, the memory limit sends KILL.
             Some(9) => format!(
-                "its process was killed (signal KILL), not by Clio: its memory limit ({memory_mb} MB) ends a process this way"
+                "its process was killed (signal KILL), not by Clio: its processor-time limit or its memory limit ({memory_mb} MB) ends a process this way, and so does a kill from outside Clio"
             ),
             Some(24) => "its processor-time limit ended it (signal XCPU)".into(),
             Some(n) => format!("its process was killed (signal {n})"),
@@ -2455,14 +2457,14 @@ mod tests {
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, true),
-                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its memory limit (1024 MB) ends a process this way. The request was handed to Clio's bridge. {ran}"),
+                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its processor-time limit or its memory limit (1024 MB) ends a process this way, and so does a kill from outside Clio. The request was handed to Clio's bridge. {ran}"),
             ),
             (
                 Failure {
                     stages: true,
                     ..f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, true)
                 },
-                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its memory limit (1024 MB) ends a process this way. Clio's bridge had not sent the request. {not}"),
+                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its processor-time limit or its memory limit (1024 MB) ends a process this way, and so does a kill from outside Clio. Clio's bridge had not sent the request. {not}"),
             ),
             (
                 Failure {
