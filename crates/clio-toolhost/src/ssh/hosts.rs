@@ -112,6 +112,9 @@ pub struct List {
     /// Every file read, and the folders whose files were looked for (`~/.ssh`, an `Include`d
     /// `<dir>/*`, `own_keys`): for the stamp.
     pub read: Vec<PathBuf>,
+    /// Why nothing is permitted although the files may name hosts: a host key of this machine
+    /// could not be read, so its own sshd could not be kept out.
+    pub problem: Option<String>,
 }
 
 /// One candidate the person's `known_hosts` answers for.
@@ -189,22 +192,47 @@ pub(crate) fn build_within(
             banned.extend(l.split_whitespace().nth(3).map(str::to_owned));
         }
     }
-    let mut own: Vec<PathBuf> = std::fs::read_dir(own_keys)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("ssh_host_") && n.ends_with("_key.pub"))
-        })
-        .collect();
+    // The one thing that keeps this machine's own sshd out: a key of it that cannot be read
+    // permits nothing. No folder, or no host key in it (no sshd here), is no error.
+    let refuse = |read: Vec<PathBuf>, why: String| List {
+        read,
+        problem: Some(format!(
+            "this machine's own ssh host keys cannot be read, so Clio's ssh agent permits no \
+             host: {why}"
+        )),
+        ..List::default()
+    };
+    let mut own = Vec::new();
+    match std::fs::read_dir(own_keys) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return refuse(read, format!("{}: {e}", own_keys.display())),
+        Ok(entries) => {
+            for e in entries {
+                let p = match e {
+                    Ok(e) => e.path(),
+                    Err(e) => return refuse(read, format!("{}: {e}", own_keys.display())),
+                };
+                let host_key = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("ssh_host_") && n.ends_with("_key.pub"));
+                if host_key {
+                    own.push(p);
+                }
+            }
+        }
+    }
     own.sort();
     for p in own {
-        let text = std::fs::read_to_string(&p).unwrap_or_default();
-        banned.extend(text.split_whitespace().nth(1).map(str::to_owned));
-        read.push(p);
+        read.push(p.clone());
+        let key = match std::fs::read_to_string(&p) {
+            Ok(text) => text.split_whitespace().nth(1).map(str::to_owned),
+            Err(e) => return refuse(read, format!("{}: {e}", p.display())),
+        };
+        match key {
+            Some(k) => banned.insert(k),
+            None => return refuse(read, format!("{}: no key in it", p.display())),
+        };
     }
 
     let cfg = if config.is_file() {
@@ -320,8 +348,20 @@ fn resolve(
         return None;
     }
     let p = ssh_g(ssh, cfg, name, port, limit)?;
+    // What ssh resolves the name to (lowercase, numbers made plain: `0x7f000001` is
+    // `127.0.0.1`), with a port or without.
+    let this_machine = |hostname: &str, port: &str| {
+        let lab = hostname == "127.0.0.1"
+            && port
+                .parse::<u16>()
+                .is_ok_and(|p| test_lab_ports.contains(&p));
+        is_self(hostname) && !lab
+    };
     let ids = identities(&p, home)?;
     if port.is_some() {
+        if this_machine(one(&p, "hostname")?, one(&p, "port")?) {
+            return None;
+        }
         // A lookup of its own: ssh's port option, with no block of the jail's.
         let lines = found(cand);
         return (!lines.is_empty()).then(|| Host {
@@ -338,11 +378,7 @@ fn resolve(
         return None;
     }
     let (hostname, port) = (one(&p, "hostname")?, one(&p, "port")?);
-    let lab = hostname == "127.0.0.1"
-        && port
-            .parse::<u16>()
-            .is_ok_and(|p| test_lab_ports.contains(&p));
-    if !plain(hostname) || !valid_port(port) || (is_self(hostname) && !lab) {
+    if !plain(hostname) || !valid_port(port) || this_machine(hostname, port) {
         return None;
     }
     let lookup = match one(&p, "hostkeyalias") {
@@ -1083,6 +1119,98 @@ mod tests {
         )
         .unwrap();
         assert_eq!(lab(&[2201]).hosts, ["l4.example"]);
+    }
+
+    // S-75: a spelling of this machine that ssh resolves to it (another case, a trailing dot, a
+    // number) is this machine, with a port or without: ssh-keygen matches names without case.
+    #[test]
+    fn a_case_or_number_spelling_of_this_machine_is_never_permitted() {
+        let Some(f) = fx() else { return };
+        let (k1, k2) = (f.key("k1"), f.key("k2"));
+        let name = fs::read_to_string("/etc/hostname").unwrap_or_default();
+        let mut spellings: Vec<String> = [
+            "LOCALHOST",
+            "Localhost",
+            "LOCALHOST.",
+            "localhost.",
+            "IP6-LOCALHOST",
+            "2130706433",
+            "0x7f000001",
+            "0177.0.0.1",
+            "0",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if !name.trim().is_empty() {
+            spellings.push(name.trim().to_uppercase());
+            spellings.push(format!("{}.", name.trim()));
+        }
+        let mut kh = format!("a.example {k2}\n");
+        let mut named = vec!["a.example".to_owned()];
+        for s in &spellings {
+            for n in [s.clone(), format!("[{s}]:2222")] {
+                kh.push_str(&format!("{n} {k1}\n"));
+                named.push(n);
+            }
+        }
+        // The person's own lines, as ssh writes them for this machine.
+        kh.push_str(&format!("[localhost]:2222 {k1}\nlocalhost {k1}\n"));
+        f.write("known_hosts", &kh);
+        let list = f.build(&named.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(list.hosts, ["a.example"], "{list:?}");
+        assert_eq!(list.known_hosts, format!("a.example {k2}\n"));
+    }
+
+    // S-75: this machine's own host keys are the one thing keeping its sshd out, so a key of them
+    // that cannot be read permits nothing, and says why; no folder, or no key in it, is no error.
+    #[test]
+    fn this_machines_keys_that_cannot_be_read_permit_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(f) = fx() else { return };
+        let (k1, own) = (f.key("k1"), f.key("own"));
+        f.write("known_hosts", &format!("a.example {k1}\n"));
+        let named = ["a.example"];
+        // No folder (no sshd here), then a folder with no host key in it.
+        let list = f.build(&named);
+        assert_eq!(
+            (list.hosts.as_slice(), &list.problem),
+            (&["a.example".to_owned()][..], &None)
+        );
+        fs::create_dir_all(f.own()).unwrap();
+        fs::write(f.own().join("moduli"), "").unwrap();
+        let list = f.build(&named);
+        assert_eq!(
+            (list.hosts.as_slice(), &list.problem),
+            (&["a.example".to_owned()][..], &None)
+        );
+
+        let key = f.own().join("ssh_host_ed25519_key.pub");
+        fs::write(&key, format!("{own} root@here\n")).unwrap();
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&key).is_ok() {
+            eprintln!("SKIPPED (a file of mode 000 is readable here: running as root)");
+            return;
+        }
+        let list = f.build(&named);
+        assert!(
+            list.hosts.is_empty() && list.known_hosts.is_empty(),
+            "{list:?}"
+        );
+        let why = list.problem.unwrap();
+        assert!(why.contains(&key.display().to_string()), "{why}");
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(f.build(&named).problem.is_none());
+
+        // The folder itself cannot be listed.
+        fs::set_permissions(f.own(), fs::Permissions::from_mode(0o000)).unwrap();
+        let list = f.build(&named);
+        fs::set_permissions(f.own(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(list.hosts.is_empty(), "{list:?}");
+        assert!(
+            list.problem
+                .unwrap()
+                .contains(&f.own().display().to_string())
+        );
     }
 
     #[test]

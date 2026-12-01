@@ -301,9 +301,12 @@ pub(crate) fn is_self(host: &str) -> bool {
         Some((name, _)) => name,
         None => host.trim_start_matches('[').trim_end_matches(']'),
     };
-    // A trailing dot names the same host.
-    let host = host.strip_suffix('.').unwrap_or(host);
-    let name = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+    // A trailing dot names the same host, and a name is one whatever its case.
+    let host = host.strip_suffix('.').unwrap_or(host).to_lowercase();
+    let host = host.as_str();
+    let name = std::fs::read_to_string("/etc/hostname")
+        .unwrap_or_default()
+        .to_lowercase();
     host == "localhost"
         || host.ends_with(".localhost")
         || host == "localhost.localdomain"
@@ -1286,8 +1289,27 @@ mod tests {
             "[0.0.0.0]:22",
             "[localhost]",
             "[::1]",
+            // Names are names whatever their case: ssh and ssh-keygen read them so.
+            "[LOCALHOST]:2222",
+            "[Localhost]:2222",
+            "[LOCALHOST.]:22",
+            "LOCALHOST",
+            "LocalHost.",
+            "Foo.LocalHost",
+            "IP6-LOCALHOST",
         ] {
             assert!(is_self(h), "{h}");
+        }
+        let name = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+        let name = name.trim();
+        if !name.is_empty() {
+            for h in [
+                name.to_uppercase(),
+                format!("{}.", name.to_uppercase()),
+                format!("[{}]:22", name.to_uppercase()),
+            ] {
+                assert!(is_self(&h), "{h}");
+            }
         }
         for h in [
             "[a.example]:22",

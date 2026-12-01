@@ -491,7 +491,14 @@ fn person(lab: &Lab) -> SshCfg {
         own_keys: lab.root.join("etc-ssh"),
         serve: serve(&lab.dir),
         test_lab_loopback_ports: vec![lab.a, lab.b],
+        test_after_build: None,
     }
+}
+
+/// The agent refused: the client's own checks passed (it trusts both servers), no key signed.
+fn refused(said: &str) {
+    assert!(!said.contains("AUTH-OK"), "{said}");
+    assert!(said.contains("Permission denied (publickey)"), "{said}");
 }
 
 /// `ssh <host> echo AUTH-OK` as the lab's client, its only keys those of the agent behind `sock`.
@@ -580,6 +587,7 @@ fn refresh_loads_keys_without_a_passphrase_for_their_hosts() {
     let r = refresh(&cfg, &[]);
     assert_eq!(r.socket, agent::filter_socket(&lab.dir));
     assert_eq!(r.jail, lab.dir.join("jail"));
+    assert_eq!(r.mount, Some(lab.home.join(".ssh")));
     assert_eq!(r.start_ms, running(&lab).start_ms);
     let said = login(&lab, &r.socket, "permitted");
     assert!(said.contains("AUTH-OK"), "{said}");
@@ -600,7 +608,7 @@ fn a_passphrase_key_is_locked_until_unlocked() {
     lab.authorize('a', &[&public(&userpp)]);
     let r = refresh(&cfg, &[]);
     assert_eq!(r.locked, std::slice::from_ref(&userpp));
-    assert!(!login(&lab, &r.socket, "permitted").contains("AUTH-OK"));
+    refused(&login(&lab, &r.socket, "permitted"));
     unlock(&cfg, &userpp, lab.pass.expose()).unwrap();
     let r = refresh(&cfg, &[]);
     assert!(r.locked.is_empty(), "{:?}", r.locked);
@@ -618,7 +626,7 @@ fn a_host_accepted_later_reaches_a_plain_key_at_once_and_waits_for_a_passphrase_
     lab.authorize('b', &[&public(&plain)]);
     let r = refresh(&cfg, &[]);
     unlock(&cfg, &userpp, lab.pass.expose()).unwrap();
-    assert!(!login(&lab, &r.socket, "other").contains("AUTH-OK"));
+    refused(&login(&lab, &r.socket, "other"));
 
     let mut kh = std::fs::read_to_string(known_hosts(&lab)).unwrap();
     kh.push_str(&other_line(&lab));
@@ -791,6 +799,7 @@ fn no_ssh_folder_means_no_hosts_and_no_error() {
     std::fs::create_dir(&cfg.home).unwrap();
     let r = refresh(&cfg, &[]);
     assert_eq!(jail(&lab, "known_hosts"), "");
+    assert_eq!(r.mount, None);
     assert!(r.locked.is_empty() && r.waiting.is_empty(), "{r:?}");
     assert!(held(&running(&lab)).is_empty());
     assert!(ssh::status(&cfg).keys.is_empty());
@@ -838,10 +847,12 @@ fn status_names_each_key() {
     assert!(st.openssh >= Some(agent::MIN_OPENSSH));
 }
 
-// S-75: what product code builds never lets this machine through: `SshCfg::new` with the lab's
-// config (`HostName 127.0.0.1` and a `HostKeyAlias`) permits nothing.
+// S-75: what product code builds never lets a name of this machine through: `SshCfg::new` with
+// the lab's config (`HostName 127.0.0.1` and a `HostKeyAlias`) and loopback names permits
+// nothing. (The agent decides by host key, not address: the same server's key accepted under an
+// ordinary name would be signed for here too; the threat model says so.)
 #[test]
-fn the_product_config_permits_nothing_on_this_machine() {
+fn the_product_config_never_permits_a_name_of_this_machine() {
     let Some(lab) = lab() else { return };
     let state = lab.root.join("state");
     let made = SshCfg::new(lab.dir.clone(), &state, PathBuf::from(TOOLHOST)).unwrap();
@@ -862,7 +873,7 @@ fn the_product_config_permits_nothing_on_this_machine() {
     );
     assert_eq!(jail(&lab, "known_hosts"), "");
     assert!(held(&running(&lab)).is_empty());
-    assert!(!login(&lab, &r.socket, "permitted").contains("AUTH-OK"));
+    refused(&login(&lab, &r.socket, "permitted"));
 }
 
 // S-75: the lab's seam lets its own loopback ports through the by-name check only: a port it does
@@ -881,7 +892,7 @@ fn the_lab_seam_keeps_every_other_check() {
     let kh = jail(&lab, "known_hosts");
     assert_eq!(kh.lines().count(), 1, "{kh}");
     assert!(kh.starts_with("permitted.example "), "{kh}");
-    assert!(!login(&lab, &r.socket, "other").contains("AUTH-OK"));
+    refused(&login(&lab, &r.socket, "other"));
     assert!(login(&lab, &r.socket, "permitted").contains("AUTH-OK"));
     assert!(r.jail.join("id_ed25519.pub").is_file());
 
@@ -976,9 +987,142 @@ fn the_person_side_home_is_the_passwd_home() {
 fn passwd_home_seen_with_another_home() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = SshCfg::new(dir.path().join("ssh"), dir.path(), PathBuf::from(TOOLHOST)).unwrap();
+    // True with any HOME: the parent runs it with one that is not the passwd home.
     assert_eq!(Some(cfg.home.join(".ssh")), hosts::passwd_ssh_dir());
-    assert_ne!(
-        Some(cfg.home.as_os_str()),
-        std::env::var_os("HOME").as_deref()
-    );
+}
+
+// S-75: a key made again in place (same file, new key): within one refresh the old key is out of
+// the agent and the new one is in, so a host removed later cannot stay reachable with the old one.
+#[test]
+fn a_key_made_again_in_place_is_swapped_within_one_refresh() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    let plain = key(&lab, "id_ed25519");
+    let old = lab.root.join("old_id.pub");
+    std::fs::copy(public(&plain), &old).unwrap();
+    lab.authorize('a', &[&old]);
+    let r = refresh(&cfg, &[]);
+    assert!(login(&lab, &r.socket, "permitted").contains("AUTH-OK"));
+
+    std::fs::remove_file(&plain).unwrap();
+    std::fs::remove_file(public(&plain)).unwrap();
+    keygen(&plain, "");
+    let r = refresh(&cfg, &[]);
+    let agent_sock = running(&lab).agent;
+    assert!(!holds(&agent_sock, &old));
+    assert!(holds(&agent_sock, &public(&plain)));
+    refused(&login(&lab, &r.socket, "permitted"));
+    lab.authorize('a', &[&public(&plain)]);
+    assert!(login(&lab, &r.socket, "permitted").contains("AUTH-OK"));
+}
+
+/// Run by the next test's refresh after the build read the files and before the stamp is taken:
+/// the person removes `permitted.example` from their known_hosts in that moment.
+fn remove_permitted_now(cfg: &SshCfg) {
+    let kh = cfg.home.join(".ssh/known_hosts");
+    let text = std::fs::read_to_string(&kh).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.starts_with("permitted.example "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(kh, kept).unwrap();
+}
+
+// S-75: a host removed while a build runs is not stamped as seen: the next refresh builds again
+// and drops it.
+#[test]
+fn a_host_removed_while_a_build_runs_stops_at_the_next_refresh() {
+    let Some(lab) = lab() else { return };
+    let mut cfg = person(&lab);
+    lab.authorize('a', &[&public(&key(&lab, "id_ed25519"))]);
+    let kh = std::fs::read_to_string(known_hosts(&lab)).unwrap();
+    std::fs::write(known_hosts(&lab), format!("{kh}{}", other_line(&lab))).unwrap();
+    refresh(&cfg, &[]);
+    refresh(&cfg, &[]);
+    // A new name makes the next refresh build; the person's edit lands during that build.
+    cfg.test_after_build = Some(remove_permitted_now);
+    refresh(&cfg, &["x.example"]);
+    cfg.test_after_build = None;
+    let now = std::fs::read_to_string(known_hosts(&lab)).unwrap();
+    assert!(!now.contains("permitted.example"), "{now}");
+    let r = refresh(&cfg, &[]);
+    assert!(!jail(&lab, "known_hosts").contains("permitted.example"));
+    refused(&login(&lab, &r.socket, "permitted"));
+}
+
+// S-75: a host key of this machine that cannot be read permits nothing: refresh says why, the
+// agent holds nothing and the jail's copy is empty; readable again, all comes back.
+#[test]
+fn an_unreadable_host_key_of_this_machine_permits_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    lab.authorize('a', &[&public(&key(&lab, "id_ed25519"))]);
+    let own = cfg.own_keys.join("ssh_host_ed25519_key.pub");
+    std::fs::copy(lab.root.join("srv/host_b.pub"), &own).unwrap();
+    let r = refresh(&cfg, &[]);
+    assert!(login(&lab, &r.socket, "permitted").contains("AUTH-OK"));
+
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&own).is_ok() {
+        eprintln!("SKIPPED (a file of mode 000 is readable here: running as root)");
+        return;
+    }
+    let e = ssh::refresh(&cfg, &[]).unwrap_err();
+    assert!(e.contains(&own.display().to_string()), "{e}");
+    assert!(held(&running(&lab)).is_empty());
+    assert_eq!(jail(&lab, "known_hosts"), "");
+    refused(&login(&lab, &agent::filter_socket(&lab.dir), "permitted"));
+    // Said again at each next line with nothing changed (the second builds again, the third
+    // takes the saved state).
+    for _ in 0..2 {
+        assert_eq!(ssh::refresh(&cfg, &[]).unwrap_err(), e);
+    }
+
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let r = refresh(&cfg, &[]);
+    assert!(login(&lab, &r.socket, "permitted").contains("AUTH-OK"));
+}
+
+// S-75: only a key with a passphrase is ever `locked` (asked for): a plain key the agent does
+// not hold is not.
+#[test]
+fn only_a_passphrase_key_is_ever_locked() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    let userpp = key(&lab, "userpp");
+    refresh(&cfg, &[]);
+    refresh(&cfg, &[]);
+    // The plain key as if its add had failed; the stamp does not cover keys.json, so the next
+    // refresh (nothing else changed) reads it back as it is.
+    let file = lab.dir.join("keys.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let plain = key(&lab, "id_ed25519");
+    let rec = &mut state["keys"][plain.to_str().unwrap()];
+    assert!(rec.is_object(), "{state}");
+    rec["loaded"] = serde_json::json!([]);
+    std::fs::write(&file, serde_json::to_vec(&state).unwrap()).unwrap();
+    let r = refresh(&cfg, &[]);
+    assert_eq!(r.locked, std::slice::from_ref(&userpp));
+}
+
+// S-75: the box answers for the key that was listed: a key made again since then is not
+// unlocked with the old one's hosts; the next refresh lists it anew.
+#[test]
+fn an_unlock_of_a_key_made_again_since_it_was_listed_loads_nothing() {
+    let Some(lab) = lab() else { return };
+    let cfg = person(&lab);
+    let userpp = key(&lab, "userpp");
+    refresh(&cfg, &[]);
+    std::fs::remove_file(&userpp).unwrap();
+    std::fs::remove_file(public(&userpp)).unwrap();
+    keygen(&userpp, lab.pass.expose());
+    let e = unlock(&cfg, &userpp, lab.pass.expose()).unwrap_err();
+    assert!(e.contains("changed"), "{e}");
+    assert!(!holds(&running(&lab).agent, &public(&userpp)));
+    refresh(&cfg, &[]);
+    unlock(&cfg, &userpp, lab.pass.expose()).unwrap();
+    assert!(holds(&running(&lab).agent, &public(&userpp)));
 }

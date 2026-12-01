@@ -47,6 +47,10 @@ pub struct SshCfg {
     /// loopback. `new`, the only constructor product code uses, leaves it empty, and nothing
     /// outside code (no variable, file or flag) sets it.
     pub test_lab_loopback_ports: Vec<u16>,
+    /// FOR TESTS ONLY, never a product setting: run by `refresh` after the build has read the
+    /// person's files and before the stamp is taken, so a test can change a file in that moment
+    /// without a sleep. `new` leaves it `None`.
+    pub test_after_build: Option<fn(&SshCfg)>,
 }
 
 impl SshCfg {
@@ -61,6 +65,7 @@ impl SshCfg {
             serve: vec![exe.into(), "ssh".into(), "serve".into(), dir.clone().into()],
             dir,
             test_lab_loopback_ports: Vec::new(),
+            test_after_build: None,
         })
     }
 }
@@ -93,6 +98,8 @@ pub struct Status {
     pub keys: Vec<(PathBuf, KeyState, usize)>,
     pub skipped: Vec<PathBuf>,
     pub openssh: Option<(u32, u32)>,
+    /// Why no host is permitted, when the last build said so.
+    pub problem: Option<String>,
 }
 
 /// `keys.json`: what the last build found, and what the agent of `start_ms` holds.
@@ -104,11 +111,17 @@ struct State {
     keys: BTreeMap<PathBuf, KeyRec>,
     #[serde(default)]
     skipped: Vec<PathBuf>,
+    /// Why no host is permitted (`hosts::List::problem`).
+    #[serde(default)]
+    problem: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct KeyRec {
     public: PathBuf,
+    /// The key itself (`type blob` of its public half) as of the build: what `loaded` is of.
+    #[serde(default)]
+    key: String,
     hosts: Vec<String>,
     passphrase: bool,
     /// The hosts the agent holds it for.
@@ -256,7 +269,7 @@ fn ready(cfg: &SshCfg, s: &State) -> Ready {
     Ready {
         socket: agent::filter_socket(&cfg.dir),
         jail: jail_dir(&cfg.dir),
-        mount: hosts::passwd_ssh_dir().filter(|p| p.is_dir()),
+        mount: Some(cfg.home.join(".ssh")).filter(|p| p.is_dir()),
         locked: pass(KeyState::Locked),
         waiting: pass(KeyState::Waiting),
         start_ms: s.start_ms,
@@ -266,13 +279,20 @@ fn ready(cfg: &SshCfg, s: &State) -> Ready {
 /// Adds `named_now` (valid ones) to `named`; starts the broker if needed; when a file the last
 /// build read (or the broker's start) changed, rebuilds under `<dir>/lock`: writes `jail/`
 /// (each file to `.new` then renamed; stale `.pub` removed), and brings each key in line.
+/// `Err` when no host may be permitted (a host key of this machine cannot be read); the agent
+/// then holds no key.
 pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
     let b = agent::start(&cfg.dir, &cfg.serve)?;
     let _lock = lock(&cfg.dir)?;
     let named = remember(&cfg.named, named_now)?;
     let mut s = load(&cfg.dir).unwrap_or_default();
-    if s.start_ms == b.start_ms && !s.stamp.is_empty() && stamp_of(&s) == s.stamp {
-        return Ok(ready(cfg, &s));
+    // What the files hold before this build reads them.
+    let before = stamp_of(&s);
+    if s.start_ms == b.start_ms && !s.stamp.is_empty() && before == s.stamp {
+        return match &s.problem {
+            Some(why) => Err(why.clone()),
+            None => Ok(ready(cfg, &s)),
+        };
     }
     if s.start_ms != b.start_ms {
         // A new agent holds nothing.
@@ -281,6 +301,7 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
         }
         s.start_ms = b.start_ms;
     }
+    let read_before = std::mem::take(&mut s.read);
 
     let list = hosts::build_within(
         &cfg.home,
@@ -289,6 +310,9 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
         hosts::DEADLINE,
         &cfg.test_lab_loopback_ports,
     );
+    if let Some(after_build) = cfg.test_after_build {
+        after_build(cfg);
+    }
     let jail = jail_dir(&cfg.dir);
     fs::DirBuilder::new()
         .mode(0o700)
@@ -301,11 +325,18 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
     put(&jail.join("known_hosts"), list.known_hosts.as_bytes())?;
     put(&jail.join("config"), list.config.as_bytes())?;
     let mut pubs = Vec::new();
+    let mut complete = true;
+    // Each key of the list, by the key its public half holds now.
+    let mut now: Vec<(&hosts::Key, String)> = Vec::new();
     for k in &list.keys {
         let name = k.public.file_name().unwrap_or_default().to_owned();
         let text = fs::read(&k.public).map_err(|e| format!("{}: {e}", k.public.display()))?;
         put(&jail.join(&name), &text)?;
         pubs.push(name);
+        match key_text(&String::from_utf8_lossy(&text)) {
+            Some(key) => now.push((k, key)),
+            None => complete = false,
+        }
     }
     for e in fs::read_dir(&jail).into_iter().flatten().flatten() {
         let n = e.file_name();
@@ -314,15 +345,27 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
         }
     }
 
-    // Each key in line with its hosts.
+    // Each key in line with its hosts. What the agent holds is named by the key it was given,
+    // so a key made again in place takes the old one out.
     let mut old = std::mem::take(&mut s.keys);
+    let mut out: Vec<String> = Vec::new();
     let mut keys = BTreeMap::new();
-    for k in &list.keys {
-        let loaded = old.remove(&k.private).map(|r| r.loaded).unwrap_or_default();
+    for (k, key) in now {
+        let loaded = match old.remove(&k.private) {
+            Some(o) if o.key == key => o.loaded,
+            Some(o) => {
+                if !o.loaded.is_empty() {
+                    out.push(o.key);
+                }
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
         let mut hosts = k.hosts.clone();
         hosts.sort();
         let r = KeyRec {
             public: k.public.clone(),
+            key,
             hosts,
             passphrase: agent::has_passphrase(&k.private),
             loaded,
@@ -330,17 +373,21 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
         keys.insert(k.private.clone(), r);
     }
     // Keys gone from the list, and passphrase keys with a host gone, leave the agent.
-    let gone: Vec<KeyRec> = old.into_values().filter(|r| !r.loaded.is_empty()).collect();
-    let mut failed = false;
-    for r in &gone {
-        failed |= agent::remove(&b, &r.public).is_err();
-    }
+    out.extend(
+        old.into_values()
+            .filter(|r| !r.loaded.is_empty())
+            .map(|r| r.key),
+    );
     for r in keys.values_mut() {
         // A host the person removed stops now: out of the agent, asked again when next needed.
         if r.passphrase && r.loaded.iter().any(|h| !r.hosts.contains(h)) {
-            failed |= agent::remove(&b, &r.public).is_err();
+            out.push(r.key.clone());
             r.loaded.clear();
         }
+    }
+    let mut failed = false;
+    for key in &out {
+        failed |= remove_key(&b, &cfg.dir, key).is_err();
     }
     if failed {
         // A key the agent may still hold for a host no longer the person's: every key out.
@@ -350,7 +397,7 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
         }
     }
     let kh = jail.join("known_hosts");
-    let (mut complete, mut wiped) = (true, false);
+    let mut wiped = false;
     for (private, r) in &mut keys {
         if !r.passphrase && r.loaded != r.hosts {
             r.loaded.clear();
@@ -359,7 +406,7 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
             } else {
                 complete = false;
                 // Not held with hosts it should no longer have.
-                if agent::remove(&b, &r.public).is_err() {
+                if remove_key(&b, &cfg.dir, &r.key).is_err() {
                     agent::remove_all(&b)?;
                     wiped = true;
                 }
@@ -374,16 +421,38 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
 
     s.keys = keys;
     s.skipped = list.skipped;
+    s.problem = list.problem;
     s.read = list.read;
     s.read.push(cfg.named.clone());
-    // After a failure, no stamp: the next line builds again.
-    s.stamp = if complete {
-        stamp_of(&s)
+    // Stamped only when the files this build read are as they were before it read them: an
+    // edit made while it ran (or after a failure) makes the next line build again.
+    let after = stamp_of(&s);
+    s.stamp = if complete && s.read == read_before && after == before {
+        after
     } else {
         String::new()
     };
     save(&cfg.dir, &s)?;
-    Ok(ready(cfg, &s))
+    match &s.problem {
+        Some(why) => Err(why.clone()),
+        None => Ok(ready(cfg, &s)),
+    }
+}
+
+/// `type blob` of a public key's text.
+fn key_text(text: &str) -> Option<String> {
+    let mut w = text.split_whitespace();
+    Some(format!("{} {}", w.next()?, w.next()?))
+}
+
+/// `key` (`type blob`) out of the agent: through a file of Clio's own folder, as `ssh-add -d`
+/// takes one.
+fn remove_key(b: &agent::Broker, dir: &Path, key: &str) -> Result<(), String> {
+    let file = dir.join("remove.pub");
+    put(&file, format!("{key}\n").as_bytes())?;
+    let r = agent::remove(b, &file);
+    let _ = fs::remove_file(&file);
+    r
 }
 
 /// The broker of `cfg` and its state, when the state is that broker's.
@@ -403,6 +472,14 @@ pub fn unlock(cfg: &SshCfg, key: &Path, pass: &SecretValue, askpass: &Path) -> R
         .get_mut(key)
         .filter(|r| r.passphrase && !r.hosts.is_empty())
         .ok_or_else(|| format!("{}: not a locked key of Clio's agent", key.display()))?;
+    // The file must still hold the key the list was built with.
+    let now = fs::read_to_string(&r.public).ok();
+    if now.as_deref().and_then(key_text).as_ref() != Some(&r.key) {
+        return Err(format!(
+            "{}: changed since Clio's agent listed it; run the line again",
+            key.display()
+        ));
+    }
     let kh = jail_dir(&cfg.dir).join("known_hosts");
     agent::add(&b, key, &r.hosts, &kh, Some((askpass, pass)))?;
     r.loaded = r.hosts.clone();
@@ -430,6 +507,11 @@ pub fn reload(
     let kh = jail_dir(&cfg.dir).join("known_hosts");
     let mut lines = Vec::new();
     for (k, r) in &mut s.keys {
+        r.key = fs::read_to_string(&r.public)
+            .ok()
+            .as_deref()
+            .and_then(key_text)
+            .unwrap_or_default();
         r.loaded.clear();
         let name = k.file_name().unwrap_or_default().to_string_lossy();
         let pass = match (r.passphrase, answers.get(k)) {
@@ -450,7 +532,11 @@ pub fn reload(
                     "{name}: the passphrase did not unlock it, it stays locked"
                 ));
             }
-            Err(e) => lines.push(format!("{name}: not loaded: {e}")),
+            Err(e) => {
+                lines.push(format!("{name}: not loaded: {e}"));
+                // A key that should be in is not: the next line builds again.
+                s.stamp.clear();
+            }
         }
     }
     save(&cfg.dir, &s)?;
@@ -473,6 +559,7 @@ pub fn status(cfg: &SshCfg) -> Status {
             .collect(),
         skipped: s.skipped,
         openssh: agent::openssh_version(),
+        problem: s.problem,
     }
 }
 
