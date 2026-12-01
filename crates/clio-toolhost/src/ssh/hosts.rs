@@ -1,8 +1,10 @@
 //! The hosts that are the person's (design sections 1 and 4): the names their own `known_hosts`
 //! answers for, and what a jail gets from them: a copy of those lines, a `config` of concrete
-//! blocks, and which key may sign for which host. Read by the person-side process, outside any
-//! jail. A name can come from the model (`named`): no program sees one `valid_candidate` refused,
-//! and a value `ssh -G` gives is written into the jail's config only when it is plain.
+//! blocks, and which key may sign for which host. Read by the person-side process; every run of
+//! `ssh -G` on the person's config (which runs its `Match exec` commands) goes in a read-only jail
+//! of its own (`Reader`), since a command could have planted one in a file the config includes.
+//! A name can come from the model (`named`): no program sees one `valid_candidate` refused, and a
+//! value `ssh -G` gives is written into the jail's config only when it is plain.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -11,9 +13,12 @@ use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use clio_node::find_in_trusted;
+use clio_node::{HostJail, HostJob, find_in_trusted};
 
 use crate::walls::is_self;
+
+/// Why nothing is permitted when the person's config cannot be read in a jail.
+pub const NO_JAIL: &str = "Clio reads the person's ssh config only in a jail of its own, and that jail cannot run here, so Clio's ssh agent permits no host";
 
 pub const FORGES: [&str; 4] = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
 /// The only keywords the jail's config may hold.
@@ -138,8 +143,16 @@ struct Host {
 /// (`ssh-keygen -F`), this machine left out by name and by `own_keys/ssh_host_*_key.pub`.
 /// `named` is oldest first; only its 200 most recent names are looked at. A host whose `ssh -G`
 /// or `ssh-keygen -F` takes longer than 10 s is left out.
-pub fn build(home: &Path, named: &[String], own_keys: &Path) -> List {
-    build_within(home, named, own_keys, DEADLINE, &[])
+/// `ssh -G` on the person's config runs under `jail` (`Reader`), `control` (Clio's own folders)
+/// hidden there.
+pub fn build(
+    home: &Path,
+    named: &[String],
+    own_keys: &Path,
+    jail: &HostJail,
+    control: &[PathBuf],
+) -> List {
+    build_within(home, named, own_keys, DEADLINE, &[], (jail, control))
 }
 
 /// `build`, with `test_lab_ports`: the SSH lab's own throwaway servers, which listen on
@@ -151,6 +164,7 @@ pub(crate) fn build_within(
     own_keys: &Path,
     limit: Duration,
     test_lab_ports: &[u16],
+    (jail, control): (&HostJail, &[PathBuf]),
 ) -> List {
     let dir = home.join(".ssh");
     let config = dir.join("config");
@@ -241,10 +255,19 @@ pub(crate) fn build_within(
         Path::new("/dev/null")
     };
     let found = |lookup: &str| known_lines(&keygen, &files, lookup, &banned, limit);
+    let reader = Reader::new(jail, home, control);
     let mut kept: Vec<Host> = candidates
         .iter()
-        .filter_map(|c| resolve(&ssh, cfg, home, c, &found, limit, test_lab_ports))
+        .filter_map(|c| resolve(&reader, &ssh, cfg, c, &found, limit, test_lab_ports))
         .collect();
+    // A run the jail could not start read nothing: never a list built without it.
+    if let Some(e) = reader.failed.into_inner() {
+        return List {
+            read,
+            problem: Some(format!("{NO_JAIL} ({e})")),
+            ..List::default()
+        };
+    }
 
     // A jump is reached through the jail's own block for it: it must be kept too.
     loop {
@@ -332,9 +355,9 @@ fn public(private: &Path) -> PathBuf {
 /// `cand` as the person's own `ssh` would reach it, if their `known_hosts` answers for it and
 /// every value the jail's block needs is plain; otherwise `None` (the host is left out).
 fn resolve(
+    reader: &Reader,
     ssh: &Path,
     cfg: &Path,
-    home: &Path,
     cand: &str,
     found: &dyn Fn(&str) -> Vec<String>,
     limit: Duration,
@@ -347,7 +370,8 @@ fn resolve(
     if is_self(name) {
         return None;
     }
-    let p = ssh_g(ssh, cfg, name, port, limit)?;
+    let home = reader.home.as_path();
+    let p = reader.ssh_g(ssh, cfg, name, port, limit)?;
     // What ssh resolves the name to (lowercase, numbers made plain: `0x7f000001` is
     // `127.0.0.1`), with a port or without.
     let this_machine = |hostname: &str, port: &str| {
@@ -394,8 +418,9 @@ fn resolve(
     if lines.is_empty() {
         return None;
     }
-    // What the person's config changes for this name, against no config at all.
-    let d = ssh_g(ssh, Path::new("/dev/null"), name, None, limit)?;
+    // What the person's config changes for this name, against no config at all (no file read,
+    // no `Match`: it needs no jail).
+    let d = ssh_g(ssh, name, None, limit)?;
     let mut block = Vec::new();
     for (k, word) in WRITTEN {
         match one(&p, k) {
@@ -443,27 +468,144 @@ fn identities(g: &[(String, String)], home: &Path) -> Option<Vec<PathBuf>> {
     Some(ids)
 }
 
-/// `ssh -G` for `name` with the config `cfg` (never the passwd home's by default).
+/// Where `ssh -G` reads the person's config: the launcher's read-only job (a review's): the
+/// machine read-only, a private `/tmp` and `/dev`, `/run` hidden, no new privileges, no network,
+/// no Unix socket under bwrap; Clio's folders (`control`), every credential row of the walls but
+/// `~/.ssh`, the system's ssh drop-ins under bwrap (`walls::UNMAPPED`), the passwd home's `.ssh`
+/// when it is not this home's, and every private key file of `~/.ssh` hidden. What a `Match exec`
+/// there can still learn is what the config itself needs: `~/.ssh` without its private keys, and
+/// the rest of the readable machine.
+struct Reader<'a> {
+    jail: &'a HostJail,
+    home: PathBuf,
+    masks: Vec<PathBuf>,
+    /// Why a run could not start in the jail: the build then permits nothing.
+    failed: std::cell::RefCell<Option<String>>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(jail: &'a HostJail, home: &Path, control: &[PathBuf]) -> Self {
+        let mut masks = control.to_vec();
+        masks.extend(crate::walls::closed(home, &["ssh"], &[]).0);
+        masks.extend(crate::walls::unmapped(
+            Some(jail.launcher()),
+            crate::walls::UNMAPPED,
+        ));
+        let own = home.join(".ssh");
+        masks.extend(
+            super::jail_ssh_dir().filter(|d| d.canonicalize().ok() != own.canonicalize().ok()),
+        );
+        masks.extend(private_keys(&own));
+        Self {
+            jail,
+            home: home.to_owned(),
+            masks,
+            failed: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// `ssh -G -F cfg [-p port] -- name` in the jail; its standard output when it ended well
+    /// within `limit` (the launcher kills its own process group, and stops its unit, past it).
+    fn ssh_g(
+        &self,
+        ssh: &Path,
+        cfg: &Path,
+        name: &str,
+        port: Option<&str>,
+        limit: Duration,
+    ) -> Option<Vec<(String, String)>> {
+        let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        let mut line = format!(
+            "exec {} -G -F {}",
+            q(&ssh.to_string_lossy()),
+            q(&cfg.to_string_lossy())
+        );
+        if let Some(p) = port {
+            line.push_str(&format!(" -p {}", q(p)));
+        }
+        line.push_str(&format!(" -- {}", q(name)));
+        let job = HostJob {
+            command: line,
+            cwd: self.home.clone(),
+            home: self.home.clone(),
+            network: false,
+            timeout: Some(limit),
+            max_output: 1 << 20,
+            masks: self.masks.clone(),
+            read_only: true,
+            sockets: false,
+            shows: vec![],
+            login: false,
+            env: vec![],
+            binds: vec![],
+        };
+        match self.jail.run(&job) {
+            Err(e) => {
+                self.failed.borrow_mut().get_or_insert(e);
+                None
+            }
+            Ok(o) => (o.success() && !o.truncated).then(|| parse_g(o.stdout.as_bytes())),
+        }
+    }
+}
+
+/// The private key files of `dir` (two levels down at most): a file with a `<file>.pub` beside
+/// it, or one whose first line says it is a private key. `ssh -G` reads none of them.
+fn private_keys(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![(dir.to_path_buf(), 0)];
+    while let Some((d, depth)) = todo.pop() {
+        for e in std::fs::read_dir(&d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(1000)
+        {
+            let p = e.path();
+            match std::fs::metadata(&p) {
+                Ok(m) if m.is_dir() && depth < 2 => todo.push((p, depth + 1)),
+                Ok(m) if m.is_file() && p.extension().is_none_or(|x| x != "pub") => {
+                    let mut head = [0u8; 64];
+                    let n = std::fs::File::open(&p)
+                        .and_then(|mut f| f.read(&mut head))
+                        .unwrap_or(0);
+                    let head = String::from_utf8_lossy(&head[..n]);
+                    let key = (head.starts_with("-----BEGIN ") && head.contains("PRIVATE KEY"))
+                        || head.starts_with("PuTTY-User-Key-File");
+                    if key || public(&p).is_file() {
+                        out.push(p);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn parse_g(out: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(out)
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+}
+
+/// `ssh -G -F /dev/null` for `name`, outside any jail: no config file is read (not the system's
+/// either), so no `Match` runs. The person's config goes only through `Reader::ssh_g`.
 fn ssh_g(
     ssh: &Path,
-    cfg: &Path,
     name: &str,
     port: Option<&str>,
     limit: Duration,
 ) -> Option<Vec<(String, String)>> {
     let mut c = clio_core::child::command(ssh);
-    c.env_clear().arg("-G").arg("-F").arg(cfg);
+    c.env_clear().arg("-G").arg("-F").arg("/dev/null");
     if let Some(p) = port {
         c.arg("-p").arg(p);
     }
     let out = run(c.arg("--").arg(name), limit)?;
-    Some(
-        String::from_utf8_lossy(&out)
-            .lines()
-            .filter_map(|l| l.split_once(' '))
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect(),
-    )
+    Some(parse_g(&out))
 }
 
 fn one<'a>(g: &'a [(String, String)], k: &str) -> Option<&'a str> {
@@ -624,7 +766,7 @@ fn included(arg: &str, home: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
 /// `<passwd home>/.ssh`, from `ssh -G -F /dev/null -- localhost`'s `userknownhostsfile`.
 pub fn passwd_ssh_dir() -> Option<PathBuf> {
     let ssh = find_in_trusted("ssh")?;
-    let g = ssh_g(&ssh, Path::new("/dev/null"), "localhost", None, DEADLINE)?;
+    let g = ssh_g(&ssh, "localhost", None, DEADLINE)?;
     let file = PathBuf::from(one(&g, "userknownhostsfile")?.split_whitespace().next()?);
     let dir = file.parent()?;
     (dir.is_absolute() && dir.ends_with(".ssh")).then(|| dir.to_owned())
@@ -641,6 +783,8 @@ mod tests {
     struct Fx {
         dir: TempDir,
         home: PathBuf,
+        /// Where `ssh -G` reads the config.
+        jail: HostJail,
     }
 
     /// The fixture, or `None` (SKIPPED; a failure under `CLIO_REQUIRE_JAIL`) without the tools.
@@ -653,10 +797,23 @@ mod tests {
             eprintln!("SKIPPED (no ssh or ssh-keygen in the system folders)");
             return None;
         }
-        let dir = tempfile::tempdir().unwrap();
+        let jail = match HostJail::with(clio_node::Launcher::Bwrap) {
+            Ok(j) => j,
+            Err(why) => {
+                assert!(
+                    std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+                    "CLIO_REQUIRE_JAIL is set and bwrap is not here: {why}"
+                );
+                eprintln!("SKIPPED (no bwrap to read the config in): {why}");
+                return None;
+            }
+        };
+        // Beside the test binary, not in `/tmp`: the jail that reads the config has its own.
+        let exe = std::env::current_exe().unwrap();
+        let dir = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
         let home = dir.path().join("home");
         fs::create_dir_all(home.join(".ssh")).unwrap();
-        Some(Fx { dir, home })
+        Some(Fx { dir, home, jail })
     }
 
     impl Fx {
@@ -698,7 +855,7 @@ mod tests {
 
         fn build(&self, named: &[&str]) -> List {
             let named: Vec<String> = named.iter().map(|s| (*s).to_owned()).collect();
-            build(&self.home, &named, &self.own())
+            build(&self.home, &named, &self.own(), &self.jail, &[])
         }
     }
 
@@ -1082,7 +1239,14 @@ mod tests {
         let named = vec!["slow.example".to_owned()];
         // Past the deadline the run is killed and the host left out; without one, the sleep
         // ends, the match holds and the host is permitted.
-        let list = build_within(&f.home, &named, &f.own(), Duration::from_secs(1), &[]);
+        let list = build_within(
+            &f.home,
+            &named,
+            &f.own(),
+            Duration::from_secs(1),
+            &[],
+            (&f.jail, &[]),
+        );
         assert!(list.hosts.is_empty(), "{list:?}");
     }
 
@@ -1108,8 +1272,13 @@ mod tests {
              Host l5\n  HostName 127.0.0.1\n  Port 2201\n  HostKeyAlias localhost\n",
         );
         let named = vec!["[127.0.0.1]:2201".to_owned(), "localhost".to_owned()];
-        let lab = |own: &[u16]| build_within(&f.home, &named, &f.own(), DEADLINE, own);
-        assert!(build(&f.home, &named, &f.own()).hosts.is_empty());
+        let lab =
+            |own: &[u16]| build_within(&f.home, &named, &f.own(), DEADLINE, own, (&f.jail, &[]));
+        assert!(
+            build(&f.home, &named, &f.own(), &f.jail, &[])
+                .hosts
+                .is_empty()
+        );
         assert_eq!(lab(&[2201]).hosts, ["l4.example", "lab.example"]);
         // This machine's own host key is banned by key, seam or not.
         fs::create_dir_all(f.own()).unwrap();
@@ -1222,7 +1391,7 @@ mod tests {
             "known_hosts",
             &format!("h049.example {k1}\nh050.example {k1}\nh249.example {k1}\n"),
         );
-        let list = build(&f.home, &named, &f.own());
+        let list = build(&f.home, &named, &f.own(), &f.jail, &[]);
         assert_eq!(list.hosts, ["h050.example", "h249.example"]);
     }
 
@@ -1266,5 +1435,65 @@ mod tests {
         }
         let p = passwd_ssh_dir().unwrap();
         assert!(p.is_absolute() && p.ends_with(".ssh"), "{}", p.display());
+    }
+
+    // S-75: the jail the person's config is read in hides Clio's folders, every credential row
+    // but `~/.ssh`, the private keys inside `~/.ssh` (by a `.pub` beside them or by their first
+    // line), the passwd home's `.ssh` when it is another, and under bwrap the system's ssh
+    // drop-ins; the config, its known_hosts and the public halves stay readable. The launcher is
+    // told: the machine read-only, no network, `/run` hidden, a `/tmp` of its own.
+    #[test]
+    fn the_config_is_read_in_a_jail_that_hides_keys_and_clio() {
+        let Some(f) = fx() else { return };
+        f.key_at(&f.ssh().join("id_x"));
+        f.write("raw", "-----BEGIN OPENSSH PRIVATE KEY-----\nxx\n");
+        f.write("config", "Host a\n  HostName a.example\n");
+        f.write("known_hosts", "a.example ssh-ed25519 AAAA\n");
+        f.write("conf.d/deep_key", "-----BEGIN RSA PRIVATE KEY-----\n");
+        fs::create_dir_all(f.home.join(".aws")).unwrap();
+        let control = f.dir.path().join("clio-data");
+        fs::create_dir_all(&control).unwrap();
+        let r = Reader::new(&f.jail, &f.home, std::slice::from_ref(&control));
+        let has = |p: &Path| r.masks.iter().any(|m| m == p);
+        for p in [
+            control.clone(),
+            f.home.join(".aws"),
+            f.ssh().join("id_x"),
+            f.ssh().join("raw"),
+            f.ssh().join("conf.d/deep_key"),
+        ] {
+            assert!(has(&p), "{} not hidden: {:?}", p.display(), r.masks);
+        }
+        for p in ["config", "known_hosts", "id_x.pub", "conf.d"] {
+            assert!(!has(&f.ssh().join(p)), "{p} hidden");
+        }
+        assert!(!has(&f.ssh()));
+        if let Some(d) = crate::ssh::jail_ssh_dir() {
+            assert!(has(&d), "the passwd home's .ssh is readable");
+        }
+        if let Ok(d) = Path::new("/etc/ssh/ssh_config.d").canonicalize() {
+            assert!(has(&d), "{:?}", r.masks);
+        }
+        let job = HostJob {
+            command: "true".into(),
+            cwd: f.home.clone(),
+            home: f.home.clone(),
+            network: false,
+            timeout: Some(DEADLINE),
+            max_output: 1 << 20,
+            masks: r.masks.clone(),
+            read_only: true,
+            sockets: false,
+            shows: vec![],
+            login: false,
+            env: vec![],
+            binds: vec![],
+        };
+        let (_, a) = f.jail.args(&job).unwrap();
+        let pair = |x: &str, y: &str| a.windows(2).any(|w| w[0] == x && w[1] == y);
+        assert!(a.windows(3).any(|w| w == ["--ro-bind", "/", "/"]), "{a:?}");
+        assert!(a.iter().any(|x| x == "--unshare-net"), "{a:?}");
+        assert!(pair("--tmpfs", "/run") && pair("--tmpfs", "/tmp"), "{a:?}");
+        assert!(!a.iter().any(|x| x == "--bind"), "{a:?}");
     }
 }

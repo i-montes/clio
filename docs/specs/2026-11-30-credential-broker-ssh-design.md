@@ -124,6 +124,16 @@ themselves and accepted it. Clio never adds to that file, and no jailed command 
   and every destination a line of Clio's has named before, kept in a file of Clio's own. A
   candidate can come from anywhere, the model included: only the person's own acceptance, in
   their own file, makes it a permitted host.
+- Clio's `ssh -G` on the person's config runs a `Match exec` in it, and a command can write a file
+  the config includes from outside `~/.ssh`. So that run goes in a jail of its own (the
+  launcher's read-only job: no network, no write, `/run` and Clio's folders and every credential
+  row hidden, and the private keys of `~/.ssh` too); no jail, no list. The permitted keys come
+  only from `~/.ssh/known_hosts{,2}`, never from a `UserKnownHostsFile` the config names. Cost:
+  a person's `Match exec` that needs the network or a write evaluates as it does in that jail
+  (usually false), so a block it guards is not applied when Clio builds the list and its hosts
+  may be left out; under bwrap a config that includes the whole `/etc/ssh/ssh_config` is refused
+  by ssh (root's file shows as nobody's) and permits nothing. The person's own `ssh` is
+  unaffected.
 - A host that is not in the list: the command fails as ssh fails for an unknown key, and the model
   is told in fixed words that the person accepts a new host by connecting to it once themselves.
 - **`~/.ssh` is the person's alone.** A command that names it is refused with fixed words (its

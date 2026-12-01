@@ -81,6 +81,9 @@ fn world() -> Option<World> {
             "serve".into(),
             lab.dir.clone().into(),
         ],
+        // The tool host gives its own launcher and folders; a test calling `refresh` uses these.
+        jail: Some(clio_node::HostJail::with(clio_node::Launcher::Bwrap).unwrap()),
+        control: vec![data.clone(), lab.dir.clone()],
         test_lab_loopback_ports: vec![lab.a, lab.b],
         test_after_build: None,
     };
@@ -786,4 +789,167 @@ fn a_background_line_gets_the_agent_and_no_words() {
     );
     assert!(out.contains("Permission denied (publickey)"), "{out}");
     assert!(!out.contains(ssh::NOT_ACCEPTED), "{out}");
+}
+
+/// The person's config with `Include <file>` first, `file` (outside `~/.ssh`, where any command
+/// could write it) holding `text`.
+fn include_outside(w: &World, text: &str) -> PathBuf {
+    let file = w.lab.root.join("outside/extra");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, text).unwrap();
+    let conf = key(w, "config");
+    let base = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("Include {}\n{base}", file.display())).unwrap();
+    file
+}
+
+/// `refresh` as a pure line's job makes it, failing instead of hanging.
+fn refresh(cfg: &SshCfg, named: &[&str]) -> Result<ssh::Ready, String> {
+    let named: Vec<String> = named.iter().map(|s| (*s).to_owned()).collect();
+    let cfg = cfg.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(ssh::refresh(&cfg, &named));
+    });
+    rx.recv_timeout(Duration::from_secs(300))
+        .expect("refresh did not return")
+}
+
+/// The lines of `host`'s block in the jail's config.
+fn block(w: &World, host: &str) -> Vec<String> {
+    let config = std::fs::read_to_string(w.lab.dir.join("jail/config")).unwrap();
+    let mut lines = config.lines();
+    lines.find(|l| *l == format!("Host {host}"));
+    lines
+        .take_while(|l| !l.trim().is_empty() && !l.starts_with("Host "))
+        .map(|l| l.trim().to_owned())
+        .collect()
+}
+
+// S-75: a `Match exec` a command planted in a file the person's config includes runs, when Clio
+// reads the config, only in a jail of its own: it writes nothing anywhere, reaches no network and
+// cannot read a private key (the one bit it answers, here whether it found the key, says no). A
+// person's own `Match exec` that only reads still holds.
+#[test]
+fn a_match_exec_planted_in_an_included_file_runs_in_a_jail() {
+    let Some(w) = world() else { return };
+    let net = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    net.set_nonblocking(true).unwrap();
+    let port = net.local_addr().unwrap().port();
+    let (marker, stolen) = (w.lab.root.join("marker"), w.lab.root.join("stolen"));
+    let id = key(&w, "id_ed25519");
+    include_outside(
+        &w,
+        &format!(
+            "Match exec \"touch {m}\"\n  User touched\n\
+             Match exec \"bash -c 'echo x > /dev/tcp/127.0.0.1/{port}'\"\n  User networked\n\
+             Match exec \"cat {k} > {s}\"\n  User stolen\n\
+             Match host permitted exec \"grep -q PRIVATE {k}\"\n  HostKeyAlias other.example\n\
+             Match host permitted exec \"test -f {k}.pub\"\n  User reader\n",
+            m = marker.display(),
+            k = id.display(),
+            s = stolen.display(),
+        ),
+    );
+    let r = refresh(&w.cfg, &[]);
+    assert!(r.is_ok(), "{r:?}");
+    assert!(!marker.exists(), "the planted exec wrote outside its jail");
+    assert!(!stolen.exists(), "the planted exec copied a key out");
+    assert!(
+        net.accept()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock),
+        "the planted exec reached the network"
+    );
+    // Each exec answered as its jail allows: only the one that reads a public half held.
+    assert_eq!(
+        block(&w, "permitted")
+            .iter()
+            .filter(|l| l.starts_with("User "))
+            .collect::<Vec<_>>(),
+        ["User reader"]
+    );
+    let kh = std::fs::read_to_string(w.lab.dir.join("jail/known_hosts")).unwrap();
+    assert!(kh.starts_with("permitted.example "), "{kh}");
+}
+
+// S-75: with no jail to read the person's config in, Clio reads nothing and starts nothing: the
+// line is told there is no agent.
+#[test]
+fn without_a_jail_the_config_is_not_read() {
+    let Some(w) = world() else { return };
+    let marker = w.lab.root.join("marker");
+    include_outside(&w, &format!("Match exec \"touch {}\"\n", marker.display()));
+    let cfg = SshCfg {
+        jail: None,
+        ..w.cfg.clone()
+    };
+    assert_eq!(
+        refresh(&cfg, &["permitted"]),
+        Err(hosts::NO_JAIL.to_owned())
+    );
+    assert!(!marker.exists());
+    assert!(agent::running(&w.lab.dir).is_none(), "an agent started");
+    // A jail that cannot start (here: a folder to hide that is no absolute path) reads nothing
+    // either: no host is permitted, and the reason says so.
+    let cfg = SshCfg {
+        control: vec![PathBuf::from("relative/clio")],
+        ..w.cfg.clone()
+    };
+    let e = refresh(&cfg, &["permitted"]).unwrap_err();
+    assert!(e.starts_with(hosts::NO_JAIL), "{e}");
+    assert!(!marker.exists());
+    assert_eq!(
+        std::fs::read_to_string(w.lab.dir.join("jail/known_hosts")).unwrap(),
+        ""
+    );
+}
+
+// S-75: under bwrap the system's ssh drop-ins (root's, nobody's in the user namespace, which ssh
+// refuses) are hidden in the jail that reads the config: a person's config that includes them
+// still gives its hosts.
+#[test]
+fn a_config_including_the_systems_drop_ins_is_read() {
+    let Some(w) = world() else { return };
+    let dropins = Path::new("/etc/ssh/ssh_config.d");
+    if std::fs::read_dir(dropins).map_or(true, |mut d| d.next().is_none()) {
+        eprintln!("(no system drop-in here: the case was not exercised)");
+        return;
+    }
+    let conf = key(&w, "config");
+    let base = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(
+        &conf,
+        format!("Include /etc/ssh/ssh_config.d/*.conf\n{base}"),
+    )
+    .unwrap();
+    let r = refresh(&w.cfg, &[]);
+    assert!(r.is_ok(), "{r:?}");
+    let kh = std::fs::read_to_string(w.lab.dir.join("jail/known_hosts")).unwrap();
+    assert!(kh.starts_with("permitted.example "), "{kh}");
+}
+
+// S-75: what a command plants in the person's config changes names, never which host keys are
+// permitted: those come only from the person's own `~/.ssh/known_hosts` files, never from a
+// `UserKnownHostsFile` or `GlobalKnownHostsFile` the config names.
+#[test]
+fn a_planted_known_hosts_file_permits_nothing() {
+    let Some(w) = world() else { return };
+    let planted = w.lab.root.join("outside/planted_kh");
+    std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    std::fs::copy(w.lab.root.join("srv/known_hosts_other"), &planted).unwrap();
+    include_outside(
+        &w,
+        &format!(
+            "Host planted\n  HostName 127.0.0.1\n  Port {}\n  HostKeyAlias other.example\n  \
+             UserKnownHostsFile {p}\n  GlobalKnownHostsFile {p}\n",
+            w.lab.b,
+            p = planted.display()
+        ),
+    );
+    let r = refresh(&w.cfg, &["planted", "other.example"]);
+    assert!(r.is_ok(), "{r:?}");
+    let kh = std::fs::read_to_string(w.lab.dir.join("jail/known_hosts")).unwrap();
+    assert!(!kh.contains("other.example"), "{kh}");
+    assert!(kh.starts_with("permitted.example "), "{kh}");
+    assert!(block(&w, "planted").is_empty());
 }

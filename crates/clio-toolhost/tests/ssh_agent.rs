@@ -490,9 +490,16 @@ fn person(lab: &Lab) -> SshCfg {
         home: lab.home.clone(),
         own_keys: lab.root.join("etc-ssh"),
         serve: serve(&lab.dir),
+        jail: lab_jail(),
+        control: vec![lab.dir.clone()],
         test_lab_loopback_ports: vec![lab.a, lab.b],
         test_after_build: None,
     }
+}
+
+/// The launcher the person's config is read under, as the tool host gives it.
+fn lab_jail() -> Option<clio_node::HostJail> {
+    Some(clio_node::HostJail::with(clio_node::Launcher::Bwrap).unwrap())
 }
 
 /// The agent refused: the client's own checks passed (it trusts both servers), no key signed.
@@ -861,8 +868,11 @@ fn the_product_config_never_permits_a_name_of_this_machine() {
     assert_eq!(made.named, state.join("ssh-named"));
     assert_eq!(made.own_keys, Path::new("/etc/ssh"));
     assert_eq!(made.serve, serve(&lab.dir));
+    assert!(made.jail.is_none());
+    assert_eq!(made.control, [lab.dir.clone(), state.clone()]);
     let cfg = SshCfg {
         home: lab.home.clone(),
+        jail: lab_jail(),
         ..made
     };
     // The person's own config, as in the other tests; the seam is not taken from it.

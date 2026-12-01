@@ -57,6 +57,12 @@ pub struct SshCfg {
     pub own_keys: PathBuf,
     /// The broker's command line.
     pub serve: Vec<OsString>,
+    /// The launcher the person's config is read under (`hosts::build`'s `ssh -G`): the tool
+    /// host's own, once its self-test passed. `None`: no build, no host permitted.
+    pub jail: Option<clio_node::HostJail>,
+    /// Clio's own folders, hidden in that jail (the tool host's `control`; `new`: this folder and
+    /// `state`).
+    pub control: Vec<PathBuf>,
     /// FOR THE SSH LAB'S TESTS ONLY, never a product setting: the ports of the lab's own
     /// throwaway `sshd` on `127.0.0.1`, which are let through the by-name check for this machine
     /// (every other check still runs on them). The lab cannot run its servers anywhere but on
@@ -71,7 +77,8 @@ pub struct SshCfg {
 
 impl SshCfg {
     /// named = `state/ssh-named`, home = the passwd home (`None` when `ssh` cannot say it),
-    /// own_keys = `/etc/ssh`, serve = `[exe, "ssh", "serve", dir]`.
+    /// own_keys = `/etc/ssh`, serve = `[exe, "ssh", "serve", dir]`, no jail yet (whoever has a
+    /// launcher that passed its self-test sets it), control = `[dir, state]`.
     pub fn new(dir: PathBuf, state: &Path, exe: PathBuf) -> Option<Self> {
         let home = hosts::passwd_ssh_dir()?.parent()?.to_owned();
         Some(Self {
@@ -79,6 +86,8 @@ impl SshCfg {
             home,
             own_keys: PathBuf::from("/etc/ssh"),
             serve: vec![exe.into(), "ssh".into(), "serve".into(), dir.clone().into()],
+            jail: None,
+            control: vec![dir.clone(), state.to_owned()],
             dir,
             test_lab_loopback_ports: Vec::new(),
             test_after_build: None,
@@ -298,6 +307,8 @@ fn ready(cfg: &SshCfg, s: &State) -> Ready {
 /// `Err` when no host may be permitted (a host key of this machine cannot be read); the agent
 /// then holds no key.
 pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
+    // The person's config is never read outside a jail: without one, nothing starts.
+    let jail = cfg.jail.as_ref().ok_or(hosts::NO_JAIL)?;
     let b = agent::start(&cfg.dir, &cfg.serve)?;
     let _lock = lock(&cfg.dir)?;
     let named = remember(&cfg.named, named_now)?;
@@ -325,7 +336,10 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
         &cfg.own_keys,
         hosts::DEADLINE,
         &cfg.test_lab_loopback_ports,
+        (jail, &cfg.control),
     );
+    // A list that permits nothing for a reason is built again at the next line.
+    let mut complete = list.problem.is_none();
     if let Some(after_build) = cfg.test_after_build {
         after_build(cfg);
     }
@@ -341,7 +355,6 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
     put(&jail.join("known_hosts"), list.known_hosts.as_bytes())?;
     put(&jail.join("config"), list.config.as_bytes())?;
     let mut pubs = Vec::new();
-    let mut complete = true;
     // Each key of the list, by the key its public half holds now.
     let mut now: Vec<(&hosts::Key, String)> = Vec::new();
     for k in &list.keys {

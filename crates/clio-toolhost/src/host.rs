@@ -259,6 +259,12 @@ impl Host {
             Err("the jail is switched off".to_owned())
         };
         let status = jail.as_ref().map(|_| ()).map_err(Clone::clone);
+        // Clio's agent reads the person's ssh config under this same launcher, Clio's folders
+        // hidden there; with no launcher it reads nothing (S-75).
+        if let Some(s) = &mut cfg.ssh {
+            s.jail = jail.as_ref().ok().cloned();
+            s.control.clone_from(&cfg.control);
+        }
         (
             Self {
                 cfg,
@@ -955,6 +961,8 @@ mod tests {
                 home: home.clone(),
                 own_keys: t.path().join("etc-ssh"),
                 serve: vec!["/nonexistent".into()],
+                jail: None,
+                control: vec![],
                 test_lab_loopback_ports: vec![],
                 test_after_build: None,
             }),
