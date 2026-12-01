@@ -2636,14 +2636,15 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         );
     }
 
-    /// How many of this process's threads carry the calling thread's name: it and the threads it
-    /// started, and theirs (a thread is named after the one that started it).
-    fn kin() -> usize {
-        let me = fs::read_to_string("/proc/thread-self/comm").unwrap();
+    /// How many of this process's threads are named `name`: a thread takes the name of the one
+    /// that started it, and Linux keeps 15 bytes of a name.
+    fn named(name: &str) -> usize {
         fs::read_dir("/proc/self/task")
             .unwrap()
             .flatten()
-            .filter(|t| fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c == me))
+            .filter(|t| {
+                fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim_end() == name)
+            })
             .count()
     }
 
@@ -2658,7 +2659,16 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         installed(&e, "srv", false);
         let dir = e.t.path().join("sock");
         mkdir_private(&dir).unwrap();
-        let server = clio_toolhost::Server::start(Arc::new(e.host()), &dir).unwrap();
+        // Started from a thread of a name no other test's threads have: the socket's threads,
+        // and the connections', take it.
+        const NAME: &str = "copy-outlives";
+        let host = Arc::new(e.host());
+        let server = std::thread::Builder::new()
+            .name(NAME.into())
+            .spawn(move || clio_toolhost::Server::start(host, &dir).unwrap())
+            .unwrap()
+            .join()
+            .unwrap();
         let call = |id: &str| {
             let mut s = UnixStream::connect(server.path()).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
@@ -2673,10 +2683,10 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         };
         let first = call("c1");
         // Its connection's thread is one of them while the connection is open.
-        let n = kin();
+        let n = named(NAME);
         drop(first);
         let until = Instant::now() + Duration::from_secs(60);
-        while kin() >= n {
+        while named(NAME) >= n {
             assert!(
                 Instant::now() < until,
                 "the first call's thread did not end"

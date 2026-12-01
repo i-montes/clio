@@ -1036,15 +1036,25 @@ fn what(e: &Ended, server: &str, memory_mb: u64) -> String {
         Ended::Limit(n) => format!("no answer within its {n} s limit"),
         Ended::Busy(n) => format!("another call of «{server}» held it for the whole {n} s"),
         Ended::NoStart(w) | Ended::Refused(w) => format!("it did not start ({w})"),
-        Ended::Exit(c) => match c.signal() {
-            // Per process (`prlimit`), the processor-time limit sends KILL and the memory limit
-            // makes an allocation fail; in a scope, the memory limit sends KILL.
-            Some(9) => format!(
-                "its process was killed (signal KILL), not by Clio: its processor-time limit or its memory limit ({memory_mb} MB) ends a process this way, and so does a kill from outside Clio"
+        // A server runs in a bwrap jail, which reports a signal that ended what runs inside it as
+        // exit code 128 + the signal; Clio's limits act inside it. Per process (`prlimit`) the
+        // processor-time limit sends KILL and the memory limit refuses memory (Node then traps);
+        // in a scope the memory limit sends KILL. Only the jail's own process ends by a signal.
+        Ended::Exit(c) => match (c.code(), c.signal()) {
+            (Some(137), _) => format!(
+                "its process ended with exit code 137, as its jail reports a kill (signal KILL) inside it: its processor-time limit ends it this way, and so does its memory limit ({memory_mb} MB) when it runs in a scope"
             ),
-            Some(24) => "its processor-time limit ended it (signal XCPU)".into(),
-            Some(n) => format!("its process was killed (signal {n})"),
-            None => format!("its process ended ({})", exit_words(*c)),
+            (Some(133), _) => format!(
+                "its process ended with exit code 133, as its jail reports a fatal error (signal TRAP) inside it: Node ends this way when its memory limit ({memory_mb} MB) refuses it memory"
+            ),
+            (Some(n @ 129..=192), _) => format!(
+                "its process ended with exit code {n}, as its jail reports signal {} inside it",
+                n - 128
+            ),
+            (_, Some(n)) => {
+                format!("the process of its jail was killed (signal {n}) from outside the jail")
+            }
+            _ => format!("its process ended ({})", exit_words(*c)),
         },
         Ended::Error(_) => "it answered an error".into(),
         Ended::Broke(p) => p.clone(),
@@ -2204,8 +2214,9 @@ impl ToolHost {
             Err(since) => since,
         };
         // Clio's bridge says the remote server refused its credential before anything of the
-        // call ran, or the credential is known to have expired: the sign-in is renewed once, and the same call runs once more on a copy started
-        // with the new credential (a copy has it only from its start), in a time of its own.
+        // call ran, or the credential is known to have expired: the sign-in is renewed once, and
+        // the same call runs once more on a copy started with the new credential (a copy has it
+        // only from its start), in a time of its own.
         if let Err(why) = port.refresh(server, since) {
             return (
                 false,
@@ -2468,15 +2479,23 @@ mod tests {
                 "«slow» search failed after 300 s: another call of «slow» held it for the whole 300 s. The request was not sent. It did not run.".into(),
             ),
             (
-                f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, true),
-                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its processor-time limit or its memory limit (1024 MB) ends a process this way, and so does a kill from outside Clio. The request was handed to Clio's bridge. {ran}"),
+                f(Ended::Exit(ExitStatus::from_raw(137 << 8)), Phase::Handed, true),
+                format!("«slow» search failed after 300 s: its process ended with exit code 137, as its jail reports a kill (signal KILL) inside it: its processor-time limit ends it this way, and so does its memory limit (1024 MB) when it runs in a scope. The request was handed to Clio's bridge. {ran}"),
             ),
             (
                 Failure {
                     stages: true,
-                    ..f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, true)
+                    ..f(Ended::Exit(ExitStatus::from_raw(137 << 8)), Phase::Handed, true)
                 },
-                format!("«slow» search failed after 300 s: its process was killed (signal KILL), not by Clio: its processor-time limit or its memory limit (1024 MB) ends a process this way, and so does a kill from outside Clio. Clio's bridge had not sent the request. {not}"),
+                format!("«slow» search failed after 300 s: its process ended with exit code 137, as its jail reports a kill (signal KILL) inside it: its processor-time limit ends it this way, and so does its memory limit (1024 MB) when it runs in a scope. Clio's bridge had not sent the request. {not}"),
+            ),
+            (
+                f(Ended::Exit(ExitStatus::from_raw(133 << 8)), Phase::Handed, false),
+                format!("«slow» search failed after 300 s: its process ended with exit code 133, as its jail reports a fatal error (signal TRAP) inside it: Node ends this way when its memory limit (1024 MB) refuses it memory. The request was handed to it. {ran}"),
+            ),
+            (
+                f(Ended::Exit(ExitStatus::from_raw(9)), Phase::Handed, false),
+                format!("«slow» search failed after 300 s: the process of its jail was killed (signal 9) from outside the jail. The request was handed to it. {ran}"),
             ),
             (
                 Failure {
@@ -2497,12 +2516,12 @@ mod tests {
                 format!("«slow» search failed after 300 s: its process ended (exit code 3). The request was handed to it. {ran}"),
             ),
             (
-                f(Ended::Exit(ExitStatus::from_raw(24)), Phase::Sent, true),
-                format!("«slow» search failed after 300 s: its processor-time limit ended it (signal XCPU). The request was sent and the server had not answered. {ran}"),
+                f(Ended::Exit(ExitStatus::from_raw(152 << 8)), Phase::Sent, true),
+                format!("«slow» search failed after 300 s: its process ended with exit code 152, as its jail reports signal 24 inside it. The request was sent and the server had not answered. {ran}"),
             ),
             (
                 f(Ended::Exit(ExitStatus::from_raw(15)), Phase::Answering, true),
-                format!("«slow» search failed after 300 s: its process was killed (signal 15). The server had begun to answer. {ran}"),
+                format!("«slow» search failed after 300 s: the process of its jail was killed (signal 15) from outside the jail. The server had begun to answer. {ran}"),
             ),
             (
                 f(Ended::Refused("not on".into()), Phase::Starting, false),

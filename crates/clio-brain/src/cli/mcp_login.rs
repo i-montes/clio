@@ -332,7 +332,8 @@ fn oauth(
     stored.map_err(|e| {
         format!("the vault did not keep what the sign-in gave ({e}): sign in again")
     })?;
-    // Best effort: without it, a start after the token expired is refused once and renews it.
+    // Best effort: if it fails, the expiry kept is the last token's, so a start may renew early
+    // or be refused once and renew; `turn_on` below needs the same state and fails as well.
     let _ = super::mcp_look::credential_changed(&root(d), name, tokens["expires_in"].as_u64());
     act(
         d,

@@ -145,16 +145,27 @@ fn spawn_kept(c: clio_core::child::Command) -> std::io::Result<std::process::Chi
         clio_core::child::Command,
         std::sync::mpsc::Sender<std::io::Result<std::process::Child>>,
     );
-    static KEEPER: std::sync::OnceLock<std::sync::mpsc::Sender<Start>> = std::sync::OnceLock::new();
-    let keeper = KEEPER.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<Start>();
-        std::thread::spawn(move || {
-            for (mut c, back) in rx {
-                let _ = back.send(c.spawn());
+    static KEEPER: std::sync::Mutex<Option<std::sync::mpsc::Sender<Start>>> =
+        std::sync::Mutex::new(None);
+    let keeper = {
+        let mut k = KEEPER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*k {
+            Some(tx) => tx.clone(),
+            None => {
+                let (tx, rx) = std::sync::mpsc::channel::<Start>();
+                std::thread::Builder::new()
+                    .name("clio-starter".into())
+                    .spawn(move || {
+                        for (mut c, back) in rx {
+                            let _ = back.send(c.spawn());
+                        }
+                    })?;
+                k.insert(tx).clone()
             }
-        });
-        tx
-    });
+        }
+    };
     let gone = || std::io::Error::other("the thread that starts services is gone");
     let (back, started) = std::sync::mpsc::channel();
     keeper.send((c, back)).map_err(|_| gone())?;

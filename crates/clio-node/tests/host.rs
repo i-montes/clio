@@ -1191,8 +1191,9 @@ fn a_service_outlives_the_thread_that_started_it() {
 }
 
 /// The other side of the next test: started again as this test binary with
-/// `CLIO_TEST_SERVICE_IN` set (a folder), it starts a service there that holds `out/fifo` open,
-/// and waits on its input until it is killed. Without the variable it does nothing.
+/// `CLIO_TEST_SERVICE_IN` set (a folder), it starts a service there that holds `out/fifo` open
+/// until `out/ctl` has no writer left (the test, which holds it, ended), and waits on its input
+/// until it is killed. Without the variable it does nothing.
 #[test]
 fn a_service_holder() {
     let Some(d) = std::env::var_os("CLIO_TEST_SERVICE_IN") else {
@@ -1200,10 +1201,14 @@ fn a_service_holder() {
     };
     let h = with(Launcher::Bwrap).unwrap();
     let d = PathBuf::from(d);
-    let fifo = d.join("out/fifo");
+    let (fifo, ctl) = (d.join("out/fifo"), d.join("out/ctl"));
     let s = service(
         &d,
-        &format!("exec 3>{}; echo up >&3; exec sleep 120", fifo.display()),
+        &format!(
+            "exec 3>{}; echo up >&3; read -r _ <{}",
+            fifo.display(),
+            ctl.display()
+        ),
     );
     let _service = h.spawn_service(&s).unwrap();
     let mut sink = Vec::new();
@@ -1212,7 +1217,7 @@ fn a_service_holder() {
 
 // A service never outlives the process that started it (Clio's tool host), killed or not: an
 // MCP server holding a token must not run on after it. Here the process is killed (SIGKILL) and
-// the service, which would sleep on and never reads its input, ends at once.
+// the service, which waits on a FIFO the test holds and never reads its input, ends at once.
 #[test]
 fn a_service_ends_when_the_process_that_started_it_is_killed() {
     use std::io::{BufRead, BufReader, Read};
@@ -1222,14 +1227,21 @@ fn a_service_ends_when_the_process_that_started_it_is_killed() {
     let dir = d.path().canonicalize().unwrap();
     // The service's folders, made here so that the FIFO can go in `out`.
     let _ = service(&dir, "true");
-    let fifo = dir.join("out/fifo");
+    let (fifo, ctl) = (dir.join("out/fifo"), dir.join("out/ctl"));
     assert!(
         std::process::Command::new("mkfifo")
-            .arg(&fifo)
+            .args([&fifo, &ctl])
             .status()
             .unwrap()
             .success()
     );
+    // Held open (for reading too, so that opening it does not wait) until the test ends: a
+    // service that outlived its killed starter ends with the test.
+    let _ctl = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&ctl)
+        .unwrap();
     let (tx, rx) = mpsc::channel();
     let reader = fifo.clone();
     std::thread::spawn(move || {
@@ -1249,16 +1261,41 @@ fn a_service_ends_when_the_process_that_started_it_is_killed() {
         .spawn()
         .unwrap();
     let wait = Duration::from_secs(60);
-    assert_eq!(
-        rx.recv_timeout(wait).unwrap(),
-        "up\n",
-        "the service started"
-    );
+    let said = rx
+        .recv_timeout(wait)
+        .unwrap_or_else(|e| panic!("the service did not start within 60 s: {e}"));
+    assert_eq!(said, "up\n");
     holder.kill().unwrap();
     holder.wait().unwrap();
-    assert_eq!(
-        rx.recv_timeout(wait).unwrap(),
-        "closed",
-        "the service ended with the process that started it"
-    );
+    let end = rx.recv_timeout(wait).unwrap_or_else(|e| {
+        panic!("the service did not end within 60 s of the process that started it: {e}")
+    });
+    assert_eq!(end, "closed");
+}
+
+// What the tool host reads when a service's process ends by a signal, under bwrap: one inside the
+// jail (Clio's processor-time limit there, a scope's out-of-memory kill, a program's own abort)
+// reads as exit code 128 + the signal; only the jail's own process killed reads as the signal.
+#[test]
+fn a_signal_inside_a_services_jail_reads_as_128_and_its_number() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::ExitStatusExt;
+    let Some(h) = bwrap() else { return };
+    let Some(d) = outside_tmp() else { return };
+    for (sig, code) in [("KILL", 137), ("XCPU", 152), ("TRAP", 133)] {
+        let (mut c, _) = h
+            .spawn_service(&service(d.path(), &format!("kill -{sig} $$")))
+            .unwrap();
+        drop(c.stdin.take());
+        let st = c.wait().unwrap();
+        assert_eq!((st.code(), st.signal()), (Some(code), None), "{sig}");
+    }
+    let (mut c, _) = h.spawn_service(&service(d.path(), "exec cat")).unwrap();
+    let mut out = BufReader::new(c.stdout.take().unwrap());
+    c.stdin.as_mut().unwrap().write_all(b"up\n").unwrap();
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    c.kill().unwrap();
+    let st = c.wait().unwrap();
+    assert_eq!((st.code(), st.signal()), (None, Some(9)));
 }
