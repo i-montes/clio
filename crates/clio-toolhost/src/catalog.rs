@@ -372,6 +372,30 @@ pub fn of(m: &Manifest, root: &Path) -> Option<Entry> {
     of_in(&catalog(), m, root)
 }
 
+/// The entry of `c` that installed server `m` belongs to, named as installed: the one it is
+/// (`of_in`), else the package entry under its name or a name it had with its package (an
+/// install behind the catalog's version). What `clio mcp add <its name>` updates.
+pub fn for_installed_in(c: &Catalog, m: &Manifest, root: &Path) -> Option<Entry> {
+    of_in(c, m, root).or_else(|| {
+        c.servers
+            .iter()
+            .find(|e| {
+                e.remote.is_none()
+                    && e.package == m.package
+                    && (e.name == m.name || e.was.contains(&m.name))
+            })
+            .map(|e| Entry {
+                name: m.name.clone(),
+                ..e.clone()
+            })
+    })
+}
+
+/// The shipped catalog's entry installed server `m` belongs to (`for_installed_in`).
+pub fn for_installed(m: &Manifest, root: &Path) -> Option<Entry> {
+    for_installed_in(&catalog(), m, root)
+}
+
 /// What the person's box says a remote server's key is for (`where`: its entry's, when the
 /// catalog has it): Clio's words and the catalog's only.
 pub fn key_why(server: &str, host: &str, where_: Option<&Text>) -> String {
@@ -580,6 +604,40 @@ mod tests {
         assert_eq!(e.secrets[0].name, "notion-token");
         assert!(e.lock().is_some());
         assert!(!e.modes.is_empty());
+    }
+
+    // A package installed under a name its entry had, behind the catalog's version, is still that
+    // entry under that name (so `clio mcp add old` updates it), even when a remote entry now has
+    // the name; another package, or a remote server at another address, is not.
+    #[test]
+    fn an_old_install_behind_the_catalog_is_its_package_entry_under_its_name() {
+        let mut c = test_catalog();
+        let root = Path::new(ROOT);
+        let pkg = named(&c, "pkg");
+        let mut m = manifest(&pkg, root);
+        m.name = "old".into();
+        m.version = "0.9.0".into();
+        let e = for_installed_in(&c, &m, root).unwrap();
+        assert_eq!(
+            (e.name.as_str(), e.package.as_str(), e.version.as_str()),
+            ("old", "pkg-mcp", "1.0.0")
+        );
+        let mut other = m.clone();
+        other.package = "other-mcp".into();
+        assert!(for_installed_in(&c, &other, root).is_none());
+        // A remote entry named `old` now, first in the list: the package install stays the
+        // package's.
+        let mut remote = named(&c, "notes");
+        remote.name = "old".into();
+        c.servers.insert(0, remote.clone());
+        assert_eq!(
+            for_installed_in(&c, &m, root).map(|e| e.package),
+            Some("pkg-mcp".into())
+        );
+        // A remote server of the person's own under that name is not the catalog's remote entry.
+        let mut own = manifest(&remote, root);
+        own.remote.as_mut().unwrap().url = "https://mine.example.org/mcp".into();
+        assert!(for_installed_in(&c, &own, root).is_none());
     }
 
     // S-70: an entry is a package pinned by hash or a vendor's address with its sign-in pinned,

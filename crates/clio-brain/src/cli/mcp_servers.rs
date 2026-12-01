@@ -1691,8 +1691,11 @@ pub fn after_install(d: &Dirs, p: &Pending, text: String) -> String {
 /// with no echo (an empty one: later, and the server stays off), then the install and its probe.
 fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
     use std::io::IsTerminal;
-    // Installed under a name its entry had (`notion`): that server, not the entry named so now.
-    let e = match installed_entry(d, name) {
+    // Installed under a name its entry had (`notion`), even behind the catalog's version: that
+    // server's entry, not the one named so now.
+    let installed = m::current_manifest(&root(d), name)
+        .and_then(|mf| clio_toolhost::catalog::for_installed(&mf, &root(d)));
+    let e = match installed {
         Some(e) => e,
         None => catalog_entry(name)?,
     };
