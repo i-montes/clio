@@ -109,6 +109,24 @@ pub const WALLS: &[Wall] = &[
     w("~/.config/git/config", ReadOnly, &["gitconfig"]),
 ];
 
+/// Hidden in every command's jail under the `Bwrap` launcher, a user namespace where root's files
+/// show as nobody's: ssh refuses any file its system config includes from here ("Bad owner or
+/// permissions"), so no ssh, `git push` over ssh or rsync would run. The command goes without the
+/// system's ssh client settings (keep-alives and the like); the person's `~/.ssh/config` stays.
+pub(crate) const UNMAPPED: &[&str] = &["/etc/ssh/ssh_config.d"];
+
+/// Those of `paths` that exist, where they really are, for a jail under `launcher`: none but
+/// under `Bwrap`. Under `Systemd` the command is the real user and root's files are root's.
+pub(crate) fn unmapped(launcher: Option<clio_node::Launcher>, paths: &[&str]) -> Vec<PathBuf> {
+    if launcher != Some(clio_node::Launcher::Bwrap) {
+        return vec![];
+    }
+    paths
+        .iter()
+        .filter_map(|p| Path::new(p).canonicalize().ok())
+        .collect()
+}
+
 /// The line the model gets when a command that ran with walls closed failed (S-75, S-76).
 pub const HINT: &str = "[clio] The person's credential stores (keys, git and cloud tokens) and other agents' settings were closed to this command. If it failed for that, run the ssh, git, gh, docker or cloud step as a command of its own: that program alone on the line (cd <folder> && before it is fine), with no script, pipe, comment, ;, $(…), variable or option that runs another program.";
 
@@ -1160,6 +1178,33 @@ mod tests {
             !ro.contains(&h.join(".claude"))
                 && hidden.iter().all(|p| !p.starts_with(h.join(".claude")))
         );
+    }
+
+    // S-75: under bwrap (a user namespace) the system's ssh drop-in folder is hidden, where it
+    // really is and only when it exists; under systemd, or with no launcher, nothing is.
+    #[test]
+    fn the_systems_ssh_drop_ins_are_hidden_under_bwrap_only() {
+        use clio_node::Launcher::{Bwrap, Systemd};
+        let t = tempfile::tempdir().unwrap();
+        let h = t.path().canonicalize().unwrap();
+        std::fs::create_dir_all(h.join("real")).unwrap();
+        std::os::unix::fs::symlink(h.join("real"), h.join("conf.d")).unwrap();
+        let (there, gone) = (p(&h.join("conf.d")), p(&h.join("gone.d")));
+        let paths = [there.as_str(), gone.as_str()];
+        assert_eq!(unmapped(Some(Bwrap), &paths), [h.join("real")]);
+        assert!(unmapped(Some(Systemd), &paths).is_empty());
+        assert!(unmapped(None, &paths).is_empty());
+        // This machine's: asked for exactly when it exists.
+        assert!(UNMAPPED.contains(&"/etc/ssh/ssh_config.d"));
+        let here = Path::new("/etc/ssh/ssh_config.d").canonicalize().ok();
+        assert_eq!(
+            unmapped(Some(Bwrap), UNMAPPED),
+            here.into_iter().collect::<Vec<_>>()
+        );
+    }
+
+    fn p(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
     }
 
     // S-75: at run time, a credential client counts only from the system folders, and a folder
