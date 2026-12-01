@@ -3121,7 +3121,8 @@ mod tests {
         // Multi-byte characters are the slow case (a character count is not vectorised).
         let word = "漢".repeat(4_000_000);
         // One pass over the same characters, on this machine, now: the time allowed is a
-        // multiple of it (a count of seconds failed on a busy machine). Wrapping takes 1.5 of it.
+        // multiple of it (a count of seconds failed on a busy machine). Wrapping takes a little
+        // over one of it.
         let t = std::time::Instant::now();
         std::hint::black_box(text::width(std::hint::black_box(&word)));
         let pass = t.elapsed();
