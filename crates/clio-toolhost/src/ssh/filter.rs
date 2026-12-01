@@ -281,7 +281,14 @@ mod tests {
 
     /// The filter closed `c`: end of stream, not the guard running out.
     fn eof(c: &mut UnixStream) -> bool {
-        c.read_to_end(&mut Vec::new()).unwrap() == 0
+        // Closed with bytes of ours unread, the far end resets instead of ending: closed too.
+        // Anything else (the guard running out above all) fails the test.
+        let mut rest = Vec::new();
+        match c.read_to_end(&mut rest) {
+            Ok(_) => rest.is_empty(),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => rest.is_empty(),
+            Err(e) => panic!("not closed: {e}"),
+        }
     }
 
     #[test]
@@ -484,6 +491,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (c, far) = UnixStream::pair().unwrap();
         let mut c = guarded(c);
+        assert!(relay(far, &dir.path().join("none.sock")).is_err());
+        assert!(eof(&mut c));
+
+        // The same with a request sent first, which the filter closes unread: the far end is
+        // reset rather than ended, and that is closed too.
+        let (c, far) = UnixStream::pair().unwrap();
+        let mut c = guarded(c);
+        c.write_all(&string(&[11])).unwrap();
         assert!(relay(far, &dir.path().join("none.sock")).is_err());
         assert!(eof(&mut c));
 
