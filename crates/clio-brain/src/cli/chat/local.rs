@@ -294,10 +294,10 @@ impl SessionSource for LocalSource {
         } else {
             self.copy_of(&id)
         };
-        let (state, control, rules) = (d.data.join("host"), d.control(), d.host_rules());
+        let (state, mut control, rules) = (d.data.join("host"), d.control(), d.host_rules());
         // Clio's ssh agent (S-75): a session's lines, never a round's (nobody there).
         let ssh = (host && !self.round)
-            .then(|| crate::cli::ssh::dir(d))
+            .then(|| crate::cli::ssh::host_dir(d, &mut control))
             .flatten();
         // A chat can ask the person for a secret in both modes: its requests wait there too.
         if host || self.presentation {

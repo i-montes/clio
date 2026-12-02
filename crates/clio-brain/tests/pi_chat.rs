@@ -994,7 +994,8 @@ fn a_host_command_does_not_reach_the_persons_ssh_agent() {
 // outlives the session, and `clio vault stop` stops it. `ssh` reads the passwd home whatever
 // `HOME` says, so `clio` runs in a `bwrap` that puts the World's `.ssh` over the passwd one: the
 // real one is never read. Its jails are then inside that one: a runner that refuses a `bwrap`
-// inside a `bwrap` (ubuntu-26.04) skips.
+// inside a `bwrap` (ubuntu-26.04) skips, and fails instead under CLIO_REQUIRE_JAIL. The debug
+// `clio` turns the agent on only because the test asks (CLIO_TEST_SSH=1).
 #[test]
 fn a_host_chat_line_reaches_clios_agent_and_not_the_home() {
     const TEST: &str = "run_host_ssh";
@@ -1022,9 +1023,13 @@ fn a_host_chat_line_reaches_clios_agent_and_not_the_home() {
             .status()
             .is_ok_and(|s| s.success());
     let Some(passwd) = passwd.filter(|p| p.is_dir() && nested) else {
-        eprintln!(
-            "SKIPPED {TEST}: no ssh-agent, ssh-keygen or bwrap, no passwd ~/.ssh, or no bwrap inside a bwrap here"
+        let why =
+            "no ssh-agent, ssh-keygen or bwrap, no passwd ~/.ssh, or no bwrap inside a bwrap here";
+        assert!(
+            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+            "CLIO_REQUIRE_JAIL is set and {why}: {TEST}"
         );
+        eprintln!("SKIPPED {TEST}: {why}");
         return;
     };
     let calls = |cmd: &str| json!({"tool_calls": [{"name": "bash", "arguments": {"reason": "probar", "command": cmd}}]});
@@ -1073,6 +1078,7 @@ fn a_host_chat_line_reaches_clios_agent_and_not_the_home() {
         .args(["run", "--harness", "pi", "--host", "mira github"])
         .env_clear()
         .envs(w.envs())
+        .env("CLIO_TEST_SSH", "1")
         .current_dir(w.root().join("proj"))
         .stdin(Stdio::null())
         .output()
@@ -1098,6 +1104,45 @@ fn a_host_chat_line_reaches_clios_agent_and_not_the_home() {
     let o = w.clio(&["vault", "stop"]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(!filter.exists());
+}
+
+// S-75: where Clio's agent may not run (here: a debug `clio` no test asked to use it, as where
+// `ssh` cannot say the passwd home), no agent is started and `~/.ssh` is still Clio's to keep: the
+// file tools refuse it and no line sees it.
+#[test]
+fn without_the_agent_the_home_ssh_folder_stays_hidden() {
+    const TEST: &str = "run_host_no_agent";
+    if can_run(TEST, false).is_none() {
+        return;
+    }
+    let read = |path: String| json!({"tool_calls": [{"name": "read", "arguments": {"reason": "leer", "path": path}}]});
+    // Host mode: a relative path is taken from the home.
+    let w = World::new_with(
+        &json!([read(".ssh/known_hosts".into()), {"text": "listo", "usage": [100, 5]}]).to_string(),
+        &["--log-body"],
+    );
+    let ssh = w.home().join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    std::fs::write(ssh.join("known_hosts"), "DECOY-known-hosts\n").unwrap();
+    let o = w
+        .clio(&["run", "--harness", "pi", "--host", "mira"])
+        .output()
+        .unwrap();
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(o.status.success(), "{out}");
+    let said = w
+        ._provider
+        .requests()
+        .iter()
+        .map(|r| r["body"].to_string())
+        .collect::<String>();
+    assert!(said.contains("that belongs to Clio"), "{said}");
+    assert!(!said.contains("DECOY-known-hosts"), "{said}");
+    assert!(!w.root().join("run/clio/ssh/filter.sock").exists());
 }
 
 // A terminal multiplexer's server types into the person's terminal, outside the jail: its socket

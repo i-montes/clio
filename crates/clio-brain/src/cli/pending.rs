@@ -771,12 +771,8 @@ fn host_for(dirs: &Dirs, run: &str) -> Res<ToolHost> {
         cfg.mcp = Some(std::sync::Arc::new(port));
     }
     // An approved command reaches the person's hosts through Clio's ssh agent, as a chat's line.
-    let ssh = super::ssh::cfg(dirs);
     let mut control = dirs.control();
-    if ssh.is_none() && super::ssh::dir(dirs).is_some() {
-        // Asked for and not possible here: `~/.ssh` stays hidden all the same.
-        control.push(dirs.home.join(".ssh"));
-    }
+    let ssh = super::ssh::host_cfg(dirs, &mut control);
     cfg.host = Some(HostCfg {
         home: dirs.home.clone(),
         state: state(dirs),

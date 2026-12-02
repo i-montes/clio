@@ -25,10 +25,52 @@ pub fn dir(dirs: &Dirs) -> Option<PathBuf> {
     (cfg!(target_os = "linux") && super::mkdir_private(&d).is_ok()).then_some(d)
 }
 
-/// Clio's agent as the tool host has it: `SshCfg::new(dir, data/host, current_exe)`.
+/// Whether this `clio` may turn Clio's ssh agent on: a release build always; a debug build (what
+/// the tests run) only when a test that built a `~/.ssh` of its own asks for it with
+/// `CLIO_TEST_SSH=1`, so no other test reaches the person's real one (`ssh` reads the passwd home
+/// whatever `HOME` says). A release build never reads the variable.
+pub fn enabled() -> bool {
+    gate(cfg!(debug_assertions), || std::env::var_os("CLIO_TEST_SSH"))
+}
+
+fn gate(debug: bool, var: impl FnOnce() -> Option<std::ffi::OsString>) -> bool {
+    !debug || var().is_some_and(|v| v == "1")
+}
+
+/// Clio's agent as the tool host has it: `SshCfg::new(dir, data/host, current_exe)`; `None` where
+/// it may not run (`enabled`).
 pub fn cfg(dirs: &Dirs) -> Option<SshCfg> {
+    if !enabled() {
+        return None;
+    }
     let exe = std::env::current_exe().ok()?;
     SshCfg::new(dir(dirs)?, &super::pending::state(dirs), exe)
+}
+
+/// The agent's folder for a host session's tool host (`--host-ssh`). Asked for (a runtime folder
+/// on Linux) where it may not run: `None`, and `~/.ssh` (by `HOME` and by the passwd home) goes
+/// in `control`, hidden from every line all the same.
+pub fn host_dir(dirs: &Dirs, control: &mut Vec<PathBuf>) -> Option<PathBuf> {
+    let d = dir(dirs)?;
+    if enabled() {
+        return Some(d);
+    }
+    hide(dirs, control);
+    None
+}
+
+/// `cfg` for a tool host built here (`clio approve`), `~/.ssh` hidden as in `host_dir` without it.
+pub fn host_cfg(dirs: &Dirs, control: &mut Vec<PathBuf>) -> Option<SshCfg> {
+    let c = cfg(dirs);
+    if c.is_none() && dir(dirs).is_some() {
+        hide(dirs, control);
+    }
+    c
+}
+
+fn hide(dirs: &Dirs, control: &mut Vec<PathBuf>) {
+    control.push(dirs.home.join(".ssh"));
+    control.extend(ssh::jail_ssh_dir());
 }
 
 /// The person's reload. Their config is read as a tool host reads it: under the launcher that
@@ -92,4 +134,20 @@ fn unlock(dirs: &Dirs, p: &Pending, v: &SecretValue) -> Res<()> {
     let key = PathBuf::from(p.args["key"].as_str().unwrap_or_default());
     let askpass = std::env::current_exe().map_err(|e| e.to_string())?;
     ssh::unlock(&cfg, &key, v, &askpass)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gate;
+
+    // S-75: a release build turns the agent on without reading CLIO_TEST_SSH; a debug build only
+    // when it is exactly 1.
+    #[test]
+    fn only_a_debug_build_reads_the_tests_switch() {
+        assert!(gate(false, || panic!("a release build read CLIO_TEST_SSH")));
+        assert!(!gate(true, || None));
+        assert!(!gate(true, || Some("0".into())));
+        assert!(!gate(true, || Some("yes".into())));
+        assert!(gate(true, || Some("1".into())));
+    }
 }

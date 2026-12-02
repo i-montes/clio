@@ -349,6 +349,8 @@ impl Agent {
             .env("XDG_RUNTIME_DIR", self.root.join("run"))
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("CLIO_JAIL", "off")
+            // This world's `~/.ssh` is its own: the debug `clio` may use the agent.
+            .env("CLIO_TEST_SSH", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
