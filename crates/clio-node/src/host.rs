@@ -76,14 +76,16 @@ fn multiplexer_dirs(uid: u32, user: &str, tmux: &[String], screendir: &[String])
     v
 }
 
-/// The folders that hold `masks` and `shows` (each folder above them but `/`), outermost first;
-/// none at or inside a mask or a shown path, which is a mount of its own already.
-fn holders(masks: &[String], shows: &[String]) -> Vec<String> {
+/// The folders that hold `masks` and `shows` (each folder above them but `/`), and `also` with
+/// each folder above it, outermost first; none at or inside a mask or a shown path, which is a
+/// mount of its own already.
+fn holders(masks: &[String], shows: &[String], also: &[String]) -> Vec<String> {
     let covered = |a: &Path| masks.iter().chain(shows).any(|m| a.starts_with(m));
     let mut v: Vec<&Path> = masks
         .iter()
         .chain(shows)
         .flat_map(|m| Path::new(m).ancestors().skip(1))
+        .chain(also.iter().flat_map(|a| Path::new(a).ancestors()))
         .filter(|a| a.parent().is_some() && !covered(a))
         .collect();
     v.sort();
@@ -119,6 +121,10 @@ pub struct HostJob {
     /// skills); outside one, what a command may run but not change (Clio's programs in
     /// `~/.local/bin`). One that does not exist is skipped.
     pub shows: Vec<PathBuf>,
+    /// Absolute paths that stay where they are like a mask's folders, whether they exist or not
+    /// (a wall that may appear while the job runs): each one's deepest folder that exists, and
+    /// every folder above it. Only where the root is writable.
+    pub holds: Vec<PathBuf>,
     /// A review's command: everything read-only, a `/tmp` and `/dev` of its own, `/run` hidden,
     /// no new privileges (no `sudo`) and, with `Bwrap`, no Unix socket of its own (a seccomp
     /// filter refuses `socket(AF_UNIX, ...)`): a socket anywhere it can see cannot be connected to.
@@ -518,7 +524,18 @@ impl HostJail {
         let holds = if job.read_only || svc.is_some() {
             vec![]
         } else {
-            holders(&masks, &shows)
+            // The deepest folder of each that exists, where it really is: never a file, which its
+            // own client may replace by rename once its row is open (`git config --global`).
+            let also: Vec<String> = job
+                .holds
+                .iter()
+                .filter_map(|p| {
+                    p.ancestors()
+                        .find_map(|a| a.canonicalize().ok().filter(|c| c.is_dir()))
+                })
+                .map(|c| c.to_string_lossy().into_owned())
+                .collect();
+            holders(&masks, &shows, &also)
         };
         let mut env: Vec<(String, String)> = [
             ("HOME", job.home.to_string_lossy().into_owned()),
@@ -957,6 +974,7 @@ impl HostJail {
                 read_only: false,
                 sockets: false,
                 login: true,
+                holds: vec![],
             })?;
             let why = match (out.exit_code, network) {
                 (Some(21), false) | (Some(20), true) => continue,

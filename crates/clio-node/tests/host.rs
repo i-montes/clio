@@ -39,6 +39,7 @@ fn job(dir: &Path, command: &str) -> HostJob {
         read_only: false,
         sockets: false,
         login: true,
+        holds: vec![],
     }
 }
 
@@ -423,6 +424,44 @@ fn each_folder_that_holds_a_mask_stays_where_it_is_in_both_launchers() {
             !after(&a, "-p").iter().any(|x| x.starts_with("BindPaths=")),
             "{a:?}"
         );
+    }
+}
+
+// S-75: a path to hold (a wall that may appear while the job runs) holds its deepest folder that
+// exists and those above it, in both launchers; one inside a mask adds none.
+#[test]
+fn the_folders_of_a_path_to_hold_stay_where_they_are_whether_it_exists_or_not() {
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let (m, _, _) = held_world(&r);
+    std::fs::create_dir_all(r.join("x/y")).unwrap();
+    let mut j = job(&r, "true");
+    j.masks = vec![m.clone()];
+    j.holds = vec![r.join("x/y/missing/deeper"), m.join("inside/missing")];
+    let want = [r.join("x"), r.join("x/y")].map(|p| p.to_string_lossy().into_owned());
+    if let Some(h) = with(Launcher::Bwrap) {
+        let (_, a) = h.args(&j).unwrap();
+        let held = after(&a, "--bind");
+        for w in &want {
+            assert!(held.contains(&w.as_str()), "{w} not held: {a:?}");
+        }
+        assert!(
+            !held
+                .iter()
+                .any(|x| Path::new(x).starts_with(&m) || x.contains("missing")),
+            "{a:?}"
+        );
+    }
+    if let Some(h) = with(Launcher::Systemd) {
+        let (_, a) = h.args(&j).unwrap();
+        let held: Vec<&str> = after(&a, "-p")
+            .into_iter()
+            .filter_map(|x| x.strip_prefix("BindPaths="))
+            .collect();
+        for w in &want {
+            assert!(held.contains(&w.as_str()), "{w} not held: {a:?}");
+        }
+        assert!(!held.iter().any(|x| Path::new(x).starts_with(&m)), "{a:?}");
     }
 }
 
@@ -974,6 +1013,7 @@ fn service(d: &Path, command: &str) -> ServiceRun {
             read_only: false,
             sockets: false,
             login: true,
+            holds: vec![],
         },
         writable: vec![c(state), c(d.join("out"))],
         cpu_percent: 50,

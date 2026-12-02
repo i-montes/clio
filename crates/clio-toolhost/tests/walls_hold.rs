@@ -153,6 +153,23 @@ fn each_folder_that_holds_a_wall_stays_where_it_is_across_jobs() {
     }
 }
 
+// S-75: the folder a store would be in stays where it is in a command that starts before the
+// store exists (a background job may outlive the moment it appears), and nothing else changes.
+#[test]
+fn the_folder_of_a_wall_not_there_yet_stays_where_it_is() {
+    let w = world();
+    std::fs::remove_file(w.home.join(".cargo/credentials.toml")).unwrap();
+    put(&w.home.join(".cargo/config.toml"), "[net]\n");
+    let Some(h) = host(&w) else { return };
+    std::fs::write(w.home.join("n.sh"), "mv ~/.cargo ~/.cargo-x\ntrue\n").unwrap();
+    exec(&h, "bash n.sh");
+    let there = |f: &str| w.home.join(f).exists();
+    assert!(
+        there(".cargo/config.toml") && !there(".cargo-x"),
+        "the folder of a missing wall moved"
+    );
+}
+
 // S-75 S-76: work around the walls goes on as before through a whole session, none of it set
 // aside or failing: edits, an atomic save and a rename inside one folder, a new folder and a
 // file there, `mv` between the home and `~/.config` (a copy), work in a project folder. A wall
