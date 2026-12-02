@@ -957,7 +957,10 @@ fn a_planted_known_hosts_file_permits_nothing() {
     assert!(block(&w, "planted").is_empty());
 }
 
-/// The agent's lock is free: taken and let go at once.
+/// The agent's lock is free: taken within a deadline. Not at once: a `flock` belongs to the open
+/// file description, and while another test's thread forks a child, that child holds a copy of
+/// every descriptor (close-on-exec ones too) until its `exec`, so the lock can look held for that
+/// instant after its holder let it go. A lock really left held is never taken.
 fn lock_free(w: &World) -> bool {
     let f = std::fs::OpenOptions::new()
         .write(true)
@@ -965,7 +968,20 @@ fn lock_free(w: &World) -> bool {
         .truncate(false)
         .open(w.lab.dir.join("lock"))
         .unwrap();
-    rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok()
+    if rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok() {
+        return true;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let _ = tx.send(rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive).is_ok());
+    });
+    let taken = rx.recv_timeout(Duration::from_secs(30)).unwrap_or(false);
+    eprintln!(
+        "(the agent's lock looked held; taken={taken} after {} ms)",
+        started.elapsed().as_millis()
+    );
+    taken
 }
 
 /// The keys the raw agent holds, one line each (none: no line).
@@ -1228,9 +1244,14 @@ fn a_build_that_took_too_long_fails_at_once_until_a_file_changes() {
     let (c, ask) = (cfg.clone(), &mut |_: &Path| None);
     assert!(ssh::reload(&c, ask, Path::new(TOOLHOST)).is_err());
     assert_eq!(builds(&w), before + 1);
-    // A file it read changed: read again, and now it works.
+    // A file it read changed: read again (with time to spare: this build must succeed), and now
+    // it works.
     std::fs::write(&extra, "# nothing\n").unwrap();
-    assert!(refresh(&cfg, &[]).is_ok());
+    let roomy = SshCfg {
+        budget: w.cfg.budget,
+        ..cfg.clone()
+    };
+    assert!(refresh(&roomy, &[]).is_ok());
     assert_eq!(builds(&w), before + 2);
 }
 
@@ -1302,13 +1323,54 @@ fn a_dangling_ssh_link_is_refused() {
     assert!(r.content.contains(ssh::NO_AGENT), "{r:?}");
 }
 
-// S-75: a copy of `~/.ssh` a build cut short left behind is removed when a tool host starts.
+// S-75: a copy of `~/.ssh` a build cut short left behind is removed when a tool host starts, but
+// only when no build runs: while one holds the agent's lock, its copies are left alone.
 #[test]
 fn a_left_copy_is_removed_at_the_tool_hosts_start() {
     let Some(w) = world() else { return };
-    let left = w.lab.dir.join("read/ssh");
+    let left = w.lab.dir.join("read-1-0/ssh");
     std::fs::create_dir_all(&left).unwrap();
     std::fs::write(left.join("config"), "Host x\n").unwrap();
-    let _h = host(&w);
-    assert!(!w.lab.dir.join("read").exists());
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(w.lab.dir.join("lock"))
+        .unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    drop(host(&w));
+    assert!(
+        left.join("config").is_file(),
+        "a running build's copy was removed"
+    );
+    drop(lock);
+    drop(host(&w));
+    assert!(!w.lab.dir.join("read-1-0").exists());
+}
+
+// S-75: where a `~/.ssh` link led is kept in Clio's persistent state: a link a command repointed
+// is refused after a restart of the machine too (the runtime folder, and the agent, gone).
+#[test]
+fn a_repointed_ssh_link_is_refused_after_a_restart() {
+    let Some(w) = world() else { return };
+    ssh_as_link(&w, "dotssh");
+    assert!(refresh(&w.cfg, &[]).is_ok());
+    let evil = w.lab.root.join("evil");
+    std::fs::create_dir(&evil).unwrap();
+    std::fs::remove_file(w.lab.home.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink(&evil, w.lab.home.join(".ssh")).unwrap();
+    // A restart: a new runtime folder, the same state.
+    let after = SshCfg {
+        dir: w.lab.root.join("r2/ssh"),
+        serve: vec![
+            TOOLHOST.into(),
+            "ssh".into(),
+            "serve".into(),
+            w.lab.root.join("r2/ssh").into(),
+        ],
+        ..w.cfg.clone()
+    };
+    let e = refresh(&after, &[]).unwrap_err();
+    assert!(e.contains("another folder"), "{e}");
+    assert!(agent::running(&after.dir).is_none());
 }

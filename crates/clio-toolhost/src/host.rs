@@ -271,7 +271,7 @@ impl Host {
             // Where it really is, seen before any command runs (a refusal stands for every
             // line, `ssh::check_home`); and no copy left by a build cut short.
             let _ = crate::ssh::check_home(s);
-            let _ = fs::remove_dir_all(s.dir.join("read"));
+            crate::ssh::clear_left_copies(s);
             s.jail = jail.as_ref().ok().cloned();
             s.control.clone_from(&cfg.control);
         }

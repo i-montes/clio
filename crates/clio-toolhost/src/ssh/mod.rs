@@ -321,14 +321,43 @@ fn ready(cfg: &SshCfg, s: &State) -> Ready {
     }
 }
 
-/// `<dir>/home-refused`: why `~/.ssh` was refused; it stands until the person reloads.
+/// `<state>/ssh-home-refused` (Clio's persistent, masked state, beside `named`): why `~/.ssh`
+/// was refused; it stands until the person reloads, across restarts too.
 fn refused_marker(cfg: &SshCfg) -> PathBuf {
-    cfg.dir.join("home-refused")
+    cfg.named.with_file_name("ssh-home-refused")
 }
 
-/// `<dir>/home-at`: where `~/.ssh` really was when Clio first saw it.
+/// `<state>/ssh-home-at`: where `~/.ssh` really was when Clio first saw it, kept across
+/// restarts, so a link a command repointed before one is still refused after it.
 fn home_record(cfg: &SshCfg) -> PathBuf {
-    cfg.dir.join("home-at")
+    cfg.named.with_file_name("ssh-home-at")
+}
+
+/// A folder of this build's own under the agent's folder (masked in every jail): the copies it
+/// makes live there and nowhere another build or a tool host's start looks while it runs.
+fn own_stage(dir: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    dir.join(format!("read-{}-{n}", std::process::id()))
+}
+
+/// Copies of `~/.ssh` that builds cut short left (`read*` in the agent's folder), removed only
+/// when no build runs: the agent's lock taken without waiting; held, they are left for later.
+pub(crate) fn clear_left_copies(cfg: &SshCfg) {
+    let Ok(entries) = fs::read_dir(&cfg.dir) else {
+        return;
+    };
+    let Ok(f) = agent::open_lock(&cfg.dir) else {
+        return;
+    };
+    if !try_lock(&f, false, std::time::Duration::ZERO) {
+        return;
+    }
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().starts_with("read") {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// `~/.ssh` (`cfg.home/.ssh`) is one Clio may read: missing (no hosts), a folder, or a link to a
@@ -341,11 +370,12 @@ pub fn check_home(cfg: &SshCfg) -> Result<(), String> {
         return Err(why);
     }
     let dot = cfg.home.join(".ssh");
+    let state = cfg.named.parent().unwrap_or(&cfg.dir).to_owned();
     let refuse = |why: String| -> Result<(), String> {
         let _ = fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(&cfg.dir);
+            .create(&state);
         put(&refused_marker(cfg), why.as_bytes())?;
         Err(why)
     };
@@ -373,8 +403,8 @@ pub fn check_home(cfg: &SshCfg) -> Result<(), String> {
             fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
-                .create(&cfg.dir)
-                .map_err(|e| format!("{}: {e}", cfg.dir.display()))?;
+                .create(&state)
+                .map_err(|e| format!("{}: {e}", state.display()))?;
             put(&home_record(cfg), &at)
         }
     }
@@ -441,7 +471,8 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
         &hosts::Within {
             jail,
             control: &cfg.control,
-            stage: &cfg.dir.join("read"),
+            stage: &own_stage(&cfg.dir),
+            after_batch: None,
             per_run: hosts::DEADLINE,
             until,
             test_lab_ports: &cfg.test_lab_loopback_ports,

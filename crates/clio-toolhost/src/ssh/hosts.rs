@@ -70,7 +70,13 @@ pub(crate) struct Within<'a> {
     /// The SSH lab's own throwaway servers on `127.0.0.1` (only `SshCfg::test_lab_loopback_ports`
     /// gives any): they pass the by-name check for this machine, every other check still runs.
     pub(crate) test_lab_ports: &'a [u16],
+    /// FOR TESTS ONLY: run with the stage's path right after the batch (product code: `None`).
+    pub(crate) after_batch: Option<fn(&Path)>,
 }
+
+/// Why nothing is permitted when Clio's own copies went away while a build read them (another
+/// process removed them): never a list built on less than the person's files.
+pub const VANISHED: &str = "Clio's own copies of the person's ssh files went away while it read them, so Clio's ssh agent permits no host until the next line reads them again";
 
 pub const FORGES: [&str; 4] = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
 /// The only keywords the jail's config may hold.
@@ -212,6 +218,7 @@ pub fn build(
         per_run: DEADLINE,
         until: Instant::now() + BUDGET,
         test_lab_ports: &[],
+        after_batch: None,
     };
     build_within(home, named, own_keys, &w)
 }
@@ -230,11 +237,13 @@ pub(crate) fn build_within(home: &Path, named: &[String], own_keys: &Path, w: &W
 
     let mut candidates = BTreeSet::new();
     let mut got = Got::default();
-    let trusted = within(&dir, &config);
+    // The config itself is read wherever it really lies (a dotfiles link out of `~/.ssh`
+    // included), always through the second lock (`secret_like`); but `config_names` judges it as
+    // any file (`within`), so when it lies outside, everything it includes is untrusted.
     config_names(
         &config,
         home,
-        (0, trusted),
+        (0, true),
         &mut read,
         &mut candidates,
         &mut got,
@@ -363,6 +372,12 @@ pub(crate) fn build_within(home: &Path, named: &[String], own_keys: &Path, w: &W
         .collect();
     let reader = Reader::new(w, home, &got.refused);
     let given = reader.batch(&ssh, cfg, &runs);
+    if let Some(hook) = w.after_batch {
+        hook(w.stage);
+    }
+    // The jail's view gone before its run (bwrap then binds nothing, and ssh reads no config):
+    // never taken for the person's own empty config.
+    let view_gone = !w.stage.join("ssh/config").is_file() && cfg != Path::new("/dev/null");
     drop(view);
     let given = match given {
         Ok(g) => g,
@@ -397,6 +412,15 @@ pub(crate) fn build_within(home: &Path, named: &[String], own_keys: &Path, w: &W
         return List {
             read,
             problem: Some(TOO_LONG.to_owned()),
+            ..List::default()
+        };
+    }
+    // ssh-keygen's copies (or the whole stage) gone under the build: it found fewer hosts than the
+    // person's files hold, and must not be saved as their list.
+    if view_gone || !w.stage.join("empty").is_file() || staged.iter().any(|p| !p.is_file()) {
+        return List {
+            read,
+            problem: Some(VANISHED.to_owned()),
             ..List::default()
         };
     }
@@ -1089,23 +1113,45 @@ fn config_names(
     }
 }
 
-/// `path` lies inside `dir`, where both really are.
+/// `path`, as named, never leaves `dir`: it is written under `dir` (no `..`), and every step of
+/// it below `dir` (each folder it is listed in, and the file itself) really lies in `dir`. So no
+/// link is followed across the border either way: a link in `dir` leading out is out, and so is
+/// an entry of a folder outside `dir` (one a link of `dir` leads to) leading back in, since that
+/// entry is any command's to change. `dir` itself may be a link (see `ssh::check_home`).
 fn within(dir: &Path, path: &Path) -> bool {
-    match (dir.canonicalize(), path.canonicalize()) {
-        (Ok(d), Ok(p)) => p.starts_with(d),
-        _ => false,
+    let (Ok(real), Ok(rel)) = (dir.canonicalize(), path.strip_prefix(dir)) else {
+        return false;
+    };
+    let mut at = dir.to_path_buf();
+    for c in rel.components() {
+        let std::path::Component::Normal(c) = c else {
+            return false;
+        };
+        at.push(c);
+        if !at.canonicalize().is_ok_and(|r| r.starts_with(&real)) {
+            return false;
+        }
     }
+    true
 }
 
 /// A config line's keyword (lowercase) and arguments, only where Clio reads them exactly as
-/// OpenSSH does (checked against OpenSSH 10.6, see the task 6 report): words split on blanks, a
-/// word starting with `#` ending the line, the keyword followed by blanks and at most one `=`.
-/// `None` for a blank or comment line, and for a line ssh reads with quoting, escapes or
-/// expansions Clio does not follow: a quote, a backslash, `$`, `%`, a backtick, `[`, `]`, `{`,
-/// `}`, a second `=`, or a word starting with `~` but not `~/`.
+/// OpenSSH does (checked against OpenSSH 10.6, see the task 6 report): words split on spaces and
+/// tabs only, a word starting with `#` ending the line, the keyword followed by blanks and at most
+/// one `=`. `None` for a blank or comment line, and for any line ssh may read otherwise, skip
+/// (with `IgnoreUnknown`) or read with quoting, escapes or expansions Clio does not follow: a byte
+/// that is not ASCII (a no-break space), a control character but a tab (a form feed, a CR left
+/// inside the line), a quote, a backslash, `$`, `%`, a backtick, `[`, `]`, `{`, `}`, a second
+/// `=`, or a word starting with `~` but not `~/`.
 fn words(line: &str) -> Option<(String, Vec<String>)> {
-    let line = line.trim_start();
-    let end = line.find(|c: char| c.is_whitespace() || c == '=')?;
+    if line
+        .bytes()
+        .any(|b| !b.is_ascii() || (b.is_ascii_control() && b != b'\t'))
+    {
+        return None;
+    }
+    let line = line.trim_start_matches([' ', '\t']);
+    let end = line.find([' ', '\t', '='])?;
     let (keyword, rest) = line.split_at(end);
     if keyword.is_empty() || keyword.starts_with('#') {
         return None;
@@ -1118,7 +1164,7 @@ fn words(line: &str) -> Option<(String, Vec<String>)> {
         return None;
     }
     let mut args = Vec::new();
-    for w in rest.split([' ', '\t', '\r']).filter(|w| !w.is_empty()) {
+    for w in rest.split([' ', '\t']).filter(|w| !w.is_empty()) {
         if w.starts_with('#') {
             break;
         }
@@ -1305,11 +1351,10 @@ mod tests {
             let dir = self.ssh();
             let config = dir.join("config");
             let (mut read, mut out, mut got) = (Vec::new(), BTreeSet::new(), Got::default());
-            let trusted = super::within(&dir, &config);
             config_names(
                 &config,
                 &self.home,
-                (0, trusted),
+                (0, true),
                 &mut read,
                 &mut out,
                 &mut got,
@@ -1737,6 +1782,7 @@ mod tests {
             per_run: Duration::from_secs(1),
             until: Instant::now() + BUDGET,
             test_lab_ports: &[],
+            after_batch: None,
         };
         let list = build_within(&f.home, &named, &f.own(), &w);
         assert!(list.hosts.is_empty(), "{list:?}");
@@ -1773,6 +1819,7 @@ mod tests {
                 per_run: DEADLINE,
                 until: Instant::now() + BUDGET,
                 test_lab_ports: own,
+                after_batch: None,
             };
             build_within(&f.home, &named, &f.own(), &w)
         };
@@ -1979,6 +2026,7 @@ mod tests {
             per_run: DEADLINE,
             until: Instant::now() + BUDGET,
             test_lab_ports: &[],
+            after_batch: None,
         };
         let r = Reader::new(&w, &f.home, &[]);
         let has = |p: &Path| r.masks.iter().any(|m| m == p);
@@ -2170,6 +2218,13 @@ mod tests {
             format!("Include {}/n[1]3", d.display()),
             format!("Include #{}", p(13)),
             format!("Include ~nobody/x {}", p(13)),
+            // Measured: ssh skips these with `IgnoreUnknown`, or reads them otherwise.
+            "IgnoreUnknown *".to_owned(),
+            format!("\u{a0}Include {}", p(13)),
+            format!("Include\u{a0}{}", p(13)),
+            format!("\u{c}Include {}", p(13)),
+            format!("Include\u{b}{}", p(13)),
+            format!("Include {}\r/nonexistent", p(13)),
         ];
         f.write("config", &format!("{}\n", lines.join("\n")));
         assert_eq!(
@@ -2219,6 +2274,7 @@ mod tests {
                 per_run: DEADLINE,
                 until,
                 test_lab_ports: &[],
+                after_batch: None,
             };
             build_within(&f.home, &[], &f.own(), &w)
         };
@@ -2279,5 +2335,102 @@ mod tests {
         fs::remove_file(f.ssh().join("known_hosts")).unwrap();
         fs::copy(&elsewhere, f.ssh().join("known_hosts")).unwrap();
         assert_eq!(f.build(&["a.example"]).hosts, ["a.example"]);
+    }
+
+    // S-75 (lock 1, by itself): a file is inside `~/.ssh` only if no step of its path as named
+    // leaves it. The reviewer's layout: `~/.ssh/conf.d` a link to a dotfiles folder, where a
+    // command plants a link back to a file of `~/.ssh`: outside, so not copied (a plain file that
+    // is no key: only this lock can refuse it).
+    #[test]
+    fn a_file_is_inside_only_if_no_step_of_its_path_leaves() {
+        let Some(f) = fx() else { return };
+        let dot = f.dir.path().join("dotfiles");
+        fs::create_dir_all(&dot).unwrap();
+        f.write("notes", "Host secret-notes\n");
+        std::os::unix::fs::symlink(&dot, f.ssh().join("conf.d")).unwrap();
+        std::os::unix::fs::symlink(f.ssh().join("notes"), dot.join("x")).unwrap();
+        fs::write(dot.join("y"), "Host y\n").unwrap();
+        std::os::unix::fs::symlink(f.ssh().join("notes"), f.ssh().join("in")).unwrap();
+        std::os::unix::fs::symlink(dot.join("y"), f.ssh().join("out")).unwrap();
+        let d = f.ssh();
+        for (p, inside) in [
+            (d.join("notes"), true),
+            (d.join("in"), true),
+            (d.join("out"), false),
+            (d.join("conf.d/x"), false),
+            (d.join("conf.d/y"), false),
+            (d.join("conf.d/../notes"), false),
+            (dot.join("x"), false),
+        ] {
+            assert_eq!(super::within(&d, &p), inside, "{}", p.display());
+        }
+        f.write("config", "Include conf.d/*\nInclude in\n");
+        assert_eq!(f.copy(), ["config", "in"]);
+    }
+
+    // S-75 (lock 2, by itself): the reviewer's chain. A planted file turns off unknown keywords
+    // and starts an `Include` of the person's key with a no-break space: ssh skips that line, so
+    // Clio does not follow it.
+    #[test]
+    fn a_line_ssh_skips_is_not_followed() {
+        let Some(f) = fx() else { return };
+        let key = f.ssh().join("id_x");
+        f.key_at(&key);
+        f.write(
+            "config",
+            &format!(
+                "IgnoreUnknown *\n\u{a0}Include {k}\n\u{c}Include {k}\nInclude\u{a0}{k}\n",
+                k = key.display()
+            ),
+        );
+        assert_eq!(f.copy(), ["config", "id_x.pub"]);
+    }
+
+    // S-75: the config itself is read wherever it really lies (a dotfiles link), and never if it
+    // looks like a key; when it lies outside `~/.ssh`, nothing it includes from `~/.ssh` is copied.
+    #[test]
+    fn a_config_outside_ssh_is_read_and_trusts_nothing_it_includes() {
+        let Some(f) = fx() else { return };
+        f.write("notes", "Host n\n");
+        let elsewhere = outside(&f, "Include notes\nHost a\n  HostName a.example\n");
+        std::os::unix::fs::symlink(&elsewhere, f.ssh().join("config")).unwrap();
+        assert_eq!(f.copy(), ["config"]);
+        fs::remove_file(f.ssh().join("config")).unwrap();
+        let k = f.dir.path().join("outside/k");
+        f.key_at(&k);
+        std::os::unix::fs::symlink(&k, f.ssh().join("config")).unwrap();
+        assert!(f.copy().is_empty(), "{:?}", f.copy());
+    }
+
+    // S-75: a build whose own copies go away under it (the jail's view, or ssh-keygen's copies of
+    // known_hosts) permits nothing and says so: never a thinner list taken for the person's.
+    #[test]
+    fn a_build_whose_copies_vanish_permits_nothing() {
+        let Some(f) = fx() else { return };
+        let k1 = f.key("k1");
+        f.write("known_hosts", &format!("a.example {k1}\n"));
+        f.write("config", "Host a\n  HostName a.example\n");
+        let stage = f.stage();
+        for hook in [
+            (|s: &Path| {
+                let _ = fs::remove_dir_all(s.join("kh"));
+            }) as fn(&Path),
+            |s: &Path| {
+                let _ = fs::remove_dir_all(s.join("ssh"));
+            },
+        ] {
+            let w = Within {
+                jail: &f.jail,
+                control: &[],
+                stage: &stage,
+                per_run: DEADLINE,
+                until: Instant::now() + Duration::from_secs(300),
+                test_lab_ports: &[],
+                after_batch: Some(hook),
+            };
+            let list = build_within(&f.home, &["a.example".to_owned()], &f.own(), &w);
+            assert!(list.hosts.is_empty(), "{list:?}");
+            assert_eq!(list.problem.as_deref(), Some(VANISHED));
+        }
     }
 }
