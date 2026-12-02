@@ -52,13 +52,15 @@ impl Dirs {
         })
     }
 
-    /// Where a self-test makes its fresh folder: Clio's runtime folder, else its data folder
-    /// (made, private, when missing); the system's temporary folder only when neither can be had.
+    /// Where a self-test makes its fresh folder: Clio's runtime folder, else its data folder; the
+    /// system's temporary folder only when neither is there. The data folder is made (private)
+    /// only once Clio is set up: setup reads a data folder as Clio being installed.
     pub fn self_test_parent(&self) -> PathBuf {
         if let Some(r) = self.runtime.as_ref().filter(|r| r.is_dir()) {
             return r.clone();
         }
-        if mkdir_private(&self.data).is_ok() {
+        if self.data.is_dir() || (self.config_file().exists() && mkdir_private(&self.data).is_ok())
+        {
             return self.data.clone();
         }
         std::env::temp_dir()
@@ -981,7 +983,8 @@ mod tests {
     }
 
     // A self-test's folder goes in Clio's runtime folder, else in its data folder, made private
-    // when it is missing.
+    // when it is missing once Clio is set up; before setup nothing is made, and setup still sees
+    // Clio as not installed.
     #[test]
     #[allow(clippy::unwrap_used)]
     fn a_self_test_goes_in_a_folder_of_clios_own() {
@@ -995,6 +998,12 @@ mod tests {
             runtime: None,
             home: t.path().to_path_buf(),
         };
+        assert_eq!(dirs.self_test_parent(), std::env::temp_dir());
+        assert!(!data.exists());
+        let sys = super::super::setup::Sys::from_env();
+        assert!(!super::super::setup::Found::detect(&dirs, &sys).installed);
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        std::fs::write(dirs.config_file(), "{}").unwrap();
         assert_eq!(dirs.self_test_parent(), data);
         let mode = std::fs::metadata(&data).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
