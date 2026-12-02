@@ -675,6 +675,49 @@ fn a_folder_of_a_walled_file_is_a_read_only_view_in_both_launchers() {
     }
 }
 
+// S-75 S-76 (O-1): a link at the top of a view that leads to a wall (`~/.ssh` into a dotfiles
+// folder, `~/.gitconfig` to a file there): bwrap makes it again as a link, which leads into the
+// mask or the read-only file; systemd would bind what it leads to as it is, so it refuses.
+#[test]
+fn a_link_in_a_view_to_a_wall_is_a_link_or_the_command_does_not_run() {
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let v = r.join("home");
+    std::fs::create_dir_all(v.join("dotfiles/ssh")).unwrap();
+    std::fs::write(v.join("dotfiles/ssh/id"), "DECOY").unwrap();
+    std::fs::write(v.join("dotfiles/gitconfig"), "[user]\n").unwrap();
+    std::os::unix::fs::symlink("dotfiles/ssh", v.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink("dotfiles/gitconfig", v.join(".gitconfig")).unwrap();
+    for (mask, show) in [
+        (Some(v.join("dotfiles/ssh")), None),
+        (None, Some(v.join("dotfiles/gitconfig"))),
+    ] {
+        let mut j = job(&v, "true");
+        j.masks = mask.into_iter().collect();
+        j.shows = show.into_iter().collect();
+        // The folder the shown file is in holds a wall: a view too.
+        j.views = vec![v.clone(), v.join("dotfiles")];
+        if let Some(h) = with(Launcher::Bwrap) {
+            let (_, a) = h.args(&j).unwrap();
+            let links: Vec<&str> = after(&a, "--symlink");
+            assert!(
+                links.contains(&"dotfiles/ssh") && links.contains(&"dotfiles/gitconfig"),
+                "{a:?}"
+            );
+            assert!(
+                !after(&a, "--bind-try")
+                    .iter()
+                    .any(|x| x.ends_with("/.ssh") || x.ends_with("/.gitconfig")),
+                "{a:?}"
+            );
+        }
+        if let Some(h) = with(Launcher::Systemd) {
+            let e = h.args(&j).unwrap_err();
+            assert!(e.contains("cannot be shown as a link"), "{e}");
+        }
+    }
+}
+
 // S-75 S-76 (O-1): for real, a view keeps what it held when the job started: nothing is added,
 // renamed or removed at its top, a file there changes in place, a folder of it is written as
 // before, a link leads where it did; the hidden file is not there, the shown one is read-only;

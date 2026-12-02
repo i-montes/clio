@@ -144,11 +144,12 @@ pub(crate) fn unmapped(launcher: Option<clio_node::Launcher>, paths: &[&str]) ->
 pub const HINT: &str = "[clio] The person's credential stores (keys, git and cloud tokens) and other agents' settings were closed to this command. If it failed for that, run the ssh, git, gh, docker or cloud step as a command of its own: that program alone on the line (cd <folder> && before it is fine), with no script, pipe, comment, ;, $(…), variable or option that runs another program.";
 
 /// The line the model gets when a command failed on a read-only folder of the home (O-1).
-pub const VIEW_HINT: &str = "[clio] Commands cannot add, rename or remove entries directly in the home folder, nor in the few folders that hold the person's keys or settings (such as ~/.cargo or ~/.config/git); a file already there can be changed in place. Work in a subfolder, use the file tools, or ask the person to do it.";
+pub const VIEW_HINT: &str = "[clio] Commands cannot add, rename or remove entries directly in the home folder, nor in the few folders that hold the person's keys or settings (such as ~/.cargo or ~/.config/git); a file already there can be changed in place, but not saved anew by a tool that writes a new file and renames it (such as `git config --global`). Work in a subfolder, use the file tools, or ask the person to do it.";
 
-/// How a client runs: a credential client (its program from the system folders, no login files,
-/// git's repository-controlled programs off), an agent (as the person's shell finds it), or one
-/// that talks to the person's service manager.
+/// How a client runs. Every client's program comes from the system folders, where no command can
+/// change it, and runs with no login files. A credential client also has git's
+/// repository-controlled programs off; an agent must ask before it runs a tool; a bus client talks
+/// to the person's service manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Cred,
@@ -551,8 +552,26 @@ fn twine_pure(w: &[String]) -> bool {
 }
 
 /// An agent's own client, asked to do its own work: not to add an MCP server, nor to run with
-/// its own approvals off.
+/// its own approvals off or with tools it may use without asking.
 fn agent_pure(w: &[String]) -> bool {
+    const TOOLS: [&str; 13] = [
+        "--allowedTools",
+        "--allowed-tools",
+        "--allowedtools",
+        "--permission-mode",
+        "--approval-mode",
+        "--ask-for-approval",
+        "-a",
+        "--full-auto",
+        "--allow-tool",
+        "--allow-all-tools",
+        "--allow-all-paths",
+        "--trust-tools",
+        "--force",
+    ];
+    if has_opt(w, &TOOLS) || w.iter().any(|a| a.contains("danger-full-access")) {
+        return false;
+    }
     const OFF: [&str; 7] = [
         "--dangerously-skip-permissions",
         "--allow-dangerously-skip-permissions",
@@ -571,8 +590,8 @@ fn agent_pure(w: &[String]) -> bool {
         .any(|a| OFF.contains(&a.as_str()) || a.contains("bypassPermissions"))
 }
 
-/// The folders a command's `PATH` holds when a credential client runs (the launcher's).
-const SYSTEM_PATH: [&str; 6] = [
+/// The folders a command's `PATH` holds when a client runs (the launcher's).
+pub const SYSTEM_PATH: [&str; 6] = [
     "/usr/local/sbin",
     "/usr/local/bin",
     "/usr/sbin",
@@ -583,14 +602,29 @@ const SYSTEM_PATH: [&str; 6] = [
 
 /// `program` is found in the system folders, where neither it nor its folder is ours to change:
 /// no earlier command planted it.
+#[cfg(test)]
 fn trusted(program: &str) -> bool {
+    let system: Vec<PathBuf> = SYSTEM_PATH.iter().map(PathBuf::from).collect();
+    trusted_in(program, &system)
+}
+
+/// `program` as a line with only `system` on its `PATH` runs it: the first there, a file that
+/// neither it, nor where it really is, nor either folder is ours to change.
+fn trusted_in(program: &str, system: &[PathBuf]) -> bool {
     use rustix::fs::{Access, access};
-    SYSTEM_PATH.iter().any(|d| {
-        let p = Path::new(d).join(program);
-        p.is_file()
-            && access(&p, Access::WRITE_OK).is_err()
-            && access(*d, Access::WRITE_OK).is_err()
-    })
+    let fixed = |p: &Path| access(p, Access::WRITE_OK).is_err();
+    let Some(p) = system.iter().map(|d| d.join(program)).find(|p| p.is_file()) else {
+        return false;
+    };
+    let real = p.canonicalize().ok();
+    [
+        Some(p.as_path()),
+        p.parent(),
+        real.as_deref(),
+        real.as_deref().and_then(Path::parent),
+    ]
+    .iter()
+    .all(|x| x.is_some_and(fixed))
 }
 
 /// The command's user, for `/run/user/<uid>`.
@@ -697,6 +731,18 @@ const WALK: usize = 10_000;
 /// or a `\` before a new line: what they could hide from `split`, bash would run with the store,
 /// the agent's login or the bus open.
 pub fn line(command: &str, home: &Path, at_run: bool) -> Option<Line> {
+    let system: Vec<PathBuf> = SYSTEM_PATH.iter().map(PathBuf::from).collect();
+    line_trusting(command, home, at_run, &system)
+}
+
+/// `line`, with `system` the only folders on the line's `PATH` when it runs (`SYSTEM_PATH`; a
+/// test adds its own): at run time each client, an agent's too, counts only from there.
+pub(crate) fn line_trusting(
+    command: &str,
+    home: &Path,
+    at_run: bool,
+    system: &[PathBuf],
+) -> Option<Line> {
     if ["$", "`", "<<", "<(", ">(", "\\\n"]
         .iter()
         .any(|t| command.contains(t))
@@ -837,7 +883,7 @@ pub fn line(command: &str, home: &Path, at_run: bool) -> Option<Line> {
             return None;
         }
     }
-    if at_run && cred && !programs.iter().all(|p| trusted(p)) {
+    if at_run && !programs.iter().all(|p| trusted_in(p, system)) {
         return None;
     }
     Some(Line { keys, cred })
@@ -926,10 +972,10 @@ pub(crate) fn missing(home: &Path, open: &[&str], named: &[usize]) -> Vec<PathBu
         .collect()
 }
 
-/// The folders of the home that hold a file of `closed` (there or not yet), each a read-only
-/// view in a command's jail (S-75, S-76), but the folder of a file row that `open` or `named`
-/// opens: a line that is nothing but its client keeps that folder as it is (git saves its config
-/// by rename), and the session's background commands are stopped before it.
+/// The folders of the home that hold a file of `closed` (there or not yet), or a file row that
+/// `open` and `named` leave closed and that is not there yet: each a read-only view in a
+/// command's jail (S-75, S-76), a client's line's too. A folder whose walled files the line
+/// opens all (an agent's own home for its own client) is not one.
 pub(crate) fn views(
     home: &Path,
     closed: &[PathBuf],
@@ -942,13 +988,6 @@ pub(crate) fn views(
     let folder = |p: &Path| p.parent().and_then(|d| d.canonicalize().ok());
     let opened =
         |i: usize, wl: &Wall| named.contains(&i) || wl.opens.iter().any(|k| open.contains(k));
-    let kept: Vec<PathBuf> = WALLS
-        .iter()
-        .enumerate()
-        .filter(|(i, wl)| wl.file && opened(*i, wl))
-        .flat_map(|(_, wl)| path_of(wl, &home))
-        .filter_map(|p| folder(&p))
-        .collect();
     // A file there now, and a file row not there yet (a folder row not there is not a file).
     let not_yet = WALLS
         .iter()
@@ -962,7 +1001,7 @@ pub(crate) fn views(
         .cloned()
         .chain(not_yet)
         .filter_map(|p| folder(&p))
-        .filter(|d| d.starts_with(&home) && !kept.contains(d))
+        .filter(|d| d.starts_with(&home))
         .collect();
     v.sort();
     v.dedup();
@@ -1193,7 +1232,8 @@ mod tests {
     }
 
     // S-75 S-76 (O-1): the folders that hold a walled file, there or not yet, are views; one
-    // that holds only folder rows is not; a line keeps the folder of a file its client opens.
+    // that holds only folder rows is not; a client's line gets them too, but the folder whose
+    // walled files it opens all (an agent's own home).
     #[test]
     fn the_folders_of_walled_files_are_views_but_those_a_line_opens() {
         let t = tempfile::tempdir().unwrap();
@@ -1221,16 +1261,72 @@ mod tests {
             assert!(!all.contains(&home.join(d)), "{d}: {all:?}");
         }
         assert!(all.contains(&home.join("notes")), "{all:?}");
-        // `git config --global` keeps the home as it is; `claude` the home and its own.
-        assert!(!views(&["gitconfig"], &[]).contains(&home));
+        // `git config --global` gets the home as a view; `claude` too, but not its own home.
+        assert!(views(&["gitconfig"], &[]).contains(&home));
         let c = views(&["claude"], &[]);
         assert!(
-            !c.contains(&home)
+            c.contains(&home)
                 && !c.contains(&home.join(".claude"))
-                && c.contains(&home.join(".cargo"))
+                && c.contains(&home.join(".cargo")),
+            "{c:?}"
         );
-        // A client that opens only a folder (ssh's) keeps nothing.
         assert!(views(&["ssh"], &[]).contains(&home));
+    }
+
+    // S-75 S-76 (O-1): an agent asked to use tools without asking, or with its approvals or its
+    // sandbox off, is not its own client.
+    #[test]
+    fn an_agent_that_may_run_tools_without_asking_is_not_its_client() {
+        for c in [
+            "claude -p --allowedTools Bash x",
+            "claude -p --allowed-tools=Bash x",
+            "claude --permission-mode acceptEdits -p x",
+            "codex exec --full-auto x",
+            "codex -a never exec x",
+            "codex -s danger-full-access exec x",
+            "codex --sandbox=danger-full-access exec x",
+            "gemini --approval-mode yolo -p x",
+            "q chat --trust-tools=fs_write x",
+            "copilot --allow-all-tools -p x",
+            "cursor-agent --force -p x",
+        ] {
+            assert_eq!(keys(c), None, "{c}");
+        }
+        assert_eq!(keys("claude -p x"), Some(vec!["claude"]));
+    }
+
+    // S-75 S-76 (O-1): at run time a client counts only from the system folders, where neither
+    // it, nor where it really leads, nor either folder can be changed by a command.
+    #[test]
+    fn a_client_counts_only_where_no_command_can_change_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let t = tempfile::tempdir().unwrap();
+        let (sys, open) = (t.path().join("sys"), t.path().join("open"));
+        std::fs::create_dir_all(&sys).unwrap();
+        std::fs::create_dir_all(&open).unwrap();
+        std::fs::write(sys.join("fixed"), "").unwrap();
+        std::fs::write(sys.join("loose"), "").unwrap();
+        std::fs::write(open.join("target"), "").unwrap();
+        std::os::unix::fs::symlink(open.join("target"), sys.join("linked")).unwrap();
+        mode(&sys.join("fixed"), 0o555);
+        mode(&open.join("target"), 0o555);
+        mode(&sys, 0o555);
+        let dirs = [sys.clone()];
+        let got = [
+            trusted_in("fixed", &dirs),
+            trusted_in("loose", &dirs),
+            trusted_in("linked", &dirs),
+            trusted_in("none", &dirs),
+        ];
+        // The folder ours to write again: the same file no longer counts.
+        mode(&sys, 0o755);
+        let after = trusted_in("fixed", &dirs);
+        // `loose` is ours to write; `linked` leads into a folder that is ours.
+        assert_eq!(got, [true, false, false, false]);
+        assert!(!after);
     }
 
     #[test]

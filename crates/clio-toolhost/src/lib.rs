@@ -264,6 +264,9 @@ pub struct Config {
     pub subagents: bool,
     /// How `skill_add` downloads a repository's archive (`skill_add::curl`; a test serves it).
     pub archive_get: fn(&str, &Path) -> Result<(), skill_add::Miss>,
+    /// Host mode: the only folders on a client's line's `PATH` (`walls::SYSTEM_PATH`), where its
+    /// program must be and must be no command's to change (S-75, S-76). A test adds its own.
+    pub system_path: Vec<PathBuf>,
 }
 
 impl Config {
@@ -289,6 +292,7 @@ impl Config {
             child: None,
             subagents: false,
             archive_get: skill_add::curl,
+            system_path: walls::SYSTEM_PATH.iter().map(PathBuf::from).collect(),
         }
     }
 }
@@ -345,6 +349,7 @@ pub struct ToolHost {
     work: PathBuf,
     skills: Option<PathBuf>,
     shows: Vec<PathBuf>,
+    system_path: Vec<PathBuf>,
     mcp: Option<Arc<dyn mcp::McpPort>>,
     mcp_off: Option<String>,
     /// The MCP servers this host started, each once (S-70).
@@ -550,6 +555,7 @@ impl ToolHost {
             work: cfg.work,
             skills: cfg.skills,
             shows: cfg.shows,
+            system_path: cfg.system_path,
             mcp: cfg.mcp,
             mcp_off: cfg.mcp_unavailable,
             mcp_pool: pool,

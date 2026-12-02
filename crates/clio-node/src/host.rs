@@ -850,7 +850,8 @@ impl HostJail {
                 for m in late.into_iter().filter(|m| !gone(m)) {
                     mask(&mut a, m);
                 }
-                // Last: the view's own entries are made.
+                // Last: the view's own entries are made. (A bind into a view made by another
+                // part of the launcher goes before this, its mount point an entry of the view.)
                 for v in &views {
                     a.extend(["--remount-ro".into(), v.clone()]);
                 }
@@ -948,8 +949,27 @@ impl HostJail {
                     ]);
                     let ro = ro_view(v);
                     // shortcut: an entry systemd cannot be passed safely is left out of the view
-                    // (not there), and a link shows what it leads to; both rare in a home.
+                    // (not there); rare in a home.
                     for (e, _) in entries(v)?.into_iter().filter(|(e, _)| !unsafe_path(e)) {
+                        // systemd binds what a link leads to, not the link: one that leads to, into
+                        // or above a wall would show it as it is, so the command does not run.
+                        let link = Path::new(&e)
+                            .symlink_metadata()
+                            .is_ok_and(|m| m.is_symlink());
+                        if let (true, Ok(t)) = (link, Path::new(&e).canonicalize()) {
+                            let near =
+                                |m: &String| t.starts_with(m) || Path::new(m).starts_with(&t);
+                            if masks.iter().chain(&shows).any(near)
+                                || views.iter().any(|w| Path::new(w).starts_with(&t))
+                            {
+                                return Err(format!(
+                                    "{e} is a link to {} or to what holds one of the person's \
+                                     credential stores or another agent's settings: under the \
+                                     Systemd launcher it cannot be shown as a link",
+                                    t.display()
+                                ));
+                            }
+                        }
                         let key = if ro { "BindReadOnlyPaths" } else { "BindPaths" };
                         a.extend(["-p".into(), format!("{key}=-{e}")]);
                     }

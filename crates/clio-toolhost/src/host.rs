@@ -64,10 +64,11 @@ pub(crate) struct JobWalls {
     pub(crate) hidden: Vec<PathBuf>,
     /// Clio's programs and the other agents' homes it sees read-only: added to the shows.
     pub(crate) read_only: Vec<PathBuf>,
-    /// `false` for a credential client's line: no login files, the system's `PATH`.
+    /// `false` for a client's line: no login files, the system's `PATH`.
     pub(crate) login: bool,
-    /// What its command runs after (`walls::CRED_ENV` for a credential client's line).
-    pub(crate) prefix: &'static str,
+    /// What its command runs after: for a client's line, its `PATH` and (a credential client's)
+    /// `walls::CRED_ENV`.
+    pub(crate) prefix: String,
     /// It was nothing but clients: its stores were opened.
     pub(crate) pure: bool,
     /// Every row of the table, there or not, and Clio's folders: the folders that hold them stay
@@ -89,7 +90,7 @@ impl ToolHost {
         let line = if self.review || self.unattended || self.child.is_some() {
             None
         } else {
-            crate::walls::line(command, &h.cfg.home, true)
+            crate::walls::line_trusting(command, &h.cfg.home, true, &self.system_path)
         };
         let named = if approved {
             h.cfg.rules.named_walls(command)
@@ -116,8 +117,19 @@ impl ToolHost {
             views,
             hidden,
             read_only,
-            login: !cred,
-            prefix: if cred { crate::walls::CRED_ENV } else { "" },
+            login: line.is_none(),
+            prefix: match &line {
+                None => String::new(),
+                Some(_) => format!(
+                    "export PATH='{}'\n{}",
+                    self.system_path
+                        .iter()
+                        .map(|d| d.to_string_lossy().replace('\'', "'\\''"))
+                        .collect::<Vec<_>>()
+                        .join(":"),
+                    if cred { crate::walls::CRED_ENV } else { "" }
+                ),
+            },
             pure: line.is_some(),
             holds: crate::walls::WALLS
                 .iter()

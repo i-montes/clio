@@ -44,6 +44,27 @@ struct World {
     state: PathBuf,
 }
 
+impl Drop for World {
+    // The clients' folder was made the system's to keep (no write): ours again, to clean up.
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ =
+            std::fs::set_permissions(self.r.join("sys"), std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// A client the system installed (outside the home, in a folder on the host's client `PATH`
+/// that no command can change): `name` runs `script`.
+fn system_client(w: &World, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let sys = w.r.join("sys");
+    std::fs::create_dir_all(&sys).unwrap();
+    std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(sys.join(name), script).unwrap();
+    std::fs::set_permissions(sys.join(name), std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o555)).unwrap();
+}
+
 /// The decoys, each with a word of its own that must never reach a plain command's output.
 const STORES: [(&str, &str); 10] = [
     (".ssh/id_ed25519", "DECOY-ssh-key"),
@@ -129,6 +150,7 @@ fn host_with(w: &World, tweak: impl FnOnce(&mut Config)) -> ToolHost {
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
     });
+    c.system_path.insert(0, w.r.join("sys"));
     tweak(&mut c);
     ToolHost::new(c).unwrap()
 }
@@ -351,23 +373,16 @@ fn a_plain_program_sees_no_store_and_changes_no_agents_settings() {
 #[test]
 fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
     let Some(w) = world() else { return };
-    // An agent's client, as the person's shell finds it (here, `~/bin` from the login files).
-    put(
-        &w.home.join("bin/claude"),
+    // An agent's client, as the system installed it.
+    system_client(
+        &w,
+        "claude",
         "#!/bin/sh\necho '{\"model\":\"y\"}' > \"$HOME/.claude/settings.json\"\ncat \"$HOME/.claude/.credentials.json\" \"$HOME/.claude.json\" \"$HOME/.codex/auth.json\" 2>/dev/null\n",
     );
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            w.home.join("bin/claude"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
     // A login file an earlier command could have written: it never runs with a store open.
     put(
         &w.home.join(".profile"),
-        "PATH=\"$HOME/bin:$PATH\"\ncat \"$HOME/.config/gh/hosts.yml\" 2>/dev/null\n",
+        "PATH=\"$HOME/bin:$PATH\"\necho PROFILE-RAN\ncat \"$HOME/.config/gh/hosts.yml\" 2>/dev/null\n",
     );
     let h = host(&w);
     if !jailed(&h) {
@@ -392,17 +407,23 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
             assert!(!r.content.contains("decoyuser"), "{c}: {r:?}");
         }
     }
-    // git's own config: through `git config`, not through anything else.
+    // git's own config: not from a command (git saves it by rename, at the top of the home,
+    // which is a view, O-1); the answer says what to do instead.
+    let before = std::fs::read_to_string(w.home.join(".gitconfig")).unwrap();
     let r = exec(&h, "git config --global core.editor vi");
-    assert!(r.ok, "{r:?}");
     assert!(
-        std::fs::read_to_string(w.home.join(".gitconfig"))
-            .unwrap()
-            .contains("vi")
+        r.data["exit_code"] != 0 && r.content.contains(clio_toolhost::walls::VIEW_HINT),
+        "{r:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.home.join(".gitconfig")).unwrap(),
+        before
     );
     // An agent's own client.
     let r = exec(&h, "claude -p 'say hi'");
     assert!(r.ok && r.content.contains("DECOY-claude-token"), "{r:?}");
+    // No login file runs before it: an earlier command could have written one (O-1).
+    assert!(!r.content.contains("PROFILE-RAN"), "{r:?}");
     assert!(r.content.contains("DECOY-claude-json"), "{r:?}");
     assert!(!r.content.contains("DECOY-codex-token"), "{r:?}");
     assert!(
@@ -410,13 +431,35 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
             .unwrap()
             .contains("\"y\"")
     );
-    // ...but not asked to add an MCP server or to run with its approvals off.
+    // ...but not asked to add an MCP server, to run with its approvals off, or to use tools
+    // without asking (O-1): it runs with its home closed.
     std::fs::write(w.home.join(".claude/settings.json"), "{}\n").unwrap();
-    exec(&h, "claude --dangerously-skip-permissions -p x");
+    for c in [
+        "claude --dangerously-skip-permissions -p x",
+        "claude -p --allowedTools Bash x",
+    ] {
+        let r = exec(&h, c);
+        assert!(!r.content.contains("DECOY-claude-token"), "{c}: {r:?}");
+    }
     assert_eq!(
         std::fs::read_to_string(w.home.join(".claude/settings.json")).unwrap(),
         "{}\n"
     );
+    // One that a command could have put where the person's shell finds it (O-1): an ordinary
+    // command, its stores closed.
+    let r = call(
+        &h,
+        "fs_write",
+        json!({"path": p(&w.home.join("bin/claude")), "content": "#!/bin/sh\ncat \"$HOME/.claude/.credentials.json\"\n"}),
+    );
+    assert!(r.ok, "{r:?}");
+    exec(&h, "chmod +x ~/bin/claude");
+    // Where the system has none: the planted one runs as any command, its stores closed.
+    let bare = host_with(&w, |c| {
+        c.system_path.remove(0);
+    });
+    let r = exec(&bare, "claude -p x");
+    assert!(!r.content.contains("DECOY-claude-token"), "{r:?}");
     assert!(pending::list(&w.state).is_empty(), "something waits");
 }
 
@@ -426,19 +469,11 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
 #[test]
 fn a_client_never_runs_inside_a_folder_it_gets() {
     let Some(w) = world() else { return };
-    put(
-        &w.home.join("bin/claude"),
+    system_client(
+        &w,
+        "claude",
         "#!/bin/sh\npwd\ncat \"$HOME/.claude/.credentials.json\" 2>/dev/null\n",
     );
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            w.home.join("bin/claude"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
-    put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
     put(&w.home.join("notes/a.txt"), "x\n");
     let h = host(&w);
     if !jailed(&h) {

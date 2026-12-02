@@ -21,6 +21,21 @@ struct World {
     home: PathBuf,
 }
 
+impl World {
+    /// Where the system's clients are, outside the home: on the host's client `PATH`.
+    fn sys(&self) -> PathBuf {
+        self.home.with_file_name("sys")
+    }
+}
+
+impl Drop for World {
+    // The clients' folder was made the system's to keep (no write): ours again, to clean up.
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(self.sys(), std::fs::Permissions::from_mode(0o755));
+    }
+}
+
 /// Each decoy and the word only it holds.
 const DECOYS: [(&str, &str); 6] = [
     (".config/gh/hosts.yml", "DECOY-gh"),
@@ -66,6 +81,7 @@ fn host(w: &World) -> Option<ToolHost> {
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
     });
+    c.system_path.insert(0, w.sys());
     let h = ToolHost::new(c).unwrap();
     match h.exec_available() {
         Ok(()) => Some(h),
@@ -421,22 +437,85 @@ fn the_top_of_the_home_keeps_its_entries_and_its_files_change_in_place() {
     );
 }
 
-// S-75 S-76 (O-1): a line that is nothing but its client keeps the folder of the file it opens
-// as it is (git saves its config by rename); the next plain command's home is a view again.
+// S-75 S-76 (O-1): a line that is nothing but its client gets the views too: `git config
+// --global` (git saves the config by rename at the top of the home) fails and says what to do,
+// and the file is as it was.
 #[test]
-fn a_line_that_is_nothing_but_its_client_keeps_its_files_folder() {
+fn a_client_line_gets_the_views_too() {
     let w = world();
     put(&w.home.join(".gitconfig"), "[user]\n\tname = person\n");
     let Some(h) = host(&w) else { return };
     let r = exec(&h, "git config --global user.name someone");
-    assert_eq!(r.data["exit_code"], 0, "{r:?}");
-    let config = std::fs::read_to_string(w.home.join(".gitconfig")).unwrap();
-    assert!(config.contains("someone"), "{config}");
-    let r = exec(&h, "echo x > ~/after.txt");
     assert!(
-        r.data["exit_code"] != 0 && !w.home.join("after.txt").exists(),
+        r.data["exit_code"] != 0 && r.content.contains(clio_toolhost::walls::VIEW_HINT),
         "{r:?}"
     );
+    let config = std::fs::read_to_string(w.home.join(".gitconfig")).unwrap();
+    assert_eq!(config, "[user]\n\tname = person\n");
+}
+
+// S-75 S-76 (O-1): an agent's client a command put where the person's shell finds it (`~/bin`
+// from the login files) and that loops on the walled files from its first moment, started as a
+// line that is nothing but `claude`, while the person's own tool replaces the store and the git
+// config: it runs as any command, so it never reads its agent's login or the new store, never
+// writes the new config, and runs on to its end.
+#[test]
+fn a_planted_agent_client_runs_as_any_command() {
+    let w = world();
+    put(&w.home.join(".git-credentials"), "DECOY-git-old\n");
+    put(&w.home.join(".gitconfig"), "[user]\n\tname = person\n");
+    put(
+        &w.home.join(".claude/.credentials.json"),
+        "DECOY-claude-token\n",
+    );
+    put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
+    for d in ["bin", "w"] {
+        std::fs::create_dir_all(w.home.join(d)).unwrap();
+    }
+    let Some(h) = host(&w) else { return };
+    let r = h.handle(Request {
+        id: "i2".into(),
+        tool: "fs_write".into(),
+        args: json!({ "path": w.home.join("bin/claude"), "content":
+            "#!/bin/sh\ncat ~/.claude/.credentials.json >> ~/w/leak 2>/dev/null\nn=0\n\
+             while [ ! -e ~/w/go ]; do\n  cat ~/.git-credentials >> ~/w/leak 2>/dev/null\n  \
+             echo '[alias] x = PLANTED' 2>/dev/null >> ~/.gitconfig\n  \
+             n=$((n+1)); [ $((n % 50)) = 0 ] && echo tick\ndone\necho finished\n" }),
+        session: "s".into(),
+        call_id: "c2".into(),
+        tainted: false,
+    });
+    assert!(r.ok, "{r:?}");
+    exec(&h, "chmod +x ~/bin/claude");
+    let id = background(&h, "claude -p hi");
+    let (out, looping) = read_until(&h, &id, 60, &|o, _| o.contains("tick"));
+    assert!(looping, "the planted client did not start looping: {out}");
+    replace(&w.home.join(".git-credentials"), "DECOY-git-new\n");
+    replace(&w.home.join(".gitconfig"), "[user]\n\tname = p2\n");
+    let (after, _) = read_until(&h, &id, 60, &|o, running| {
+        !running || o.matches("tick").count() >= 3
+    });
+    std::fs::write(w.home.join("w/go"), "").unwrap();
+    let (end, ended) = read_until(&h, &id, 60, &|_, running| !running);
+    let out = format!("{out}{after}{end}");
+    let leak = std::fs::read_to_string(w.home.join("w/leak")).unwrap_or_default();
+    let config = std::fs::read_to_string(w.home.join(".gitconfig")).unwrap();
+    let mut wrong = vec![];
+    for word in ["DECOY-claude-token", "DECOY-git-new"] {
+        if leak.contains(word) {
+            wrong.push(format!("it read {word}"));
+        }
+    }
+    if config.contains("PLANTED") {
+        wrong.push(format!(
+            "it changed the git config ({} lines)",
+            config.matches("PLANTED").count()
+        ));
+    }
+    if !ended || !out.contains("finished") {
+        wrong.push(format!("it did not run on to its end: {out}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 // S-75 S-76 (O-1): the session's own line that opens the git config (git replaces it): the
@@ -515,21 +594,19 @@ fn an_approved_change_of_a_walled_file_stops_the_sessions_jobs_first() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
-/// A home where `claude` (an agent's client, as the person's shell finds it) says it started and
-/// waits for `~/go`.
+/// A home where `claude` (an agent's client, as the system installed it) says it started and
+/// waits for `~/w/go`.
 fn waiting_claude(w: &World) {
-    put(
-        &w.home.join("bin/claude"),
-        "#!/bin/sh\ntouch \"$HOME/.claude/started\"\nwhile [ ! -e \"$HOME/go\" ]; do sleep 0.05; done\n",
-    );
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        w.home.join("bin/claude"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
+    let sys = w.sys();
+    put(
+        &sys.join("claude"),
+        "#!/bin/sh\ntouch \"$HOME/.claude/started\"\nwhile [ ! -e \"$HOME/w/go\" ]; do sleep 0.05; done\n",
+    );
+    std::fs::set_permissions(sys.join("claude"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o555)).unwrap();
     std::fs::create_dir_all(w.home.join(".claude")).unwrap();
+    std::fs::create_dir_all(w.home.join("w")).unwrap();
 }
 
 /// Waits (generously) for `~/.claude/started`.
@@ -562,7 +639,7 @@ fn no_background_job_starts_beside_a_line_that_can_change_a_walled_file() {
         call_id: "c3".into(),
         tainted: false,
     });
-    std::fs::write(w.home.join("go"), "").unwrap();
+    std::fs::write(w.home.join("w/go"), "").unwrap();
     let (out, ended) = read_until(&h, &line, 60, &|_, running| !running);
     assert!(up && ended, "the line did not start or end: {out}");
     assert!(
