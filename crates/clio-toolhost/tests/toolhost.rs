@@ -250,6 +250,37 @@ fn exec_is_not_offered_without_a_proven_jail() {
     assert_eq!((r.ok, r.decision.rule.as_str()), (false, "S-02"));
 }
 
+// The jail's self-test makes its fresh folder inside the session's scratch: one it cannot write
+// in leaves no jail, and the reason names that folder.
+#[test]
+fn the_jail_self_test_runs_inside_the_sessions_scratch() {
+    if let Err(why) = clio_node::Jail::detect().and_then(|j| j.probe()) {
+        eprintln!("SKIPPED (the jail cannot run here, nothing was tested): {why}");
+        assert!(
+            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+            "CLIO_REQUIRE_JAIL is set: {why}"
+        );
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path().canonicalize().unwrap();
+    let (work, scratch) = (r.join("work"), r.join("scratch"));
+    std::fs::create_dir(&work).unwrap();
+    std::fs::create_dir(&scratch).unwrap();
+    std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::create_dir(scratch.join("x")).is_ok() {
+        eprintln!("SKIPPED (root writes in a 0500 folder, nothing was tested)");
+        return;
+    }
+    let mut cfg = Config::new(&work, &scratch, &r.join("run"));
+    cfg.jail = JailMode::Auto;
+    let host = ToolHost::new(cfg).unwrap();
+    let why = host.exec_available().map_err(str::to_owned);
+    std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let why = why.unwrap_err();
+    assert!(why.contains(&scratch.display().to_string()), "{why}");
+}
+
 #[test]
 fn exec_runs_in_the_jail_when_it_can_and_has_its_own_rule() {
     let e = env_with(|c| c.jail = JailMode::Auto);

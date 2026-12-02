@@ -58,7 +58,9 @@ pub fn check_fresh() -> Status {
         Err(e) => return Status::Unavailable(e),
     };
     let bwrap = jail.bwrap_version();
-    match jail.self_test() {
+    let parent = super::home::Dirs::from_env()
+        .map_or_else(|_| std::env::temp_dir(), |d| d.self_test_parent());
+    match jail.self_test(&parent) {
         Err(e) => Status::Unavailable(e),
         Ok(test) if test.ok() => Status::Ready { bwrap, test },
         Ok(test) => Status::Failed { bwrap, test },

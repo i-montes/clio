@@ -566,6 +566,44 @@ fn host_procs_with(marker: &str) -> usize {
         .count()
 }
 
+// The self-test runs in a fresh folder of its own inside the one it is given: whatever that folder
+// already holds stays as it was, and the self-test leaves nothing behind.
+#[test]
+fn the_self_test_runs_in_a_fresh_folder_of_its_own_and_leaves_the_rest_as_it_was() {
+    let Some(h) = bwrap() else {
+        assert!(
+            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+            "CLIO_REQUIRE_JAIL is set and bwrap cannot run here"
+        );
+        return;
+    };
+    let d = TempDir::new().unwrap();
+    let (person_file, person_dir) = (d.path().join("person-file"), d.path().join("person-dir"));
+    std::fs::write(&person_file, "the person's").unwrap();
+    std::fs::create_dir(&person_dir).unwrap();
+    std::fs::write(person_dir.join("clio-cred"), "the person's").unwrap();
+    let scratch = d.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    std::os::unix::fs::symlink(&person_file, scratch.join("clio-store")).unwrap();
+    std::os::unix::fs::symlink(&person_dir, scratch.join("clio-home")).unwrap();
+    let r = h.self_test(&scratch);
+    assert_eq!(
+        std::fs::read_to_string(&person_file).unwrap(),
+        "the person's"
+    );
+    assert_eq!(
+        std::fs::read_to_string(person_dir.join("clio-cred")).unwrap(),
+        "the person's"
+    );
+    r.unwrap();
+    let mut left: Vec<_> = std::fs::read_dir(&scratch)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["clio-home", "clio-store"]);
+}
+
 /// Shared by both real tests: the self test, what a command sees, and a timeout that kills
 /// everything the command started.
 fn real(h: &HostJail) {

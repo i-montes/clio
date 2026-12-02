@@ -52,6 +52,20 @@ impl Dirs {
         })
     }
 
+    /// Where a self-test makes its fresh folder: Clio's runtime folder, else its data folder; the
+    /// system's temporary folder only when neither is there. The data folder is made (private)
+    /// only once Clio is set up: setup reads a data folder as Clio being installed.
+    pub fn self_test_parent(&self) -> PathBuf {
+        if let Some(r) = self.runtime.as_ref().filter(|r| r.is_dir()) {
+            return r.clone();
+        }
+        if self.data.is_dir() || (self.config_file().exists() && mkdir_private(&self.data).is_ok())
+        {
+            return self.data.clone();
+        }
+        std::env::temp_dir()
+    }
+
     pub fn config_file(&self) -> PathBuf {
         self.config.join("config.json")
     }
@@ -966,6 +980,37 @@ mod tests {
         assert_eq!(cap(r#"{"context_cap_tokens": 99999999999}"#), 1_000_000);
         assert_eq!(cap(r#"{"context_cap_tokens": 300000}"#), 300_000);
         assert_eq!(cap("{}"), CONTEXT_CAP);
+    }
+
+    // A self-test's folder goes in Clio's runtime folder, else in its data folder, made private
+    // when it is missing once Clio is set up; before setup nothing is made, and setup still sees
+    // Clio as not installed.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_self_test_goes_in_a_folder_of_clios_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("share/clio");
+        let mut dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data: data.clone(),
+            runtime: None,
+            home: t.path().to_path_buf(),
+        };
+        assert_eq!(dirs.self_test_parent(), std::env::temp_dir());
+        assert!(!data.exists());
+        let sys = super::super::setup::Sys::from_env();
+        assert!(!super::super::setup::Found::detect(&dirs, &sys).installed);
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        std::fs::write(dirs.config_file(), "{}").unwrap();
+        assert_eq!(dirs.self_test_parent(), data);
+        let mode = std::fs::metadata(&data).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let run = t.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        dirs.runtime = Some(run.clone());
+        assert_eq!(dirs.self_test_parent(), run);
     }
 
     // The `review.*` keys edited by hand are held to their ranges when read, and a bad thinking
