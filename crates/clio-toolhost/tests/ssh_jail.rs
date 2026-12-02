@@ -89,6 +89,7 @@ fn world() -> Option<World> {
         budget: Duration::from_secs(300),
         test_lab_loopback_ports: vec![lab.a, lab.b],
         test_after_build: None,
+        test_in_build: None,
     };
     Some(World {
         lab,
@@ -1381,4 +1382,46 @@ fn a_repointed_ssh_link_is_refused_after_a_restart() {
     let e = refresh(&after, &[]).unwrap_err();
     assert!(e.contains("another folder"), "{e}");
     assert!(agent::running(&after.dir).is_none());
+}
+
+/// `home/.ssh` made a link to `<home>/../evil` (a folder a command made) at the build's step `step`.
+fn repoint(home: &Path, at: bool, step: bool) {
+    if at == step {
+        let dot = home.join(".ssh");
+        std::fs::remove_file(&dot).unwrap();
+        std::os::unix::fs::symlink(home.parent().unwrap().join("evil"), dot).unwrap();
+    }
+}
+
+// S-75 (fix round 1): a command that repoints the `~/.ssh` link while a line's build runs (after
+// `check_home`, before the walk or between the walk and the jail) gets nothing permitted, the
+// reason said, and nothing stamped: with the link led back, the next line builds again and works.
+#[test]
+fn a_link_repointed_during_a_build_permits_nothing() {
+    let Some(w) = world() else { return };
+    let real = ssh_as_link(&w, "dotssh");
+    let evil = w.lab.root.join("evil");
+    std::fs::create_dir(&evil).unwrap();
+    for f in ["config", "known_hosts"] {
+        std::fs::copy(real.join(f), evil.join(f)).unwrap();
+    }
+    assert!(refresh(&w.cfg, &[]).is_ok());
+    let seams: [fn(&Path, bool); 2] = [|h, s| repoint(h, false, s), |h, s| repoint(h, true, s)];
+    for (i, seam) in seams.into_iter().enumerate() {
+        let cfg = SshCfg {
+            test_in_build: Some(seam),
+            ..w.cfg.clone()
+        };
+        // A file the last build read changes, so this line builds again.
+        let base = std::fs::read_to_string(evil.join("config")).unwrap();
+        std::fs::write(real.join("config"), format!("{base}# change {i}\n")).unwrap();
+        assert_eq!(refresh(&cfg, &[]), Err(hosts::MOVED.to_owned()));
+        assert_eq!(ssh::status(&cfg).problem.as_deref(), Some(hosts::MOVED));
+        assert_eq!(copy_of_known_hosts(&w), "");
+        std::fs::remove_file(w.lab.home.join(".ssh")).unwrap();
+        std::os::unix::fs::symlink(&real, w.lab.home.join(".ssh")).unwrap();
+        let r = refresh(&w.cfg, &[]);
+        assert!(r.is_ok(), "{r:?}");
+        assert!(copy_of_known_hosts(&w).starts_with("permitted.example "));
+    }
 }

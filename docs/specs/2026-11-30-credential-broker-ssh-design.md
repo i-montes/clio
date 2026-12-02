@@ -130,8 +130,11 @@ themselves and accepted it. Clio never adds to that file, and no jailed command 
   credential row hidden; under bwrap no Unix socket either (a seccomp filter), while under the
   systemd launcher a socket outside `/run` and `/tmp` can still be opened (that path was not run
   where this was built). Its `~/.ssh` is a copy Clio makes, removed as soon as that jail has run,
-  by walking what really lies in `~/.ssh` (the folder it leads to, when `~/.ssh` is a link) and
-  nothing else: no `Include` line and no judgement of where a link leads decides what is in it.
+  by walking what really lies in `~/.ssh` and nothing else: no `Include` line and no judgement of
+  where a link leads adds anything to it. When `~/.ssh` is a link, the walk reads only the folder
+  Clio recorded for it (checked by device and inode on the opened folder), the jail hides that
+  folder as well as wherever the link leads by then, and a link that led elsewhere at any moment
+  of the build permits nothing for that line (nothing saved; the next line reads it again).
   Each entry is opened beneath its folder without following a link (`openat2` with
   `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, else `O_NOFOLLOW` one step at a time) and judged on
   what was opened:
@@ -140,17 +143,20 @@ themselves and accepted it. Clio never adds to that file, and no jailed command 
     in the jail it resolves in the jail's own view, so a link into `~/.ssh` lands in the copy
     (by its real path too, when `~/.ssh` is a link), and a link out reads what any command there
     can already read; a dotfiles-linked `conf.d/work.conf` or config works;
-  - a plain file with one link and at most 1 MiB is copied from the bytes that were judged, never
-    when it looks like a private key (a private-key header anywhere, a `.pub` beside it, ssh's
-    default names, a file the config names as an `IdentityFile`); a `*.pub` only when it holds
-    nothing but public keys;
+  - a plain file with one link and at most 1 MiB is copied from the bytes that were judged, and
+    only what reading the config needs: a `*.pub` that holds nothing but public keys, or the
+    config, a file it includes or `known_hosts{,2}`, never one that looks like a private key (a
+    private-key header anywhere, a `.pub` beside it, ssh's default names, a file the config names
+    as an `IdentityFile`). This narrows what the walk found and never adds to it; a token file,
+    `authorized_keys` or notes kept in `~/.ssh` are not there, unless the config itself (or a
+    file it includes, which a command may have written) names them in an `Include`;
   - a FIFO, a socket or a device is left out, never opened.
   The walk has bounds (folders 8 deep, 1000 entries in a folder, 4000 in all, 4 MiB of files):
   past one, nothing is copied and nothing permitted, and the reason is said. `known_hosts{,2}`
   count as the person's acceptance only as the walk found them: plain files in `~/.ssh` itself.
-  Clio still reads the config and the files it includes, but only for candidate names, the
+  Clio still reads the config and the files it includes, for candidate names, the files and
   `IdentityFile` names above and which files to watch for a change (the stamp); a mistake there
-  leaves a host out or a change unnoticed, never a key in the copy. It follows an `Include` only
+  leaves a host or a file out or a change unnoticed, never a key in the copy. It follows an `Include` only
   in the forms it reads exactly as ssh does (plain ASCII words split on spaces and tabs, `=`, a
   `#` comment, `~/`, a path relative to `~/.ssh`, `*` and `?` in the last part). Each build
   copies into a folder of its own, and a tool host's start removes left copies only when no
@@ -167,7 +173,8 @@ themselves and accepted it. Clio never adds to that file, and no jailed command 
   hard link, is not in the copy, so its hosts are left out; a known_hosts over 1 MiB, with a
   second hard link, or that is a link (even within `~/.ssh`) is not the person's acceptance;
   a `~/.ssh` past the walk's bounds permits nothing; a file of the person's in `~/.ssh` that looks
-  like a key is absent there even when the config includes it; under bwrap a config that
+  like a key is absent there even when the config includes it, and so is one the config reads
+  only through a form of `Include` Clio does not follow; under bwrap a config that
   includes the whole `/etc/ssh/ssh_config` is refused by ssh (root's file shows as nobody's) and
   permits nothing; the hosts of an included file Clio does not read (an `Include` form it does
   not follow) are candidates only once a line names them, and a change to that file alone is

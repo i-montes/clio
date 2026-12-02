@@ -976,6 +976,7 @@ mod tests {
                 budget: crate::ssh::hosts::BUDGET,
                 test_lab_loopback_ports: vec![],
                 test_after_build: None,
+                test_in_build: None,
             }),
         });
         let mut th = ToolHost::new(c).unwrap();

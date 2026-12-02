@@ -495,6 +495,7 @@ fn person(lab: &Lab) -> SshCfg {
         budget: Duration::from_secs(300),
         test_lab_loopback_ports: vec![lab.a, lab.b],
         test_after_build: None,
+        test_in_build: None,
     }
 }
 
@@ -866,6 +867,7 @@ fn the_product_config_never_permits_a_name_of_this_machine() {
     let state = lab.root.join("state");
     let made = SshCfg::new(lab.dir.clone(), &state, PathBuf::from(TOOLHOST)).unwrap();
     assert!(made.test_lab_loopback_ports.is_empty());
+    assert!(made.test_after_build.is_none() && made.test_in_build.is_none());
     assert_eq!(made.named, state.join("ssh-named"));
     assert_eq!(made.own_keys, Path::new("/etc/ssh"));
     assert_eq!(made.serve, serve(&lab.dir));

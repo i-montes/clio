@@ -77,6 +77,11 @@ pub struct SshCfg {
     /// person's files and before the stamp is taken, so a test can change a file in that moment
     /// without a sleep. `new` leaves it `None`.
     pub test_after_build: Option<fn(&SshCfg)>,
+    /// FOR TESTS ONLY, never a product setting: run by `refresh`'s build with the home, after
+    /// `check_home` and before the walk of `~/.ssh` (`false`), and between the walk and the jail
+    /// that reads the config (`true`), so a test can repoint a `~/.ssh` link in those moments
+    /// without a sleep. `new` leaves it `None`.
+    pub test_in_build: Option<fn(&Path, bool)>,
 }
 
 impl SshCfg {
@@ -96,6 +101,7 @@ impl SshCfg {
             dir,
             test_lab_loopback_ports: Vec::new(),
             test_after_build: None,
+            test_in_build: None,
         })
     }
 }
@@ -360,18 +366,42 @@ pub(crate) fn clear_left_copies(cfg: &SshCfg) {
     }
 }
 
+/// Where `~/.ssh` really is: the folder (a link's target) and its (device, inode).
+pub type HomeAt = (PathBuf, (u64, u64));
+
+/// Where `dot` (`~/.ssh`) really is now; `None` when it does not exist; `Err` when it is no
+/// folder (a link that leads nowhere, or a file).
+pub(crate) fn home_now(dot: &Path) -> Result<Option<HomeAt>, String> {
+    match fs::symlink_metadata(dot) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", dot.display())),
+        Ok(_) => match dot
+            .canonicalize()
+            .and_then(|r| fs::metadata(&r).map(|m| (r, m)))
+        {
+            Ok((r, m)) if m.is_dir() => Ok(Some((r, (m.dev(), m.ino())))),
+            _ => Err(format!(
+                "{} is not a folder (a link that leads nowhere, or a file), so Clio's ssh agent permits no host until the person fixes it and runs clio ssh reload",
+                dot.display()
+            )),
+        },
+    }
+}
+
 /// `~/.ssh` (`cfg.home/.ssh`) is one Clio may read: missing (no hosts), a folder, or a link to a
-/// folder that is still where it was when first seen this start of the machine. A dangling link,
-/// a file, or a link that now leads elsewhere (a command can replace a link in the home) is
-/// refused, never created or followed, and the refusal stands (`home-refused`) until the person
-/// runs `clio ssh reload`. Called by the tool host at its start, and by every refresh.
-pub fn check_home(cfg: &SshCfg) -> Result<(), String> {
+/// folder that is still the one (path, device and inode) it was when Clio first saw it. A
+/// dangling link, a file, or a link that now leads elsewhere (a command can replace a link in the
+/// home, or move the folder away and make another in its place) is refused, never created or
+/// followed, and the refusal stands (`home-refused`) until the person runs `clio ssh reload`.
+/// Called by the tool host at its start, and by every refresh, which reads only the folder it
+/// returns (`hosts::Within::home_at`).
+pub fn check_home(cfg: &SshCfg) -> Result<Option<HomeAt>, String> {
     if let Ok(why) = fs::read_to_string(refused_marker(cfg)) {
         return Err(why);
     }
     let dot = cfg.home.join(".ssh");
     let state = cfg.named.parent().unwrap_or(&cfg.dir).to_owned();
-    let refuse = |why: String| -> Result<(), String> {
+    let refuse = |why: String| -> Result<Option<HomeAt>, String> {
         let _ = fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -379,22 +409,16 @@ pub fn check_home(cfg: &SshCfg) -> Result<(), String> {
         put(&refused_marker(cfg), why.as_bytes())?;
         Err(why)
     };
-    let real = match fs::symlink_metadata(&dot) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return refuse(format!("{}: {e}", dot.display())),
-        Ok(_) => match dot.canonicalize() {
-            Ok(r) if r.is_dir() => r,
-            _ => {
-                return refuse(format!(
-                    "{} is not a folder (a link that leads nowhere, or a file), so Clio's ssh agent permits no host until the person fixes it and runs clio ssh reload",
-                    dot.display()
-                ));
-            }
-        },
+    let home = match home_now(&dot) {
+        Ok(Some(h)) => h,
+        Ok(None) => return Ok(None),
+        Err(why) => return refuse(why),
     };
-    let at = real.as_os_str().as_encoded_bytes().to_vec();
+    let (real, (dev, ino)) = &home;
+    let mut at = format!("{dev} {ino}\n").into_bytes();
+    at.extend(real.as_os_str().as_encoded_bytes());
     match fs::read(home_record(cfg)) {
-        Ok(was) if was == at => Ok(()),
+        Ok(was) if was == at => Ok(Some(home)),
         Ok(_) => refuse(format!(
             "{} now leads to another folder than when Clio first read it, so Clio's ssh agent permits no host until the person runs clio ssh reload",
             dot.display()
@@ -405,7 +429,8 @@ pub fn check_home(cfg: &SshCfg) -> Result<(), String> {
                 .mode(0o700)
                 .create(&state)
                 .map_err(|e| format!("{}: {e}", state.display()))?;
-            put(&home_record(cfg), &at)
+            put(&home_record(cfg), &at)?;
+            Ok(Some(home))
         }
     }
 }
@@ -439,7 +464,7 @@ fn forget(cfg: &SshCfg) -> Result<(), String> {
 pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
     // The person's config is never read outside a jail: without one, nothing starts.
     let jail = cfg.jail.as_ref().ok_or(hosts::NO_JAIL)?;
-    check_home(cfg)?;
+    let home_at = check_home(cfg)?;
     let b = agent::start(&cfg.dir, &cfg.serve)?;
     let _lock = lock(&cfg.dir)?;
     // The whole build and the keys after it, from here.
@@ -472,6 +497,8 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
             jail,
             control: &cfg.control,
             stage: &own_stage(&cfg.dir),
+            home_at: home_at.as_ref(),
+            in_build: cfg.test_in_build,
             after_batch: None,
             per_run: hosts::DEADLINE,
             until,
