@@ -540,14 +540,6 @@ pub const SYSTEM_PATH: [&str; 6] = [
     "/bin",
 ];
 
-/// `program` is found in the system folders, where neither it nor its folder is ours to change:
-/// no earlier command planted it.
-#[cfg(test)]
-fn trusted(program: &str) -> bool {
-    let system: Vec<PathBuf> = SYSTEM_PATH.iter().map(PathBuf::from).collect();
-    trusted_in(program, &system)
-}
-
 /// `program` as a line with only `system` on its `PATH` runs it: the first there, a file that
 /// neither it, nor where it really is, nor its folder, nor any folder searched before it is ours
 /// to change (one put earlier between this check and the run would run instead).
@@ -1476,39 +1468,42 @@ mod tests {
     }
 
     // S-75: at run time, a credential client counts only from the system folders, and a folder
-    // an uploading client sends is looked into: a link to an opened store closes it.
+    // an uploading client sends is looked into: a link to an opened store closes it. The system
+    // folders are the test's own (a machine's may hold one the user can write, where no client
+    // counts at all).
     #[test]
     fn a_planted_client_or_a_link_into_a_store_keeps_it_closed() {
-        assert!(trusted("sh") && !trusted("no-such-program-here"));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
         let t = tempfile::tempdir().unwrap();
         let h = t.path().canonicalize().unwrap();
+        let sys = h.join("sys");
+        std::fs::create_dir_all(&sys).unwrap();
+        std::fs::write(sys.join("scp"), "").unwrap();
+        mode(&sys.join("scp"), 0o555);
+        mode(&sys, 0o555);
+        let dirs = [sys.clone()];
+        let run = |c: &str| line_trusting(c, &h, true, &dirs);
         std::fs::create_dir_all(h.join(".ssh")).unwrap();
         std::fs::create_dir_all(h.join("out/deep")).unwrap();
         std::fs::write(h.join("out/a.txt"), "a").unwrap();
         // A credential client found nowhere in the system folders (only an earlier command's
         // copy could answer) keeps its stores closed when it runs.
-        if !trusted("twine") {
-            assert!(line("twine upload dist/x.whl", &h, false).is_some());
-            assert_eq!(line("twine upload dist/x.whl", &h, true), None);
-        }
+        let twine = "twine upload dist/x.whl";
+        let planted = (line(twine, &h, false).is_some(), run(twine));
         let send = format!("scp -r {} host:", h.join("out").display());
-        if trusted("scp") {
-            assert!(line(&send, &h, true).is_some());
-            std::os::unix::fs::symlink(h.join(".ssh"), h.join("out/deep/k")).unwrap();
-            assert_eq!(line(&send, &h, true), None);
-            // Typed as a link to the store itself.
-            std::os::unix::fs::symlink(h.join(".ssh"), h.join("k2")).unwrap();
-            assert_eq!(
-                line(
-                    &format!("scp -r {}/ host:", h.join("k2").display()),
-                    &h,
-                    true
-                ),
-                None
-            );
-        } else {
-            eprintln!("(no scp here: the walk was not exercised)");
-        }
+        let clean = run(&send).is_some();
+        std::os::unix::fs::symlink(h.join(".ssh"), h.join("out/deep/k")).unwrap();
+        let through_link = run(&send);
+        // Typed as a link to the store itself.
+        std::os::unix::fs::symlink(h.join(".ssh"), h.join("k2")).unwrap();
+        let to_store = run(&format!("scp -r {}/ host:", h.join("k2").display()));
+        mode(&sys, 0o755);
+        assert_eq!(planted, (true, None));
+        assert!(clean);
+        assert_eq!((through_link, to_store), (None, None));
     }
 
     // S-75: the hint names what to do, once, and only when a closed wall is the likely cause.
