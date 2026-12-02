@@ -1196,8 +1196,9 @@ impl ToolHost {
                 "fs_write" | "fs_mkdir" => {
                     real.as_deref().and_then(|r| h.cfg.rules.classify_write(r))
                 }
-                // A credential store's contents reach the model only with the person's yes (S-75).
-                "fs_read" | "fs_list" | "fs_glob" => {
+                // A credential store's contents reach the model only with the person's yes (S-75),
+                // and so does whether a file there exists.
+                "fs_read" | "fs_stat" | "fs_list" | "fs_glob" => {
                     real.as_deref().and_then(|r| h.cfg.rules.classify_read(r))
                 }
                 _ => None,

@@ -1404,6 +1404,16 @@ impl HostRules {
         self
     }
 
+    /// `dir` (where the jail's `ssh` reads keys, the passwd home's `.ssh`) as the `~/.ssh` row too,
+    /// when it is not the home's own (S-75).
+    pub fn with_ssh_dir(mut self, dir: &Path) -> Self {
+        if dir != self.home.join(".ssh") {
+            let n = Named::new(&self.home, dir, true);
+            self.walls.push((crate::walls::index("~/.ssh"), n));
+        }
+        self
+    }
+
     /// The rows of the home's walls `text` names (S-74, S-75, S-76), as written, without quotes
     /// and backslashes, or by a glob. A bare name counts only while the command stays in the
     /// home, where it runs.

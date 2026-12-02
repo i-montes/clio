@@ -259,6 +259,10 @@ impl Host {
         control.extend(cfg.control.iter().filter_map(|c| c.canonicalize().ok()));
         control.dedup();
         cfg.rules = cfg.rules.with_control(&cfg.home, &control);
+        // With Clio's agent, the passwd home's `.ssh` (`SshCfg.home`) is the person's too.
+        if let Some(s) = &cfg.ssh {
+            cfg.rules = cfg.rules.with_ssh_dir(&s.home.join(".ssh"));
+        }
         cfg.control = control;
         let jail = if exec {
             cfg.launcher

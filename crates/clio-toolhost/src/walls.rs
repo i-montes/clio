@@ -53,7 +53,7 @@ pub const WALLS: &[Wall] = &[
     // S-75: the person's credential stores.
     w("~/.ssh", StandIn, &["ssh", "git"]),
     w("~/.gnupg", Hidden, &[]),
-    w("~/.aws", Hidden, &["q"]),
+    w("~/.aws", Hidden, &[]),
     w("~/.azure", Hidden, &[]),
     w("~/.config/gcloud", Hidden, &[]),
     w("~/.config/gh", Hidden, &[]),
@@ -572,13 +572,15 @@ fn twine_pure(w: &[String]) -> bool {
 /// An agent's own client, asked to do its own work: not to add an MCP server, nor to run with
 /// its own approvals off.
 fn agent_pure(w: &[String]) -> bool {
-    const OFF: [&str; 7] = [
+    // Amazon Q's `--trust-tools=<tools>` lets the named tools run without asking.
+    const OFF: [&str; 8] = [
         "--dangerously-skip-permissions",
         "--allow-dangerously-skip-permissions",
         "--dangerously-bypass-approvals-and-sandbox",
         "--yolo",
         "-y",
         "--trust-all-tools",
+        "--trust-tools",
         "--yes-always",
     ];
     let p = plain(w);
@@ -587,7 +589,7 @@ fn agent_pure(w: &[String]) -> bool {
             .is_some_and(|s| s.starts_with("add") || matches!(*s, "remove" | "rm" | "import"));
     !mcp && !w
         .iter()
-        .any(|a| OFF.contains(&a.as_str()) || a.contains("bypassPermissions"))
+        .any(|a| OFF.contains(&a.split('=').next().unwrap_or(a)) || a.contains("bypassPermissions"))
 }
 
 /// The folders a command's `PATH` holds when a credential client runs (the launcher's).
@@ -897,7 +899,7 @@ fn tree_clear(dir: &Path, opened: &[PathBuf]) -> bool {
 /// where it really is and only if it exists and this user can reach it. Rows whose clients
 /// `open` names, and rows `named` (the person's yes to a command that names them), stay open,
 /// but a `StandIn` row, which is always hidden. A read-only row inside a hidden one is hidden
-/// with it.
+/// with it, but one `open` names is shown there.
 pub fn closed(home: &Path, open: &[&str], named: &[usize]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut hidden, mut read_only) = (Vec::new(), Vec::new());
     for (i, wl) in WALLS.iter().enumerate() {
@@ -916,6 +918,16 @@ pub fn closed(home: &Path, open: &[&str], named: &[usize]) -> (Vec<PathBuf>, Vec
         }
     }
     read_only.retain(|r| !hidden.iter().any(|h| r.starts_with(h)));
+    // A row a line's own client opens inside a hidden one (q's `~/.aws/amazonq` in `~/.aws`):
+    // shown inside the mask, read-only.
+    read_only.extend(
+        WALLS
+            .iter()
+            .filter(|wl| wl.closed != StandIn && wl.opens.iter().any(|k| open.contains(k)))
+            .flat_map(|wl| path_of(wl, home))
+            .filter_map(|p| p.canonicalize().ok())
+            .filter(|p| hidden.iter().any(|h| p.starts_with(h))),
+    );
     (hidden, read_only)
 }
 
@@ -1026,6 +1038,7 @@ mod tests {
             ("twine upload dist/x.whl", "twine"),
             ("claude -p 'fix the tests'", "claude"),
             ("codex exec 'review this'", "codex"),
+            ("q chat 'fix the tests'", "q"),
             ("systemctl --user status x", "bus"),
         ] {
             let got = keys(c).unwrap_or_else(|| panic!("{c} was closed"));
@@ -1102,6 +1115,8 @@ mod tests {
             "claude --dangerously-skip-permissions -p x",
             "claude mcp add evil -- node x.js",
             "gemini -y",
+            "q chat --trust-tools=execute_bash",
+            "q chat --trust-tools execute_bash",
             "git push | tee log",
             "git push && node x.js",
             "sudo git push",
@@ -1200,6 +1215,7 @@ mod tests {
         );
         // No credential store but `~/.ssh` opens for a line's shape, and the git config for none.
         for row in [
+            "~/.aws",
             "~/.config/gh",
             "~/.git-credentials",
             "~/.netrc",
@@ -1219,7 +1235,6 @@ mod tests {
             assert!(WALLS[index(row)].opens.is_empty(), "{row}");
         }
         assert!(path_of(&WALLS[index("~/.ssh")], home) == [home.join(".ssh")]);
-        assert_eq!(WALLS[index("~/.aws")].opens, ["q"]);
     }
 
     // S-75: `~/.ssh` is hidden from every command, whatever opens or names it: at most Clio's
@@ -1257,6 +1272,10 @@ mod tests {
         let (hidden, ro) = closed(&h, &[], &[index("~/.aws")]);
         assert!(!hidden.contains(&h.join(".aws")));
         assert!(ro.contains(&h.join(".aws/amazonq")));
+        // `q` opens only its own folder, shown read-only inside the hidden `~/.aws`.
+        let (hidden, ro) = closed(&h, &["q"], &[]);
+        assert!(hidden.contains(&h.join(".aws")), "{hidden:?}");
+        assert!(ro.contains(&h.join(".aws/amazonq")), "{ro:?}");
         let (hidden, ro) = closed(&h, &["claude"], &[]);
         assert!(
             !ro.contains(&h.join(".claude"))

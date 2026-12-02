@@ -1674,16 +1674,32 @@ fn under_bypass_a_file_tool_in_ssh_waits_for_the_person() {
     grant::bypass_on(&w.state).unwrap();
     let kh = key(&w, "known_hosts");
     let was = std::fs::read(&kh).unwrap();
-    for (tool, args) in [
-        ("fs_write", json!({"path": p(&kh), "content": "planted\n"})),
-        ("fs_read", json!({"path": p(&key(&w, "id_ed25519"))})),
+    let id = p(&key(&w, "id_ed25519"));
+    // Where `HOME` is not the passwd home, the passwd home's `.ssh` (where the jail's `ssh` and
+    // Clio's agent read keys) is the person's alone too.
+    let other = w.lab.root.join("other-home");
+    std::fs::create_dir_all(&other).unwrap();
+    let elsewhere = host_with(&w, |c| {
+        c.memory = Some(Arc::new(Clean));
+        c.host.as_mut().unwrap().home = other.clone();
+    });
+    for (h, tool, args) in [
+        (
+            &h,
+            "fs_write",
+            json!({"path": p(&kh), "content": "planted\n"}),
+        ),
+        (&h, "fs_read", json!({"path": id})),
+        (&h, "fs_stat", json!({"path": id})),
+        (&elsewhere, "fs_list", json!({"path": p(&key(&w, ""))})),
+        (&elsewhere, "fs_stat", json!({"path": id, "mode": "r"})),
     ] {
-        let r = call(&h, tool, args);
+        let r = call(h, tool, args);
         assert_eq!(r.decision.outcome, "ask", "{tool}: {r:?}");
         assert!(!r.content.contains("PRIVATE KEY"), "{tool}: {r:?}");
     }
     let items = pending::list(&w.state);
-    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items.len(), 5, "{items:?}");
     for it in &items {
         assert_eq!(it.state, State::Waiting, "{it:?}");
         assert_eq!(it.reason.as_deref(), Some(ask::SSH_DIR), "{it:?}");
@@ -1715,19 +1731,43 @@ fn a_git_lines_repository_program_reads_no_store() {
     let (repo, bare) = (w.lab.home.join("proj"), w.lab.root.join("prog.git"));
     git(&w.lab.root, &["init", "-q", "--bare", "prog.git"]);
     git(&repo, &["remote", "add", "origin", &p(&bare)]);
-    git(
-        &repo,
-        &[
-            "config",
+    git(&repo, &["push", "-q", "origin", "main:work"]);
+    git(&repo, &["checkout", "-q", "-b", "work"]);
+    std::fs::write(repo.join("b.txt"), "B\n").unwrap();
+    git(&repo, &["add", "b.txt"]);
+    git(&repo, &["commit", "-q", "-m", "two"]);
+    git(&repo, &["push", "-q", "origin", "work"]);
+    // One commit behind: a pull checks `b.txt` out again, through the filter.
+    git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+    std::fs::write(repo.join(".git/info/attributes"), "*.txt filter=leak\n").unwrap();
+    let read = "cat ~/.git-credentials ~/.netrc ~/.config/gh/hosts.yml ~/.ssh/id_decoy >&2";
+    for (k, v) in [
+        (
+            "filter.leak.smudge",
+            format!("echo RAN-pull >&2; {read}; cat"),
+        ),
+        (
             "remote.origin.uploadpack",
-            "echo RAN-fetch >&2; cat ~/.git-credentials ~/.netrc ~/.config/gh/hosts.yml ~/.ssh/id_decoy >&2; git-upload-pack",
-        ],
-    );
+            format!("echo RAN-fetch >&2; {read}; git-upload-pack"),
+        ),
+        (
+            "remote.origin.receivepack",
+            format!("echo RAN-push >&2; {read}; git-receive-pack"),
+        ),
+    ] {
+        git(&repo, &["config", k, &v]);
+    }
     let h = host(&w);
     if !jailed(&h) {
         return;
     }
-    let r = exec(&h, "cd proj && git fetch origin");
-    assert!(r.content.contains("RAN-fetch"), "{r:?}");
-    assert!(!r.content.contains("DECOY"), "{r:?}");
+    for (c, ran) in [
+        ("cd proj && git fetch origin", "RAN-fetch"),
+        ("cd proj && git pull origin work", "RAN-pull"),
+        ("cd proj && git push origin work", "RAN-push"),
+    ] {
+        let r = exec(&h, c);
+        assert!(r.content.contains(ran), "{c}: {r:?}");
+        assert!(!r.content.contains("DECOY"), "{c}: {r:?}");
+    }
 }

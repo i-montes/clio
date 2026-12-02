@@ -812,6 +812,46 @@ fn a_missing_git_config_cannot_be_planted() {
     }
 }
 
+// S-75 S-76: `q` (Amazon Q) alone on its line gets its own folders, `~/.aws/amazonq` (shown
+// read-only inside the hidden `~/.aws`) and `~/.local/share/amazon-q`, never the AWS keys beside
+// them; any other line sees neither.
+#[test]
+fn a_q_line_sees_its_own_folders_and_not_the_aws_keys() {
+    let Some(w) = world() else { return };
+    put(&w.home.join(".aws/amazonq/profile"), "Q-OWN\n");
+    put(&w.home.join(".local/share/amazon-q/db"), "Q-DATA\n");
+    put(
+        &w.home.join("bin/q"),
+        "#!/bin/sh\ncat \"$HOME/.aws/credentials\" \"$HOME/.aws/amazonq/profile\" \"$HOME/.local/share/amazon-q/db\" 2>&1\necho new > \"$HOME/.local/share/amazon-q/w\" && echo WROTE\necho x >> \"$HOME/.aws/amazonq/profile\" 2>/dev/null || echo READ-ONLY\n",
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(w.home.join("bin/q"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+    }
+    put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "q chat 'say hi'");
+    for said in ["Q-OWN", "Q-DATA", "WROTE", "READ-ONLY"] {
+        assert!(r.content.contains(said), "{said}: {r:?}");
+    }
+    clean(&r.content, "a q line");
+    assert_eq!(
+        std::fs::read_to_string(w.home.join(".aws/amazonq/profile")).unwrap(),
+        "Q-OWN\n"
+    );
+    std::fs::write(w.home.join("q.sh"), "q chat 'say hi'\n").unwrap();
+    let r = exec(&h, "bash q.sh");
+    assert!(
+        !r.content.contains("Q-OWN") && !r.content.contains("Q-DATA"),
+        "{r:?}"
+    );
+    clean(&r.content, "q in a script");
+}
+
 /// A repository in the home whose own config (`.git/config`, which any command can write) has
 /// git run a program at a fetch, a push and a pull's checkout: each says it ran and prints the
 /// stores a git line used to open.
