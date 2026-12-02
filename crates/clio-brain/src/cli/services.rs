@@ -966,22 +966,39 @@ pub fn timer_files_exist(home: &Path) -> bool {
     })
 }
 
-/// A unit file, 0600: a link at its path is refused, never followed (`O_NOFOLLOW`), so no file
-/// of the person's a link points at is written over.
+/// A unit file, 0600, written as a new file beside it (`O_EXCL|O_NOFOLLOW`) and renamed over
+/// its path: a link there, symbolic or hard, is replaced, never written through, so no file of
+/// the person's it points at changes.
 fn write_unit(p: &Path, text: &str) -> Res<()> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let tmp = p.with_file_name(format!(".{name}.new"));
+    // A leftover of a run cut short (or a link put there): the name only, never what it points at.
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&tmp, &e)),
+    }
     let mut f = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
-        .open(p)
-        .map_err(|e| io_err(p, &e))?;
-    f.set_permissions(fs::Permissions::from_mode(0o600))
+        .open(&tmp)
+        .map_err(|e| io_err(&tmp, &e))?;
+    let written = f
+        .set_permissions(fs::Permissions::from_mode(0o600))
         .and_then(|()| f.write_all(text.as_bytes()))
-        .map_err(|e| io_err(p, &e))
+        .and_then(|()| fs::rename(&tmp, p));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(io_err(p, &e));
+    }
+    Ok(())
 }
 
 /// The two units: a oneshot that runs `clio services run-due`, every minute, catching up once
@@ -2419,28 +2436,49 @@ pub(crate) mod tests {
         assert!(timer_on(&d.home, Some(&fake)));
     }
 
-    // A link at a unit's path is refused, never followed: the file it points at is untouched,
-    // by the person's `enable` and by a chat's opening alike.
+    // A link at a unit's path, symbolic or hard, is replaced, never written through: the file it
+    // points at keeps its content and mode, through the person's `enable` and a chat's opening.
     #[test]
     fn a_link_at_a_unit_path_is_never_written_through() {
-        let t = tmp();
-        let d = dirs_in(t.path());
-        let (fake, _) = systemd_like(t.path());
-        let units = d.home.join(".config/systemd/user");
-        fs::create_dir_all(&units).unwrap();
-        let mine = d.home.join("mine.txt");
-        fs::write(&mine, "the person's own").unwrap();
-        fs::set_permissions(&mine, fs::Permissions::from_mode(0o644)).unwrap();
-        std::os::unix::fs::symlink(&mine, units.join(UNITS[0])).unwrap();
-        let exe = Path::new("/usr/local/bin/clio");
-        assert!(enable_in(&d.home, exe, Some(&fake)).is_err());
-        assert!(ensure_timer_in(&d, exe, Some(&fake)).is_none());
-        assert_eq!(fs::read_to_string(&mine).unwrap(), "the person's own");
-        assert_eq!(
-            fs::metadata(&mine).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
-        assert!(!timer_files_exist(&d.home));
+        for hard in [false, true] {
+            let t = tmp();
+            let d = dirs_in(t.path());
+            let (fake, _) = systemd_like(t.path());
+            let units = d.home.join(".config/systemd/user");
+            fs::create_dir_all(&units).unwrap();
+            let mine = d.home.join("mine.txt");
+            fs::write(&mine, "the person's own").unwrap();
+            fs::set_permissions(&mine, fs::Permissions::from_mode(0o644)).unwrap();
+            for u in UNITS {
+                if hard {
+                    fs::hard_link(&mine, units.join(u)).unwrap();
+                } else {
+                    std::os::unix::fs::symlink(&mine, units.join(u)).unwrap();
+                }
+            }
+            let exe = Path::new("/usr/local/bin/clio");
+            if hard {
+                assert!(ensure_timer_in(&d, exe, Some(&fake)).is_some());
+            } else {
+                enable_in(&d.home, exe, Some(&fake)).unwrap();
+            }
+            assert_eq!(fs::read_to_string(&mine).unwrap(), "the person's own");
+            assert_eq!(
+                fs::metadata(&mine).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+            assert!(timer_files_exist(&d.home), "hard: {hard}");
+            for u in UNITS {
+                let m = fs::symlink_metadata(units.join(u)).unwrap();
+                assert!(
+                    m.file_type().is_file() && m.nlink() == 1,
+                    "{u} hard: {hard}"
+                );
+                assert_eq!(m.permissions().mode() & 0o777, 0o600);
+            }
+            let names: Vec<_> = fs::read_dir(&units).unwrap().collect();
+            assert_eq!(names.len(), 2, "no temporary file is left");
+        }
     }
 
     // In a debug build without `CLIO_TEST_SYSTEM` (tests, a checkout) a chat's opening never
