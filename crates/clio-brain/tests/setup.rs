@@ -947,3 +947,35 @@ fn ctrl_c_at_a_plain_command_stops_the_download_it_started() {
     }
     assert!(!alive, "the download {pid} runs on after Ctrl-C");
 }
+
+// The timer's unit runs the installed clio (`~/.local/bin/clio`), from the installer and from
+// an update that finds the timer missing and sets it up again.
+#[test]
+fn the_timer_runs_the_installed_clio_after_install_and_update() {
+    let f = Fx::new();
+    let o = f.setup(&["--no-model"]);
+    assert!(o.status.success(), "{}", all(&o));
+    let units = f.home().join(".config/systemd/user");
+    let exec = format!(
+        "ExecStart={} services run-due\n",
+        f.bin().join("clio").display()
+    );
+    let unit = || std::fs::read_to_string(units.join("clio-services.service")).unwrap_or_default();
+    assert!(unit().contains(&exec), "{}", unit());
+    for u in ["clio-services.service", "clio-services.timer"] {
+        std::fs::remove_file(units.join(u)).unwrap();
+    }
+    let _ = std::fs::remove_file(f.p("sys/active"));
+    f.pins("22.24.0");
+    let o = f.clio(&["update"]);
+    assert!(o.status.success(), "{}", all(&o));
+    assert!(unit().contains(&exec), "{}\n{}", unit(), all(&o));
+    assert_eq!(
+        f.calls()
+            .matches("systemctl --user enable --now clio-services.timer")
+            .count(),
+        2,
+        "{}",
+        f.calls()
+    );
+}
