@@ -1425,3 +1425,115 @@ fn a_link_repointed_during_a_build_permits_nothing() {
         assert!(copy_of_known_hosts(&w).starts_with("permitted.example "));
     }
 }
+
+/// The build's seam between the walk and the config's jail: tells a line waiting in the
+/// background to go (files in the lab's root, the home's parent) and waits until it is done.
+fn meet_the_line(home: &Path, step: bool) {
+    let root = home.parent().unwrap();
+    if step {
+        std::fs::write(root.join("go"), "").unwrap();
+        let end = Instant::now() + Duration::from_secs(120);
+        while !root.join("done").exists() {
+            assert!(Instant::now() < end, "the background line never finished");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+// S-75 S-76 (before Task 7): the walls' holds reach the build. A session's background line waits
+// until the build has walked the recorded `~/.ssh` and not yet started the config's jail, then
+// renames the folder's parent (the home for a plain `~/.ssh`, the dotfiles folder for a link) and
+// makes an empty folder at the old path. The rename fails, because the session's jail holds that
+// folder in place. The config's jail hides the real folder, and a planted exec finds no key at
+// the new path or the old one. The config's own jail cannot rename the folder either (its root
+// is read-only), and the build permits as before.
+#[test]
+fn a_line_cannot_move_the_ssh_folders_parent_during_a_build() {
+    for linked in [false, true] {
+        let Some(w) = world() else { return };
+        w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+        let real = if linked {
+            std::fs::create_dir(w.lab.root.join("dotfiles")).unwrap();
+            ssh_as_link(&w, "dotfiles/ssh")
+        } else {
+            w.lab.home.join(".ssh")
+        };
+        let parent = real.parent().unwrap().to_path_buf();
+        let moved = PathBuf::from(format!("{}-x", parent.display()));
+        let id = std::fs::read_to_string(real.join("id_ed25519")).unwrap();
+        assert!(id.contains("BEGIN OPENSSH PRIVATE"), "the lab's key");
+        include_outside(
+            &w,
+            &format!(
+                "Match exec \"mv {p} {m}\"\n  User renamed\n\
+                 Match exec \"grep -qs 'BEGIN OPENSSH PRIVATE' {mk} {rk}\"\n  User leaked\n",
+                p = parent.display(),
+                m = moved.display(),
+                mk = moved
+                    .join(real.file_name().unwrap())
+                    .join("id_ed25519")
+                    .display(),
+                rk = real.join("id_ed25519").display(),
+            ),
+        );
+        let h = host(&w);
+        if !jailed(&h) {
+            return;
+        }
+        let root = w.lab.root.clone();
+        std::fs::write(
+            w.lab.home.join("bg.sh"),
+            format!(
+                "while [ ! -e {go} ]; do sleep 0.05; done\n\
+                 mv {p} {m} 2>&1; echo \"rename=$?\"\n\
+                 mkdir -p {r}\n\
+                 touch {done}\n",
+                go = p(&root.join("go")),
+                p = p(&parent),
+                m = p(&moved),
+                r = p(&real),
+                done = p(&root.join("done")),
+            ),
+        )
+        .unwrap();
+        let r = call(
+            &h,
+            "exec",
+            json!({ "command": "bash bg.sh", "background": true }),
+        );
+        let job = r.data["job"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r:?}"))
+            .to_owned();
+        let cfg = SshCfg {
+            test_in_build: Some(meet_the_line),
+            ..w.cfg.clone()
+        };
+        let built = refresh(&cfg, &[]);
+        let out = job_end(&h, &job);
+        assert!(
+            out.contains("Device or resource busy") && out.contains("rename=1"),
+            "linked {linked}: the rename was not refused as held: {out} (the build: {built:?})"
+        );
+        assert!(built.is_ok(), "linked {linked}: {built:?}");
+        assert!(!moved.exists(), "linked {linked}: the folder moved");
+        assert_eq!(
+            std::fs::read_to_string(real.join("id_ed25519")).unwrap(),
+            id,
+            "linked {linked}"
+        );
+        let lines = block(&w, "permitted");
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("leaked") || l.contains("renamed")),
+            "linked {linked}: {lines:?}"
+        );
+        assert!(copy_of_known_hosts(&w).starts_with("permitted.example "));
+        let r = exec(&h, "ssh permitted echo AUTH-OK");
+        assert!(
+            worked(&r) && r.content.contains("AUTH-OK"),
+            "linked {linked}: {r:?}"
+        );
+    }
+}
