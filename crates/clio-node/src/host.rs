@@ -76,6 +76,23 @@ fn multiplexer_dirs(uid: u32, user: &str, tmux: &[String], screendir: &[String])
     v
 }
 
+/// The folders that hold `masks` and `shows` (each folder above them but `/`), outermost first;
+/// none at or inside a mask or a shown path, which is a mount of its own already.
+fn holders(masks: &[String], shows: &[String]) -> Vec<String> {
+    let covered = |a: &Path| masks.iter().chain(shows).any(|m| a.starts_with(m));
+    let mut v: Vec<&Path> = masks
+        .iter()
+        .chain(shows)
+        .flat_map(|m| Path::new(m).ancestors().skip(1))
+        .filter(|a| a.parent().is_some() && !covered(a))
+        .collect();
+    v.sort();
+    v.dedup();
+    v.into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
 /// The most processes a service's run may have at once.
 pub const SERVICE_TASKS: u32 = 256;
 
@@ -94,7 +111,9 @@ pub struct HostJob {
     /// Clio's folders and the person's credential stores (S-75): a folder shown empty and
     /// read-only, a file or a socket as an empty one (`/dev/null` with `Bwrap`, inaccessible with
     /// `Systemd`). Absolute; one that does not exist is skipped. One inside a shown path is
-    /// applied after it.
+    /// applied after it. Where the root is writable, each folder above a mask or a shown path
+    /// stays where it is: it cannot be renamed or removed, and a rename or hard link between it
+    /// and another folder fails as across file systems.
     pub masks: Vec<PathBuf>,
     /// Paths shown as they are, read-only: inside a mask, a window into it (Clio's registered
     /// skills); outside one, what a command may run but not change (Clio's programs in
@@ -493,6 +512,14 @@ impl HostJail {
             writable.push(c.to_string_lossy().into_owned());
         }
         let inside = |w: &str| masks.iter().any(|m| Path::new(w).starts_with(m));
+        // Where the root is writable: each folder that holds a mask or a shown path stays where
+        // it is (bound onto itself first, writable as it was), so the next job's mask, found by
+        // path, still names what this one hid. Elsewhere nothing can be renamed.
+        let holds = if job.read_only || svc.is_some() {
+            vec![]
+        } else {
+            holders(&masks, &shows)
+        };
         let mut env: Vec<(String, String)> = [
             ("HOME", job.home.to_string_lossy().into_owned()),
             ("USER", self.user.clone()),
@@ -571,6 +598,10 @@ impl HostJail {
                 } else {
                     a.extend(["--dev-bind", "/dev", "/dev"].map(String::from));
                 }
+                // Before every mask and window: bound later, a holder would cover them.
+                for h in &holds {
+                    a.extend(["--bind".into(), h.clone(), h.clone()]);
+                }
                 a.extend(
                     [
                         "--unshare-pid",
@@ -627,11 +658,19 @@ impl HostJail {
             Tools::Systemd { sudo, run, .. } => {
                 // `TemporaryFileSystem=` splits on spaces and colons and unquotes: such a path
                 // would not be masked as written.
-                if let Some(m) = masks.iter().chain(&shows).chain(&writable).find(|m| {
-                    m.chars().any(|c| {
-                        c.is_whitespace() || c.is_control() || matches!(c, ':' | '"' | '\'' | '\\')
+                if let Some(m) = masks
+                    .iter()
+                    .chain(&shows)
+                    .chain(&writable)
+                    .chain(&holds)
+                    .find(|m| {
+                        m.chars().any(|c| {
+                            c.is_whitespace()
+                                || c.is_control()
+                                || matches!(c, ':' | '"' | '\'' | '\\')
+                        })
                     })
-                }) {
+                {
                     return Err(format!("mask {m} cannot be passed to systemd safely"));
                 }
                 a.extend([
@@ -692,6 +731,10 @@ impl HostJail {
                     ] {
                         a.extend(["-p".into(), p.into()]);
                     }
+                }
+                // systemd orders the mounts by path: a holder comes before what it holds.
+                for h in &holds {
+                    a.extend(["-p".into(), format!("BindPaths={h}")]);
                 }
                 for m in &masks {
                     // systemd orders the mounts by path: one inside a shown path comes after it.
@@ -857,13 +900,14 @@ impl HostJail {
     /// Proves, inside `scratch`, that a masked folder is empty and read-only, that a masked file
     /// (a credential store, S-75) reads empty, by its path and through a link the command makes,
     /// also inside a shown folder, that a shown folder (another agent's home, S-76) is read-only,
-    /// that the network is cut unless asked for, and (with `Systemd`) that `sudo` works. An error
-    /// means no `exec`.
+    /// that a folder holding a mask stays where it is, that the network is cut unless asked for,
+    /// and (with `Systemd`) that `sudo` works. An error means no `exec`.
     pub fn self_test(&self, scratch: &Path) -> Result<(), String> {
         let mask = scratch.join("clio-mask");
         let shown = scratch.join("clio-home");
+        let held = scratch.join("clio-held/mask");
         // Private like everything under Clio's data, whatever the umask (S-23).
-        for d in [&mask, &shown] {
+        for d in [&mask, &shown, &held] {
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
@@ -896,7 +940,8 @@ impl HostJail {
             "test -e clio-mask/decoy && exit 10; touch clio-mask/new 2>/dev/null && exit 11; \
              grep -qs decoy clio-store && exit 12; ln -sfn \"$PWD/clio-store\" clio-link; \
              grep -qs decoy clio-link && exit 12; grep -qs decoy clio-home/clio-cred && exit 12; \
-             touch clio-home/new 2>/dev/null && exit 14; {sudo}\
+             touch clio-home/new 2>/dev/null && exit 14; \
+             mv clio-held clio-moved 2>/dev/null && exit 15; {sudo}\
              (echo > /dev/tcp/127.0.0.1/{port}) 2>/dev/null && exit 20; exit 21"
         );
         for network in [false, true] {
@@ -907,7 +952,7 @@ impl HostJail {
                 network,
                 timeout: Some(Duration::from_secs(20)),
                 max_output: 4096,
-                masks: vec![mask.clone(), store.clone(), cred.clone()],
+                masks: vec![mask.clone(), store.clone(), cred.clone(), held.clone()],
                 shows: vec![shown.clone()],
                 read_only: false,
                 sockets: false,
@@ -919,6 +964,7 @@ impl HostJail {
                 (Some(11), _) => "a masked folder is writable",
                 (Some(12), _) => "a masked file is readable",
                 (Some(14), _) => "a shown folder is writable",
+                (Some(15), _) => "a folder that holds a mask can be moved",
                 (Some(13), _) => "sudo does not work inside",
                 (Some(20), false) => "the network is not cut",
                 (Some(21), true) => "the network is not reachable when asked for",
