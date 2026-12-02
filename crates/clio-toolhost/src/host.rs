@@ -93,6 +93,7 @@ impl ToolHost {
     /// `~/.ssh` is hidden from every line, and a line that is nothing but ssh or git gets the
     /// agent's filter socket and its stand-in `~/.ssh` (S-75).
     pub(crate) fn job_walls(&self, h: &Host, command: &str, approved: bool) -> JobWalls {
+        crate::walls::fill_missing(&h.cfg.home);
         let line = if self.review || self.unattended || self.child.is_some() {
             None
         } else {
@@ -923,11 +924,10 @@ mod tests {
         }
     }
 
-    // S-75: without `HostCfg.ssh` (what every caller passes until Clio turns its agent on) a
-    // line that is nothing but ssh or git gets what it got before: no variable, no stand-in, no
-    // agent started, and its `~/.ssh` as the walls leave it.
+    // S-75: without `HostCfg.ssh` (a review, a round, a subagent) a line that is nothing but ssh
+    // or git gets no variable, no stand-in and no agent started, and `~/.ssh` stays hidden.
     #[test]
-    fn without_clios_agent_a_pure_line_is_as_before() {
+    fn without_clios_agent_no_line_sees_the_ssh_folder() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");
         fs::create_dir_all(home.join(".ssh")).unwrap();
@@ -950,8 +950,8 @@ mod tests {
             assert!(walls.env.is_empty(), "{line}");
             assert!(walls.binds.is_empty(), "{line}");
             assert!(walls.ssh.is_none(), "{line}");
-            // Opened for its own client, as before Clio's agent; hidden from any other line.
-            assert_eq!(walls.hidden.contains(&ssh_dir), line == "cat x", "{line}");
+            // Hidden from every line, its own clients' too (S-75): only Clio's agent serves them.
+            assert!(walls.hidden.contains(&ssh_dir), "{line}");
         }
         assert_eq!(h.cfg.control, vec![t.path().join("data")]);
     }

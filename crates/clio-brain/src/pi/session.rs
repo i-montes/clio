@@ -77,8 +77,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@21";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@21.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@22";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@22.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -697,7 +697,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 31\n"));
-        assert!(HOST_PROMPT.starts_with("version: 21\n"));
+        assert!(HOST_PROMPT.starts_with("version: 22\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1393,6 +1393,32 @@ mod tests {
         }
     }
 
+    // S-75 S-76: `clio-host@22` is `@21` with only its walls line changed: ssh, scp, sftp, rsync
+    // and git over ssh reach the person's keys through Clio's agent on a line of their own; any
+    // other login opens only for a command that names its store, once approved; `~/.ssh` is
+    // never named.
+    #[test]
+    fn the_host_prompt_22_only_changes_its_walls_line() {
+        let (was, new) = (file("clio-host@21.md"), file("clio-host@22.md"));
+        let (w, n): (Vec<&str>, Vec<&str>) = (was.lines().collect(), new.lines().collect());
+        assert_eq!((n[0], w[0]), ("version: 22", "version: 21"));
+        assert_eq!(n.len(), w.len());
+        let changed: Vec<usize> = (1..n.len()).filter(|&j| n[j] != w[j]).collect();
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        let (old, line) = (w[changed[0]], n[changed[0]]);
+        assert!(old.starts_with("- A command does not see the person's credential stores"));
+        assert!(line.starts_with("- A command does not see the person's credential stores"));
+        for said in [
+            "reach the person's keys through Clio's agent, with no question, for the hosts the person has accepted",
+            "only on a line that is nothing but that program (a `cd` before it is fine)",
+            "Any other login (`gh`, `docker`, cloud, `npm`, git over https) opens only for a command that names its store",
+            "`~/.ssh` is the person's alone: never name it in a command.",
+        ] {
+            assert!(line.contains(said), "{said}");
+        }
+        assert!(!line.contains("A store opens, with no question"));
+    }
+
     // `clio-agent@31` (a folder's copy) takes `@20`'s opening and its brevity, finishing, asking
     // and closed-way lines, keeps its own lines on tests, and its tool lines say what the guard
     // says; nothing else changed.
@@ -1519,7 +1545,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@21", "clio-agent@31")
+            ("clio-host@22", "clio-agent@31")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

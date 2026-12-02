@@ -70,6 +70,11 @@ impl fmt::Display for Class {
 /// (`grant::bypass_judges`).
 pub const MACHINE: &str = "it acts on the machine (turning it off, its users or sudo), not on Clio, and starts nothing outside the jail";
 
+/// Why a file tool on a file in `~/.ssh` waits (S-75): set where the item is classified; bypass
+/// keeps it for the person and no judge is asked (`grant::SSH_KEPT`).
+pub const SSH_DIR: &str =
+    "~/.ssh is the person's alone: a file there is read or changed only with their own yes";
+
 /// Why a command that signs in to an MCP server or out of it, or puts or revokes its credential in
 /// the vault, waits (Ruling O): set where the item is classified (`signs_in`); bypass never
 /// answers it and no judge is asked (`grant::bypass_judges`), as for a secret. What the model reads.
@@ -1390,7 +1395,7 @@ impl HostRules {
             .iter()
             .enumerate()
             .flat_map(|(i, w)| {
-                let here = w.closed == crate::walls::Closed::Hidden || w.path == "~/.agents";
+                let here = w.closed != crate::walls::Closed::ReadOnly || w.path == "~/.agents";
                 crate::walls::path_of(w, home)
                     .into_iter()
                     .map(move |p| (i, Named::new(home, &p, here)))
@@ -1428,9 +1433,18 @@ impl HostRules {
     /// `hidden`.
     fn in_wall(&self, path: &Path, hidden: bool) -> bool {
         self.walls.iter().any(|(i, n)| {
-            (!hidden || crate::walls::WALLS[*i].closed == crate::walls::Closed::Hidden)
+            (!hidden || crate::walls::WALLS[*i].closed != crate::walls::Closed::ReadOnly)
                 && n.dirs.iter().any(|d| path.starts_with(d))
         })
+    }
+
+    /// `path` (already resolved) lies in `~/.ssh` (S-75): a file tool there waits for the person
+    /// alone (`SSH_DIR`).
+    pub fn in_ssh_dir(&self, path: &Path) -> bool {
+        let ssh = crate::walls::index("~/.ssh");
+        self.walls
+            .iter()
+            .any(|(i, n)| *i == ssh && n.dirs.iter().any(|d| path.starts_with(d)))
     }
 
     /// `text` names one of Clio's paths through a glob (`~/.config/cl?o/x`, `/home/u/.loc*/share/
@@ -1804,7 +1818,7 @@ impl HostRules {
                 if row.opens.iter().any(|k| open.contains(k)) {
                     continue;
                 }
-                if row.closed == crate::walls::Closed::Hidden || writes {
+                if row.closed != crate::walls::Closed::ReadOnly || writes {
                     return Some(Control);
                 }
             }

@@ -954,8 +954,8 @@ fn under_bypass_the_judge_answers_in_the_persons_place_and_nothing_waits() {
     let (r, unit) = write_unit(&e, &h, "s", "backup.service");
     assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
     assert!(unit.exists());
-    // Clio's own: keys.
-    let keys = e.r.join("home/.ssh/authorized_keys");
+    // Clio's own: keys (outside `~/.ssh`, which is the person's alone: `ssh_jail.rs`).
+    let keys = e.r.join("home/srv/authorized_keys");
     std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
     let r = call(
         &h,

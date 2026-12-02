@@ -1122,6 +1122,27 @@ impl ToolHost {
             self.counter.fetch_add(1, Ordering::SeqCst)
         );
         if let Some(h) = &self.host {
+            // `~/.ssh` is the person's alone (S-75): a command that names it, unless it is ssh or
+            // git alone on its line, is refused before it is classified, so nothing waits and no
+            // yes opens it.
+            if req.tool == "exec"
+                && let Some(command) = map.get("command").and_then(Value::as_str)
+                && h.cfg
+                    .rules
+                    .named_walls(command)
+                    .contains(&walls::index("~/.ssh"))
+                && !walls::line(command, &h.cfg.home, false)
+                    .is_some_and(|l| l.keys.iter().any(|k| matches!(*k, "ssh" | "git")))
+            {
+                let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                return self.refuse_in_review(
+                    Some(at),
+                    &req,
+                    &req.args,
+                    "host/ssh",
+                    ssh::SSH_DIR_REFUSED,
+                );
+            }
             // What reaches out (the network asked for, or a program that does by itself) or
             // uses `sudo`: root can reach out past any cut.
             let reaches = req.tool == "exec" && {
@@ -1188,9 +1209,15 @@ impl ToolHost {
                     && what.as_deref().is_some_and(|w| h.cfg.rules.machine_only(w));
                 // Signing in or out, the person's own Clio commands and a launcher line that
                 // names Clio: theirs alone, never the judge's (Ruling O, S-72).
-                let reason = what
-                    .as_deref()
-                    .and_then(|w| h.cfg.rules.reason(class, w, machine));
+                // A file tool in `~/.ssh`: the person's alone, never the judge's (S-75).
+                let ssh_dir = req.tool != "exec"
+                    && real.as_deref().is_some_and(|r| h.cfg.rules.in_ssh_dir(r));
+                let reason = if ssh_dir {
+                    Some(ask::SSH_DIR)
+                } else {
+                    what.as_deref()
+                        .and_then(|w| h.cfg.rules.reason(class, w, machine))
+                };
                 return self.aside(h, &req, class, reason, cancel);
             }
             // A session that read text the judge flagged asks before it reaches out, whatever
