@@ -70,6 +70,9 @@ pub(crate) struct JobWalls {
     pub(crate) prefix: &'static str,
     /// It was nothing but clients: its stores were opened.
     pub(crate) pure: bool,
+    /// Every row of the table, there or not, and Clio's folders: the folders that hold them stay
+    /// where they are for the whole job, a wall that appears while it runs too.
+    pub(crate) holds: Vec<PathBuf>,
 }
 
 impl ToolHost {
@@ -99,6 +102,11 @@ impl ToolHost {
             login: !cred,
             prefix: if cred { crate::walls::CRED_ENV } else { "" },
             pure: line.is_some(),
+            holds: crate::walls::WALLS
+                .iter()
+                .flat_map(|w| crate::walls::path_of(w, &h.cfg.home))
+                .chain(h.cfg.control.iter().cloned())
+                .collect(),
         }
     }
 }
@@ -665,6 +673,7 @@ impl ToolHost {
                 sockets: self.unattended,
                 shows: [self.windows(), walls.read_only].concat(),
                 login: walls.login,
+                holds: walls.holds,
             };
             let out = jail.run_until(&job, &stop)?;
             let mut result = ops::exec_result(&out, secs);
@@ -768,6 +777,7 @@ mod tests {
             sockets: false,
             shows: walls.read_only,
             login: walls.login,
+            holds: walls.holds,
         };
         let (_, a) = jail.args(&job).unwrap();
         let dir = Path::new("/etc/ssh/ssh_config.d").canonicalize().ok();
