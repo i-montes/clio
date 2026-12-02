@@ -33,6 +33,8 @@ const FILE_CAP: u64 = 4 << 20;
 const READ_CAP: u64 = 64 << 10;
 /// The log's rule for a job stopped because its session became suspect.
 const SUSPECT_RULE: &str = "judge/suspect";
+/// What a command stopped for a walled file says (S-75, S-76).
+pub(crate) const WALL_STOP: &str = "\n[stopped: a file it is kept from (a credential store or another agent's settings) changed, or was about to, while it ran; run it again if it is still needed]";
 
 /// What a job's file holds: bytes `dropped..written` of everything it wrote.
 struct Out {
@@ -93,6 +95,8 @@ struct End {
     timed_out: bool,
     /// Stopped because its session became suspect while it had the network.
     suspect: bool,
+    /// Stopped because a file it is kept from changed, or a line that can change one came.
+    wall: bool,
 }
 
 struct Job {
@@ -108,6 +112,8 @@ struct Job {
     stop: Arc<AtomicBool>,
     /// Set before `stop` when the session became suspect.
     suspect: Arc<AtomicBool>,
+    /// Set before `stop` when a line that can change a file it is kept from comes.
+    walled: Arc<AtomicBool>,
     out: Arc<Mutex<Out>>,
     end: Arc<Mutex<Option<End>>>,
     /// How far the model has read, in bytes of everything it wrote.
@@ -153,6 +159,17 @@ impl ToolHost {
         let Some(jail) = h.jail.clone() else {
             return refuse("there is no host launcher".into());
         };
+        let args = req.args.as_object().cloned().unwrap_or_default();
+        let command = args.get("command").and_then(Value::as_str).unwrap_or("");
+        let walls = self.job_walls(h, command, false);
+        let stopped = if walls.opens_a_file {
+            match self.stop_for_walls(&req.session) {
+                Ok(s) => s,
+                Err(e) => return refuse(e),
+            }
+        } else {
+            String::new()
+        };
         let running = lock(&self.jobs.map)
             .values()
             .filter(|j| j.session == req.session && j.ended().is_none())
@@ -162,8 +179,6 @@ impl ToolHost {
                 "{MAX_RUNNING} commands already run in the background in this session: stop one with job_stop or wait for one to end"
             ));
         }
-        let args = req.args.as_object().cloned().unwrap_or_default();
-        let command = args.get("command").and_then(Value::as_str).unwrap_or("");
         let network = args.get("network").and_then(Value::as_bool) == Some(true);
         let what = self.clean(command);
         let id = format!("j{}", self.jobs.next.fetch_add(1, Ordering::SeqCst) + 1);
@@ -206,7 +221,6 @@ impl ToolHost {
         if foreign || agent_file {
             self.mark(&req.session, "foreign");
         }
-        let walls = self.job_walls(h, command, false);
         let job = HostJob {
             command: format!("{}{command}", walls.prefix),
             cwd: h.cfg.home.clone(),
@@ -230,14 +244,22 @@ impl ToolHost {
             dropped: 0,
         }));
         let (stop, end) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
-        let suspect = Arc::new(AtomicBool::new(false));
+        let (suspect, walled) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
         let sink: Sink = {
             let out = out.clone();
             Arc::new(move |b: &[u8]| lock(&out).append(b))
         };
         {
-            let (stop, end, out, suspect) =
-                (stop.clone(), end.clone(), out.clone(), suspect.clone());
+            let (stop, end, out, suspect, walled) = (
+                stop.clone(),
+                end.clone(),
+                out.clone(),
+                suspect.clone(),
+                walled.clone(),
+            );
             let (session, what, rule) = (req.session.clone(), what.clone(), decision.rule.clone());
             std::thread::spawn(move || {
                 let r = jail.run_streaming(&job, &|| stop.load(Ordering::SeqCst), sink);
@@ -247,6 +269,7 @@ impl ToolHost {
                         stopped: o.stopped,
                         timed_out: o.timed_out,
                         suspect: o.stopped && suspect.load(Ordering::SeqCst),
+                        wall: o.wall_changed || (o.stopped && walled.load(Ordering::SeqCst)),
                     },
                     Err(e) => {
                         lock(&out).append(format!("\n[it could not start: {e}]\n").as_bytes());
@@ -255,6 +278,7 @@ impl ToolHost {
                             stopped: false,
                             timed_out: false,
                             suspect: false,
+                            wall: false,
                         }
                     }
                 };
@@ -279,6 +303,7 @@ impl ToolHost {
                 web,
                 stop,
                 suspect,
+                walled,
                 out,
                 end,
                 read: 0,
@@ -287,7 +312,7 @@ impl ToolHost {
         self.job_answer(
             req,
             format!(
-                "started {id} in the background. Check it with job_output (id {id}) now and then, not in a tight loop; stop it with job_stop. It stops when the session ends."
+                "started {id} in the background. Check it with job_output (id {id}) now and then, not in a tight loop; stop it with job_stop. It stops when the session ends.{stopped}"
             ),
             json!({ "job": id }),
             false,
@@ -428,6 +453,40 @@ impl ToolHost {
         }
     }
 
+    /// Before a line that can change a file a command is kept from (S-75, S-76): the session's
+    /// background commands are stopped, and it waits for them to end. What the line's answer adds
+    /// (empty when none ran); `Err`: one did not end in time, and the line does not run.
+    pub(crate) fn stop_for_walls(&self, session: &str) -> Result<String, String> {
+        let mut stopped: Vec<(String, Arc<Mutex<Option<End>>>)> = lock(&self.jobs.map)
+            .iter()
+            .filter(|(_, j)| j.session == session && j.ended().is_none())
+            .map(|(id, j)| {
+                j.walled.store(true, Ordering::SeqCst);
+                j.stop.store(true, Ordering::SeqCst);
+                (id.clone(), j.end.clone())
+            })
+            .collect();
+        if stopped.is_empty() {
+            return Ok(String::new());
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while stopped.iter().any(|(_, e)| lock(e).is_none()) {
+            if Instant::now() >= until {
+                return Err(
+                    "it was not run: a background command of this session did not stop in time"
+                        .into(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stopped.sort_by(|a, b| a.0.cmp(&b.0));
+        let ids: Vec<String> = stopped.into_iter().map(|(id, _)| id).collect();
+        Ok(format!(
+            "\n[clio] The background commands of this session ({}) were stopped first: this command can change files they are kept from. Start them again if they are still needed.",
+            ids.join(", ")
+        ))
+    }
+
     /// Every background command is stopped (the service stops); waits up to `grace` for them.
     pub(crate) fn stop_jobs(&self, grace: Duration) {
         let ends: Vec<_> = lock(&self.jobs.map)
@@ -475,6 +534,8 @@ fn whole_lines(buf: &mut Vec<u8>, last: bool) {
 fn ending(e: &End) -> String {
     if e.suspect {
         ": it was stopped because the session became suspect (it read text Clio's judge flagged) while this command had the network".into()
+    } else if e.wall {
+        ": it was stopped because a file it is kept from (a credential store or another agent's settings) changed, or was about to, while it ran; start it again if it is still needed".into()
     } else if e.stopped {
         ": it was stopped".into()
     } else if e.timed_out {
@@ -503,6 +564,64 @@ mod tests {
         assert_eq!(read(b"token=abc", true), b"token=abc");
         let full = vec![b'a'; usize::try_from(READ_CAP).unwrap()];
         assert_eq!(read(&full, false).len(), full.len());
+    }
+
+    // S-75 S-76: a line that can change a walled file runs only once the session's background
+    // commands have ended; one that does not end in time keeps the line from running.
+    #[test]
+    fn a_line_waits_for_the_sessions_jobs_to_end_and_does_not_run_past_one_that_does_not() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let mut c = crate::Config::new(&home, &t.path().join("scratch"), &t.path().join("run"));
+        c.jail = crate::JailMode::Off;
+        let th = ToolHost::new(c).unwrap();
+        let job = |session: &str| Job {
+            session: session.into(),
+            what: "w".into(),
+            judge: false,
+            agent: Agent::of(false, false),
+            web: false,
+            stop: Arc::new(AtomicBool::new(false)),
+            suspect: Arc::new(AtomicBool::new(false)),
+            walled: Arc::new(AtomicBool::new(false)),
+            out: Arc::new(Mutex::new(Out {
+                file: t.path().join("j.log"),
+                written: 0,
+                dropped: 0,
+            })),
+            end: Arc::new(Mutex::new(None)),
+            read: 0,
+        };
+        let (slow, other) = (job("s"), job("other"));
+        let (stop, end) = (slow.stop.clone(), slow.end.clone());
+        lock(&th.jobs.map).insert("j1".into(), slow);
+        lock(&th.jobs.map).insert("j2".into(), other);
+        // j1 ends a while after it is told to stop, as a jail that takes time to die.
+        let ender = std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            *lock(&end) = Some(End {
+                exit_code: None,
+                stopped: true,
+                timed_out: false,
+                suspect: false,
+                wall: true,
+            });
+        });
+        let said = th.stop_for_walls("s").unwrap();
+        assert!(said.contains("(j1)"), "{said}");
+        assert!(
+            lock(&th.jobs.map)["j1"].ended().is_some(),
+            "it did not wait"
+        );
+        ender.join().unwrap();
+        // Another session's job is not stopped, and never ends here: the line does not run.
+        let j2 = lock(&th.jobs.map)["j2"].stop.load(Ordering::SeqCst);
+        assert!(!j2, "another session's job was stopped");
+        assert!(th.stop_for_walls("other").is_err());
     }
 
     #[test]

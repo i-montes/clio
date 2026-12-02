@@ -95,6 +95,88 @@ fn holders(masks: &[String], shows: &[String], also: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// A job's walled files, watched from outside its jail while it runs (S-75, S-76). Each wall is
+/// made for the file that is there when the job starts: when another program (the person's own,
+/// or a job where that file is open) replaces, creates or removes a file under that name, the
+/// job is stopped. Folders are not watched: none is replaced while it holds anything.
+struct Watch {
+    fd: rustix::fd::OwnedFd,
+    /// Each watched folder and the name of a walled file in it.
+    names: Vec<(i32, std::ffi::OsString)>,
+    fired: std::cell::Cell<bool>,
+}
+
+impl Watch {
+    /// A watch on the folder of each of `paths` that is a file (or a socket) now. `None`: no
+    /// such path. `Err`: it cannot be set up, so the job does not run.
+    fn new(paths: &[PathBuf]) -> Result<Option<Self>, String> {
+        use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+        let files: Vec<PathBuf> = paths
+            .iter()
+            .filter_map(|p| p.canonicalize().ok())
+            .filter(|p| !p.is_dir())
+            .collect();
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let err = |e: rustix::io::Errno| {
+            format!(
+                "the files it is kept from cannot be watched while it runs ({e}), so it was not started"
+            )
+        };
+        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).map_err(err)?;
+        let mut names = Vec::new();
+        for f in &files {
+            let (Some(dir), Some(name)) = (f.parent(), f.file_name()) else {
+                continue;
+            };
+            let wd = inotify::add_watch(
+                &fd,
+                dir,
+                WatchFlags::CREATE
+                    | WatchFlags::MOVED_TO
+                    | WatchFlags::MOVED_FROM
+                    | WatchFlags::DELETE
+                    | WatchFlags::DELETE_SELF
+                    | WatchFlags::MOVE_SELF
+                    | WatchFlags::ONLYDIR,
+            )
+            .map_err(err)?;
+            names.push((wd, name.to_owned()));
+        }
+        Ok(Some(Self {
+            fd,
+            names,
+            fired: std::cell::Cell::new(false),
+        }))
+    }
+
+    /// Whether a walled file changed under its name, or the watch can no longer tell (its
+    /// folder went, events were lost): once true, always.
+    fn fired(&self) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let mut buf = [std::mem::MaybeUninit::uninit(); 4096];
+        let mut events = rustix::fs::inotify::Reader::new(&self.fd, &mut buf);
+        while !self.fired.get() {
+            match events.next() {
+                Err(rustix::io::Errno::AGAIN) => break,
+                Err(_) => self.fired.set(true),
+                Ok(e) => {
+                    let walled = e.file_name().is_none_or(|n| {
+                        self.names
+                            .iter()
+                            .any(|(wd, w)| *wd == e.wd() && w.as_bytes() == n.to_bytes())
+                    });
+                    if walled {
+                        self.fired.set(true);
+                    }
+                }
+            }
+        }
+        self.fired.get()
+    }
+}
+
 /// The most processes a service's run may have at once.
 pub const SERVICE_TASKS: u32 = 256;
 
@@ -871,6 +953,14 @@ impl HostJail {
         input: Option<Vec<u8>>,
         scoped: bool,
     ) -> Result<JailOutput, String> {
+        // Set before the jail is built, from here, outside it: what its command does cannot
+        // reach it. A read-only job's shown files are read-only anyway; a service hides folders.
+        let watch = match svc {
+            Some(_) => None,
+            None if job.read_only => Watch::new(&job.masks)?,
+            None => Watch::new(&[&job.masks[..], &job.shows[..]].concat())?,
+        };
+        let cancel = || watch.as_ref().is_some_and(Watch::fired) || cancel();
         let unit = unit_name();
         let (program, mut args) = self.build(job, &unit, svc, scoped)?;
         // A review's command under bwrap: its seccomp filter, on a descriptor bwrap inherits. Kept
@@ -908,10 +998,14 @@ impl HostJail {
             job.max_output,
             self.kill.as_deref(),
             (!stop.is_empty()).then_some(&stop[..]),
-            cancel,
+            &cancel,
             sink,
             input,
         )
+        .map(|mut o| {
+            o.wall_changed = watch.as_ref().is_some_and(|w| w.fired.get());
+            o
+        })
     }
 
     /// Proves, inside `scratch`, that a masked folder is empty and read-only, that a masked file
@@ -1062,6 +1156,73 @@ fn seccomp_fd() -> Result<std::fs::File, String> {
 
 #[cfg(test)]
 mod tests {
+    // S-75 S-76: what stops a job is a walled file changing under its name (replaced, created
+    // after it was removed, removed, renamed away) or the watch losing its folder; work beside
+    // it in the same folder (an editor's save, a lock file renamed onto another name) does not.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_walled_file_changing_under_its_name_fires_the_watch_and_work_beside_it_does_not() {
+        use std::fs;
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("home");
+        fs::create_dir(&d).unwrap();
+        let (cred, show) = (d.join("cred"), d.join("conf"));
+        let reset = || {
+            for f in [&cred, &show] {
+                fs::write(f, "x").unwrap();
+            }
+            let w = super::Watch::new(&[cred.clone(), show.clone(), t.path().into()]);
+            w.unwrap().unwrap()
+        };
+        let w = reset();
+        fs::write(d.join("other.tmp"), "y").unwrap();
+        fs::rename(d.join("other.tmp"), d.join("other")).unwrap();
+        fs::write(d.join("conf.lock"), "y").unwrap();
+        fs::remove_file(d.join("other")).unwrap();
+        fs::create_dir(d.join("sub")).unwrap();
+        fs::write(&cred, "written in place").unwrap();
+        assert!(!w.fired(), "work beside the walls fired the watch");
+        type Change<'a> = Box<dyn Fn() + 'a>;
+        let changes: [(&str, Change); 5] = [
+            (
+                "replaced",
+                Box::new(|| fs::rename(d.join("conf.lock"), &show).unwrap()),
+            ),
+            ("removed", Box::new(|| fs::remove_file(&cred).unwrap())),
+            (
+                "renamed away",
+                Box::new(|| fs::rename(&show, d.join("old")).unwrap()),
+            ),
+            (
+                "made again",
+                Box::new(|| {
+                    fs::remove_file(&cred).unwrap();
+                    fs::write(&cred, "new").unwrap();
+                }),
+            ),
+            (
+                "its folder moved",
+                Box::new(|| fs::rename(&d, t.path().join("h2")).unwrap()),
+            ),
+        ];
+        for (what, change) in changes {
+            if !d.exists() {
+                fs::rename(t.path().join("h2"), &d).unwrap();
+            }
+            fs::write(d.join("conf.lock"), "y").unwrap();
+            let w = reset();
+            assert!(!w.fired(), "{what}: fired before");
+            change();
+            assert!(w.fired() && w.fired(), "{what}: did not fire");
+        }
+        // Nothing to watch: no file among them.
+        assert!(
+            super::Watch::new(&[t.path().into(), d.join("missing")])
+                .unwrap()
+                .is_none()
+        );
+    }
+
     #[test]
     fn the_seccomp_program_is_ten_instructions_ending_in_allow_and_eacces() {
         let p = super::no_unix_sockets().unwrap();

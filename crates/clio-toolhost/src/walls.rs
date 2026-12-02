@@ -882,6 +882,18 @@ pub fn closed(home: &Path, open: &[&str], named: &[usize]) -> (Vec<PathBuf>, Vec
     (hidden, read_only)
 }
 
+/// Whether a line with the rows of `open` and `named` opened can change a walled file of the
+/// home that a command running beside it is kept from: such a row that is not a folder (a file,
+/// or nothing yet).
+pub(crate) fn opens_a_file(home: &Path, open: &[&str], named: &[usize]) -> bool {
+    WALLS
+        .iter()
+        .enumerate()
+        .filter(|(i, wl)| named.contains(i) || wl.opens.iter().any(|k| open.contains(k)))
+        .filter_map(|(_, wl)| wl.path.strip_prefix("~/"))
+        .any(|rel| !home.join(rel).is_dir())
+}
+
 /// The exports a credential client's line runs after: git's repository-controlled programs off
 /// (hooks, fsmonitor, its ssh command, a pager, an editor, gpg, the `ext::` transport), no
 /// password asked through another program, no user site for Python clients.
@@ -1062,6 +1074,19 @@ mod tests {
     // S-75 S-76 (round 4): a pure line is one simple command (a `cd … &&` before it is fine).
     // A comment, a new line, `;`, `|` or a lone `&` outside quotes is never one: whatever a
     // line hides after them, no store, agent login or bus opens for it.
+    // S-75 S-76: a line that opens a file of the home (there or not yet) stops the session's
+    // background commands first; one that opens only folders there, or nothing of the home, not.
+    #[test]
+    fn a_line_that_opens_a_file_of_the_home_is_told_apart() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join(".ssh")).unwrap();
+        let opens = |k: &[&str], named: &[usize]| opens_a_file(t.path(), k, named);
+        assert!(opens(&["gitconfig"], &[]) && opens(&["npm"], &[]) && opens(&["claude"], &[]));
+        assert!(!opens(&["ssh"], &[]) && !opens(&["bus"], &[]) && !opens(&[], &[]));
+        let row = |p: &str| WALLS.iter().position(|w| w.path == p).unwrap();
+        assert!(opens(&[], &[row("~/.netrc")]) && !opens(&[], &[row("~/.ssh")]));
+    }
+
     #[test]
     fn a_pure_line_is_one_simple_command() {
         for c in [

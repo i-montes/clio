@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use clio_node::{Action, HostJail, HostJob, Launcher, Limits};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::ask::HostRules;
@@ -73,6 +73,8 @@ pub(crate) struct JobWalls {
     /// Every row of the table, there or not, and Clio's folders: the folders that hold them stay
     /// where they are for the whole job, a wall that appears while it runs too.
     pub(crate) holds: Vec<PathBuf>,
+    /// It opens a walled file of the home: the session's background commands stop before it.
+    pub(crate) opens_a_file: bool,
 }
 
 impl ToolHost {
@@ -96,7 +98,9 @@ impl ToolHost {
         let launcher = h.jail.as_ref().map(HostJail::launcher);
         hidden.extend(crate::walls::unmapped(launcher, crate::walls::UNMAPPED));
         let cred = line.as_ref().is_some_and(|l| l.cred);
+        let opens_a_file = crate::walls::opens_a_file(&h.cfg.home, &keys, &named);
         JobWalls {
+            opens_a_file,
             hidden,
             read_only: [programs(&h.cfg.home), read_only].concat(),
             login: !cred,
@@ -545,7 +549,7 @@ impl ToolHost {
             ));
         }
         let ran = catch_unwind(AssertUnwindSafe(|| {
-            self.host_effect(h, tool, &args, real, (action_id, approved), cancel)
+            self.host_effect(h, req, real, (action_id, approved), cancel)
         }))
         .unwrap_or_else(|_| Err("the tool panicked".into()));
         let (ok, content, data, external) = match ran {
@@ -645,12 +649,13 @@ impl ToolHost {
     fn host_effect(
         &self,
         h: &Host,
-        tool: &str,
-        args: &Map<String, Value>,
+        req: &Request,
         real: Option<&Path>,
         (action_id, approved): (String, bool),
         cancel: &dyn Fn() -> bool,
     ) -> Result<Value, String> {
+        let tool = req.tool.as_str();
+        let args = &req.args.as_object().cloned().unwrap_or_default();
         if tool == "exec" {
             let jail = h.jail.as_ref().ok_or("there is no host launcher")?;
             // The model decides: a limit when it gave one, none when it did not.
@@ -661,6 +666,11 @@ impl ToolHost {
             let stop = || cancel() || self.stopping.load(std::sync::atomic::Ordering::SeqCst);
             let command = args.get("command").and_then(Value::as_str).unwrap_or("");
             let walls = self.job_walls(h, command, approved);
+            let stopped = if walls.opens_a_file {
+                self.stop_for_walls(&req.session)?
+            } else {
+                String::new()
+            };
             let job = HostJob {
                 command: format!("{}{command}", walls.prefix),
                 cwd: h.cfg.home.clone(),
@@ -687,6 +697,9 @@ impl ToolHost {
                     o.as_str().unwrap_or(""),
                     crate::walls::HINT
                 ));
+            }
+            if let Some(o) = result.get_mut("output") {
+                *o = Value::from(format!("{}{stopped}", o.as_str().unwrap_or("")));
             }
             return Ok(result);
         }

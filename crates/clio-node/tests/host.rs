@@ -435,9 +435,15 @@ fn the_folders_of_a_path_to_hold_stay_where_they_are_whether_it_exists_or_not() 
     let r = d.path().canonicalize().unwrap();
     let (m, _, _) = held_world(&r);
     std::fs::create_dir_all(r.join("x/y")).unwrap();
+    // A file is never held: its own client may replace it by rename (`git config --global`).
+    std::fs::write(r.join("x/y/file"), "").unwrap();
     let mut j = job(&r, "true");
     j.masks = vec![m.clone()];
-    j.holds = vec![r.join("x/y/missing/deeper"), m.join("inside/missing")];
+    j.holds = vec![
+        r.join("x/y/missing/deeper"),
+        m.join("inside/missing"),
+        r.join("x/y/file"),
+    ];
     let want = [r.join("x"), r.join("x/y")].map(|p| p.to_string_lossy().into_owned());
     if let Some(h) = with(Launcher::Bwrap) {
         let (_, a) = h.args(&j).unwrap();
@@ -446,9 +452,9 @@ fn the_folders_of_a_path_to_hold_stay_where_they_are_whether_it_exists_or_not() 
             assert!(held.contains(&w.as_str()), "{w} not held: {a:?}");
         }
         assert!(
-            !held
-                .iter()
-                .any(|x| Path::new(x).starts_with(&m) || x.contains("missing")),
+            !held.iter().any(|x| Path::new(x).starts_with(&m)
+                || x.contains("missing")
+                || x.ends_with("file")),
             "{a:?}"
         );
     }
@@ -461,8 +467,59 @@ fn the_folders_of_a_path_to_hold_stay_where_they_are_whether_it_exists_or_not() 
         for w in &want {
             assert!(held.contains(&w.as_str()), "{w} not held: {a:?}");
         }
-        assert!(!held.iter().any(|x| Path::new(x).starts_with(&m)), "{a:?}");
+        assert!(
+            !held
+                .iter()
+                .any(|x| Path::new(x).starts_with(&m) || x.ends_with("file")),
+            "{a:?}"
+        );
     }
+}
+
+// S-75 S-76 (O-1): a job whose walled files cannot be watched while it runs (here: their folder
+// cannot be read) does not run at all, foreground or background, in either launcher.
+#[test]
+fn a_job_whose_walled_files_cannot_be_watched_does_not_run() {
+    use std::os::unix::fs::PermissionsExt;
+    if uid() == 0 {
+        eprintln!("SKIPPED (root reads any folder: the watch cannot be made to fail)");
+        return;
+    }
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let locked = r.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("cred"), "DECOY").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o100)).unwrap();
+    for l in [Launcher::Bwrap, Launcher::Systemd] {
+        let Some(h) = with(l) else { continue };
+        for (masks, shows) in [
+            (vec![locked.join("cred")], vec![]),
+            (vec![], vec![locked.join("cred")]),
+        ] {
+            let mut j = job(&r, "touch ran");
+            (j.masks, j.shows) = (masks, shows);
+            let e = h.run(&j).unwrap_err();
+            assert!(e.contains("watched"), "{l:?}: {e}");
+            assert!(!r.join("ran").exists(), "{l:?}: it ran");
+        }
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+// S-75 S-76, for real with `bwrap`: what watches a job's walled files is not handed to its
+// command, which could otherwise read the watch's news before Clio does.
+#[test]
+fn bwrap_for_real_a_jobs_watch_is_not_handed_to_its_command() {
+    let Some(h) = bwrap() else { return };
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    std::fs::write(r.join("cred"), "DECOY").unwrap();
+    let mut j = job(&r, "ls -l /proc/self/fd/");
+    j.masks = vec![r.join("cred")];
+    let o = h.run(&j).unwrap();
+    assert!(o.success() && o.stdout.contains("/dev/null"), "{o:?}");
+    assert!(!o.stdout.contains("inotify"), "{}", o.stdout);
 }
 
 // S-75 S-76, for real with `bwrap`: what one job does to the folders above a mask leaves the

@@ -211,3 +211,159 @@ fn ordinary_work_around_the_walls_goes_on_through_a_session() {
     let found = wrong(&w, &[&r.content], "the session");
     assert!(found.is_empty(), "{found:#?}");
 }
+
+/// A background command of session `s`: its id.
+fn background(h: &ToolHost, command: &str) -> String {
+    let r = h.handle(Request {
+        id: "i1".into(),
+        tool: "exec".into(),
+        args: json!({ "command": command, "background": true }),
+        session: "s".into(),
+        call_id: "c1".into(),
+        tainted: false,
+    });
+    r.data["job"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{command}: {r:?}"))
+        .to_owned()
+}
+
+/// What job `id` wrote until `done` says so of it or of its state (`running`), or `secs` pass:
+/// everything read, and whether `done` was met.
+fn read_until(
+    h: &ToolHost,
+    id: &str,
+    secs: u64,
+    done: &dyn Fn(&str, bool) -> bool,
+) -> (String, bool) {
+    let (mut out, end) = (
+        String::new(),
+        std::time::Instant::now() + std::time::Duration::from_secs(secs),
+    );
+    loop {
+        let r = h.handle(Request {
+            id: "i1".into(),
+            tool: "job_output".into(),
+            args: json!({ "id": id }),
+            session: "s".into(),
+            call_id: "c1".into(),
+            tainted: false,
+        });
+        out.push_str(&r.content.replace(&format!("[{id} still runs]"), ""));
+        if done(&out, r.data["running"] == true) {
+            return (out, true);
+        }
+        if std::time::Instant::now() > end {
+            return (out, false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// What the person's own tools do to a file: a new one written beside it, renamed onto it.
+fn replace(p: &Path, text: &str) {
+    let tmp = p.with_extension("clio-test-tmp");
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(&tmp, p).unwrap();
+}
+
+/// The words a command's end carries when it was stopped for a wall's file (O-1).
+const STOPPED_FOR_A_WALL: &str = "a file it is kept from";
+
+/// A background job that waits for `~/go`, then reads the git credential store and adds to the
+/// git config; `change` happens while it waits. What is wrong at the end: the new store read, the
+/// config changed, or the job not stopped with plain words. A job never stopped is let go after
+/// a generous wait, so the test shows what it did. `change` returns what it found wrong itself.
+fn while_a_job_runs(change: &dyn Fn(&World, &ToolHost) -> Vec<String>) -> Vec<String> {
+    let w = world();
+    put(&w.home.join(".git-credentials"), "DECOY-git-old\n");
+    put(&w.home.join(".gitconfig"), "[user]\n\tname = person\n");
+    let Some(h) = host(&w) else { return vec![] };
+    std::fs::write(
+        w.home.join("wait.sh"),
+        "echo ready\nwhile [ ! -e ~/go ]; do sleep 0.05; done\ncat ~/.git-credentials\n\
+         echo '[alias] x = PLANTED' >> ~/.gitconfig\necho finished\n",
+    )
+    .unwrap();
+    let id = background(&h, "bash wait.sh");
+    let (out, ready) = read_until(&h, &id, 60, &|o, _| o.contains("ready"));
+    assert!(ready, "the job did not start: {out}");
+    let mut v = change(&w, &h);
+    let (mut out, ended) = read_until(&h, &id, 20, &|_, running| !running);
+    std::fs::write(w.home.join("go"), "").unwrap();
+    if !ended {
+        out.push_str(&read_until(&h, &id, 60, &|_, running| !running).0);
+    }
+    if out.contains("DECOY-git-new") {
+        v.push(format!("the job read the new store: {out}"));
+    }
+    let config = std::fs::read_to_string(w.home.join(".gitconfig")).unwrap();
+    if config.contains("PLANTED") {
+        v.push(format!("the job changed the git config: {config}"));
+    }
+    if !out.contains(STOPPED_FOR_A_WALL) {
+        v.push(format!("the job was not stopped in plain words: {out}"));
+    }
+    v
+}
+
+// S-75 (O-1): a store a running job sees empty, replaced by the person's own tool while it runs:
+// the job is stopped, and never reads the new one.
+#[test]
+fn a_store_replaced_while_a_job_runs_stops_the_job() {
+    let found = while_a_job_runs(&|w, _| {
+        replace(&w.home.join(".git-credentials"), "DECOY-git-new\n");
+        vec![]
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+// S-76 (O-1): a file a running job sees read-only, replaced by the person's own tool while it
+// runs: the job is stopped, and never writes the new one.
+#[test]
+fn a_read_only_file_replaced_while_a_job_runs_stops_the_job() {
+    let found = while_a_job_runs(&|w, _| {
+        replace(&w.home.join(".gitconfig"), "[user]\n\tname = p2\n");
+        vec![]
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+// S-75 S-76 (O-1): the session's own line that opens the git config (git replaces it): the
+// session's background jobs stop before it runs, and the line's answer says so.
+#[test]
+fn a_line_that_opens_a_walled_file_stops_the_sessions_jobs_first() {
+    let found = while_a_job_runs(&|_, h| {
+        let r = exec(h, "git config --global user.name someone");
+        if r.ok && r.content.contains("were stopped first") {
+            vec![]
+        } else {
+            vec![format!(
+                "the line's answer does not say the jobs stopped: {r:?}"
+            )]
+        }
+    });
+    assert!(found.is_empty(), "{found:#?}");
+    // A line that only reads it: nothing is replaced, so only the stop before it can end the job,
+    // and it has ended by the time the line answers.
+    let found = while_a_job_runs(&|_, h| {
+        exec(h, "git config --global --get user.name");
+        if read_until(h, "j1", 0, &|_, running| !running).1 {
+            vec![]
+        } else {
+            vec!["the job still ran when the line answered".into()]
+        }
+    });
+    assert!(found.is_empty(), "{found:#?}");
+    // The same line in the background: the jobs before it stop before it starts.
+    let found = while_a_job_runs(&|_, h| {
+        let id = background(h, "git config --global --get user.name");
+        if read_until(h, "j1", 0, &|_, running| !running).1 {
+            read_until(h, &id, 60, &|_, running| !running);
+            vec![]
+        } else {
+            vec!["the job still ran when the line started".into()]
+        }
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
