@@ -727,6 +727,51 @@ fn a_timer_that_cannot_start_only_warns_and_leaves_no_units() {
     );
 }
 
+// The timer the person turned off stays off through an install or an update; one that is simply
+// not set up is set up by an update too.
+#[test]
+fn the_timer_step_keeps_the_persons_off_and_an_update_sets_up_a_missing_one() {
+    for (kept_off, update) in [(true, false), (true, true), (false, true)] {
+        let t = tempfile::tempdir().unwrap();
+        let sys_dir = t.path().join("sys");
+        let log = sys_dir.join("calls.log");
+        script(
+            &sys_dir.join("systemctl"),
+            &format!("echo \"$*\" >> {}\n[ \"$2\" != is-active ]", log.display()),
+        );
+        if kept_off {
+            let d = dirs(t.path());
+            std::fs::create_dir_all(d.data.join("services")).unwrap();
+            write(&d.data.join("services/timer-off"), b"off");
+        }
+        let mut ui = FakeUi::default();
+        let mut r = run_on(t.path(), fake_sys(&sys_dir), &mut ui);
+        r.opts.exe = t.path().join(".local/bin/clio");
+        r.opts.update = update;
+        r.all(&[Step::Timer]);
+        assert!(!r.failed);
+        drop(r);
+        let units = t.path().join(".config/systemd/user/clio-services.timer");
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        if kept_off {
+            assert_eq!(
+                ui.rows.get(&0),
+                Some(&St::Skip(M::NoteKeptOff.get(Lang::En).into()))
+            );
+            assert!(!units.exists() && !calls.contains("enable"), "{calls}");
+        } else {
+            assert_eq!(
+                ui.rows.get(&0),
+                Some(&St::Done(M::NoteOn.get(Lang::En).into()))
+            );
+            assert!(
+                units.exists() && calls.contains("--user enable --now"),
+                "{calls}"
+            );
+        }
+    }
+}
+
 // ---- removing ----------------------------------------------------------------------------------
 
 /// An installed home: the person's data (kept by Remove-keeping-data, returned) and Clio's own

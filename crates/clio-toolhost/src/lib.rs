@@ -427,6 +427,14 @@ impl ToolHost {
         if cfg.host.is_none() && cfg.work.canonicalize().is_ok_and(|w| w.parent().is_none()) {
             return Err("the working folder cannot be / outside host mode".into());
         }
+        // A self-test makes its own fresh folder inside the session's scratch.
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let _ = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&cfg.scratch);
+        }
         let (host, exec_status) = match cfg.host {
             Some(h) => {
                 let (mut h, status) = host::Host::new(h, &cfg.scratch, cfg.jail == JailMode::Auto);
@@ -447,7 +455,7 @@ impl ToolHost {
                 (Some(h), status)
             }
             None if cfg.jail == JailMode::Off => (None, Err("the jail is switched off".to_owned())),
-            None => (None, prove_jail()),
+            None => (None, prove_jail(&cfg.scratch)),
         };
         // In host mode the tools work on the whole machine; paths reach them absolute.
         let root = if host.is_some() {
@@ -1509,10 +1517,10 @@ fn bash_rule(args: &Map<String, Value>) -> Option<&'static str> {
 }
 
 /// The jail is offered only if it is there, starts and passes its self-test (S-12, S-13).
-fn prove_jail() -> Result<(), String> {
+fn prove_jail(scratch: &Path) -> Result<(), String> {
     let jail = Jail::detect()?;
     jail.probe()?;
-    let st = jail.self_test()?;
+    let st = jail.self_test(scratch)?;
     if st.ok() {
         Ok(())
     } else {

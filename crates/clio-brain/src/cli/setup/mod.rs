@@ -100,7 +100,7 @@ pub struct Opts {
     pub no_vault: bool,
     /// Run the doctor's checks at the end (the tests turn it off: it runs the machine's tools).
     pub doctor: bool,
-    /// An update: the timer is restarted, not enabled.
+    /// An update: a running timer is restarted (one not set up is set up, as at install).
     pub update: bool,
     /// This process is the new binary an update started: it replaces nothing again.
     pub reexec: bool,

@@ -7,7 +7,7 @@
 //! The masks are not a wall against the command: with `Systemd` it has `sudo`. They keep Clio's
 //! folders out of an ordinary command's sight, not out of root's reach.
 
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1170,33 +1170,28 @@ impl HostJail {
         })
     }
 
-    /// Proves, inside `scratch`, that a masked folder is empty and read-only, that a masked file
-    /// (a credential store, S-75) reads empty, by its path and through a link the command makes,
-    /// also inside a shown folder, that a shown folder (another agent's home, S-76) is read-only,
-    /// that a folder holding a mask stays where it is, that the network is cut unless asked for,
-    /// and (with `Systemd`) that `sudo` works. An error means no `exec`.
-    pub fn self_test(&self, scratch: &Path) -> Result<(), String> {
+    /// Proves, in a fresh folder of its own inside `parent` (removed after), that a masked folder
+    /// is empty and read-only, that a masked file (a credential store, S-75) reads empty, by its
+    /// path and through a link the command makes, also inside a shown folder, that a shown folder
+    /// (another agent's home, S-76) is read-only, that a folder holding a mask stays where it is,
+    /// that the network is cut unless asked for, and (with `Systemd`) that `sudo` works. An error
+    /// means no `exec`.
+    pub fn self_test(&self, parent: &Path) -> Result<(), String> {
+        let dir = crate::jail::ScratchDir::new_in(parent, "host-selftest")?;
+        let scratch = dir.path();
         let mask = scratch.join("clio-mask");
         let shown = scratch.join("clio-home");
         let held = scratch.join("clio-held/mask");
-        // Private like everything under Clio's data, whatever the umask (S-23).
-        for d in [&mask, &shown, &held] {
+        // Private like everything under Clio's data, whatever the umask (S-23); each one new.
+        for d in [&mask, &shown, &scratch.join("clio-held"), &held] {
             std::fs::DirBuilder::new()
-                .recursive(true)
                 .mode(0o700)
                 .create(d)
                 .map_err(|e| format!("{}: {e}", d.display()))?;
         }
         let (store, cred) = (scratch.join("clio-store"), shown.join("clio-cred"));
         for f in [mask.join("decoy"), store.clone(), cred.clone()] {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&f)
-                .and_then(|mut f| std::io::Write::write_all(&mut f, b"decoy"))
-                .map_err(|e| format!("decoy: {e}"))?;
+            crate::jail::write_new(&f, b"decoy").map_err(|e| format!("decoy: {e}"))?;
         }
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("listen: {e}"))?;

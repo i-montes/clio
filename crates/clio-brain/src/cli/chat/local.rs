@@ -467,6 +467,8 @@ impl SessionSource for LocalSource {
             if std::fs::remove_file(d.data.join(clio_brain::primordial::RENEWED_MARK)).is_ok() {
                 notes.push(clio_brain::primordial::RENEWED_NOTE.to_owned());
             }
+            // The services timer, set up by the person's own clio unless they turned it off.
+            notes.extend(crate::cli::services::ensure_timer(d));
             // A service paused or asking for attention since the last chat (S-69): a quiet note.
             notes.extend(crate::cli::services::take_notices(d));
             // An MCP server turned off because its installed files changed (S-70).

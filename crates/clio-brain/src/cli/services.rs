@@ -49,6 +49,15 @@ pub fn root(d: &Dirs) -> PathBuf {
     d.data.join("services")
 }
 
+/// `<data>/services/timer-off`: the person turned the timer off (`clio services disable`). While
+/// it is there nothing sets the timer up by itself; `clio services enable` removes it. Written
+/// only by the person's own `clio`, in Clio's data (no tool or jailed process reaches it).
+const KEPT_OFF: &str = "timer-off";
+
+pub(crate) fn timer_kept_off(d: &Dirs) -> bool {
+    root(d).join(KEPT_OFF).exists()
+}
+
 fn state_dir(root: &Path, name: &str) -> PathBuf {
     root.join("state").join(name)
 }
@@ -217,7 +226,7 @@ pub fn register_approved(d: &Dirs, p: &clio_toolhost::pending::Pending) -> Res<S
     let timer = if timer_files_exist(&d.home) {
         String::new()
     } else {
-        " (the timer is not set up: clio services enable)".into()
+        format!(" ({})", timer_off_words(d))
     };
     Ok(format!(
         "the service «{name}» is registered (version {n}): it runs {}{timer}",
@@ -951,8 +960,46 @@ fn unit_dir(home: &Path) -> PathBuf {
     home.join(".config/systemd/user")
 }
 
+/// Both unit files are there, as files (a link at either path is not one of them).
 pub fn timer_files_exist(home: &Path) -> bool {
-    UNITS.iter().all(|u| unit_dir(home).join(u).is_file())
+    UNITS.iter().all(|u| {
+        fs::symlink_metadata(unit_dir(home).join(u)).is_ok_and(|m| m.file_type().is_file())
+    })
+}
+
+/// A unit file, 0600, written as a new file beside it (`O_EXCL|O_NOFOLLOW`) and renamed over
+/// its path: a link there, symbolic or hard, is replaced, never written through, so no file of
+/// the person's it points at changes.
+fn write_unit(p: &Path, text: &str) -> Res<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let tmp = p.with_file_name(format!(".{name}.new"));
+    // A leftover of a run cut short (or a link put there): the name only, never what it points at.
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&tmp, &e)),
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+        .open(&tmp)
+        .map_err(|e| io_err(&tmp, &e))?;
+    let written = f
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .and_then(|()| f.write_all(text.as_bytes()))
+        .and_then(|()| fs::rename(&tmp, p));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(io_err(p, &e));
+    }
+    Ok(())
 }
 
 /// The two units: a oneshot that runs `clio services run-due`, every minute, catching up once
@@ -1040,7 +1087,7 @@ pub fn enable_in(home: &Path, exe: &Path, systemctl: Option<&Path>) -> Res<Vec<S
     let mut out = vec!["clio services enable writes these files, and nothing else:".to_owned()];
     for (name, text) in units(exe)? {
         let p = dir.join(name);
-        write_private(&p, text.as_bytes())?;
+        write_unit(&p, &text)?;
         out.push(format!("  {}", p.display()));
     }
     call(systemctl, &["daemon-reload"])?;
@@ -1057,6 +1104,128 @@ pub fn enable_in(home: &Path, exe: &Path, systemctl: Option<&Path>) -> Res<Vec<S
         ));
     }
     Ok(out)
+}
+
+/// Why the timer is not set up, in words for the person and the model: the timer is the
+/// person's, and only their own `clio` sets it up, never the model; "clio services enable" only
+/// when the person turned it off.
+fn timer_off_words(d: &Dirs) -> &'static str {
+    if timer_kept_off(d) {
+        "the services timer is off: the person turned it off with clio services disable, so nothing runs by itself until they run clio services enable"
+    } else {
+        "the services timer is not set up, so nothing runs by itself: it is the person's, and their own clio sets it up when a chat opens where systemd runs for their user (never the model); it could not here (clio doctor says why)"
+    }
+}
+
+/// Most a chat's opening waits for the timer to be set up: past it the chat opens, and the
+/// setting up goes on beside it (a slow or hung user manager never holds a chat).
+const CHAT_WAIT: Duration = Duration::from_secs(2);
+
+/// When the person's chat opens: sets the timer up unless the person turned it off or this
+/// machine has no systemd user manager; one line when it did (within [`CHAT_WAIT`]), else
+/// nothing.
+pub fn ensure_timer(d: &Dirs) -> Option<String> {
+    // A debug build (tests, a checkout) never points the person's timer at itself, nor reaches
+    // their user manager: only a fake systemctl (`CLIO_TEST_SYSTEM`).
+    if cfg!(debug_assertions) && super::setup::test_system().is_none() {
+        return None;
+    }
+    ensure_timer_within(d, exe().ok()?, systemctl()?, CHAT_WAIT)
+}
+
+/// [`ensure_timer_in`] on a thread of its own, waited for at most `wait`.
+fn ensure_timer_within(d: &Dirs, exe: PathBuf, sc: PathBuf, wait: Duration) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let d = d.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(ensure_timer_in(&d, &exe, Some(&sc)));
+    });
+    rx.recv_timeout(wait).ok().flatten()
+}
+
+pub(crate) fn ensure_timer_in(d: &Dirs, exe: &Path, systemctl: Option<&Path>) -> Option<String> {
+    let sc = systemctl?;
+    if timer_kept_off(d) {
+        return None;
+    }
+    // Another clio setting it up (a second chat opening): it is that one's.
+    let lock = timer_lock(d).ok()?;
+    if !crate::cli::lock_soon(&lock) || timer_kept_off(d) || timer_on(&d.home, Some(sc)) {
+        return None;
+    }
+    // No user manager to answer (a container, a session without systemd): nothing is written.
+    call(Some(sc), &["show-environment"]).ok()?;
+    set_up_held(d, exe, sc).ok()?;
+    Some("the services timer is on now: services and rounds run by themselves (clio services disable turns it off)".into())
+}
+
+/// `<data>/services/timer.lock`: held while one of the person's clio processes sets the timer
+/// up or the person turns it on or off, so one's rollback never stops what another started.
+fn timer_lock(d: &Dirs) -> Res<fs::File> {
+    let root = root(d);
+    mkdir_private(&root)?;
+    let p = root.join("timer.lock");
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&p)
+        .map_err(|e| io_err(&p, &e))
+}
+
+/// [`timer_lock`], waited for a minute at most.
+fn timer_locked(d: &Dirs) -> Res<fs::File> {
+    let f = timer_lock(d)?;
+    if clio_toolhost::locks::try_lock(&f, false, Duration::from_secs(60)) {
+        Ok(f)
+    } else {
+        Err("another clio is setting the services timer up: try again in a minute".into())
+    }
+}
+
+/// Sets the timer up (installer, `clio update`): under its lock, and what was written goes when
+/// systemd cannot start it.
+pub(crate) fn set_up(d: &Dirs, exe: &Path, sc: &Path) -> Res<Vec<String>> {
+    let _lock = timer_locked(d)?;
+    set_up_held(d, exe, sc)
+}
+
+/// [`set_up`] with the lock held: the one rollback (the unit files go, the timer is stopped).
+fn set_up_held(d: &Dirs, exe: &Path, sc: &Path) -> Res<Vec<String>> {
+    let r = enable_in(&d.home, exe, Some(sc));
+    if r.is_err() {
+        let _ = disable_in(&d.home, Some(sc));
+    }
+    r
+}
+
+/// The person's `enable`: their choice of off is forgotten first, then the timer is set up.
+fn enable(d: &Dirs, exe: &Path, systemctl: Option<&Path>) -> Res<Vec<String>> {
+    let p = root(d).join(KEPT_OFF);
+    match fs::remove_file(&p) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&p, &e)),
+    }
+    let _lock = timer_locked(d)?;
+    enable_in(&d.home, exe, systemctl)
+}
+
+/// The person's `disable`: their choice is kept first (nothing sets it up again), then the timer
+/// goes.
+fn disable(d: &Dirs, systemctl: Option<&Path>) -> Res<Vec<String>> {
+    mkdir_private(&root(d))?;
+    write_private(
+        &root(d).join(KEPT_OFF),
+        b"the person turned the services timer off: clio services enable turns it on\n",
+    )?;
+    let _lock = timer_locked(d)?;
+    disable_in(&d.home, systemctl)
+}
+
+fn exe() -> Res<PathBuf> {
+    std::env::current_exe().map_err(|e| e.to_string())
 }
 
 /// `clio services disable`: stops the timer and removes exactly the two unit files.
@@ -1171,7 +1340,7 @@ fn list_lines(d: &Dirs) -> Vec<String> {
     }
     if !skills::records(&root).is_empty() && !timer_files_exist(&d.home) {
         out.push(String::new());
-        out.push("the timer is not set up: nothing runs by itself (clio services enable)".into());
+        out.push(timer_off_words(d).into());
     }
     out
 }
@@ -1319,11 +1488,8 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             }
             say(skills::remove_in(&root, Kind::Service, &n))
         }
-        Some("enable") => {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            print(enable_in(&d.home, &exe, systemctl().as_deref())?)
-        }
-        Some("disable") => print(disable_in(&d.home, systemctl().as_deref())?),
+        Some("enable") => print(enable(d, &exe()?, systemctl().as_deref())?),
+        Some("disable") => print(disable(d, systemctl().as_deref())?),
         Some("run-due") => {
             // A round first: it needs no service jail, and it is started, never waited for.
             print(super::round::run_due(d, now_ms()))?;
@@ -1366,11 +1532,8 @@ pub fn chat_command(d: &Dirs, args: &str) -> Res<super::tui::commands::Modal> {
                 ["undo", n] => skills::undo_in(&root, Kind::Service, n)?,
                 ["remove", n, "--yes"] => skills::remove_in(&root, Kind::Service, n)?,
                 ["run", n] => run_now(d, n)?,
-                ["enable"] => {
-                    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                    enable_in(&d.home, &exe, systemctl().as_deref())?.join("\n")
-                }
-                ["disable"] => disable_in(&d.home, systemctl().as_deref())?.join("\n"),
+                ["enable"] => enable(d, &exe()?, systemctl().as_deref())?.join("\n"),
+                ["disable"] => disable(d, systemctl().as_deref())?.join("\n"),
                 _ => return Err(format!("/services: unknown {verb:?}; {FOOT}")),
             };
             let mut l: Vec<String> = super::tui::sanitize::multiline(&done)
@@ -2148,6 +2311,189 @@ pub(crate) mod tests {
                 .contains("--user disable --now clio-services.timer\n")
         );
         assert!(!fs::read_to_string(&log).unwrap().contains("sudo"));
+    }
+
+    // The person's own clio sets the timer up when a chat opens, unless the person turned it off:
+    // `disable` keeps that choice (systemd is not even asked), `enable` forgets it. Where the
+    // user manager does not answer, or cannot start it, nothing is left behind.
+    #[test]
+    fn a_chat_sets_the_timer_up_unless_the_person_turned_it_off() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let (fake, log) = systemd_like(t.path());
+        let exe = Path::new("/usr/local/bin/clio");
+        assert!(
+            ensure_timer_in(&d, exe, None).is_none(),
+            "no systemctl: nothing"
+        );
+        assert!(!timer_files_exist(&d.home));
+        let said = ensure_timer_in(&d, exe, Some(&fake)).unwrap();
+        assert!(said.contains("timer is on"), "{said}");
+        assert!(timer_on(&d.home, Some(&fake)));
+        assert!(
+            ensure_timer_in(&d, exe, Some(&fake)).is_none(),
+            "on already"
+        );
+
+        disable(&d, Some(&fake)).unwrap();
+        assert!(timer_kept_off(&d) && !timer_files_exist(&d.home));
+        let asked = fs::read_to_string(&log).unwrap();
+        assert!(ensure_timer_in(&d, exe, Some(&fake)).is_none());
+        assert!(!timer_files_exist(&d.home), "the person's off holds");
+        assert_eq!(fs::read_to_string(&log).unwrap(), asked);
+        assert!(timer_off_words(&d).contains("clio services enable"));
+
+        enable(&d, exe, Some(&fake)).unwrap();
+        assert!(!timer_kept_off(&d) && timer_on(&d.home, Some(&fake)));
+
+        // A user manager that does not answer: asked once, nothing written. One that answers
+        // and cannot start it: what was written goes, the timer stopped.
+        for (body, asked) in [
+            ("exit 1", "--user show-environment\n"),
+            (
+                "[ \"$2\" = show-environment ]",
+                "--user show-environment\n--user daemon-reload\n--user disable --now clio-services.timer\n--user daemon-reload\n",
+            ),
+        ] {
+            let t = tmp();
+            let d = dirs_in(t.path());
+            let log = t.path().join("systemctl.log");
+            let fake = t.path().join("systemctl");
+            fs::write(
+                &fake,
+                format!("#!/bin/sh\necho \"$@\" >> {}\n{body}\n", log.display()),
+            )
+            .unwrap();
+            fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(ensure_timer_in(&d, exe, Some(&fake)).is_none(), "{body}");
+            assert!(!timer_files_exist(&d.home), "{body}");
+            assert_eq!(fs::read_to_string(&log).unwrap(), asked, "{body}");
+            let words = timer_off_words(&d);
+            assert!(
+                !words.contains("enable") && words.contains("never the model"),
+                "{words}"
+            );
+        }
+    }
+
+    /// A fake systemctl that logs its arguments and answers like systemd: `is-active` once
+    /// enabled, not after `disable`.
+    fn systemd_like(dir: &Path) -> (PathBuf, PathBuf) {
+        let (log, on, fake) = (
+            dir.join("systemctl.log"),
+            dir.join("on"),
+            dir.join("systemctl"),
+        );
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> {}\ncase \"$2\" in is-active) [ -f {o} ];; enable) touch {o};; disable) rm -f {o};; esac\n",
+                log.display(),
+                o = on.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        (fake, log)
+    }
+
+    // A hung user manager never holds a chat's opening: it waits at most its bound, the setting
+    // up going on beside it. (The bound is 1 s, the fake hangs 30 s, the check allows 15 s.)
+    #[test]
+    fn a_hung_systemctl_does_not_hold_the_chat() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let fake = t.path().join("systemctl");
+        fs::write(&fake, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        let said = ensure_timer_within(
+            &d,
+            "/usr/local/bin/clio".into(),
+            fake,
+            Duration::from_secs(1),
+        );
+        assert!(said.is_none());
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    // Two of the person's clio at once: one sets the timer up while it holds the lock; the
+    // other leaves it to that one (asks systemd nothing, writes nothing), so its rollback can
+    // never stop what the first started. (The person's enable and disable take it too.)
+    #[test]
+    fn a_second_chat_leaves_the_timer_to_the_one_setting_it_up() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let (fake, log) = systemd_like(t.path());
+        let exe = Path::new("/usr/local/bin/clio");
+        let held = timer_locked(&d).unwrap();
+        assert!(ensure_timer_in(&d, exe, Some(&fake)).is_none());
+        assert!(!log.exists() && !timer_files_exist(&d.home));
+        drop(held);
+        assert!(ensure_timer_in(&d, exe, Some(&fake)).is_some());
+        assert!(timer_on(&d.home, Some(&fake)));
+    }
+
+    // A link at a unit's path, symbolic or hard, is replaced, never written through: the file it
+    // points at keeps its content and mode, through the person's `enable` and a chat's opening.
+    #[test]
+    fn a_link_at_a_unit_path_is_never_written_through() {
+        for hard in [false, true] {
+            let t = tmp();
+            let d = dirs_in(t.path());
+            let (fake, _) = systemd_like(t.path());
+            let units = d.home.join(".config/systemd/user");
+            fs::create_dir_all(&units).unwrap();
+            let mine = d.home.join("mine.txt");
+            fs::write(&mine, "the person's own").unwrap();
+            fs::set_permissions(&mine, fs::Permissions::from_mode(0o644)).unwrap();
+            for u in UNITS {
+                if hard {
+                    fs::hard_link(&mine, units.join(u)).unwrap();
+                } else {
+                    std::os::unix::fs::symlink(&mine, units.join(u)).unwrap();
+                }
+            }
+            let exe = Path::new("/usr/local/bin/clio");
+            if hard {
+                assert!(ensure_timer_in(&d, exe, Some(&fake)).is_some());
+            } else {
+                enable_in(&d.home, exe, Some(&fake)).unwrap();
+            }
+            assert_eq!(fs::read_to_string(&mine).unwrap(), "the person's own");
+            assert_eq!(
+                fs::metadata(&mine).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+            assert!(timer_files_exist(&d.home), "hard: {hard}");
+            for u in UNITS {
+                let m = fs::symlink_metadata(units.join(u)).unwrap();
+                assert!(
+                    m.file_type().is_file() && m.nlink() == 1,
+                    "{u} hard: {hard}"
+                );
+                assert_eq!(m.permissions().mode() & 0o777, 0o600);
+            }
+            let names: Vec<_> = fs::read_dir(&units).unwrap().collect();
+            assert_eq!(names.len(), 2, "no temporary file is left");
+        }
+    }
+
+    // In a debug build without `CLIO_TEST_SYSTEM` (tests, a checkout) a chat's opening never
+    // reaches the person's user manager nor writes a unit.
+    #[test]
+    fn a_debug_build_sets_up_no_timer_without_a_fake_systemctl() {
+        if crate::cli::setup::test_system().is_some() {
+            return;
+        }
+        let t = tmp();
+        let d = dirs_in(t.path());
+        assert!(ensure_timer(&d).is_none());
+        assert!(!d.home.join(".config/systemd").exists());
     }
 
     // What systemctl says is captured (the installer's screen may be up): its last line is the
