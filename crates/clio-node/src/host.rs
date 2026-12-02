@@ -223,6 +223,13 @@ pub struct HostJob {
     /// (a wall that may appear while the job runs): each one's deepest folder that exists, and
     /// every folder above it. Only where the root is writable.
     pub holds: Vec<PathBuf>,
+    /// Folders that hold a walled file (S-75, S-76), each a read-only view in the jail of what
+    /// it held when the job started: every entry bound back as it is (as writable as it was, a
+    /// link made again), but a mask or shown path among them, made on the view's own entry, and
+    /// a masked file, which is not there. Nothing can be added, renamed or removed in it, and a
+    /// change of an entry made from outside (a rename onto it) does not reach the job. Only where
+    /// the root is writable; one that does not exist, or is inside a mask, is skipped.
+    pub views: Vec<PathBuf>,
     /// A review's command: everything read-only, a `/tmp` and `/dev` of its own, `/run` hidden,
     /// no new privileges (no `sudo`) and, with `Bwrap`, no Unix socket of its own (a seccomp
     /// filter refuses `socket(AF_UNIX, ...)`): a socket anywhere it can see cannot be connected to.
@@ -635,6 +642,65 @@ impl HostJail {
                 .collect();
             holders(&masks, &shows, &also)
         };
+        let views: Vec<String> = if job.read_only || svc.is_some() {
+            vec![]
+        } else {
+            let mut v: Vec<String> = job
+                .views
+                .iter()
+                .filter_map(|p| p.canonicalize().ok().filter(|c| c.is_dir()))
+                .map(|c| c.to_string_lossy().into_owned())
+                .filter(|v| !inside(v))
+                .collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        // A view is a mount of its own already.
+        let holds: Vec<String> = holds.into_iter().filter(|h| !views.contains(h)).collect();
+        // A masked file in a view is not there; a shown path inside one is bound onto it.
+        let gone = |m: &String| {
+            !Path::new(m).is_dir()
+                && Path::new(m)
+                    .parent()
+                    .is_some_and(|d| views.iter().any(|v| Path::new(v) == d))
+        };
+        let under_view = |w: &str| views.iter().any(|v| w != v && Path::new(w).starts_with(v));
+        // What a view binds back: each entry (its target too when it is a link), but those made
+        // on it later (a mask, a shown path, a holder, a view) and a masked file. Read-only
+        // inside a shown path.
+        let entries = |v: &str| -> Result<Vec<(String, Option<String>)>, String> {
+            let fail = |e: std::io::Error| format!("view {v}: {e}");
+            let mut out = Vec::new();
+            for e in std::fs::read_dir(v).map_err(fail)? {
+                let e = e.map_err(fail)?;
+                // shortcut: a name that is not UTF-8 is left out of the view; rare in a home.
+                let Some(p) = e.path().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if [&masks, &shows, &holds, &views]
+                    .iter()
+                    .any(|l| l.contains(&p))
+                {
+                    continue;
+                }
+                let link = e
+                    .file_type()
+                    .map_err(fail)?
+                    .is_symlink()
+                    .then(|| std::fs::read_link(e.path()).ok())
+                    .flatten()
+                    .and_then(|t| t.to_str().map(str::to_owned));
+                out.push((p, link));
+            }
+            out.sort();
+            Ok(out)
+        };
+        let ro_view = |v: &str| shows.iter().any(|s| Path::new(v).starts_with(s));
+        let mode = |v: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(v).map_or(0o700, |m| m.permissions().mode() & 0o7777)
+        };
         let mut env: Vec<(String, String)> = [
             ("HOME", job.home.to_string_lossy().into_owned()),
             ("USER", self.user.clone()),
@@ -713,9 +779,29 @@ impl HostJail {
                 } else {
                     a.extend(["--dev-bind", "/dev", "/dev"].map(String::from));
                 }
-                // Before every mask and window: bound later, a holder would cover them.
-                for h in &holds {
-                    a.extend(["--bind".into(), h.clone(), h.clone()]);
+                // Before every mask and window, outermost first: bound later, a holder or a view
+                // would cover them.
+                let mut tops: Vec<&String> = holds.iter().chain(&views).collect();
+                tops.sort_by(|x, y| Path::new(x).cmp(Path::new(y)));
+                for t in tops {
+                    if !views.contains(t) {
+                        a.extend(["--bind".into(), t.clone(), t.clone()]);
+                        continue;
+                    }
+                    a.extend([
+                        "--perms".into(),
+                        format!("{:04o}", mode(t)),
+                        "--tmpfs".into(),
+                        t.clone(),
+                    ]);
+                    let ro = ro_view(t);
+                    for (e, link) in entries(t)? {
+                        match link {
+                            Some(l) => a.extend(["--symlink".into(), l, e]),
+                            None if ro => a.extend(["--ro-bind-try".into(), e.clone(), e]),
+                            None => a.extend(["--bind-try".into(), e.clone(), e]),
+                        }
+                    }
                 }
                 a.extend(
                     [
@@ -752,17 +838,21 @@ impl HostJail {
                     }
                     a.extend(["--remount-ro".into(), m.clone()]);
                 };
-                for m in early {
+                for m in early.into_iter().filter(|m| !gone(m)) {
                     mask(&mut a, m);
                 }
                 for w in writable.iter().filter(|w| !inside(w)) {
                     a.extend(["--bind".into(), w.clone(), w.clone()]);
                 }
-                for w in shows.iter().filter(|w| !inside(w)) {
+                for w in shows.iter().filter(|w| !inside(w) && !views.contains(w)) {
                     a.extend(["--ro-bind".into(), w.clone(), w.clone()]);
                 }
-                for m in late {
+                for m in late.into_iter().filter(|m| !gone(m)) {
                     mask(&mut a, m);
+                }
+                // Last: the view's own entries are made.
+                for v in &views {
+                    a.extend(["--remount-ro".into(), v.clone()]);
                 }
                 for (k, v) in env {
                     a.extend(["--setenv".into(), k, v]);
@@ -773,18 +863,18 @@ impl HostJail {
             Tools::Systemd { sudo, run, .. } => {
                 // `TemporaryFileSystem=` splits on spaces and colons and unquotes: such a path
                 // would not be masked as written.
+                let unsafe_path = |m: &String| {
+                    m.chars().any(|c| {
+                        c.is_whitespace() || c.is_control() || matches!(c, ':' | '"' | '\'' | '\\')
+                    })
+                };
                 if let Some(m) = masks
                     .iter()
                     .chain(&shows)
                     .chain(&writable)
                     .chain(&holds)
-                    .find(|m| {
-                        m.chars().any(|c| {
-                            c.is_whitespace()
-                                || c.is_control()
-                                || matches!(c, ':' | '"' | '\'' | '\\')
-                        })
-                    })
+                    .chain(&views)
+                    .find(|m| unsafe_path(m))
                 {
                     return Err(format!("mask {m} cannot be passed to systemd safely"));
                 }
@@ -851,7 +941,20 @@ impl HostJail {
                 for h in &holds {
                     a.extend(["-p".into(), format!("BindPaths={h}")]);
                 }
-                for m in &masks {
+                for v in &views {
+                    a.extend([
+                        "-p".into(),
+                        format!("TemporaryFileSystem={v}:ro,mode={:04o}", mode(v)),
+                    ]);
+                    let ro = ro_view(v);
+                    // shortcut: an entry systemd cannot be passed safely is left out of the view
+                    // (not there), and a link shows what it leads to; both rare in a home.
+                    for (e, _) in entries(v)?.into_iter().filter(|(e, _)| !unsafe_path(e)) {
+                        let key = if ro { "BindReadOnlyPaths" } else { "BindPaths" };
+                        a.extend(["-p".into(), format!("{key}=-{e}")]);
+                    }
+                }
+                for m in masks.iter().filter(|m| !gone(m)) {
                     // systemd orders the mounts by path: one inside a shown path comes after it.
                     let p = if Path::new(m).is_dir() {
                         format!("TemporaryFileSystem={m}:ro")
@@ -863,11 +966,14 @@ impl HostJail {
                 // systemd mounts these after the temporary file systems: a window into a mask.
                 for w in shows
                     .iter()
-                    .filter(|w| masks.iter().any(|m| Path::new(w).starts_with(m)))
+                    .filter(|w| masks.iter().any(|m| Path::new(w).starts_with(m)) || under_view(w))
                 {
                     a.extend(["-p".into(), format!("BindReadOnlyPaths={w}")]);
                 }
-                for w in shows.iter().filter(|w| !inside(w)) {
+                for w in shows
+                    .iter()
+                    .filter(|w| !inside(w) && !under_view(w) && !views.contains(w))
+                {
                     a.extend(["-p".into(), format!("ReadOnlyPaths={w}")]);
                 }
                 for (k, v) in env {
@@ -971,10 +1077,28 @@ impl HostJail {
     ) -> Result<JailOutput, String> {
         // Set before the jail is built, from here, outside it: what its command does cannot
         // reach it. A read-only job's shown files are read-only anyway; a service hides folders.
+        // A walled file in a view does not change under the job: only the others are watched
+        // (outside the home, or in a folder a line that is nothing but their client keeps).
+        let views: Vec<PathBuf> = job
+            .views
+            .iter()
+            .filter_map(|v| v.canonicalize().ok())
+            .collect();
+        let outside = |list: &[PathBuf]| -> Vec<PathBuf> {
+            list.iter()
+                .filter(|p| {
+                    let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+                    !c.parent()
+                        .and_then(|d| d.canonicalize().ok())
+                        .is_some_and(|d| views.contains(&d))
+                })
+                .cloned()
+                .collect()
+        };
         let watch = match svc {
             Some(_) => None,
             None if job.read_only => Watch::new(&job.masks)?,
-            None => Watch::new(&[&job.masks[..], &job.shows[..]].concat())?,
+            None => Watch::new(&outside(&[&job.masks[..], &job.shows[..]].concat()))?,
         };
         let cancel = || watch.as_ref().is_some_and(Watch::fired) || cancel();
         let unit = unit_name();
@@ -1085,6 +1209,7 @@ impl HostJail {
                 sockets: false,
                 login: true,
                 holds: vec![],
+                views: vec![],
             })?;
             let why = match (out.exit_code, network) {
                 (Some(21), false) | (Some(20), true) => continue,

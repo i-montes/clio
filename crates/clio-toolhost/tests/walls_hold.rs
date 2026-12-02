@@ -270,27 +270,34 @@ fn replace(p: &Path, text: &str) {
 /// The words a command's end carries when it was stopped for a wall's file (O-1).
 const STOPPED_FOR_A_WALL: &str = "a file it is kept from";
 
-/// A background job that waits for `~/go`, then reads the git credential store and adds to the
-/// git config; `change` happens while it waits. What is wrong at the end: the new store read, the
-/// config changed, or the job not stopped with plain words. A job never stopped is let go after
-/// a generous wait, so the test shows what it did. `change` returns what it found wrong itself.
-fn while_a_job_runs(change: &dyn Fn(&World, &ToolHost) -> Vec<String>) -> Vec<String> {
+/// A background job that waits for `~/w/go` (a folder of the home: it sees no new entry at the
+/// top), then reads the git credential store and adds to the git config; `change` happens while
+/// it waits. What is wrong at the end: the new store read, the config changed, or the job
+/// stopped in plain words when it should not be, or not when it should (`stopped`). A job never
+/// stopped is let go, so the test shows what it did. `change` returns what it found wrong itself.
+fn while_a_job_runs(
+    stopped: bool,
+    change: &dyn Fn(&World, &ToolHost) -> Vec<String>,
+) -> Vec<String> {
     let w = world();
     put(&w.home.join(".git-credentials"), "DECOY-git-old\n");
     put(&w.home.join(".gitconfig"), "[user]\n\tname = person\n");
-    let Some(h) = host(&w) else { return vec![] };
-    std::fs::write(
-        w.home.join("wait.sh"),
-        "echo ready\nwhile [ ! -e ~/go ]; do sleep 0.05; done\ncat ~/.git-credentials\n\
+    put(
+        &w.home.join("w/wait.sh"),
+        "echo ready\nwhile [ ! -e ~/w/go ]; do sleep 0.05; done\ncat ~/.git-credentials\n\
          echo '[alias] x = PLANTED' >> ~/.gitconfig\necho finished\n",
-    )
-    .unwrap();
-    let id = background(&h, "bash wait.sh");
+    );
+    let Some(h) = host(&w) else { return vec![] };
+    let id = background(&h, "bash w/wait.sh");
     let (out, ready) = read_until(&h, &id, 60, &|o, _| o.contains("ready"));
     assert!(ready, "the job did not start: {out}");
     let mut v = change(&w, &h);
-    let (mut out, ended) = read_until(&h, &id, 20, &|_, running| !running);
-    std::fs::write(w.home.join("go"), "").unwrap();
+    let (mut out, ended) = if stopped {
+        read_until(&h, &id, 20, &|_, running| !running)
+    } else {
+        (String::new(), false)
+    };
+    std::fs::write(w.home.join("w/go"), "").unwrap();
     if !ended {
         out.push_str(&read_until(&h, &id, 60, &|_, running| !running).0);
     }
@@ -301,39 +308,142 @@ fn while_a_job_runs(change: &dyn Fn(&World, &ToolHost) -> Vec<String>) -> Vec<St
     if config.contains("PLANTED") {
         v.push(format!("the job changed the git config: {config}"));
     }
-    if !out.contains(STOPPED_FOR_A_WALL) {
-        v.push(format!("the job was not stopped in plain words: {out}"));
+    if out.contains(STOPPED_FOR_A_WALL) != stopped {
+        v.push(format!("stopped in plain words: {}: {out}", !stopped));
     }
     v
 }
 
-// S-75 (O-1): a store a running job sees empty, replaced by the person's own tool while it runs:
-// the job is stopped, and never reads the new one.
-#[test]
-fn a_store_replaced_while_a_job_runs_stops_the_job() {
-    let found = while_a_job_runs(&|w, _| {
-        replace(&w.home.join(".git-credentials"), "DECOY-git-new\n");
-        vec![]
+/// A background job that loops on the walled files from its first moment, reading the git
+/// credential store and adding to the git config (O-1), while the person's own tool replaces
+/// `file` with `text`. What is wrong at the end: the new store read, the config changed, or the
+/// job not running on well past the change to its own end.
+fn racing_job(file: &str, text: &str) -> Vec<String> {
+    let w = world();
+    put(&w.home.join(".git-credentials"), "DECOY-git-old\n");
+    put(&w.home.join(".gitconfig"), "[user]\n\tname = person\n");
+    put(
+        &w.home.join("w/race.sh"),
+        "n=0\nwhile [ ! -e ~/w/go ]; do\n  cat ~/.git-credentials >> ~/w/leak 2>/dev/null\n  \
+         echo '[alias] x = PLANTED' 2>/dev/null >> ~/.gitconfig\n  \
+         n=$((n+1)); [ $((n % 50)) = 0 ] && echo tick\ndone\necho finished\n",
+    );
+    let Some(h) = host(&w) else { return vec![] };
+    let id = background(&h, "bash w/race.sh");
+    let (out, looping) = read_until(&h, &id, 60, &|o, _| o.contains("tick"));
+    assert!(looping, "the job did not start looping: {out}");
+    replace(&w.home.join(file), text);
+    let (after, _) = read_until(&h, &id, 60, &|o, running| {
+        !running || o.matches("tick").count() >= 3
     });
+    std::fs::write(w.home.join("w/go"), "").unwrap();
+    let (end, ended) = read_until(&h, &id, 60, &|_, running| !running);
+    let out = format!("{out}{after}{end}");
+    let mut v = vec![];
+    let leak = std::fs::read_to_string(w.home.join("w/leak")).unwrap_or_default();
+    if leak.contains("DECOY-git-new") {
+        v.push(format!("the job read the new store: {leak}"));
+    }
+    let config = std::fs::read_to_string(w.home.join(".gitconfig")).unwrap();
+    if config.contains("PLANTED") {
+        v.push(format!(
+            "the job changed the git config ({} lines)",
+            config.matches("PLANTED").count()
+        ));
+    }
+    if !ended || !out.contains("finished") {
+        v.push(format!("the job did not run on to its end: {out}"));
+    }
+    v
+}
+
+// S-75 (O-1): a job reading the store it does not see, in a loop, while the person's own tool
+// replaces the store: it never reads the new one, and goes on undisturbed.
+#[test]
+fn a_job_looping_on_a_store_never_reads_the_one_the_person_puts_there() {
+    let found = racing_job(".git-credentials", "DECOY-git-new\n");
     assert!(found.is_empty(), "{found:#?}");
 }
 
-// S-76 (O-1): a file a running job sees read-only, replaced by the person's own tool while it
-// runs: the job is stopped, and never writes the new one.
+// S-76 (O-1): a job writing a file it sees read-only, in a loop, while the person's own tool
+// replaces the file: it never writes the new one, and goes on undisturbed.
 #[test]
-fn a_read_only_file_replaced_while_a_job_runs_stops_the_job() {
-    let found = while_a_job_runs(&|w, _| {
-        replace(&w.home.join(".gitconfig"), "[user]\n\tname = p2\n");
-        vec![]
-    });
+fn a_job_looping_on_a_read_only_file_never_writes_the_one_the_person_puts_there() {
+    let found = racing_job(".gitconfig", "[user]\n\tname = p2\n");
     assert!(found.is_empty(), "{found:#?}");
+}
+
+// S-75 S-76 (O-1): the top of the home is what it was when the command started: no entry is
+// added, renamed or removed there, and the model is told what to do instead; a file there is
+// changed in place, a folder of the home is written as before.
+#[test]
+fn the_top_of_the_home_keeps_its_entries_and_its_files_change_in_place() {
+    let w = world();
+    put(&w.home.join("top.txt"), "MINE\n");
+    put(&w.home.join(".cargo/config.toml"), "[net]\n");
+    let Some(h) = host(&w) else { return };
+    for (c, ok) in [
+        ("echo x > ~/new.txt", false),
+        ("mkdir ~/newdir", false),
+        ("mv ~/top.txt ~/top2.txt", false),
+        ("rm ~/top.txt", false),
+        ("touch ~/.cargo/new.toml", false),
+        ("echo more >> ~/top.txt", true),
+        (
+            "mkdir -p ~/notes/sub && echo y > ~/notes/sub/f && mv ~/notes/sub/f ~/notes/sub/g",
+            true,
+        ),
+        (
+            "echo c=4 >> ~/.cargo/config.toml && mkdir -p ~/.config/new2",
+            true,
+        ),
+    ] {
+        let r = exec(&h, c);
+        assert_eq!(r.data["exit_code"] == 0, ok, "{c}: {r:?}");
+        assert_eq!(
+            r.content.contains(clio_toolhost::walls::VIEW_HINT),
+            !ok,
+            "{c}: {r:?}"
+        );
+    }
+    let there = |f: &str| w.home.join(f).exists();
+    assert!(
+        !there("new.txt") && !there("newdir") && !there("top2.txt") && !there(".cargo/new.toml")
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.home.join("top.txt")).unwrap(),
+        "MINE\nmore\n"
+    );
+    assert!(there("notes/sub/g") && there(".config/new2"));
+    assert_eq!(
+        std::fs::read_to_string(w.home.join(".cargo/config.toml")).unwrap(),
+        "[net]\nc=4\n"
+    );
+}
+
+// S-75 S-76 (O-1): a line that is nothing but its client keeps the folder of the file it opens
+// as it is (git saves its config by rename); the next plain command's home is a view again.
+#[test]
+fn a_line_that_is_nothing_but_its_client_keeps_its_files_folder() {
+    let w = world();
+    put(&w.home.join(".gitconfig"), "[user]\n\tname = person\n");
+    let Some(h) = host(&w) else { return };
+    let r = exec(&h, "git config --global user.name someone");
+    assert_eq!(r.data["exit_code"], 0, "{r:?}");
+    let config = std::fs::read_to_string(w.home.join(".gitconfig")).unwrap();
+    assert!(config.contains("someone"), "{config}");
+    let r = exec(&h, "echo x > ~/after.txt");
+    assert!(
+        r.data["exit_code"] != 0 && !w.home.join("after.txt").exists(),
+        "{r:?}"
+    );
 }
 
 // S-75 S-76 (O-1): the session's own line that opens the git config (git replaces it): the
 // session's background jobs stop before it runs, and the line's answer says so.
 #[test]
 fn a_line_that_opens_a_walled_file_stops_the_sessions_jobs_first() {
-    let found = while_a_job_runs(&|_, h| {
+    let found = while_a_job_runs(true, &|_, h| {
         let r = exec(h, "git config --global user.name someone");
         if r.ok && r.content.contains("were stopped first") {
             vec![]
@@ -346,7 +456,7 @@ fn a_line_that_opens_a_walled_file_stops_the_sessions_jobs_first() {
     assert!(found.is_empty(), "{found:#?}");
     // A line that only reads it: nothing is replaced, so only the stop before it can end the job,
     // and it has ended by the time the line answers.
-    let found = while_a_job_runs(&|_, h| {
+    let found = while_a_job_runs(true, &|_, h| {
         exec(h, "git config --global --get user.name");
         if read_until(h, "j1", 0, &|_, running| !running).1 {
             vec![]
@@ -356,7 +466,7 @@ fn a_line_that_opens_a_walled_file_stops_the_sessions_jobs_first() {
     });
     assert!(found.is_empty(), "{found:#?}");
     // The same line in the background: the jobs before it stop before it starts.
-    let found = while_a_job_runs(&|_, h| {
+    let found = while_a_job_runs(true, &|_, h| {
         let id = background(h, "git config --global --get user.name");
         if read_until(h, "j1", 0, &|_, running| !running).1 {
             read_until(h, &id, 60, &|_, running| !running);
@@ -372,7 +482,7 @@ fn a_line_that_opens_a_walled_file_stops_the_sessions_jobs_first() {
 // background jobs first, and the change's answer names them.
 #[test]
 fn an_approved_change_of_a_walled_file_stops_the_sessions_jobs_first() {
-    let found = while_a_job_runs(&|w, h| {
+    let found = while_a_job_runs(true, &|w, h| {
         let r = h.handle(Request {
             id: "i2".into(),
             tool: "fs_write".into(),

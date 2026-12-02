@@ -712,6 +712,8 @@ fn git_commit_keeps_its_hooks_and_a_push_with_the_stores_open_runs_none() {
         );
     };
     std::fs::create_dir_all(&repo).unwrap();
+    // The hooks mark in a folder of the home: its top level is a view (O-1).
+    std::fs::create_dir_all(w.home.join("marks")).unwrap();
     git(&repo, &["init", "-q", "-b", "work"]);
     git(&w.r.join("outside"), &["init", "-q", "--bare", "bare.git"]);
     git(&repo, &["config", "user.email", "a@b.c"]);
@@ -720,7 +722,7 @@ fn git_commit_keeps_its_hooks_and_a_push_with_the_stores_open_runs_none() {
     for hook in ["pre-commit", "pre-push"] {
         put(
             &repo.join(".githooks").join(hook),
-            &format!("#!/bin/sh\ntouch \"$HOME/ran-{hook}\"\n"),
+            &format!("#!/bin/sh\ntouch \"$HOME/marks/ran-{hook}\"\n"),
         );
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(
@@ -731,17 +733,20 @@ fn git_commit_keeps_its_hooks_and_a_push_with_the_stores_open_runs_none() {
     }
     put(&repo.join("a.txt"), "a\n");
     let r = exec(&h, "cd repo && git add -A && git commit -qm first");
-    assert!(r.ok && w.home.join("ran-pre-commit").exists(), "{r:?}");
+    assert!(
+        r.ok && w.home.join("marks/ran-pre-commit").exists(),
+        "{r:?}"
+    );
     let r = exec(&h, "cd repo && git push -q origin work");
     assert!(r.ok, "{r:?}");
     assert!(
-        !w.home.join("ran-pre-push").exists(),
+        !w.home.join("marks/ran-pre-push").exists(),
         "a hook ran with the stores open"
     );
     // The same push inside a script: the stores stay closed, and the hook is the repository's.
     std::fs::write(w.home.join("p.sh"), "cd repo && git push -q origin work\n").unwrap();
     exec(&h, "bash p.sh");
-    assert!(w.home.join("ran-pre-push").exists());
+    assert!(w.home.join("marks/ran-pre-push").exists());
 }
 
 // S-75: in a jail that is a user namespace (bwrap) root's files show as nobody's, and ssh refuses

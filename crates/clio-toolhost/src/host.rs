@@ -75,6 +75,9 @@ pub(crate) struct JobWalls {
     pub(crate) holds: Vec<PathBuf>,
     /// It opens a walled file of the home: the session's background commands stop before it.
     pub(crate) opens_a_file: bool,
+    /// The folders of the home that hold a walled file, but those this line keeps as they are:
+    /// read-only views in its jail.
+    pub(crate) views: Vec<PathBuf>,
 }
 
 impl ToolHost {
@@ -95,16 +98,24 @@ impl ToolHost {
         };
         let keys = line.as_ref().map(|l| l.keys.clone()).unwrap_or_default();
         let (mut hidden, read_only) = crate::walls::closed(&h.cfg.home, &keys, &named);
-        // Not there now: the launcher skips them, and stops the job when one is made.
+        // Not there now: the launcher skips them; outside a view the job stops when one is made.
         hidden.extend(crate::walls::missing(&h.cfg.home, &keys, &named));
         let launcher = h.jail.as_ref().map(HostJail::launcher);
         hidden.extend(crate::walls::unmapped(launcher, crate::walls::UNMAPPED));
         let cred = line.as_ref().is_some_and(|l| l.cred);
         let opens_a_file = crate::walls::opens_a_file(&h.cfg.home, &keys, &named);
+        let read_only = [programs(&h.cfg.home), read_only].concat();
+        let views = crate::walls::views(
+            &h.cfg.home,
+            &[&h.cfg.control[..], &hidden, &read_only].concat(),
+            &keys,
+            &named,
+        );
         JobWalls {
             opens_a_file,
+            views,
             hidden,
-            read_only: [programs(&h.cfg.home), read_only].concat(),
+            read_only,
             login: !cred,
             prefix: if cred { crate::walls::CRED_ENV } else { "" },
             pure: line.is_some(),
@@ -688,6 +699,7 @@ impl ToolHost {
                 shows: [self.windows(), walls.read_only].concat(),
                 login: walls.login,
                 holds: walls.holds,
+                views: walls.views,
             };
             let out = jail
                 .run_until(&job, &stop)
@@ -702,6 +714,18 @@ impl ToolHost {
                     "{}\n{}",
                     o.as_str().unwrap_or(""),
                     crate::walls::HINT
+                ));
+            }
+            // A change at the top of a view (O-1): what the command may do instead.
+            if !out.success()
+                && !job.views.is_empty()
+                && let Some(o) = result.get_mut("output")
+                && o.as_str().unwrap_or("").contains("Read-only file system")
+            {
+                *o = Value::from(format!(
+                    "{}\n{}",
+                    o.as_str().unwrap_or(""),
+                    crate::walls::VIEW_HINT
                 ));
             }
             if let Some(o) = result.get_mut("output") {
@@ -811,6 +835,7 @@ mod tests {
             shows: walls.read_only,
             login: walls.login,
             holds: walls.holds,
+            views: walls.views,
         };
         let (_, a) = jail.args(&job).unwrap();
         let dir = Path::new("/etc/ssh/ssh_config.d").canonicalize().ok();

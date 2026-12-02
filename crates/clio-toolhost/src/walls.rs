@@ -29,6 +29,8 @@ pub struct Wall {
     pub path: &'static str,
     pub closed: Closed,
     pub opens: &'static [&'static str],
+    /// A file (not a folder or a socket): its folder is a read-only view in a command's jail.
+    pub file: bool,
 }
 
 use Closed::{Hidden, ReadOnly};
@@ -38,6 +40,15 @@ const fn w(path: &'static str, closed: Closed, opens: &'static [&'static str]) -
         path,
         closed,
         opens,
+        file: false,
+    }
+}
+
+/// A row that is a file of the home.
+const fn f(path: &'static str, closed: Closed, opens: &'static [&'static str]) -> Wall {
+    Wall {
+        file: true,
+        ..w(path, closed, opens)
     }
 }
 
@@ -53,13 +64,13 @@ pub const WALLS: &[Wall] = &[
     w("~/.config/gh", Hidden, &["gh", "git"]),
     w("~/.kube", Hidden, &["kubectl"]),
     w("~/.docker", Hidden, &["docker"]),
-    w("~/.npmrc", Hidden, &["npm"]),
-    w("~/.netrc", Hidden, &["git"]),
-    w("~/.git-credentials", Hidden, &["git"]),
-    w("~/.config/git/credentials", Hidden, &["git"]),
-    w("~/.pypirc", Hidden, &["twine"]),
-    w("~/.cargo/credentials.toml", Hidden, &[]),
-    w("~/.cargo/credentials", Hidden, &[]),
+    f("~/.npmrc", Hidden, &["npm"]),
+    f("~/.netrc", Hidden, &["git"]),
+    f("~/.git-credentials", Hidden, &["git"]),
+    f("~/.config/git/credentials", Hidden, &["git"]),
+    f("~/.pypirc", Hidden, &["twine"]),
+    f("~/.cargo/credentials.toml", Hidden, &[]),
+    f("~/.cargo/credentials", Hidden, &[]),
     w("~/.password-store", Hidden, &[]),
     w("~/.local/share/keyrings", Hidden, &[]),
     w("~/.mozilla", Hidden, &[]),
@@ -67,10 +78,10 @@ pub const WALLS: &[Wall] = &[
     w("~/.config/chromium", Hidden, &[]),
     w("~/.config/BraveSoftware", Hidden, &[]),
     // Other agents' credentials, inside their homes.
-    w("~/.claude/.credentials.json", Hidden, &["claude"]),
-    w("~/.codex/auth.json", Hidden, &["codex"]),
-    w("~/.gemini/oauth_creds.json", Hidden, &["gemini"]),
-    w("~/.local/share/opencode/auth.json", Hidden, &["opencode"]),
+    f("~/.claude/.credentials.json", Hidden, &["claude"]),
+    f("~/.codex/auth.json", Hidden, &["codex"]),
+    f("~/.gemini/oauth_creds.json", Hidden, &["gemini"]),
+    f("~/.local/share/opencode/auth.json", Hidden, &["opencode"]),
     w("~/.config/github-copilot", Hidden, &["copilot"]),
     w("~/.local/share/amazon-q", Hidden, &["q"]),
     // Daemons a command could ask to act for it outside the jail, and agents holding keys.
@@ -91,7 +102,7 @@ pub const WALLS: &[Wall] = &[
     w("~/.claude", ReadOnly, &["claude"]),
     // Hidden, not read-only: it holds the MCP servers Claude Code starts, and Claude Code saves
     // it often.
-    w("~/.claude.json", Hidden, &["claude"]),
+    f("~/.claude.json", Hidden, &["claude"]),
     w("~/.codex", ReadOnly, &["codex"]),
     w("~/.gemini", ReadOnly, &["gemini"]),
     w("~/.cursor", ReadOnly, &["cursor"]),
@@ -100,15 +111,15 @@ pub const WALLS: &[Wall] = &[
     w("~/.cline", ReadOnly, &["cline"]),
     w("~/.kiro", ReadOnly, &["kiro"]),
     w("~/.codeium", ReadOnly, &["codeium"]),
-    w("~/.aider.conf.yml", ReadOnly, &["aider"]),
+    f("~/.aider.conf.yml", ReadOnly, &["aider"]),
     w("~/.copilot", ReadOnly, &["copilot"]),
     w("~/.tabby", ReadOnly, &["tabby"]),
     w("~/.tabby-client", ReadOnly, &["tabby"]),
     w("~/.aws/amazonq", ReadOnly, &["q"]),
     w("~/.pi", ReadOnly, &["pi"]),
     // What git runs with a store open reads the person's own config: no command plants in it.
-    w("~/.gitconfig", ReadOnly, &["gitconfig"]),
-    w("~/.config/git/config", ReadOnly, &["gitconfig"]),
+    f("~/.gitconfig", ReadOnly, &["gitconfig"]),
+    f("~/.config/git/config", ReadOnly, &["gitconfig"]),
 ];
 
 /// Hidden in every command's jail under the `Bwrap` launcher, a user namespace where root's files
@@ -131,6 +142,9 @@ pub(crate) fn unmapped(launcher: Option<clio_node::Launcher>, paths: &[&str]) ->
 
 /// The line the model gets when a command that ran with walls closed failed (S-75, S-76).
 pub const HINT: &str = "[clio] The person's credential stores (keys, git and cloud tokens) and other agents' settings were closed to this command. If it failed for that, run the ssh, git, gh, docker or cloud step as a command of its own: that program alone on the line (cd <folder> && before it is fine), with no script, pipe, comment, ;, $(…), variable or option that runs another program.";
+
+/// The line the model gets when a command failed on a read-only folder of the home (O-1).
+pub const VIEW_HINT: &str = "[clio] Commands cannot add, rename or remove entries directly in the home folder, nor in the few folders that hold the person's keys or settings (such as ~/.cargo or ~/.config/git); a file already there can be changed in place. Work in a subfolder, use the file tools, or ask the person to do it.";
 
 /// How a client runs: a credential client (its program from the system folders, no login files,
 /// git's repository-controlled programs off), an agent (as the person's shell finds it), or one
@@ -912,6 +926,49 @@ pub(crate) fn missing(home: &Path, open: &[&str], named: &[usize]) -> Vec<PathBu
         .collect()
 }
 
+/// The folders of the home that hold a file of `closed` (there or not yet), each a read-only
+/// view in a command's jail (S-75, S-76), but the folder of a file row that `open` or `named`
+/// opens: a line that is nothing but its client keeps that folder as it is (git saves its config
+/// by rename), and the session's background commands are stopped before it.
+pub(crate) fn views(
+    home: &Path,
+    closed: &[PathBuf],
+    open: &[&str],
+    named: &[usize],
+) -> Vec<PathBuf> {
+    let Ok(home) = home.canonicalize() else {
+        return vec![];
+    };
+    let folder = |p: &Path| p.parent().and_then(|d| d.canonicalize().ok());
+    let opened =
+        |i: usize, wl: &Wall| named.contains(&i) || wl.opens.iter().any(|k| open.contains(k));
+    let kept: Vec<PathBuf> = WALLS
+        .iter()
+        .enumerate()
+        .filter(|(i, wl)| wl.file && opened(*i, wl))
+        .flat_map(|(_, wl)| path_of(wl, &home))
+        .filter_map(|p| folder(&p))
+        .collect();
+    // A file there now, and a file row not there yet (a folder row not there is not a file).
+    let not_yet = WALLS
+        .iter()
+        .enumerate()
+        .filter(|(i, wl)| wl.file && !opened(*i, wl))
+        .flat_map(|(_, wl)| path_of(wl, &home))
+        .filter(|p| p.symlink_metadata().is_err());
+    let mut v: Vec<PathBuf> = closed
+        .iter()
+        .filter(|p| p.symlink_metadata().is_ok() && !p.is_dir())
+        .cloned()
+        .chain(not_yet)
+        .filter_map(|p| folder(&p))
+        .filter(|d| d.starts_with(&home) && !kept.contains(d))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 /// Whether `real` is a walled file of the home (there or not yet), whose change by a file tool
 /// stops the session's background commands first (S-75, S-76).
 pub(crate) fn names_a_file(home: &Path, real: &Path) -> bool {
@@ -1133,6 +1190,47 @@ mod tests {
         let gone = missing(t.path(), &[], &[]);
         assert!(gone.contains(&t.path().join(".netrc")) && !gone.contains(&t.path().join(".ssh")));
         assert!(!missing(t.path(), &["git"], &[]).contains(&t.path().join(".netrc")));
+    }
+
+    // S-75 S-76 (O-1): the folders that hold a walled file, there or not yet, are views; one
+    // that holds only folder rows is not; a line keeps the folder of a file its client opens.
+    #[test]
+    fn the_folders_of_walled_files_are_views_but_those_a_line_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        for d in [".cargo", ".config/gh", ".claude", "notes"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        std::fs::write(home.join(".gitconfig"), "").unwrap();
+        std::fs::write(home.join("notes/key"), "").unwrap();
+        let views = |open: &[&str], extra: &[PathBuf]| {
+            let (hidden, read_only) = closed(&home, open, &[]);
+            super::views(
+                &home,
+                &[&hidden[..], &read_only[..], extra].concat(),
+                open,
+                &[],
+            )
+        };
+        let all = views(&[], &[home.join("notes/key")]);
+        for d in ["", ".cargo", ".claude"] {
+            assert!(all.contains(&home.join(d)), "{d}: {all:?}");
+        }
+        // Only folder rows in it, or nothing walled: not a view.
+        for d in [".config", ".config/gh"] {
+            assert!(!all.contains(&home.join(d)), "{d}: {all:?}");
+        }
+        assert!(all.contains(&home.join("notes")), "{all:?}");
+        // `git config --global` keeps the home as it is; `claude` the home and its own.
+        assert!(!views(&["gitconfig"], &[]).contains(&home));
+        let c = views(&["claude"], &[]);
+        assert!(
+            !c.contains(&home)
+                && !c.contains(&home.join(".claude"))
+                && c.contains(&home.join(".cargo"))
+        );
+        // A client that opens only a folder (ssh's) keeps nothing.
+        assert!(views(&["ssh"], &[]).contains(&home));
     }
 
     #[test]

@@ -264,6 +264,7 @@ impl ToolHost {
             shows: [self.windows(), walls.read_only].concat(),
             login: walls.login,
             holds: walls.holds,
+            views: walls.views,
         };
         let out = Arc::new(Mutex::new(Out {
             file,

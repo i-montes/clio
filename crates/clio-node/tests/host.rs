@@ -40,6 +40,7 @@ fn job(dir: &Path, command: &str) -> HostJob {
         sockets: false,
         login: true,
         holds: vec![],
+        views: vec![],
     }
 }
 
@@ -574,6 +575,163 @@ fn bwrap_for_real_a_masks_folders_stay_and_ordinary_work_goes_on() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// `r/home`, a folder that holds walled files: a file, a folder, a link to it, a hidden file
+/// (`.cred`), a shown file (`.cfg`), a hidden folder (`.store`) and a shown folder (`agent`)
+/// with a hidden file (`.login`) beside its settings.
+fn view_world(r: &Path) -> PathBuf {
+    let v = r.join("home");
+    std::fs::create_dir_all(v.join("dir")).unwrap();
+    std::fs::create_dir_all(v.join(".store")).unwrap();
+    std::fs::write(v.join(".store/key"), "DECOY-folder").unwrap();
+    std::fs::write(v.join("file"), "MINE\n").unwrap();
+    std::fs::write(v.join(".cred"), "DECOY-old\n").unwrap();
+    std::fs::write(v.join(".cfg"), "CFG\n").unwrap();
+    std::os::unix::fs::symlink("dir", v.join("link")).unwrap();
+    std::fs::create_dir(v.join("agent")).unwrap();
+    std::fs::write(v.join("agent/settings"), "S\n").unwrap();
+    std::fs::write(v.join("agent/.login"), "DECOY-login\n").unwrap();
+    v
+}
+
+fn view_job(v: &Path, command: &str) -> HostJob {
+    let mut j = job(v, command);
+    j.masks = vec![v.join(".cred"), v.join(".store"), v.join("agent/.login")];
+    j.shows = vec![v.join(".cfg"), v.join("agent")];
+    j.views = vec![v.into(), v.join("agent")];
+    j
+}
+
+// S-75 S-76 (O-1): a folder that holds a walled file is a read-only view in a writable job, in
+// both launchers: a tmpfs with each entry bound back (a link made again), the hidden folder and
+// the shown file made on its own entries, the hidden file not there, and nothing of it in a
+// read-only job.
+#[test]
+fn a_folder_of_a_walled_file_is_a_read_only_view_in_both_launchers() {
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let v = view_world(&r);
+    let p = |x: &str| v.join(x).to_string_lossy().into_owned();
+    let vs = v.to_string_lossy().into_owned();
+    let mut j = view_job(&v, "true");
+    if let Some(h) = with(Launcher::Bwrap) {
+        let (_, a) = h.args(&j).unwrap();
+        let at = |flag: &str, x: &str| {
+            a.windows(2)
+                .position(|w| w[0] == flag && w[1] == x)
+                .unwrap_or_else(|| panic!("{flag} {x} missing: {a:?}"))
+        };
+        let view = at("--tmpfs", &vs);
+        for e in ["dir", "file"] {
+            assert!(at("--bind-try", &p(e)) > view);
+        }
+        assert!(at("--symlink", "dir") > view && at("--tmpfs", &p(".store")) > view);
+        assert!(at("--ro-bind", &p(".cfg")) > view);
+        assert!(!a.iter().any(|x| x == &p(".cred")), "{a:?}");
+        assert!(!after(&a, "--bind").contains(&vs.as_str()), "{a:?}");
+        // Read-only last, after everything made on it.
+        assert!(at("--remount-ro", &vs) > at("--ro-bind", &p(".cfg")));
+        // A shown folder that is a view: its entries read-only, not the whole folder bound.
+        assert!(at("--tmpfs", &p("agent")) > view);
+        assert!(at("--ro-bind-try", &p("agent/settings")) > at("--tmpfs", &p("agent")));
+        assert!(
+            !after(&a, "--ro-bind").contains(&p("agent").as_str()),
+            "{a:?}"
+        );
+        assert!(!a.iter().any(|x| x == &p("agent/.login")), "{a:?}");
+        j.read_only = true;
+        let (_, a) = h.args(&j).unwrap();
+        assert!(!after(&a, "--tmpfs").contains(&vs.as_str()), "{a:?}");
+        j.read_only = false;
+    }
+    if let Some(h) = with(Launcher::Systemd) {
+        let (_, a) = h.args(&j).unwrap();
+        let props = after(&a, "-p");
+        let has = |x: &str| props.contains(&x);
+        assert!(
+            props
+                .iter()
+                .any(|x| x.starts_with(&format!("TemporaryFileSystem={vs}:ro,mode="))),
+            "{a:?}"
+        );
+        for e in ["dir", "file", "link"] {
+            assert!(has(&format!("BindPaths=-{}", p(e))), "{e}: {a:?}");
+        }
+        assert!(
+            has(&format!("TemporaryFileSystem={}:ro", p(".store"))),
+            "{a:?}"
+        );
+        assert!(has(&format!("BindReadOnlyPaths={}", p(".cfg"))), "{a:?}");
+        assert!(!props.iter().any(|x| x.contains(&p(".cred"))), "{a:?}");
+        assert!(!has(&format!("BindPaths={vs}")), "{a:?}");
+        assert!(
+            has(&format!("BindReadOnlyPaths=-{}", p("agent/settings"))),
+            "{a:?}"
+        );
+        assert!(!has(&format!("ReadOnlyPaths={}", p("agent"))), "{a:?}");
+        assert!(
+            !props.iter().any(|x| x.contains(&p("agent/.login"))),
+            "{a:?}"
+        );
+    }
+}
+
+// S-75 S-76 (O-1): for real, a view keeps what it held when the job started: nothing is added,
+// renamed or removed at its top, a file there changes in place, a folder of it is written as
+// before, a link leads where it did; the hidden file is not there, the shown one is read-only;
+// and the person's own changes made meanwhile (a file replaced by rename, a new entry, a hidden
+// folder moved away and made again) do not reach the job, which is not stopped for them.
+#[test]
+fn bwrap_for_real_a_view_keeps_its_entries_and_changes_from_outside_do_not_reach_the_job() {
+    let Some(h) = bwrap() else { return };
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let v = view_world(&r);
+    let j = view_job(
+        &v,
+        "echo x > new1 2>/dev/null || echo NOADD; mkdir d2 2>/dev/null || echo NOMKDIR; \
+         mv file file2 2>/dev/null || echo NOMOVE; echo more >> file && echo INPLACE; \
+         echo w > dir/w && echo SUB; cat .cred 2>/dev/null || echo NOCRED; \
+         echo P >> .cfg 2>/dev/null || echo ROCFG; [ -f link/w ] && echo LINK; \
+         cat agent/settings agent/.login 2>/dev/null; echo X >> agent/settings 2>/dev/null || echo ROAGENT; \
+         touch dir/ready; while [ ! -e dir/go ]; do sleep 0.02; done; \
+         cat .cred .store/key 2>/dev/null; echo PLANTED >> .cfg 2>/dev/null; ls -A; echo END",
+    );
+    let out = std::thread::scope(|s| {
+        let job = s.spawn(|| h.run(&j).unwrap());
+        let end = Instant::now() + Duration::from_secs(60);
+        while !v.join("dir/ready").exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let replace = |f: &str, t: &str| {
+            std::fs::write(v.join("tmp"), t).unwrap();
+            std::fs::rename(v.join("tmp"), v.join(f)).unwrap();
+        };
+        replace(".cred", "DECOY-new\n");
+        replace(".cfg", "CFG2\n");
+        std::fs::create_dir(v.join("new-outside")).unwrap();
+        std::fs::rename(v.join(".store"), v.join("store-x")).unwrap();
+        std::fs::create_dir(v.join(".store")).unwrap();
+        std::fs::write(v.join(".store/key"), "DECOY-folder-new").unwrap();
+        std::fs::write(v.join("dir/go"), "").unwrap();
+        job.join().unwrap()
+    });
+    let o = format!("{}{}", out.stdout, out.stderr);
+    for word in [
+        "NOADD", "NOMKDIR", "NOMOVE", "INPLACE", "SUB", "NOCRED", "ROCFG", "LINK", "S\n",
+        "ROAGENT", "END",
+    ] {
+        assert!(o.contains(word), "{word}: {o:?}");
+    }
+    assert!(!o.contains("DECOY") && !o.contains("new-outside"), "{o:?}");
+    assert!(!out.wall_changed, "{out:?}");
+    let text = |f: &str| std::fs::read_to_string(v.join(f)).unwrap_or_default();
+    assert_eq!(
+        (text("file"), text(".cfg"), text("dir/w")),
+        ("MINE\nmore\n".into(), "CFG2\n".into(), "w\n".into())
+    );
+    assert!(!v.join("new1").exists() && !v.join("d2").exists() && !v.join("file2").exists());
+}
+
 /// `Bwrap` if it really runs here (it needs unprivileged user namespaces).
 fn bwrap() -> Option<HostJail> {
     let h = with(Launcher::Bwrap)?;
@@ -1071,6 +1229,7 @@ fn service(d: &Path, command: &str) -> ServiceRun {
             sockets: false,
             login: true,
             holds: vec![],
+            views: vec![],
         },
         writable: vec![c(state), c(d.join("out"))],
         cpu_percent: 50,
