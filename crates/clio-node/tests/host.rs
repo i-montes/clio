@@ -40,6 +40,7 @@ fn job(dir: &Path, command: &str) -> HostJob {
         sockets: false,
         login: true,
         holds: vec![],
+        views: vec![],
     }
 }
 
@@ -435,9 +436,15 @@ fn the_folders_of_a_path_to_hold_stay_where_they_are_whether_it_exists_or_not() 
     let r = d.path().canonicalize().unwrap();
     let (m, _, _) = held_world(&r);
     std::fs::create_dir_all(r.join("x/y")).unwrap();
+    // A file is never held: its own client may replace it by rename (`git config --global`).
+    std::fs::write(r.join("x/y/file"), "").unwrap();
     let mut j = job(&r, "true");
     j.masks = vec![m.clone()];
-    j.holds = vec![r.join("x/y/missing/deeper"), m.join("inside/missing")];
+    j.holds = vec![
+        r.join("x/y/missing/deeper"),
+        m.join("inside/missing"),
+        r.join("x/y/file"),
+    ];
     let want = [r.join("x"), r.join("x/y")].map(|p| p.to_string_lossy().into_owned());
     if let Some(h) = with(Launcher::Bwrap) {
         let (_, a) = h.args(&j).unwrap();
@@ -446,9 +453,9 @@ fn the_folders_of_a_path_to_hold_stay_where_they_are_whether_it_exists_or_not() 
             assert!(held.contains(&w.as_str()), "{w} not held: {a:?}");
         }
         assert!(
-            !held
-                .iter()
-                .any(|x| Path::new(x).starts_with(&m) || x.contains("missing")),
+            !held.iter().any(|x| Path::new(x).starts_with(&m)
+                || x.contains("missing")
+                || x.ends_with("file")),
             "{a:?}"
         );
     }
@@ -461,8 +468,60 @@ fn the_folders_of_a_path_to_hold_stay_where_they_are_whether_it_exists_or_not() 
         for w in &want {
             assert!(held.contains(&w.as_str()), "{w} not held: {a:?}");
         }
-        assert!(!held.iter().any(|x| Path::new(x).starts_with(&m)), "{a:?}");
+        assert!(
+            !held
+                .iter()
+                .any(|x| Path::new(x).starts_with(&m) || x.ends_with("file")),
+            "{a:?}"
+        );
     }
+}
+
+// S-75 S-76 (O-1): a job whose walled files cannot be watched while it runs (here: their folder
+// cannot be read) does not run at all, foreground or background, in either launcher.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_job_whose_walled_files_cannot_be_watched_does_not_run() {
+    use std::os::unix::fs::PermissionsExt;
+    if uid() == 0 {
+        eprintln!("SKIPPED (root reads any folder: the watch cannot be made to fail)");
+        return;
+    }
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let locked = r.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("cred"), "DECOY").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o100)).unwrap();
+    for l in [Launcher::Bwrap, Launcher::Systemd] {
+        let Some(h) = with(l) else { continue };
+        for (masks, shows) in [
+            (vec![locked.join("cred")], vec![]),
+            (vec![], vec![locked.join("cred")]),
+        ] {
+            let mut j = job(&r, "touch ran");
+            (j.masks, j.shows) = (masks, shows);
+            let e = h.run(&j).unwrap_err();
+            assert!(e.contains("watched"), "{l:?}: {e}");
+            assert!(!r.join("ran").exists(), "{l:?}: it ran");
+        }
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+// S-75 S-76, for real with `bwrap`: what watches a job's walled files is not handed to its
+// command, which could otherwise read the watch's news before Clio does.
+#[test]
+fn bwrap_for_real_a_jobs_watch_is_not_handed_to_its_command() {
+    let Some(h) = bwrap() else { return };
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    std::fs::write(r.join("cred"), "DECOY").unwrap();
+    let mut j = job(&r, "ls -l /proc/self/fd/");
+    j.masks = vec![r.join("cred")];
+    let o = h.run(&j).unwrap();
+    assert!(o.success() && o.stdout.contains("/dev/null"), "{o:?}");
+    assert!(!o.stdout.contains("inotify"), "{}", o.stdout);
 }
 
 // S-75 S-76, for real with `bwrap`: what one job does to the folders above a mask leaves the
@@ -515,6 +574,284 @@ fn bwrap_for_real_a_masks_folders_stay_and_ordinary_work_goes_on() {
         wrong.push("ordinary work left other files than it wrote".into());
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `r/home`, a folder that holds walled files: a file, a folder, a link to it, a hidden file
+/// (`.cred`), a shown file (`.cfg`), a hidden folder (`.store`) and a shown folder (`agent`)
+/// with a hidden file (`.login`) beside its settings.
+fn view_world(r: &Path) -> PathBuf {
+    let v = r.join("home");
+    std::fs::create_dir_all(v.join("dir")).unwrap();
+    std::fs::create_dir_all(v.join(".store")).unwrap();
+    std::fs::write(v.join(".store/key"), "DECOY-folder").unwrap();
+    std::fs::write(v.join("file"), "MINE\n").unwrap();
+    std::fs::write(v.join(".cred"), "DECOY-old\n").unwrap();
+    std::fs::write(v.join(".cfg"), "CFG\n").unwrap();
+    std::os::unix::fs::symlink("dir", v.join("link")).unwrap();
+    std::fs::create_dir(v.join("agent")).unwrap();
+    std::fs::write(v.join("agent/settings"), "S\n").unwrap();
+    std::fs::write(v.join("agent/.login"), "DECOY-login\n").unwrap();
+    v
+}
+
+fn view_job(v: &Path, command: &str) -> HostJob {
+    let mut j = job(v, command);
+    j.masks = vec![v.join(".cred"), v.join(".store"), v.join("agent/.login")];
+    j.shows = vec![v.join(".cfg"), v.join("agent")];
+    j.views = vec![v.into(), v.join("agent")];
+    j
+}
+
+// S-75 S-76 (O-1): a folder that holds a walled file is a read-only view in a writable job, in
+// both launchers: a tmpfs with each entry bound back (a link made again), the hidden folder and
+// the shown file made on its own entries, the hidden file not there, and nothing of it in a
+// read-only job.
+#[test]
+fn a_folder_of_a_walled_file_is_a_read_only_view_in_both_launchers() {
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let v = view_world(&r);
+    let p = |x: &str| v.join(x).to_string_lossy().into_owned();
+    let vs = v.to_string_lossy().into_owned();
+    let mut j = view_job(&v, "true");
+    if let Some(h) = with(Launcher::Bwrap) {
+        let (_, a) = h.args(&j).unwrap();
+        let at = |flag: &str, x: &str| {
+            a.windows(2)
+                .position(|w| w[0] == flag && w[1] == x)
+                .unwrap_or_else(|| panic!("{flag} {x} missing: {a:?}"))
+        };
+        let view = at("--tmpfs", &vs);
+        for e in ["dir", "file"] {
+            assert!(at("--bind-try", &p(e)) > view);
+        }
+        assert!(at("--symlink", "dir") > view && at("--tmpfs", &p(".store")) > view);
+        assert!(at("--ro-bind", &p(".cfg")) > view);
+        assert!(!a.iter().any(|x| x == &p(".cred")), "{a:?}");
+        assert!(!after(&a, "--bind").contains(&vs.as_str()), "{a:?}");
+        // Read-only last, after everything made on it.
+        assert!(at("--remount-ro", &vs) > at("--ro-bind", &p(".cfg")));
+        // A shown folder that is a view: its entries read-only, not the whole folder bound.
+        assert!(at("--tmpfs", &p("agent")) > view);
+        assert!(at("--ro-bind-try", &p("agent/settings")) > at("--tmpfs", &p("agent")));
+        assert!(
+            !after(&a, "--ro-bind").contains(&p("agent").as_str()),
+            "{a:?}"
+        );
+        assert!(!a.iter().any(|x| x == &p("agent/.login")), "{a:?}");
+        j.read_only = true;
+        let (_, a) = h.args(&j).unwrap();
+        assert!(!after(&a, "--tmpfs").contains(&vs.as_str()), "{a:?}");
+        j.read_only = false;
+    }
+    if let Some(h) = with(Launcher::Systemd) {
+        let (_, a) = h.args(&j).unwrap();
+        let props = after(&a, "-p");
+        let has = |x: &str| props.contains(&x);
+        assert!(
+            props
+                .iter()
+                .any(|x| x.starts_with(&format!("TemporaryFileSystem={vs}:ro,mode="))),
+            "{a:?}"
+        );
+        for e in ["dir", "file", "link"] {
+            assert!(has(&format!("BindPaths=-{}", p(e))), "{e}: {a:?}");
+        }
+        assert!(
+            has(&format!("TemporaryFileSystem={}:ro", p(".store"))),
+            "{a:?}"
+        );
+        assert!(has(&format!("BindReadOnlyPaths={}", p(".cfg"))), "{a:?}");
+        assert!(!props.iter().any(|x| x.contains(&p(".cred"))), "{a:?}");
+        assert!(!has(&format!("BindPaths={vs}")), "{a:?}");
+        assert!(
+            has(&format!("BindReadOnlyPaths=-{}", p("agent/settings"))),
+            "{a:?}"
+        );
+        assert!(!has(&format!("ReadOnlyPaths={}", p("agent"))), "{a:?}");
+        assert!(
+            !props.iter().any(|x| x.contains(&p("agent/.login"))),
+            "{a:?}"
+        );
+    }
+}
+
+// S-75 S-76 (O-1): a link at the top of a view that leads to a wall (`~/.ssh` into a dotfiles
+// folder, `~/.gitconfig` to a file there): bwrap makes it again as a link, which leads into the
+// mask or the read-only file; systemd would bind what it leads to as it is, so it refuses.
+#[test]
+fn a_link_in_a_view_to_a_wall_is_a_link_or_the_command_does_not_run() {
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let v = r.join("home");
+    std::fs::create_dir_all(v.join("dotfiles/ssh")).unwrap();
+    std::fs::write(v.join("dotfiles/ssh/id"), "DECOY").unwrap();
+    std::fs::write(v.join("dotfiles/gitconfig"), "[user]\n").unwrap();
+    std::os::unix::fs::symlink("dotfiles/ssh", v.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink("dotfiles/gitconfig", v.join(".gitconfig")).unwrap();
+    for (mask, show) in [
+        (Some(v.join("dotfiles/ssh")), None),
+        (None, Some(v.join("dotfiles/gitconfig"))),
+    ] {
+        let mut j = job(&v, "true");
+        j.masks = mask.into_iter().collect();
+        j.shows = show.into_iter().collect();
+        // The folder the shown file is in holds a wall: a view too.
+        j.views = vec![v.clone(), v.join("dotfiles")];
+        if let Some(h) = with(Launcher::Bwrap) {
+            let (_, a) = h.args(&j).unwrap();
+            let links: Vec<&str> = after(&a, "--symlink");
+            assert!(
+                links.contains(&"dotfiles/ssh") && links.contains(&"dotfiles/gitconfig"),
+                "{a:?}"
+            );
+            assert!(
+                !after(&a, "--bind-try")
+                    .iter()
+                    .any(|x| x.ends_with("/.ssh") || x.ends_with("/.gitconfig")),
+                "{a:?}"
+            );
+        }
+        if let Some(h) = with(Launcher::Systemd) {
+            let e = h.args(&j).unwrap_err();
+            assert!(e.contains("cannot be shown as a link"), "{e}");
+        }
+    }
+}
+
+// S-75 S-76 (O-1): for real, a view keeps what it held when the job started: nothing is added,
+// renamed or removed at its top, a file there changes in place, a folder of it is written as
+// before, a link leads where it did; the hidden file is not there, the shown one is read-only;
+// and the person's own changes made meanwhile (a file replaced by rename, a new entry, a hidden
+// folder moved away and made again) do not reach the job, which is not stopped for them.
+#[test]
+fn bwrap_for_real_a_view_keeps_its_entries_and_changes_from_outside_do_not_reach_the_job() {
+    let Some(h) = bwrap() else { return };
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let v = view_world(&r);
+    let j = view_job(
+        &v,
+        "echo x > new1 2>/dev/null || echo NOADD; mkdir d2 2>/dev/null || echo NOMKDIR; \
+         mv file file2 2>/dev/null || echo NOMOVE; echo more >> file && echo INPLACE; \
+         echo w > dir/w && echo SUB; cat .cred 2>/dev/null || echo NOCRED; \
+         echo P >> .cfg 2>/dev/null || echo ROCFG; [ -f link/w ] && echo LINK; \
+         cat agent/settings agent/.login 2>/dev/null; echo X >> agent/settings 2>/dev/null || echo ROAGENT; \
+         touch dir/ready; while [ ! -e dir/go ]; do sleep 0.02; done; \
+         cat .cred .store/key 2>/dev/null; echo PLANTED >> .cfg 2>/dev/null; ls -A; echo END",
+    );
+    let out = std::thread::scope(|s| {
+        let job = s.spawn(|| h.run(&j).unwrap());
+        let end = Instant::now() + Duration::from_secs(60);
+        while !v.join("dir/ready").exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let replace = |f: &str, t: &str| {
+            std::fs::write(v.join("tmp"), t).unwrap();
+            std::fs::rename(v.join("tmp"), v.join(f)).unwrap();
+        };
+        replace(".cred", "DECOY-new\n");
+        replace(".cfg", "CFG2\n");
+        std::fs::create_dir(v.join("new-outside")).unwrap();
+        std::fs::rename(v.join(".store"), v.join("store-x")).unwrap();
+        std::fs::create_dir(v.join(".store")).unwrap();
+        std::fs::write(v.join(".store/key"), "DECOY-folder-new").unwrap();
+        std::fs::write(v.join("dir/go"), "").unwrap();
+        job.join().unwrap()
+    });
+    let o = format!("{}{}", out.stdout, out.stderr);
+    for word in [
+        "NOADD", "NOMKDIR", "NOMOVE", "INPLACE", "SUB", "NOCRED", "ROCFG", "LINK", "S\n",
+        "ROAGENT", "END",
+    ] {
+        assert!(o.contains(word), "{word}: {o:?}");
+    }
+    assert!(!o.contains("DECOY") && !o.contains("new-outside"), "{o:?}");
+    assert!(!out.wall_changed, "{out:?}");
+    let text = |f: &str| std::fs::read_to_string(v.join(f)).unwrap_or_default();
+    assert_eq!(
+        (text("file"), text(".cfg"), text("dir/w")),
+        ("MINE\nmore\n".into(), "CFG2\n".into(), "w\n".into())
+    );
+    assert!(!v.join("new1").exists() && !v.join("d2").exists() && !v.join("file2").exists());
+}
+
+// S-75 (O-1): a mask in a view whose path is gone by the time the jail is made (a daemon's
+// folder or socket removed meanwhile) leaves nothing on the disk: its mount point is made in the
+// view, never where the person's folder or socket was.
+#[test]
+fn bwrap_for_real_a_mask_in_a_view_gone_at_start_leaves_nothing_on_the_disk() {
+    let Some(h) = bwrap() else { return };
+    let d = TempDir::new().unwrap();
+    let v = d.path().canonicalize().unwrap().join("run");
+    std::fs::create_dir_all(v.join("podman")).unwrap();
+    std::fs::write(v.join("bus"), "DECOY-bus").unwrap();
+    std::fs::write(v.join("file"), "MINE\n").unwrap();
+    let mut j = job(&v, "ls -A; echo END");
+    j.masks = vec![v.join("podman"), v.join("bus")];
+    j.views = vec![v.clone()];
+    let (program, args) = h.args(&j).unwrap();
+    std::fs::remove_dir(v.join("podman")).unwrap();
+    std::fs::remove_file(v.join("bus")).unwrap();
+    let o = std::process::Command::new(program)
+        .args(&args)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        o.status.success() && out.contains("file") && out.contains("END"),
+        "{o:?}"
+    );
+    assert!(
+        v.join("podman").symlink_metadata().is_err() && v.join("bus").symlink_metadata().is_err(),
+        "a mask was made on the disk: {:?}",
+        std::fs::read_dir(&v).unwrap().collect::<Vec<_>>()
+    );
+}
+
+// S-75 S-76 (O-1): a folder to view that this user cannot list (a daemon's own, as rootful
+// podman's `/run/podman`; here the test's own folder with no read bit, which a name known in
+// advance still reaches) does not keep the job from running: it is hidden whole, in both
+// launchers, and for real under bwrap the decoy in it is not reached.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_folder_to_view_that_cannot_be_listed_is_hidden_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    if uid() == 0 {
+        eprintln!("SKIPPED (root lists any folder: nothing to test)");
+        return;
+    }
+    let d = TempDir::new().unwrap();
+    let v = d.path().canonicalize().unwrap().join("run");
+    let locked = v.join("podman");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("podman.sock"), "DECOY-podman").unwrap();
+    std::fs::write(v.join("file"), "MINE\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o311)).unwrap();
+    assert!(std::fs::read_dir(&locked).is_err() && locked.join("podman.sock").is_file());
+    let mut j = job(&v, "cat file podman/podman.sock; echo END");
+    j.views = vec![v.clone(), locked.clone()];
+    let l = locked.to_string_lossy().into_owned();
+    if let Some(h) = with(Launcher::Bwrap) {
+        let (_, a) = h.args(&j).unwrap();
+        assert!(after(&a, "--tmpfs").contains(&l.as_str()), "{a:?}");
+        assert!(after(&a, "--remount-ro").contains(&l.as_str()), "{a:?}");
+    }
+    if let Some(h) = with(Launcher::Systemd) {
+        let (_, a) = h.args(&j).unwrap();
+        assert!(
+            after(&a, "-p").contains(&format!("TemporaryFileSystem={l}:ro").as_str()),
+            "{a:?}"
+        );
+    }
+    if let Some(h) = bwrap() {
+        let o = h.run(&j).unwrap();
+        assert!(
+            o.stdout.contains("MINE") && o.stdout.contains("END") && !o.stdout.contains("DECOY"),
+            "{o:?}"
+        );
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 /// `Bwrap` if it really runs here (it needs unprivileged user namespaces).
@@ -1052,6 +1389,7 @@ fn service(d: &Path, command: &str) -> ServiceRun {
             sockets: false,
             login: true,
             holds: vec![],
+            views: vec![],
         },
         writable: vec![c(state), c(d.join("out"))],
         cpu_percent: 50,

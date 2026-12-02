@@ -324,7 +324,9 @@ pub fn exec_result(out: &JailOutput, secs: Option<u64>) -> Value {
     if out.truncated {
         output.push_str("\n[output truncated: only the tail is shown]");
     }
-    if out.stopped {
+    if out.wall_changed {
+        output.push_str(crate::jobs::WALL_STOP);
+    } else if out.stopped {
         output.push_str("\n[stopped: the person stopped it or the session ended]");
     }
     json!({

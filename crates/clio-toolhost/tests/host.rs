@@ -746,16 +746,21 @@ fn a_listed_action_does_not_run_and_waits_and_the_task_goes_on() {
     );
 
     if exec_ok(&e) {
-        std::fs::create_dir(e.home.join("proyecto")).unwrap();
-        let r = call(&e, "s", "exec", json!({"command": "rm -rf ~/proyecto"}));
+        std::fs::create_dir_all(e.home.join("work/proyecto")).unwrap();
+        let r = call(
+            &e,
+            "s",
+            "exec",
+            json!({"command": "rm -rf ~/work/proyecto"}),
+        );
         let id = aside_id(&r, "delete");
-        assert!(e.home.join("proyecto").exists());
+        assert!(e.home.join("work/proyecto").exists());
         let x = call(&e, "s", "exec", json!({"command": "echo sigo"}));
         assert!(x.ok && x.content.contains("sigo"), "{x:?}");
         // Approved: it runs once, in its own session's host.
         let fresh = ToolHost::new(cfg(&e.r)).unwrap();
         let done = fresh.approve(&id, now()).unwrap();
-        assert!(!e.home.join("proyecto").exists());
+        assert!(!e.home.join("work/proyecto").exists());
         assert!(
             matches!(
                 done.state,
@@ -769,7 +774,7 @@ fn a_listed_action_does_not_run_and_waits_and_the_task_goes_on() {
         let lines = actions(&e);
         let n = lines.len();
         assert!(lines[n - 2]["outcome"] == "run" && lines[n - 1]["outcome"] == "done");
-        assert_eq!(lines[n - 1]["what"], "rm -rf ~/proyecto");
+        assert_eq!(lines[n - 1]["what"], "rm -rf ~/work/proyecto");
     }
 }
 

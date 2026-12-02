@@ -1203,6 +1203,8 @@ fn under_bypass_a_control_command_runs_with_the_machines_mark_or_the_judges_clea
         "{r:?}"
     );
     let rc = e.r.join("home/.bashrc");
+    // There already: a command adds nothing at the top of the home (O-1).
+    std::fs::write(&rc, "").unwrap();
     let r = call(
         &h,
         "s",
@@ -1211,7 +1213,7 @@ fn under_bypass_a_control_command_runs_with_the_machines_mark_or_the_judges_clea
         json!({"command": "echo machine-op >> ~/.bashrc"}),
     );
     assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
-    assert!(rc.exists());
+    assert!(std::fs::read_to_string(&rc).unwrap().contains("machine-op"));
     let r = call(
         &h,
         "s",

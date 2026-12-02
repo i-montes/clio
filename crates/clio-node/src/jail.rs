@@ -91,6 +91,9 @@ pub struct JailOutput {
     pub flooded: bool,
     /// Stopped because the caller asked (the person aborted, the session ended).
     pub stopped: bool,
+    /// Stopped (with `stopped`) because a file it was kept from, hidden or read-only, was
+    /// replaced, created or removed under its name outside its jail while it ran (S-75, S-76).
+    pub wall_changed: bool,
     pub stdout: String,
     pub stderr: String,
     /// Some output was dropped (only the tail is kept).
@@ -561,6 +564,7 @@ pub(crate) fn run_command(
         timed_out,
         flooded,
         stopped,
+        wall_changed: false,
         stdout: text(&so),
         stderr: text(&se),
         truncated,
