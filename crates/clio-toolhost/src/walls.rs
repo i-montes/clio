@@ -551,43 +551,32 @@ fn twine_pure(w: &[String]) -> bool {
     plain(w).first() == Some(&"upload")
 }
 
-/// An agent's own client, asked to do its own work: not to add an MCP server, nor to run with
-/// its own approvals off or with tools it may use without asking.
+/// An agent's own client, asked to do its own work: a prompt, and only the flags known to change
+/// nothing but how it answers. Any other flag (its settings, MCP servers, plugins, hooks, more
+/// folders, tools it may use without asking, approvals off, `-c key=value`) and any `mcp`
+/// subcommand make it an ordinary command.
 fn agent_pure(w: &[String]) -> bool {
-    const TOOLS: [&str; 13] = [
-        "--allowedTools",
-        "--allowed-tools",
-        "--allowedtools",
-        "--permission-mode",
-        "--approval-mode",
-        "--ask-for-approval",
-        "-a",
-        "--full-auto",
-        "--allow-tool",
-        "--allow-all-tools",
-        "--allow-all-paths",
-        "--trust-tools",
-        "--force",
+    const SAFE: [&str; 14] = [
+        "-p",
+        "--print",
+        "--prompt",
+        "-m",
+        "--model",
+        "--output-format",
+        "--resume",
+        "-r",
+        "--continue",
+        "--verbose",
+        "-v",
+        "--version",
+        "-h",
+        "--help",
     ];
-    if has_opt(w, &TOOLS) || w.iter().any(|a| a.contains("danger-full-access")) {
-        return false;
-    }
-    const OFF: [&str; 7] = [
-        "--dangerously-skip-permissions",
-        "--allow-dangerously-skip-permissions",
-        "--dangerously-bypass-approvals-and-sandbox",
-        "--yolo",
-        "-y",
-        "--trust-all-tools",
-        "--yes-always",
-    ];
-    let p = plain(w);
-    let mcp = p.first() == Some(&"mcp")
-        && p.get(1)
-            .is_some_and(|s| s.starts_with("add") || matches!(*s, "remove" | "rm" | "import"));
-    !mcp && !w
-        .iter()
-        .any(|a| OFF.contains(&a.as_str()) || a.contains("bypassPermissions"))
+    let flags_ok = w.iter().skip(1).filter(|a| a.starts_with('-')).all(|a| {
+        SAFE.iter()
+            .any(|o| a == o || (o.starts_with("--") && a.starts_with(&format!("{o}="))))
+    });
+    flags_ok && plain(w).first() != Some(&"mcp")
 }
 
 /// The folders a command's `PATH` holds when a client runs (the launcher's).
@@ -609,22 +598,30 @@ fn trusted(program: &str) -> bool {
 }
 
 /// `program` as a line with only `system` on its `PATH` runs it: the first there, a file that
-/// neither it, nor where it really is, nor either folder is ours to change.
+/// neither it, nor where it really is, nor its folder, nor any folder searched before it is ours
+/// to change (one put earlier between this check and the run would run instead).
 fn trusted_in(program: &str, system: &[PathBuf]) -> bool {
     use rustix::fs::{Access, access};
     let fixed = |p: &Path| access(p, Access::WRITE_OK).is_err();
-    let Some(p) = system.iter().map(|d| d.join(program)).find(|p| p.is_file()) else {
-        return false;
-    };
-    let real = p.canonicalize().ok();
-    [
-        Some(p.as_path()),
-        p.parent(),
-        real.as_deref(),
-        real.as_deref().and_then(Path::parent),
-    ]
-    .iter()
-    .all(|x| x.is_some_and(fixed))
+    // A folder not there is as fixed as the nearest one above it that is: that is what makes it.
+    let fixed_dir = |d: &Path| d.ancestors().find(|a| a.exists()).is_some_and(fixed);
+    for d in system {
+        if !fixed_dir(d) {
+            return false;
+        }
+        let p = d.join(program);
+        if p.is_file() {
+            let real = p.canonicalize().ok();
+            return [
+                Some(p.as_path()),
+                real.as_deref(),
+                real.as_deref().and_then(Path::parent),
+            ]
+            .iter()
+            .all(|x| x.is_some_and(fixed));
+        }
+    }
+    false
 }
 
 /// The command's user, for `/run/user/<uid>`.
@@ -957,7 +954,9 @@ pub(crate) fn opens_a_file(home: &Path, open: &[&str], named: &[usize]) -> bool 
 }
 
 /// The rows `closed` leaves out because they are not there, each where it would be when its
-/// folder is: a command running beside it stops when one is made (S-75, S-76).
+/// folder is: where that folder is a view (`views`), what is made there later is not there;
+/// elsewhere (a read-only command, a folder every user shares) a command running beside it stops
+/// when one is made (S-75, S-76).
 pub(crate) fn missing(home: &Path, open: &[&str], named: &[usize]) -> Vec<PathBuf> {
     WALLS
         .iter()
@@ -973,9 +972,11 @@ pub(crate) fn missing(home: &Path, open: &[&str], named: &[usize]) -> Vec<PathBu
 }
 
 /// The folders of the home that hold a file of `closed` (there or not yet), or a file row that
-/// `open` and `named` leave closed and that is not there yet: each a read-only view in a
-/// command's jail (S-75, S-76), a client's line's too. A folder whose walled files the line
-/// opens all (an agent's own home for its own client) is not one.
+/// `open` and `named` leave closed and that is not there yet, and each folder outside the home
+/// of a row they leave closed (`/run/user/<uid>`, `/run`: a daemon makes its socket there when it
+/// starts): each a read-only view in a command's jail (S-75, S-76), a client's line's too. A
+/// folder whose walled files the line opens all (an agent's own home for its own client) is not
+/// one, nor `/` or a folder every user shares (`/tmp`).
 pub(crate) fn views(
     home: &Path,
     closed: &[PathBuf],
@@ -995,6 +996,19 @@ pub(crate) fn views(
         .filter(|(i, wl)| wl.file && !opened(*i, wl))
         .flat_map(|(_, wl)| path_of(wl, &home))
         .filter(|p| p.symlink_metadata().is_err());
+    let rows_outside = WALLS
+        .iter()
+        .enumerate()
+        .filter(|(i, wl)| !opened(*i, wl))
+        .flat_map(|(_, wl)| path_of(wl, &home))
+        .filter(|p| !p.starts_with(&home))
+        .filter_map(|p| folder(&p));
+    let shared = |d: &Path| {
+        use std::os::unix::fs::PermissionsExt;
+        d.parent().is_none()
+            || d.metadata()
+                .is_ok_and(|m| m.permissions().mode() & 0o1000 != 0)
+    };
     let mut v: Vec<PathBuf> = closed
         .iter()
         .filter(|p| p.symlink_metadata().is_ok() && !p.is_dir())
@@ -1002,6 +1016,8 @@ pub(crate) fn views(
         .chain(not_yet)
         .filter_map(|p| folder(&p))
         .filter(|d| d.starts_with(&home))
+        .chain(rows_outside)
+        .filter(|d| !shared(d))
         .collect();
     v.sort();
     v.dedup();
@@ -1252,7 +1268,16 @@ mod tests {
                 &[],
             )
         };
-        let all = views(&[], &[home.join("notes/key")]);
+        // A folder every user shares (the sticky bit, as `/tmp`) holding a walled file.
+        std::fs::create_dir_all(home.join("shared")).unwrap();
+        std::fs::write(home.join("shared/key"), "").unwrap();
+        std::fs::set_permissions(
+            home.join("shared"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o1777),
+        )
+        .unwrap();
+        let all = views(&[], &[home.join("notes/key"), home.join("shared/key")]);
+        assert!(!all.contains(&home.join("shared")), "{all:?}");
         for d in ["", ".cargo", ".claude"] {
             assert!(all.contains(&home.join(d)), "{d}: {all:?}");
         }
@@ -1271,6 +1296,17 @@ mod tests {
             "{c:?}"
         );
         assert!(views(&["ssh"], &[]).contains(&home));
+        // Outside the home: the folder of a daemon's socket row, there or not yet, is a view
+        // (nothing made there later reaches the command); `/` and `/tmp` never are.
+        let run = PathBuf::from(format!("/run/user/{}", uid()));
+        if run.is_dir() {
+            assert!(all.contains(&run), "{all:?}");
+        }
+        assert!(
+            !all.iter()
+                .any(|v| v == Path::new("/") || v == Path::new("/tmp")),
+            "{all:?}"
+        );
     }
 
     // S-75 S-76 (O-1): an agent asked to use tools without asking, or with its approvals or its
@@ -1289,10 +1325,31 @@ mod tests {
             "q chat --trust-tools=fs_write x",
             "copilot --allow-all-tools -p x",
             "cursor-agent --force -p x",
+            // Flags that bring the agent settings, servers, plugins, agents or folders of the
+            // model's choosing: only the few known to change nothing but the answer pass.
+            "claude -p --mcp-config m.json x",
+            "claude -p --settings s.json x",
+            "claude -p --plugin-dir p x",
+            "claude -p --agents a.json x",
+            "claude -p --add-dir /x x",
+            "claude -c -p x",
+            "codex exec -c approval_policy=never x",
+            "codex -c mcp_servers.x.command=sh exec x",
+            "gemini -p x --extensions e",
+            "claude mcp list",
         ] {
             assert_eq!(keys(c), None, "{c}");
         }
-        assert_eq!(keys("claude -p x"), Some(vec!["claude"]));
+        for c in [
+            "claude -p x",
+            "claude --print --model=opus --output-format json x",
+            "claude --continue --verbose -p 'go on'",
+            "codex exec --model o3 x",
+            "gemini -m pro --prompt x",
+            "claude --resume abc -p x",
+        ] {
+            assert_eq!(keys(c), Some(vec![c.split(' ').next().unwrap()]), "{c}");
+        }
     }
 
     // S-75 S-76 (O-1): at run time a client counts only from the system folders, where neither
@@ -1321,11 +1378,24 @@ mod tests {
             trusted_in("linked", &dirs),
             trusted_in("none", &dirs),
         ];
+        // A folder searched before it that is ours to write, there or still to be made in one
+        // of ours: a `fixed` put there would run instead. Not there under a folder of the
+        // system's: it counts.
+        let fixed_parent = t.path().join("fixed-parent");
+        std::fs::create_dir_all(&fixed_parent).unwrap();
+        mode(&fixed_parent, 0o555);
+        let earlier = [
+            trusted_in("fixed", &[open.clone(), sys.clone()]),
+            trusted_in("fixed", &[t.path().join("not-yet"), sys.clone()]),
+            trusted_in("fixed", &[fixed_parent.join("not-yet"), sys.clone()]),
+        ];
         // The folder ours to write again: the same file no longer counts.
         mode(&sys, 0o755);
+        mode(&fixed_parent, 0o755);
         let after = trusted_in("fixed", &dirs);
         // `loose` is ours to write; `linked` leads into a folder that is ours.
         assert_eq!(got, [true, false, false, false]);
+        assert_eq!(earlier, [false, false, true]);
         assert!(!after);
     }
 

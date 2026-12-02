@@ -1097,8 +1097,10 @@ impl HostJail {
     ) -> Result<JailOutput, String> {
         // Set before the jail is built, from here, outside it: what its command does cannot
         // reach it. A read-only job's shown files are read-only anyway; a service hides folders.
-        // A walled file in a view does not change under the job: only the others are watched
-        // (outside the home, or in a folder a line that is nothing but their client keeps).
+        // A walled file in a view does not change under the job, and nothing made in a view
+        // later is there: only walls outside the views are watched (a file a link leads to
+        // outside the home, a socket in a folder every user shares, there or not yet). A
+        // read-only job has no views: all its walls are watched.
         let views: Vec<PathBuf> = job
             .views
             .iter()

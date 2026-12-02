@@ -775,6 +775,39 @@ fn bwrap_for_real_a_view_keeps_its_entries_and_changes_from_outside_do_not_reach
     assert!(!v.join("new1").exists() && !v.join("d2").exists() && !v.join("file2").exists());
 }
 
+// S-75 (O-1): a mask in a view whose path is gone by the time the jail is made (a daemon's
+// folder or socket removed meanwhile) leaves nothing on the disk: its mount point is made in the
+// view, never where the person's folder or socket was.
+#[test]
+fn bwrap_for_real_a_mask_in_a_view_gone_at_start_leaves_nothing_on_the_disk() {
+    let Some(h) = bwrap() else { return };
+    let d = TempDir::new().unwrap();
+    let v = d.path().canonicalize().unwrap().join("run");
+    std::fs::create_dir_all(v.join("podman")).unwrap();
+    std::fs::write(v.join("bus"), "DECOY-bus").unwrap();
+    std::fs::write(v.join("file"), "MINE\n").unwrap();
+    let mut j = job(&v, "ls -A; echo END");
+    j.masks = vec![v.join("podman"), v.join("bus")];
+    j.views = vec![v.clone()];
+    let (program, args) = h.args(&j).unwrap();
+    std::fs::remove_dir(v.join("podman")).unwrap();
+    std::fs::remove_file(v.join("bus")).unwrap();
+    let o = std::process::Command::new(program)
+        .args(&args)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        o.status.success() && out.contains("file") && out.contains("END"),
+        "{o:?}"
+    );
+    assert!(
+        v.join("podman").symlink_metadata().is_err() && v.join("bus").symlink_metadata().is_err(),
+        "a mask was made on the disk: {:?}",
+        std::fs::read_dir(&v).unwrap().collect::<Vec<_>>()
+    );
+}
+
 /// `Bwrap` if it really runs here (it needs unprivileged user namespaces).
 fn bwrap() -> Option<HostJail> {
     let h = with(Launcher::Bwrap)?;

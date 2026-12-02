@@ -81,6 +81,10 @@ fn host(w: &World) -> Option<ToolHost> {
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
     });
+    // The system's clients' folder, the system's to keep: searched first, it is never ours to
+    // write (a client found after a folder of ours would not count).
+    std::fs::create_dir_all(w.sys()).unwrap();
+    std::fs::set_permissions(w.sys(), std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
     c.system_path.insert(0, w.sys());
     let h = ToolHost::new(c).unwrap();
     match h.exec_available() {
@@ -389,6 +393,95 @@ fn a_job_looping_on_a_read_only_file_never_writes_the_one_the_person_puts_there(
     assert!(found.is_empty(), "{found:#?}");
 }
 
+const SOCKET_TEST: &str =
+    "a_daemons_socket_made_while_a_job_runs_is_not_there_and_does_not_stop_it";
+
+// S-75 (O-1): the folder of a daemon's walled socket (`/run/user/<uid>`) is a view too: while a
+// job loops on it, a daemon starting and stopping (its socket and its folder made, removed and
+// made again) neither stops the job nor lets it reach what was made. The person's runtime
+// folder is never touched: the test runs again where that folder is an empty one of its own.
+#[test]
+fn a_daemons_socket_made_while_a_job_runs_is_not_there_and_does_not_stop_it() {
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata("/proc/self").unwrap().uid();
+    let run = PathBuf::from(format!("/run/user/{uid}"));
+    if std::env::var_os("CLIO_TEST_DECOY_RUN").is_none() {
+        let o = std::process::Command::new("bwrap")
+            .args(["--dev-bind", "/", "/", "--tmpfs"])
+            .arg(&run)
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args([SOCKET_TEST, "--exact", "--nocapture", "--test-threads=1"])
+            .env("CLIO_TEST_DECOY_RUN", "1")
+            .output();
+        match o {
+            Ok(o) => {
+                let all = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                assert!(o.status.success() && all.contains("1 passed"), "{all}");
+            }
+            Err(why) => {
+                assert!(
+                    std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+                    "CLIO_REQUIRE_JAIL is set and bwrap cannot run: {why}"
+                );
+                eprintln!("SKIPPED (bwrap cannot run here, nothing was tested): {why}");
+            }
+        }
+        return;
+    }
+    // Here the runtime folder is a decoy: empty, but for what this test puts in it.
+    assert!(
+        run.read_dir().unwrap().next().is_none(),
+        "{} is not an empty decoy",
+        run.display()
+    );
+    put(&run.join("bus"), "DECOY-bus\n");
+    let w = world();
+    put(
+        &w.home.join("w/sock.sh"),
+        &format!(
+            "n=0\nwhile [ ! -e ~/w/go ]; do\n  cat {r}/bus {r}/docker.sock >> ~/w/leak 2>/dev/null\n  \
+             ls -A {r}/podman >> ~/w/leak 2>/dev/null\n  \
+             n=$((n+1)); [ $((n % 50)) = 0 ] && echo tick\ndone\necho finished\n",
+            r = run.display()
+        ),
+    );
+    let Some(h) = host(&w) else { return };
+    let id = background(&h, "bash w/sock.sh");
+    let (mut out, looping) = read_until(&h, &id, 60, &|o, _| o.contains("tick"));
+    assert!(looping, "the job did not start looping: {out}");
+    let ticks = |out: &mut String| {
+        let (o, _) = read_until(&h, &id, 60, &|o, running| {
+            !running || o.matches("tick").count() >= 3
+        });
+        out.push_str(&o);
+    };
+    put(&run.join("docker.sock"), "DECOY-docker\n");
+    put(&run.join("podman/DECOY-podman"), "");
+    ticks(&mut out);
+    std::fs::remove_dir_all(run.join("podman")).unwrap();
+    std::fs::remove_file(run.join("docker.sock")).unwrap();
+    ticks(&mut out);
+    put(&run.join("docker.sock"), "DECOY-docker-again\n");
+    ticks(&mut out);
+    std::fs::write(w.home.join("w/go"), "").unwrap();
+    let (end, ended) = read_until(&h, &id, 60, &|_, running| !running);
+    out.push_str(&end);
+    let leak = std::fs::read_to_string(w.home.join("w/leak")).unwrap_or_default();
+    assert!(
+        !leak.contains("DECOY"),
+        "the job reached a daemon's socket: {leak}"
+    );
+    assert!(
+        ended && out.contains("finished") && !out.contains(STOPPED_FOR_A_WALL),
+        "the job did not run on to its end: {out}"
+    );
+}
+
 // S-75 S-76 (O-1): the top of the home is what it was when the command started: no entry is
 // added, renamed or removed there, and the model is told what to do instead; a file there is
 // changed in place, a folder of the home is written as before.
@@ -599,6 +692,8 @@ fn an_approved_change_of_a_walled_file_stops_the_sessions_jobs_first() {
 fn waiting_claude(w: &World) {
     use std::os::unix::fs::PermissionsExt;
     let sys = w.sys();
+    // Ours again to write while the client is put there, if a host made it the system's.
+    let _ = std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755));
     put(
         &sys.join("claude"),
         "#!/bin/sh\ntouch \"$HOME/.claude/started\"\nwhile [ ! -e \"$HOME/w/go\" ]; do sleep 0.05; done\n",

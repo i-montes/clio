@@ -150,7 +150,12 @@ fn host_with(w: &World, tweak: impl FnOnce(&mut Config)) -> ToolHost {
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
     });
-    c.system_path.insert(0, w.r.join("sys"));
+    // The system's clients' folder, the system's to keep: searched first, it is never ours to
+    // write (a client found after a folder of ours would not count).
+    let sys = w.r.join("sys");
+    std::fs::create_dir_all(&sys).unwrap();
+    std::fs::set_permissions(&sys, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+    c.system_path.insert(0, sys);
     tweak(&mut c);
     ToolHost::new(c).unwrap()
 }
@@ -431,12 +436,15 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
             .unwrap()
             .contains("\"y\"")
     );
-    // ...but not asked to add an MCP server, to run with its approvals off, or to use tools
-    // without asking (O-1): it runs with its home closed.
+    // ...but not with any flag beyond the few that change only its answer (O-1): approvals off,
+    // tools it may use without asking, settings, MCP servers or folders of the model's choosing.
+    // It runs with its home closed.
     std::fs::write(w.home.join(".claude/settings.json"), "{}\n").unwrap();
     for c in [
         "claude --dangerously-skip-permissions -p x",
         "claude -p --allowedTools Bash x",
+        "claude -p --settings s.json x",
+        "claude -p --mcp-config m.json x",
     ] {
         let r = exec(&h, c);
         assert!(!r.content.contains("DECOY-claude-token"), "{c}: {r:?}");
