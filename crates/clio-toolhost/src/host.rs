@@ -95,6 +95,8 @@ impl ToolHost {
         };
         let keys = line.as_ref().map(|l| l.keys.clone()).unwrap_or_default();
         let (mut hidden, read_only) = crate::walls::closed(&h.cfg.home, &keys, &named);
+        // Not there now: the launcher skips them, and stops the job when one is made.
+        hidden.extend(crate::walls::missing(&h.cfg.home, &keys, &named));
         let launcher = h.jail.as_ref().map(HostJail::launcher);
         hidden.extend(crate::walls::unmapped(launcher, crate::walls::UNMAPPED));
         let cred = line.as_ref().is_some_and(|l| l.cred);
@@ -666,10 +668,12 @@ impl ToolHost {
             let stop = || cancel() || self.stopping.load(std::sync::atomic::Ordering::SeqCst);
             let command = args.get("command").and_then(Value::as_str).unwrap_or("");
             let walls = self.job_walls(h, command, approved);
-            let stopped = if walls.opens_a_file {
-                self.stop_for_walls(&req.session)?
+            // Held while it runs: no background command of the session starts meanwhile.
+            let (stopped, _line) = if walls.opens_a_file {
+                let (s, l) = self.stop_for_walls(&req.session)?;
+                (s, Some(l))
             } else {
-                String::new()
+                (String::new(), None)
             };
             let job = HostJob {
                 command: format!("{}{command}", walls.prefix),
@@ -685,7 +689,9 @@ impl ToolHost {
                 login: walls.login,
                 holds: walls.holds,
             };
-            let out = jail.run_until(&job, &stop)?;
+            let out = jail
+                .run_until(&job, &stop)
+                .map_err(|e| format!("{e}{stopped}"))?;
             let mut result = ops::exec_result(&out, secs);
             // A failure a closed wall likely caused: one fixed line on what to do (S-75).
             if !out.success()
@@ -704,6 +710,15 @@ impl ToolHost {
             return Ok(result);
         }
         let real = real.ok_or("a file tool needs a path")?;
+        // A walled file of the home, changed with the person's yes: as a line that opens it.
+        let (stopped, _line) = if matches!(tool, "fs_write" | "fs_mkdir")
+            && crate::walls::names_a_file(&h.cfg.home, real)
+        {
+            let (s, l) = self.stop_for_walls(&req.session)?;
+            (s, Some(l))
+        } else {
+            (String::new(), None)
+        };
         if matches!(tool, "fs_write" | "fs_mkdir") {
             let content = args.get("content").and_then(Value::as_str);
             record_change(&self.run_dir, real, content.map(str::as_bytes)).map_err(|e| {
@@ -734,10 +749,15 @@ impl ToolHost {
             tool: tool.into(),
             args: Value::Object(args),
         };
-        self.executor
+        let mut result = self
+            .executor
             .execute(&action, &Approved(action.hash()))
             .map(|o| o.result)
-            .map_err(|e| e.to_string())
+            .map_err(|e| format!("{e}{stopped}"))?;
+        if let (false, Some(o)) = (stopped.is_empty(), result.as_object_mut()) {
+            o.insert("note".into(), Value::from(stopped.trim_start()));
+        }
+        Ok(result)
     }
 }
 

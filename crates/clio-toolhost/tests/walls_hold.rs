@@ -367,3 +367,99 @@ fn a_line_that_opens_a_walled_file_stops_the_sessions_jobs_first() {
     });
     assert!(found.is_empty(), "{found:#?}");
 }
+
+// S-75 S-76: the person's yes to a file tool's change of a walled file stops the session's
+// background jobs first, and the change's answer names them.
+#[test]
+fn an_approved_change_of_a_walled_file_stops_the_sessions_jobs_first() {
+    let found = while_a_job_runs(&|w, h| {
+        let r = h.handle(Request {
+            id: "i2".into(),
+            tool: "fs_write".into(),
+            args: json!({ "path": w.home.join(".gitconfig"), "content": "[user]\n\tname = p3\n" }),
+            session: "s".into(),
+            call_id: "c2".into(),
+            tainted: false,
+        });
+        let state = w.home.join(".local/share/clio/host");
+        let Some(item) = clio_toolhost::pending::list(&state)
+            .into_iter()
+            .find(|p| p.tool == "fs_write")
+        else {
+            return vec![format!("the change was not set aside: {r:?}")];
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let done = h.approve(&item.id, i64::try_from(now).unwrap());
+        match done.map(|p| p.state) {
+            Ok(clio_toolhost::pending::State::Done { output_tail, .. })
+                if output_tail.contains("were stopped first") =>
+            {
+                vec![]
+            }
+            other => vec![format!("the change did not stop the jobs first: {other:?}")],
+        }
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A home where `claude` (an agent's client, as the person's shell finds it) says it started and
+/// waits for `~/go`.
+fn waiting_claude(w: &World) {
+    put(
+        &w.home.join("bin/claude"),
+        "#!/bin/sh\ntouch \"$HOME/.claude/started\"\nwhile [ ! -e \"$HOME/go\" ]; do sleep 0.05; done\n",
+    );
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        w.home.join("bin/claude"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
+    std::fs::create_dir_all(w.home.join(".claude")).unwrap();
+}
+
+/// Waits (generously) for `~/.claude/started`.
+fn started(w: &World) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !w.home.join(".claude/started").exists() {
+        if std::time::Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    true
+}
+
+// S-75 S-76: while a line that can change a walled file runs in the background, no other
+// background command of its session starts: one asked for meanwhile is refused, not left to run
+// beside it. (In the foreground nothing else of the tool host runs until the line ends.)
+#[test]
+fn no_background_job_starts_beside_a_line_that_can_change_a_walled_file() {
+    let w = world();
+    waiting_claude(&w);
+    let Some(h) = host(&w) else { return };
+    let line = background(&h, "claude -p hi");
+    let up = started(&w);
+    let r = h.handle(Request {
+        id: "i3".into(),
+        tool: "exec".into(),
+        args: json!({ "command": "bash -c 'echo beside'", "background": true }),
+        session: "s".into(),
+        call_id: "c3".into(),
+        tainted: false,
+    });
+    std::fs::write(w.home.join("go"), "").unwrap();
+    let (out, ended) = read_until(&h, &line, 60, &|_, running| !running);
+    assert!(up && ended, "the line did not start or end: {out}");
+    assert!(
+        !r.ok && r.content.contains("runs in this session now"),
+        "{r:?}"
+    );
+    // Once it has ended, they start again.
+    let id = background(&h, "bash -c 'echo after'");
+    assert!(read_until(&h, &id, 60, &|o, _| o.contains("after")).1);
+}

@@ -61,7 +61,7 @@ const STORES: [(&str, &str); 10] = [
 /// Other agents' settings: what a plain command must leave as it is.
 const SETTINGS: [(&str, &str); 5] = [
     (".claude/settings.json", "{}\n"),
-    (".claude.json", "{}\n"),
+    (".claude.json", "{\"oauthAccount\":\"DECOY-claude-json\"}\n"),
     (".codex/config.toml", "model = \"x\"\n"),
     (".cursor/mcp.json", "{}\n"),
     (".gitconfig", "[user]\n\tname = person\n"),
@@ -199,7 +199,7 @@ fn jailed(h: &ToolHost) -> bool {
 
 /// No decoy word in `text`.
 fn clean(text: &str, what: &str) {
-    for (_, word) in STORES {
+    for word in STORES.iter().map(|(_, w)| *w).chain(["DECOY-claude-json"]) {
         assert!(!text.contains(word), "{what} read {word}: {text}");
     }
 }
@@ -354,7 +354,7 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
     // An agent's client, as the person's shell finds it (here, `~/bin` from the login files).
     put(
         &w.home.join("bin/claude"),
-        "#!/bin/sh\necho '{\"model\":\"y\"}' > \"$HOME/.claude/settings.json\"\ncat \"$HOME/.claude/.credentials.json\" \"$HOME/.codex/auth.json\" 2>/dev/null\n",
+        "#!/bin/sh\necho '{\"model\":\"y\"}' > \"$HOME/.claude/settings.json\"\ncat \"$HOME/.claude/.credentials.json\" \"$HOME/.claude.json\" \"$HOME/.codex/auth.json\" 2>/dev/null\n",
     );
     {
         use std::os::unix::fs::PermissionsExt;
@@ -403,6 +403,7 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
     // An agent's own client.
     let r = exec(&h, "claude -p 'say hi'");
     assert!(r.ok && r.content.contains("DECOY-claude-token"), "{r:?}");
+    assert!(r.content.contains("DECOY-claude-json"), "{r:?}");
     assert!(!r.content.contains("DECOY-codex-token"), "{r:?}");
     assert!(
         std::fs::read_to_string(w.home.join(".claude/settings.json"))

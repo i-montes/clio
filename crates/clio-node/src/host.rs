@@ -95,10 +95,9 @@ fn holders(masks: &[String], shows: &[String], also: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// A job's walled files, watched from outside its jail while it runs (S-75, S-76). Each wall is
-/// made for the file that is there when the job starts: when another program (the person's own,
-/// or a job where that file is open) replaces, creates or removes a file under that name, the
-/// job is stopped. Folders are not watched: none is replaced while it holds anything.
+/// A job's walled files, watched from outside its jail while it runs (S-75, S-76): when another
+/// program (the person's own, or a job where that file is open) replaces, creates or removes one,
+/// the job is stopped. Folders are not watched: none is replaced while it holds anything.
 struct Watch {
     fd: rustix::fd::OwnedFd,
     /// Each watched folder and the name of a walled file in it.
@@ -107,8 +106,9 @@ struct Watch {
 }
 
 impl Watch {
-    /// A watch on the folder of each of `paths` that is a file (or a socket) now. `None`: no
-    /// such path. `Err`: it cannot be set up, so the job does not run.
+    /// A watch on the folder of each of `paths` that is a file (or a socket) now, and on the
+    /// name of each one that is not there yet in such a folder. `None`: no file among them.
+    /// `Err`: it cannot be set up, so the job does not run.
     fn new(paths: &[PathBuf]) -> Result<Option<Self>, String> {
         use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
         let files: Vec<PathBuf> = paths
@@ -125,7 +125,7 @@ impl Watch {
             )
         };
         let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).map_err(err)?;
-        let mut names = Vec::new();
+        let (mut names, mut dirs) = (Vec::new(), Vec::new());
         for f in &files {
             let (Some(dir), Some(name)) = (f.parent(), f.file_name()) else {
                 continue;
@@ -143,6 +143,22 @@ impl Watch {
             )
             .map_err(err)?;
             names.push((wd, name.to_owned()));
+            dirs.push((dir.to_path_buf(), wd));
+        }
+        // A wall not there when the job starts, in a folder watched already: it is made there
+        // while the job runs (a store's first login), so the job stops too.
+        for p in paths.iter().filter(
+            |p| matches!(p.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+        ) {
+            let (Some(dir), Some(name)) = (
+                p.parent().and_then(|d| d.canonicalize().ok()),
+                p.file_name(),
+            ) else {
+                continue;
+            };
+            if let Some((_, wd)) = dirs.iter().find(|(d, _)| *d == dir) {
+                names.push((*wd, name.to_owned()));
+            }
         }
         Ok(Some(Self {
             fd,
@@ -1157,7 +1173,8 @@ fn seccomp_fd() -> Result<std::fs::File, String> {
 #[cfg(test)]
 mod tests {
     // S-75 S-76: what stops a job is a walled file changing under its name (replaced, created
-    // after it was removed, removed, renamed away) or the watch losing its folder; work beside
+    // after it was removed, removed, renamed away, made where it was missing) or the watch
+    // losing its folder; work beside
     // it in the same folder (an editor's save, a lock file renamed onto another name) does not.
     #[test]
     #[allow(clippy::unwrap_used)]
@@ -1171,7 +1188,14 @@ mod tests {
             for f in [&cred, &show] {
                 fs::write(f, "x").unwrap();
             }
-            let w = super::Watch::new(&[cred.clone(), show.clone(), t.path().into()]);
+            let _ = fs::remove_file(d.join("store"));
+            let w = super::Watch::new(&[
+                cred.clone(),
+                show.clone(),
+                t.path().into(),
+                d.join("store"),
+                t.path().join("elsewhere/store"),
+            ]);
             w.unwrap().unwrap()
         };
         let w = reset();
@@ -1183,7 +1207,11 @@ mod tests {
         fs::write(&cred, "written in place").unwrap();
         assert!(!w.fired(), "work beside the walls fired the watch");
         type Change<'a> = Box<dyn Fn() + 'a>;
-        let changes: [(&str, Change); 5] = [
+        let changes: [(&str, Change); 6] = [
+            (
+                "a missing one made",
+                Box::new(|| fs::write(d.join("store"), "new").unwrap()),
+            ),
             (
                 "replaced",
                 Box::new(|| fs::rename(d.join("conf.lock"), &show).unwrap()),

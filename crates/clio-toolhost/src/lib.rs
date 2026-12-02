@@ -1339,7 +1339,13 @@ impl ToolHost {
             "fs_list" => (true, String::new(), result.clone(), true),
             "fs_glob" => (true, String::new(), result.clone(), true),
             "fs_stat" => (true, String::new(), result.clone(), false),
-            "fs_write" | "fs_mkdir" => (true, String::new(), Value::Null, false),
+            // What it says is Clio's own (the background commands it stopped first), not outside text.
+            "fs_write" | "fs_mkdir" => (
+                true,
+                result["note"].as_str().unwrap_or("").to_owned(),
+                Value::Null,
+                false,
+            ),
             _ => (
                 false,
                 "the tool returned an unexpected result".into(),

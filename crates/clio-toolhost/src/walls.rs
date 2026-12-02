@@ -89,7 +89,9 @@ pub const WALLS: &[Wall] = &[
     // S-76: other agents' homes (S-74's `~/.agents` among them).
     w("~/.agents", ReadOnly, &[]),
     w("~/.claude", ReadOnly, &["claude"]),
-    w("~/.claude.json", ReadOnly, &["claude"]),
+    // Hidden, not read-only: it holds the MCP servers Claude Code starts, and Claude Code saves
+    // it often.
+    w("~/.claude.json", Hidden, &["claude"]),
     w("~/.codex", ReadOnly, &["codex"]),
     w("~/.gemini", ReadOnly, &["gemini"]),
     w("~/.cursor", ReadOnly, &["cursor"]),
@@ -894,6 +896,38 @@ pub(crate) fn opens_a_file(home: &Path, open: &[&str], named: &[usize]) -> bool 
         .any(|rel| !home.join(rel).is_dir())
 }
 
+/// The rows `closed` leaves out because they are not there, each where it would be when its
+/// folder is: a command running beside it stops when one is made (S-75, S-76).
+pub(crate) fn missing(home: &Path, open: &[&str], named: &[usize]) -> Vec<PathBuf> {
+    WALLS
+        .iter()
+        .enumerate()
+        .filter(|(i, wl)| !named.contains(i) && !wl.opens.iter().any(|k| open.contains(k)))
+        .flat_map(|(_, wl)| path_of(wl, home))
+        // Only what is surely not there: a path this user cannot reach is not a mask to skip.
+        .filter(|p| {
+            matches!(p.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                && p.parent().is_some_and(Path::is_dir)
+        })
+        .collect()
+}
+
+/// Whether `real` is a walled file of the home (there or not yet), whose change by a file tool
+/// stops the session's background commands first (S-75, S-76).
+pub(crate) fn names_a_file(home: &Path, real: &Path) -> bool {
+    let rows: Vec<usize> = WALLS
+        .iter()
+        .enumerate()
+        .filter(|(_, wl)| {
+            path_of(wl, home)
+                .iter()
+                .any(|p| p == real || p.canonicalize().ok().as_deref() == Some(real))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    !rows.is_empty() && opens_a_file(home, &[], &rows)
+}
+
 /// The exports a credential client's line runs after: git's repository-controlled programs off
 /// (hooks, fsmonitor, its ssh command, a pager, an editor, gpg, the `ext::` transport), no
 /// password asked through another program, no user site for Python clients.
@@ -1085,6 +1119,20 @@ mod tests {
         assert!(!opens(&["ssh"], &[]) && !opens(&["bus"], &[]) && !opens(&[], &[]));
         let row = |p: &str| WALLS.iter().position(|w| w.path == p).unwrap();
         assert!(opens(&[], &[row("~/.netrc")]) && !opens(&[], &[row("~/.ssh")]));
+        // A file tool's change: a walled file of the home, there or not; nothing else.
+        std::fs::write(t.path().join(".gitconfig"), "").unwrap();
+        for (f, is) in [
+            (".gitconfig", true),
+            (".netrc", true),
+            (".ssh", false),
+            ("notes.txt", false),
+        ] {
+            assert_eq!(names_a_file(t.path(), &t.path().join(f)), is, "{f}");
+        }
+        // A missing row is listed where its folder is, unless its client opens it.
+        let gone = missing(t.path(), &[], &[]);
+        assert!(gone.contains(&t.path().join(".netrc")) && !gone.contains(&t.path().join(".ssh")));
+        assert!(!missing(t.path(), &["git"], &[]).contains(&t.path().join(".netrc")));
     }
 
     #[test]
