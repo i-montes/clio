@@ -60,6 +60,8 @@ fn system_client(w: &World, name: &str, script: &str) {
     let sys = w.r.join("sys");
     std::fs::create_dir_all(&sys).unwrap();
     std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Never through a link to the system's own program (`link_system_clients`).
+    let _ = std::fs::remove_file(sys.join(name));
     std::fs::write(sys.join(name), script).unwrap();
     std::fs::set_permissions(sys.join(name), std::fs::Permissions::from_mode(0o555)).unwrap();
     std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -154,10 +156,32 @@ fn host_with(w: &World, tweak: impl FnOnce(&mut Config)) -> ToolHost {
     // write (a client found after a folder of ours would not count).
     let sys = w.r.join("sys");
     std::fs::create_dir_all(&sys).unwrap();
-    std::fs::set_permissions(&sys, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+    link_system_clients(&sys);
     c.system_path.insert(0, sys);
     tweak(&mut c);
     ToolHost::new(c).unwrap()
+}
+
+/// The system's own `git` and `gh`, linked from the test's system folder (searched first, never
+/// ours to write) when nothing else is there yet: on a machine where a folder searched before
+/// theirs is the user's to write (a CI runner's `/usr/local/bin`), they rightly count as planted
+/// (S-75, I-B), and these tests are about what a client line opens, not about that machine.
+fn link_system_clients(sys: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for n in ["git", "gh"] {
+        let found = clio_toolhost::walls::SYSTEM_PATH.iter().find_map(|d| {
+            Path::new(d)
+                .join(n)
+                .canonicalize()
+                .ok()
+                .filter(|p| p.is_file())
+        });
+        if let (Some(real), Err(_)) = (found, sys.join(n).symlink_metadata()) {
+            std::os::unix::fs::symlink(real, sys.join(n)).unwrap();
+        }
+    }
+    std::fs::set_permissions(sys, std::fs::Permissions::from_mode(0o555)).unwrap();
 }
 
 fn host(w: &World) -> ToolHost {

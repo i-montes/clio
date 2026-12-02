@@ -65,6 +65,28 @@ fn world() -> World {
     World { _t: t, home }
 }
 
+/// The system's own `git` and `gh`, linked from the test's system folder (searched first, never
+/// ours to write) when nothing else is there yet: on a machine where a folder searched before
+/// theirs is the user's to write (a CI runner's `/usr/local/bin`), they rightly count as planted
+/// (S-75, I-B), and these tests are about what a client line opens, not about that machine.
+fn link_system_clients(sys: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for n in ["git", "gh"] {
+        let found = clio_toolhost::walls::SYSTEM_PATH.iter().find_map(|d| {
+            Path::new(d)
+                .join(n)
+                .canonicalize()
+                .ok()
+                .filter(|p| p.is_file())
+        });
+        if let (Some(real), Err(_)) = (found, sys.join(n).symlink_metadata()) {
+            std::os::unix::fs::symlink(real, sys.join(n)).unwrap();
+        }
+    }
+    std::fs::set_permissions(sys, std::fs::Permissions::from_mode(0o555)).unwrap();
+}
+
 fn host(w: &World) -> Option<ToolHost> {
     let data = w.home.join(".local/share/clio");
     let mut c = Config::new(
@@ -84,7 +106,7 @@ fn host(w: &World) -> Option<ToolHost> {
     // The system's clients' folder, the system's to keep: searched first, it is never ours to
     // write (a client found after a folder of ours would not count).
     std::fs::create_dir_all(w.sys()).unwrap();
-    std::fs::set_permissions(w.sys(), std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+    link_system_clients(&w.sys());
     c.system_path.insert(0, w.sys());
     let h = ToolHost::new(c).unwrap();
     match h.exec_available() {
@@ -728,6 +750,8 @@ fn waiting_git(w: &World) {
     let sys = w.sys();
     // Ours again to write while the client is put there, if a host made it the system's.
     let _ = std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755));
+    // Never through a link to the system's own program (`link_system_clients`).
+    let _ = std::fs::remove_file(sys.join("git"));
     put(
         &sys.join("git"),
         "#!/bin/sh\ntouch \"$HOME/w/started\"\nwhile [ ! -e \"$HOME/w/go\" ]; do sleep 0.05; done\n",

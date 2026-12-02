@@ -785,19 +785,21 @@ fn host_bash_obeys_max_seconds_and_a_timeout_that_arrives_limits_nothing() {
         json!({"tool_calls": [{"name": "bash", "arguments": args}]})
     };
     let script = json!([
-        call(json!({"command": "echo si > puede.txt"})),
-        call(json!({"command": "sleep 2; echo vivo > vivo.txt", "timeout": 1})),
+        call(json!({"command": "echo si > w/puede.txt"})),
+        call(json!({"command": "sleep 2; echo vivo > w/vivo.txt", "timeout": 1})),
         call(
-            json!({"command": "sleep 2; echo fondo > fondo.txt", "background": true, "timeout": 1})
+            json!({"command": "sleep 2; echo fondo > w/fondo.txt", "background": true, "timeout": 1})
         ),
         call(
-            json!({"command": "sleep 6; echo tarde > tarde.txt", "max_seconds": 1, "timeout": 600})
+            json!({"command": "sleep 6; echo tarde > w/tarde.txt", "max_seconds": 1, "timeout": 600})
         ),
-        call(json!({"command": "sleep 4; echo medio > medio.txt", "max_seconds": 0.4})),
-        call(json!({"command": "sleep 2; echo cero > cero.txt", "max_seconds": 0})),
+        call(json!({"command": "sleep 4; echo medio > w/medio.txt", "max_seconds": 0.4})),
+        call(json!({"command": "sleep 2; echo cero > w/cero.txt", "max_seconds": 0})),
         {"text": "listo", "usage": [100, 5]},
     ]);
     let w = World::new_with(&script.to_string(), &["--log-body"]);
+    // Its files in a folder of the home: the home's top level is fixed in a command (O-1).
+    std::fs::create_dir_all(w.home().join("w")).unwrap();
     let o = w
         .clio(&["run", "--harness", "pi", "--host", "prueba los límites"])
         .output()
@@ -807,7 +809,7 @@ fn host_bash_obeys_max_seconds_and_a_timeout_that_arrives_limits_nothing() {
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     );
-    let has = |f: &str| w.home().join(f).exists();
+    let has = |f: &str| w.home().join("w").join(f).exists();
     if !has("puede.txt") {
         assert!(
             std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
@@ -862,11 +864,13 @@ fn a_job_that_still_runs_is_checked_again_without_stopping_the_run() {
     };
     let mut script = vec![call(
         "bash",
-        json!({"command": "echo si > puede.txt; sleep 60", "background": true}),
+        json!({"command": "echo si > w/puede.txt; sleep 60", "background": true}),
     )];
     script.extend((0..6).map(|_| call("job_output", json!({"id": "j1"}))));
     script.push(json!({"text": "listo", "usage": [100, 5]}));
     let w = World::new_with(&json!(script).to_string(), &["--log-body"]);
+    // Its file in a folder of the home: the home's top level is fixed in a command (O-1).
+    std::fs::create_dir_all(w.home().join("w")).unwrap();
     let o = w
         .clio(&["run", "--harness", "pi", "--host", "mira el trabajo"])
         .output()
@@ -876,7 +880,7 @@ fn a_job_that_still_runs_is_checked_again_without_stopping_the_run() {
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     );
-    if !w.home().join("puede.txt").exists() {
+    if !w.home().join("w/puede.txt").exists() {
         assert!(
             std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
             "CLIO_REQUIRE_PI=1 and host commands do not run here: {out}"
