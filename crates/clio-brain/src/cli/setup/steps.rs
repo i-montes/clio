@@ -1232,10 +1232,10 @@ impl Run<'_> {
         };
         let home = &self.dirs.home;
         let on = crate::cli::services::timer_on(home, Some(&sc));
-        if self.opts.update {
-            if !on {
-                return Ok(Out::Skip(self.t(M::NoteOff)));
-            }
+        if !on && crate::cli::services::timer_kept_off(&self.dirs) {
+            return Ok(Out::Skip(self.t(M::NoteKeptOff)));
+        }
+        if self.opts.update && on {
             let ok = clio_core::child::command(&sc)
                 .args(["--user", "restart", crate::cli::services::UNITS[1]])
                 .stdin(Stdio::null())
@@ -1253,8 +1253,7 @@ impl Run<'_> {
             return Ok(Out::Done(self.t(M::NoteOn)));
         }
         // No systemd user session (a container, WSL): said, and the unit files just written go.
-        if crate::cli::services::enable_in(home, &self.opts.exe, Some(&sc)).is_err() {
-            let _ = crate::cli::services::disable_in(home, Some(&sc));
+        if crate::cli::services::set_up(&self.dirs, &self.opts.exe, &sc).is_err() {
             return Ok(Out::Warn(self.t(M::NoteTimerLater)));
         }
         Ok(Out::Done(self.t(M::NoteOn)))
