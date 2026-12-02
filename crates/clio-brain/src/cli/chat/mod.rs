@@ -187,6 +187,12 @@ pub trait Session: Send + Sync {
     fn grant(&self, id: &str) -> Result<String, String> {
         Err(format!("{id} is not of this session"))
     }
+    /// Item `id` of this session added on the person's word (S-70): a server of Clio's verified
+    /// list this turn proposed and the person named in their own message of it, approved as
+    /// their yes, once. `None`: not such an item. What the chat says, or why it failed.
+    fn on_word(&self, _id: &str) -> Option<Result<String, String>> {
+        None
+    }
     /// What the permission window or bypass approved in this session that the chat has not said
     /// yet, one quiet note each.
     fn granted_news(&self) -> Vec<String> {

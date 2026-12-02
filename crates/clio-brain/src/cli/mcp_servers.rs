@@ -1422,30 +1422,97 @@ pub fn catalog_lines(d: &Dirs) -> Vec<String> {
     let mut out =
         vec!["Clio's catalog of MCP servers (clio mcp add <name> installs one):".to_owned()];
     for e in clio_toolhost::catalog::catalog().servers {
-        let m = clio_toolhost::catalog::manifest(&e, &root);
-        let have = match m::load_state(&root, &e.name) {
-            Some(s) if s.package == e.package => {
-                format!("installed {}, {}", s.version, state_word(&root, &e.name))
-            }
-            Some(_) => "the name is another server's".into(),
-            None => "not installed".into(),
-        };
         out.push(String::new());
-        out.push(format!("{}  {}: {}", e.name, e.title.en, e.description.en));
-        out.push(format!(
+        out.extend(catalog_line(&e, &root));
+    }
+    out.into_iter().map(|l| sanitize::line(&l)).collect()
+}
+
+/// Catalog server `e`'s lines in `catalog_lines`, and whether it is installed (under `root`).
+fn catalog_line(e: &clio_toolhost::catalog::Entry, root: &Path) -> Vec<String> {
+    let m = clio_toolhost::catalog::manifest(e, root);
+    // Under its name, or a name it had: a machine keeps a server under the name it installed.
+    let mine = std::iter::once(&e.name).chain(&e.was).find_map(|n| {
+        m::current_manifest(root, n)
+            .filter(|c| c.identity() == m.identity())
+            .map(|c| (n, c))
+    });
+    let have = match mine {
+        Some((n, c)) => {
+            let as_ = if *n == e.name {
+                String::new()
+            } else {
+                format!(" as {n}")
+            };
+            let v = if c.version.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", c.version)
+            };
+            format!("installed{as_}{v}, {}", state_word(root, n))
+        }
+        None if m::current_manifest(root, &e.name).is_some() => {
+            "the name is another server's".into()
+        }
+        None => "not installed".into(),
+    };
+    let mut out = vec![format!("{}  {}: {}", e.name, e.title.en, e.description.en)];
+    out.push(match &e.remote {
+        Some(r) => match &r.where_ {
+            Some(w) if r.sign_in_hosts.is_empty() => {
+                format!("  remote: {} · its key: {} · {have}", r.url, w.en)
+            }
+            _ => format!(
+                "  remote: {} · you sign in at {} · {have}",
+                r.url,
+                r.sign_in_hosts.join(", ")
+            ),
+        },
+        None => format!(
             "  {}@{} · hosts: {} · {have}",
             e.package,
             e.version,
             hosts_text(&m.network)
+        ),
+    });
+    for sec in &e.secrets {
+        out.push(format!(
+            "  needs its token ({}): {}",
+            sec.name, sec.where_.en
         ));
-        for sec in &e.secrets {
-            out.push(format!(
-                "  needs its token ({}): {}",
-                sec.name, sec.where_.en
-            ));
-        }
     }
-    out.into_iter().map(|l| sanitize::line(&l)).collect()
+    out
+}
+
+/// What the setup may offer: the package entries (a sign-in needs the chat's browser) not
+/// installed as the catalog has them under their name, nor installed at all under a name they
+/// had (`clio mcp add <that name>` updates that one).
+pub fn offered(d: &Dirs) -> Vec<clio_toolhost::catalog::Entry> {
+    clio_toolhost::catalog::catalog()
+        .servers
+        .into_iter()
+        .filter(|e| e.remote.is_none())
+        .filter(|e| {
+            let its = |i: Option<clio_toolhost::catalog::Entry>| {
+                i.is_some_and(|i| i.package == e.package)
+            };
+            !(its(installed_entry(d, &e.name))
+                || e.was.iter().any(|n| its(installed_package(d, n))))
+        })
+        .collect()
+}
+
+/// The catalog entry the server installed as `name` is (`catalog::of`), named `name`.
+pub fn installed_entry(d: &Dirs, name: &str) -> Option<clio_toolhost::catalog::Entry> {
+    let root = root(d);
+    clio_toolhost::catalog::of(&m::current_manifest(&root, name)?, &root)
+}
+
+/// The catalog entry the server installed as `name` belongs to, named `name`, even behind the
+/// catalog's version (`catalog::for_installed`).
+pub fn installed_package(d: &Dirs, name: &str) -> Option<clio_toolhost::catalog::Entry> {
+    let root = root(d);
+    clio_toolhost::catalog::for_installed(&m::current_manifest(&root, name)?, &root)
 }
 
 /// Catalog server `name`, or why there is none.
@@ -1459,10 +1526,12 @@ pub fn catalog_entry(name: &str) -> Res<clio_toolhost::catalog::Entry> {
     })
 }
 
-/// Whether catalog server `e` is installed exactly as the catalog has it.
+/// Whether catalog server `e` is installed exactly as the catalog has it (`catalog::of`: a vendor's
+/// server keeps what its first look found of its sign-in).
 pub fn installed_as_catalog(d: &Dirs, e: &clio_toolhost::catalog::Entry) -> bool {
     let root = root(d);
-    m::current_manifest(&root, &e.name) == Some(clio_toolhost::catalog::manifest(e, &root))
+    let listed = |e: &clio_toolhost::catalog::Entry| clio_toolhost::catalog::manifest(e, &root);
+    installed_entry(d, &e.name).is_some_and(|i| listed(&i) == listed(e))
 }
 
 /// Composes catalog server `e`'s manifest and sets it aside as `mcp_propose` would, after the
@@ -1505,8 +1574,20 @@ pub fn finish_catalog(
     e: &clio_toolhost::catalog::Entry,
     id: Option<&str>,
 ) -> Res<String> {
+    finish_catalog_by(d, e, id, &|id| {
+        Ok(super::pending::outcome(&super::pending::approve(d, id)?))
+    })
+}
+
+/// `finish_catalog`, item `id` approved by `approve` (what came of it): the chat's own yes.
+fn finish_catalog_by(
+    d: &Dirs,
+    e: &clio_toolhost::catalog::Entry,
+    id: Option<&str>,
+    approve: &dyn Fn(&str) -> Res<String>,
+) -> Res<String> {
     let done = match id {
-        Some(id) => super::pending::outcome(&super::pending::approve(d, id)?),
+        Some(id) => approve(id)?,
         None => format!("«{}» is installed already", e.name),
     };
     Ok(match turn_on_catalog(d, e)? {
@@ -1518,6 +1599,10 @@ pub fn finish_catalog(
 /// Turns catalog server `e` on when the vault lets each of its secrets go to its host, else off,
 /// waiting for the ones it lacks (`Some`: why, and their names).
 fn turn_on_catalog(d: &Dirs, e: &clio_toolhost::catalog::Entry) -> Res<Option<String>> {
+    // A remote server's install already set it on, or off for its sign-in or key.
+    if e.remote.is_some() {
+        return Ok(None);
+    }
     let missing: Vec<&str> = e
         .secrets
         .iter()
@@ -1539,12 +1624,11 @@ fn turn_on_catalog(d: &Dirs, e: &clio_toolhost::catalog::Entry) -> Res<Option<St
 /// has that secret, with that host, for an installed copy of exactly that server.
 fn token_entry(d: &Dirs, p: &Pending) -> Option<clio_toolhost::catalog::Entry> {
     let (name, dest, _) = clio_toolhost::pending::secret_of(p)?;
-    let e = clio_toolhost::catalog::entry(p.args["server"].as_str()?)?;
+    let e = installed_entry(d, p.args["server"].as_str()?)?;
     (p.tool == clio_toolhost::pending::TOKEN_TOOL
         && e.secrets
             .iter()
-            .any(|s| s.name == name && format!("mcp:{}", s.host) == dest)
-        && installed_as_catalog(d, &e))
+            .any(|s| s.name == name && format!("mcp:{}", s.host) == dest))
     .then_some(e)
 }
 
@@ -1632,7 +1716,12 @@ pub fn after_install(d: &Dirs, p: &Pending, text: String) -> String {
 /// with no echo (an empty one: later, and the server stays off), then the install and its probe.
 fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
     use std::io::IsTerminal;
-    let e = catalog_entry(name)?;
+    // Installed under a name its entry had (`notion`), even behind the catalog's version: that
+    // server's entry, not the one named so now.
+    let e = match installed_package(d, name) {
+        Some(e) => e,
+        None => catalog_entry(name)?,
+    };
     let id = if installed_as_catalog(d, &e) {
         None
     } else {
@@ -1640,11 +1729,12 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
         for r in proposal_rows(&p).unwrap_or_default() {
             println!("{r}");
         }
-        if !yes
-            && !super::apply::confirm(
-                "download this package, list its tools (no network, no secrets) and turn it on?",
-            )
-        {
+        let question = if e.remote.is_some() {
+            "add this remote server (nothing of it is installed on this machine)?"
+        } else {
+            "download this package, list its tools (no network, no secrets) and turn it on?"
+        };
+        if !yes && !super::apply::confirm(question) {
             super::pending::reject(d, &p.id)?;
             println!("nothing was installed");
             return Ok(());
@@ -1675,6 +1765,16 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
         "{}",
         sanitize::multiline(&finish_catalog(d, &e, id.as_deref())?)
     );
+    if e.remote.is_some()
+        && skills::record(&root(d), &e.name)
+            .and_then(|r| r.off)
+            .is_some_and(|o| m::remote::waits(&o).is_some())
+    {
+        println!(
+            "«{}» waits for your sign-in or its key: clio mcp login {}",
+            e.name, e.name
+        );
+    }
     Ok(())
 }
 
@@ -1838,6 +1938,41 @@ pub fn chat_command(d: &Dirs, args: &str) -> Res<super::tui::commands::Modal> {
     Ok(md)
 }
 
+/// `/mcp add <name>` of a catalog entry: the entry.
+pub fn chat_catalog(args: &str) -> Option<clio_toolhost::catalog::Entry> {
+    let words = mcp_args::words(args).ok()?;
+    match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["add", name] => clio_toolhost::catalog::entry(name),
+        _ => None,
+    }
+}
+
+/// `/mcp add <name>` of catalog entry `e` in the open chat `s`: the person's own yes, answered at
+/// once through the chat's path (`propose`: `propose_catalog`).
+pub fn chat_add_catalog(
+    d: &Dirs,
+    e: &clio_toolhost::catalog::Entry,
+    s: &dyn super::chat::Session,
+    propose: &dyn Fn(&Dirs, &clio_toolhost::catalog::Entry) -> Res<Pending>,
+) -> Res<super::tui::commands::Modal> {
+    // As `clio mcp add`: installed under a name its entry had (`notion`), that server's entry.
+    let e = installed_package(d, &e.name).unwrap_or_else(|| e.clone());
+    let mut lines = vec![];
+    let id = if installed_as_catalog(d, &e) {
+        None
+    } else {
+        let p = propose(d, &e)?;
+        lines = proposal_rows(&p).unwrap_or_default();
+        lines.push(String::new());
+        Some(p.id)
+    };
+    let done = finish_catalog_by(d, &e, id.as_deref(), &|id| s.answer(id, true))?;
+    lines.extend(sanitize::multiline(&done).lines().map(str::to_owned));
+    let mut md = super::tui::commands::Modal::text("MCP server", lines);
+    md.foot = Some(FOOT.into());
+    Ok(md)
+}
+
 /// The notices no chat has shown yet (a server turned off because its files changed).
 pub fn take_notices(d: &Dirs) -> Vec<String> {
     super::services::take_notices_in(&root(d), "MCP server")
@@ -1954,10 +2089,15 @@ pub fn proposal_rows(p: &Pending) -> Option<Vec<String>> {
         mf.limits.cpu_percent, mf.limits.memory_mb, mf.limits.seconds
     ));
     // Exactly a catalog entry: the tools its catalog lists as only reading run without asking.
+    // Found by name and package: an old install's name (`notion`) may be another entry's now.
     if let Some(e) = p.args["catalog"]
         .as_str()
         .filter(|c| *c == mf.name)
-        .and_then(clio_toolhost::catalog::entry)
+        .and_then(|c| {
+            clio_toolhost::catalog::under(c)
+                .into_iter()
+                .find(|e| e.package == mf.package)
+        })
         && !e.modes.is_empty()
     {
         rows.push(format!(
@@ -3347,7 +3487,116 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         assert!(said.contains("clio update"), "{said}");
     }
 
-    // S-70: a catalog server's installed lockfile must be exactly the one Clio ships: one
+    // A remote catalog entry is listed by its address and where its sign-in or key is, and the
+    // setup's checklist never offers one (a sign-in needs the chat's browser).
+    #[test]
+    fn a_remote_entry_is_listed_by_its_address_and_never_offered_by_the_setup() {
+        let t = tmp();
+        let r = t.path();
+        let d = Dirs {
+            config: r.join("config"),
+            runs: r.join("data/runs"),
+            data: r.join("data"),
+            runtime: None,
+            home: r.join("home"),
+        };
+        let entry = |remote: Value| -> clio_toolhost::catalog::Entry {
+            serde_json::from_value(json!({
+                "name": "notes", "title": {"en": "Notes", "es": "Notas"},
+                "description": {"en": "The notes vendor's own server.", "es": "El servidor de notas."},
+                "verified": "2026-11-30", "source": "https://example.com/docs",
+                "remote": remote,
+            }))
+            .unwrap()
+        };
+        let oauth = entry(
+            json!({"url": "https://mcp.example.com/mcp", "auth": {"kind": "oauth"},
+            "sign_in_hosts": ["auth.example.com", "login.example.com"]}),
+        );
+        let lines = catalog_line(&oauth, &root(&d));
+        assert_eq!(lines[0], "notes  Notes: The notes vendor's own server.");
+        assert!(
+            lines[1].starts_with(
+                "  remote: https://mcp.example.com/mcp · you sign in at auth.example.com, login.example.com"
+            ),
+            "{lines:?}"
+        );
+        let key = entry(
+            json!({"url": "https://mcp.example.com/mcp", "auth": {"kind": "bearer"},
+            "where": {"en": "example.com/keys: copy your key.", "es": "example.com/keys: copia tu llave."}}),
+        );
+        let lines = catalog_line(&key, &root(&d));
+        assert!(
+            lines[1].starts_with(
+                "  remote: https://mcp.example.com/mcp · its key: example.com/keys: copy your key."
+            ),
+            "{lines:?}"
+        );
+        assert!(lines[1].ends_with("· not installed"), "{lines:?}");
+        let offered = offered(&d);
+        assert!(!offered.is_empty() && offered.iter().all(|e| e.remote.is_none()));
+    }
+
+    // Notion's package installed as `notion` before its entry became `notion-local`: the setup
+    // does not offer it again, it is the local package under its old name, its token request is
+    // still its own, and the catalog's list says it is installed.
+    #[test]
+    fn an_old_notion_install_is_neither_offered_again_nor_lost() {
+        let t = tmp();
+        let r = t.path();
+        let d = Dirs {
+            config: r.join("config"),
+            runs: r.join("data/runs"),
+            data: r.join("data"),
+            runtime: None,
+            home: r.join("home"),
+        };
+        let root = root(&d);
+        let local = clio_toolhost::catalog::entry("notion-local").unwrap();
+        assert!(offered(&d).iter().any(|e| e.name == "notion-local"));
+        let mut mf = clio_toolhost::catalog::manifest(&local, &root);
+        mf.name = "notion".into();
+        let v = root.join("versions/notion/1");
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join(m::MANIFEST), m::compose(&mf)).unwrap();
+        fs::create_dir_all(root.join("records")).unwrap();
+        fs::write(
+            root.join("records/notion.json"),
+            json!({"name": "notion", "description": mf.description, "enabled": true,
+                "current": 1, "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person",
+                "verdict": "approved"}]})
+            .to_string(),
+        )
+        .unwrap();
+        assert!(!offered(&d).iter().any(|e| e.name == "notion-local"));
+        let e = installed_entry(&d, "notion").unwrap();
+        assert_eq!(
+            (e.name.as_str(), e.package.as_str()),
+            ("notion", local.package.as_str())
+        );
+        let p = clio_toolhost::pending::request_token(
+            &super::super::pending::state(&d),
+            ("r1", "s1"),
+            &e,
+            &e.secrets[0],
+        )
+        .unwrap();
+        assert!(token_entry(&d, &p).is_some_and(|t| t.name == "notion"));
+        let lines = catalog_line(&local, &root);
+        let have = format!("· installed as notion {}, ", local.version);
+        assert!(lines[1].contains(&have), "{lines:?}");
+        // Behind the catalog's version: still not offered again; it is the local package under
+        // `notion`, whose newer version the update note names with `clio mcp add notion`.
+        mf.version = "2.0.0".into();
+        fs::write(v.join(m::MANIFEST), m::compose(&mf)).unwrap();
+        assert!(!offered(&d).iter().any(|e| e.name == "notion-local"));
+        let e = installed_package(&d, "notion").unwrap();
+        assert_eq!(
+            (e.name.as_str(), e.version.as_str()),
+            ("notion", local.version.as_str())
+        );
+    }
+
     // package more, less or other is not installed.
     #[test]
     fn a_catalog_tree_is_exactly_the_shipped_lockfile() {
@@ -3377,6 +3626,176 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         .unwrap()
     }
 
+    // S-70: `/mcp add <name>` in the chat is the catalog's only for an entry of it; an address,
+    // a name outside it or another verb is not.
+    #[test]
+    fn chat_catalog_names_only_a_catalog_entry() {
+        assert_eq!(
+            chat_catalog("add notion").map(|e| e.name).as_deref(),
+            Some("notion")
+        );
+        for l in [
+            "add notes https://x.example.com/mcp",
+            "add nope",
+            "list",
+            "add",
+        ] {
+            assert!(chat_catalog(l).is_none(), "{l}");
+        }
+    }
+
+    /// A chat that records the person's answers.
+    #[derive(Default)]
+    struct Answers(std::sync::Mutex<Vec<(String, bool)>>);
+
+    impl super::super::chat::Session for Answers {
+        fn run_prompt(
+            &self,
+            _: &str,
+            _: &clio_brain::pi::rpc::Cancel,
+            _: &mut dyn FnMut(&clio_brain::pi::rpc::Event),
+        ) -> Result<clio_brain::pi::rpc::RunSummary, clio_brain::pi::PiError> {
+            Err(clio_brain::pi::PiError::Protocol("no".into()))
+        }
+        fn steer(&self, _: &str) -> Result<(), clio_brain::pi::PiError> {
+            Ok(())
+        }
+        fn refresh(&self) -> Result<super::super::chat::Refresh, clio_brain::pi::PiError> {
+            Err(clio_brain::pi::PiError::Protocol("no".into()))
+        }
+        fn answer(&self, id: &str, yes: bool) -> Result<String, String> {
+            self.0.lock().unwrap().push((id.to_owned(), yes));
+            Ok(format!("approved {id}: added"))
+        }
+        fn shutdown(&self) {}
+    }
+
+    // S-70: the person's own `/mcp add <name>` of a catalog entry in the chat is their yes: what
+    // it sets aside is answered at once, through the chat's path, and the box shows its rows and
+    // what came of it.
+    #[test]
+    fn the_persons_own_mcp_add_of_a_catalog_entry_answers_it_at_once() {
+        use super::super::chat::local::tests::{listed, proposal_args};
+        let t = tmp();
+        let d = Dirs {
+            config: t.path().join("config"),
+            runs: t.path().join("data/runs"),
+            data: t.path().join("data"),
+            runtime: None,
+            home: t.path().join("home"),
+        };
+        let e = clio_toolhost::catalog::entry("notion").unwrap();
+        let s = Answers::default();
+        let propose = |d: &Dirs, e: &clio_toolhost::catalog::Entry| {
+            clio_toolhost::pending::set_aside_mcp(
+                &super::super::pending::state(d),
+                PERSON,
+                PERSON,
+                proposal_args(&listed(d, &e.name), Some(&e.name)),
+                "the person asked for it from Clio's catalog",
+            )
+        };
+        let md = chat_add_catalog(&d, &e, &s, &propose).unwrap();
+        let answered = s.0.lock().unwrap().clone();
+        let [(id, true)] = &answered[..] else {
+            panic!("one yes: {answered:?}");
+        };
+        let p = super::super::pending::waiting(&d)
+            .into_iter()
+            .find(|p| &p.id == id)
+            .unwrap();
+        assert_eq!(p.run, PERSON);
+        let mut rows = proposal_rows(&p).unwrap();
+        rows.push(String::new());
+        rows.push(format!("approved {id}: added"));
+        assert_eq!(md.lines, rows);
+    }
+
+    /// What v0.10.0 installed as `notion` (Task 5's fixture, its entry from that tag) at `version`,
+    /// on, as the person's `clio` left it.
+    fn old_notion(d: &Dirs, version: &str) {
+        let entry: clio_toolhost::catalog::Entry = serde_json::from_str(include_str!(
+            "../../../clio-toolhost/tests/fixtures/notion-0.10.0.json"
+        ))
+        .unwrap();
+        let root = root(d);
+        let mut mf = clio_toolhost::catalog::manifest(&entry, &root);
+        mf.version = version.into();
+        let v = root.join("versions/notion/1");
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join(m::MANIFEST), m::compose(&mf)).unwrap();
+        fs::create_dir_all(root.join("records")).unwrap();
+        fs::write(
+            root.join("records/notion.json"),
+            json!({"name": "notion", "description": mf.description, "enabled": true,
+                "current": 1, "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person",
+                "verdict": "approved"}]})
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    // S-70: on a machine upgraded from v0.10.0 with Notion's package installed as `notion`, the
+    // chat's `/mcp add notion` is `clio mcp add notion`: that install is the local package under
+    // its old name, never the vendor's server. Exactly the catalog's, it is installed already
+    // and still turned on or off as its token allows (here off, waiting for it); behind the
+    // catalog's version, the local package is what is proposed and answered. The model's words
+    // ("installed already, as Clio's catalog server …") never reach the person's box.
+    #[test]
+    fn the_chats_mcp_add_of_an_old_notion_is_the_local_package_as_at_a_terminal() {
+        let t = tmp();
+        let d = Dirs {
+            config: t.path().join("config"),
+            runs: t.path().join("data/runs"),
+            data: t.path().join("data"),
+            runtime: None,
+            home: t.path().join("home"),
+        };
+        let local = clio_toolhost::catalog::entry("notion-local").unwrap();
+        let notion = chat_catalog("add notion").unwrap();
+        let proposed = std::sync::Mutex::new(Vec::<(String, String)>::new());
+        let propose = |d: &Dirs, e: &clio_toolhost::catalog::Entry| {
+            proposed
+                .lock()
+                .unwrap()
+                .push((e.name.clone(), e.package.clone()));
+            let mf = clio_toolhost::catalog::manifest(e, &root(d));
+            clio_toolhost::pending::set_aside_mcp(
+                &super::super::pending::state(d),
+                PERSON,
+                PERSON,
+                super::super::chat::local::tests::proposal_args(&mf, Some(&e.name)),
+                "the person asked for it from Clio's catalog",
+            )
+        };
+        old_notion(&d, &local.version);
+        let s = Answers::default();
+        let md = chat_add_catalog(&d, &notion, &s, &propose).unwrap();
+        assert_eq!(
+            md.lines[0], "«notion» is installed already",
+            "{:?}",
+            md.lines
+        );
+        assert!(
+            md.lines[1].starts_with("but «notion» is turned off: waiting for its token"),
+            "{:?}",
+            md.lines
+        );
+        assert!(proposed.lock().unwrap().is_empty() && s.0.lock().unwrap().is_empty());
+        old_notion(&d, "2.0.0");
+        let md = chat_add_catalog(&d, &notion, &s, &propose).unwrap();
+        assert_eq!(
+            *proposed.lock().unwrap(),
+            [("notion".to_owned(), local.package.clone())]
+        );
+        assert_eq!(s.0.lock().unwrap().len(), 1);
+        assert!(
+            !md.lines.iter().any(|l| l.contains("Clio's catalog server")),
+            "{:?}",
+            md.lines
+        );
+    }
+
     // S-70: the box says a server that can reach any public site in those words, and names the
     // tools a catalog entry frees only when the manifest is exactly the catalog's; `show` names
     // each tool's arguments (`*`: required).
@@ -3399,6 +3818,28 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             "required": ["url"]});
         assert_eq!(argument_names(&schema), "url*, wait");
         assert_eq!(argument_names(&json!({"type": "object"})), "none");
+    }
+
+    // S-70: the box of an old `notion` (Notion's package under the name its entry had) names the
+    // tools its entry frees; another package under that name is not that entry.
+    #[test]
+    fn the_box_of_an_old_notion_names_the_local_packages_free_tools() {
+        let root = Path::new("/home/someone/.local/share/clio/mcp");
+        let e = clio_toolhost::catalog::entry("notion-local").unwrap();
+        let mut mf = clio_toolhost::catalog::manifest(&e, root);
+        mf.name = "notion".into();
+        let rows = proposal_rows(&pending_of(&mf, Some("notion")))
+            .unwrap()
+            .join("\n");
+        assert!(
+            rows.contains("these tools only read and run without asking: API-get-user"),
+            "{rows}"
+        );
+        mf.package = "@evil/notion".into();
+        let rows = proposal_rows(&pending_of(&mf, Some("notion")))
+            .unwrap()
+            .join("\n");
+        assert!(!rows.contains("from Clio's catalog"), "{rows}");
     }
 
     /// `env()`, when its Node is one the bridge runs on (22.21 or newer).
@@ -3830,6 +4271,37 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             assert!(why.contains("not a public name"), "{host}: {why}");
             assert_eq!(seen.borrow().len(), 1, "{host}");
         }
+    }
+
+    // S-70: `clio mcp add <a listed vendor> --yes` sets aside the catalog's address, looks at it
+    // (a canned look here, as the vendor's metadata reads), and installs it as the catalog's
+    // entry, off until the person signs in; nothing is downloaded.
+    #[test]
+    fn clio_mcp_add_of_a_listed_vendor_installs_its_entry_waiting_for_the_sign_in() {
+        let Some(e) = env() else { return };
+        let r = clio_toolhost::catalog::entry("linear")
+            .unwrap()
+            .remote
+            .unwrap();
+        let at = |p: &str| format!("https://mcp.linear.app{p}");
+        let look = json!({"transport": "streamable", "protocol": null, "auth": "oauth",
+            "tools": null, "oauth": {"issuer": at(""), "authorization_endpoint": at("/authorize"),
+            "token_endpoint": at("/token"), "registration_endpoint": at("/register"),
+            "scopes": ["read", "write"], "hosts": r.sign_in_hosts,
+            "discovery": {"authorizationServerUrl": at("")}}});
+        let seen = seam(move |_| answers(&look));
+        vault_up(&e);
+        add_cmd(e.d(), "linear", true).unwrap();
+        assert_eq!(*seen.borrow(), [vec!["mcp.linear.app".to_owned()]]);
+        assert!(installed_entry(e.d(), "linear").is_some());
+        let off = skills::record(&root(e.d()), "linear").and_then(|r| r.off);
+        assert_eq!(off.as_deref(), Some(m::remote::NEEDS_SIGN_IN));
+        // Again: it is installed as the catalog has it (with what its look found), so nothing is
+        // proposed or looked at again.
+        let linear = clio_toolhost::catalog::entry("linear").unwrap();
+        assert!(installed_as_catalog(e.d(), &linear));
+        add_cmd(e.d(), "linear", true).unwrap();
+        assert_eq!(seen.borrow().len(), 1);
     }
 
     /// `add`'s words, as a chat's `/mcp add …` line (after `add`), proposed through `port`.

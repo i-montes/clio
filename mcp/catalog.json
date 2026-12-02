@@ -51,8 +51,9 @@
       "browser": true
     },
     {
-      "name": "notion",
-      "title": { "en": "Notion", "es": "Notion" },
+      "name": "notion-local",
+      "was": ["notion"],
+      "title": { "en": "Notion (local package)", "es": "Notion (paquete local)" },
       "description": {
         "en": "Notion's own server: search, read and edit the pages and databases shared with its integration.",
         "es": "El servidor de Notion: busca, lee y edita las páginas y bases de datos compartidas con su integración."
@@ -116,6 +117,115 @@
       ],
       "limits": { "cpu_percent": 50, "memory_mb": 1536, "seconds": 120 },
       "modes": ["tavily_search", "tavily_extract"]
+    },
+    {
+      "name": "notion",
+      "title": { "en": "Notion", "es": "Notion" },
+      "description": {
+        "en": "Notion's own remote server: searches, reads and edits the pages and databases of the workspace you sign in to in your browser.",
+        "es": "El servidor remoto de Notion: busca, lee y edita las páginas y bases de datos del espacio de trabajo con el que inicias sesión en tu navegador."
+      },
+      "verified": "2026-11-30",
+      "source": "https://developers.notion.com/guides/mcp/get-started-with-mcp",
+      "remote": {
+        "url": "https://mcp.notion.com/mcp",
+        "auth": { "kind": "oauth" },
+        "sign_in_hosts": ["mcp.notion.com"]
+      }
+    },
+    {
+      "name": "linear",
+      "title": { "en": "Linear", "es": "Linear" },
+      "description": {
+        "en": "Linear's own remote server: finds, reads, creates and updates issues, projects and comments of the workspace you sign in to.",
+        "es": "El servidor remoto de Linear: busca, lee, crea y actualiza incidencias, proyectos y comentarios del espacio de trabajo con el que inicias sesión."
+      },
+      "verified": "2026-11-30",
+      "source": "https://linear.app/docs/mcp",
+      "remote": {
+        "url": "https://mcp.linear.app/mcp",
+        "auth": { "kind": "oauth" },
+        "sign_in_hosts": ["mcp.linear.app"]
+      }
+    },
+    {
+      "name": "github",
+      "title": { "en": "GitHub", "es": "GitHub" },
+      "description": {
+        "en": "GitHub's own remote server: reads and acts on repositories, issues and pull requests with what your personal access token allows.",
+        "es": "El servidor remoto de GitHub: lee y actúa en repositorios, issues y pull requests con lo que permite tu token de acceso personal."
+      },
+      "verified": "2026-11-30",
+      "source": "https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/customize-copilot/extend-copilot-with-tools-and-context/set-up-the-github-mcp-server",
+      "remote": {
+        "url": "https://api.githubcopilot.com/mcp/",
+        "auth": { "kind": "bearer" },
+        "where": {
+          "en": "github.com/settings/personal-access-tokens: create a token, copy it.",
+          "es": "github.com/settings/personal-access-tokens: crea un token y cópialo."
+        }
+      }
+    },
+    {
+      "name": "stripe",
+      "title": { "en": "Stripe", "es": "Stripe" },
+      "description": {
+        "en": "Stripe's own remote server: reads and acts on the Stripe account or sandbox you sign in to, with the permissions you grant it.",
+        "es": "El servidor remoto de Stripe: lee y actúa en la cuenta o el entorno de pruebas de Stripe con el que inicias sesión, con los permisos que le das."
+      },
+      "verified": "2026-11-30",
+      "source": "https://docs.stripe.com/mcp",
+      "remote": {
+        "url": "https://mcp.stripe.com",
+        "auth": { "kind": "oauth" },
+        "sign_in_hosts": ["access.stripe.com"]
+      }
+    },
+    {
+      "name": "sentry",
+      "title": { "en": "Sentry", "es": "Sentry" },
+      "description": {
+        "en": "Sentry's own remote server: searches errors, reads issues and performance data, and manages projects of the account you sign in to.",
+        "es": "El servidor remoto de Sentry: busca errores, lee incidencias y datos de rendimiento y gestiona proyectos de la cuenta con la que inicias sesión."
+      },
+      "verified": "2026-11-30",
+      "source": "https://docs.sentry.io/product/sentry-mcp/",
+      "remote": {
+        "url": "https://mcp.sentry.dev/mcp",
+        "auth": { "kind": "oauth" },
+        "sign_in_hosts": ["mcp.sentry.dev"]
+      }
+    },
+    {
+      "name": "atlassian",
+      "aliases": ["jira", "confluence"],
+      "title": { "en": "Atlassian (Jira and Confluence)", "es": "Atlassian (Jira y Confluence)" },
+      "description": {
+        "en": "Atlassian's own remote server: searches, reads and edits Jira work items and Confluence pages of the site you sign in to.",
+        "es": "El servidor remoto de Atlassian: busca, lee y edita tareas de Jira y páginas de Confluence del sitio con el que inicias sesión."
+      },
+      "verified": "2026-11-30",
+      "source": "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
+      "remote": {
+        "url": "https://mcp.atlassian.com/v2/mcp",
+        "auth": { "kind": "oauth" },
+        "sign_in_hosts": ["auth.atlassian.com"]
+      }
+    },
+    {
+      "name": "supabase",
+      "title": { "en": "Supabase", "es": "Supabase" },
+      "description": {
+        "en": "Supabase's own remote server: manages the projects, databases and functions of the organization you sign in to.",
+        "es": "El servidor remoto de Supabase: gestiona los proyectos, bases de datos y funciones de la organización con la que inicias sesión."
+      },
+      "verified": "2026-11-30",
+      "source": "https://supabase.com/docs/guides/ai-tools/mcp",
+      "remote": {
+        "url": "https://mcp.supabase.com/mcp",
+        "auth": { "kind": "oauth" },
+        "sign_in_hosts": ["api.supabase.com"]
+      }
     }
   ]
 }

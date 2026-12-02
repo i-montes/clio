@@ -478,6 +478,23 @@ pub fn proposal(
     check_paths(m, home, control, &root)?;
     let now = current_manifest(&root, &m.name);
     let installed = load_state(&root, &m.name).map(|s| s.package);
+    // Installed under this name as another catalog entry (even behind its version), found by its
+    // package, and this proposal is something else: an old `notion` is `notion-local`. An
+    // update of that same package goes on.
+    if let Some(e) = now
+        .as_ref()
+        .filter(|n| n.identity() != m.identity())
+        .and_then(|n| crate::catalog::for_installed(n, &root))
+        && let Some(c) = crate::catalog::under(&m.name)
+            .into_iter()
+            .find(|c| c.package == e.package)
+            .filter(|c| c.name != m.name)
+    {
+        return Err(format!(
+            "«{}» is installed already, as Clio's catalog server {} ({}): nothing was proposed; it is the one to use (mcp_tools lists it while it is on)",
+            m.name, c.name, c.title.en
+        ));
+    }
     if let Some(other) = now
         .as_ref()
         .map(|n| n.identity().to_owned())
@@ -1782,7 +1799,7 @@ impl ToolHost {
                 "mcp/propose",
                 format!(
                     "mcp_propose failed: {}. Nothing was proposed.",
-                    one_line(&self.clean(why))
+                    one_line(&self.clean(why)).trim_end_matches('.')
                 ),
             )
         };
@@ -1866,7 +1883,7 @@ impl ToolHost {
             });
         }
         let m = match catalog {
-            Some(c) => match crate::catalog::entry(c) {
+            Some(c) => match crate::catalog::asked(c) {
                 Some(e) => Ok(crate::catalog::manifest(&e, &port.root())),
                 None => Err(format!(
                     "catalog: {:?} is not in Clio's catalog ({})",
@@ -1916,7 +1933,13 @@ impl ToolHost {
         };
         // Bypass installs it by itself when this turn ends (a window never does): said as it is.
         let later = self.answered_later(&h.cfg.state, &p).is_some();
-        let mut text = if m.remote.is_some() {
+        // Exactly an entry of Clio's verified list, where the person's word may add it.
+        let listed = !later
+            && self.acts_later(&req.session)
+            && crate::catalog::proposed(&p, &port.root()).is_some();
+        let mut text = if listed {
+            catalog_told(&p.id, &m)
+        } else if m.remote.is_some() {
             remote::told(&p.id, &m, later)
         } else if later {
             format!(
@@ -1943,7 +1966,20 @@ impl ToolHost {
         }
         self.mcp_answer(req, true, "mcp/propose", text)
     }
+}
 
+/// What the model is told of proposal `id`, exactly entry `m` of Clio's verified list, when no
+/// bypass answers it: the person's word adds it when the turn ends, else it waits in Clio's box.
+fn catalog_told(id: &str, m: &Manifest) -> String {
+    format!(
+        "set aside {id}: «{}» ({}) is in Clio's verified list. If the person named it in their own message of this turn and has not said no to it in this chat, Clio adds it by herself when this turn ends; else it waits for their yes in Clio's box (a permission window never adds it). If it needs a sign-in or a key, Clio opens it on the person's screen herself ({}). You are told what came of it later (an add in a turn Clio starts by herself; then mcp_tools shows it): until then never say it was added. Do not propose it again meanwhile; go on with the rest.",
+        m.name,
+        m.source(),
+        remote::NEVER_YOU
+    )
+}
+
+impl ToolHost {
     /// `mcp_tools`: the servers that are on, their tools, schemas and modes (outside text).
     pub(crate) fn mcp_tools(&self, req: &Request, args: &Map<String, Value>) -> Response {
         let Some(port) = self.mcp.as_ref().filter(|_| self.host.is_some()) else {
@@ -2113,10 +2149,7 @@ impl ToolHost {
     /// catalog's name, host and words, never the model's; one request a secret) and the model's
     /// line says so. `None`: an ordinary server that is off.
     fn mcp_token(&self, req: &Request, root: &Path, server: &str) -> Option<String> {
-        let e = crate::catalog::entry(server)?;
-        if current_manifest(root, server)? != crate::catalog::manifest(&e, root) {
-            return None;
-        }
+        let e = crate::catalog::of(&current_manifest(root, server)?, root)?;
         let off = record(root, server)?["off"].as_str()?.to_owned();
         if off.starts_with(crate::catalog::OFF_DECLINED) {
             return Some(format!(

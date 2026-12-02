@@ -1,0 +1,50 @@
+{
+  "name": "notion",
+  "title": {
+    "en": "Notion",
+    "es": "Notion"
+  },
+  "description": {
+    "en": "Notion's own server: search, read and edit the pages and databases shared with its integration.",
+    "es": "El servidor de Notion: busca, lee y edita las páginas y bases de datos compartidas con su integración."
+  },
+  "verified": "2026-11-19",
+  "package": "@notionhq/notion-mcp-server",
+  "version": "2.6.1",
+  "integrity": "sha512-CJ83Z6o93d85RbQnJWYlKTdY2vplU02yvHCSIRSGcuQppzeV3roaiuj3yM28v85mOUr6aQgsUR9CrxxTvO62jQ==",
+  "network": [
+    "api.notion.com"
+  ],
+  "secrets": [
+    {
+      "name": "notion-token",
+      "env": "NOTION_TOKEN",
+      "host": "api.notion.com",
+      "where": {
+        "en": "notion.so/profile/integrations: create an internal integration, copy its token (it starts with ntn_) and share your pages with it.",
+        "es": "notion.so/profile/integrations: crea una integración interna, copia su token (empieza por ntn_) y comparte tus páginas con ella."
+      }
+    }
+  ],
+  "limits": {
+    "cpu_percent": 50,
+    "memory_mb": 1536,
+    "seconds": 120
+  },
+  "modes": [
+    "API-get-user",
+    "API-get-users",
+    "API-get-self",
+    "API-post-search",
+    "API-get-block-children",
+    "API-retrieve-a-block",
+    "API-retrieve-a-page",
+    "API-retrieve-a-page-property",
+    "API-retrieve-page-markdown",
+    "API-retrieve-a-comment",
+    "API-retrieve-a-database",
+    "API-retrieve-a-data-source",
+    "API-query-data-source",
+    "API-list-data-source-templates"
+  ]
+}

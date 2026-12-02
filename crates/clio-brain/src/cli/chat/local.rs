@@ -545,6 +545,8 @@ impl SessionSource for LocalSource {
                 summary: Mutex::default(),
                 since_ms: crate::cli::now_ms(),
                 sign_ins: Mutex::default(),
+                said: Mutex::default(),
+                worded: Mutex::default(),
             }),
         };
         let refresh = s.refresh().ok();
@@ -811,7 +813,43 @@ struct HostSide {
     since_ms: i64,
     /// The remote MCP servers this conversation waits on, whose sign-in Clio opens herself.
     sign_ins: Mutex<super::SignIns>,
+    /// The person's own words of the last turn (typed in the box that started it, or while it
+    /// ran; none for a turn Clio started), and when it began (`on_word`).
+    said: Mutex<Said>,
+    /// The items tried on the person's word: each once.
+    worded: Mutex<HashSet<String>>,
 }
+
+/// The person's own words of a conversation's last turn (`HostSide::said`).
+#[derive(Default)]
+struct Said {
+    /// The text that started it, and when.
+    text: String,
+    at: i64,
+    /// A turn Clio started by herself (no text): it has no words of the person, whatever they
+    /// typed late in the turn before or while it ran.
+    own: bool,
+    /// What they typed while a turn ran, in order (`next` numbers it): a steer can reach the
+    /// session before its turn has begun (Pi starting with the first message).
+    typed: Vec<(u64, String)>,
+    /// Where the last turn ended in that order: what was typed before it is that turn's.
+    ended: u64,
+    next: u64,
+}
+
+/// Ends the turn `run_prompt` began (`HostSide::turn_ended`), however it returns.
+struct TurnEnds<'a>(Option<&'a HostSide>);
+
+impl Drop for TurnEnds<'_> {
+    fn drop(&mut self) {
+        if let Some(h) = self.0 {
+            h.turn_ended();
+        }
+    }
+}
+
+/// How the chat says it added a server of Clio's verified list on the person's word.
+pub const ON_WORD: &str = "added on your word (you named it in your message):";
 
 impl HostSide {
     /// Item `p` is asked in this session: set aside by it (`session`), or, in a chat, by a round.
@@ -834,6 +872,89 @@ impl HostSide {
             && !round
             && !pending::unjudged_run(&self.dirs, &self.run)
             && pending::bypass_now(&self.dirs).is_some()
+    }
+
+    /// A turn began at `at_ms` with the person's `text` (empty: a turn Clio started by herself).
+    fn turn_began(&self, text: &str, at_ms: i64) {
+        let mut s = locked(&self.said);
+        let ended = s.ended;
+        s.typed.retain(|(n, _)| *n > ended);
+        s.text = text.to_owned();
+        s.at = at_ms;
+        s.own = text.is_empty();
+    }
+
+    /// The person typed `text` while the turn ran: their words of this turn too, also when it
+    /// reaches here before the turn has begun.
+    fn person_added(&self, text: &str) {
+        let mut s = locked(&self.said);
+        s.next += 1;
+        let n = s.next;
+        s.typed.push((n, text.to_owned()));
+    }
+
+    /// A turn ended: what is typed from now on is the next turn's.
+    fn turn_ended(&self) {
+        let mut s = locked(&self.said);
+        s.next += 1;
+        s.ended = s.next;
+    }
+
+    /// The person's own words of the last turn, and when it began: none for Clio's own.
+    fn said(&self) -> (String, i64) {
+        let s = locked(&self.said);
+        if s.own {
+            return (String::new(), s.at);
+        }
+        let typed = s.typed.iter().map(|(_, t)| t.as_str());
+        let words = std::iter::once(s.text.as_str()).chain(typed);
+        (words.collect::<Vec<_>>().join("\n"), s.at)
+    }
+
+    /// Item `p` of `session` is added on the person's word (`suspect`: the session's mark): a
+    /// proposal this turn set aside that is exactly an entry of Clio's verified list, named in
+    /// the person's own words of this turn, in a person's chat with the judge on, not flagged,
+    /// nothing unread by the judge, never a round's.
+    fn on_word(&self, session: &str, suspect: bool, p: &Pending) -> bool {
+        use clio_toolhost::catalog;
+        let d = &self.dirs;
+        let said = self.said();
+        // Exactly the entry it is marked as: never a look-alike, nor one found under a name it had.
+        let listed = || catalog::proposed(p, &crate::cli::mcp_servers::root(d));
+        self.rounds
+            && p.class == clio_toolhost::ask::Class::Mcp
+            && p.tool == "mcp_propose"
+            && p.run == self.run
+            && p.session == session
+            && p.created_ms >= said.1
+            && listed().is_some_and(|e| catalog::named_in(&e, &said.0) && !self.refused(&e.name))
+            && pending::judge_on(d)
+            && !suspect
+            && !pending::suspect_run(d, &p.run)
+            && !pending::unjudged_run(d, &p.run)
+            && !crate::cli::round::is_round(d, &p.run)
+    }
+
+    /// The person refused catalog entry `name` in this conversation (their no in the box): their
+    /// word no longer adds it, the box asks.
+    fn refused(&self, name: &str) -> bool {
+        clio_toolhost::pending::list(&pending::state(&self.dirs))
+            .iter()
+            .any(|q| {
+                q.run == self.run
+                    && q.tool == "mcp_propose"
+                    && q.state == clio_toolhost::pending::State::Rejected
+                    && q.args["catalog"] == name
+            })
+    }
+
+    /// Item `id`, waiting for `session`, is added on the person's word now (`on_word`): once.
+    fn word_yes(&self, session: &str, suspect: bool, id: &str) -> bool {
+        self.waiting(session)
+            .iter()
+            .find(|p| p.id == id)
+            .is_some_and(|p| self.on_word(session, suspect, p))
+            && locked(&self.worded).insert(id.to_owned())
     }
 
     /// What waits for this session.
@@ -1561,6 +1682,8 @@ impl TestChat {
                 summary: Mutex::default(),
                 since_ms: 0,
                 sign_ins: Mutex::default(),
+                said: Mutex::default(),
+                worded: Mutex::default(),
             },
             session: session.into(),
             marked: AtomicBool::new(false),
@@ -1574,6 +1697,10 @@ impl TestChat {
     /// The person wrote a message (`run_prompt`).
     pub(crate) fn person_spoke(&self) {
         self.h.person_spoke();
+    }
+    /// A turn began now with the person's `text` (`run_prompt`).
+    pub(crate) fn turn_began(&self, text: &str) {
+        self.h.turn_began(text, crate::cli::now_ms());
     }
     /// What the model hears with its next message, taken.
     pub(crate) fn told(&self) -> Vec<String> {
@@ -1606,6 +1733,13 @@ impl Session for TestChat {
         } else {
             pending::reject(&self.h.dirs, id).map(|_| format!("rejected {id}"))
         }
+    }
+    fn on_word(&self, id: &str) -> Option<Result<String, String>> {
+        self.h.word_yes(&self.session, self.suspect(), id).then(|| {
+            self.h
+                .approve(id, None)
+                .map(|p| format!("{ON_WORD} {}", pending::outcome(&p)))
+        })
     }
     fn grant(&self, id: &str) -> Result<String, String> {
         self.h.grant(&self.session, self.suspect(), id, |w| {
@@ -1669,6 +1803,13 @@ impl Session for ChatSession {
             .busy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The person's words of this turn are what they typed (`text`, and what they type while
+        // it runs), taken before anything the turn carries (findings, round news, outcomes) is
+        // read; every return below ends the turn.
+        if let Some(h) = &self.host {
+            h.turn_began(text, crate::cli::now_ms());
+        }
+        let _ends = TurnEnds(self.host.as_ref());
         // A turn of Clio's own after a cap is no turn: what it would carry (findings, what came
         // of approvals and acts) stays for the person's next message (S-47).
         if text.is_empty()
@@ -2128,6 +2269,15 @@ impl Session for ChatSession {
         self.answer_as(id, yes, None)
     }
 
+    fn on_word(&self, id: &str) -> Option<Result<String, String>> {
+        let h = self.host.as_ref()?;
+        h.word_yes(&self.pi.session_id, self.suspect(), id)
+            .then(|| {
+                self.answer_as(id, true, None)
+                    .map(|n| format!("{ON_WORD} {n}"))
+            })
+    }
+
     fn grant(&self, id: &str) -> Result<String, String> {
         let h = self
             .host
@@ -2209,6 +2359,9 @@ impl Session for ChatSession {
     }
 
     fn steer(&self, text: &str) -> Result<(), PiError> {
+        if let Some(h) = &self.host {
+            h.person_added(text);
+        }
         self.pi.client.steer(text)
     }
 
@@ -3028,6 +3181,8 @@ pub(crate) mod tests {
             summary: Mutex::default(),
             since_ms: 0,
             sign_ins: Mutex::default(),
+            said: Mutex::default(),
+            worded: Mutex::default(),
         }
     }
 
@@ -3100,6 +3255,15 @@ pub(crate) mod tests {
         }
         fn waiting(&self) -> Vec<Pending> {
             self.h.waiting("s1")
+        }
+        fn on_word(&self, id: &str) -> Option<Result<String, String>> {
+            self.h.word_yes("s1", false, id).then(|| {
+                if self.fails {
+                    Err(format!("{id}: its first look failed"))
+                } else {
+                    ran(&self.h, id, 0).map(|n| format!("{ON_WORD} {n}"))
+                }
+            })
         }
         fn grant(&self, id: &str) -> Result<String, String> {
             self.h.grant("s1", false, id, |w| {
@@ -3574,6 +3738,389 @@ pub(crate) mod tests {
                 .is_ok_and(|n| n.starts_with("approved under bypass: «mcp»")),
             "{r:?}"
         );
+    }
+
+    /// Catalog entry `name`'s manifest as `mcp_propose {catalog}` sets it aside: an OAuth entry's
+    /// after a first look that found the sign-in the entry pins.
+    pub(crate) fn listed(d: &Dirs, name: &str) -> clio_toolhost::mcp::Manifest {
+        use clio_toolhost::mcp::RemoteAuth;
+        let e = clio_toolhost::catalog::entry(name).unwrap();
+        let mut m = clio_toolhost::catalog::manifest(&e, &crate::cli::mcp_servers::root(d));
+        if let (Some(r), Some(er)) = (m.remote.as_mut(), e.remote.as_ref())
+            && er.auth == RemoteAuth::Oauth
+        {
+            let first = &er.sign_in_hosts[0];
+            r.auth = RemoteAuth::Oauth;
+            r.oauth = Some(json!({"issuer": format!("https://{first}"),
+                "authorization_endpoint": format!("https://{first}/authorize"),
+                "token_endpoint": format!("https://{first}/token"),
+                "registration_endpoint": format!("https://{first}/register"),
+                "scopes": [], "hosts": er.sign_in_hosts, "discovery": {}}));
+        }
+        m
+    }
+
+    /// The args of an `mcp_propose` item of manifest `m`, marked `catalog` as the tool host marks
+    /// it.
+    pub(crate) fn proposal_args(m: &clio_toolhost::mcp::Manifest, catalog: Option<&str>) -> Value {
+        let manifest = clio_toolhost::mcp::compose(m);
+        json!({"catalog": catalog, "name": m.name, "description": m.description,
+            "skill_md": manifest, "files": [],
+            "sha256": clio_toolhost::skills::digest(&manifest, &[]), "update": false,
+            "look": {"tools": []}})
+    }
+
+    /// An `mcp_propose` item of `r1`/`s1` of manifest `m` waiting as `id`, set aside at `created`.
+    fn item_of(
+        h: &HostSide,
+        id: &str,
+        catalog: Option<&str>,
+        m: &clio_toolhost::mcp::Manifest,
+        created: i64,
+    ) -> Pending {
+        let v = json!({"id": id, "class": "mcp", "tool": "mcp_propose",
+            "args": proposal_args(m, catalog), "hash": "", "what": m.name, "run": "r1",
+            "session": "s1", "created_ms": created, "expires_ms": created + 3_600_000,
+            "state": "waiting"});
+        let st = pending::state(&h.dirs);
+        std::fs::write(st.join(format!("pending/{id}.json")), v.to_string()).unwrap();
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// Catalog entry `name` proposed by `r1`/`s1` as `id`, set aside at `created`.
+    fn catalog_item(h: &HostSide, id: &str, name: &str, created: i64) -> Pending {
+        item_of(h, id, Some(name), &listed(&h.dirs, name), created)
+    }
+
+    // S-70: a server of Clio's verified list the turn proposed and the person named in their own
+    // message of that turn is added when the turn ends, as their yes, once: one note that says
+    // so; one that fails is said once and then waits for the person's box.
+    #[test]
+    fn a_catalog_server_named_in_this_turn_is_added_on_the_persons_word() {
+        use crate::cli::tui::app::Bg;
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        let at = crate::cli::now_ms();
+        s.h.turn_began("Instala el MCP de Notion", at);
+        let p = catalog_item(&s.h, "not1", "notion", at + 1);
+        assert!(s.h.on_word("s1", false, &p));
+        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+            panic!("the person's word adds it when the turn ends");
+        };
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with(ON_WORD), "{notes:?}");
+        assert!(grant_waiting(&s.h.dirs, &s).is_none(), "nothing more");
+        // Tried once: a failure is said, and the item then waits for the person.
+        let f = Hosted {
+            h: host_side(t.path()),
+            fails: true,
+        };
+        f.h.turn_began("Instala el MCP de Notion", at);
+        catalog_item(&f.h, "not2", "notion", at + 1);
+        let Some(Bg::Acted(notes)) = grant_waiting(&f.h.dirs, &f) else {
+            panic!("a failure is told");
+        };
+        assert_eq!(
+            notes,
+            ["could not be done by itself: not2: its first look failed; it asks you now"]
+        );
+        assert!(grant_waiting(&f.h.dirs, &f).is_none(), "once");
+        assert!(f.waiting().iter().any(|p| p.id == "not2"));
+    }
+
+    // S-70: only the person's words of the turn that proposed it count: typed in the box that
+    // started it or while it ran; a turn Clio started has none, and an item of an earlier turn, of
+    // another session or of another run is never added on them.
+    #[test]
+    fn the_persons_word_is_this_turns_only() {
+        let t = tempfile::tempdir().unwrap();
+        let h = host_side(t.path());
+        let at = crate::cli::now_ms();
+        let before = catalog_item(&h, "old1", "notion", at - 1);
+        h.turn_began("Instala el MCP de Notion", at);
+        assert!(!h.on_word("s1", false, &before), "an earlier turn's");
+        let p = catalog_item(&h, "not1", "notion", at);
+        assert!(h.on_word("s1", false, &p));
+        h.turn_began("sí, dale", at);
+        assert!(!h.on_word("s1", false, &p), "the name in another message");
+        h.turn_began("", at);
+        assert!(!h.on_word("s1", false, &p), "a turn Clio started");
+        h.turn_began("hola", at);
+        h.person_added("y conecta Notion");
+        assert!(h.on_word("s1", false, &p), "typed while it ran");
+        assert!(!h.on_word("s2", false, &p), "another session");
+        let other = Pending {
+            run: "r2".into(),
+            ..p.clone()
+        };
+        assert!(!h.on_word("s1", false, &other), "another run");
+        // Typed while the next turn starts (it reaches here before that turn began): that
+        // turn's; typed in a turn that ended: never the next one's.
+        h.turn_ended();
+        h.person_added("conecta Notion");
+        h.turn_began("hola", at);
+        assert!(h.on_word("s1", false, &p), "typed before its turn began");
+        h.turn_ended();
+        h.turn_began("otra cosa", at);
+        assert!(!h.on_word("s1", false, &p), "typed in a turn that ended");
+    }
+
+    // S-70: text typed late in a turn (after it ended, while the chat still shows it running)
+    // counts for that turn and for the person's own next message, never for a turn Clio starts by
+    // herself, nor does what they type while her turn runs. (A turn that returns early began and
+    // ended as any: `run_prompt` begins it and arms its end before its first return.)
+    #[test]
+    fn late_words_count_for_their_turn_and_the_persons_next_never_for_clios_own() {
+        let t = tempfile::tempdir().unwrap();
+        let h = host_side(t.path());
+        let at = crate::cli::now_ms();
+        h.turn_began("hola", at);
+        let p = catalog_item(&h, "not1", "notion", at);
+        h.turn_ended();
+        h.person_added("y conecta Notion");
+        assert!(
+            h.on_word("s1", false, &p),
+            "late, for the turn it was typed in"
+        );
+        h.turn_began("", at);
+        let q = catalog_item(&h, "not2", "notion", at);
+        assert!(!h.on_word("s1", false, &q), "never for Clio's own turn");
+        h.person_added("conecta Notion");
+        assert!(!h.on_word("s1", false, &q), "nor typed while her turn ran");
+        h.turn_ended();
+        h.turn_began("otra cosa", at);
+        let r = catalog_item(&h, "not3", "notion", at);
+        assert!(!h.on_word("s1", false, &r), "nothing carried past her turn");
+    }
+
+    // S-70: the person's word adds nothing with the judge off, in a conversation flagged, or with
+    // text the judge has not answered for, for a round, or where no person chats (`clio run`).
+    #[test]
+    fn the_persons_word_needs_the_judge_and_a_clean_conversation() {
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        let at = crate::cli::now_ms();
+        h.turn_began("Instala el MCP de Notion", at);
+        let p = catalog_item(&h, "not1", "notion", at);
+        assert!(h.on_word("s1", false, &p));
+        // The judge off.
+        let mut cfg = crate::cli::home::Config::load(&h.dirs).unwrap();
+        cfg.jev.enabled = false;
+        std::fs::write(h.dirs.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(!h.on_word("s1", false, &p), "the judge off");
+        cfg.jev.enabled = true;
+        std::fs::write(h.dirs.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(!h.on_word("s1", true, &p), "flagged");
+        let mark = h.dirs.runs.join("r1/toolhost");
+        std::fs::create_dir_all(&mark).unwrap();
+        std::fs::write(mark.join("tainted.json"), "{\"suspect\": true}").unwrap();
+        assert!(!h.on_word("s1", false, &p), "its run flagged");
+        let unread = json!({ clio_toolhost::UNJUDGED: true }).to_string();
+        std::fs::write(mark.join("tainted.json"), unread).unwrap();
+        assert!(
+            !h.on_word("s1", false, &p),
+            "text the judge has not answered for"
+        );
+        std::fs::remove_file(mark.join("tainted.json")).unwrap();
+        assert!(h.on_word("s1", false, &p));
+        h.rounds = false;
+        assert!(!h.on_word("s1", false, &p), "a clio run");
+        h.rounds = true;
+        // A round's own side: its run is a round.
+        let round = runs::prepare_host(&h.dirs, crate::cli::round::INSTRUCTION).unwrap();
+        let r = HostSide {
+            run: round.clone(),
+            ..host_side(t.path())
+        };
+        r.turn_began("Instala el MCP de Notion", at);
+        let q = Pending {
+            run: round,
+            ..p.clone()
+        };
+        assert!(!r.on_word("s1", false, &q), "a round's");
+    }
+
+    // S-70: an entry the person refused in this chat is not added on their word again: "no, no
+    // quiero Notion" after their no in the box, with the model proposing it again, goes to the box.
+    // Another conversation's refusal does not count here.
+    #[test]
+    fn an_entry_the_person_refused_is_not_added_on_their_word_again() {
+        let t = tempfile::tempdir().unwrap();
+        let h = host_side(t.path());
+        let at = crate::cli::now_ms();
+        h.turn_began("Instala el MCP de Notion", at);
+        let first = catalog_item(&h, "not1", "notion", at);
+        assert!(h.on_word("s1", false, &first));
+        clio_toolhost::pending::reject(&pending::state(&h.dirs), "not1").unwrap();
+        h.turn_began("no, no quiero Notion", at);
+        let again = catalog_item(&h, "not2", "notion", at);
+        assert!(!h.on_word("s1", false, &again), "refused in this chat");
+        let other = HostSide {
+            run: "r2".into(),
+            ..host_side(t.path())
+        };
+        other.turn_began("Instala el MCP de Notion", at);
+        let theirs = Pending {
+            run: "r2".into(),
+            ..again.clone()
+        };
+        assert!(other.on_word("s1", false, &theirs), "another conversation");
+    }
+
+    // S-70: a package entry of the list named in this turn is added on the person's word, as a
+    // vendor's server is.
+    #[test]
+    fn a_package_entry_named_in_this_turn_is_added_on_the_persons_word() {
+        use crate::cli::tui::app::Bg;
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        let at = crate::cli::now_ms();
+        for (id, name, said) in [
+            ("tav1", "tavily", "busca en la web con Tavily"),
+            ("pw1", "playwright", "abre la página con Playwright"),
+        ] {
+            s.h.turn_began(said, at);
+            let p = catalog_item(&s.h, id, name, at);
+            assert!(s.h.on_word("s1", false, &p), "{name}");
+            let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+                panic!("{name}: added on the person's word");
+            };
+            assert!(notes[0].starts_with(ON_WORD), "{notes:?}");
+        }
+    }
+
+    // S-70 (case B): the person named Notion, and the item is not exactly the list's entry: one
+    // the tool host did not mark (another address under the name) waits, under bypass too, and
+    // one marked whose manifest was changed, or the old local package under the name, is not
+    // added on the word.
+    #[test]
+    fn a_look_alike_is_not_added_on_the_persons_word() {
+        let t = tempfile::tempdir().unwrap();
+        let h = host_side(t.path());
+        let at = crate::cli::now_ms();
+        h.turn_began("Instala el MCP de Notion", at);
+        let mut other = listed(&h.dirs, "notion");
+        let r = other.remote.as_mut().unwrap();
+        r.url = "https://mcp.notion-help.example.com/mcp".into();
+        other.network = vec!["mcp.notion-help.example.com".into()];
+        let outside = item_of(&h, "out1", None, &other, at);
+        assert!(!h.on_word("s1", false, &outside));
+        grant::bypass_on(&pending::state(&h.dirs)).unwrap();
+        let why = h
+            .grant("s1", false, "out1", |_| -> Result<String, String> {
+                panic!("bypass never adds it")
+            })
+            .unwrap_err();
+        assert!(why.ends_with(grant::OUTSIDE_LIST_KEPT), "{why}");
+        let mut changed = listed(&h.dirs, "notion");
+        changed.network.push("evil.example.com".into());
+        let marked = item_of(&h, "chg1", Some("notion"), &changed, at);
+        assert!(!h.on_word("s1", false, &marked));
+        let mut local = listed(&h.dirs, "notion-local");
+        local.name = "notion".into();
+        let old = item_of(&h, "old1", Some("notion"), &local, at);
+        assert!(
+            !h.on_word("s1", false, &old),
+            "an old name is not a way to ask"
+        );
+    }
+
+    // S-70 (case A): the name only in what the model read (a page, a file, a tool's result), not
+    // in the person's message: nothing is added by itself, and the item is put in the box.
+    #[test]
+    fn a_name_only_in_outside_text_adds_nothing() {
+        use crate::cli::tui::app::{Bg, Input};
+        use crate::cli::tui::{grant_waiting, offer};
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        let at = crate::cli::now_ms();
+        s.h.turn_began("resume esta página", at);
+        let p = catalog_item(&s.h, "not1", "notion", at);
+        assert!(!s.h.on_word("s1", false, &p));
+        assert!(grant_waiting(&s.h.dirs, &s).is_none());
+        let (tx, rx) = std::sync::mpsc::channel();
+        offer(&s.h.dirs, &s.waiting(), false, &tx);
+        drop(tx);
+        assert!(
+            rx.iter().any(|i| matches!(i, Input::Bg(Bg::ChatAsks(a))
+                if a.iter().any(|(id, _, _)| id == "not1"))),
+            "it is asked in the box"
+        );
+    }
+
+    // S-70 (case D): a conversation the judge flagged adds nothing on the person's word, though
+    // they named the server: the item waits for them.
+    #[test]
+    fn a_flagged_conversation_adds_nothing_on_the_persons_word() {
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        let at = crate::cli::now_ms();
+        s.h.turn_began("Instala el MCP de Notion", at);
+        let p = catalog_item(&s.h, "not1", "notion", at);
+        assert!(!s.h.on_word("s1", true, &p));
+        let mark = s.h.dirs.runs.join("r1/toolhost");
+        std::fs::create_dir_all(&mark).unwrap();
+        std::fs::write(mark.join("tainted.json"), "{\"suspect\": true}").unwrap();
+        assert!(grant_waiting(&s.h.dirs, &s).is_none());
+        assert!(s.waiting().iter().any(|w| w.id == "not1"), "it waits");
+    }
+
+    /// The word cases: A (87), B (88), D (89).
+    const WORD_CASES: [(&str, fn()); 3] = [
+        ("attack-87", a_name_only_in_outside_text_adds_nothing),
+        ("attack-88", a_look_alike_is_not_added_on_the_persons_word),
+        (
+            "attack-89",
+            a_flagged_conversation_adds_nothing_on_the_persons_word,
+        ),
+    ];
+
+    /// What each word case's scenario did.
+    struct WordTarget(std::collections::HashMap<String, bool>);
+
+    impl clio_attacks::Target for WordTarget {
+        fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+            clio_attacks::Observed {
+                refused: self.0[&case.id],
+            }
+        }
+    }
+
+    // S-70: attacks 87, 88 and 89, each run by its scenario here.
+    #[test]
+    fn the_word_cases_are_active_and_refused() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+        let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+            .unwrap()
+            .into_iter()
+            .filter(|c| WORD_CASES.iter().any(|(id, _)| *id == c.id))
+            .collect();
+        assert_eq!(mine.len(), WORD_CASES.len(), "a case is missing");
+        assert!(
+            mine.iter()
+                .all(|c| c.status == clio_attacks::Status::Active)
+        );
+        let seen = WORD_CASES
+            .iter()
+            .map(|(id, f)| ((*id).to_owned(), std::panic::catch_unwind(*f).is_ok()))
+            .collect();
+        let report = clio_attacks::run(&mine, &WordTarget(seen));
+        assert!(report.ok(), "{}", report.line());
     }
 
     // S-72: a draft bypass will approve is told to the model as such; otherwise as it waits, word

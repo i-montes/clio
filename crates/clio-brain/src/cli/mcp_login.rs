@@ -3365,6 +3365,76 @@ mod tests {
         assert!(chat.sign_ins_due().is_empty(), "once");
     }
 
+    // S-70, with a real vault and no browser: the owner's own wish. The person types "install the
+    // Notion MCP", and the turn sets aside the list's `notion` as the tool host does: the check at
+    // the turn's end adds it on their word (no second yes), off until they sign in, and its
+    // sign-in is due, so the chat opens it. A key entry named the same way is added too, and its
+    // key is asked in the box, never taken from the message. Nothing is reached.
+    #[test]
+    fn the_persons_word_adds_a_catalog_server_in_one_turn_and_its_sign_in_is_due() {
+        use crate::cli::chat::Session;
+        use crate::cli::chat::local::tests::{listed, proposal_args};
+        use crate::cli::tui::app::Bg;
+        let Some(e) = env() else { return };
+        vault_up(&e);
+        let st = super::super::pending::state(e.d());
+        let set_aside = |name: &str| {
+            clio_toolhost::pending::set_aside_mcp(
+                &st,
+                "r1",
+                "s1",
+                proposal_args(&listed(e.d(), name), Some(name)),
+                "the person asked for it",
+            )
+            .unwrap()
+        };
+        let chat = crate::cli::chat::local::TestChat::new(e.d().clone(), "s1");
+        chat.turn_began("install the Notion MCP");
+        set_aside("notion");
+        let Some(Bg::Acted(notes)) = crate::cli::tui::grant_waiting(e.d(), chat.as_ref()) else {
+            panic!("added on the person's word when the turn ends");
+        };
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with(crate::cli::chat::local::ON_WORD)
+                && notes[0].contains("is added, and off until the person has signed in"),
+            "{notes:?}"
+        );
+        assert_eq!(chat.sign_ins_due(), ["notion"]);
+        // A key the person typed in their message is not taken: its own box asks for it.
+        let key = "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz";
+        chat.turn_began(&format!("conecta GitHub, mi token es {key}"));
+        set_aside("github");
+        let Some(Bg::Acted(notes)) = crate::cli::tui::grant_waiting(e.d(), chat.as_ref()) else {
+            panic!("added on the person's word when the turn ends");
+        };
+        assert!(
+            notes[0].starts_with(crate::cli::chat::local::ON_WORD)
+                && notes[0].contains("is added, and off until its key")
+                && notes[0].contains("the person is asked for its key"),
+            "{notes:?}"
+        );
+        let asked = asked_for(&e, "github");
+        assert_eq!(asked.len(), 1);
+        assert!(
+            chat.waiting().iter().any(|w| w.id == asked[0].id),
+            "in this chat's box"
+        );
+        assert!(
+            chat.sign_ins_due().is_empty(),
+            "its box asks, no second one"
+        );
+        assert!(
+            waits_now(e.d(), "github"),
+            "the message's key is not its key"
+        );
+        nowhere(
+            &e,
+            &notes.iter().map(String::as_str).collect::<Vec<_>>(),
+            &[key],
+        );
+    }
+
     // S-70, with the repository's bridge and its test servers: the same without bypass, by the
     // person's yes in the box (the chat's own answer), and for the person's own `/mcp add`
     // (approved in the chat's box): each has its sign-in opened by itself, once.

@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use super::{DEFAULT_LIMITS, MAX_LIMITS, MAX_TOOLS, Manifest, McpPort, compose, tool_of};
 use crate::services::SecretUse;
-use crate::{services, skills};
+use crate::{catalog, services, skills};
 
 /// The address, how it authenticates, and for OAuth what `look` found and the person approved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -477,7 +477,8 @@ fn check_oauth(o: &Value) -> Result<(), String> {
 /// The rest of a remote proposal, after `mcp::proposal`'s checks and brake: the bridge's `look`
 /// (outside text: nothing of it reaches the model; never run for a declared key), how it
 /// authenticates, what it said of its sign-in, checked, and the tools it listed when it wants
-/// none. The pending item's arguments.
+/// none. A vendor's server of Clio's verified list (its name, exactly its manifest) must sign in
+/// as the list pins it. The pending item's arguments.
 pub(super) fn proposal(
     port: &dyn McpPort,
     m: &Manifest,
@@ -486,6 +487,8 @@ pub(super) fn proposal(
     let Some(r) = &m.remote else {
         return Err(UNREADABLE.into());
     };
+    let listed = catalog::entry(&m.name)
+        .filter(|e| e.remote.is_some() && catalog::manifest(e, &port.root()) == *m);
     let host = m.network.first().map_or("", |n| services::host_of(n));
     // Ruling H: with a declared key the server says nothing true without it (a 403 or a 404
     // for the literal `{key}`), so nothing is reached before the person's yes.
@@ -502,6 +505,7 @@ pub(super) fn proposal(
         _ if declared => r.auth.clone(),
         (_, Some("none")) => RemoteAuth::None,
         (_, Some("oauth")) => RemoteAuth::Oauth,
+        (_, Some("key")) if listed.is_some() => return Err(not_as_listed(&m.name)),
         (_, Some("key")) => {
             return Err(format!(
                 "the server at {host} wants a fixed key: propose it again with header (the header the key goes in, like X-Api-Key), with bearer (Authorization: Bearer <key>), or with key_in_url and {{key}} in the address; the person types the key after approving"
@@ -516,6 +520,10 @@ pub(super) fn proposal(
         }
         _ => None,
     };
+    // A key's entry is never looked at, so it keeps no sign-in: it stays the catalog's (`of`).
+    if listed.is_some_and(|e| !catalog::signs_in_as_pinned(&e, oauth.as_ref())) {
+        return Err(not_as_listed(&m.name));
+    }
     // The names a local server's tools would keep (`tool_of`): the box shows names only.
     let tools: Vec<String> = match auth {
         RemoteAuth::None => seen["tools"]
@@ -551,7 +559,8 @@ pub(super) fn proposal(
     }
     let manifest = compose(&m);
     Ok(json!({
-        "catalog": null,
+        // The catalog's entry, with the sign-in it pins (bypass and the person's word add it).
+        "catalog": catalog::of(&m, &port.root()).map(|e| e.name),
         "name": m.name,
         "description": m.description,
         "skill_md": manifest,
@@ -562,8 +571,16 @@ pub(super) fn proposal(
     }))
 }
 
+/// Why a vendor's server of Clio's verified list was not proposed: its first look found a sign-in
+/// the list does not pin, or another way in.
+pub fn not_as_listed(name: &str) -> String {
+    format!(
+        "«{name}» does not answer as Clio's verified list has it (it signs in elsewhere, or another way): nothing was proposed. Say so to the person in one line; a newer Clio may list where it moved."
+    )
+}
+
 /// What a remote server's sign-in or key never is the model's.
-const NEVER_YOU: &str = "never you: never ask for, see or pass on an address, a code, a token or a key, nor tell them to run a command for it";
+pub(crate) const NEVER_YOU: &str = "never you: never ask for, see or pass on an address, a code, a token or a key, nor tell them to run a command for it";
 
 /// What the model is told of remote proposal `id` (`later`: the person's bypass answers it when
 /// the turn ends): nothing of the server's runs on the machine, and Clio opens its key's box or
