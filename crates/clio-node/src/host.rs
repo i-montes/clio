@@ -618,6 +618,14 @@ impl HostJail {
                     !(private_tmp && p.starts_with("/tmp")) && p.symlink_metadata().is_ok()
                 }),
         );
+        // A folder to view that this user cannot list (a daemon's own, as rootful podman's
+        // `/run/podman`) cannot be bound back entry by entry: it is hidden whole, as a mask. What
+        // the command could have reached in it by a name it knows is lost with it.
+        if !(job.read_only || svc.is_some()) {
+            asked.extend(job.views.iter().filter(|v| {
+                matches!(std::fs::read_dir(v), Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+            }).cloned());
+        }
         let mut masks = canon(&asked, "mask")?;
         // A review's or a round's `/tmp` is its own: a wall under the host's names nothing there
         // (and systemd fails the unit over a path it cannot find). A service's masks are Clio's

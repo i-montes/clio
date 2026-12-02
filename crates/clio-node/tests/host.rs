@@ -480,6 +480,7 @@ fn the_folders_of_a_path_to_hold_stay_where_they_are_whether_it_exists_or_not() 
 // S-75 S-76 (O-1): a job whose walled files cannot be watched while it runs (here: their folder
 // cannot be read) does not run at all, foreground or background, in either launcher.
 #[test]
+#[cfg(target_os = "linux")]
 fn a_job_whose_walled_files_cannot_be_watched_does_not_run() {
     use std::os::unix::fs::PermissionsExt;
     if uid() == 0 {
@@ -806,6 +807,51 @@ fn bwrap_for_real_a_mask_in_a_view_gone_at_start_leaves_nothing_on_the_disk() {
         "a mask was made on the disk: {:?}",
         std::fs::read_dir(&v).unwrap().collect::<Vec<_>>()
     );
+}
+
+// S-75 S-76 (O-1): a folder to view that this user cannot list (a daemon's own, as rootful
+// podman's `/run/podman`; here the test's own folder with no read bit, which a name known in
+// advance still reaches) does not keep the job from running: it is hidden whole, in both
+// launchers, and for real under bwrap the decoy in it is not reached.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_folder_to_view_that_cannot_be_listed_is_hidden_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    if uid() == 0 {
+        eprintln!("SKIPPED (root lists any folder: nothing to test)");
+        return;
+    }
+    let d = TempDir::new().unwrap();
+    let v = d.path().canonicalize().unwrap().join("run");
+    let locked = v.join("podman");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("podman.sock"), "DECOY-podman").unwrap();
+    std::fs::write(v.join("file"), "MINE\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o311)).unwrap();
+    assert!(std::fs::read_dir(&locked).is_err() && locked.join("podman.sock").is_file());
+    let mut j = job(&v, "cat file podman/podman.sock; echo END");
+    j.views = vec![v.clone(), locked.clone()];
+    let l = locked.to_string_lossy().into_owned();
+    if let Some(h) = with(Launcher::Bwrap) {
+        let (_, a) = h.args(&j).unwrap();
+        assert!(after(&a, "--tmpfs").contains(&l.as_str()), "{a:?}");
+        assert!(after(&a, "--remount-ro").contains(&l.as_str()), "{a:?}");
+    }
+    if let Some(h) = with(Launcher::Systemd) {
+        let (_, a) = h.args(&j).unwrap();
+        assert!(
+            after(&a, "-p").contains(&format!("TemporaryFileSystem={l}:ro").as_str()),
+            "{a:?}"
+        );
+    }
+    if let Some(h) = bwrap() {
+        let o = h.run(&j).unwrap();
+        assert!(
+            o.stdout.contains("MINE") && o.stdout.contains("END") && !o.stdout.contains("DECOY"),
+            "{o:?}"
+        );
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 /// `Bwrap` if it really runs here (it needs unprivileged user namespaces).
