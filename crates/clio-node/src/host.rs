@@ -98,6 +98,7 @@ fn holders(masks: &[String], shows: &[String], also: &[String]) -> Vec<String> {
 /// A job's walled files, watched from outside its jail while it runs (S-75, S-76): when another
 /// program (the person's own, or a job where that file is open) replaces, creates or removes one,
 /// the job is stopped. Folders are not watched: none is replaced while it holds anything.
+#[cfg(target_os = "linux")]
 struct Watch {
     fd: rustix::fd::OwnedFd,
     /// Each watched folder and the name of a walled file in it.
@@ -105,6 +106,7 @@ struct Watch {
     fired: std::cell::Cell<bool>,
 }
 
+#[cfg(target_os = "linux")]
 impl Watch {
     /// A watch on the folder of each of `paths` that is a file (or a socket) now, and on the
     /// name of each one that is not there yet in such a folder. `None`: no file among them.
@@ -189,6 +191,25 @@ impl Watch {
                 }
             }
         }
+        self.fired.get()
+    }
+}
+
+/// Outside Linux there is no inotify, and no host launcher either (`HostJail::with` refuses), so
+/// no job gets this far; were one to, it would not run unwatched: the watch cannot be made.
+#[cfg(not(target_os = "linux"))]
+struct Watch {
+    fired: std::cell::Cell<bool>,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Watch {
+    fn new(paths: &[PathBuf]) -> Result<Option<Self>, String> {
+        let _ = paths;
+        Err("the files it is kept from can only be watched on Linux, so it was not started".into())
+    }
+
+    fn fired(&self) -> bool {
         self.fired.get()
     }
 }
@@ -1319,6 +1340,7 @@ mod tests {
     // losing its folder; work beside
     // it in the same folder (an editor's save, a lock file renamed onto another name) does not.
     #[test]
+    #[cfg(target_os = "linux")]
     #[allow(clippy::unwrap_used)]
     fn a_walled_file_changing_under_its_name_fires_the_watch_and_work_beside_it_does_not() {
         use std::fs;
