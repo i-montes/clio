@@ -1253,8 +1253,7 @@ impl Run<'_> {
             return Ok(Out::Done(self.t(M::NoteOn)));
         }
         // No systemd user session (a container, WSL): said, and the unit files just written go.
-        if crate::cli::services::enable_in(home, &self.opts.exe, Some(&sc)).is_err() {
-            let _ = crate::cli::services::disable_in(home, Some(&sc));
+        if crate::cli::services::set_up(&self.dirs, &self.opts.exe, &sc).is_err() {
             return Ok(Out::Warn(self.t(M::NoteTimerLater)));
         }
         Ok(Out::Done(self.t(M::NoteOn)))

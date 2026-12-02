@@ -3544,3 +3544,47 @@ fn a_child_that_reads_the_chats_terminal_takes_none_of_the_persons_keys() {
     ok(&v, &["opened", "child_ran", "answered"]);
     assert_eq!(tty, "no tty: ENXIO", "{v:#}");
 }
+
+// The person's chat sets the services timer up when it opens and finds it missing: their own
+// clio, through their systemctl (a fake here, never the real user manager), its unit running
+// this clio.
+#[test]
+fn a_chat_that_opens_sets_up_the_services_timer() {
+    if can_run("timer_at_chat", true).is_none() {
+        return;
+    }
+    let w = World::new(r#"[{"text":"hecho","usage":[10,2]}]"#);
+    let sys = w.root().join("sys");
+    std::fs::create_dir_all(&sys).unwrap();
+    let log = sys.join("calls.log");
+    let fake = sys.join("systemctl");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> {}\ncase \"$2\" in is-active) [ -f {o} ];; enable) touch {o};; esac\n",
+            log.display(),
+            o = sys.join("on").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let sys_s = sys.display().to_string();
+    let v = w.pty_with(
+        "one_turn",
+        json!({"ask": "hola", "answer": "hecho"}),
+        &[("CLIO_TEST_SYSTEM", &sys_s)],
+        &decoy(),
+    );
+    ok(&v, &["opened", "answered"]);
+    let unit = std::fs::read_to_string(w.home().join(".config/systemd/user/clio-services.service"))
+        .unwrap();
+    assert!(
+        unit.contains(&format!("ExecStart={CLIO} services run-due")),
+        "{unit}"
+    );
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.contains("--user enable --now clio-services.timer"),
+        "{calls}"
+    );
+}
