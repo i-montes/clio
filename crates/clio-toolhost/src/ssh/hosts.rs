@@ -407,6 +407,19 @@ pub(crate) fn build_within(home: &Path, named: &[String], own_keys: &Path, w: &W
             (!is_self(name)).then_some((c.as_str(), name, port))
         })
         .collect();
+    // The jail hides the recorded folder by its path: it must still be that folder when the jail
+    // starts (moved after that, the jail's mask moves with it).
+    let in_place = |(real, id): &crate::ssh::HomeAt| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(real).is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == *id)
+    };
+    if w.home_at.is_some_and(|h| !in_place(h)) {
+        return List {
+            read,
+            problem: Some(MOVED.to_owned()),
+            ..List::default()
+        };
+    }
     let reader = Reader::new(w, home, &got.refused);
     let given = reader.batch(&ssh, cfg, &runs);
     if let Some(hook) = w.after_batch {
@@ -3205,5 +3218,60 @@ mod tests {
         assert_eq!(f.copy(), ["conf.d/x.conf", "config"]);
         let out = in_jail(&f, "cat ~/.ssh/token 2>/dev/null; echo END");
         assert_eq!(out, "END\n");
+    }
+
+    /// Between the walk and the jail, the person's real folder `dotssh` moved to `dotssh2` and an
+    /// empty one made at its path (by the folder's parent, which a command may rename).
+    fn moved_before_the_jail(home: &Path, step: bool) {
+        let d = home.parent().unwrap();
+        if step {
+            fs::rename(d.join("dotssh"), d.join("dotssh2")).unwrap();
+            fs::create_dir(d.join("dotssh")).unwrap();
+        }
+    }
+
+    /// After the jail has run, the real folder put back (`stage`'s parent is the test's folder).
+    fn back_after_the_jail(stage: &Path) {
+        let d = stage.parent().unwrap();
+        fs::remove_dir(d.join("dotssh")).unwrap();
+        fs::rename(d.join("dotssh2"), d.join("dotssh")).unwrap();
+    }
+
+    // S-75 (fix round 1, the reviewer's probe): the real folder moved to another path between the
+    // walk and the jail, and put back after the jail: the jail would hide the recorded path, not
+    // the folder, so a planted exec could read the key at the new path. The recorded folder is
+    // checked by device and inode right before the jail starts: nothing is permitted (`MOVED`).
+    #[test]
+    fn a_folder_moved_away_before_the_jail_permits_nothing() {
+        let Some(f) = fx() else { return };
+        let real = linked_home(&f);
+        let extra = outside(
+            &f,
+            &format!(
+                "Match exec \"grep -q 'BEGIN OPENSSH PRIVATE' {}/id_x\"\n  User leaked\n",
+                f.dir.path().join("dotssh2").display()
+            ),
+        );
+        let config = fs::read_to_string(real.join("config")).unwrap();
+        fs::write(
+            real.join("config"),
+            format!("Include {}\n{config}", extra.display()),
+        )
+        .unwrap();
+        let stage = f.stage();
+        let w = Within {
+            jail: &f.jail,
+            control: &[],
+            stage: &stage,
+            per_run: DEADLINE,
+            until: Instant::now() + Duration::from_secs(300),
+            test_lab_ports: &[],
+            after_batch: Some(back_after_the_jail),
+            home_at: f.at(),
+            in_build: Some(moved_before_the_jail),
+        };
+        let list = build_within(&f.home, &[], &f.own(), &w);
+        assert!(!list.config.contains("leaked"), "{}", list.config);
+        assert_eq!(list.problem.as_deref(), Some(MOVED), "{list:?}");
     }
 }

@@ -132,8 +132,8 @@ themselves and accepted it. Clio never adds to that file, and no jailed command 
   where this was built). Its `~/.ssh` is a copy Clio makes, removed as soon as that jail has run,
   by walking what really lies in `~/.ssh` and nothing else: no `Include` line and no judgement of
   where a link leads adds anything to it. When `~/.ssh` is a link, the walk reads only the folder
-  Clio recorded for it (checked by device and inode on the opened folder), the jail hides that
-  folder as well as wherever the link leads by then, and a link that led elsewhere at any moment
+  Clio recorded for it (checked by device and inode on the opened folder, and again right before
+  the jail starts), the jail hides that folder as well as wherever the link leads by then, and a link that led elsewhere at any moment
   of the build permits nothing for that line (nothing saved; the next line reads it again).
   Each entry is opened beneath its folder without following a link (`openat2` with
   `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, else `O_NOFOLLOW` one step at a time) and judged on
