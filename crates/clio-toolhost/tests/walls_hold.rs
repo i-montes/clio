@@ -408,18 +408,42 @@ fn a_daemons_socket_made_while_a_job_runs_is_not_there_and_does_not_stop_it() {
     let uid = std::fs::metadata("/proc/self").unwrap().uid();
     let run = PathBuf::from(format!("/run/user/{uid}"));
     if std::env::var_os("CLIO_TEST_DECOY_RUN").is_none() {
-        let o = std::process::Command::new("bwrap")
-            .args(["--dev-bind", "/", "/", "--tmpfs"])
-            .arg(&run)
-            .arg("--")
-            .arg(std::env::current_exe().unwrap())
+        let Some(bwrap) = ["/usr/bin", "/bin", "/usr/local/bin"]
+            .iter()
+            .map(|d| Path::new(d).join("bwrap"))
+            .find(|p| p.is_file())
+        else {
+            assert!(
+                std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+                "CLIO_REQUIRE_JAIL is set and bwrap is not installed"
+            );
+            eprintln!("SKIPPED (bwrap is not installed, nothing was tested)");
+            return;
+        };
+        let nest = |c: &mut std::process::Command| {
+            c.args(["--dev-bind", "/", "/", "--tmpfs"])
+                .arg(&run)
+                .arg("--");
+        };
+        // Inside the test's own bwrap the host launcher is a jail within a jail, which some
+        // machines refuse (no user namespace inside another): only where this probe says so is
+        // the inner run let off `CLIO_REQUIRE_JAIL`; anywhere else its failure is one.
+        let mut probe = std::process::Command::new(&bwrap);
+        nest(&mut probe);
+        let nests = probe
+            .arg(&bwrap)
+            .args(["--dev-bind", "/", "/", "true"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let mut c = std::process::Command::new(&bwrap);
+        nest(&mut c);
+        c.arg(std::env::current_exe().unwrap())
             .args([SOCKET_TEST, "--exact", "--nocapture", "--test-threads=1"])
-            .env("CLIO_TEST_DECOY_RUN", "1")
-            // Inside that bwrap the host launcher is a jail within a jail, which some machines
-            // refuse (no user namespace inside another): there it says so, below.
-            .env_remove("CLIO_REQUIRE_JAIL")
-            .output();
-        match o {
+            .env("CLIO_TEST_DECOY_RUN", "1");
+        if !nests {
+            c.env_remove("CLIO_REQUIRE_JAIL");
+        }
+        match c.output() {
             Ok(o) => {
                 let all = format!(
                     "{}{}",
