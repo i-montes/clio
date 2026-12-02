@@ -39,7 +39,15 @@ pub(crate) const BUDGET: Duration = Duration::from_secs(15);
 /// returns at once), checked on the opened descriptor to be a regular file (not a FIFO, a device
 /// a link leads to, a socket or a folder), and refused when it holds more than `MAX_FILE`.
 pub(crate) fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
-    use std::os::unix::fs::OpenOptionsExt;
+    read_file_id(path).map(|(b, _)| b)
+}
+
+/// A file's device and inode.
+type Id = (u64, u64);
+
+/// `read_file`, with the (device, inode) of the file it read (from the same descriptor).
+fn read_file_id(path: &Path) -> std::io::Result<(Vec<u8>, Id)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let f = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
@@ -54,7 +62,7 @@ pub(crate) fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
     if b.len() as u64 > MAX_FILE {
         return Err(refuse("larger than 1 MiB"));
     }
-    Ok(b)
+    Ok((b, (m.dev(), m.ino())))
 }
 
 /// What a build may use, and until when.
@@ -260,8 +268,18 @@ pub(crate) fn build_within(home: &Path, named: &[String], own_keys: &Path, w: &W
     ];
 
     let mut candidates = BTreeSet::new();
-    let mut got = Got::default();
-    config_names(&config, home, 0, &mut read, &mut candidates, &mut got);
+    let mut got = Got {
+        root: w.home_at.map(|h| h.0.clone()),
+        ..Got::default()
+    };
+    config_names(
+        &config,
+        home,
+        (0, &[]),
+        &mut read,
+        &mut candidates,
+        &mut got,
+    );
     if let Some(problem) = got.problem.take() {
         return List {
             read,
@@ -296,7 +314,13 @@ pub(crate) fn build_within(home: &Path, named: &[String], own_keys: &Path, w: &W
     if let Some(seam) = w.in_build {
         seam(home, false);
     }
-    let walked = stage(w.stage, &dir, w.home_at, (&got.identities, &read), None);
+    let walked = stage(
+        w.stage,
+        &dir,
+        w.home_at,
+        (&got.identities, &got.chains),
+        None,
+    );
     if let Some(seam) = w.in_build {
         seam(home, true);
     }
@@ -801,11 +825,13 @@ struct Copied {
 /// - a symlink is made again as a symlink with the same text, never opened or read through by
 ///   Clio: in the jail it resolves in the jail's own view, where `~/.ssh` is this copy;
 /// - a plain file with one link and at most `MAX_FILE` is copied (0600) from the bytes judged,
-///   only when parsing the config needs it: a `*.pub` that holds nothing but public keys, or a
-///   file the config reader read (`read`: the config, what it includes, `known_hosts{,2}`) that
-///   does not look like a key (`secret_like`, a `.pub` beside it, ssh's default names in `dir`,
-///   a file the config names as an identity: `identities`); a filter that can only leave out
-///   what the walk found (both by device and inode), never add to it;
+///   only when parsing the config needs it: a `*.pub` that holds nothing but public keys,
+///   `known_hosts{,2}` in `dir` itself, or a file the config reader read (`chains`: each file
+///   it read, after the files that included it) through files that are ALL ones this walk found
+///   in `dir` (a file a command can write outside, a config linked out, names nothing copied);
+///   never one that looks like a key (`secret_like`, a `.pub` beside it, ssh's default names in
+///   `dir`, a file the config names as an identity: `identities`). A filter that can only leave
+///   out what the walk found (all by device and inode), never add to it;
 /// - anything else (a FIFO, a socket, a device) is left out unopened.
 ///
 /// The walk's root is `root` (`ssh::check_home`'s record): that folder, opened and checked by
@@ -818,7 +844,7 @@ fn stage(
     stage: &Path,
     dir: &Path,
     root: Option<&crate::ssh::HomeAt>,
-    (identities, read): (&[PathBuf], &[PathBuf]),
+    (identities, chains): (&[PathBuf], &[Vec<Id>]),
     seam: Option<fn(&Path, bool)>,
 ) -> Result<Copied, String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -828,7 +854,7 @@ fn stage(
         _ => {}
     }
     // A path named under `~/.ssh` is looked up in the recorded folder, whatever the link says.
-    let ids = |paths: &[PathBuf]| -> Vec<(u64, u64)> {
+    let ids = |paths: &[PathBuf]| -> Vec<Id> {
         paths
             .iter()
             .map(|p| match (root, p.strip_prefix(dir)) {
@@ -843,11 +869,11 @@ fn stage(
         dir,
         to: stage.join("ssh"),
         ids: ids(identities),
-        wanted: ids(read),
+        found: Vec::new(),
+        held: Vec::new(),
         entries: 0,
         bytes: 0,
         seam,
-        known: Vec::new(),
     };
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -868,7 +894,12 @@ fn stage(
         }
         walk.walk(&f, Path::new(""), 0)?;
     }
-    // ssh-keygen's copies apart: they outlive the jail's view.
+    // What the config reader read through files that all lie in `~/.ssh`.
+    let wanted: Vec<Id> = chains
+        .iter()
+        .filter(|c| c.iter().all(|i| walk.found.contains(i)))
+        .filter_map(|c| c.last().copied())
+        .collect();
     let put = |p: &Path, bytes: &[u8]| {
         std::fs::OpenOptions::new()
             .write(true)
@@ -878,23 +909,31 @@ fn stage(
             .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
             .map_err(|x| mine(p, x))
     };
+    let mut known = Vec::new();
+    for (rel, bytes, id, chained) in walk.held {
+        if chained && !wanted.contains(&id) {
+            continue;
+        }
+        put(&walk.to.join(&rel), &bytes)?;
+        if rel == Path::new("known_hosts") || rel == Path::new("known_hosts2") {
+            known.push((dir.join(&rel), bytes));
+        }
+    }
+    // ssh-keygen's copies apart: they outlive the jail's view.
     let mut kh = Vec::new();
-    if !walk.known.is_empty() {
+    if !known.is_empty() {
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(stage.join("kh"))
             .map_err(|x| mine(stage, x))?;
     }
-    for (p, bytes) in &walk.known {
+    for (p, bytes) in &known {
         let to = stage.join("kh").join(p.file_name().unwrap_or_default());
         put(&to, bytes)?;
         kh.push(to);
     }
     put(&stage.join("empty"), b"")?;
-    Ok(Copied {
-        known: walk.known,
-        kh,
-    })
+    Ok(Copied { known, kh })
 }
 
 /// One walk of `~/.ssh` (`stage`).
@@ -904,12 +943,14 @@ struct Walk<'a> {
     to: PathBuf,
     /// The files the config names as identities (device, inode).
     ids: Vec<(u64, u64)>,
-    /// The files the config reader read (device, inode): the only ones but `*.pub` copied.
-    wanted: Vec<(u64, u64)>,
+    /// Every plain file the walk read (device, inode).
+    found: Vec<Id>,
+    /// The files to copy (path in `dir`, bytes judged, id, and whether the config reader must
+    /// have reached it through `dir` alone), written once the walk has found everything.
+    held: Vec<(PathBuf, Vec<u8>, Id, bool)>,
     entries: usize,
     bytes: u64,
     seam: Option<fn(&Path, bool)>,
-    known: Vec<(PathBuf, Vec<u8>)>,
 }
 
 impl Walk<'_> {
@@ -1022,7 +1063,7 @@ impl Walk<'_> {
         pub_beside: bool,
         depth: usize,
     ) -> Result<(), String> {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::unix::fs::MetadataExt;
         // Another name for the same file (a hard link) may be where ssh looks for a key.
         if m.nlink() != 1 || m.len() > MAX_FILE {
             return Ok(());
@@ -1035,33 +1076,25 @@ impl Walk<'_> {
         if self.bytes > MAX_CONFIG {
             return Err(TOO_MUCH.to_owned());
         }
+        let id = (m.dev(), m.ino());
+        self.found.push(id);
         let name = rel.file_name().unwrap_or_default();
         let top = depth == 0;
-        let copy = if rel.extension().is_some_and(|x| x == "pub") {
+        let known = top && (name == "known_hosts" || name == "known_hosts2");
+        let pubkey = rel.extension().is_some_and(|x| x == "pub");
+        let copy = if pubkey {
             public_only(&b)
         } else {
-            self.wanted.contains(&(m.dev(), m.ino()))
-                && !(secret_like(&b)
-                    || pub_beside
-                    || (top && DEFAULT_IDENTITIES.iter().any(|n| name == *n))
-                    || self.ids.contains(&(m.dev(), m.ino())))
+            !(secret_like(&b)
+                || pub_beside
+                || (top && DEFAULT_IDENTITIES.iter().any(|n| name == *n))
+                || self.ids.contains(&id))
         };
         if let Some(seam) = self.seam {
             seam(&self.dir.join(rel), true);
         }
-        if !copy {
-            return Ok(());
-        }
-        let to = self.to.join(rel);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&to)
-            .and_then(|mut w| std::io::Write::write_all(&mut w, &b))
-            .map_err(|x| self.mine(rel, x))?;
-        if top && (name == "known_hosts" || name == "known_hosts2") {
-            self.known.push((self.dir.join(rel), b));
+        if copy {
+            self.held.push((rel.to_owned(), b, id, !pubkey && !known));
         }
         Ok(())
     }
@@ -1253,6 +1286,12 @@ fn run(c: &mut clio_core::child::Command, limit: Duration) -> Option<Vec<u8>> {
 /// What `config_names` read.
 #[derive(Default)]
 struct Got {
+    /// The folder `~/.ssh` was recorded to be (`ssh::check_home`): a path named under `~/.ssh` is
+    /// read there, whatever the link says by then.
+    root: Option<PathBuf>,
+    /// Each file read (device, inode, from the descriptor read), after the files that included
+    /// it, the config first.
+    chains: Vec<Vec<Id>>,
     /// Included files it refused (not a regular file, too large, past `MAX_CONFIG`).
     refused: Vec<PathBuf>,
     total: u64,
@@ -1273,13 +1312,17 @@ struct Got {
 fn config_names(
     path: &Path,
     home: &Path,
-    depth: usize,
+    (depth, chain): (usize, &[Id]),
     read: &mut Vec<PathBuf>,
     out: &mut BTreeSet<String>,
     got: &mut Got,
 ) {
-    let bytes = match read_file(path) {
-        Ok(b) if got.total + b.len() as u64 <= MAX_CONFIG => b,
+    let at = match (&got.root, path.strip_prefix(home.join(".ssh"))) {
+        (Some(root), Ok(rel)) => root.join(rel),
+        _ => path.to_owned(),
+    };
+    let (bytes, id) = match read_file_id(&at) {
+        Ok((b, id)) if got.total + b.len() as u64 <= MAX_CONFIG => (b, id),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
         _ => {
             got.refused.push(path.to_owned());
@@ -1290,6 +1333,8 @@ fn config_names(
         }
     };
     got.total += bytes.len() as u64;
+    let chain = [chain, &[id]].concat();
+    got.chains.push(chain.clone());
     if depth > 0 {
         read.push(path.to_owned());
     }
@@ -1334,7 +1379,7 @@ fn config_names(
                     read.extend(folder.filter(|f| !read.contains(f)));
                     for p in files {
                         if !read.contains(&p) {
-                            config_names(&p, home, depth + 1, read, out, got);
+                            config_names(&p, home, (depth + 1, &chain), read, out, got);
                         }
                     }
                 }
@@ -1555,23 +1600,27 @@ mod tests {
         }
 
         /// The config's identities, and what it reads (for the stamp) under `~/.ssh`.
-        fn names(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        fn names(&self) -> (Got, Vec<PathBuf>) {
             let d = self.ssh();
             let mut read = vec![
                 d.join("config"),
                 d.join("known_hosts"),
                 d.join("known_hosts2"),
             ];
-            let (mut out, mut got) = (BTreeSet::new(), Got::default());
+            let mut out = BTreeSet::new();
+            let mut got = Got {
+                root: self.at().map(|h| h.0.clone()),
+                ..Got::default()
+            };
             config_names(
                 &d.join("config"),
                 &self.home,
-                0,
+                (0, &[]),
                 &mut read,
                 &mut out,
                 &mut got,
             );
-            (got.identities, read)
+            (got, read)
         }
 
         /// Where `~/.ssh` is now, as `ssh::check_home` would record it (kept for the test's run).
@@ -1584,8 +1633,9 @@ mod tests {
         /// What a build would copy into the config's jail, made with `seam` (and left: the build
         /// itself removes it); its files listed, a link as `name -> text`.
         fn copy_with(&self, seam: Option<fn(&Path, bool)>) -> Result<Vec<String>, String> {
-            let (ids, read) = self.names();
-            stage(&self.stage(), &self.ssh(), self.at(), (&ids, &read), seam)?;
+            let (got, _) = self.names();
+            let names = (&got.identities[..], &got.chains[..]);
+            stage(&self.stage(), &self.ssh(), self.at(), names, seam)?;
             let copy = self.stage().join("ssh");
             let mut seen: Vec<String> = Vec::new();
             let mut todo = vec![copy.clone()];
@@ -2557,9 +2607,9 @@ mod tests {
         assert_eq!(f.build(&["a.example"]).hosts, ["a.example"]);
     }
 
-    // S-75: a config that is a dotfiles link stays a link in the copy (Clio does not read
-    // through it to decide anything copied), and its hosts are permitted: the jail's ssh follows
-    // it. What it includes changes nothing in the copy: the plain files of `~/.ssh` are there.
+    // S-75: a config that is a dotfiles link stays a link in the copy, and its hosts are
+    // permitted: the jail's ssh follows it. A file of `~/.ssh` it includes is not copied (it is
+    // reached through a file outside `~/.ssh`): the accepted cost.
     #[test]
     fn a_config_linked_out_stays_a_link_and_is_read() {
         let Some(f) = fx() else { return };
@@ -2572,8 +2622,7 @@ mod tests {
             f.copy(),
             [
                 format!("config -> {}", elsewhere.display()),
-                "known_hosts".to_owned(),
-                "notes".to_owned()
+                "known_hosts".to_owned()
             ]
         );
         assert_eq!(f.build(&["a"]).hosts, ["a.example"]);
@@ -2621,8 +2670,9 @@ mod tests {
 
     /// `in_jail`, the build told that `~/.ssh` is `at` (`ssh::check_home`'s record).
     fn in_jail_at(f: &Fx, at: Option<&'static crate::ssh::HomeAt>, command: &str) -> String {
-        let (ids, read) = f.names();
-        stage(&f.stage(), &f.ssh(), at, (&ids, &read), None).unwrap();
+        let (got, _) = f.names();
+        let names = (&got.identities[..], &got.chains[..]);
+        stage(&f.stage(), &f.ssh(), at, names, None).unwrap();
         let stage = f.stage();
         let w = Within {
             jail: &f.jail,
@@ -2832,8 +2882,8 @@ mod tests {
         assert_eq!(f.copy(), ["config", "single"]);
     }
 
-    // S-75: a FIFO, a socket and a file over 1 MiB in `~/.ssh` are left out, and none holds the
-    // walk.
+    // S-75: a FIFO, a socket and a file over 1 MiB (a `*.pub` of public keys) in `~/.ssh` are
+    // left out, and none holds the walk.
     #[test]
     fn a_fifo_a_socket_or_a_large_file_is_left_out_at_once() {
         let Some(f) = fx() else { return };
@@ -2843,7 +2893,9 @@ mod tests {
             .unwrap();
         assert!(made.success());
         let _sock = std::os::unix::net::UnixListener::bind(f.ssh().join("sock")).unwrap();
-        fs::write(f.ssh().join("big"), vec![b'#'; 2 << 20]).unwrap();
+        // Public keys only (so nothing but its size keeps it out), over 1 MiB.
+        let line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIbigbigbigbigbigbigbigbigbigbigbigbig x\n";
+        fs::write(f.ssh().join("big.pub"), line.repeat((2 << 20) / line.len())).unwrap();
         f.write("config", "Host a\n");
         let (st, ssh, home) = (f.stage(), f.ssh(), f.at());
         let copy = within(60, move || {
@@ -3088,7 +3140,16 @@ mod tests {
         // folder, whatever the link said; and that folder by its device and inode.
         let list = run(Some(away_and_back));
         assert_eq!(list.hosts, ["a.example"], "{list:?}");
+        // From the person's own config: its block for `a`.
+        assert!(block(&list.config, "a").is_some(), "{}", list.config);
         assert!(!list.config.contains("User evil"), "{}", list.config);
+        // Pointed away before the build began too (after `check_home`): the config reader reads
+        // the recorded folder, so the person's files are still what is copied.
+        repoint(&f.home, true, true);
+        let list = run(Some(away_and_back));
+        assert_eq!(list.hosts, ["a.example"], "{list:?}");
+        // From the person's own config: its block for `a`.
+        assert!(block(&list.config, "a").is_some(), "{}", list.config);
         let list = run(Some(swapped_and_back));
         assert_eq!(list.problem.as_deref(), Some(MOVED), "{list:?}");
         fs::rename(&real, f.dir.path().join("moved")).unwrap();
@@ -3116,5 +3177,33 @@ mod tests {
             ),
         );
         assert_eq!(out, "REAL-HIDDEN\n");
+    }
+
+    // S-75 (fix round 1, the chain rule): a file the config reader read is copied only when every
+    // file on its include chain is one the walk found in `~/.ssh`. A planted outside file that
+    // includes a token kept in `~/.ssh` gets it neither copied nor read by a planted exec; the
+    // person's own chain inside `~/.ssh` (config, then `conf.d/x.conf`) is copied.
+    #[test]
+    fn a_file_named_only_through_an_outside_file_is_not_copied() {
+        let Some(f) = fx() else { return };
+        f.write("token", "TOKEN-SECRET\n");
+        f.write("conf.d/x.conf", "Host b\n  HostName b.example\n");
+        let extra = outside(
+            &f,
+            &format!(
+                "Match host never.invalid\n  Include {}\n",
+                f.ssh().join("token").display()
+            ),
+        );
+        f.write(
+            "config",
+            &format!(
+                "Include {}\nInclude conf.d/*.conf\nHost a\n  HostName a.example\n",
+                extra.display()
+            ),
+        );
+        assert_eq!(f.copy(), ["conf.d/x.conf", "config"]);
+        let out = in_jail(&f, "cat ~/.ssh/token 2>/dev/null; echo END");
+        assert_eq!(out, "END\n");
     }
 }
