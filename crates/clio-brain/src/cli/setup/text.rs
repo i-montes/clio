@@ -139,6 +139,7 @@ table! {
     NoteOn: "activado", "on";
     NoteRestarted: "reiniciado", "restarted";
     NoteOff: "desactivado", "off";
+    NoteKeptOff: "desactivado, como lo dejaste (clio services enable lo activa)", "off, as you left it (clio services enable turns it on)";
     NoteDoctorOk: "todo bien", "all good";
     NoteNewVault: "creado y abierto", "created and open";
     NoteOpened: "abierto", "open";

@@ -3354,6 +3354,8 @@ mod tests {
         for c in [
             "clio services run backup",
             "clio services enable",
+            // The person's off is kept by their own clio (S-69): the model never writes it.
+            "clio services disable",
             "clio services on backup",
             "clio mcp on time",
             "clio mcp confirm time",

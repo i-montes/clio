@@ -1232,10 +1232,10 @@ impl Run<'_> {
         };
         let home = &self.dirs.home;
         let on = crate::cli::services::timer_on(home, Some(&sc));
-        if self.opts.update {
-            if !on {
-                return Ok(Out::Skip(self.t(M::NoteOff)));
-            }
+        if !on && crate::cli::services::timer_kept_off(&self.dirs) {
+            return Ok(Out::Skip(self.t(M::NoteKeptOff)));
+        }
+        if self.opts.update && on {
             let ok = clio_core::child::command(&sc)
                 .args(["--user", "restart", crate::cli::services::UNITS[1]])
                 .stdin(Stdio::null())
