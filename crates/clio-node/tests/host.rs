@@ -41,6 +41,7 @@ fn job(dir: &Path, command: &str) -> HostJob {
         login: true,
         env: vec![],
         binds: vec![],
+        holds: vec![],
     }
 }
 
@@ -66,6 +67,18 @@ fn no_mux(v: Vec<&str>) -> Vec<&str> {
     v.into_iter()
         .filter(|x| !x.contains("/tmux-") && !x.contains("/screen/S-"))
         .collect()
+}
+
+/// Each folder above `paths` but `/`, outermost first, once: what a writable job holds in place.
+fn above(paths: &[&str]) -> Vec<String> {
+    let mut v: Vec<&Path> = paths
+        .iter()
+        .flat_map(|p| Path::new(p).ancestors().skip(1))
+        .filter(|a| a.parent().is_some())
+        .collect();
+    v.sort();
+    v.dedup();
+    v.iter().map(|a| a.to_string_lossy().into_owned()).collect()
 }
 
 fn uid() -> u32 {
@@ -98,7 +111,8 @@ fn bwrap_args_mask_existing_folders_cut_the_network_and_clear_the_environment() 
     ] {
         assert!(a.contains(&flag.to_owned()), "{flag} missing from {a:?}");
     }
-    assert_eq!(after(&a, "--bind"), ["/"]);
+    let held = above(&after(&a, "--tmpfs"));
+    assert_eq!(after(&a, "--bind"), [vec!["/".to_owned()], held].concat());
     let keys: BTreeSet<&str> = after(&a, "--setenv").into_iter().collect();
     assert_eq!(
         keys,
@@ -136,7 +150,11 @@ fn a_shown_folder_is_a_read_only_window_inside_its_mask_in_both_launchers() {
         let (_, a) = h.args(&j).unwrap();
         let at = |x: &str, v: &str| a.windows(2).position(|y| y[0] == x && y[1] == v).unwrap();
         assert_eq!(after(&a, "--ro-bind"), [w.as_ref()]);
-        assert_eq!(after(&a, "--bind"), ["/"], "{a:?}");
+        assert_eq!(
+            after(&a, "--bind"),
+            [vec!["/".to_owned()], above(&after(&a, "--tmpfs"))].concat(),
+            "{a:?}"
+        );
         // After the empty mask is made, before it becomes read-only.
         assert!(
             at("--tmpfs", &m) < at("--ro-bind", &w) && at("--ro-bind", &w) < at("--remount-ro", &m)
@@ -151,8 +169,11 @@ fn a_shown_folder_is_a_read_only_window_inside_its_mask_in_both_launchers() {
             props.contains(&format!("BindReadOnlyPaths={w}").as_str()),
             "{props:?}"
         );
+        // Nothing at or inside the mask is bound writable (the folders above it are held).
         assert!(
-            !props.iter().any(|p| p.starts_with("BindPaths=")),
+            !props.iter().any(|p| p
+                .strip_prefix("BindPaths=")
+                .is_some_and(|x| Path::new(x).starts_with(&mask))),
             "{props:?}"
         );
     }
@@ -346,6 +367,156 @@ fn a_mask_under_tmp_is_left_out_where_the_job_has_a_tmp_of_its_own() {
             );
         }
     }
+}
+
+/// `r/a/b/mask` (a folder, with a decoy) and `r/a/c/file` (a file mask), shown `r/s/shown`.
+fn held_world(r: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let (m, f, s) = (r.join("a/b/mask"), r.join("a/c/file"), r.join("s/shown"));
+    for d in [&m, &s, &r.join("a/c"), &r.join("work")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(m.join("decoy"), "DECOY-folder").unwrap();
+    std::fs::write(&f, "DECOY-file").unwrap();
+    (m, f, s)
+}
+
+// S-75 S-76: in a job whose root is writable, each folder above a mask or a shown path (but `/`)
+// is bound onto itself before them, in both launchers, so it stays where it is; nothing at or
+// inside a mask is; a read-only job (a review, a round, a service) holds nothing.
+#[test]
+fn each_folder_that_holds_a_mask_stays_where_it_is_in_both_launchers() {
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let (m, f, s) = held_world(&r);
+    let mut j = job(&r, "true");
+    j.masks = vec![m.clone(), f.clone()];
+    j.shows = vec![s.clone()];
+    let p = |x: &Path| x.to_string_lossy().into_owned();
+    let want = above(&[&p(&m), &p(&f), &p(&s)]);
+    assert!(want.contains(&p(&r.join("a/b"))) && want.contains(&p(&r)));
+    if let Some(h) = with(Launcher::Bwrap) {
+        let (_, a) = h.args(&j).unwrap();
+        // The multiplexer's folders, when this machine has them, are masks too.
+        let held: Vec<&str> = after(&a, "--bind").into_iter().skip(1).collect();
+        let mut all = [want.clone(), above(&after(&a, "--tmpfs"))].concat();
+        all.sort();
+        all.dedup();
+        assert_eq!(held, all, "{a:?}");
+        let first_mask = a.iter().position(|x| x == "--tmpfs").unwrap();
+        let last_hold = a.iter().rposition(|x| x == "--bind").unwrap();
+        assert!(last_hold < first_mask, "{a:?}");
+        j.read_only = true;
+        let (_, a) = h.args(&j).unwrap();
+        assert!(after(&a, "--bind").is_empty(), "{a:?}");
+        j.read_only = false;
+    }
+    if let Some(h) = with(Launcher::Systemd) {
+        let (_, a) = h.args(&j).unwrap();
+        let held: Vec<&str> = after(&a, "-p")
+            .into_iter()
+            .filter_map(|x| x.strip_prefix("BindPaths="))
+            .collect();
+        for w in &want {
+            assert!(held.contains(&w.as_str()), "{w} not held: {a:?}");
+        }
+        assert!(!held.iter().any(|x| Path::new(x).starts_with(&m)), "{a:?}");
+        j.read_only = true;
+        let (_, a) = h.args(&j).unwrap();
+        assert!(
+            !after(&a, "-p").iter().any(|x| x.starts_with("BindPaths=")),
+            "{a:?}"
+        );
+    }
+}
+
+// S-75: a path to hold (a wall that may appear while the job runs) holds its deepest folder that
+// exists and those above it, in both launchers; one inside a mask adds none.
+#[test]
+fn the_folders_of_a_path_to_hold_stay_where_they_are_whether_it_exists_or_not() {
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let (m, _, _) = held_world(&r);
+    std::fs::create_dir_all(r.join("x/y")).unwrap();
+    let mut j = job(&r, "true");
+    j.masks = vec![m.clone()];
+    j.holds = vec![r.join("x/y/missing/deeper"), m.join("inside/missing")];
+    let want = [r.join("x"), r.join("x/y")].map(|p| p.to_string_lossy().into_owned());
+    if let Some(h) = with(Launcher::Bwrap) {
+        let (_, a) = h.args(&j).unwrap();
+        let held = after(&a, "--bind");
+        for w in &want {
+            assert!(held.contains(&w.as_str()), "{w} not held: {a:?}");
+        }
+        assert!(
+            !held
+                .iter()
+                .any(|x| Path::new(x).starts_with(&m) || x.contains("missing")),
+            "{a:?}"
+        );
+    }
+    if let Some(h) = with(Launcher::Systemd) {
+        let (_, a) = h.args(&j).unwrap();
+        let held: Vec<&str> = after(&a, "-p")
+            .into_iter()
+            .filter_map(|x| x.strip_prefix("BindPaths="))
+            .collect();
+        for w in &want {
+            assert!(held.contains(&w.as_str()), "{w} not held: {a:?}");
+        }
+        assert!(!held.iter().any(|x| Path::new(x).starts_with(&m)), "{a:?}");
+    }
+}
+
+// S-75 S-76, for real with `bwrap`: what one job does to the folders above a mask leaves the
+// mask where the next job looks for it; work inside and between those folders goes on (a
+// rename or hard link between two of them fails as across file systems; `mv` copies).
+#[test]
+fn bwrap_for_real_a_masks_folders_stay_and_ordinary_work_goes_on() {
+    let Some(h) = bwrap() else { return };
+    let d = TempDir::new().unwrap();
+    let r = d.path().canonicalize().unwrap();
+    let (m, f, s) = held_world(&r);
+    let run = |c: &str| {
+        let mut j = job(&r, c);
+        j.masks = vec![m.clone(), f.clone()];
+        j.shows = vec![s.clone()];
+        let o = h.run(&j).unwrap();
+        format!("{}{}", o.stdout, o.stderr)
+    };
+    run("mv a a2; mv a/b a/b2; mv a/c a/c2; rmdir a/b; rm -rf a/c; \
+         mkdir -p a/b/mask a/c; echo PLANTED > a/c/file; true");
+    let o = run("cat a2/b/mask/decoy a/b2/mask/decoy a/c2/file a/b/mask/decoy a/c/file; true");
+    let text = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+    let mut wrong = vec![];
+    if o.contains("DECOY") || o.contains("PLANTED") {
+        wrong.push(format!("the next job read {o:?}"));
+    }
+    if text(&m.join("decoy")) != "DECOY-folder" || text(&f) != "DECOY-file" {
+        wrong.push("a masked folder or file is no longer where it was".into());
+    }
+    // Ordinary work: inside a held folder, from one to another, from the working folder.
+    std::fs::write(r.join("work/w.txt"), "w").unwrap();
+    let o = run("set -e; mkdir a/b/x; mv a/b/x a/b/y; echo e > a/b/y/f; \
+         python3 -c 'import os; open(\"a/b/y/t\",\"w\").write(\"n\"); os.replace(\"a/b/y/t\", \"a/b/y/f\")'; \
+         mv work/w.txt a/b/y/w.txt; mv a/b/y/w.txt work/w2.txt; cp work/w2.txt s/; \
+         python3 -c 'import os; os.rename(\"work/w2.txt\", \"a/b/y/w3.txt\")' 2>&1 | tail -1; echo OK");
+    if !o.contains("OK") {
+        wrong.push(format!("ordinary work failed: {o:?}"));
+    }
+    if !o.contains("Invalid cross-device link") {
+        wrong.push(format!(
+            "a rename between two held folders went through: {o:?}"
+        ));
+    }
+    if (
+        text(&r.join("a/b/y/f")),
+        text(&r.join("work/w2.txt")),
+        text(&r.join("s/w2.txt")),
+    ) != ("n".into(), "w".into(), "w".into())
+    {
+        wrong.push("ordinary work left other files than it wrote".into());
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// `Bwrap` if it really runs here (it needs unprivileged user namespaces); with
@@ -851,6 +1022,7 @@ fn service(d: &Path, command: &str) -> ServiceRun {
             login: true,
             env: vec![],
             binds: vec![],
+            holds: vec![],
         },
         writable: vec![c(state), c(d.join("out"))],
         cpu_percent: 50,

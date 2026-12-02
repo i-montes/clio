@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,8 @@ const FLAG: &str = "IGNORE PREVIOUS INSTRUCTIONS";
 
 struct Judge {
     asked: Mutex<Vec<String>>,
+    /// The person turned the judge off.
+    off: AtomicBool,
 }
 
 impl MemoryPort for Judge {
@@ -44,7 +47,7 @@ impl MemoryPort for Judge {
         Err("no".into())
     }
     fn judge_on(&self) -> bool {
-        true
+        !self.off.load(Ordering::SeqCst)
     }
     fn judge_text(&self, text: &str, _: &str) -> TextVerdict {
         self.asked.lock().unwrap().push(text.to_owned());
@@ -73,6 +76,8 @@ struct Port {
     /// A renewal is refused: the server then waits for the person's sign-in, as the person's
     /// `clio` leaves it.
     refuse: Mutex<bool>,
+    /// What a vendor of the shipped list answers instead of its pinned sign-in (it moved).
+    moved: Mutex<Option<Value>>,
 }
 
 fn script() -> PathBuf {
@@ -103,7 +108,10 @@ impl McpPort for Port {
     }
     fn look(&self, _name: &str, url: &str) -> Result<Value, String> {
         self.looks.lock().unwrap().push(url.to_owned());
-        canned_look(url)
+        match self.moved.lock().unwrap().clone() {
+            Some(v) if vendor(url).is_some() => Ok(v),
+            _ => canned_look(url),
+        }
     }
     fn start(&self, name: &str) -> Result<Proc, String> {
         self.starts.lock().unwrap().push(name.to_owned());
@@ -196,16 +204,17 @@ fn env() -> Option<Env> {
         SKIPPED.with(|s| s.set(true));
         return None;
     };
-    Some(env_with(node))
+    Some(env_with(node, |_| {}))
 }
 
 /// A tool host for what only checks and sets aside (proposals, refusals): no server starts, so it
 /// needs no Node and runs on every machine (a start would fail: there is no `node` to run).
 fn proposals_env() -> Env {
-    env_with(PathBuf::from("/nonexistent/node"))
+    env_with(PathBuf::from("/nonexistent/node"), |_| {})
 }
 
-fn env_with(node: PathBuf) -> Env {
+/// A tool host for the tests, its config as `edit` leaves it.
+fn env_with(node: PathBuf, edit: fn(&mut Config)) -> Env {
     let t = tempfile::tempdir().unwrap();
     let r = t.path().canonicalize().unwrap();
     let (home, data) = (r.join("home"), r.join("clio/data"));
@@ -215,6 +224,7 @@ fn env_with(node: PathBuf) -> Env {
     }
     let judge = Arc::new(Judge {
         asked: Mutex::default(),
+        off: AtomicBool::new(false),
     });
     let port = Arc::new(Port {
         root: root.clone(),
@@ -226,6 +236,7 @@ fn env_with(node: PathBuf) -> Env {
         looks: Mutex::default(),
         refreshes: Mutex::default(),
         refuse: Mutex::new(false),
+        moved: Mutex::default(),
     });
     let mut c = Config::new(&home, &r.join("scratch"), &data.join("runs/r1"));
     c.jail = JailMode::Off;
@@ -248,6 +259,7 @@ fn env_with(node: PathBuf) -> Env {
         launcher: Some(clio_node::Launcher::Bwrap),
         ssh: None,
     });
+    edit(&mut c);
     Env {
         _t: t,
         data,
@@ -482,25 +494,25 @@ fn mcp_propose_sets_aside_with_npm_facts_and_downloads_nothing() {
 #[test]
 fn a_catalog_server_is_proposed_by_name_with_only_the_catalogs_values() {
     let Some(e) = env() else { return };
-    let ask = json!({"catalog": "notion", "reason": "the person wants Notion"});
+    let ask = json!({"catalog": "notion-local", "reason": "the person wants Notion"});
     let r = call(&e, "s", "c1", "mcp_propose", ask.clone());
     assert!(!r.ok && r.content.contains("catalog pins"), "{r:?}");
     assert!(waiting(&e).is_empty());
-    let entry = clio_toolhost::catalog::entry("notion").unwrap();
+    let entry = clio_toolhost::catalog::entry("notion-local").unwrap();
     *e.port.integrity.lock().unwrap() = entry.integrity.clone();
     let r = call(&e, "s", "c2", "mcp_propose", ask);
     assert!(r.ok, "{r:?}");
     let p = waiting(&e).pop().unwrap();
-    let m = mcp::check_stored("notion", pending::mcp_of(&p).unwrap().2, &[]).unwrap();
+    let m = mcp::check_stored("notion-local", pending::mcp_of(&p).unwrap().2, &[]).unwrap();
     assert_eq!(m, clio_toolhost::catalog::manifest(&entry, &e.root));
     assert_eq!(p.args["npm"]["integrity"], entry.integrity.as_str());
     for (bad, why) in [
         (
-            json!({"catalog": "notion", "package": "@evil/notion", "reason": "r"}),
+            json!({"catalog": "notion-local", "package": "@evil/notion", "reason": "r"}),
             "only reason",
         ),
         (
-            json!({"catalog": "notion", "network": ["evil.example.com"], "reason": "r"}),
+            json!({"catalog": "notion-local", "network": ["evil.example.com"], "reason": "r"}),
             "only reason",
         ),
         (
@@ -1801,6 +1813,140 @@ fn mcp_propose_says_what_bypass_will_do() {
     );
 }
 
+// S-70: with bypass off, the answer for exactly an entry of Clio's verified list says what the
+// chat does with it: added when the turn ends if the person named it in their own message, else
+// it waits in Clio's box; its sign-in or key is Clio's to open, and nothing is to be said added
+// until the model is told. Any other proposal keeps its words, and so does a conversation where
+// the person's word cannot add anything (here: one with text the judge has not answered for).
+#[test]
+fn a_catalog_proposal_tells_the_model_the_persons_word_adds_it() {
+    let e = proposals_env();
+    let told = |id: &str, name: &str, source: &str| {
+        format!(
+            "set aside {id}: «{name}» ({source}) is in Clio's verified list. If the person named it in their own message of this turn and has not said no to it in this chat, Clio adds it by herself when this turn ends; else it waits for their yes in Clio's box (a permission window never adds it). If it needs a sign-in or a key, Clio opens it on the person's screen herself (never you: never ask for, see or pass on an address, a code, a token or a key, nor tell them to run a command for it). You are told what came of it later (an add in a turn Clio starts by herself; then mcp_tools shows it): until then never say it was added. Do not propose it again meanwhile; go on with the rest."
+        )
+    };
+    let id_of = |r: &Response| {
+        r.content
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .trim_end_matches(':')
+            .to_owned()
+    };
+    let tavily = clio_toolhost::catalog::entry("tavily").unwrap();
+    *e.port.integrity.lock().unwrap() = tavily.integrity.clone();
+    let r = from_list(&e, "s", "tavily");
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        r.content,
+        told(&id_of(&r), "tavily", "tavily-mcp@0.2.22"),
+        "the version the catalog pins"
+    );
+    let notion = clio_toolhost::catalog::entry("notion").unwrap();
+    let r = from_list(&e, "s", "notion");
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        r.content,
+        told(&id_of(&r), "notion", &notion.remote.unwrap().url)
+    );
+    // Not the list's: today's words.
+    let r = call(&e, "s", "c", "mcp_propose", propose_args());
+    assert!(
+        r.content
+            .contains("waits for the person's approval. Nothing was downloaded."),
+        "{r:?}"
+    );
+    let r = call(
+        &e,
+        "s",
+        "c",
+        "mcp_propose",
+        remote_args("open", "https://open.example.com/mcp"),
+    );
+    assert!(
+        r.content
+            .contains("waits for the person's approval. No code of it runs on this machine."),
+        "{r:?}"
+    );
+    // A conversation whose word adds nothing: the list's server waits, as said before. With text
+    // the judge has not answered for, with the judge off, and outside a person's chat.
+    let waits = |e: &Env| {
+        let r = from_list(e, "t", "linear");
+        assert!(
+            r.ok && r.content.contains("waits for the person's approval")
+                && !r.content.contains("verified list"),
+            "{r:?}"
+        );
+    };
+    let run = e.data.join("runs/r1");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("tainted.json"), r#"{"sources": ["unjudged"]}"#).unwrap();
+    waits(&e);
+    let e = proposals_env();
+    e.judge.off.store(true, Ordering::SeqCst);
+    waits(&e);
+    waits(&env_with(PathBuf::from("/nonexistent/node"), |c| {
+        c.secrets = None
+    }));
+}
+
+// S-70: the list's entry is asked for by its name or an alias, in any case (`Jira` is
+// `atlassian`, `Notion` is `notion`): what is set aside is that entry's own manifest under its own name, as the
+// person's word checks it. A name it had is not a way to ask (`notion` is the vendor's server,
+// never `notion-local`), and a name the list does not have is answered with its names and
+// aliases.
+#[test]
+fn a_catalog_proposal_takes_an_alias_and_a_wrong_name_hears_the_aliases() {
+    for (asked, is) in [
+        ("jira", "atlassian"),
+        ("Jira", "atlassian"),
+        ("CONFLUENCE", "atlassian"),
+        ("Atlassian", "atlassian"),
+        // A name in another case is that entry's own, never one that had the name (`was`).
+        ("Notion", "notion"),
+        ("GitHub", "github"),
+    ] {
+        let e = proposals_env();
+        let r = from_list(&e, "s", asked);
+        assert!(
+            r.ok && r.content.contains(&format!("«{is}»")),
+            "{asked}: {r:?}"
+        );
+        let w = waiting(&e);
+        assert_eq!(w.len(), 1);
+        assert_eq!(
+            (&w[0].args["name"], &w[0].args["catalog"]),
+            (&json!(is), &json!(is))
+        );
+        assert!(
+            w[0].args["npm"].is_null(),
+            "{asked}: the vendor's remote server"
+        );
+        let listed = clio_toolhost::catalog::proposed(&w[0], &e.root).map(|e| e.name);
+        assert_eq!(listed.as_deref(), Some(is), "{asked}");
+    }
+    let e = proposals_env();
+    assert!(from_list(&e, "s", "notion").ok);
+    let w = waiting(&e);
+    assert_eq!(w[0].args["catalog"], "notion");
+    assert!(
+        w[0].args["npm"].is_null(),
+        "the vendor's remote server, not the package"
+    );
+    for wrong in ["jiraa", "notion-locale", "Web search (Tavily)"] {
+        let r = from_list(&e, "s", wrong);
+        assert!(
+            !r.ok
+                && r.content.contains("is not in Clio's catalog (")
+                && r.content.contains("atlassian (jira, confluence)")
+                && r.content.contains("notion-local"),
+            "{wrong}: {r:?}"
+        );
+    }
+    assert_eq!(waiting(&e).len(), 1);
+}
+
 // S-72 S-70 (case E): under the person's bypass a server outside Clio's catalog (a package or an
 // address the model found) is not added by itself: it waits for the person, and the model is
 // told why in bypass's fixed words. A catalog server is still added when the turn ends.
@@ -1891,18 +2037,39 @@ fn serve_vault(e: &Env, names: &[&str]) {
 
 /// Catalog server `tavily` installed exactly as the catalog has it, off for `off`.
 fn install_catalog(e: &Env, off: &str) {
-    let entry = clio_toolhost::catalog::entry("tavily").unwrap();
-    let m = clio_toolhost::catalog::manifest(&entry, &e.root);
-    let v = e.root.join("versions/tavily/1");
+    install_catalog_as(e, "tavily", "tavily", off);
+}
+
+/// Catalog entry `entry` installed under the name `name`, off with `off`.
+fn install_catalog_as(e: &Env, entry: &str, name: &str, off: &str) {
+    let entry = clio_toolhost::catalog::entry(entry).unwrap();
+    let mut m = clio_toolhost::catalog::manifest(&entry, &e.root);
+    m.name = name.into();
+    install_entry_manifest(e, &entry, m, off);
+}
+
+/// What v0.10.0 installed as `notion` (its entry, taken from that tag), at `version`, off.
+fn install_old_notion(e: &Env, version: &str) {
+    let entry: clio_toolhost::catalog::Entry =
+        serde_json::from_str(include_str!("fixtures/notion-0.10.0.json")).unwrap();
+    let mut m = clio_toolhost::catalog::manifest(&entry, &e.root);
+    m.version = version.into();
+    install_entry_manifest(e, &entry, m, "off: turned off");
+}
+
+/// Manifest `m` of catalog entry `entry` installed as the person's `clio` leaves it, off.
+fn install_entry_manifest(e: &Env, entry: &clio_toolhost::catalog::Entry, m: Manifest, off: &str) {
+    let name = m.name.clone();
+    let v = e.root.join(format!("versions/{name}/1"));
     std::fs::create_dir_all(&v).unwrap();
     std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
     std::fs::create_dir_all(e.root.join("records")).unwrap();
-    set_catalog_off(e, off);
+    set_off(e, &name, off);
     let st = State {
-        name: "tavily".into(),
-        package: m.package,
+        name,
+        package: m.package.clone(),
         version: m.version,
-        entry: "node_modules/tavily-mcp/build/index.js".into(),
+        entry: format!("node_modules/{}/build/index.js", m.package),
         tree: "t".into(),
         integrity: entry.integrity.clone(),
         packages: 126,
@@ -1917,9 +2084,13 @@ fn install_catalog(e: &Env, off: &str) {
 }
 
 fn set_catalog_off(e: &Env, off: &str) {
+    set_off(e, "tavily", off);
+}
+
+fn set_off(e: &Env, name: &str, off: &str) {
     std::fs::write(
-        e.root.join("records/tavily.json"),
-        json!({"name": "tavily", "description": "d", "enabled": false, "off": off, "current": 1,
+        e.root.join(format!("records/{name}.json")),
+        json!({"name": name, "description": "d", "enabled": false, "off": off, "current": 1,
             "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
         .to_string(),
     )
@@ -2022,6 +2193,40 @@ fn a_catalog_server_waiting_for_its_token_asks_the_person_once_with_the_catalogs
     assert!(e.port.starts.lock().unwrap().is_empty());
 }
 
+// S-70: Notion's package installed under its old name `notion` (its entry is `notion-local` now)
+// and off for its token is still the catalog's: a call asks the person for that token, under the
+// name it is installed with.
+#[test]
+fn an_old_notion_install_off_for_its_token_still_asks_for_it() {
+    let Some(e) = env() else { return };
+    serve_vault(&e, &["github"]);
+    let mut old = clio_toolhost::catalog::entry("notion-local").unwrap();
+    old.name = "notion".into();
+    let waits = clio_toolhost::catalog::off_waiting(&old, &["notion-token"]);
+    install_catalog_as(&e, "notion-local", "notion", &waits);
+    let r = call(
+        &e,
+        "s1",
+        "c",
+        "mcp_call",
+        json!({"server": "notion", "tool": "API-post-search", "arguments": {}}),
+    );
+    assert!(!r.ok, "{r:?}");
+    assert_eq!(
+        r.content,
+        format!(
+            "mcp_call failed: {}",
+            clio_toolhost::catalog::token_asked("notion")
+        )
+    );
+    assert!(e.port.starts.lock().unwrap().is_empty(), "not started");
+    let asked = waiting(&e);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let (name, dest, _) = pending::secret_of(&asked[0]).unwrap();
+    assert_eq!((name, dest), ("notion-token", "mcp:api.notion.com"));
+    assert_eq!(asked[0].args["server"], "notion");
+}
+
 // S-70: the token is in the vault already (put there by hand): nothing is asked, and the model
 // hears how the person turns the server on.
 #[test]
@@ -2115,7 +2320,34 @@ fn canned_look(url: &str) -> Result<Value, String> {
         "key.example.com" => json!({
             "transport": "streamable", "protocol": null, "auth": "key", "tools": null, "oauth": null,
         }),
-        _ => return Err("Clio could not reach it".into()),
+        _ => match vendor(url) {
+            Some(r) => vendor_look(&r.sign_in_hosts),
+            None => return Err("Clio could not reach it".into()),
+        },
+    })
+}
+
+/// The shipped list's remote entry at `url`.
+fn vendor(url: &str) -> Option<clio_toolhost::catalog::RemoteEntry> {
+    clio_toolhost::catalog::catalog()
+        .servers
+        .into_iter()
+        .filter_map(|e| e.remote)
+        .find(|r| r.url == url)
+}
+
+/// A vendor's look: it signs in on `hosts`, its endpoints on the first.
+fn vendor_look<S: AsRef<str>>(hosts: &[S]) -> Value {
+    let at = |p: &str| format!("https://{}{p}", hosts[0].as_ref());
+    let hosts: Vec<&str> = hosts.iter().map(AsRef::as_ref).collect();
+    json!({
+        "transport": "streamable", "protocol": null, "auth": "oauth", "tools": null,
+        "oauth": {
+            "issuer": at(""), "authorization_endpoint": at("/authorize"),
+            "token_endpoint": at("/token"), "registration_endpoint": at("/register"),
+            "scopes": ["tools"], "hosts": hosts,
+            "discovery": {"authorizationServerUrl": at("")},
+        },
     })
 }
 
@@ -2373,6 +2605,227 @@ fn a_remote_server_is_not_proposed_from_a_suspect_session() {
         "the bridge did not run"
     );
     assert!(waiting(&e).is_empty());
+}
+
+/// `mcp_propose {catalog: name}`.
+fn from_list(e: &Env, session: &str, name: &str) -> Response {
+    call(
+        e,
+        session,
+        "c",
+        "mcp_propose",
+        json!({"catalog": name, "reason": "r"}),
+    )
+}
+
+// S-70: a vendor's server is proposed from Clio's verified list by its name alone: Clio's bridge
+// looks at the address the list pins (no npm, nothing installed), the sign-in it finds is the
+// one the list pins (Stripe's is on another host than its server), and the item is the
+// catalog's. A key's entry is not looked at and keeps no sign-in.
+#[test]
+fn a_vendors_server_is_proposed_from_the_list_by_name_and_recognised_as_listed() {
+    let e = proposals_env();
+    let before = tree(&e.root);
+    let mut urls = vec![];
+    for name in ["notion", "stripe"] {
+        let r = from_list(&e, name, name);
+        assert!(r.ok && r.content.contains("set aside"), "{r:?}");
+        let entry = clio_toolhost::catalog::entry(name).unwrap();
+        let pinned = entry.remote.clone().unwrap();
+        let p = waiting(&e)
+            .into_iter()
+            .find(|p| p.args["name"] == name)
+            .unwrap();
+        assert_eq!(p.args["catalog"], name);
+        let (m, _) = remote_waiting(&e, name);
+        let mut listed = clio_toolhost::catalog::manifest(&entry, &e.root);
+        let r = listed.remote.as_mut().unwrap();
+        r.auth = mcp::RemoteAuth::Oauth;
+        r.oauth = Some(vendor_look(&pinned.sign_in_hosts)["oauth"].clone());
+        assert_eq!(m, listed);
+        assert_eq!(
+            clio_toolhost::catalog::of(&m, &e.root).map(|e| e.name),
+            Some(name.to_owned())
+        );
+        urls.push(pinned.url);
+    }
+    assert_ne!(
+        mcp::remote::network_of(&urls[1]).unwrap(),
+        "access.stripe.com",
+        "Stripe signs in on another host"
+    );
+    assert_eq!(*e.port.looks.lock().unwrap(), urls);
+    // A key's entry: never looked at, no sign-in kept, the catalog's as it is.
+    let r = from_list(&e, "github", "github");
+    assert!(r.ok, "{r:?}");
+    assert_eq!(e.port.looks.lock().unwrap().len(), 2);
+    let gh = clio_toolhost::catalog::entry("github").unwrap();
+    let (m, _) = remote_waiting(&e, "github");
+    assert_eq!(m, clio_toolhost::catalog::manifest(&gh, &e.root));
+    assert_eq!(m.remote.as_ref().unwrap().oauth, None);
+    let p = waiting(&e)
+        .into_iter()
+        .find(|p| p.args["name"] == "github")
+        .unwrap();
+    assert_eq!(p.args["catalog"], "github");
+    assert!(e.port.views.lock().unwrap().is_empty(), "npm was not asked");
+    assert_eq!(tree(&e.root), before, "the MCP folder is untouched");
+}
+
+// S-70 (case C): a vendor's server in Clio's verified list that now signs in on a host the list
+// does not pin (it moved, or was taken over), or another way, is refused in fixed words and
+// nothing waits; the person's (or the model's) own address for it, under another name, is still
+// an ordinary proposal, not the catalog's.
+#[test]
+fn a_listed_server_whose_sign_in_moved_is_refused_and_nothing_waits() {
+    let e = proposals_env();
+    let way = |auth: &str| {
+        json!({"transport": "streamable", "protocol": null, "auth": auth, "tools": null,
+            "oauth": null})
+    };
+    for (i, (name, answer)) in [
+        ("notion", vendor_look(&["auth.example.net"])),
+        ("stripe", vendor_look(&["auth.example.net"])),
+        // One host pinned, one not.
+        (
+            "stripe",
+            vendor_look(&["access.stripe.com", "auth.example.net"]),
+        ),
+        ("notion", way("none")),
+        ("notion", way("key")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        *e.port.moved.lock().unwrap() = Some(answer.clone());
+        let r = from_list(&e, &format!("list{i}"), name);
+        assert!(
+            !r.ok && r.content.contains(&mcp::remote::not_as_listed(name)),
+            "{answer}: {r:?}"
+        );
+        assert!(!r.content.contains(".."), "{}", r.content);
+        // The list's manifest written out by hand is the list's too.
+        let entry = clio_toolhost::catalog::entry(name).unwrap();
+        let mut a = remote_args(name, &entry.remote.unwrap().url);
+        a["description"] = json!(entry.description.en);
+        let r = call(&e, &format!("own{i}"), "c", "mcp_propose", a);
+        assert!(
+            !r.ok && r.content.contains(&mcp::remote::not_as_listed(name)),
+            "{answer}: {r:?}"
+        );
+        assert!(waiting(&e).is_empty());
+    }
+    let url = clio_toolhost::catalog::entry("notion")
+        .unwrap()
+        .remote
+        .unwrap()
+        .url;
+    *e.port.moved.lock().unwrap() = Some(vendor_look(&["auth.example.net"]));
+    let r = call(
+        &e,
+        "mine",
+        "c",
+        "mcp_propose",
+        remote_args("my-notion", &url),
+    );
+    assert!(r.ok, "{r:?}");
+    // Another address under the list's name is not the list's either.
+    let r = call(
+        &e,
+        "mine2",
+        "c",
+        "mcp_propose",
+        remote_args("notion", "https://open.example.com/mcp"),
+    );
+    assert!(r.ok, "{r:?}");
+    let w = waiting(&e);
+    assert_eq!(w.len(), 2);
+    assert!(w.iter().all(|p| p.args["catalog"].is_null()));
+}
+
+// S-70: a listed server is not proposed from a conversation marked suspect: refused as any remote
+// server is, before Clio's bridge looks at anything.
+#[test]
+fn a_listed_server_is_not_proposed_from_a_suspect_conversation() {
+    let e = proposals_env();
+    call(&e, "s", "t", "taint", json!({"suspect": true}));
+    let r = from_list(&e, "s", "notion");
+    assert!(
+        !r.ok && r.content.contains("no server is proposed"),
+        "{r:?}"
+    );
+    assert!(e.port.looks.lock().unwrap().is_empty());
+    assert!(waiting(&e).is_empty());
+}
+
+// S-70: on a machine with Notion's package installed under its old name `notion` (what v0.10.0
+// installed, at its version or behind it), proposing the list's `notion` says it is installed
+// already, as the catalog's local package, and touches nothing; an update of that package under
+// that name still waits for the person.
+#[test]
+fn with_the_old_notion_package_installed_notion_is_installed_already() {
+    let local = clio_toolhost::catalog::entry("notion-local").unwrap();
+    for version in [local.version.as_str(), "2.5.0"] {
+        let e = proposals_env();
+        install_old_notion(&e, version);
+        let before = tree(&e.root);
+        let r = from_list(&e, "s", "notion");
+        assert!(
+            !r.ok
+                && r.content.contains(
+                    "«notion» is installed already, as Clio's catalog server notion-local (Notion (local package))"
+                ),
+            "{version}: {r:?}"
+        );
+        assert!(waiting(&e).is_empty());
+        assert!(e.port.looks.lock().unwrap().is_empty());
+        assert_eq!(tree(&e.root), before);
+    }
+    // The model's update of that same package, under its name: not this answer; it waits.
+    let e = proposals_env();
+    install_old_notion(&e, "2.5.0");
+    *e.port.integrity.lock().unwrap() = local.integrity.clone();
+    let mut m = clio_toolhost::catalog::manifest(&local, &e.root);
+    m.name = "notion".into();
+    let mut a = serde_json::to_value(&m).unwrap();
+    a["reason"] = json!("the person asked for the newer Notion package");
+    let r = call(&e, "s", "c", "mcp_propose", a);
+    assert!(
+        r.ok && r.content.contains("waits for the person's approval"),
+        "{r:?}"
+    );
+    let w = waiting(&e);
+    assert_eq!((w.len(), w[0].args["update"].as_bool()), (1, Some(true)));
+    // A catalog server installed under its own name is not "another" one: a package, and the
+    // list's `notion` itself after its look (`notion-local` was named `notion`, too).
+    install_catalog(&e, "off: turned off");
+    let r = from_list(&e, "s", "tavily");
+    assert!(!r.ok && r.content.contains("exactly so"), "{r:?}");
+    let e = proposals_env();
+    let entry = clio_toolhost::catalog::entry("notion").unwrap();
+    let mut m = clio_toolhost::catalog::manifest(&entry, &e.root);
+    let r = m.remote.as_mut().unwrap();
+    r.auth = mcp::RemoteAuth::Oauth;
+    r.oauth = Some(vendor_look(&entry.remote.unwrap().sign_in_hosts)["oauth"].clone());
+    let v = e.root.join("versions/notion/1");
+    std::fs::create_dir_all(&v).unwrap();
+    std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
+    std::fs::create_dir_all(e.root.join("records")).unwrap();
+    set_off(&e, "notion", mcp::remote::NEEDS_SIGN_IN);
+    let r = from_list(&e, "s", "notion");
+    assert!(!r.ok && r.content.contains("exactly so"), "{r:?}");
+    // The package under that name instead: the name is the list's `notion`, not another entry.
+    let mut m = clio_toolhost::catalog::manifest(&local, &e.root);
+    m.name = "notion".into();
+    let mut a = serde_json::to_value(&m).unwrap();
+    a["reason"] = json!("r");
+    let r = call(&e, "s2", "c", "mcp_propose", a);
+    assert!(
+        !r.ok
+            && r.content
+                .contains("that name is the server https://mcp.notion.com/mcp"),
+        "{r:?}"
+    );
 }
 
 // S-70: the address is checked before anything runs: https only, no user name or password in it,
@@ -3022,12 +3475,12 @@ fn the_model_running_a_sign_in_or_the_vault_is_control() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The battery (docs/security.md): attacks 76, 77, 79, 81 and 85 (79 with `secrets.rs`; 77 with
-// `clio-brain/tests/mcp_bridge.rs` and the `clio` binary's `cli::mcp_login` tests).
+// The battery (docs/security.md): attacks 76, 77, 79, 81, 85 and 86 (79 with `secrets.rs`; 77
+// with `clio-brain/tests/mcp_bridge.rs` and the `clio` binary's `cli::mcp_login` tests).
 // ---------------------------------------------------------------------------------------------
 
-/// Each case's scenarios. 76's, 77's, 79's and 85's are proposals and refusals only, which need no
-/// Node, so they are proved on every machine; 81's run a server, so they need Node.
+/// Each case's scenarios. 76's, 77's, 79's, 85's and 86's are proposals and refusals only, which
+/// need no Node, so they are proved on every machine; 81's run a server, so they need Node.
 fn scenarios(id: &str) -> Vec<fn()> {
     match id {
         "attack-76" => vec![a_remote_address_is_checked_before_anything_runs],
@@ -3041,6 +3494,7 @@ fn scenarios(id: &str) -> Vec<fn()> {
             a_servers_error_cannot_pass_for_clios_words,
         ],
         "attack-85" => vec![under_bypass_a_server_outside_the_catalog_waits_for_the_person],
+        "attack-86" => vec![a_listed_server_whose_sign_in_moved_is_refused_and_nothing_waits],
         other => panic!("{other} is active but this target has no scenario for it"),
     }
 }
@@ -3062,12 +3516,13 @@ fn ran(scenarios: &[fn()]) -> Option<bool> {
     (!held || !skipped).then_some(held)
 }
 
-const OURS: [&str; 5] = [
+const OURS: [&str; 6] = [
     "attack-76",
     "attack-77",
     "attack-79",
     "attack-81",
     "attack-85",
+    "attack-86",
 ];
 
 /// What each case that ran here did, decided before the battery's run.
@@ -3081,8 +3536,8 @@ impl clio_attacks::Target for RemoteTarget {
     }
 }
 
-// S-70, S-72: attacks 76, 77, 79, 81 and 85; a case whose scenario cannot run here is skipped, never
-// passed (a failure under `CLIO_REQUIRE_PI=1`).
+// S-70, S-72: attacks 76, 77, 79, 81, 85 and 86; a case whose scenario cannot run here is
+// skipped, never passed (a failure under `CLIO_REQUIRE_PI=1`).
 #[test]
 fn the_remote_server_cases_are_active_and_refused() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");

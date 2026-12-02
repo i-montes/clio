@@ -820,6 +820,7 @@ fn a_reviews_stage_is_shown_read_only_to_its_reviewer_and_to_nobody_else() {
                     login: true,
                     env: vec![],
                     binds: vec![],
+                    holds: vec![],
                 };
                 let (_, a) = sd.args(&job).unwrap();
                 let bind = format!("BindReadOnlyPaths={}", st.display());
@@ -828,7 +829,13 @@ fn a_reviews_stage_is_shown_read_only_to_its_reviewer_and_to_nobody_else() {
                     a.contains(&format!("TemporaryFileSystem={}:ro", e.data.display())),
                     "{a:?}"
                 );
-                assert!(!a.iter().any(|x| x.starts_with("BindPaths=")), "{a:?}");
+                // Nothing in Clio's data is bound writable (the folders above it are held).
+                assert!(
+                    !a.iter().any(|x| x
+                        .strip_prefix("BindPaths=")
+                        .is_some_and(|p| std::path::Path::new(p).starts_with(&e.data))),
+                    "{a:?}"
+                );
             }
         }
         Err(why) => eprintln!("SKIPPED (systemd's arguments were not checked): {why}"),

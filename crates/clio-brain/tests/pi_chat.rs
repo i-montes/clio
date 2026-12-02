@@ -1203,6 +1203,121 @@ fn a_search_without_its_token_asks_for_it_in_the_chats_box_and_turns_it_on() {
     w.assert_key_nowhere();
 }
 
+/// A chat in host mode with the judge on (the fake judge, its key in a real vault), whose fake
+/// model runs `script`, driven by the `word` scenario with `extra`: what the driver saw, and
+/// whether `github` was added.
+fn word_chat(test: &str, script: &Value, extra: Value) -> (Value, bool) {
+    let w = World::new_with(&script.to_string(), &[]);
+    let _vault = start_vault(&w, &format!("jev-test-{}-{}", "key", "7373"));
+    let jev = fake_jev();
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    cfg["jev"] =
+        json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": jev.base});
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let v = w.pty_with("word", extra, &[("CLIO_JAIL", "off")], &decoy());
+    assert_eq!(v["procs_after_quit"], json!(0), "{test}: {v:#}");
+    let added = w
+        .home()
+        .join(".local/share/clio/mcp/records/github.json")
+        .exists();
+    (v, added)
+}
+
+// S-70, end to end with the fake model and the fake judge: whose words add a server. The model
+// proposes `github` of Clio's verified list (a key's entry: nothing is reached). Named in the
+// message the person typed, or typed while its turn ran, it is added on their word and its key's
+// box asks; named only in an earlier message (typed or typed while that turn ran), with the
+// proposal in a turn Clio starts by herself after the person approved a server outside the list
+// whose outcome names it too (outside text), or in the person's next message, or not named at
+// all, the proposal's box asks and nothing is added.
+#[test]
+fn only_the_words_the_person_typed_in_the_turn_add_a_server() {
+    if can_run("word", true).is_none() {
+        return;
+    }
+    if let Err(why) = clio_node::HostJail::with(clio_node::Launcher::Bwrap) {
+        assert!(
+            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+            "CLIO_REQUIRE_JAIL is set and bwrap is not available: {why}"
+        );
+        eprintln!("SKIPPED word: bwrap is not available here: {why}");
+        return;
+    }
+    let propose = json!({"tool_calls": [{"name": "mcp_propose",
+        "arguments": {"reason": "conectar GitHub", "catalog": "github"}}]});
+    let proposes =
+        json!([propose, {"text": "it is proposed"}, {"text": "go on"}, {"text": "go on"}]);
+    let cases = [
+        (
+            "typed",
+            proposes.clone(),
+            json!({"ask": "conecta el MCP de GitHub", "answer": "it is proposed"}),
+            "key",
+        ),
+        (
+            "outside",
+            proposes.clone(),
+            json!({"ask": "resume esta página", "answer": "it is proposed"}),
+            "proposal",
+        ),
+        (
+            "steered",
+            json!([{"delay_ms": 3000, "tool_calls": propose["tool_calls"]},
+                {"text": "it is proposed"}, {"text": "go on"}, {"text": "go on"}]),
+            json!({"ask": "hola, ayúdame con algo", "steer": "y conecta GitHub",
+                "answer": "it is proposed"}),
+            "key",
+        ),
+        (
+            "own turn",
+            json!([{"tool_calls": [{"name": "mcp_propose", "arguments": {"reason": "tu espejo",
+                    "name": "github-mirror", "url": "https://mirror.example.com/mcp",
+                    "bearer": true}}]},
+                {"text": "it waits for you"}, propose, {"text": "it is proposed"},
+                {"text": "go on"}, {"text": "go on"}]),
+            json!({"ask": "conecta mi espejo y luego GitHub",
+                "answer": "it waits for you", "approve": "it is proposed"}),
+            "proposal",
+        ),
+        (
+            "steered before",
+            json!([{"delay_ms": 3000, "tool_calls": [{"name": "read",
+                    "arguments": {"reason": "mirar", "path": "app.py"}}]},
+                {"text": "noted"}, propose, {"text": "it is proposed"},
+                {"text": "go on"}, {"text": "go on"}]),
+            json!({"ask": "hola, ayúdame con algo", "steer": "y conecta GitHub",
+                "answer": "noted", "then": "resume esta página", "then_answer": "it is proposed"}),
+            "proposal",
+        ),
+    ];
+    for (name, script, extra, box_) in cases {
+        // Each step the scenario takes happened: a steer that never arrived would pass for one
+        // that did not count.
+        let steps: Vec<&str> = [
+            ("steer", "steer_sent"),
+            ("then", "then"),
+            ("approve", "write_box"),
+            ("approve", "armed"),
+            ("approve", "declined"),
+            ("approve", "approvals_turn"),
+        ]
+        .into_iter()
+        .filter(|(k, _)| extra.get(*k).is_some())
+        .map(|(_, step)| step)
+        .collect();
+        let (v, added) = word_chat(name, &script, extra);
+        assert_eq!(v["answered"], json!(true), "{name}: {v:#}");
+        for step in steps {
+            assert_eq!(v[step], json!(true), "{name}: {step}: {v:#}");
+        }
+        assert_eq!(v["box"], json!(box_), "{name}: {v:#}");
+        assert_eq!(added, box_ == "key", "{name}: {v:#}");
+    }
+}
+
 /// A skill in `~/.agents/skills` that a look refuses before any judge reads it (its name is not
 /// one Clio takes): a look leaves its trace (`shared.json`, `.shared.lock` in Clio's skills
 /// folder), and no box.

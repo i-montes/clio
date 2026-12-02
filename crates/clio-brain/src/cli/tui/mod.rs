@@ -728,14 +728,23 @@ fn send_grant(d: &Dirs, session: &str, s: &dyn Session, tx: &Sender<Input>) {
     }));
 }
 
-/// The check's part for bypass and the window: each item of `s` they may answer and never tried
-/// (`pending::answers_later`) is approved by them through the person's path, once. What came of
-/// them is Clio's to tell: ONE `Bg::Acted` (one turn she starts by herself once the chat is
-/// idle) for all of this check's outcomes, a failure too; `None` when nothing was tried.
+/// The check's part for the person's word (`Session::on_word`, first), bypass and the window:
+/// each item of `s` they may answer and never tried (`pending::answers_later`) is approved by
+/// them through the person's path, once. What came of them is Clio's to tell: ONE `Bg::Acted`
+/// (one turn she starts by herself once the chat is idle) for all of this check's outcomes, a
+/// failure too; `None` when nothing was tried.
 pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Bg> {
     let suspect = s.suspect();
     let mut acted: Option<Vec<String>> = None;
     for p in s.waiting() {
+        // A server of the verified list the person named in this turn: their yes (S-70).
+        if let Some(r) = s.on_word(&p.id) {
+            acted.get_or_insert_with(Vec::new).push(match r {
+                Ok(n) => n,
+                Err(e) => format!("could not be done by itself: {e}; it asks you now"),
+            });
+            continue;
+        }
         if super::pending::answers_later(d, &p, suspect).is_none() {
             continue;
         }
@@ -757,6 +766,10 @@ pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Bg> {
     }
     acted.map(Bg::Acted)
 }
+
+/// Held while the chat checks what waits (`Cmd::CheckApprovals`) or answers the person's own
+/// `/mcp add` of a catalog entry.
+static ONE_CHECK: Mutex<()> = Mutex::new(());
 
 /// Item `id` is an MCP call closed as not run (`pending::not_run`), as the store has it now.
 fn closed_not_run(d: &Dirs, id: &str) -> bool {
@@ -1852,10 +1865,36 @@ impl Ctx {
                 |r| Bg::Modal(r.and_then(|x| x)),
             ),
             Cmd::Round => self.spawn(move |d, _| super::round::chat_command(d), Bg::Modal),
-            Cmd::Mcp(args) => self.spawn(
-                move |d, _| super::mcp_servers::chat_command(d, &args),
-                |r| Bg::Modal(r.and_then(|x| x)),
-            ),
+            // The person's own `/mcp add <catalog name>` in an open chat is their yes (S-70): a
+            // remote server's sign-in opens at once, as after the approvals' check (a key's box
+            // comes with the next check). Answered under `ONE_CHECK`: a check beside it would
+            // put the item it answers in a box.
+            Cmd::Mcp(args) => {
+                let chat = self
+                    .current_chat()
+                    .and_then(|s| Some((s, super::mcp_servers::chat_catalog(&args)?)));
+                let (slot, logins) = (self.chat.clone(), self.logins.clone());
+                self.spawn(
+                    move |d, tx| match chat {
+                        Some((s, e)) => {
+                            let one = ONE_CHECK
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let added = super::mcp_servers::chat_add_catalog(
+                                d,
+                                &e,
+                                s.as_ref(),
+                                &super::mcp_servers::propose_catalog,
+                            );
+                            drop(one);
+                            open_sign_ins(d, &s, &slot, &logins, tx);
+                            added
+                        }
+                        None => super::mcp_servers::chat_command(d, &args),
+                    },
+                    |r| Bg::Modal(r.and_then(|x| x)),
+                );
+            }
             Cmd::McpConfirm(name) => self.spawn(
                 move |d, _| super::mcp_servers::confirm_ask(d, &name),
                 |r| Bg::Confirm(r.and_then(|x| x).map(Box::new)),
@@ -2066,6 +2105,12 @@ impl Ctx {
                 let (slot, logins) = (self.chat.clone(), self.logins.clone());
                 self.spawn(
                     move |d, tx| {
+                        // One check at a time, and none beside the chat's `/mcp add`: else one
+                        // would put in a box an item the other is answering (by the person's
+                        // word, bypass, the window or their own `/mcp add`).
+                        let _one = ONE_CHECK
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         let st = super::pending::state(d);
                         // An ended window's summary, queued for the next turn Clio starts by
                         // herself, by a conversation that may tell it (it is claimed when sent).

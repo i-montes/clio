@@ -225,6 +225,7 @@ impl ToolHost {
             // Clio's ssh agent as a foreground line gets it; no words (nobody reads them).
             env: walls.env,
             binds: walls.binds,
+            holds: walls.holds,
         };
         let out = Arc::new(Mutex::new(Out {
             file,

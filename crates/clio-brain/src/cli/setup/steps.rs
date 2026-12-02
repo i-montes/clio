@@ -336,11 +336,7 @@ impl Run<'_> {
         if self.opts.yes || !self.sys.linux {
             return;
         }
-        let offer: Vec<_> = clio_toolhost::catalog::catalog()
-            .servers
-            .into_iter()
-            .filter(|e| !mcp_servers::installed_as_catalog(&self.dirs, e))
-            .collect();
+        let offer = mcp_servers::offered(&self.dirs);
         if offer.is_empty() {
             return;
         }
@@ -535,7 +531,7 @@ impl Run<'_> {
             let Some(m) = clio_toolhost::mcp::current_manifest(&root, n) else {
                 continue;
             };
-            let entry = clio_toolhost::catalog::entry(n).filter(|e| e.package == m.package);
+            let entry = clio_toolhost::catalog::for_installed(&m, &root);
             if let Some(e) = &entry
                 && fetch::version(&e.version) > fetch::version(&m.version)
             {

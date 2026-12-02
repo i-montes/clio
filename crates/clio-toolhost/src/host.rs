@@ -80,6 +80,9 @@ pub(crate) struct JobWalls {
     pub(crate) binds: Vec<(PathBuf, PathBuf)>,
     /// A line that is nothing but ssh or git, with Clio's agent set up: what `ssh::refresh` gave.
     pub(crate) ssh: Option<Result<crate::ssh::Ready, String>>,
+    /// Every row of the table, there or not, and Clio's folders: the folders that hold them stay
+    /// where they are for the whole job, a wall that appears while it runs too.
+    pub(crate) holds: Vec<PathBuf>,
 }
 
 impl ToolHost {
@@ -139,6 +142,11 @@ impl ToolHost {
             env,
             binds,
             ssh,
+            holds: crate::walls::WALLS
+                .iter()
+                .flat_map(|w| crate::walls::path_of(w, &h.cfg.home))
+                .chain(h.cfg.control.iter().cloned())
+                .collect(),
         }
     }
 
@@ -788,6 +796,7 @@ impl ToolHost {
                 login: walls.login,
                 env: walls.env,
                 binds: walls.binds,
+                holds: walls.holds,
             };
             let out = jail.run_until(&job, &stop)?;
             let mut result = ops::exec_result(&out, secs);
@@ -900,6 +909,7 @@ mod tests {
             login: walls.login,
             env: vec![],
             binds: vec![],
+            holds: walls.holds,
         };
         let (_, a) = jail.args(&job).unwrap();
         let dir = Path::new("/etc/ssh/ssh_config.d").canonicalize().ok();
@@ -1020,6 +1030,7 @@ mod tests {
             login: walls.login,
             env: walls.env,
             binds: walls.binds,
+            holds: walls.holds,
         };
         let (_, a) = jail.args(&job).unwrap();
         for d in &ssh_dirs {
