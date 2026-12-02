@@ -1057,8 +1057,9 @@ fn a_hostile_included_file_neither_hangs_nor_permits() {
 
 // S-75: the config's jail sees Clio's copy of `~/.ssh`, not `~/.ssh`: a planted `Match exec` that
 // looks for a private key finds none, in any form or place (RFC 4716, PEM after a blank or a
-// comment line, PuTTY, deep down, past 1000 entries, named like a public key), while one that
-// reads what the config needs (known_hosts) still holds.
+// comment line, PuTTY, deep down, last of a folder of 1000 entries, named like a public key), while
+// one that reads what the config needs (known_hosts) still holds. A folder of more entries is not
+// copied at all: nothing is permitted, and the reason is said.
 #[test]
 fn no_private_key_is_seen_where_the_config_is_read() {
     let Some(w) = world() else { return };
@@ -1080,7 +1081,7 @@ fn no_private_key_is_seen_where_the_config_is_read() {
         "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-5\n",
     );
     plant("fake.pub", "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-6\n");
-    for i in 0..1001 {
+    for i in 0..999 {
         plant(&format!("many/f{i:04}"), "x\n");
     }
     plant("many/zz", "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-7\n");
@@ -1099,6 +1100,13 @@ fn no_private_key_is_seen_where_the_config_is_read() {
         .filter(|l| l.starts_with("User "))
         .collect();
     assert_eq!(users, ["User reader"]);
+    plant("many/f0999", "x\n");
+    assert_eq!(refresh(&w.cfg, &[]), Err(hosts::TOO_MUCH.to_owned()));
+    assert_eq!(
+        ssh::status(&w.cfg).problem.as_deref(),
+        Some(hosts::TOO_MUCH)
+    );
+    assert_eq!(copy_of_known_hosts(&w), "");
 }
 
 // S-75: every name's config is read in ONE jail per build (a file a run leaves in the jail's own
