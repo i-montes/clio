@@ -460,11 +460,14 @@ fn doctor_names_a_key_without_its_public_half() {
 fn answering_an_unlock_loads_the_key_and_declining_leaves_it_locked() {
     use clio_toolhost::ssh::KeyState;
     let Some(a) = agent() else { return };
-    // A box asked for another start of the agent loads nothing, even with the right passphrase.
+    // A box asked for another start of the agent loads nothing, even with the right passphrase,
+    // and the note says the next start asks again (not the reload a wrong passphrase needs).
     let old = a.ask_for("pp_ok", a.ready.start_ms - 1);
     let o = a.clio(&["approve", &old], &format!("{PASS}\n"));
     assert!(
-        out(&o).contains("the passphrase for ssh key pp_ok did not unlock it"),
+        out(&o).contains(
+            "the box for ssh key pp_ok was asked by a start of Clio's ssh agent that has ended: nothing was loaded, and the next start asks again at the key's first use\n"
+        ),
         "{}",
         out(&o)
     );
@@ -514,6 +517,13 @@ fn answering_an_unlock_loads_the_key_and_declining_leaves_it_locked() {
             .state
     };
     assert_eq!(item(&no), clio_toolhost::pending::State::Rejected);
+    // An item named like the box but of another class is no box: `clio reject` rejects it as
+    // any other item.
+    let other = a.ask_for("pp_bad", a.ready.start_ms + 1);
+    edit(&a.w, &other, |v| v["class"] = json!("send"));
+    let o = a.clio(&["reject", &other], "");
+    assert!(o.status.success(), "{}", out(&o));
+    assert_eq!(item(&other), clio_toolhost::pending::State::Rejected);
 
     // Nothing went to the vault (none runs here: a store would have failed the approval), and
     // the passphrase is in no file.

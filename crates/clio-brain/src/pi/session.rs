@@ -112,7 +112,7 @@ const TOOLHOST_READY: Duration = Duration::from_secs(60);
 const TOOLHOST_GRACE: Duration = Duration::from_secs(3);
 
 /// 128 random bits as hex, from the system.
-fn random_token() -> Result<String, String> {
+pub fn random_token() -> Result<String, String> {
     use std::io::Read;
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom")

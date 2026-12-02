@@ -79,7 +79,16 @@ fn reload_cmd(dirs: &Dirs) -> Res<()> {
     let mut cfg = cfg(dirs).ok_or(
         "Clio's ssh agent cannot run here (no runtime folder, or ssh does not say the passwd home)",
     )?;
-    let scratch = std::env::temp_dir().join(format!("clio-ssh-reload-{}", std::process::id()));
+    // The self-test's scratch: made here, fresh (`mkdir` refuses a path that is there), under a
+    // name no line can guess, in the agent's folder, which every jail masks; `remove_dir_all`
+    // removes a link, never what it points at.
+    let scratch = cfg.dir.join(format!(
+        "reload-{}",
+        clio_brain::pi::session::random_token()?
+    ));
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&scratch)
+        .map_err(|e| format!("{}: {e}", scratch.display()))?;
     let jail = clio_node::HostJail::detect().and_then(|j| j.self_test(&scratch).map(|()| j));
     let _ = std::fs::remove_dir_all(&scratch);
     cfg.jail = Some(jail.map_err(|why| format!("{}: {why}", clio_toolhost::ssh::hosts::NO_JAIL))?);
@@ -110,30 +119,33 @@ pub fn answer_unlock(dirs: &Dirs, p: &Pending, v: Option<&SecretValue>) -> Res<S
             "the person declined ssh key {name}: it stays locked until the agent's next start"
         ));
     };
-    let mut unlocked = false;
+    let mut done = None;
     pending::answer_secret(&st, &p.id, now_ms(), |p| {
-        unlocked = unlock(dirs, p, v).is_ok();
+        done = Some(unlock(dirs, p, v));
         Ok(())
     })?;
-    Ok(if unlocked {
-        format!("the person unlocked ssh key {name}")
-    } else {
-        format!(
+    Ok(match done {
+        Some(Ok(true)) => format!("the person unlocked ssh key {name}"),
+        Some(Ok(false)) => format!(
+            "the box for ssh key {name} was asked by a start of Clio's ssh agent that has ended: nothing was loaded, and the next start asks again at the key's first use"
+        ),
+        _ => format!(
             "the passphrase for ssh key {name} did not unlock it: it stays locked until clio ssh reload"
-        )
+        ),
     })
 }
 
-/// Into the agent the box was asked for: one of another start loads nothing.
-fn unlock(dirs: &Dirs, p: &Pending, v: &SecretValue) -> Res<()> {
+/// Into the agent the box was asked for. `Ok(false)`: that start has ended (the box is stale,
+/// and the next start asks again by itself); nothing is loaded.
+fn unlock(dirs: &Dirs, p: &Pending, v: &SecretValue) -> Res<bool> {
     let cfg = cfg(dirs).ok_or("Clio's ssh agent cannot run here")?;
-    let b = agent::running(&cfg.dir).ok_or("Clio's ssh agent is not running")?;
-    if p.args["start"] != b.start_ms {
-        return Err("asked for another start of Clio's ssh agent".into());
+    match agent::running(&cfg.dir) {
+        Some(b) if p.args["start"] == b.start_ms => {}
+        _ => return Ok(false),
     }
     let key = PathBuf::from(p.args["key"].as_str().unwrap_or_default());
     let askpass = std::env::current_exe().map_err(|e| e.to_string())?;
-    ssh::unlock(&cfg, &key, v, &askpass)
+    ssh::unlock(&cfg, &key, v, &askpass).map(|()| true)
 }
 
 #[cfg(test)]

@@ -40,7 +40,12 @@ impl World {
 
     /// Like `new`, with more flags for the fake server (`--log-body`).
     fn new_with(script: &str, flags: &[&str]) -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        Self::new_in(script, flags, &std::env::temp_dir())
+    }
+
+    /// `new_with`, its folder made in `parent`.
+    fn new_in(script: &str, flags: &[&str], parent: &Path) -> Self {
+        let tmp = tempfile::tempdir_in(parent).unwrap();
         let r = tmp.path();
         for d in ["home", "run", "proj"] {
             std::fs::create_dir(r.join(d)).unwrap();
@@ -988,68 +993,85 @@ fn a_host_command_does_not_reach_the_persons_ssh_agent() {
     }
 }
 
-// S-75: a host session's line that is nothing but ssh reaches Clio's agent and its stand-in
-// `~/.ssh` (the hosts Clio permits, not every line of the person's `known_hosts`), and no line
-// reads the person's own `~/.ssh`, by `HOME` or by the passwd home. The agent
-// outlives the session, and `clio vault stop` stops it. `ssh` reads the passwd home whatever
-// `HOME` says, so `clio` runs in a `bwrap` that puts the World's `.ssh` over the passwd one: the
-// real one is never read. Its jails are then inside that one: a runner that refuses a `bwrap`
-// inside a `bwrap` (ubuntu-26.04) skips, and fails instead under CLIO_REQUIRE_JAIL. The debug
-// `clio` turns the agent on only because the test asks (CLIO_TEST_SSH=1).
-#[test]
-fn a_host_chat_line_reaches_clios_agent_and_not_the_home() {
-    const TEST: &str = "run_host_ssh";
-    if can_run(TEST, false).is_none() {
-        return;
+/// A World for Clio's ssh agent through the real `clio` (S-75): `~/.ssh` (0700) with a
+/// `known_hosts` for `github.com` and `other.example` (one throwaway host key). `ssh` reads the
+/// passwd home whatever `HOME` says, so `clio` runs in a `bwrap` that puts this `~/.ssh` over the
+/// passwd one: the real one is never read, and Clio's own jails run inside that `bwrap`. The debug
+/// `clio` turns the agent on only because the test asks (CLIO_TEST_SSH=1). Dropped, the agent
+/// stops.
+struct Nested {
+    w: World,
+    ssh: PathBuf,
+    passwd: PathBuf,
+    bwrap: PathBuf,
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        clio_toolhost::ssh::agent::stop(&self.w.root().join("run/clio/ssh"));
     }
-    let passwd = clio_toolhost::ssh::hosts::passwd_ssh_dir();
-    let tools = ["ssh-agent", "ssh-keygen", "bwrap"]
-        .iter()
-        .all(|p| clio_node::find_in_trusted(p).is_some());
-    let nested = tools
-        && Command::new("bwrap")
-            .args([
-                "--dev-bind",
-                "/",
-                "/",
-                "--",
-                "bwrap",
-                "--dev-bind",
-                "/",
-                "/",
-                "true",
-            ])
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-    let Some(passwd) = passwd.filter(|p| p.is_dir() && nested) else {
-        let why =
-            "no ssh-agent, ssh-keygen or bwrap, no passwd ~/.ssh, or no bwrap inside a bwrap here";
+}
+
+/// `Nested` for `test`, its model running `script`, made in `parent` (default: the temp folder).
+/// `None` after a SKIPPED line where it cannot run, a failure instead under CLIO_REQUIRE_JAIL
+/// (OpenSSH's programs or bwrap missing, no passwd `~/.ssh`, a bwrap that does not run) — except
+/// where only a `bwrap` inside a `bwrap` is refused (`nest`; ubuntu-26.04): that always skips, so
+/// CI may never run these end to end.
+fn nested(test: &str, script: &Value, nest: bool, parent: Option<&Path>) -> Option<Nested> {
+    can_run(test, false)?;
+    let skip = |why: &str| {
         assert!(
             std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
-            "CLIO_REQUIRE_JAIL is set and {why}: {TEST}"
+            "CLIO_REQUIRE_JAIL is set and {why}: {test}"
         );
-        eprintln!("SKIPPED {TEST}: {why}");
-        return;
+        eprintln!("SKIPPED {test}: {why}");
     };
-    let calls = |cmd: &str| json!({"tool_calls": [{"name": "bash", "arguments": {"reason": "probar", "command": cmd}}]});
-    let script = json!([
-        calls("ssh-keygen -F github.com"),
-        calls("ssh-keygen -F other.example"),
-        calls("python3 readkey.py"),
-        {"text": "listo", "usage": [100, 5]}
-    ]);
-    let w = World::new_with(&script.to_string(), &["--log-body"]);
+    let missing: Vec<&str> = ["ssh", "ssh-agent", "ssh-add", "ssh-keygen", "bwrap"]
+        .into_iter()
+        .filter(|p| clio_node::find_in_trusted(p).is_none())
+        .collect();
+    let passwd = clio_toolhost::ssh::hosts::passwd_ssh_dir().filter(|p| p.is_dir());
+    let (Some(passwd), Some(bwrap), true) = (
+        passwd,
+        clio_node::find_in_trusted("bwrap"),
+        missing.is_empty(),
+    ) else {
+        skip(&format!("missing {missing:?}, or no passwd ~/.ssh"));
+        return None;
+    };
+    // What Clio's jail asks of bwrap; then the same inside the `bwrap` `clio` runs in.
+    let jail = ["--unshare-all", "--ro-bind", "/", "/", "true"];
+    let runs = |args: &[&std::ffi::OsStr]| {
+        Command::new(&bwrap)
+            .args(args)
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    fn os(a: &[&'static str]) -> Vec<&'static std::ffi::OsStr> {
+        a.iter().map(|s| std::ffi::OsStr::new(*s)).collect()
+    }
+    if !runs(&os(&jail)) {
+        skip("bwrap does not run here");
+        return None;
+    }
+    let mut outer = os(&["--dev-bind", "/", "/", "--"]);
+    outer.push(bwrap.as_os_str());
+    outer.extend(os(&jail));
+    if nest && !runs(&outer) {
+        eprintln!("SKIPPED {test}: no bwrap inside a bwrap here");
+        return None;
+    }
+    let w = World::new_in(
+        &script.to_string(),
+        &["--log-body"],
+        parent.unwrap_or(&std::env::temp_dir()),
+    );
     let ssh = w.home().join(".ssh");
     std::fs::create_dir(&ssh).unwrap();
     std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let hostkey = w.root().join("hostkey");
-    let o = Command::new(clio_node::find_in_trusted("ssh-keygen").unwrap())
-        .args(["-q", "-t", "ed25519", "-C", "", "-N", "", "-f"])
-        .arg(&hostkey)
-        .output()
-        .unwrap();
-    assert!(o.status.success());
+    keygen(&hostkey, "");
     let host = std::fs::read_to_string(hostkey.with_extension("pub")).unwrap();
     // `other.example` is no host Clio looks at (not named, not in a config, no forge).
     std::fs::write(
@@ -1057,6 +1079,71 @@ fn a_host_chat_line_reaches_clios_agent_and_not_the_home() {
         format!("github.com {host}other.example {host}"),
     )
     .unwrap();
+    Some(Nested {
+        w,
+        ssh,
+        passwd,
+        bwrap,
+    })
+}
+
+/// A throwaway ed25519 key at `path` with passphrase `pass`.
+fn keygen(path: &Path, pass: &str) {
+    let o = Command::new(clio_node::find_in_trusted("ssh-keygen").unwrap())
+        .args(["-q", "-t", "ed25519", "-C", "", "-N", pass, "-f"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+impl Nested {
+    /// The `bwrap` (with `outer`, more of its own options first) `clio` runs in.
+    fn prefix(&self, outer: &[&str]) -> Vec<String> {
+        let mut p = vec![self.bwrap.display().to_string()];
+        p.extend(outer.iter().map(|s| (*s).to_owned()));
+        p.extend(["--dev-bind", "/", "/", "--bind"].map(String::from));
+        p.push(self.ssh.display().to_string());
+        p.push(self.passwd.display().to_string());
+        p.push("--".into());
+        p
+    }
+
+    /// `clio args` in `prefix(outer)`, the agent asked for.
+    fn clio(&self, outer: &[&str], args: &[&str]) -> Command {
+        let p = self.prefix(outer);
+        let mut c = Command::new(&p[0]);
+        c.args(&p[1..])
+            .arg(CLIO)
+            .args(args)
+            .env_clear()
+            .envs(self.w.envs())
+            .env("CLIO_TEST_SSH", "1")
+            .current_dir(self.w.root().join("proj"))
+            .stdin(Stdio::null());
+        c
+    }
+}
+
+// S-75: a host session's line that is nothing but ssh reaches Clio's agent and its stand-in
+// `~/.ssh` (the hosts Clio permits, not every line of the person's `known_hosts`), and no line
+// reads the person's own `~/.ssh`, by `HOME` or by the passwd home. The agent outlives the
+// session, and `clio vault stop` stops it. Run through `Nested`: skipped where a `bwrap` inside a
+// `bwrap` is refused, so CI (ubuntu-26.04) may never run it.
+#[test]
+fn a_host_chat_line_reaches_clios_agent_and_not_the_home() {
+    let calls = |cmd: &str| json!({"tool_calls": [{"name": "bash", "arguments": {"reason": "probar", "command": cmd}}]});
+    let script = json!([
+        calls("ssh-keygen -F github.com"),
+        calls("ssh-keygen -F other.example"),
+        calls("python3 readkey.py"),
+        {"text": "listo", "usage": [100, 5]}
+    ]);
+    let Some(n) = nested("run_host_ssh", &script, true, None) else {
+        return;
+    };
+    let (w, ssh) = (&n.w, &n.ssh);
     std::fs::write(ssh.join("id_ed25519"), "DECOY-ssh-key\n").unwrap();
     std::fs::write(
         w.home().join("readkey.py"),
@@ -1069,18 +1156,8 @@ fn a_host_chat_line_reaches_clios_agent_and_not_the_home() {
     )
     .unwrap();
 
-    let o = Command::new("bwrap")
-        .args(["--dev-bind", "/", "/", "--bind"])
-        .arg(&ssh)
-        .arg(&passwd)
-        .arg("--")
-        .arg(CLIO)
-        .args(["run", "--harness", "pi", "--host", "mira github"])
-        .env_clear()
-        .envs(w.envs())
-        .env("CLIO_TEST_SSH", "1")
-        .current_dir(w.root().join("proj"))
-        .stdin(Stdio::null())
+    let o = n
+        .clio(&[], &["run", "--harness", "pi", "--host", "mira github"])
         .output()
         .unwrap();
     let out = format!(
@@ -1104,6 +1181,200 @@ fn a_host_chat_line_reaches_clios_agent_and_not_the_home() {
     let o = w.clio(&["vault", "stop"]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(!filter.exists());
+}
+
+/// What `o` printed, both streams.
+fn printed(o: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+// S-75: a line the person approves with `clio approve` runs as a chat's: a line that is nothing
+// but ssh reaches Clio's agent and its stand-in `~/.ssh`. The person's `host.json` sets the line
+// aside in a `clio run`; `clio approve` runs it. Through `Nested` (CI may never run it).
+#[test]
+fn an_approved_ssh_line_reaches_clios_agent() {
+    let script = json!([
+        {"tool_calls": [{"name": "bash", "arguments": {"reason": "probar", "command": "ssh-keygen -F github.com"}}]},
+        {"text": "listo", "usage": [100, 5]}
+    ]);
+    let Some(n) = nested("approve_host_ssh", &script, true, None) else {
+        return;
+    };
+    std::fs::write(
+        n.w.home().join(".config/clio/host.json"),
+        json!({"ask": [{"class": "send", "pattern": "ssh-keygen"}]}).to_string(),
+    )
+    .unwrap();
+    let o = n
+        .clio(&[], &["run", "--harness", "pi", "--host", "mira github"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", printed(&o));
+    let o = n.w.clio(&["pending", "--json"]).output().unwrap();
+    let list: Value =
+        serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", printed(&o)));
+    let id = list[0]["id"].as_str().unwrap_or_else(|| panic!("{list:#}"));
+    let o = n.clio(&[], &["approve", id]).output().unwrap();
+    assert!(o.status.success(), "{}", printed(&o));
+    assert!(
+        printed(&o).contains("Host github.com found"),
+        "{}",
+        printed(&o)
+    );
+    assert!(n.w.root().join("run/clio/ssh/filter.sock").exists());
+}
+
+/// The reload's world: `~/.ssh` with `plain` (no passphrase) and `pp` (passphrase `PASS`), and a
+/// config that includes a file outside `~/.ssh` whose `Match exec` lines say, in the `User` of
+/// `github.com`, whether Clio's config file is seen where the config is read (`leaked`) or only
+/// the outside file is (`reader`). Made outside `/tmp`, which that jail replaces with its own,
+/// on a short path (the agent's socket path must stay under 100 bytes).
+fn reload_world(test: &str, nest: bool) -> Option<Nested> {
+    let n = nested(test, &json!([]), nest, Some(Path::new("/var/tmp")))?;
+    for (k, pass) in [("plain", ""), ("pp", PASS)] {
+        keygen(&n.ssh.join(k), pass);
+    }
+    let extra = n.w.root().join("outside/extra");
+    std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
+    std::fs::write(
+        &extra,
+        format!(
+            "Match host github.com exec \"test -e {c}\"\n  User leaked\n\
+             Match host github.com exec \"test -s {e}\"\n  User reader\n",
+            c = n.w.home().join(".config/clio/config.json").display(),
+            e = extra.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        n.ssh.join("config"),
+        format!(
+            "Include {}\nHost *\n  IdentityFile ~/.ssh/plain\n  IdentityFile ~/.ssh/pp\n",
+            extra.display()
+        ),
+    )
+    .unwrap();
+    Some(n)
+}
+
+const PASS: &str = "throwaway-passphrase-7f3a";
+
+// S-75: `clio ssh reload` is the person's: every key in again, a passphrase asked for each key
+// that has one. The config is read under the launcher that passed its self-test, with Clio's
+// folders hidden: a `Match exec` planted in an included file does not see Clio's config.
+#[test]
+fn reload_reads_the_config_in_a_jail_and_loads_each_key() {
+    let Some(n) = reload_world("ssh_reload", true) else {
+        return;
+    };
+    let mut c = n.clio(&[], &["ssh", "reload"]);
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        &mut child.stdin.take().unwrap(),
+        format!("{PASS}\n").as_bytes(),
+    )
+    .unwrap();
+    let o = child.wait_with_output().unwrap();
+    let out = printed(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("plain: loaded for 1 host(s)"), "{out}");
+    assert!(out.contains("pp: loaded for 1 host(s)"), "{out}");
+    let config = std::fs::read_to_string(n.w.root().join("run/clio/ssh/jail/config")).unwrap();
+    let mut lines = config.lines().skip_while(|l| *l != "Host github.com");
+    let block: Vec<&str> = lines
+        .by_ref()
+        .skip(1)
+        .take_while(|l| !l.trim().is_empty() && !l.starts_with("Host "))
+        .map(str::trim)
+        .filter(|l| l.starts_with("User "))
+        .collect();
+    assert_eq!(block, ["User reader"], "{config}");
+    // The self-test's scratch is gone, and was made in the agent's folder, not in `/tmp`.
+    let left: Vec<_> = std::fs::read_dir(n.w.root().join("run/clio/ssh"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("reload-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+// S-75: where no launcher passes its self-test (here: user namespaces refused inside the `bwrap`
+// `clio` runs in, so its own `bwrap` cannot start), `clio ssh reload` reads nothing and says why.
+#[test]
+fn reload_without_a_jail_reads_nothing() {
+    let Some(n) = reload_world("ssh_reload_no_jail", false) else {
+        return;
+    };
+    let marker = n.w.root().join("touched");
+    let extra = n.w.root().join("outside/extra");
+    let text = std::fs::read_to_string(&extra).unwrap();
+    std::fs::write(
+        &extra,
+        format!("Match exec \"touch {}\"\n{text}", marker.display()),
+    )
+    .unwrap();
+    let o = n
+        .clio(&["--unshare-user", "--disable-userns"], &["ssh", "reload"])
+        .output()
+        .unwrap();
+    let out = printed(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.contains(clio_toolhost::ssh::hosts::NO_JAIL) && out.contains("host launcher self test"),
+        "{out}"
+    );
+    assert!(!marker.exists());
+    assert!(!n.w.root().join("run/clio/ssh/filter.sock").exists());
+}
+
+// S-75: the chat's own box for a locked key: a line that is nothing but ssh finds the person's
+// key locked (here a host name that cannot be found carries the words a refused key gives, so no
+// server is needed), the turn ends, the chat's masked box asks for the passphrase, and the one typed goes
+// to Clio's agent: the model is told the key is unlocked, and the passphrase reaches no screen
+// and no file. Through `Nested` (CI may never run it).
+#[test]
+fn the_chats_box_unlocks_a_locked_key() {
+    if can_run("chat_unlock", true).is_none() {
+        return;
+    }
+    let script = json!([
+        {"tool_calls": [{"name": "bash", "arguments": {"reason": "probar", "command": "ssh -o 'HostName=\"Permission denied (publickey)\"' github.com true"}}]},
+        {"text": "asked for its passphrase"},
+        {"text": "the key is open"}
+    ]);
+    let Some(n) = nested("chat_unlock", &script, true, None) else {
+        return;
+    };
+    keygen(&n.ssh.join("pp"), PASS);
+    std::fs::write(n.ssh.join("config"), "Host *\n  IdentityFile ~/.ssh/pp\n").unwrap();
+    let cfg_path = n.w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let v = n.w.pty_in(
+        &n.prefix(&[]),
+        "token",
+        json!({"ask": "mira github", "answer": "asked for its passphrase",
+               "box": "Clio asks you to store the secret pp", "on": "unlocked ssh key pp",
+               "after": "the key is open"}),
+        &[("CLIO_TEST_SSH", "1")],
+        PASS,
+    );
+    ok(&v, &["opened", "answered", "box", "on", "after"]);
+    assert_eq!(v["code"], json!(0), "{v:#}");
+    body_with(&n.w._provider, clio_toolhost::ssh::LOCKED_ASKED);
+    body_with(&n.w._provider, "the person unlocked ssh key pp");
+    n.w.assert_nowhere(PASS);
 }
 
 // S-75: where Clio's agent may not run (here: a debug `clio` no test asked to use it, as where
