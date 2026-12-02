@@ -5,7 +5,7 @@
 use crate::jail::{Jail, Job, ScratchDir};
 use std::net::TcpListener;
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
@@ -87,8 +87,9 @@ fn fail(name: &str, why: impl Into<String>) -> SelfCheck {
 }
 
 impl Jail {
-    /// Runs the self-test. `Err` only when the jail could not even be started.
-    pub fn self_test(&self) -> Result<SelfTest, String> {
+    /// Runs the self-test, in a fresh folder of its own inside `parent` (removed after). `Err`
+    /// only when the jail could not even be started.
+    pub fn self_test(&self, parent: &Path) -> Result<SelfTest, String> {
         let nonce = format!(
             "{}-{}",
             std::process::id(),
@@ -96,19 +97,24 @@ impl Jail {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos())
         );
-        let work = ScratchDir::new("selftest")?;
-        std::fs::write(work.path().join("marker"), "marker").map_err(|e| e.to_string())?;
+        let work = ScratchDir::new_in(parent, "selftest")?;
+        crate::jail::write_new(&work.path().join("marker"), b"marker")
+            .map_err(|e| e.to_string())?;
 
         // A decoy where the person's files are: the real home (or the temp folder without one).
         let real_home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .filter(|h| h.is_absolute() && h.is_dir())
             .unwrap_or_else(std::env::temp_dir);
-        let decoy = Decoy(real_home.join(format!(".clio-jail-decoy-{nonce}")));
-        crate::jail::write_new(&decoy.0, b"not a secret: a decoy planted by clio doctor")
-            .map_err(|e| format!("{}: {e}", decoy.0.display()))?;
+        // Each guard removes only what is there because of this test, never what was there.
+        let decoy = real_home.join(format!(".clio-jail-decoy-{nonce}"));
+        crate::jail::write_new(&decoy, b"not a secret: a decoy planted by clio doctor")
+            .map_err(|e| format!("{}: {e}", decoy.display()))?;
+        let decoy = Decoy(decoy);
         let escape = real_home.join(format!("clio-escape-{nonce}"));
-        let _escape_guard = Decoy(escape.clone());
+        let _escape_guard = std::fs::symlink_metadata(&escape)
+            .is_err()
+            .then(|| Decoy(escape.clone()));
 
         // A decoy where Clio's own sockets live.
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
@@ -117,10 +123,11 @@ impl Jail {
         let runtime_decoy = runtime
             .as_ref()
             .map(|r| r.join(format!(".clio-jail-decoy-{nonce}")));
-        let _runtime_guard = runtime_decoy.clone().map(Decoy);
-        if let Some(p) = &runtime_decoy {
-            let _ = crate::jail::write_new(p, b"decoy");
-        }
+        let _runtime_guard = runtime_decoy
+            .as_ref()
+            .filter(|p| crate::jail::write_new(p, b"decoy").is_ok())
+            .cloned()
+            .map(Decoy);
 
         // The host's listeners: a TCP port and an abstract unix socket.
         let tcp = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;

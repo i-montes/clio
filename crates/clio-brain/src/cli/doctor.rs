@@ -878,11 +878,7 @@ fn host_mode_lines(o: &mut Report, dirs: &Dirs) {
     if !Config::load(dirs).is_ok_and(|c| c.mode == Mode::Host) {
         return;
     }
-    // In a folder of Clio's own when there is one; the self-test makes its own fresh one inside.
-    let parent = (dirs.runtime.iter().chain([&dirs.data]))
-        .find(|d| d.is_dir())
-        .cloned()
-        .unwrap_or_else(std::env::temp_dir);
+    let parent = dirs.self_test_parent();
     let found = clio_node::HostJail::detect().map(|j| (j.launcher(), j.self_test(&parent)));
     host_report(o, found);
 }
@@ -1199,11 +1195,11 @@ pub fn doctor(dirs: &Dirs, json: bool) -> bool {
 mod tests {
     use super::*;
 
-    // Host mode's self-test runs in a fresh folder of Clio's own: what is in the shared
-    // temporary folder (a link where its files once went) is never written through.
+    // Host mode's self-test runs in a fresh folder of its own inside Clio's folder: what is
+    // elsewhere stays as it was, and nothing of the self-test is left behind.
     #[test]
     #[allow(clippy::unwrap_used)]
-    fn the_host_self_test_writes_nothing_through_the_shared_temporary_folder() {
+    fn the_host_self_test_runs_in_a_fresh_folder_of_clios_own() {
         let t = tempfile::tempdir().unwrap();
         let data = t.path().join("data");
         let dirs = Dirs {
@@ -1213,23 +1209,38 @@ mod tests {
             runtime: None,
             home: t.path().to_path_buf(),
         };
+        // Clio's data folder is not there yet: the self-test makes it, and its own folder inside.
         std::fs::create_dir_all(&dirs.config).unwrap();
-        std::fs::create_dir_all(&dirs.data).unwrap();
         let cfg = serde_json::to_string(&Config::default_with(vec![])).unwrap();
         std::fs::write(dirs.config_file(), cfg).unwrap();
         let person = t.path().join("person-key");
         std::fs::write(&person, "the person's").unwrap();
-        let old = std::env::temp_dir().join(format!("clio-doctor-host-{}", std::process::id()));
-        std::fs::create_dir(&old).unwrap();
-        std::os::unix::fs::symlink(&person, old.join("clio-store")).unwrap();
+        let elsewhere =
+            std::env::temp_dir().join(format!("clio-doctor-host-{}", std::process::id()));
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&person, elsewhere.join("clio-store")).unwrap();
         let mut o = Report::default();
         host_mode_lines(&mut o, &dirs);
         let after = std::fs::read_to_string(&person).unwrap();
-        let _ = std::fs::remove_dir_all(&old);
+        let _ = std::fs::remove_dir_all(&elsewhere);
         assert_eq!(after, "the person's", "{:?}", o.checks);
-        // Nothing of it is left in Clio's folder either.
         let left: Vec<_> = std::fs::read_dir(&dirs.data).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
+        if !o
+            .checks
+            .iter()
+            .any(|c| c.msg.contains("passes its self-test"))
+        {
+            eprintln!(
+                "SKIPPED (no host launcher runs here, the self-test did not run): {:?}",
+                o.checks
+            );
+            assert!(
+                std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+                "CLIO_REQUIRE_JAIL is set and the host self-test did not run: {:?}",
+                o.checks
+            );
+        }
     }
 
     #[test]

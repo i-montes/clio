@@ -162,11 +162,6 @@ impl Host {
         cfg.rules = cfg.rules.with_control(&cfg.home, &control);
         cfg.control = control;
         let jail = if exec {
-            // The self-test makes its own fresh folder inside the session's scratch.
-            let _ = fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(scratch);
             cfg.launcher
                 .map_or_else(HostJail::detect, HostJail::with)
                 .and_then(|j| j.self_test(scratch).map(|()| j))

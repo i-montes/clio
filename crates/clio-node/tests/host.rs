@@ -566,11 +566,17 @@ fn host_procs_with(marker: &str) -> usize {
         .count()
 }
 
-// The self-test makes its own fresh folder inside the one it is given: what is already in that
-// folder (links where its files would go) is never written through, and it leaves nothing behind.
+// The self-test runs in a fresh folder of its own inside the one it is given: whatever that folder
+// already holds stays as it was, and the self-test leaves nothing behind.
 #[test]
-fn the_self_test_makes_its_own_fresh_folder_and_writes_nothing_through_what_is_there() {
-    let Some(h) = bwrap() else { return };
+fn the_self_test_runs_in_a_fresh_folder_of_its_own_and_leaves_the_rest_as_it_was() {
+    let Some(h) = bwrap() else {
+        assert!(
+            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+            "CLIO_REQUIRE_JAIL is set and bwrap cannot run here"
+        );
+        return;
+    };
     let d = TempDir::new().unwrap();
     let (person_file, person_dir) = (d.path().join("person-file"), d.path().join("person-dir"));
     std::fs::write(&person_file, "the person's").unwrap();
