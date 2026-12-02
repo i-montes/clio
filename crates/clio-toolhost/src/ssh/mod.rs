@@ -132,6 +132,8 @@ pub enum KeyState {
 pub struct Status {
     pub running: bool,
     pub keys: Vec<(PathBuf, KeyState, usize)>,
+    /// The hosts of those keys, each once.
+    pub hosts: usize,
     pub skipped: Vec<PathBuf>,
     pub openssh: Option<(u32, u32)>,
     /// Why no host is permitted, when the last build said so.
@@ -841,6 +843,12 @@ pub fn status(cfg: &SshCfg) -> Status {
                 (k.clone(), st, r.hosts.len())
             })
             .collect(),
+        hosts: s
+            .keys
+            .values()
+            .flat_map(|r| &r.hosts)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
         skipped: s.skipped,
         openssh: agent::openssh_version(),
         problem: s.problem,

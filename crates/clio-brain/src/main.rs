@@ -61,6 +61,8 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
   clio connect opencode|claude|anthropic-api [--model M] [--new-key]
                                               picks the model (opencode, your Claude subscription or the Anthropic API) and keeps its key in the vault
   clio vault start|stop|status|put NAME --dest TOOL:DOMAIN|list|revoke NAME
+                                              (stop also stops Clio's ssh agent)
+  clio ssh reload                             Clio's ssh agent: every key out and in again, asking each passphrase
   clio memory search|list|show|remember|promote|archive|feedback|export|stats
                                               what Clio remembers (clio memory --help)
   clio sessions restore [id]                  the conversations you deleted are kept 30 days in the trash: lists them,
@@ -168,6 +170,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             | "pi"
             | "toolhost"
             | "pi-net"
+            | "ssh"
     ) {
         eprintln!("clio: unknown command {cmd:?}\n\n{USAGE}");
         return Ok(2);
@@ -343,6 +346,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
         }
         "update" => return cli::update::run(&dirs, args.into_raw()),
         "vault" => vault::run(&dirs, args.into_raw())?,
+        "ssh" => cli::ssh::run(&dirs, args.into_raw())?,
         "connect" => return connect::run(&dirs, args.into_raw()),
         "memory" => return memory::run(&dirs, args.into_raw()),
         "pi" => return pi::run(&dirs, args.into_raw()),
@@ -358,6 +362,10 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
 }
 
 fn main() {
+    // `ssh-add` runs this binary as its askpass (Clio's ssh agent): it answers and ends there.
+    if let Some(code) = clio_toolhost::ssh::agent::askpass_main() {
+        std::process::exit(code);
+    }
     // Granite refuses ONNX Runtime with its telemetry on: run again with it off. Returns only if
     // that could not be done, and then the memory goes on without Granite.
     let _ = clio_memory::private_runtime();
@@ -395,7 +403,7 @@ mod tests {
         assert!(commands.len() > 20, "{commands:?}");
         let own = [
             "init", "setup", "update", "run", "apply", "undo", "approve", "reject", "bypass",
-            "services", "round", "mcp", "vault", "connect", "memory", "toolhost", "pi-net",
+            "services", "round", "mcp", "vault", "connect", "memory", "toolhost", "pi-net", "ssh",
         ];
         // Decided at the second level, below.
         let split = ["skills", "pi", "sessions"];

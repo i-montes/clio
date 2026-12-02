@@ -345,6 +345,12 @@ fn unlock(sock: &std::path::Path, pass: &SecretValue) -> Res<()> {
 }
 
 fn stop(dirs: &Dirs) -> Res<()> {
+    // Clio's ssh agent too (S-75), from the folder it was started in, whatever the vault does.
+    if let Some(d) = dirs.runtime.as_ref().map(|r| r.join("ssh"))
+        && clio_toolhost::ssh::agent::stop(&d)
+    {
+        println!("Clio's ssh agent stopped");
+    }
     if stop_server(dirs)? {
         println!("vault stopped");
     } else {

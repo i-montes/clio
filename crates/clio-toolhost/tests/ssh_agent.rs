@@ -372,6 +372,31 @@ fn a_stale_filter_socket_is_replaced() {
     assert_eq!(agent::running(&lab.dir), Some(b));
 }
 
+// S-75: a new start sweeps what earlier ones left in the folder: old agents' sockets and the
+// askpass relay's folders of a run that ended in the middle. The new agent's own socket stays.
+#[test]
+fn a_new_start_sweeps_old_agent_sockets_and_askpass_folders() {
+    let Some(lab) = lab() else { return };
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&lab.dir)
+        .unwrap();
+    let old = lab.dir.join("agent-1.sock");
+    drop(UnixListener::bind(&old).unwrap());
+    let ask = lab.dir.join("ask-1-0");
+    std::fs::create_dir(&ask).unwrap();
+    drop(UnixListener::bind(ask.join("s")).unwrap());
+    // Not the agent's: left alone.
+    let other = lab.dir.join("notes");
+    std::fs::write(&other, "x").unwrap();
+
+    let b = start(&lab);
+    assert!(!old.exists() && !ask.exists());
+    assert!(other.exists());
+    assert!(b.agent.exists(), "{}", b.agent.display());
+    assert_eq!(agent::running(&lab.dir), Some(b));
+}
+
 // S-75
 #[test]
 fn stop_ends_the_broker_and_the_filter() {

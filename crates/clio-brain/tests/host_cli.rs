@@ -237,3 +237,314 @@ fn what_is_shown_comes_from_the_arguments_and_an_expired_one_neither_waits_nor_b
     assert!(!w.data.join("runs/20261117-130000-ffff").exists());
     assert_eq!(read(&w.home.join("backup.sql")), "old");
 }
+
+/// Clio's ssh agent for a person whose `~/.ssh` is a throwaway one: `known_hosts` with a
+/// throwaway key for `github.com`, a key without a passphrase (`plain`), three with one
+/// (`pp_ok`, `pp_bad`, `pp_no`) and one with no public half (`nopub`). The agent is started in
+/// this process by a refresh (its config read in a `bwrap` jail, a sibling of no other), with
+/// `clio ssh serve` as its broker, in the runtime folder the `clio` commands below use. `None`
+/// (SKIPPED; a failure under `CLIO_REQUIRE_JAIL`) without bwrap or OpenSSH's programs.
+struct Agent {
+    w: World,
+    root: PathBuf,
+    cfg: clio_toolhost::ssh::SshCfg,
+    ready: clio_toolhost::ssh::Ready,
+}
+
+const PASS: &str = "throwaway-passphrase-7f3a";
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        clio_toolhost::ssh::agent::stop(&self.cfg.dir);
+    }
+}
+
+fn keygen(path: &Path, pass: &str) {
+    let o = Command::new(clio_node::find_in_trusted("ssh-keygen").unwrap())
+        .args(["-q", "-t", "ed25519", "-C", "", "-N", pass, "-f"])
+        .arg(path)
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", out(&o));
+}
+
+fn agent() -> Option<Agent> {
+    let missing: Vec<&str> = ["ssh", "ssh-agent", "ssh-add", "ssh-keygen", "bwrap"]
+        .into_iter()
+        .filter(|p| clio_node::find_in_trusted(p).is_none())
+        .collect();
+    let jail = clio_node::HostJail::with(clio_node::Launcher::Bwrap).ok();
+    if !missing.is_empty() || jail.is_none() {
+        assert!(
+            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+            "CLIO_REQUIRE_JAIL is set and {missing:?} or the bwrap launcher is missing"
+        );
+        eprintln!("SKIPPED (no {missing:?} or bwrap launcher here)");
+        return None;
+    }
+    let w = world();
+    let root = w.home.parent().unwrap().to_owned();
+    let ssh = root.join("person/.ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    keygen(&root.join("hostkey"), "");
+    let host = read(&root.join("hostkey.pub"));
+    std::fs::write(ssh.join("known_hosts"), format!("github.com {host}")).unwrap();
+    keygen(&ssh.join("plain"), "");
+    for k in ["pp_ok", "pp_bad", "pp_no"] {
+        keygen(&ssh.join(k), PASS);
+    }
+    keygen(&ssh.join("nopub"), "");
+    std::fs::remove_file(ssh.join("nopub.pub")).unwrap();
+    let ids: String = ["plain", "pp_ok", "pp_bad", "pp_no", "nopub"]
+        .iter()
+        .map(|k| format!("  IdentityFile ~/.ssh/{k}\n"))
+        .collect();
+    std::fs::write(ssh.join("config"), format!("Host *\n{ids}")).unwrap();
+    let etc = root.join("etc-ssh");
+    std::fs::create_dir(&etc).unwrap();
+    let run = root.join("run");
+    std::fs::create_dir(&run).unwrap();
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    // What `clio` makes of `XDG_RUNTIME_DIR=<root>/run`.
+    let dir = run.join("clio/ssh");
+    let state = w.data.join("host");
+    let cfg = clio_toolhost::ssh::SshCfg {
+        dir: dir.clone(),
+        named: state.join("ssh-named"),
+        home: root.join("person"),
+        own_keys: etc,
+        serve: vec![
+            CLIO.into(),
+            "ssh".into(),
+            "serve".into(),
+            dir.clone().into(),
+        ],
+        jail,
+        control: vec![dir, state],
+        budget: std::time::Duration::from_secs(300),
+        test_lab_loopback_ports: vec![],
+        test_after_build: None,
+        test_in_build: None,
+    };
+    let ready = clio_toolhost::ssh::refresh(&cfg, &[]).unwrap();
+    Some(Agent {
+        w,
+        root,
+        cfg,
+        ready,
+    })
+}
+
+impl Agent {
+    /// `clio args` with the agent's runtime folder, `input` on its standard input.
+    fn clio(&self, args: &[&str], input: &str) -> Output {
+        use std::io::Write;
+        let mut c = Command::new(CLIO)
+            .args(args)
+            .env_clear()
+            .env("HOME", &self.w.home)
+            .env("XDG_RUNTIME_DIR", self.root.join("run"))
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("CLIO_JAIL", "off")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        c.wait_with_output().unwrap()
+    }
+
+    /// `clio doctor --json`'s checks.
+    fn doctor(&self) -> Vec<Value> {
+        let o = self.clio(&["doctor", "--json"], "");
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", out(&o)));
+        v["checks"].as_array().unwrap().clone()
+    }
+
+    fn key(&self, name: &str) -> PathBuf {
+        self.root.join("person/.ssh").join(name)
+    }
+
+    fn state(&self, name: &str) -> clio_toolhost::ssh::KeyState {
+        let st = clio_toolhost::ssh::status(&self.cfg);
+        st.keys
+            .iter()
+            .find(|(k, ..)| *k == self.key(name))
+            .unwrap_or_else(|| panic!("{name}: {:?}", st.keys))
+            .1
+    }
+
+    /// The unlock box for `name`, as the tool host asks it: its id.
+    fn ask(&self, name: &str) -> String {
+        self.ask_for(name, self.ready.start_ms)
+    }
+
+    /// The unlock box for `name` asked for the agent's start `start`.
+    fn ask_for(&self, name: &str, start: i64) -> String {
+        clio_toolhost::pending::request_ssh_unlock(
+            &self.w.data.join("host"),
+            ("20261117-120000-abcd", "s"),
+            &self.key(name),
+            start,
+        )
+        .unwrap()
+        .unwrap()
+        .id
+    }
+}
+
+/// The check whose message is `msg`.
+fn check<'a>(checks: &'a [Value], msg: &str) -> Option<&'a Value> {
+    checks.iter().find(|c| c["message"] == json!(msg))
+}
+
+// S-75: `clio doctor` says whether Clio's ssh agent runs, and each key's state.
+#[test]
+fn doctor_says_whether_the_agent_runs() {
+    let Some(a) = agent() else { return };
+    let checks = a.doctor();
+    let running = check(&checks, "ssh agent: running, 4 key(s) for 1 host(s)")
+        .unwrap_or_else(|| panic!("{checks:#?}"));
+    assert_eq!(running["level"], json!("pass"));
+    for (name, said) in [
+        ("plain", "loaded"),
+        ("pp_ok", "locked (asked at its first use)"),
+    ] {
+        assert!(
+            check(&checks, &format!("ssh key {name}: {said}")).is_some(),
+            "{name}: {checks:#?}"
+        );
+    }
+    clio_toolhost::ssh::agent::stop(&a.cfg.dir);
+    let checks = a.doctor();
+    let off = check(&checks, "ssh agent: not running").unwrap_or_else(|| panic!("{checks:#?}"));
+    assert_eq!(off["level"], json!("warn"));
+    assert_eq!(
+        off["hint"],
+        json!(
+            "It starts at the first ssh or git line of a host-mode chat; clio ssh reload starts it now."
+        )
+    );
+    assert!(
+        !checks
+            .iter()
+            .any(|c| c["message"].as_str().unwrap().starts_with("ssh key pp_ok"))
+    );
+}
+
+// S-75: a key with no public half beside it is not used, and `clio doctor` says how to make one.
+#[test]
+fn doctor_names_a_key_without_its_public_half() {
+    let Some(a) = agent() else { return };
+    let k = a.key("nopub").display().to_string();
+    let checks = a.doctor();
+    let c = check(
+        &checks,
+        &format!("ssh key {k} has no {k}.pub beside it: Clio's agent does not use it"),
+    )
+    .unwrap_or_else(|| panic!("{checks:#?}"));
+    assert_eq!(c["level"], json!("warn"));
+    assert_eq!(c["hint"], json!(format!("ssh-keygen -y -f {k} > {k}.pub")));
+}
+
+// S-75: the person's answer in the unlock box goes to Clio's agent, never to the vault: the right
+// passphrase loads the key, a wrong one leaves it locked (one try), a no leaves it locked and the
+// item rejected. Each note to the model is the fixed one, and the passphrase is in no file.
+#[test]
+fn answering_an_unlock_loads_the_key_and_declining_leaves_it_locked() {
+    use clio_toolhost::ssh::KeyState;
+    let Some(a) = agent() else { return };
+    // A box asked for another start of the agent loads nothing, even with the right passphrase.
+    let old = a.ask_for("pp_ok", a.ready.start_ms - 1);
+    let o = a.clio(&["approve", &old], &format!("{PASS}\n"));
+    assert!(
+        out(&o).contains("the passphrase for ssh key pp_ok did not unlock it"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(a.state("pp_ok"), KeyState::Locked);
+    let (ok, bad, no) = (a.ask("pp_ok"), a.ask("pp_bad"), a.ask("pp_no"));
+
+    let o = a.clio(&["approve", &ok], &format!("{PASS}\n"));
+    assert!(o.status.success(), "{}", out(&o));
+    assert!(
+        out(&o).contains("the person unlocked ssh key pp_ok\n"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(a.state("pp_ok"), KeyState::Loaded);
+
+    let o = a.clio(&["approve", &bad], "not-the-passphrase\n");
+    assert!(o.status.success(), "{}", out(&o));
+    assert!(
+        out(&o).contains(
+            "the passphrase for ssh key pp_bad did not unlock it: it stays locked until clio ssh reload\n"
+        ),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(a.state("pp_bad"), KeyState::Locked);
+    // One try: the box does not wait any more.
+    let o = a.clio(&["approve", &bad], &format!("{PASS}\n"));
+    assert!(!o.status.success(), "{}", out(&o));
+    assert_eq!(a.state("pp_bad"), KeyState::Locked);
+
+    let o = a.clio(&["reject", &no], "");
+    assert!(o.status.success(), "{}", out(&o));
+    assert!(
+        out(&o).contains(
+            "the person declined ssh key pp_no: it stays locked until the agent's next start\n"
+        ),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(a.state("pp_no"), KeyState::Locked);
+    let st = a.w.data.join("host");
+    let item = |id: &str| {
+        clio_toolhost::pending::list(&st)
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .state
+    };
+    assert_eq!(item(&no), clio_toolhost::pending::State::Rejected);
+
+    // Nothing went to the vault (none runs here: a store would have failed the approval), and
+    // the passphrase is in no file.
+    assert!(!a.w.data.join("vault.bin").exists());
+    fn files(d: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let t = e.file_type().unwrap();
+            if t.is_dir() {
+                files(&e.path(), out);
+            } else if t.is_file() {
+                out.push(e.path());
+            }
+        }
+    }
+    let mut all = Vec::new();
+    files(&a.root, &mut all);
+    for f in all {
+        let b = std::fs::read(&f).unwrap();
+        assert!(
+            !b.windows(PASS.len()).any(|w| w == PASS.as_bytes()),
+            "{} holds the passphrase",
+            f.display()
+        );
+    }
+}
+
+// S-75: `clio vault stop` also stops Clio's ssh agent, whether the vault runs or not.
+#[test]
+fn vault_stop_stops_the_ssh_agent() {
+    let Some(a) = agent() else { return };
+    assert!(clio_toolhost::ssh::agent::running(&a.cfg.dir).is_some());
+    let o = a.clio(&["vault", "stop"], "");
+    assert!(o.status.success(), "{}", out(&o));
+    assert_eq!(clio_toolhost::ssh::agent::running(&a.cfg.dir), None);
+    assert!(!a.ready.socket.exists());
+}

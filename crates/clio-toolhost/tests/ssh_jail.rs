@@ -1440,7 +1440,7 @@ fn meet_the_line(home: &Path, step: bool) {
     }
 }
 
-// S-75 S-76 (before Task 7): the walls' holds reach the build. A session's background line waits
+// S-75 S-76: the walls' holds reach the build. A session's background line waits
 // until the build has walked the recorded `~/.ssh` and not yet started the config's jail, then
 // renames the folder's parent (the home for a plain `~/.ssh`, the dotfiles folder for a link) and
 // makes an empty folder at the old path. The rename fails, because the session's jail holds that

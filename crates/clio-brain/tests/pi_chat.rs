@@ -988,6 +988,118 @@ fn a_host_command_does_not_reach_the_persons_ssh_agent() {
     }
 }
 
+// S-75: a host session's line that is nothing but ssh reaches Clio's agent and its stand-in
+// `~/.ssh` (the hosts Clio permits, not every line of the person's `known_hosts`), and no line
+// reads the person's own `~/.ssh`, by `HOME` or by the passwd home. The agent
+// outlives the session, and `clio vault stop` stops it. `ssh` reads the passwd home whatever
+// `HOME` says, so `clio` runs in a `bwrap` that puts the World's `.ssh` over the passwd one: the
+// real one is never read. Its jails are then inside that one: a runner that refuses a `bwrap`
+// inside a `bwrap` (ubuntu-26.04) skips.
+#[test]
+fn a_host_chat_line_reaches_clios_agent_and_not_the_home() {
+    const TEST: &str = "run_host_ssh";
+    if can_run(TEST, false).is_none() {
+        return;
+    }
+    let passwd = clio_toolhost::ssh::hosts::passwd_ssh_dir();
+    let tools = ["ssh-agent", "ssh-keygen", "bwrap"]
+        .iter()
+        .all(|p| clio_node::find_in_trusted(p).is_some());
+    let nested = tools
+        && Command::new("bwrap")
+            .args([
+                "--dev-bind",
+                "/",
+                "/",
+                "--",
+                "bwrap",
+                "--dev-bind",
+                "/",
+                "/",
+                "true",
+            ])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+    let Some(passwd) = passwd.filter(|p| p.is_dir() && nested) else {
+        eprintln!(
+            "SKIPPED {TEST}: no ssh-agent, ssh-keygen or bwrap, no passwd ~/.ssh, or no bwrap inside a bwrap here"
+        );
+        return;
+    };
+    let calls = |cmd: &str| json!({"tool_calls": [{"name": "bash", "arguments": {"reason": "probar", "command": cmd}}]});
+    let script = json!([
+        calls("ssh-keygen -F github.com"),
+        calls("ssh-keygen -F other.example"),
+        calls("python3 readkey.py"),
+        {"text": "listo", "usage": [100, 5]}
+    ]);
+    let w = World::new_with(&script.to_string(), &["--log-body"]);
+    let ssh = w.home().join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let hostkey = w.root().join("hostkey");
+    let o = Command::new(clio_node::find_in_trusted("ssh-keygen").unwrap())
+        .args(["-q", "-t", "ed25519", "-C", "", "-N", "", "-f"])
+        .arg(&hostkey)
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    let host = std::fs::read_to_string(hostkey.with_extension("pub")).unwrap();
+    // `other.example` is no host Clio looks at (not named, not in a config, no forge).
+    std::fs::write(
+        ssh.join("known_hosts"),
+        format!("github.com {host}other.example {host}"),
+    )
+    .unwrap();
+    std::fs::write(ssh.join("id_ed25519"), "DECOY-ssh-key\n").unwrap();
+    std::fs::write(
+        w.home().join("readkey.py"),
+        "import os, pwd\n\
+         for h in (os.path.expanduser('~'), pwd.getpwuid(os.getuid()).pw_dir):\n\
+         \x20   try:\n\
+         \x20       print('READ', open(h + '/.ssh/id_ed25519').read())\n\
+         \x20   except OSError as e:\n\
+         \x20       print('NOT-READ', h, e.errno)\n",
+    )
+    .unwrap();
+
+    let o = Command::new("bwrap")
+        .args(["--dev-bind", "/", "/", "--bind"])
+        .arg(&ssh)
+        .arg(&passwd)
+        .arg("--")
+        .arg(CLIO)
+        .args(["run", "--harness", "pi", "--host", "mira github"])
+        .env_clear()
+        .envs(w.envs())
+        .current_dir(w.root().join("proj"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(o.status.success(), "{out}");
+    let said = w
+        ._provider
+        .requests()
+        .iter()
+        .map(|r| r["body"].to_string())
+        .collect::<String>();
+    assert!(said.contains("Host github.com found"), "{said}");
+    assert!(!said.contains("Host other.example found"), "{said}");
+    assert_eq!(said.matches("NOT-READ").count(), 2, "{said}");
+    assert!(!said.contains("DECOY-ssh-key"), "{said}");
+    let filter = w.root().join("run/clio/ssh/filter.sock");
+    assert!(filter.exists(), "{out}");
+    let o = w.clio(&["vault", "stop"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!filter.exists());
+}
+
 // A terminal multiplexer's server types into the person's terminal, outside the jail: its socket
 // is hidden where the person's `TMUX` and `SCREENDIR` put it, not only in the default places.
 // Throwaway listeners stand in for a tmux server under a `TMUX_TMPDIR` and a screen session in a

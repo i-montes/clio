@@ -105,6 +105,16 @@ pub fn start(dir: &Path, serve: &[OsString]) -> Result<Broker, String> {
     for p in [filter_socket(dir), record(dir)] {
         unlink(&p)?;
     }
+    // What earlier starts left: their agents' sockets, and the askpass relay's folders of a run
+    // that ended in the middle (no `add` runs without a broker).
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with("ask-") {
+            let _ = fs::remove_dir_all(e.path());
+        } else if n.starts_with("agent-") && n.ends_with(".sock") {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 
     let ssh_agent = find_in_trusted("ssh-agent").ok_or("ssh-agent is not in the system folders")?;
     let mut child = clio_core::child::command(&ssh_agent)

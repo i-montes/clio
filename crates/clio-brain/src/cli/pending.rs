@@ -558,6 +558,10 @@ fn block_text(dirs: &Dirs, p: &Pending) -> Option<String> {
 pub fn answer_secret(dirs: &Dirs, id: &str, value: Option<&SecretValue>) -> Res<String> {
     let st = state(dirs);
     let p = pending::check(&st, id, now_ms())?;
+    // A passphrase of the person's ssh key: to Clio's agent, never the vault.
+    if p.tool == clio_toolhost::ssh::UNLOCK_TOOL && p.class == clio_toolhost::ask::Class::Secret {
+        return super::ssh::answer_unlock(dirs, &p, value);
+    }
     let Some((name, dest, _)) = pending::secret_of(&p) else {
         return Err(format!("{id} is not a secret request"));
     };
@@ -766,14 +770,21 @@ fn host_for(dirs: &Dirs, run: &str) -> Res<ToolHost> {
     {
         cfg.mcp = Some(std::sync::Arc::new(port));
     }
+    // An approved command reaches the person's hosts through Clio's ssh agent, as a chat's line.
+    let ssh = super::ssh::cfg(dirs);
+    let mut control = dirs.control();
+    if ssh.is_none() && super::ssh::dir(dirs).is_some() {
+        // Asked for and not possible here: `~/.ssh` stays hidden all the same.
+        control.push(dirs.home.join(".ssh"));
+    }
     cfg.host = Some(HostCfg {
         home: dirs.home.clone(),
         state: state(dirs),
-        control: dirs.control(),
+        control,
         rules,
         run: run.into(),
         launcher: None,
-        ssh: None,
+        ssh,
     });
     ToolHost::new(cfg)
 }
@@ -983,6 +994,12 @@ fn approve_cmd_with(
 
 /// `clio reject ID`.
 pub fn reject_cmd(dirs: &Dirs, id: &str) -> Res<()> {
+    if pending::check(&state(dirs), id, now_ms())
+        .is_ok_and(|p| p.tool == clio_toolhost::ssh::UNLOCK_TOOL)
+    {
+        println!("{}", answer_secret(dirs, id, None)?);
+        return Ok(());
+    }
     let p = reject(dirs, id)?;
     if let Some((name, ..)) = pending::secret_of(&p) {
         println!("declined {}: {name} is not stored", p.id);

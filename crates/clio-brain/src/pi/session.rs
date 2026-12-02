@@ -379,6 +379,9 @@ pub struct HostOpts<'a> {
     /// The person's `host.json`, when there is one.
     pub rules: Option<&'a Path>,
     pub run: &'a str,
+    /// Clio's ssh agent's folder (`cli::ssh::dir`): a chat's and `clio run`'s, never a review's,
+    /// a round's or a subagent's.
+    pub ssh: Option<&'a Path>,
 }
 
 pub struct Toolhost {
@@ -479,6 +482,9 @@ impl Toolhost {
             }
             if let Some(r) = h.rules {
                 cmd.arg("--host-rules").arg(r);
+            }
+            if let Some(s) = h.ssh {
+                cmd.arg("--host-ssh").arg(s);
             }
         }
         if let Some((state, run, person)) = secrets {

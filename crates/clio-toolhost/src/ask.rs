@@ -145,7 +145,7 @@ const MEMORY_M_READS: [&str; 6] = ["context", "search", "get", "timeline", "proj
 /// anywhere but as the crate or target `cargo` builds or tests; after `xargs` or `parallel`
 /// Clio's program is the person's whatever follows (it may come from the input). The person's
 /// subcommands (`runs_own`): `approve|reject|apply|undo` (the answers),
-/// `bypass|vault|connect` (the switch and the keys), what writes their memory (`memory` but its
+/// `bypass|vault|connect|ssh` (the switch and the keys), what writes their memory (`memory` but its
 /// readers), `init|setup|update|toolhost|pi-net`, `pi install`, `sessions restore <id>` (Clio's
 /// own setup and data), `run` (a new session, which would start clean of what this one read),
 /// `services|mcp|round` and `skills` but `skills list` (Clio has a tool for each, whose item
@@ -678,7 +678,7 @@ fn runs_own(program: &str, args: &[String]) -> bool {
         [
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
             | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "bypass" | "toolhost"
-            | "pi-net" | "skills" | "pi" | "sessions",
+            | "pi-net" | "skills" | "pi" | "sessions" | "ssh",
             ..,
         ] => true,
         _ => false,

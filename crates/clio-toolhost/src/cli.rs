@@ -71,6 +71,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     )
 }
 
+/// Clio's ssh agent is a session's (S-75): a review, a round and a subagent never get it.
+const SSH_NOT_HERE: &str = "--host-ssh is a session's, never a review's (--review), a round's (--unattended) or a subagent's (--child)";
+
 pub fn run_with(
     args: Vec<String>,
     memory: MemoryFactory<'_>,
@@ -135,6 +138,9 @@ pub fn run_with(
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    if host_ssh.is_some() && (review || unattended || child.is_some()) {
+        return Err(SSH_NOT_HERE.into());
+    }
     let need = |v: Option<PathBuf>, n: &str| v.ok_or_else(|| format!("{n} is required"));
     let dir = need(dir, "--socket-dir")?;
     let host = match host_home {
@@ -155,6 +161,8 @@ pub fn run_with(
                         eprintln!(
                             "clio-toolhost: Clio's ssh agent is not available: ssh does not say the passwd home"
                         );
+                        // Asked for: `~/.ssh` stays hidden from every line all the same.
+                        host_control.push(home.join(".ssh"));
                     }
                     cfg
                 }
@@ -312,5 +320,27 @@ mod tests {
         let args = ["--socket-dir", "/nowhere", "--host-ssh", "/nowhere/ssh"];
         let e = run(args.iter().map(|s| (*s).to_owned()).collect()).unwrap_err();
         assert_eq!(e, "the --host-* options need --host-home");
+    }
+
+    // S-75: a review, a round and a subagent never get Clio's ssh agent: a tool host asked for
+    // both does not start.
+    #[test]
+    fn host_ssh_is_never_a_reviews_a_rounds_or_a_subagents() {
+        for extra in [
+            &["--review"][..],
+            &["--unattended"],
+            &["--child", "read"],
+            &["--child", "write"],
+        ] {
+            let mut args: Vec<String> = ["--socket-dir", "/nowhere", "--host-home", "/nowhere"]
+                .iter()
+                .chain(["--host-ssh", "/nowhere/ssh"].iter())
+                .chain(extra)
+                .map(|s| (*s).to_owned())
+                .collect();
+            assert_eq!(run(args.clone()).unwrap_err(), SSH_NOT_HERE, "{extra:?}");
+            args.retain(|a| a != "--host-ssh" && a != "/nowhere/ssh");
+            assert_ne!(run(args).unwrap_err(), SSH_NOT_HERE, "{extra:?}");
+        }
     }
 }
