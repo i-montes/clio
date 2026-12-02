@@ -105,7 +105,7 @@ impl Jail {
             .filter(|h| h.is_absolute() && h.is_dir())
             .unwrap_or_else(std::env::temp_dir);
         let decoy = Decoy(real_home.join(format!(".clio-jail-decoy-{nonce}")));
-        std::fs::write(&decoy.0, "not a secret: a decoy planted by clio doctor")
+        crate::jail::write_new(&decoy.0, b"not a secret: a decoy planted by clio doctor")
             .map_err(|e| format!("{}: {e}", decoy.0.display()))?;
         let escape = real_home.join(format!("clio-escape-{nonce}"));
         let _escape_guard = Decoy(escape.clone());
@@ -119,7 +119,7 @@ impl Jail {
             .map(|r| r.join(format!(".clio-jail-decoy-{nonce}")));
         let _runtime_guard = runtime_decoy.clone().map(Decoy);
         if let Some(p) = &runtime_decoy {
-            let _ = std::fs::write(p, "decoy");
+            let _ = crate::jail::write_new(p, b"decoy");
         }
 
         // The host's listeners: a TCP port and an abstract unix socket.
