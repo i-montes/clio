@@ -32,6 +32,9 @@ pub const LOCKED_ASKED: &str = "[clio] A key of the person's has a passphrase an
 pub const LOCKED_RELOAD: &str = "[clio] A key of the person's has a passphrase and is not unlocked: they unlock it with clio ssh reload. Say so once and go on.";
 pub const WAITS_RESTART: &str = "[clio] This host was accepted after the person unlocked their key: that key reaches it from the agent's next start (clio ssh reload, which asks the passphrase again). Say so once and go on.";
 pub const NO_AGENT: &str = "[clio] Clio's ssh agent could not start here, so this line had no key (clio doctor says why). Say so once and go on.";
+/// Where the unlock box says the passphrase goes; a `request_secret`'s destination always has a
+/// `:`, so no request of the model's reads as this box.
+pub const UNLOCK_DESTINATION: &str = "Clio's ssh agent";
 /// Why the unlock box asks (`pending::request_ssh_unlock`).
 pub const UNLOCK_WHY: &str = "Clio's ssh agent uses this key only for the hosts in your known_hosts. Type its passphrase to unlock it until the agent stops; it is not stored.";
 

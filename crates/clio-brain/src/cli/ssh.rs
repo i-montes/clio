@@ -127,7 +127,7 @@ pub fn answer_unlock(dirs: &Dirs, p: &Pending, v: Option<&SecretValue>) -> Res<S
     Ok(match done {
         Some(Ok(true)) => format!("the person unlocked ssh key {name}"),
         Some(Ok(false)) => format!(
-            "the box for ssh key {name} was asked by a start of Clio's ssh agent that has ended: nothing was loaded, and the next start asks again at the key's first use"
+            "the box for ssh key {name} was asked by a start of Clio's ssh agent that has ended, so the passphrase was not used"
         ),
         _ => format!(
             "the passphrase for ssh key {name} did not unlock it: it stays locked until clio ssh reload"
@@ -135,8 +135,8 @@ pub fn answer_unlock(dirs: &Dirs, p: &Pending, v: Option<&SecretValue>) -> Res<S
     })
 }
 
-/// Into the agent the box was asked for. `Ok(false)`: that start has ended (the box is stale,
-/// and the next start asks again by itself); nothing is loaded.
+/// Into the agent the box was asked for. `Ok(false)`: that start has ended (the box is stale);
+/// nothing is loaded.
 fn unlock(dirs: &Dirs, p: &Pending, v: &SecretValue) -> Res<bool> {
     let cfg = cfg(dirs).ok_or("Clio's ssh agent cannot run here")?;
     match agent::running(&cfg.dir) {

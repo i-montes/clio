@@ -1365,7 +1365,7 @@ fn the_chats_box_unlocks_a_locked_key() {
         &n.prefix(&[]),
         "token",
         json!({"ask": "mira github", "answer": "asked for its passphrase",
-               "box": "Clio asks you to store the secret pp", "on": "unlocked ssh key pp",
+               "box": "Clio asks you for the passphrase of ssh key pp", "on": "unlocked ssh key pp",
                "after": "the key is open"}),
         &[("CLIO_TEST_SSH", "1")],
         PASS,

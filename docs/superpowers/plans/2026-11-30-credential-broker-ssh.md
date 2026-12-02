@@ -66,7 +66,7 @@
 | `grant::SSH_KEPT` | `it needs you by nature: ~/.ssh is yours alone, never a window's or the judge's` | 8 |
 | `walls::HINT` (rewritten) | `[clio] Commands do not see the person's credential stores (keys, tokens, logins) or other agents' settings. ssh, scp, sftp, rsync and git over ssh reach the person's keys through Clio's agent, only on a line that is nothing but that program (cd <folder> && before it is fine), with no script, pipe, comment, ;, $(…), variable or option that runs another program. Another client's login (gh, docker, cloud, npm, git over https) opens only for a command that names its store and that the person approves (under bypass, Clio's judge in their place).` | 8 |
 
-Notes to the model after the unlock box (Task 7): `the person unlocked ssh key {name}`; `the passphrase for ssh key {name} did not unlock it: it stays locked until clio ssh reload`; `the person declined ssh key {name}: it stays locked until the agent's next start`.
+Notes to the model after the unlock box (Task 7): `the person unlocked ssh key {name}`; `the passphrase for ssh key {name} did not unlock it: it stays locked until clio ssh reload`; `the person declined ssh key {name}: it stays locked until the agent's next start`; a box asked by a start of the agent that has ended since (stopped, or started again) loads nothing: `the box for ssh key {name} was asked by a start of Clio's ssh agent that has ended, so the passphrase was not used`.
 
 ---
 

@@ -1377,12 +1377,16 @@ pub fn draw_secret(f: &mut Frame, area: Rect, app: &App, s: &SecretAsk) {
     let w = app::dialog_inner(area);
     // A sign-in's box (`/mcp login`): what is typed goes to the sign-in waiting for it.
     let login = s.id.starts_with(super::super::mcp_login::ASK_ID);
+    // An ssh key's passphrase (S-75): it unlocks the key in Clio's agent, it is not stored.
+    let unlock = s.destination == clio_toolhost::ssh::UNLOCK_DESTINATION;
     let mut rows: Vec<Line<'static>> = Vec::new();
     rows.extend(app::wrap_line(
         Line::from(vec![
             Span::styled(
                 if login {
                     "To sign in, Clio asks you for "
+                } else if unlock {
+                    "Clio asks you for the passphrase of ssh key "
                 } else {
                     "Clio asks you to store the secret "
                 },
@@ -1439,6 +1443,8 @@ pub fn draw_secret(f: &mut Frame, area: Rect, app: &App, s: &SecretAsk) {
             Span::styled(
                 if login {
                     " give it to the sign-in"
+                } else if unlock {
+                    " unlock the key"
                 } else {
                     " store it in the vault"
                 },
@@ -1454,7 +1460,11 @@ pub fn draw_secret(f: &mut Frame, area: Rect, app: &App, s: &SecretAsk) {
         f,
         area,
         t,
-        " Clio asks for a secret ",
+        if unlock {
+            " Clio asks for a passphrase "
+        } else {
+            " Clio asks for a secret "
+        },
         rows,
         t.accent_line(),
     );

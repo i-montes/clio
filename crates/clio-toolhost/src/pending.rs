@@ -372,7 +372,7 @@ pub fn request_ssh_unlock(
             tool: crate::ssh::UNLOCK_TOOL.into(),
             args: json!({
                 "name": key.file_name().unwrap_or_default().to_string_lossy(),
-                "destination": "Clio's ssh agent",
+                "destination": crate::ssh::UNLOCK_DESTINATION,
                 "why": crate::ssh::UNLOCK_WHY,
                 "key": path,
                 "start": start_ms,

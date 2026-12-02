@@ -461,12 +461,12 @@ fn answering_an_unlock_loads_the_key_and_declining_leaves_it_locked() {
     use clio_toolhost::ssh::KeyState;
     let Some(a) = agent() else { return };
     // A box asked for another start of the agent loads nothing, even with the right passphrase,
-    // and the note says the next start asks again (not the reload a wrong passphrase needs).
+    // and the note says the box is stale (not the reload a wrong passphrase needs).
     let old = a.ask_for("pp_ok", a.ready.start_ms - 1);
     let o = a.clio(&["approve", &old], &format!("{PASS}\n"));
     assert!(
         out(&o).contains(
-            "the box for ssh key pp_ok was asked by a start of Clio's ssh agent that has ended: nothing was loaded, and the next start asks again at the key's first use\n"
+            "the box for ssh key pp_ok was asked by a start of Clio's ssh agent that has ended, so the passphrase was not used\n"
         ),
         "{}",
         out(&o)

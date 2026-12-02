@@ -553,13 +553,13 @@ fn block_text(dirs: &Dirs, p: &Pending) -> Option<String> {
     Some(rows.join("\n"))
 }
 
-/// The person's answer to secret request `id`: the value (`Some`) goes to the vault, `None`
-/// declines it. What the model is told with the next message.
 /// The box that asks for an ssh key's passphrase (Clio's agent's, S-75).
 fn is_unlock(p: &Pending) -> bool {
     p.tool == clio_toolhost::ssh::UNLOCK_TOOL && p.class == clio_toolhost::ask::Class::Secret
 }
 
+/// The person's answer to secret request `id`: the value (`Some`) goes to the vault, `None`
+/// declines it. What the model is told with the next message.
 pub fn answer_secret(dirs: &Dirs, id: &str, value: Option<&SecretValue>) -> Res<String> {
     let st = state(dirs);
     let p = pending::check(&st, id, now_ms())?;
