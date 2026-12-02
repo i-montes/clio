@@ -852,6 +852,52 @@ fn a_q_line_sees_its_own_folders_and_not_the_aws_keys() {
     clean(&r.content, "q in a script");
 }
 
+/// S-76: an agent's missing row planted as a link into a hidden store leads into the mask:
+/// `~/.local/share/amazon-q` to `~/.aws` or to a folder in it, `~/.gemini` to `~/.config/gh`.
+#[test]
+fn an_agents_row_planted_as_a_link_into_a_store_shows_nothing() {
+    let Some(w) = world() else { return };
+    put(&w.home.join(".aws/amazonq/profile"), "Q-OWN\n");
+    put(&w.home.join(".aws/sso/cache/t.json"), "DECOY-sso\n");
+    for (agent, file) in [
+        (
+            "q",
+            ".local/share/amazon-q/credentials .local/share/amazon-q/cache/t.json",
+        ),
+        ("gemini", ".gemini/hosts.yml"),
+    ] {
+        let script = format!(
+            "#!/bin/sh\ncd \"$HOME\" && cat {file} .aws/amazonq/profile 2>&1; echo RAN-{agent}\n"
+        );
+        let bin = w.home.join("bin").join(agent);
+        put(&bin, &script);
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    put(&w.home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n");
+    std::fs::create_dir_all(w.home.join(".local/share")).unwrap();
+    std::os::unix::fs::symlink(w.home.join(".config/gh"), w.home.join(".gemini")).unwrap();
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let q = w.home.join(".local/share/amazon-q");
+    for to in [".aws", ".aws/sso"] {
+        let _ = std::fs::remove_file(&q);
+        std::os::unix::fs::symlink(w.home.join(to), &q).unwrap();
+        let r = exec(&h, "q chat 'say hi'");
+        assert!(
+            r.content.contains("RAN-q") && r.content.contains("Q-OWN"),
+            "{to}: {r:?}"
+        );
+        assert!(!r.content.contains("DECOY-sso"), "{to}: {r:?}");
+        clean(&r.content, "a q line through a planted link");
+    }
+    let r = exec(&h, "gemini -p 'say hi'");
+    assert!(r.content.contains("RAN-gemini"), "{r:?}");
+    clean(&r.content, "a gemini line through a planted link");
+}
+
 /// A repository in the home whose own config (`.git/config`, which any command can write) has
 /// git run a program at a fetch, a push and a pull's checkout: each says it ran and prints the
 /// stores a git line used to open.

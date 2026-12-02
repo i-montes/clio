@@ -250,7 +250,7 @@ const CLIENTS: &[Client] = &[
     c("opencode", &["opencode"], Kind::Agent, agent_pure, no),
     c("continue", &["cn"], Kind::Agent, agent_pure, no),
     c("cline", &["cline"], Kind::Agent, agent_pure, no),
-    c("kiro", &["kiro-cli"], Kind::Agent, agent_pure, no),
+    c("kiro", &["kiro-cli"], Kind::Agent, q_pure, no),
     c("codeium", &["windsurf"], Kind::Agent, agent_pure, no),
     c("aider", &["aider"], Kind::Agent, agent_pure, no),
     c("copilot", &["copilot"], Kind::Agent, agent_pure, no),
@@ -261,7 +261,7 @@ const CLIENTS: &[Client] = &[
         agent_pure,
         no,
     ),
-    c("q", &["q"], Kind::Agent, agent_pure, no),
+    c("q", &["q"], Kind::Agent, q_pure, no),
     c("pi", &["pi"], Kind::Agent, agent_pure, no),
     c(
         "bus",
@@ -592,6 +592,15 @@ fn agent_pure(w: &[String]) -> bool {
         .any(|a| OFF.contains(&a.split('=').next().unwrap_or(a)) || a.contains("bypassPermissions"))
 }
 
+/// A `q` (or `kiro-cli`, its successor) line: an agent's, and not with `-a` or `--acceptall`,
+/// other names of `--trust-all-tools` (short options may be joined, as in `-ra`).
+fn q_pure(w: &[String]) -> bool {
+    agent_pure(w)
+        && !w.iter().any(|a| {
+            a == "--acceptall" || (a.starts_with('-') && !a.starts_with("--") && a.contains('a'))
+        })
+}
+
 /// The folders a command's `PATH` holds when a credential client runs (the launcher's).
 const SYSTEM_PATH: [&str; 6] = [
     "/usr/local/sbin",
@@ -901,33 +910,47 @@ fn tree_clear(dir: &Path, opened: &[PathBuf]) -> bool {
 /// but a `StandIn` row, which is always hidden. A read-only row inside a hidden one is hidden
 /// with it, but one `open` names is shown there.
 pub fn closed(home: &Path, open: &[&str], named: &[usize]) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let (mut hidden, mut read_only) = (Vec::new(), Vec::new());
+    let (mut hidden, mut read_only, mut written) = (Vec::new(), Vec::new(), Vec::new());
     for (i, wl) in WALLS.iter().enumerate() {
         if wl.closed != StandIn && (named.contains(&i) || wl.opens.iter().any(|k| open.contains(k)))
         {
             continue;
         }
-        for p in path_of(wl, home)
-            .iter()
-            .filter_map(|p| p.canonicalize().ok())
-        {
+        for w in path_of(wl, home) {
+            let Ok(p) = w.canonicalize() else { continue };
             match wl.closed {
-                Hidden | StandIn => hidden.push(p),
+                Hidden | StandIn => {
+                    hidden.push(p);
+                    written.push(w);
+                }
                 ReadOnly => read_only.push(p),
             }
         }
     }
     read_only.retain(|r| !hidden.iter().any(|h| r.starts_with(h)));
-    // A row a line's own client opens inside a hidden one (q's `~/.aws/amazonq` in `~/.aws`):
-    // shown inside the mask, read-only.
-    read_only.extend(
-        WALLS
-            .iter()
-            .filter(|wl| wl.closed != StandIn && wl.opens.iter().any(|k| open.contains(k)))
-            .flat_map(|wl| path_of(wl, home))
-            .filter_map(|p| p.canonicalize().ok())
-            .filter(|p| hidden.iter().any(|h| p.starts_with(h))),
-    );
+    // A row a line's own client opens inside a hidden one (q's `~/.aws/amazonq` in `~/.aws`) is
+    // shown there read-only, but only as written and with no link from the hidden row down to
+    // it: a link a line planted would show the store itself. A row that is a link stays closed.
+    for p in WALLS
+        .iter()
+        .filter(|wl| wl.closed != StandIn && wl.opens.iter().any(|k| open.contains(k)))
+        .flat_map(|wl| path_of(wl, home))
+    {
+        let Some(h) = written.iter().find(|h| p != **h && p.starts_with(h)) else {
+            continue;
+        };
+        let linked = p.ancestors().take_while(|a| a != h).any(|a| {
+            a.symlink_metadata()
+                .map_or(true, |m| m.file_type().is_symlink())
+        });
+        if let (false, Ok(r), Ok(hr)) = (linked, p.canonicalize(), h.canonicalize())
+            && r != hr
+            && r.starts_with(&hr)
+            && !hidden.iter().any(|x| x.starts_with(&r))
+        {
+            read_only.push(r);
+        }
+    }
     (hidden, read_only)
 }
 
@@ -1117,6 +1140,10 @@ mod tests {
             "gemini -y",
             "q chat --trust-tools=execute_bash",
             "q chat --trust-tools execute_bash",
+            "q chat -a",
+            "q chat -ra",
+            "q chat --acceptall",
+            "kiro-cli chat -a",
             "git push | tee log",
             "git push && node x.js",
             "sudo git push",
@@ -1252,6 +1279,32 @@ mod tests {
         }
         // A named row that is not `~/.ssh` opens with the person's yes, as before.
         assert!(!closed(&h, &[], &[gh]).0.contains(&h.join(".config/gh")));
+    }
+
+    // S-76: a row an agent opens inside a hidden store is a window only where no link leads to
+    // it; a link a line planted (from a missing row to the store, or to a folder in it) opens
+    // nothing.
+    #[test]
+    fn a_link_never_opens_a_window_into_a_hidden_store() {
+        let t = tempfile::tempdir().unwrap();
+        let h = t.path().canonicalize().unwrap();
+        std::fs::create_dir_all(h.join(".aws/sso")).unwrap();
+        std::fs::create_dir_all(h.join(".local/share")).unwrap();
+        let q = h.join(".local/share/amazon-q");
+        for to in [h.join(".aws"), h.join(".aws/sso")] {
+            let _ = std::fs::remove_file(&q);
+            std::os::unix::fs::symlink(&to, &q).unwrap();
+            let (hidden, ro) = closed(&h, &["q"], &[]);
+            assert!(hidden.contains(&h.join(".aws")), "{hidden:?}");
+            assert!(
+                ro.iter().all(|p| !p.starts_with(h.join(".aws"))),
+                "{to:?}: {ro:?}"
+            );
+        }
+        // q's own folder as a link (to a folder in the store) stays closed.
+        std::os::unix::fs::symlink(h.join(".aws/sso"), h.join(".aws/amazonq")).unwrap();
+        let (_, ro) = closed(&h, &["q"], &[]);
+        assert!(ro.iter().all(|p| !p.starts_with(h.join(".aws"))), "{ro:?}");
     }
 
     // S-76: a row inside a hidden one is hidden with it, never shown again read-only.
