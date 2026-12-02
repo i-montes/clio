@@ -687,27 +687,26 @@ fn an_approved_change_of_a_walled_file_stops_the_sessions_jobs_first() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
-/// A home where `claude` (an agent's client, as the system installed it) says it started and
-/// waits for `~/w/go`.
-fn waiting_claude(w: &World) {
+/// A home where `git` (a client, as the system installed it) says it started and waits for
+/// `~/w/go`.
+fn waiting_git(w: &World) {
     use std::os::unix::fs::PermissionsExt;
     let sys = w.sys();
     // Ours again to write while the client is put there, if a host made it the system's.
     let _ = std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755));
     put(
-        &sys.join("claude"),
-        "#!/bin/sh\ntouch \"$HOME/.claude/started\"\nwhile [ ! -e \"$HOME/w/go\" ]; do sleep 0.05; done\n",
+        &sys.join("git"),
+        "#!/bin/sh\ntouch \"$HOME/w/started\"\nwhile [ ! -e \"$HOME/w/go\" ]; do sleep 0.05; done\n",
     );
-    std::fs::set_permissions(sys.join("claude"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::set_permissions(sys.join("git"), std::fs::Permissions::from_mode(0o555)).unwrap();
     std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o555)).unwrap();
-    std::fs::create_dir_all(w.home.join(".claude")).unwrap();
     std::fs::create_dir_all(w.home.join("w")).unwrap();
 }
 
-/// Waits (generously) for `~/.claude/started`.
+/// Waits (generously) for `~/w/started`.
 fn started(w: &World) -> bool {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !w.home.join(".claude/started").exists() {
+    while !w.home.join("w/started").exists() {
         if std::time::Instant::now() > end {
             return false;
         }
@@ -722,9 +721,9 @@ fn started(w: &World) -> bool {
 #[test]
 fn no_background_job_starts_beside_a_line_that_can_change_a_walled_file() {
     let w = world();
-    waiting_claude(&w);
+    waiting_git(&w);
     let Some(h) = host(&w) else { return };
-    let line = background(&h, "claude -p hi");
+    let line = background(&h, "git config --global --get user.name");
     let up = started(&w);
     let r = h.handle(Request {
         id: "i3".into(),

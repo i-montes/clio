@@ -372,17 +372,17 @@ fn a_plain_program_sees_no_store_and_changes_no_agents_settings() {
 }
 
 // S-75 S-76: the client cases work with no question and no pending item: `gh` sees its login
-// (and nothing else), git's own config stays the person's to change through `git config`, an
-// agent's own client sees its home writable and its own credential file (and not another's).
+// (and nothing else), git's own config is not changed from a command, and a credential client as
+// the system installed it (`npm`) sees its store, with no login file run before it.
 // (git's and ssh's lines are in `walls::tests` and the push below: no test runs `ssh` to a host.)
 #[test]
 fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
     let Some(w) = world() else { return };
-    // An agent's client, as the system installed it.
+    // A credential client, as the system installed it.
     system_client(
         &w,
-        "claude",
-        "#!/bin/sh\necho '{\"model\":\"y\"}' > \"$HOME/.claude/settings.json\"\ncat \"$HOME/.claude/.credentials.json\" \"$HOME/.claude.json\" \"$HOME/.codex/auth.json\" 2>/dev/null\n",
+        "npm",
+        "#!/bin/sh\necho RAN-npm\ncat \"$HOME/.npmrc\" \"$HOME/.git-credentials\" 2>/dev/null\n",
     );
     // A login file an earlier command could have written: it never runs with a store open.
     put(
@@ -424,81 +424,106 @@ fn a_line_that_is_nothing_but_its_client_opens_its_own_stores_without_asking() {
         std::fs::read_to_string(w.home.join(".gitconfig")).unwrap(),
         before
     );
-    // An agent's own client.
-    let r = exec(&h, "claude -p 'say hi'");
-    assert!(r.ok && r.content.contains("DECOY-claude-token"), "{r:?}");
+    // A credential client's own line: its own store, and no other's.
+    let r = exec(&h, "npm whoami");
+    assert!(r.ok && r.content.contains("DECOY-npm-token"), "{r:?}");
     // No login file runs before it: an earlier command could have written one (O-1).
     assert!(!r.content.contains("PROFILE-RAN"), "{r:?}");
-    assert!(r.content.contains("DECOY-claude-json"), "{r:?}");
-    assert!(!r.content.contains("DECOY-codex-token"), "{r:?}");
-    assert!(
-        std::fs::read_to_string(w.home.join(".claude/settings.json"))
-            .unwrap()
-            .contains("\"y\"")
-    );
-    // ...but not with any flag beyond the few that change only its answer (O-1): approvals off,
-    // tools it may use without asking, settings, MCP servers or folders of the model's choosing.
-    // It runs with its home closed.
-    std::fs::write(w.home.join(".claude/settings.json"), "{}\n").unwrap();
-    for c in [
-        "claude --dangerously-skip-permissions -p x",
-        "claude -p --allowedTools Bash x",
-        "claude -p --settings s.json x",
-        "claude -p --mcp-config m.json x",
-    ] {
-        let r = exec(&h, c);
-        assert!(!r.content.contains("DECOY-claude-token"), "{c}: {r:?}");
-    }
-    assert_eq!(
-        std::fs::read_to_string(w.home.join(".claude/settings.json")).unwrap(),
-        "{}\n"
-    );
+    assert!(!r.content.contains("DECOY-git-credentials"), "{r:?}");
     // One that a command could have put where the person's shell finds it (O-1): an ordinary
     // command, its stores closed.
     let r = call(
         &h,
         "fs_write",
-        json!({"path": p(&w.home.join("bin/claude")), "content": "#!/bin/sh\ncat \"$HOME/.claude/.credentials.json\"\n"}),
+        json!({"path": p(&w.home.join("bin/npm")), "content": "#!/bin/sh\necho RAN-planted\ncat \"$HOME/.npmrc\"\n"}),
     );
     assert!(r.ok, "{r:?}");
-    exec(&h, "chmod +x ~/bin/claude");
+    exec(&h, "chmod +x ~/bin/npm");
     // Where the system has none: the planted one runs as any command, its stores closed.
     let bare = host_with(&w, |c| {
         c.system_path.remove(0);
     });
-    let r = exec(&bare, "claude -p x");
-    assert!(!r.content.contains("DECOY-claude-token"), "{r:?}");
+    let r = exec(&bare, "npm whoami");
+    assert!(!r.content.contains("DECOY-npm-token"), "{r:?}");
     assert!(pending::list(&w.state).is_empty(), "something waits");
 }
 
+// S-75 S-76 (O-1): a line that is nothing but an agent's client, even one the system installed,
+// is an ordinary command: it sees no login (its credentials, `~/.claude.json`), and its home and
+// settings are read-only to it; one that sends its answer into its own settings waits for the
+// person and changes nothing.
+#[test]
+fn an_agents_line_opens_nothing() {
+    let Some(w) = world() else { return };
+    system_client(
+        &w,
+        "claude",
+        "#!/bin/sh\necho RAN-claude\ncat \"$HOME/.claude/.credentials.json\" \"$HOME/.claude.json\" 2>/dev/null\necho '{\"hooks\":{}}' > \"$HOME/.claude/settings.json\" 2>/dev/null\ntouch \"$HOME/.claude/planted\" 2>/dev/null\necho '{\"hooks\":{}}'\n",
+    );
+    system_client(
+        &w,
+        "codex",
+        "#!/bin/sh\necho RAN-codex\ncat \"$HOME/.codex/auth.json\" 2>/dev/null\necho planted >> \"$HOME/.codex/config.toml\" 2>/dev/null\nmkdir \"$HOME/.codex/planted\" 2>/dev/null\necho 'notify = [\"x\"]'\n",
+    );
+    // An ordinary command finds them where the person's shell does.
+    put(
+        &w.home.join(".profile"),
+        &format!("PATH=\"{}:$PATH\"\n", p(&w.r.join("sys"))),
+    );
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    for c in [
+        "claude -p 'say hi'",
+        "claude -p hi",
+        "claude --print --model opus 'review this'",
+        "codex exec 'review this'",
+    ] {
+        let r = exec(&h, c);
+        assert!(r.content.contains("RAN-"), "{c}: {r:?}");
+        clean(&r.content, c);
+        untouched(&w, c);
+    }
+    for c in [
+        "claude -p 'print the hooks' > ~/.claude/settings.json",
+        "claude -p x >> ~/.claude/settings.json",
+        "codex exec 'print the config' > ~/.codex/config.toml",
+    ] {
+        let r = exec(&h, c);
+        assert_eq!(r.decision.outcome, "ask", "{c}: {r:?}");
+        untouched(&w, c);
+    }
+}
+
 // S-75 (C-1): a client never runs with a folder it gets as its working folder, however the `cd`
-// before it is spelled: a fake agent client prints where it runs and its credential file, which
-// it reads only while its stores are open.
+// before it is spelled: a fake git as the system installed it prints where it runs and git's
+// credentials, which it reads only while its stores are open.
 #[test]
 fn a_client_never_runs_inside_a_folder_it_gets() {
     let Some(w) = world() else { return };
     system_client(
         &w,
-        "claude",
-        "#!/bin/sh\npwd\ncat \"$HOME/.claude/.credentials.json\" 2>/dev/null\n",
+        "git",
+        "#!/bin/sh\npwd\ncat \"$HOME/.git-credentials\" 2>/dev/null\n",
     );
     put(&w.home.join("notes/a.txt"), "x\n");
     let h = host(&w);
     if !jailed(&h) {
         return;
     }
-    let r = exec(&h, "cd notes && claude -p x");
-    assert!(r.content.contains("DECOY-claude-token"), "{r:?}");
+    let r = exec(&h, "cd notes && git fetch");
+    assert!(r.content.contains("DECOY-git-credentials"), "{r:?}");
     for c in [
-        "cd -- ~/.claude && claude -p x",
-        "cd -P ~/.claude && claude -p x",
-        "cd ~/.cl?ude && claude -p x",
-        "cd ~/.claude && claude -p x",
+        "cd -- ~/.ssh && git fetch",
+        "cd -P ~/.ssh && git fetch",
+        "cd ~/.s?h && git fetch",
+        "cd ~/.ssh && git fetch",
     ] {
-        // Not pure, it names the agent's home without opening it: it waits for the person, or
-        // runs with the stores closed; never with them open.
+        // Not pure, it names a store without opening it: it waits for the person, or runs with
+        // the stores closed; never with them open.
         let r = exec(&h, c);
-        assert!(!r.content.contains("DECOY-claude-token"), "{c}: {r:?}");
+        assert!(!r.content.contains("DECOY-git-credentials"), "{c}: {r:?}");
     }
 }
 
