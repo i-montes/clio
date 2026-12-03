@@ -766,6 +766,73 @@ fn no_line_writes_the_ssh_folder_or_the_stand_in() {
     }
 }
 
+// S-75 S-76: the folder of the agent's filter socket is the line's to use, never to change. The
+// person's yes to a pure line that names it (the folder is Clio's, so the line waits) runs with
+// Clio's agent, which signs in (no key is on disk in the jail: the remote end answered), and the
+// line cannot add an entry there (scp), remove one (rsync --delete) or move one aside (rsync
+// --backup: a copy beside it, then the original removed); the agent still answers after.
+#[test]
+fn a_line_with_the_agent_uses_its_socket_and_cannot_change_its_folder() {
+    let Some(w) = world() else { return };
+    w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
+    let dst = w.lab.root.join("dst");
+    std::fs::create_dir_all(dst.join("empty")).unwrap();
+    std::fs::write(dst.join("f.txt"), "F-CONTENT\n").unwrap();
+    let h = host(&w);
+    if !jailed(&h) {
+        return;
+    }
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(worked(&r) && r.content.contains("AUTH-OK"), "{r:?}");
+    let dir = w.lab.dir.clone();
+    let names = |d: &Path| {
+        let mut v: Vec<String> = std::fs::read_dir(d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    let before = names(&dir);
+    assert!(before.iter().any(|n| n == "filter.sock"), "{before:?}");
+    let (f, empty) = (p(&dst.join("f.txt")), p(&dst.join("empty")));
+    let unlink = "unlink(filter.sock) failed: Read-only file system";
+    for (c, said) in [
+        (
+            format!("scp permitted:{f} {}", p(&dir.join("new.txt"))),
+            "new.txt\": Read-only file system",
+        ),
+        (
+            format!("rsync -r --delete permitted:{empty}/ {}/", p(&dir)),
+            unlink,
+        ),
+        (
+            format!(
+                "rsync -r --specials --delete --backup permitted:{empty}/ {}/",
+                p(&dir)
+            ),
+            unlink,
+        ),
+    ] {
+        let r = exec(&h, &c);
+        assert_eq!(r.decision.outcome, "ask", "{c}: {r:?}");
+        let it = pending::list(&w.state)
+            .into_iter()
+            .find(|x| x.state == State::Waiting && x.args["command"] == c.as_str())
+            .unwrap();
+        let done = h.approve_by(&it.id, now(), None).unwrap();
+        assert!(
+            matches!(&done.state, State::Done { output_tail, .. }
+                if output_tail.contains(said) && !output_tail.contains("Permission denied")),
+            "{c}: {done:?}"
+        );
+        assert_eq!(names(&dir), before, "{c}");
+    }
+    let r = exec(&h, "ssh permitted echo AUTH-OK");
+    assert!(worked(&r) && r.content.contains("AUTH-OK"), "{r:?}");
+}
+
 // S-75: a background command gets the same agent and stand-in, and no words.
 #[test]
 fn a_background_line_gets_the_agent_and_no_words() {
