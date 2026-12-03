@@ -112,16 +112,7 @@ fn the_server_drops_connections_beyond_its_cap() {
     let dir = tempfile::tempdir().unwrap();
     let (gw, person) = (dir.path().join("gw.sock"), dir.path().join("person.sock"));
     let (vault, _cap) = Vault::init(None, PASS, Arc::new(SystemClock)).unwrap();
-    let (g, p) = (gw.clone(), person.clone());
-    std::thread::spawn(move || clio_vault::server::serve(Arc::new(vault), &g, &p));
-    let t = Instant::now();
-    while !(gw.exists() && person.exists()) {
-        assert!(
-            t.elapsed() < Duration::from_secs(10),
-            "the server never came up"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    clio_vault::server::start(Arc::new(vault), &gw, &person).unwrap();
     // 100 silent connections: the first ones are served (and wait for a request), the rest are cut.
     let conns: Vec<UnixStream> = (0..100)
         .map(|_| UnixStream::connect(&person).unwrap())

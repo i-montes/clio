@@ -84,16 +84,10 @@ fn a_process_in_pis_jail_cannot_reach_the_vault_sockets_but_reaches_the_toolhost
     );
     let (vault, _cap) =
         Vault::init(None, "correct horse battery staple", Arc::new(SystemClock)).unwrap();
-    let (g, p) = (gw.clone(), person.clone());
-    std::thread::spawn(move || clio_vault::server::serve(Arc::new(vault), &g, &p));
+    clio_vault::server::start(Arc::new(vault), &gw, &person).unwrap();
     // The toolhost's socket, in its own folder next to them.
     let th_sock = th_dir.join("toolhost.sock");
     let _toolhost = UnixListener::bind(&th_sock).unwrap();
-    let t = std::time::Instant::now();
-    while !(gw.exists() && person.exists()) {
-        assert!(t.elapsed().as_secs() < 10, "the vault never came up");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
     let mut l = rig.launch("http://127.0.0.1:1/v1", None);
     l.extra_env = vec![("CLIO_TOOLHOST_SOCKET".into(), th_sock.display().to_string())];
     let Some(j) = jail_for("pi jail: sockets", &rig, &l) else {

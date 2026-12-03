@@ -4,7 +4,6 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use clio_core::SystemClock;
 use clio_toolhost::ask::Class;
@@ -65,12 +64,7 @@ fn serve(e: &Env, unlocked: bool) {
         v.lock();
     }
     let gw = e.t.path().join("g.sock");
-    let p = e.person.clone();
-    std::thread::spawn(move || clio_vault::server::serve(Arc::new(v), &gw, &p));
-    let end = Instant::now() + Duration::from_secs(5);
-    while !e.person.exists() && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    clio_vault::server::start(Arc::new(v), &gw, &e.person).unwrap();
 }
 
 fn ask(e: &Env, session: &str, args: Value) -> Response {

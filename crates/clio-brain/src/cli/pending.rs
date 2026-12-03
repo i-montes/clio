@@ -1185,7 +1185,6 @@ pub fn actions(dirs: &Dirs, run: Option<&str>, json: bool) -> Res<()> {
 mod tests {
     use std::path::Path;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
     use clio_core::SystemClock;
     use clio_toolhost::pending::SecretCfg;
@@ -1473,13 +1472,8 @@ mod tests {
         std::fs::create_dir_all(&rt).unwrap();
         let (v, _) =
             Vault::init(None, "correct horse battery staple", Arc::new(SystemClock)).unwrap();
-        let (g, p) = (rt.join("vault-gateway.sock"), rt.join("vault-person.sock"));
-        let person = p.clone();
-        std::thread::spawn(move || clio_vault::server::serve(Arc::new(v), &g, &p));
-        let end = Instant::now() + Duration::from_secs(5);
-        while !person.exists() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let (g, person) = (rt.join("vault-gateway.sock"), rt.join("vault-person.sock"));
+        clio_vault::server::start(Arc::new(v), &g, &person).unwrap();
         let work = root.join("work");
         std::fs::create_dir_all(&work).unwrap();
         let run = dirs.runs.join("r1");
