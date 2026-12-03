@@ -34,7 +34,9 @@ pub const WAITS_RESTART: &str = "[clio] This host was accepted after the person 
 pub const NO_AGENT: &str = "[clio] Clio's ssh agent could not start here, so this line had no key (clio doctor says why). Say so once and go on.";
 /// What a command that names `~/.ssh` and is not ssh or git alone on its line is told: it was
 /// refused at once, and no yes opens it (S-75).
-pub const SSH_DIR_REFUSED: &str = "~/.ssh is the person's alone: no command sees it, even with their yes. Run ssh, scp, sftp, rsync or git as a line of its own (it reaches their keys through Clio's agent); a change there is theirs to make.";
+pub const SSH_DIR_REFUSED: &str = "~/.ssh and the key files Clio's ssh agent uses are the person's alone: no command sees them, even with their yes. Run ssh, scp, sftp, rsync or git as a line of its own (it reaches their keys through Clio's agent); a change there is theirs to make.";
+/// What the model reads when a line would forward Clio's agent or a local socket to a remote host.
+pub const FORWARD_REFUSED: &str = "Clio's ssh agent and this machine's sockets are never forwarded to another host: no -A or ForwardAgent, and no -R or RemoteForward to a local socket path. A line without them reaches the person's keys through Clio's agent; a TCP port forward (-L, -D, or -R to a host and port) is fine.";
 /// Where the unlock box says the passphrase goes; a `request_secret`'s destination always has a
 /// `:`, so no request of the model's reads as this box.
 pub const UNLOCK_DESTINATION: &str = "Clio's ssh agent";
@@ -347,6 +349,48 @@ fn home_record(cfg: &SshCfg) -> PathBuf {
     cfg.named.with_file_name("ssh-home-at")
 }
 
+/// `<state>/ssh-keys`: every identity file a build gave Clio's agent, as named and where it led
+/// then, one per line; kept across restarts, made again from the list by the person's reload.
+fn keys_record(cfg: &SshCfg) -> PathBuf {
+    cfg.named.with_file_name("ssh-keys")
+}
+
+/// The identity files Clio's agent uses (`keys_record`), wherever they lie: walled in every
+/// command as `~/.ssh` is (S-75).
+pub fn agent_keys(cfg: &SshCfg) -> Vec<PathBuf> {
+    fs::read_to_string(keys_record(cfg))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with('/'))
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Adds `keys` (and where each leads now) to `keys_record` (`keep`), or makes it of them alone.
+fn record_keys<'a>(
+    cfg: &SshCfg,
+    keys: impl Iterator<Item = &'a PathBuf>,
+    keep: bool,
+) -> Result<(), String> {
+    let was = agent_keys(cfg);
+    let mut all = if keep { was.clone() } else { Vec::new() };
+    for k in keys {
+        for p in [Some(k.clone()), k.canonicalize().ok()]
+            .into_iter()
+            .flatten()
+        {
+            if !all.contains(&p) {
+                all.push(p);
+            }
+        }
+    }
+    if all == was {
+        return Ok(());
+    }
+    let text: String = all.iter().map(|p| format!("{}\n", p.display())).collect();
+    put(&keys_record(cfg), text.as_bytes())
+}
+
 /// A folder of this build's own under the agent's folder (masked in every jail): the copies it
 /// makes live there and nowhere another build or a tool host's start looks while it runs.
 fn own_stage(dir: &Path) -> PathBuf {
@@ -513,6 +557,8 @@ pub fn refresh(cfg: &SshCfg, named_now: &[String]) -> Result<Ready, String> {
             test_lab_ports: &cfg.test_lab_loopback_ports,
         },
     );
+    // Walled from here on, before the agent holds any of them.
+    record_keys(cfg, list.keys.iter().map(|k| &k.private), true)?;
     // A list that permits nothing for a reason is built again at the next line; one that took too
     // long is not (each line would wait the whole budget again): it is stamped, and its reason
     // stands until a file it read changes or the person reloads.
@@ -780,6 +826,8 @@ pub fn reload(
     forget(cfg)?;
     refresh(cfg, &[])?;
     let listed = load(&cfg.dir).unwrap_or_default();
+    // A key no longer the agent's is no longer walled.
+    record_keys(cfg, listed.keys.keys(), false)?;
     let mut answers: BTreeMap<PathBuf, Option<SecretValue>> = BTreeMap::new();
     for (k, r) in &listed.keys {
         if r.passphrase {
@@ -910,6 +958,76 @@ pub fn destinations(command: &str) -> Vec<String> {
     out
 }
 
+/// `w` (one simple command) is an ssh client that would carry an agent or a local Unix socket to
+/// the remote end (S-75): `-A`, ssh's `-R` whose local side is not a TCP host and port, or `-o`
+/// `ForwardAgent` (but `no`) or `RemoteForward` of that kind. Every option word counts, after the
+/// destination too.
+pub fn forwards(w: &[String]) -> bool {
+    let Some((program, args)) = w.split_first() else {
+        return false;
+    };
+    let program = program.rsplit('/').next().unwrap_or(program);
+    let values = match program {
+        "ssh" => SSH_VALUES,
+        // Its `-i` takes a value or none: read as none, a key's name is a plain word.
+        "ssh-copy-id" => "pFto",
+        "scp" => SCP_VALUES,
+        "sftp" => SFTP_VALUES,
+        _ => return false,
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            break;
+        }
+        if !a.starts_with('-') || a.starts_with("--") {
+            continue;
+        }
+        for (i, c) in a.char_indices().skip(1) {
+            if c == 'A' && program != "ssh-copy-id" {
+                return true;
+            }
+            if values.contains(c) {
+                let rest = &a[i + c.len_utf8()..];
+                let v = if rest.is_empty() {
+                    it.next().map_or("", String::as_str)
+                } else {
+                    rest
+                };
+                if (c == 'R' && program == "ssh" && !tcp_local(v))
+                    || (c == 'o' && forwards_option(v))
+                {
+                    return true;
+                }
+                break;
+            }
+        }
+    }
+    false
+}
+
+/// An `-o` value (`Key=value`, `Key value`) that forwards an agent or a local socket.
+fn forwards_option(v: &str) -> bool {
+    let v = v.trim();
+    let (key, rest) = v
+        .split_once(|c: char| c == '=' || c.is_whitespace())
+        .unwrap_or((v, ""));
+    let rest = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
+    match key.to_lowercase().as_str() {
+        "forwardagent" => !rest.trim().eq_ignore_ascii_case("no"),
+        // Its local side is its last word (`RemoteForward 8080 localhost:80`, or one word).
+        "remoteforward" => !tcp_local(rest.split_whitespace().last().unwrap_or("")),
+        _ => false,
+    }
+}
+
+/// A remote forward's spec whose local side is a TCP host and port, or none (a SOCKS proxy): its
+/// last field is a port. ssh takes a field with a `/` as a socket path, and the local side is last.
+fn tcp_local(spec: &str) -> bool {
+    let port = spec.rsplit(':').next().unwrap_or(spec);
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// The words that are not options or their values, and the port option's value.
 fn operands<'a>(
     args: &'a [String],
@@ -969,6 +1087,71 @@ fn host_of(word: &str, bare: bool) -> Option<(&str, Option<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn words(c: &str) -> Vec<String> {
+        c.split_whitespace().map(str::to_owned).collect()
+    }
+
+    // S-75: what carries an agent or a local socket to the remote end, in every spelling ssh
+    // takes; a TCP forward, a local one and a SOCKS proxy do not.
+    #[test]
+    fn forwarding_an_agent_or_a_local_socket_is_seen() {
+        for c in [
+            "ssh -A h",
+            "ssh -vA h",
+            "ssh -Av h",
+            "ssh h -A",
+            "ssh -R /r.sock:/l.sock h",
+            "ssh -R/r.sock:/l.sock h",
+            "ssh -R 8080:/l.sock h",
+            "ssh -R 127.0.0.1:8080:/l.sock h",
+            "ssh -vR /r:/l h",
+            "ssh -o RemoteForward=/r.sock:/l.sock h",
+            "ssh -oremoteforward=8080:/l h",
+            "ssh -o ForwardAgent=yes h",
+            "ssh -oForwardAgent=/tmp/a.sock h",
+            "ssh -o forwardagent=yes h",
+            "/usr/bin/ssh -A h",
+            "scp -A f h:",
+            "sftp -A h",
+            "scp -o ForwardAgent=yes f h:",
+            "ssh-copy-id -o ForwardAgent=yes h",
+            "ssh-copy-id -i -o ForwardAgent=yes h",
+        ] {
+            assert!(forwards(&words(c)), "{c}");
+        }
+        // `-o` with its value as one word, as the shell hands it over.
+        for o in [
+            "RemoteForward /r.sock /l.sock",
+            "ForwardAgent yes",
+            "RemoteForward 80 /l",
+        ] {
+            let w: Vec<String> = ["ssh", "-o", o, "h"].map(str::to_owned).into();
+            assert!(forwards(&w), "{o}");
+        }
+        for c in [
+            "ssh h",
+            "ssh -a h",
+            "ssh -o ForwardAgent=no h",
+            "ssh -o forwardagent=No h",
+            "ssh -R 8080:localhost:80 h",
+            "ssh -R 0.0.0.0:8080:localhost:80 h",
+            "ssh -R /r.sock:localhost:80 h",
+            "ssh -R 8080 h",
+            "ssh -R localhost:1080 h",
+            "ssh -o RemoteForward=8080:localhost:80 h",
+            "ssh -L /l.sock:/r.sock h",
+            "ssh -L 8080:localhost:80 h",
+            "ssh -D 1080 h",
+            "ssh -i ~/.ssh/A h",
+            "ssh -p 22 h",
+            "sftp -R 64 h",
+            "rsync -A a h:b",
+            "cat -A f",
+        ] {
+            assert!(!forwards(&words(c)), "{c}");
+        }
+    }
 
     // What decides which key a failed line's words name: each destination resolved as the jail's
     // config resolves it.

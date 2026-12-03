@@ -705,8 +705,18 @@ const WALK: usize = 10_000;
 /// or a `\` before a new line: what they could hide from `split`, bash would run with the store
 /// or the bus open.
 pub fn line(command: &str, home: &Path, at_run: bool) -> Option<Line> {
-    let system: Vec<PathBuf> = SYSTEM_PATH.iter().map(PathBuf::from).collect();
-    line_trusting(command, home, at_run, &system)
+    line_trusting(command, home, at_run, &system_path())
+}
+
+fn system_path() -> Vec<PathBuf> {
+    SYSTEM_PATH.iter().map(PathBuf::from).collect()
+}
+
+/// `line` as written (not at run), with `keys` (the identity files Clio's ssh agent uses) held as
+/// `~/.ssh` is: a line that names one, or a folder above one, is none, but for a client's own
+/// identity (`-i <key>`) (S-75).
+pub fn line_with_keys(command: &str, home: &Path, keys: &[PathBuf]) -> Option<Line> {
+    line_inner(command, home, false, &system_path(), keys)
 }
 
 /// `line`, with `system` the only folders on the line's `PATH` when it runs (`SYSTEM_PATH`; a
@@ -716,6 +726,16 @@ pub(crate) fn line_trusting(
     home: &Path,
     at_run: bool,
     system: &[PathBuf],
+) -> Option<Line> {
+    line_inner(command, home, at_run, system, &[])
+}
+
+fn line_inner(
+    command: &str,
+    home: &Path,
+    at_run: bool,
+    system: &[PathBuf],
+    ids: &[PathBuf],
 ) -> Option<Line> {
     if ["$", "`", "<<", "<(", ">(", "\\\n"]
         .iter()
@@ -824,6 +844,9 @@ pub(crate) fn line_trusting(
         opened
             .iter()
             .any(|s| s.starts_with(p) || (p.starts_with(s) && !(own && p != s)))
+            || ids
+                .iter()
+                .any(|k| (p.starts_with(k) && !(own && p == k)) || (k.starts_with(p) && p != k))
     };
     // What the line's clients get (a store): never its working folder, nor a folder above one
     // but the home, where a bare name (`gh`, `u`) would reach it unseen.

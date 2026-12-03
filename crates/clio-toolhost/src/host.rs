@@ -117,7 +117,8 @@ impl ToolHost {
         let launcher = h.jail.as_ref().map(HostJail::launcher);
         hidden.extend(crate::walls::unmapped(launcher, crate::walls::UNMAPPED));
         let cred = line.as_ref().is_some_and(|l| l.cred);
-        let (mut env, mut binds, mut ssh) = (Vec::new(), Vec::new(), None);
+        let (mut env, mut binds, mut ssh, mut agent_keys) =
+            (Vec::new(), Vec::new(), None, Vec::new());
         if let Some(cfg) = &h.cfg.ssh {
             // The person's own `~/.ssh` is no command's: at most Clio's stand-in shows there.
             for d in [Some(h.cfg.home.join(".ssh")), crate::ssh::jail_ssh_dir()]
@@ -141,15 +142,42 @@ impl ToolHost {
                 }
                 ssh = Some(r);
             }
+            // The identity files the agent uses, wherever they lie, as `~/.ssh` is: hidden where
+            // they lead now and where they led when it took them; one not there now hidden when
+            // it is made (the launcher skips it, and its folder is a view below).
+            for k in crate::ssh::agent_keys(cfg) {
+                let p = match k.canonicalize() {
+                    Ok(c) => c,
+                    Err(_) if k.symlink_metadata().is_err() => k,
+                    Err(_) => continue,
+                };
+                if !hidden.iter().any(|d| p.starts_with(d)) {
+                    hidden.push(p.clone());
+                    agent_keys.push(p);
+                }
+            }
         }
         let opens_a_file = crate::walls::opens_a_file(&h.cfg.home, &keys, &named);
         let read_only = [programs(&h.cfg.home), read_only].concat();
-        let views = crate::walls::views(
+        let mut views = crate::walls::views(
             &h.cfg.home,
             &[&h.cfg.control[..], &hidden, &read_only].concat(),
             &keys,
             &named,
         );
+        // Each agent key's folder too, as a file row's, but `/` or a folder every user shares.
+        views.extend(
+            agent_keys
+                .iter()
+                .filter_map(|k| k.parent()?.canonicalize().ok())
+                .filter(|d| {
+                    d.parent().is_some()
+                        && d.metadata()
+                            .is_ok_and(|m| m.permissions().mode() & 0o1000 == 0)
+                }),
+        );
+        views.sort();
+        views.dedup();
         JobWalls {
             opens_a_file,
             views,
@@ -176,6 +204,7 @@ impl ToolHost {
                 .iter()
                 .flat_map(|w| crate::walls::path_of(w, &h.cfg.home))
                 .chain(h.cfg.control.iter().cloned())
+                .chain(agent_keys)
                 .collect(),
         }
     }
@@ -323,6 +352,23 @@ impl Host {
                 jail: jail.ok(),
             },
             status,
+        )
+    }
+
+    /// The rules, with each identity file Clio's ssh agent uses as the `~/.ssh` row (S-75).
+    pub(crate) fn rules(&self) -> std::borrow::Cow<'_, crate::ask::HostRules> {
+        let keys = self
+            .cfg
+            .ssh
+            .as_ref()
+            .map(crate::ssh::agent_keys)
+            .unwrap_or_default();
+        if keys.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.cfg.rules);
+        }
+        std::borrow::Cow::Owned(
+            keys.iter()
+                .fold(self.cfg.rules.clone(), |r, k| r.with_ssh_dir(k)),
         )
     }
 
@@ -893,8 +939,15 @@ impl ToolHost {
             Value::from(rel.to_string_lossy().into_owned()),
         );
         if tool == "fs_glob" {
-            // Clio's folders, and the credential stores (S-75).
-            let (stores, _) = crate::walls::closed(&h.cfg.home, &[], &[]);
+            // Clio's folders, and the credential stores and the agent's keys (S-75).
+            let (mut stores, _) = crate::walls::closed(&h.cfg.home, &[], &[]);
+            stores.extend(
+                h.cfg
+                    .ssh
+                    .as_ref()
+                    .map(crate::ssh::agent_keys)
+                    .unwrap_or_default(),
+            );
             let skip: Vec<Value> = h
                 .cfg
                 .control

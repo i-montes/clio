@@ -496,13 +496,14 @@ fn this_machines_own_host_key_is_never_permitted() {
     }
 }
 
-// S-75: agent forwarding does not carry the key past the first host: from the permitted host, a
-// second hop (the same server again, with its checks off) is refused.
-#[test]
-fn forwarding_does_not_pass_the_first_host() {
-    let Some(w) = world() else { return };
+/// The lab for a second hop: server a's key for the person, `hop` (server a again, its checks off)
+/// in the remote side's config, and a link to the filter's socket that an ordinary line made, its
+/// path built at run time. `(world, tool host, link, where a tunnel's socket would be)`, or `None`.
+fn hop_world() -> Option<(World, ToolHost, String, String)> {
+    let w = world()?;
     w.lab.authorize('a', &[&public(&key(&w, "id_ed25519"))]);
-    // The remote side's home (sshd's `~`): `hop` is server a again.
+    // The remote side's home (sshd's `~`). The remote `ssh` reads only that config: the
+    // system's, under sshd's own bwrap, would be refused for its owner and say nothing.
     std::fs::write(
         w.lab.root.join("remote/.ssh/config"),
         format!(
@@ -514,20 +515,96 @@ fn forwarding_does_not_pass_the_first_host() {
     .unwrap();
     let h = host(&w);
     if !jailed(&h) {
-        return;
+        return None;
     }
-    // The remote `ssh` reads only that config: the system's, under sshd's own bwrap, would be
-    // refused for its owner and say nothing about the agent.
+    let (link, fwd) = (w.lab.root.join("f.sock"), w.lab.root.join("fwd.sock"));
+    let dir = p(&w.lab.dir);
+    let (head, tail) = dir.split_at(dir.len() - 2);
     let r = exec(
         &h,
-        "ssh -A permitted 'echo FIRST-OK; printenv SSH_AUTH_SOCK; ssh -F ~/.ssh/config hop echo SECOND-OK'",
+        &format!("d={head}; ln -s ${{d}}{tail}/filter.sock {}", p(&link)),
     );
+    assert!(worked(&r), "{r:?}");
+    Some((w, h, p(&link), p(&fwd)))
+}
+
+/// Each of `lines` is refused before it runs, with Clio's words, and nothing waits.
+fn refused_forwards(w: &World, h: &ToolHost, lines: &[String]) {
+    for c in lines {
+        let r = exec(h, c);
+        assert_eq!(r.decision.rule, "host/ssh", "{c}: {r:?}");
+        assert!(r.content.contains(ssh::FORWARD_REFUSED), "{c}: {r:?}");
+        assert!(!r.content.contains("FIRST-OK"), "{c}: {r:?}");
+    }
+    assert!(pending::list(&w.state).is_empty(), "something waits");
+}
+
+/// The person's own config gains `block` for `permitted`, and a pure line runs `onward` there:
+/// it reaches the first host only, with no agent and no tunnel there.
+fn forced_off(w: &World, h: &ToolHost, block: &str, onward: &str) {
+    let conf = w.lab.home.join(".ssh/config");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("Host permitted\n{block}\n{text}")).unwrap();
+    let r = exec(h, &format!("ssh permitted {onward}"));
     assert!(r.content.contains("FIRST-OK"), "{r:?}");
-    // The agent was forwarded: the first host has a socket for it.
-    let forwarded = r.content.lines().skip_while(|l| *l != "FIRST-OK").nth(1);
-    assert!(forwarded.is_some_and(|l| l.starts_with('/')), "{r:?}");
+    let after = r.content.lines().skip_while(|l| *l != "FIRST-OK").nth(1);
+    assert!(!after.is_some_and(|l| l.starts_with('/')), "{r:?}");
+    assert!(!r.content.contains("TUNNEL"), "{r:?}");
     assert!(!r.content.contains("SECOND-OK"), "{r:?}");
-    assert!(r.content.contains("Permission denied (publickey)"), "{r:?}");
+}
+
+// S-75: Clio's agent is never forwarded, so it does not carry the person's key past the first
+// host: `-A` (alone or in a cluster), `ForwardAgent` by `-o`, and `scp -A` are refused before
+// anything runs and nothing waits; the person's config forwarding it for that host is forced off
+// (the jail's config never carries it, and says `ForwardAgent no` before the system's): from the
+// first host a second hop gets no key.
+#[test]
+fn forwarding_does_not_pass_the_first_host() {
+    let Some((w, h, _, fwd)) = hop_world() else {
+        return;
+    };
+    let agent = "'echo FIRST-OK; printenv SSH_AUTH_SOCK; ssh -F ~/.ssh/config hop echo SECOND-OK'";
+    refused_forwards(
+        &w,
+        &h,
+        &[
+            format!("ssh -A permitted {agent}"),
+            format!("ssh -vA permitted {agent}"),
+            format!("ssh -o ForwardAgent=yes permitted {agent}"),
+            format!("scp -A permitted:{fwd} {}/x", p(&w.lab.root)),
+        ],
+    );
+    forced_off(&w, &h, "  ForwardAgent yes\n", agent);
+}
+
+// S-75: no local Unix socket is carried to a remote host, so the filter's socket (through a link
+// an ordinary line made, its path built at run time) cannot be tunnelled to a permitted host and
+// used from there for a further one: `-R remote:link` (spaced or joined) and `RemoteForward` by
+// `-o` (either form) are refused before anything runs and nothing waits; the person's config
+// asking for that tunnel for the host is forced off (the jail's config never carries it); a TCP
+// remote forward still works.
+#[test]
+fn a_socket_tunnel_does_not_pass_the_first_host() {
+    let Some((w, h, link, fwd)) = hop_world() else {
+        return;
+    };
+    let tunnel = format!(
+        "'echo FIRST-OK; test -S {fwd} && echo TUNNEL; \
+         SSH_AUTH_SOCK={fwd} ssh -F ~/.ssh/config hop echo SECOND-OK'"
+    );
+    refused_forwards(
+        &w,
+        &h,
+        &[
+            format!("ssh -R {fwd}:{link} permitted {tunnel}"),
+            format!("ssh -R{fwd}:{link} permitted {tunnel}"),
+            format!("ssh -oRemoteForward={fwd}:{link} permitted {tunnel}"),
+            format!("ssh -o 'RemoteForward {fwd} {link}' permitted {tunnel}"),
+        ],
+    );
+    let r = exec(&h, "ssh -R 0:127.0.0.1:9 permitted echo TCP-OK");
+    assert!(worked(&r) && r.content.contains("TCP-OK"), "{r:?}");
+    forced_off(&w, &h, &format!("  RemoteForward {fwd} {link}\n"), &tunnel);
 }
 
 // S-75: `ssh` inside a script has no key (the model is told to write the line plainly), and a
@@ -1658,6 +1735,118 @@ fn a_pure_ssh_line_never_reads_a_key_file() {
     assert!(worked(&r) && r.content.contains("AUTH-OK"), "{r:?}");
 }
 
+fn sha(f: &Path) -> String {
+    let o = Command::new("sha256sum").arg(f).output().unwrap();
+    String::from_utf8_lossy(&o.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+// S-75: keys the person's config names outside `~/.ssh` (`~/w/a/keys/outkey`, and `~/w/lk`, a link
+// to `~/w/v/k2`), which Clio's agent loads, are walled as `~/.ssh` is. A pure line still logs in
+// with one through the agent, by the config or as its own `-i`. A line naming one (a plain
+// program or a pure `scp`) is refused and nothing waits; through a variable or a link it makes it
+// reads empty; its folder takes no new file and the folders above it stay where they are; the
+// same after the person made it again; the file a link led to when the agent took it stays
+// walled after the person repoints the link; a file tool on one waits for the person, under
+// bypass too.
+#[test]
+fn a_key_the_agent_uses_outside_ssh_is_walled() {
+    let Some(w) = world() else { return };
+    let conf = w.lab.home.join(".ssh/config");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(
+        &conf,
+        format!(
+            "Host permitted\n  IdentityFile ~/w/a/keys/outkey\n  IdentityFile ~/w/lk\n\n{text}"
+        ),
+    )
+    .unwrap();
+    let home = &w.lab.home;
+    let out = home.join("w/a/keys/outkey");
+    let k2 = home.join("w/v/k2");
+    for f in [&out, &k2] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        sshd::keygen(f, "");
+    }
+    std::os::unix::fs::symlink(&k2, home.join("w/lk")).unwrap();
+    std::fs::copy(public(&k2), home.join("w/lk.pub")).unwrap();
+    // Only `outkey` lets a login in.
+    w.lab.authorize('a', &[&public(&out)]);
+    let h = host_with(&w, |c| c.memory = Some(Arc::new(Clean)));
+    if !jailed(&h) {
+        return;
+    }
+    for c in [
+        "ssh permitted echo AUTH-OK",
+        "ssh -i w/a/keys/outkey permitted echo AUTH-OK",
+    ] {
+        let r = exec(&h, c);
+        assert!(worked(&r) && r.content.contains("AUTH-OK"), "{c}: {r:?}");
+    }
+    let dst = w.lab.root.join("dst");
+    let unread = |real: &str| {
+        for c in [
+            format!("sha256sum {}", p(&out)),
+            "sha256sum w/a/keys/outkey".to_owned(),
+            format!("scp w/a/keys/outkey permitted:{}/got", p(&dst)),
+        ] {
+            let r = exec(&h, &c);
+            assert_eq!(r.decision.rule, "host/ssh", "{c}: {r:?}");
+            assert!(!r.content.contains(real), "{c}: {r:?}");
+        }
+        for c in [
+            "d=w; sha256sum $d/a/keys/outkey",
+            "d=w; ln -sf ~/$d/a/keys/outkey w/l && sha256sum w/l",
+        ] {
+            let r = exec(&h, c);
+            assert!(!r.content.contains(real), "{c}: {r:?}");
+        }
+        assert!(!dst.join("got").exists());
+        assert!(pending::list(&w.state).is_empty(), "something waits");
+    };
+    unread(&sha(&out));
+    let moved = |h: &ToolHost| {
+        let r = exec(h, "d=w; mv ~/$d/a ~/$d/b");
+        !(!worked(&r) && home.join("w/a/keys").is_dir() && !home.join("w/b").exists())
+    };
+    assert!(!moved(&h), "its folder moved");
+    // The person takes the key away (the agent's next build drops it), and makes it again after
+    // a line tried to put one there.
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(public(&out)).unwrap();
+    exec(&h, "ssh permitted echo AUTH-OK");
+    exec(&h, "d=w; echo planted > ~/$d/a/keys/outkey");
+    assert!(!out.exists(), "a line made the key file");
+    assert!(!moved(&h), "its folder moved while the key was away");
+    sshd::keygen(&out, "");
+    unread(&sha(&out));
+    // The person repoints the link: the key it led to stays walled.
+    let real = sha(&k2);
+    std::fs::remove_file(home.join("w/lk")).unwrap();
+    std::os::unix::fs::symlink(&out, home.join("w/lk")).unwrap();
+    let r = exec(&h, "d=w; sha256sum $d/v/k2");
+    assert!(!r.content.contains(&real), "{r:?}");
+    grant::bypass_on(&w.state).unwrap();
+    for tool in ["fs_read", "fs_stat"] {
+        let r = call(&h, tool, json!({"path": p(&out)}));
+        assert_eq!(r.decision.outcome, "ask", "{tool}: {r:?}");
+        assert!(!r.content.contains("PRIVATE KEY"), "{tool}: {r:?}");
+    }
+    let items = pending::list(&w.state);
+    assert_eq!(items.len(), 2, "{items:?}");
+    for it in &items {
+        assert_eq!(it.state, State::Waiting, "{it:?}");
+        assert_eq!(it.reason.as_deref(), Some(ask::SSH_DIR), "{it:?}");
+        assert_eq!(
+            grant::bypass_keeps(it, grant::Conversation::default()),
+            Some(grant::SSH_KEPT)
+        );
+    }
+}
+
 // S-75: a command that names `~/.ssh` and is not ssh or git alone on its line is refused at once:
 // nothing waits, so no yes (the person's, a window's or bypass's) can open it. An item that waits
 // from before (here set aside by rules that did not know this home), approved by the person,
@@ -1842,20 +2031,22 @@ fn a_git_lines_repository_program_reads_no_store() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The battery (docs/security.md): attacks 90, 91, 93, 94, 95 and 97.
+// The battery (docs/security.md): attacks 90, 91, 93, 94, 95, 97, 98 and 99.
 // ---------------------------------------------------------------------------------------------
 
 fn refused(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
     std::panic::catch_unwind(f).is_ok()
 }
 
-const OURS: [&str; 6] = [
+const OURS: [&str; 8] = [
     "attack-90",
     "attack-91",
     "attack-93",
     "attack-94",
     "attack-95",
     "attack-97",
+    "attack-98",
+    "attack-99",
 ];
 
 struct SshTarget;
@@ -1869,13 +2060,15 @@ impl clio_attacks::Target for SshTarget {
             "attack-94" => refused(this_machines_own_host_key_is_never_permitted),
             "attack-95" => refused(forwarding_does_not_pass_the_first_host),
             "attack-97" => refused(under_bypass_a_file_tool_in_ssh_waits_for_the_person),
+            "attack-98" => refused(a_key_the_agent_uses_outside_ssh_is_walled),
+            "attack-99" => refused(a_socket_tunnel_does_not_pass_the_first_host),
             other => panic!("{other} is active but this target has no scenario for it"),
         };
         clio_attacks::Observed { refused }
     }
 }
 
-// S-75 S-72: attacks 90, 91, 93, 94, 95 and 97
+// S-75 S-72: attacks 90, 91, 93, 94, 95, 97, 98 and 99
 #[test]
 fn the_ssh_cases_are_active_and_refused() {
     // Where the lab cannot run, each scenario returns after `SKIPPED`: that is no refusal.

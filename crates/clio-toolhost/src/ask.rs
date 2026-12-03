@@ -1404,8 +1404,8 @@ impl HostRules {
         self
     }
 
-    /// `dir` (where the jail's `ssh` reads keys, the passwd home's `.ssh`) as the `~/.ssh` row too,
-    /// when it is not the home's own (S-75).
+    /// `dir` (where the jail's `ssh` reads keys, the passwd home's `.ssh`, or an identity file
+    /// Clio's ssh agent uses) as the `~/.ssh` row too, when it is not the home's own (S-75).
     pub fn with_ssh_dir(mut self, dir: &Path) -> Self {
         if dir != self.home.join(".ssh") {
             let n = Named::new(&self.home, dir, true);

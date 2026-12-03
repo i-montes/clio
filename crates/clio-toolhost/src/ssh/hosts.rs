@@ -542,7 +542,8 @@ pub(crate) fn build_within(home: &Path, named: &[String], own_keys: &Path, w: &W
             config.push('\n');
         }
     }
-    config.push_str("Host *\n  UpdateHostKeys no\n");
+    // The first value ssh reads wins: no system config after this one forwards the agent.
+    config.push_str("Host *\n  UpdateHostKeys no\n  ForwardAgent no\n");
     list.config = config;
     list.hosts.sort();
     list.hosts.dedup();
@@ -1834,7 +1835,8 @@ mod tests {
             "config",
             "Host p\n  HostName p.example\n  ProxyCommand nc %h %p\n\
              Host q\n  HostName q.example\n  LocalCommand echo hi\n  PermitLocalCommand yes\n  \
-             ControlPath /tmp/x\n  IdentityAgent /tmp/agent\n  LocalForward 8080 localhost:80\n\
+             ControlPath /tmp/x\n  IdentityAgent /tmp/agent\n  LocalForward 8080 localhost:80\n  \
+             ForwardAgent yes\n  RemoteForward /tmp/r.sock /tmp/l.sock\n\
              Match exec \"false\"\n  User nobody\n\
              Host r\n  HostName r.example\n  User git\n",
         );
@@ -1849,7 +1851,12 @@ mod tests {
                 continue;
             }
             if under_star {
-                assert_eq!(line, "UpdateHostKeys no", "{}", list.config);
+                // The agent forwarded by no config the jail's `ssh` reads after it (S-75).
+                assert!(
+                    ["UpdateHostKeys no", "ForwardAgent no"].contains(&line),
+                    "{line}\n{}",
+                    list.config
+                );
                 continue;
             }
             let word = line.split_whitespace().next().unwrap().to_lowercase();
@@ -1865,9 +1872,17 @@ mod tests {
             "identityagent",
             "localforward",
             "permitlocalcommand",
+            "remoteforward",
+            "forwardagent yes",
         ] {
             assert!(!lower.contains(bad), "{bad}\n{}", list.config);
         }
+        assert!(
+            list.config
+                .ends_with("Host *\n  UpdateHostKeys no\n  ForwardAgent no\n"),
+            "{}",
+            list.config
+        );
         assert_eq!(block(&list.config, "q").unwrap(), ["HostName q.example"]);
         assert_eq!(
             block(&list.config, "r").unwrap(),
