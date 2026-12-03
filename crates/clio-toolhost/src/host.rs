@@ -1106,6 +1106,25 @@ mod tests {
                 test_in_build: None,
             }),
         });
+        // The clients from a folder of the system's to keep, searched first: not this machine's
+        // `PATH`, where a folder the user can write may come before them (then no line is a
+        // client's, and none would get Clio's agent).
+        let sys = t.path().join("sys");
+        fs::create_dir_all(&sys).unwrap();
+        for n in ["ssh", "git"] {
+            fs::write(sys.join(n), "").unwrap();
+            fs::set_permissions(sys.join(n), fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        fs::set_permissions(&sys, fs::Permissions::from_mode(0o555)).unwrap();
+        // Ours again when the test ends, to clean up.
+        struct Open(PathBuf);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        let _open = Open(sys.clone());
+        c.system_path.insert(0, sys);
         let mut th = ToolHost::new(c).unwrap();
         let ssh_dirs: Vec<PathBuf> = [Some(home.join(".ssh")), crate::ssh::jail_ssh_dir()]
             .into_iter()

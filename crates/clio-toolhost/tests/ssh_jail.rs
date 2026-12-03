@@ -42,6 +42,15 @@ struct World {
     cfg: SshCfg,
 }
 
+impl Drop for World {
+    // The clients' folder was made the system's to keep (no write): ours again, to clean up.
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let sys = self.lab.root.join("sys");
+        let _ = std::fs::set_permissions(sys, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
 /// The lab with the person's config naming both identities for every host (so the jail's config
 /// carries `IdentityFile ~/.ssh/<name>.pub` lines), and Clio's agent set up as product code does,
 /// but for the lab's two loopback servers. `None` after a `SKIPPED` line.
@@ -121,8 +130,34 @@ fn host_with(w: &World, tweak: impl FnOnce(&mut Config)) -> ToolHost {
         launcher: Some(clio_node::Launcher::Bwrap),
         ssh: Some(w.cfg.clone()),
     });
+    // The system's clients' folder, the system's to keep, searched first (as in `tests/walls.rs`):
+    // these tests are about what a client line gets, not about a machine where a folder searched
+    // before the system's clients is the user's to write (there no line is a client's, S-75 I-B).
+    let sys = w.lab.root.join("sys");
+    link_system_clients(&sys);
+    c.system_path.insert(0, sys);
     tweak(&mut c);
     ToolHost::new(c).unwrap()
+}
+
+/// Links in `sys` (made the system's to keep: no write) to the system's own ssh and git clients.
+fn link_system_clients(sys: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(sys).unwrap();
+    std::fs::set_permissions(sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for n in ["ssh", "scp", "sftp", "rsync", "git", "ssh-copy-id"] {
+        let found = walls::SYSTEM_PATH.iter().find_map(|d| {
+            Path::new(d)
+                .join(n)
+                .canonicalize()
+                .ok()
+                .filter(|p| p.is_file())
+        });
+        if let (Some(real), Err(_)) = (found, sys.join(n).symlink_metadata()) {
+            std::os::unix::fs::symlink(real, sys.join(n)).unwrap();
+        }
+    }
+    std::fs::set_permissions(sys, std::fs::Permissions::from_mode(0o555)).unwrap();
 }
 
 fn host(w: &World) -> ToolHost {
