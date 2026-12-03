@@ -695,15 +695,17 @@ fn what_a_clone_of_this_run_brought_in_is_judged_as_outside_text() {
     git(&src, &["add", "."]);
     git(&src, &["commit", "-qm", "x"]);
     let asked = || e.judge.asked.lock().unwrap().len();
+    // In a folder of the home: a command cannot add entries at its top.
+    std::fs::create_dir_all(e.r.join("home/code")).unwrap();
     let r = call(
         &e,
         "s",
         "c0",
         "exec",
-        json!({"command": format!("cd ~ && git clone -q {} work", p(&src))}),
+        json!({"command": format!("cd ~/code && git clone -q {} work", p(&src))}),
     );
     assert!(r.ok && r.data["exit_code"] == 0, "{r:?}");
-    let work = e.r.join("home/work");
+    let work = e.r.join("home/code/work");
     // A plain file of the clone: judged, read as it is, the session marked.
     let r = call(
         &e,
@@ -728,7 +730,7 @@ fn what_a_clone_of_this_run_brought_in_is_judged_as_outside_text() {
         "a",
         "c2",
         "exec",
-        json!({"command": "cd work && cat notes.txt"}),
+        json!({"command": "cd code/work && cat notes.txt"}),
     );
     assert!(r.ok && r.tainted, "{r:?}");
     filter(&e, "a", "c2", &r.content);

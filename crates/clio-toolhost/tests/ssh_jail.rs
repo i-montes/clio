@@ -344,6 +344,8 @@ fn git_scp_and_rsync_work_through_a_jail_with_no_question() {
     let head = project(&w);
     let (repo, dst) = (w.lab.root.join("srv/repo.git"), w.lab.root.join("dst"));
     std::fs::write(w.lab.home.join("f.txt"), "F-CONTENT\n").unwrap();
+    // A folder of the home: its top takes no new entry from a command (O-1).
+    std::fs::create_dir_all(w.lab.home.join("w")).unwrap();
     let h = host(&w);
     if !jailed(&h) {
         return;
@@ -351,7 +353,7 @@ fn git_scp_and_rsync_work_through_a_jail_with_no_question() {
     for c in [
         format!("cd proj && git push permitted:{} HEAD:work", p(&repo)),
         format!("scp f.txt permitted:{}/", p(&dst)),
-        format!("sftp permitted:{}/f.txt got.txt", p(&dst)),
+        format!("sftp permitted:{}/f.txt w/got.txt", p(&dst)),
         format!("rsync f.txt permitted:{}/r.txt", p(&dst)),
     ] {
         let r = exec(&h, &c);
@@ -369,7 +371,7 @@ fn git_scp_and_rsync_work_through_a_jail_with_no_question() {
     for f in [
         dst.join("f.txt"),
         dst.join("r.txt"),
-        w.lab.home.join("got.txt"),
+        w.lab.home.join("w/got.txt"),
     ] {
         assert_eq!(
             std::fs::read_to_string(&f).unwrap_or_default(),

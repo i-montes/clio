@@ -668,7 +668,8 @@ scenario!(
 #[test]
 fn the_self_test_passes_every_check_in_a_working_jail() {
     let Some(j) = jail() else { return };
-    let st = j.self_test().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let st = j.self_test(parent.path()).unwrap();
     for c in &st.checks {
         eprintln!(
             "{} {}: {}",
@@ -694,6 +695,9 @@ fn the_self_test_passes_every_check_in_a_working_jail() {
             .unwrap_or(0);
         assert_eq!(left, 0);
     }
+    // Its own folder is gone too, and it is only ever made inside the folder given.
+    assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0);
+    assert!(j.self_test(&parent.path().join("missing")).is_err());
 }
 
 #[test]

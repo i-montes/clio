@@ -790,19 +790,21 @@ fn host_bash_obeys_max_seconds_and_a_timeout_that_arrives_limits_nothing() {
         json!({"tool_calls": [{"name": "bash", "arguments": args}]})
     };
     let script = json!([
-        call(json!({"command": "echo si > puede.txt"})),
-        call(json!({"command": "sleep 2; echo vivo > vivo.txt", "timeout": 1})),
+        call(json!({"command": "echo si > w/puede.txt"})),
+        call(json!({"command": "sleep 2; echo vivo > w/vivo.txt", "timeout": 1})),
         call(
-            json!({"command": "sleep 2; echo fondo > fondo.txt", "background": true, "timeout": 1})
+            json!({"command": "sleep 2; echo fondo > w/fondo.txt", "background": true, "timeout": 1})
         ),
         call(
-            json!({"command": "sleep 6; echo tarde > tarde.txt", "max_seconds": 1, "timeout": 600})
+            json!({"command": "sleep 6; echo tarde > w/tarde.txt", "max_seconds": 1, "timeout": 600})
         ),
-        call(json!({"command": "sleep 4; echo medio > medio.txt", "max_seconds": 0.4})),
-        call(json!({"command": "sleep 2; echo cero > cero.txt", "max_seconds": 0})),
+        call(json!({"command": "sleep 4; echo medio > w/medio.txt", "max_seconds": 0.4})),
+        call(json!({"command": "sleep 2; echo cero > w/cero.txt", "max_seconds": 0})),
         {"text": "listo", "usage": [100, 5]},
     ]);
     let w = World::new_with(&script.to_string(), &["--log-body"]);
+    // Its files in a folder of the home: the home's top level is fixed in a command (O-1).
+    std::fs::create_dir_all(w.home().join("w")).unwrap();
     let o = w
         .clio(&["run", "--harness", "pi", "--host", "prueba los límites"])
         .output()
@@ -812,7 +814,7 @@ fn host_bash_obeys_max_seconds_and_a_timeout_that_arrives_limits_nothing() {
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     );
-    let has = |f: &str| w.home().join(f).exists();
+    let has = |f: &str| w.home().join("w").join(f).exists();
     if !has("puede.txt") {
         assert!(
             std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
@@ -867,11 +869,13 @@ fn a_job_that_still_runs_is_checked_again_without_stopping_the_run() {
     };
     let mut script = vec![call(
         "bash",
-        json!({"command": "echo si > puede.txt; sleep 60", "background": true}),
+        json!({"command": "echo si > w/puede.txt; sleep 60", "background": true}),
     )];
     script.extend((0..6).map(|_| call("job_output", json!({"id": "j1"}))));
     script.push(json!({"text": "listo", "usage": [100, 5]}));
     let w = World::new_with(&json!(script).to_string(), &["--log-body"]);
+    // Its file in a folder of the home: the home's top level is fixed in a command (O-1).
+    std::fs::create_dir_all(w.home().join("w")).unwrap();
     let o = w
         .clio(&["run", "--harness", "pi", "--host", "mira el trabajo"])
         .output()
@@ -881,7 +885,7 @@ fn a_job_that_still_runs_is_checked_again_without_stopping_the_run() {
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     );
-    if !w.home().join("puede.txt").exists() {
+    if !w.home().join("w/puede.txt").exists() {
         assert!(
             std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
             "CLIO_REQUIRE_PI=1 and host commands do not run here: {out}"
@@ -3971,4 +3975,48 @@ fn a_child_that_reads_the_chats_terminal_takes_none_of_the_persons_keys() {
     println!("the fake sudo: {tty}");
     ok(&v, &["opened", "child_ran", "answered"]);
     assert_eq!(tty, "no tty: ENXIO", "{v:#}");
+}
+
+// The person's chat sets the services timer up when it opens and finds it missing: their own
+// clio, through their systemctl (a fake here, never the real user manager), its unit running
+// this clio.
+#[test]
+fn a_chat_that_opens_sets_up_the_services_timer() {
+    if can_run("timer_at_chat", true).is_none() {
+        return;
+    }
+    let w = World::new(r#"[{"text":"hecho","usage":[10,2]}]"#);
+    let sys = w.root().join("sys");
+    std::fs::create_dir_all(&sys).unwrap();
+    let log = sys.join("calls.log");
+    let fake = sys.join("systemctl");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> {}\ncase \"$2\" in is-active) [ -f {o} ];; enable) touch {o};; esac\n",
+            log.display(),
+            o = sys.join("on").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let sys_s = sys.display().to_string();
+    let v = w.pty_with(
+        "one_turn",
+        json!({"ask": "hola", "answer": "hecho"}),
+        &[("CLIO_TEST_SYSTEM", &sys_s)],
+        &decoy(),
+    );
+    ok(&v, &["opened", "answered"]);
+    let unit = std::fs::read_to_string(w.home().join(".config/systemd/user/clio-services.service"))
+        .unwrap();
+    assert!(
+        unit.contains(&format!("ExecStart={CLIO} services run-due")),
+        "{unit}"
+    );
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.contains("--user enable --now clio-services.timer"),
+        "{calls}"
+    );
 }

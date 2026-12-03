@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use clio_node::{Action, HostJail, HostJob, Launcher, Limits};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::ask::HostRules;
@@ -68,10 +68,11 @@ pub(crate) struct JobWalls {
     /// Clio's programs and the other agents' homes it sees read-only, and the filter socket of
     /// Clio's ssh agent for a line it serves: added to the shows.
     pub(crate) read_only: Vec<PathBuf>,
-    /// `false` for a credential client's line: no login files, the system's `PATH`.
+    /// `false` for a client's line: no login files, the system's `PATH`.
     pub(crate) login: bool,
-    /// What its command runs after (`walls::CRED_ENV` for a credential client's line).
-    pub(crate) prefix: &'static str,
+    /// What its command runs after: for a client's line, its `PATH` and (a credential client's)
+    /// `walls::CRED_ENV`.
+    pub(crate) prefix: String,
     /// It was nothing but clients: its stores were opened.
     pub(crate) pure: bool,
     /// `SSH_AUTH_SOCK` for a line Clio's ssh agent serves.
@@ -83,6 +84,11 @@ pub(crate) struct JobWalls {
     /// Every row of the table, there or not, and Clio's folders: the folders that hold them stay
     /// where they are for the whole job, a wall that appears while it runs too.
     pub(crate) holds: Vec<PathBuf>,
+    /// It opens a walled file of the home: the session's background commands stop before it.
+    pub(crate) opens_a_file: bool,
+    /// The folders of the home that hold a walled file, but those this line keeps as they are:
+    /// read-only views in its jail.
+    pub(crate) views: Vec<PathBuf>,
 }
 
 impl ToolHost {
@@ -97,7 +103,7 @@ impl ToolHost {
         let line = if self.review || self.unattended || self.child.is_some() {
             None
         } else {
-            crate::walls::line(command, &h.cfg.home, true)
+            crate::walls::line_trusting(command, &h.cfg.home, true, &self.system_path)
         };
         let named = if approved {
             h.cfg.rules.named_walls(command)
@@ -106,6 +112,8 @@ impl ToolHost {
         };
         let keys = line.as_ref().map(|l| l.keys.clone()).unwrap_or_default();
         let (mut hidden, mut read_only) = crate::walls::closed(&h.cfg.home, &keys, &named);
+        // Not there now: the launcher skips them; outside a view the job stops when one is made.
+        hidden.extend(crate::walls::missing(&h.cfg.home, &keys, &named));
         let launcher = h.jail.as_ref().map(HostJail::launcher);
         hidden.extend(crate::walls::unmapped(launcher, crate::walls::UNMAPPED));
         let cred = line.as_ref().is_some_and(|l| l.cred);
@@ -134,11 +142,32 @@ impl ToolHost {
                 ssh = Some(r);
             }
         }
+        let opens_a_file = crate::walls::opens_a_file(&h.cfg.home, &keys, &named);
+        let read_only = [programs(&h.cfg.home), read_only].concat();
+        let views = crate::walls::views(
+            &h.cfg.home,
+            &[&h.cfg.control[..], &hidden, &read_only].concat(),
+            &keys,
+            &named,
+        );
         JobWalls {
+            opens_a_file,
+            views,
             hidden,
-            read_only: [programs(&h.cfg.home), read_only].concat(),
-            login: !cred,
-            prefix: if cred { crate::walls::CRED_ENV } else { "" },
+            read_only,
+            login: line.is_none(),
+            prefix: match &line {
+                None => String::new(),
+                Some(_) => format!(
+                    "export PATH='{}'\n{}",
+                    self.system_path
+                        .iter()
+                        .map(|d| d.to_string_lossy().replace('\'', "'\\''"))
+                        .collect::<Vec<_>>()
+                        .join(":"),
+                    if cred { crate::walls::CRED_ENV } else { "" }
+                ),
+            },
             pure: line.is_some(),
             env,
             binds,
@@ -664,14 +693,7 @@ impl ToolHost {
             ));
         }
         let ran = catch_unwind(AssertUnwindSafe(|| {
-            self.host_effect(
-                h,
-                tool,
-                &args,
-                real,
-                (action_id, approved, &req.session),
-                cancel,
-            )
+            self.host_effect(h, req, real, (action_id, approved), cancel)
         }))
         .unwrap_or_else(|_| Err("the tool panicked".into()));
         let (ok, content, data, external) = match ran {
@@ -771,12 +793,13 @@ impl ToolHost {
     fn host_effect(
         &self,
         h: &Host,
-        tool: &str,
-        args: &Map<String, Value>,
+        req: &Request,
         real: Option<&Path>,
-        (action_id, approved, session): (String, bool, &str),
+        (action_id, approved): (String, bool),
         cancel: &dyn Fn() -> bool,
     ) -> Result<Value, String> {
+        let tool = req.tool.as_str();
+        let args = &req.args.as_object().cloned().unwrap_or_default();
         if tool == "exec" {
             let jail = h.jail.as_ref().ok_or("there is no host launcher")?;
             // The model decides: a limit when it gave one, none when it did not.
@@ -787,6 +810,13 @@ impl ToolHost {
             let stop = || cancel() || self.stopping.load(std::sync::atomic::Ordering::SeqCst);
             let command = args.get("command").and_then(Value::as_str).unwrap_or("");
             let walls = self.job_walls(h, command, approved);
+            // Held while it runs: no background command of the session starts meanwhile.
+            let (stopped, _line) = if walls.opens_a_file {
+                let (s, l) = self.stop_for_walls(&req.session)?;
+                (s, Some(l))
+            } else {
+                (String::new(), None)
+            };
             let job = HostJob {
                 command: format!("{}{command}", walls.prefix),
                 cwd: h.cfg.home.clone(),
@@ -802,8 +832,11 @@ impl ToolHost {
                 env: walls.env,
                 binds: walls.binds,
                 holds: walls.holds,
+                views: walls.views,
             };
-            let out = jail.run_until(&job, &stop)?;
+            let out = jail
+                .run_until(&job, &stop)
+                .map_err(|e| format!("{e}{stopped}"))?;
             let mut result = ops::exec_result(&out, secs);
             // A failure a closed wall likely caused: one fixed line on what to do (S-75).
             if !out.success()
@@ -811,7 +844,7 @@ impl ToolHost {
             {
                 let said = o.as_str().unwrap_or("");
                 let words = match (&walls.ssh, &h.cfg.ssh) {
-                    (Some(r), Some(cfg)) => self.ssh_words((cfg, session, command), r, said),
+                    (Some(r), Some(cfg)) => self.ssh_words((cfg, &req.session, command), r, said),
                     _ => None,
                 }
                 .or_else(|| {
@@ -822,9 +855,33 @@ impl ToolHost {
                     *o = Value::from(format!("{said}\n{w}"));
                 }
             }
+            // A change at the top of a view (O-1): what the command may do instead.
+            if !out.success()
+                && !job.views.is_empty()
+                && let Some(o) = result.get_mut("output")
+                && o.as_str().unwrap_or("").contains("Read-only file system")
+            {
+                *o = Value::from(format!(
+                    "{}\n{}",
+                    o.as_str().unwrap_or(""),
+                    crate::walls::VIEW_HINT
+                ));
+            }
+            if let Some(o) = result.get_mut("output") {
+                *o = Value::from(format!("{}{stopped}", o.as_str().unwrap_or("")));
+            }
             return Ok(result);
         }
         let real = real.ok_or("a file tool needs a path")?;
+        // A walled file of the home, changed with the person's yes: as a line that opens it.
+        let (stopped, _line) = if matches!(tool, "fs_write" | "fs_mkdir")
+            && crate::walls::names_a_file(&h.cfg.home, real)
+        {
+            let (s, l) = self.stop_for_walls(&req.session)?;
+            (s, Some(l))
+        } else {
+            (String::new(), None)
+        };
         if matches!(tool, "fs_write" | "fs_mkdir") {
             let content = args.get("content").and_then(Value::as_str);
             record_change(&self.run_dir, real, content.map(str::as_bytes)).map_err(|e| {
@@ -855,10 +912,15 @@ impl ToolHost {
             tool: tool.into(),
             args: Value::Object(args),
         };
-        self.executor
+        let mut result = self
+            .executor
             .execute(&action, &Approved(action.hash()))
             .map(|o| o.result)
-            .map_err(|e| e.to_string())
+            .map_err(|e| format!("{e}{stopped}"))?;
+        if let (false, Some(o)) = (stopped.is_empty(), result.as_object_mut()) {
+            o.insert("note".into(), Value::from(stopped.trim_start()));
+        }
+        Ok(result)
     }
 }
 
@@ -915,6 +977,7 @@ mod tests {
             env: vec![],
             binds: vec![],
             holds: walls.holds,
+            views: walls.views,
         };
         let (_, a) = jail.args(&job).unwrap();
         let dir = Path::new("/etc/ssh/ssh_config.d").canonicalize().ok();
@@ -1035,6 +1098,7 @@ mod tests {
             env: walls.env,
             binds: walls.binds,
             holds: walls.holds,
+            views: walls.views,
         };
         let (_, a) = jail.args(&job).unwrap();
         for d in &ssh_dirs {

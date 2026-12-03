@@ -780,8 +780,10 @@ impl<'a> Reader<'a> {
             login: false,
             env: vec![],
             binds: self.binds.clone(),
-            // Its root is read-only: nothing in it can rename a folder, so nothing to hold.
+            // Its root is read-only: nothing in it can rename a folder, so nothing to hold, and no
+            // view (a writable root's).
             holds: vec![],
+            views: vec![],
         };
         let o = self
             .w
@@ -2360,6 +2362,7 @@ mod tests {
             env: vec![],
             binds: r.binds.clone(),
             holds: vec![],
+            views: vec![],
         };
         let (_, a) = f.jail.args(&job).unwrap();
         let pair = |x: &str, y: &str| a.windows(2).any(|w| w[0] == x && w[1] == y);
@@ -2717,6 +2720,7 @@ mod tests {
             env: vec![],
             binds: r.binds.clone(),
             holds: vec![],
+            views: vec![],
         };
         let o = f.jail.run(&job).unwrap();
         fs::remove_dir_all(&stage).unwrap();

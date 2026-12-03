@@ -265,6 +265,9 @@ pub struct Config {
     pub subagents: bool,
     /// How `skill_add` downloads a repository's archive (`skill_add::curl`; a test serves it).
     pub archive_get: fn(&str, &Path) -> Result<(), skill_add::Miss>,
+    /// Host mode: the only folders on a client's line's `PATH` (`walls::SYSTEM_PATH`), where its
+    /// program must be and must be no command's to change (S-75, S-76). A test adds its own.
+    pub system_path: Vec<PathBuf>,
 }
 
 impl Config {
@@ -290,6 +293,7 @@ impl Config {
             child: None,
             subagents: false,
             archive_get: skill_add::curl,
+            system_path: walls::SYSTEM_PATH.iter().map(PathBuf::from).collect(),
         }
     }
 }
@@ -346,6 +350,7 @@ pub struct ToolHost {
     work: PathBuf,
     skills: Option<PathBuf>,
     shows: Vec<PathBuf>,
+    system_path: Vec<PathBuf>,
     mcp: Option<Arc<dyn mcp::McpPort>>,
     mcp_off: Option<String>,
     /// The MCP servers this host started, each once (S-70).
@@ -423,6 +428,14 @@ impl ToolHost {
         if cfg.host.is_none() && cfg.work.canonicalize().is_ok_and(|w| w.parent().is_none()) {
             return Err("the working folder cannot be / outside host mode".into());
         }
+        // A self-test makes its own fresh folder inside the session's scratch.
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let _ = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&cfg.scratch);
+        }
         let (host, exec_status) = match cfg.host {
             Some(h) => {
                 let (mut h, status) = host::Host::new(h, &cfg.scratch, cfg.jail == JailMode::Auto);
@@ -443,7 +456,7 @@ impl ToolHost {
                 (Some(h), status)
             }
             None if cfg.jail == JailMode::Off => (None, Err("the jail is switched off".to_owned())),
-            None => (None, prove_jail()),
+            None => (None, prove_jail(&cfg.scratch)),
         };
         // In host mode the tools work on the whole machine; paths reach them absolute.
         let root = if host.is_some() {
@@ -551,6 +564,7 @@ impl ToolHost {
             work: cfg.work,
             skills: cfg.skills,
             shows: cfg.shows,
+            system_path: cfg.system_path,
             mcp: cfg.mcp,
             mcp_off: cfg.mcp_unavailable,
             mcp_pool: pool,
@@ -1368,7 +1382,13 @@ impl ToolHost {
             "fs_list" => (true, String::new(), result.clone(), true),
             "fs_glob" => (true, String::new(), result.clone(), true),
             "fs_stat" => (true, String::new(), result.clone(), false),
-            "fs_write" | "fs_mkdir" => (true, String::new(), Value::Null, false),
+            // What it says is Clio's own (the background commands it stopped first), not outside text.
+            "fs_write" | "fs_mkdir" => (
+                true,
+                result["note"].as_str().unwrap_or("").to_owned(),
+                Value::Null,
+                false,
+            ),
             _ => (
                 false,
                 "the tool returned an unexpected result".into(),
@@ -1526,10 +1546,10 @@ fn bash_rule(args: &Map<String, Value>) -> Option<&'static str> {
 }
 
 /// The jail is offered only if it is there, starts and passes its self-test (S-12, S-13).
-fn prove_jail() -> Result<(), String> {
+fn prove_jail(scratch: &Path) -> Result<(), String> {
     let jail = Jail::detect()?;
     jail.probe()?;
-    let st = jail.self_test()?;
+    let st = jail.self_test(scratch)?;
     if st.ok() {
         Ok(())
     } else {

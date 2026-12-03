@@ -91,6 +91,9 @@ pub struct JailOutput {
     pub flooded: bool,
     /// Stopped because the caller asked (the person aborted, the session ended).
     pub stopped: bool,
+    /// Stopped (with `stopped`) because a file it was kept from, hidden or read-only, was
+    /// replaced, created or removed under its name outside its jail while it ran (S-75, S-76).
+    pub wall_changed: bool,
     pub stdout: String,
     pub stderr: String,
     /// Some output was dropped (only the tail is kept).
@@ -562,6 +565,7 @@ pub(crate) fn run_command(
         timed_out,
         flooded,
         stopped,
+        wall_changed: false,
         stdout: text(&so),
         stderr: text(&se),
         truncated,
@@ -569,22 +573,24 @@ pub(crate) fn run_command(
     })
 }
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
 /// A private temporary folder (mode 0700) that is removed when dropped.
 pub struct ScratchDir(PathBuf);
 
 impl ScratchDir {
     pub fn new(label: &str) -> Result<Self, String> {
+        Self::new_in(&std::env::temp_dir(), label)
+    }
+
+    /// Made fresh inside `parent` under a name nobody can guess: `mkdir` fails on any name already
+    /// there, a link too, so it is never a folder someone else made.
+    pub fn new_in(parent: &Path, label: &str) -> Result<Self, String> {
         use std::os::unix::fs::DirBuilderExt;
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos());
-        let p = std::env::temp_dir().join(format!(
-            "clio-jail-{label}-{}-{}-{nanos}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        ));
+        let mut bytes = [0u8; 16];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut bytes))
+            .map_err(|e| format!("/dev/urandom: {e}"))?;
+        let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let p = parent.join(format!("clio-jail-{label}-{name}"));
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&p)
@@ -597,7 +603,20 @@ impl ScratchDir {
     }
 }
 
+/// Writes a new file (0600): never one already there, never through a link.
+pub(crate) fn write_new(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+        .open(p)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
+}
+
 impl Drop for ScratchDir {
+    // `remove_dir_all` removes a link inside, never what it points to.
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -764,5 +783,25 @@ mod tests {
             ..Job::default()
         };
         assert!(j.bwrap_args(&job).is_err());
+    }
+
+    // A self-test's file is always new: a file or a link already at its name is refused and
+    // left as it was, and so is what the link points to.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_new_file_is_never_one_already_there_nor_written_through_a_link() {
+        let d = ScratchDir::new("t").unwrap();
+        let (kept, link) = (d.path().join("kept"), d.path().join("link"));
+        std::fs::write(&kept, "the person's").unwrap();
+        std::os::unix::fs::symlink(&kept, &link).unwrap();
+        assert!(write_new(&kept, b"decoy").is_err());
+        assert!(write_new(&link, b"decoy").is_err());
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "the person's");
+        let fresh = ScratchDir::new_in(d.path(), "t").unwrap();
+        write_new(&fresh.path().join("new"), b"decoy").unwrap();
+        assert_ne!(
+            fresh.path(),
+            ScratchDir::new_in(d.path(), "t").unwrap().path()
+        );
     }
 }

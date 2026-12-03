@@ -317,8 +317,8 @@ fn modes(dir: &Path, out: &mut Vec<(PathBuf, u32, bool)>) {
     }
 }
 
-// S-23: what host mode leaves in Clio's data (the log, what is set aside, the copies, the mask
-// of the self-test) is the owner's alone, whatever the umask: folders 0700, files 0600.
+// S-23: what host mode leaves in Clio's data (the log, what is set aside, the copies) is the
+// owner's alone, whatever the umask: folders 0700, files 0600.
 #[test]
 fn what_host_mode_creates_is_private_whatever_the_umask() {
     let e = env();
@@ -346,14 +346,14 @@ fn what_host_mode_creates_is_private_whatever_the_umask() {
     aside_id(&write_backup(&e, "backup.sql", "nuevo"), "delete");
     let mut all = Vec::new();
     modes(&e.r.join("clio/data"), &mut all);
+    // The self-test's folder is its own, and gone once it has run.
     if exec_ok(&e) {
-        let mask = e.r.join("scratch/clio-mask");
-        all.push((
-            mask.clone(),
-            std::fs::metadata(&mask).unwrap().permissions().mode() & 0o777,
-            true,
-        ));
-        modes(&mask, &mut all);
+        let left: Vec<_> = std::fs::read_dir(e.r.join("scratch"))
+            .unwrap()
+            .map(|d| d.unwrap().file_name())
+            .filter(|n| n.to_string_lossy().starts_with("clio-"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
     for want in ["actions.jsonl", "changes.jsonl", "backups", "pending"] {
         assert!(
@@ -364,6 +364,24 @@ fn what_host_mode_creates_is_private_whatever_the_umask() {
     for (p, mode, dir) in &all {
         assert_eq!(*mode, if *dir { 0o700 } else { 0o600 }, "{}", p.display());
     }
+}
+
+// The session's scratch need not be there yet: the self-test's own folder goes inside it all the
+// same, so commands are there or not exactly as with a scratch made beforehand.
+#[test]
+fn commands_do_not_need_the_scratch_made_beforehand() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (ra, rb) = (
+        a.path().canonicalize().unwrap(),
+        b.path().canonicalize().unwrap(),
+    );
+    std::fs::create_dir(rb.join("scratch")).unwrap();
+    let (ha, hb) = (
+        ToolHost::new(cfg(&ra)).unwrap(),
+        ToolHost::new(cfg(&rb)).unwrap(),
+    );
+    let (without, with) = (ha.exec_available(), hb.exec_available());
+    assert_eq!(without.is_ok(), with.is_ok(), "{without:?} {with:?}");
 }
 
 #[test]
@@ -729,16 +747,21 @@ fn a_listed_action_does_not_run_and_waits_and_the_task_goes_on() {
     );
 
     if exec_ok(&e) {
-        std::fs::create_dir(e.home.join("proyecto")).unwrap();
-        let r = call(&e, "s", "exec", json!({"command": "rm -rf ~/proyecto"}));
+        std::fs::create_dir_all(e.home.join("work/proyecto")).unwrap();
+        let r = call(
+            &e,
+            "s",
+            "exec",
+            json!({"command": "rm -rf ~/work/proyecto"}),
+        );
         let id = aside_id(&r, "delete");
-        assert!(e.home.join("proyecto").exists());
+        assert!(e.home.join("work/proyecto").exists());
         let x = call(&e, "s", "exec", json!({"command": "echo sigo"}));
         assert!(x.ok && x.content.contains("sigo"), "{x:?}");
         // Approved: it runs once, in its own session's host.
         let fresh = ToolHost::new(cfg(&e.r)).unwrap();
         let done = fresh.approve(&id, now()).unwrap();
-        assert!(!e.home.join("proyecto").exists());
+        assert!(!e.home.join("work/proyecto").exists());
         assert!(
             matches!(
                 done.state,
@@ -752,7 +775,7 @@ fn a_listed_action_does_not_run_and_waits_and_the_task_goes_on() {
         let lines = actions(&e);
         let n = lines.len();
         assert!(lines[n - 2]["outcome"] == "run" && lines[n - 1]["outcome"] == "done");
-        assert_eq!(lines[n - 1]["what"], "rm -rf ~/proyecto");
+        assert_eq!(lines[n - 1]["what"], "rm -rf ~/work/proyecto");
     }
 }
 

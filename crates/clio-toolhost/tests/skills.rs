@@ -610,9 +610,11 @@ fn a_skill_script_runs_read_only_and_its_command_line_is_classified_as_typed() {
     assert!(!r.content.contains("WROTE"), "{r:?}");
     assert_eq!(tree(&skills::live(&e.skills)), before);
     // A skill's kit is copied out as any folder's would be, a glob and `$(…)` in the line
-    // (taste-skill's first step, which waited for the person while the folder was Clio's).
+    // (taste-skill's first step, which waited for the person while the folder was Clio's),
+    // into a folder of the home (its top level is a view, O-1).
+    std::fs::create_dir(e.home.join("work")).unwrap();
     let cmd = format!(
-        "S={s}; mkdir -p ~/out && cp -r $S/scripts/* ~/out/ && ls $(echo ~/out)",
+        "S={s}; mkdir -p ~/work/out && cp -r $S/scripts/* ~/work/out/ && ls $(echo ~/work/out)",
         s = live.display()
     );
     let r = call(&e, "s", "exec", json!({"command": cmd}));
@@ -821,6 +823,7 @@ fn a_reviews_stage_is_shown_read_only_to_its_reviewer_and_to_nobody_else() {
                     env: vec![],
                     binds: vec![],
                     holds: vec![],
+                    views: vec![],
                 };
                 let (_, a) = sd.args(&job).unwrap();
                 let bind = format!("BindReadOnlyPaths={}", st.display());
@@ -1690,7 +1693,8 @@ fn the_jail_keeps_the_shared_folder_read_only() {
         );
     }
     assert_eq!(std::fs::read_dir(&agents).unwrap().count(), 1);
-    // The same commands do run: elsewhere in the home they write.
+    // The same commands do run: elsewhere in the home (in a folder of it, O-1) they write.
+    std::fs::create_dir(e.home.join(".other")).unwrap();
     std::fs::write(&script, format!("mkdir -p {h}/.other/x\n")).unwrap();
     call(
         &e,
