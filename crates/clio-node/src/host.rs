@@ -1055,7 +1055,11 @@ impl HostJail {
                         a.extend(["-p".into(), format!("{key}=-{e}")]);
                     }
                 }
-                for m in masks.iter().filter(|m| !gone(m)) {
+                // A bind's destination is covered by its source alone: one mount on that path.
+                for m in masks
+                    .iter()
+                    .filter(|m| !gone(m) && !binds.iter().any(|(_, d)| d == *m))
+                {
                     // systemd orders the mounts by path: one inside a shown path comes after it.
                     let p = if Path::new(m).is_dir() {
                         format!("TemporaryFileSystem={m}:ro")

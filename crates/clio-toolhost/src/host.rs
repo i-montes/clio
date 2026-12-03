@@ -810,12 +810,10 @@ impl ToolHost {
             let stop = || cancel() || self.stopping.load(std::sync::atomic::Ordering::SeqCst);
             let command = args.get("command").and_then(Value::as_str).unwrap_or("");
             let walls = self.job_walls(h, command, approved);
-            // Held while it runs: no background command of the session starts meanwhile.
-            let (stopped, _line) = if walls.opens_a_file {
-                let (s, l) = self.stop_for_walls(&req.session)?;
-                (s, Some(l))
+            let stopped = if walls.opens_a_file {
+                self.stop_for_walls(&req.session)?
             } else {
-                (String::new(), None)
+                String::new()
             };
             let job = HostJob {
                 command: format!("{}{command}", walls.prefix),
@@ -874,13 +872,12 @@ impl ToolHost {
         }
         let real = real.ok_or("a file tool needs a path")?;
         // A walled file of the home, changed with the person's yes: as a line that opens it.
-        let (stopped, _line) = if matches!(tool, "fs_write" | "fs_mkdir")
+        let stopped = if matches!(tool, "fs_write" | "fs_mkdir")
             && crate::walls::names_a_file(&h.cfg.home, real)
         {
-            let (s, l) = self.stop_for_walls(&req.session)?;
-            (s, Some(l))
+            self.stop_for_walls(&req.session)?
         } else {
-            (String::new(), None)
+            String::new()
         };
         if matches!(tool, "fs_write" | "fs_mkdir") {
             let content = args.get("content").and_then(Value::as_str);

@@ -1831,6 +1831,34 @@ fn systemd_args_carry_binds_and_variables() {
     assert!(h.args(&j).is_err());
 }
 
+/// A masked folder that is also a bind's destination (`~/.ssh` and its stand-in) gets one
+/// mount under systemd: the stand-in, which covers the real folder by itself.
+#[test]
+fn systemd_mounts_only_the_stand_in_on_a_masked_bind_destination() {
+    let Some(h) = with(Launcher::Systemd) else {
+        return;
+    };
+    let d = TempDir::new().unwrap();
+    let (src, dst) = stand_in(&d);
+    let (s, t) = (src.canonicalize().unwrap(), dst.canonicalize().unwrap());
+    let mut j = job(d.path(), "true");
+    j.masks = vec![dst.clone()];
+    j.binds = vec![(src, dst)];
+    let (_, a) = h.args(&j).unwrap();
+    let t = t.display().to_string();
+    let on: Vec<&str> = after(&a, "-p")
+        .into_iter()
+        .filter(|p| {
+            p.split_once('=').is_some_and(|(_, v)| {
+                v.split([':', ' '])
+                    .any(|x| x.trim_start_matches(['-', '+']) == t)
+            })
+        })
+        .collect();
+    let bind = format!("BindReadOnlyPaths={}:{t}", s.display());
+    assert_eq!(on, [bind.as_str()], "{a:?}");
+}
+
 /// Each launcher that exists here (argv only: nothing runs).
 fn launchers() -> Vec<HostJail> {
     [Launcher::Bwrap, Launcher::Systemd]

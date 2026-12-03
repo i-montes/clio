@@ -130,27 +130,6 @@ impl Job {
 pub(crate) struct Jobs {
     map: Mutex<HashMap<String, Job>>,
     next: AtomicU64,
-    /// Per session, the lines that can change a walled file running now (`Line`).
-    lines: Arc<Mutex<HashMap<String, usize>>>,
-}
-
-/// A line that can change a file background commands are kept from, from the stop of its
-/// session's background commands until it ends: meanwhile none of that session starts.
-pub(crate) struct Line {
-    lines: Arc<Mutex<HashMap<String, usize>>>,
-    session: String,
-}
-
-impl Drop for Line {
-    fn drop(&mut self) {
-        let mut l = lock(&self.lines);
-        if let Some(n) = l.get_mut(&self.session) {
-            *n -= 1;
-            if *n == 0 {
-                l.remove(&self.session);
-            }
-        }
-    }
 }
 
 impl ToolHost {
@@ -182,21 +161,8 @@ impl ToolHost {
         };
         let args = req.args.as_object().cloned().unwrap_or_default();
         let command = args.get("command").and_then(Value::as_str).unwrap_or("");
+        // Never approved (no wall it names opens): it opens no walled file, so it stops nothing.
         let walls = self.job_walls(h, command, false);
-        let (stopped, own) = if walls.opens_a_file {
-            match self.stop_for_walls(&req.session) {
-                Ok((s, l)) => (s, Some(l)),
-                Err(e) => return refuse(e),
-            }
-        } else {
-            (String::new(), None)
-        };
-        // Held until the job is in the map: a line that can change a walled file, starting now,
-        // stops it; one running now keeps it from starting.
-        let gate = lock(&self.jobs.lines);
-        if own.is_none() && gate.contains_key(&req.session) {
-            return refuse("a command that can change files background commands are kept from runs in this session now: start this one after it ends".into());
-        }
         let running = lock(&self.jobs.map)
             .values()
             .filter(|j| j.session == req.session && j.ended().is_none())
@@ -293,8 +259,6 @@ impl ToolHost {
             );
             let (session, what, rule) = (req.session.clone(), what.clone(), decision.rule.clone());
             std::thread::spawn(move || {
-                // A background line keeps its session's others from starting until it ends.
-                let _own = own;
                 let r = jail.run_streaming(&job, &|| stop.load(Ordering::SeqCst), sink);
                 let e = match r {
                     Ok(o) => End {
@@ -342,11 +306,10 @@ impl ToolHost {
                 read: 0,
             },
         );
-        drop(gate);
         self.job_answer(
             req,
             format!(
-                "started {id} in the background. Check it with job_output (id {id}) now and then, not in a tight loop; stop it with job_stop. It stops when the session ends.{stopped}"
+                "started {id} in the background. Check it with job_output (id {id}) now and then, not in a tight loop; stop it with job_stop. It stops when the session ends."
             ),
             json!({ "job": id }),
             false,
@@ -489,16 +452,8 @@ impl ToolHost {
 
     /// Before a line that can change a file a command is kept from (S-75, S-76): the session's
     /// background commands are stopped, and it waits for them to end. What the line's answer adds
-    /// (empty when none ran), and the `Line` to hold until it ends; `Err`: one did not end in
-    /// time, and the line does not run.
-    pub(crate) fn stop_for_walls(&self, session: &str) -> Result<(String, Line), String> {
-        *lock(&self.jobs.lines)
-            .entry(session.to_owned())
-            .or_default() += 1;
-        let line = Line {
-            lines: self.jobs.lines.clone(),
-            session: session.to_owned(),
-        };
+    /// (empty when none ran); `Err`: one did not end in time, and the line does not run.
+    pub(crate) fn stop_for_walls(&self, session: &str) -> Result<String, String> {
         let mut stopped: Vec<(String, Arc<Mutex<Option<End>>>)> = lock(&self.jobs.map)
             .iter()
             .filter(|(_, j)| j.session == session && j.ended().is_none())
@@ -509,7 +464,7 @@ impl ToolHost {
             })
             .collect();
         if stopped.is_empty() {
-            return Ok((String::new(), line));
+            return Ok(String::new());
         }
         let until = Instant::now() + Duration::from_secs(10);
         while stopped.iter().any(|(_, e)| lock(e).is_none()) {
@@ -523,12 +478,9 @@ impl ToolHost {
         }
         stopped.sort_by(|a, b| a.0.cmp(&b.0));
         let ids: Vec<String> = stopped.into_iter().map(|(id, _)| id).collect();
-        Ok((
-            format!(
-                "\n[clio] The background commands of this session ({}) were stopped first: this command can change files they are kept from. Start them again if they are still needed.",
-                ids.join(", ")
-            ),
-            line,
+        Ok(format!(
+            "\n[clio] The background commands of this session ({}) were stopped first: this command can change files they are kept from. Start them again if they are still needed.",
+            ids.join(", ")
         ))
     }
 
@@ -656,7 +608,7 @@ mod tests {
                 wall: true,
             });
         });
-        let (said, _line) = th.stop_for_walls("s").unwrap();
+        let said = th.stop_for_walls("s").unwrap();
         assert!(said.contains("(j1)"), "{said}");
         assert!(
             lock(&th.jobs.map)["j1"].ended().is_some(),
