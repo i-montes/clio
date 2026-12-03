@@ -1302,11 +1302,11 @@ fn reload_reads_the_config_in_a_jail_and_loads_each_key() {
         .filter(|l| l.starts_with("User "))
         .collect();
     assert_eq!(block, ["User reader"], "{config}");
-    // The self-test's scratch is gone, and was made in the agent's folder, not in `/tmp`.
-    let left: Vec<_> = std::fs::read_dir(n.w.root().join("run/clio/ssh"))
+    // The self-test's own folder, made in Clio's runtime folder, is gone.
+    let left: Vec<_> = std::fs::read_dir(n.w.root().join("run/clio"))
         .unwrap()
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("reload-"))
+        .filter(|e| e.file_name().to_string_lossy().starts_with("clio-jail-"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }

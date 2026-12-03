@@ -79,18 +79,9 @@ fn reload_cmd(dirs: &Dirs) -> Res<()> {
     let mut cfg = cfg(dirs).ok_or(
         "Clio's ssh agent cannot run here (no runtime folder, or ssh does not say the passwd home)",
     )?;
-    // The self-test's scratch: made here, fresh (`mkdir` refuses a path that is there), under a
-    // name no line can guess, in the agent's folder, which every jail masks; `remove_dir_all`
-    // removes a link, never what it points at.
-    let scratch = cfg.dir.join(format!(
-        "reload-{}",
-        clio_brain::pi::session::random_token()?
-    ));
-    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-        .create(&scratch)
-        .map_err(|e| format!("{}: {e}", scratch.display()))?;
-    let jail = clio_node::HostJail::detect().and_then(|j| j.self_test(&scratch).map(|()| j));
-    let _ = std::fs::remove_dir_all(&scratch);
+    // The self-test makes its own fresh folder in Clio's (runtime, else data) and removes it.
+    let jail = clio_node::HostJail::detect()
+        .and_then(|j| j.self_test(&dirs.self_test_parent()).map(|()| j));
     cfg.jail = Some(jail.map_err(|why| format!("{}: {why}", clio_toolhost::ssh::hosts::NO_JAIL))?);
     cfg.control.extend(dirs.control());
     let askpass = std::env::current_exe().map_err(|e| e.to_string())?;
