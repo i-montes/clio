@@ -1259,18 +1259,18 @@ fn no_private_key_is_seen_where_the_config_is_read() {
         "rfc",
         "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nDECOY-1\n",
     );
-    plant("blank", "\n-----BEGIN RSA PRIVATE KEY-----\nDECOY-2\n");
-    plant("note", "# mine\n-----BEGIN EC PRIVATE KEY-----\nDECOY-3\n");
+    plant("blank", "\n-----BEGIN RSA PRIVATE KEY-----\nDECOY-2\n"); // gitleaks:allow (a decoy, not a key)
+    plant("note", "# mine\n-----BEGIN EC PRIVATE KEY-----\nDECOY-3\n"); // gitleaks:allow (a decoy, not a key)
     plant("putty.ppk", "PuTTY-User-Key-File-3: ssh-ed25519\nDECOY-4\n");
     plant(
         "a/b/c/deep",
-        "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-5\n",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-5\n", // gitleaks:allow (a decoy, not a key)
     );
-    plant("fake.pub", "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-6\n");
+    plant("fake.pub", "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-6\n"); // gitleaks:allow (a decoy, not a key)
     for i in 0..999 {
         plant(&format!("many/f{i:04}"), "x\n");
     }
-    plant("many/zz", "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-7\n");
+    plant("many/zz", "-----BEGIN OPENSSH PRIVATE KEY-----\nDECOY-7\n"); // gitleaks:allow (a decoy, not a key)
     include_outside(
         &w,
         &format!(

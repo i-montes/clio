@@ -2312,11 +2312,11 @@ mod tests {
     fn the_config_is_read_in_a_jail_that_sees_a_copy_of_ssh_without_keys() {
         let Some(f) = fx() else { return };
         f.key_at(&f.ssh().join("id_x"));
-        f.write("raw", "-----BEGIN OPENSSH PRIVATE KEY-----\nxx\n");
+        f.write("raw", "-----BEGIN OPENSSH PRIVATE KEY-----\nxx\n"); // gitleaks:allow (a decoy, not a key)
         f.write("rfc", "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nxx\n");
-        f.write("blank", "\n-----BEGIN RSA PRIVATE KEY-----\nxx\n");
-        f.write("a/b/c/deep", "-----BEGIN RSA PRIVATE KEY-----\n");
-        f.write("fake.pub", "-----BEGIN OPENSSH PRIVATE KEY-----\nxx\n");
+        f.write("blank", "\n-----BEGIN RSA PRIVATE KEY-----\nxx\n"); // gitleaks:allow (a decoy, not a key)
+        f.write("a/b/c/deep", "-----BEGIN RSA PRIVATE KEY-----\n"); // gitleaks:allow (a decoy, not a key)
+        f.write("fake.pub", "-----BEGIN OPENSSH PRIVATE KEY-----\nxx\n"); // gitleaks:allow (a decoy, not a key)
         f.write("conf.d/x.conf", "Host b\n  HostName b.example\n");
         f.write(
             "config",
@@ -2544,7 +2544,7 @@ mod tests {
         f.key_at(&f.ssh().join("real"));
         f.write(
             "later",
-            "# notes\nHost x\n-----BEGIN RSA PRIVATE KEY-----\n",
+            "# notes\nHost x\n-----BEGIN RSA PRIVATE KEY-----\n", // gitleaks:allow (a decoy, not a key)
         );
         f.write("rfc", "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\n");
         f.write("putty", "PuTTY-User-Key-File-3: ssh-ed25519\n");
