@@ -1431,12 +1431,7 @@ fn web_search_comes_ticked_and_its_token_is_asked_only_when_the_vault_lacks_it()
     )
     .unwrap();
     let (g, p) = (rt.join("vault-gateway.sock"), rt.join("vault-person.sock"));
-    let gw = g.clone();
-    std::thread::spawn(move || clio_vault::server::serve(std::sync::Arc::new(v), &g, &p));
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !gw.exists() && std::time::Instant::now() < end {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    clio_vault::server::start(std::sync::Arc::new(v), &g, &p).unwrap();
     let mut ui = FakeUi {
         answers: [
             Answer::Secret(SecretValue::new(PASS.into())),

@@ -2027,12 +2027,7 @@ fn serve_vault(e: &Env, names: &[&str]) {
     }
     let r = e.data.parent().unwrap().parent().unwrap().to_path_buf();
     let (gw, person) = (r.join("g.sock"), r.join("vault.sock"));
-    let p = person.clone();
-    std::thread::spawn(move || clio_vault::server::serve(Arc::new(v), &gw, &p));
-    let end = Instant::now() + Duration::from_secs(5);
-    while !person.exists() && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    clio_vault::server::start(Arc::new(v), &gw, &person).unwrap();
 }
 
 /// Catalog server `tavily` installed exactly as the catalog has it, off for `off`.

@@ -207,12 +207,26 @@ fn serve_conn(vault: &Vault, side: Side, stream: UnixStream) {
 
 /// Binds both sockets (mode 0600) and serves them until the process dies.
 pub fn serve(vault: Arc<Vault>, gateway_sock: &Path, person_sock: &Path) -> std::io::Result<()> {
+    for t in start(vault, gateway_sock, person_sock)? {
+        let _ = t.join();
+    }
+    Ok(())
+}
+
+/// Binds both sockets (mode 0600) and serves them on the threads it returns. On `Ok` both
+/// already accept connections; a socket file alone does not mean that (it exists from `bind`,
+/// before `listen`).
+pub fn start(
+    vault: Arc<Vault>,
+    gateway_sock: &Path,
+    person_sock: &Path,
+) -> std::io::Result<Vec<std::thread::JoinHandle<()>>> {
     let listeners = [
         (Side::Gateway, bind(gateway_sock)?),
         (Side::Person, bind(person_sock)?),
     ];
     eprintln!("clio-vault: ready (locked: {})", vault.is_locked());
-    let threads: Vec<_> = listeners
+    Ok(listeners
         .into_iter()
         .map(|(side, l)| {
             let vault = vault.clone();
@@ -231,9 +245,5 @@ pub fn serve(vault: Arc<Vault>, gateway_sock: &Path, person_sock: &Path) -> std:
                 }
             })
         })
-        .collect();
-    for t in threads {
-        let _ = t.join();
-    }
-    Ok(())
+        .collect())
 }

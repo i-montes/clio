@@ -184,13 +184,7 @@ fn serve_vault(run: &Path) {
         dir.join("vault-gateway.sock"),
         dir.join("vault-person.sock"),
     );
-    let (g, p) = (gw.clone(), person.clone());
-    std::thread::spawn(move || clio_vault::server::serve(Arc::new(v), &g, &p));
-    let t = std::time::Instant::now();
-    while !(gw.exists() && person.exists()) {
-        assert!(t.elapsed().as_secs() < 10, "the vault never came up");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    clio_vault::server::start(Arc::new(v), &gw, &person).unwrap();
 }
 
 fn line(kind: &str, id: &str, question: &str, state: Value, expect: &str) -> (String, Value) {
