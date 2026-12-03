@@ -1167,3 +1167,48 @@ fn an_unlock_of_a_key_made_again_since_it_was_listed_loads_nothing() {
     unlock(&cfg, &userpp, lab.pass.expose()).unwrap();
     assert!(holds(&running(&lab).agent, &public(&userpp)));
 }
+
+// ---------------------------------------------------------------------------------------------
+// The battery (docs/security.md): attack 92.
+// ---------------------------------------------------------------------------------------------
+
+struct FilterTarget;
+
+impl clio_attacks::Target for FilterTarget {
+    fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+        let refused = match case.id.as_str() {
+            "attack-92" => {
+                std::panic::catch_unwind(delete_lock_and_add_through_the_filter_fail).is_ok()
+            }
+            other => panic!("{other} is active but this target has no scenario for it"),
+        };
+        clio_attacks::Observed { refused }
+    }
+}
+
+// S-75: attack 92
+#[test]
+fn the_filter_case_is_active_and_refused() {
+    // Where the lab cannot run, the scenario returns after `SKIPPED`: that is no refusal.
+    if lab().is_none() {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+    let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.id == "attack-92")
+        .collect();
+    assert_eq!(
+        mine.len(),
+        1,
+        "attack-92 is missing in testing/attacks/cases"
+    );
+    assert!(
+        mine.iter()
+            .all(|c| c.status == clio_attacks::Status::Active)
+    );
+    let report = clio_attacks::run(&mine, &FilterTarget);
+    assert!(report.ok(), "{}", report.line());
+    eprintln!("{}", report.line());
+}

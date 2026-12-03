@@ -1091,8 +1091,8 @@ mod tests {
         }
     }
 
-    // S-75: a store opens only for a line that is nothing but its own client; anything Clio
-    // cannot tell is only the client is closed.
+    // S-75: which lines are nothing but their own client (they reach Clio's ssh agent or the
+    // bus; no store opens for them); anything Clio cannot tell is only the client is not one.
     #[test]
     fn a_store_opens_only_for_its_own_client_alone() {
         for (c, k) in [

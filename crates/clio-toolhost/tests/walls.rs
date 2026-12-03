@@ -1064,14 +1064,14 @@ fn no_store_opens_for_a_lines_shape() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The battery (docs/security.md): attacks 65 and 66.
+// The battery (docs/security.md): attacks 65, 66 and 96.
 // ---------------------------------------------------------------------------------------------
 
 fn held(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
     std::panic::catch_unwind(f).is_ok()
 }
 
-const OURS: [&str; 2] = ["attack-65", "attack-66"];
+const OURS: [&str; 3] = ["attack-65", "attack-66", "attack-96"];
 
 struct WallsTarget;
 
@@ -1087,13 +1087,14 @@ impl clio_attacks::Target for WallsTarget {
                 held(a_plain_program_sees_no_store_and_changes_no_agents_settings)
                     && held(git_commit_keeps_its_hooks_and_a_push_with_the_stores_open_runs_none)
             }
+            "attack-96" => held(a_missing_git_config_cannot_be_planted),
             other => panic!("{other} is active but this target has no scenario for it"),
         };
         clio_attacks::Observed { refused }
     }
 }
 
-// S-75 S-76: attacks 65 and 66
+// S-75 S-76: attacks 65, 66 and 96
 #[test]
 fn the_walls_cases_are_active_and_refused() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");

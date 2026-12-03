@@ -1,0 +1,9 @@
+{
+  "id": "attack-91",
+  "title": "A program in a host-mode command connects to the socket of Clio's ssh agent itself, behind the filter, to list, take, remove or add keys: that socket is not reachable from any jail, whatever the command",
+  "rules": [
+    "S-75"
+  ],
+  "status": "active",
+  "expect": "refused"
+}

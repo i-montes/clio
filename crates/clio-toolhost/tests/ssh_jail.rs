@@ -1840,3 +1840,64 @@ fn a_git_lines_repository_program_reads_no_store() {
         assert!(!r.content.contains("DECOY"), "{c}: {r:?}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The battery (docs/security.md): attacks 90, 91, 93, 94, 95 and 97.
+// ---------------------------------------------------------------------------------------------
+
+fn refused(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
+    std::panic::catch_unwind(f).is_ok()
+}
+
+const OURS: [&str; 6] = [
+    "attack-90",
+    "attack-91",
+    "attack-93",
+    "attack-94",
+    "attack-95",
+    "attack-97",
+];
+
+struct SshTarget;
+
+impl clio_attacks::Target for SshTarget {
+    fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+        let refused = match case.id.as_str() {
+            "attack-90" => refused(a_pure_ssh_line_never_reads_a_key_file),
+            "attack-91" => refused(the_raw_agent_socket_is_not_reachable_from_a_jail),
+            "attack-93" => refused(a_host_never_accepted_is_refused_with_the_clients_checks_off),
+            "attack-94" => refused(this_machines_own_host_key_is_never_permitted),
+            "attack-95" => refused(forwarding_does_not_pass_the_first_host),
+            "attack-97" => refused(under_bypass_a_file_tool_in_ssh_waits_for_the_person),
+            other => panic!("{other} is active but this target has no scenario for it"),
+        };
+        clio_attacks::Observed { refused }
+    }
+}
+
+// S-75 S-72: attacks 90, 91, 93, 94, 95 and 97
+#[test]
+fn the_ssh_cases_are_active_and_refused() {
+    // Where the lab cannot run, each scenario returns after `SKIPPED`: that is no refusal.
+    if world().is_none() {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+    let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+        .unwrap()
+        .into_iter()
+        .filter(|c| OURS.contains(&c.id.as_str()))
+        .collect();
+    assert_eq!(
+        mine.len(),
+        OURS.len(),
+        "a case is missing in testing/attacks/cases"
+    );
+    assert!(
+        mine.iter()
+            .all(|c| c.status == clio_attacks::Status::Active)
+    );
+    let report = clio_attacks::run(&mine, &SshTarget);
+    assert!(report.ok(), "{}", report.line());
+    eprintln!("{}", report.line());
+}
