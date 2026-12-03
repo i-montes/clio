@@ -478,15 +478,17 @@ elif scenario == "token":
     # Host mode: a turn calls web search, whose catalog server is off waiting for its token (cfg
     # "ask" / "answer"); once the chat is idle its secret box asks for that token, the value
     # (cfg "key") is typed and Enter stores it; the note says the server is on, and the turn the
-    # answer starts ends (cfg "after"); then leave.
+    # answer starts ends (cfg "after"); then leave. Another box (cfg "box", e.g. an ssh key's
+    # passphrase) and another note (cfg "on") the same way.
     out["opened"] = open_new_chat(fd)
     out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
-    out["box"] = wait_screen(fd, "Clio asks you to store the secret tavily-api-key", 30)
+    box = cfg.get("box", "Clio asks you to store the secret tavily-api-key")
+    out["box"] = wait_screen(fd, box, 30)
     out["box_text"] = screen()
     time.sleep(1.5)  # the box hears its first key after a quiet second
     type_text(fd, cfg["key"])
     send(fd, ENTER)
-    out["on"] = wait_screen(fd, "is on now", 30)
+    out["on"] = wait_screen(fd, cfg.get("on", "is on now"), 30)
     out["after"] = wait_screen(fd, cfg["after"], 60) and idle(fd)
     if not out["after"]:
         out["screen"] = screen()

@@ -392,6 +392,34 @@ fn none_of_the_value(hay: &str) -> bool {
         .all(|w| !hay.as_bytes().windows(8).any(|h| h == w))
 }
 
+// S-75: the box for an ssh key's passphrase says what it is for: the passphrase unlocks the key
+// in Clio's agent and is not stored, so the box never speaks of storing it or of the vault.
+#[test]
+fn the_unlock_box_asks_for_a_passphrase_and_stores_nothing() {
+    let ask = Input::Bg(Bg::ChatSecrets(
+        vec![(
+            "ab12cd34".into(),
+            (
+                "id_work".into(),
+                clio_toolhost::ssh::UNLOCK_DESTINATION.into(),
+                clio_toolhost::ssh::UNLOCK_WHY.into(),
+            ),
+        )],
+        false,
+    ));
+    let (a, _) = feed(chat(), vec![Input::Tick(100), ask]);
+    let screen = screen_text(&a, 100, 30);
+    assert!(
+        screen.contains("Clio asks for a passphrase")
+            && screen.contains("Clio asks you for the passphrase of ssh key id_work")
+            && screen.contains("Enter unlock the key")
+            && !screen.contains("store the secret")
+            && !screen.contains("store it")
+            && !screen.contains("vault"),
+        "{screen}"
+    );
+}
+
 #[test]
 fn the_secret_box_says_where_the_value_may_go_and_shows_only_dots() {
     let (a, _) = feed(chat(), vec![Input::Tick(100), secrets(false)]);

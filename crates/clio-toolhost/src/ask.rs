@@ -70,6 +70,11 @@ impl fmt::Display for Class {
 /// (`grant::bypass_judges`).
 pub const MACHINE: &str = "it acts on the machine (turning it off, its users or sudo), not on Clio, and starts nothing outside the jail";
 
+/// Why a file tool on a file in `~/.ssh` waits (S-75): set where the item is classified; bypass
+/// keeps it for the person and no judge is asked (`grant::SSH_KEPT`).
+pub const SSH_DIR: &str =
+    "~/.ssh is the person's alone: a file there is read or changed only with their own yes";
+
 /// Why a command that signs in to an MCP server or out of it, or puts or revokes its credential in
 /// the vault, waits (Ruling O): set where the item is classified (`signs_in`); bypass never
 /// answers it and no judge is asked (`grant::bypass_judges`), as for a secret. What the model reads.
@@ -145,7 +150,7 @@ const MEMORY_M_READS: [&str; 6] = ["context", "search", "get", "timeline", "proj
 /// anywhere but as the crate or target `cargo` builds or tests; after `xargs` or `parallel`
 /// Clio's program is the person's whatever follows (it may come from the input). The person's
 /// subcommands (`runs_own`): `approve|reject|apply|undo` (the answers),
-/// `bypass|vault|connect` (the switch and the keys), what writes their memory (`memory` but its
+/// `bypass|vault|connect|ssh` (the switch and the keys), what writes their memory (`memory` but its
 /// readers), `init|setup|update|toolhost|pi-net`, `pi install`, `sessions restore <id>` (Clio's
 /// own setup and data), `run` (a new session, which would start clean of what this one read),
 /// `services|mcp|round` and `skills` but `skills list` (Clio has a tool for each, whose item
@@ -678,7 +683,7 @@ fn runs_own(program: &str, args: &[String]) -> bool {
         [
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
             | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "bypass" | "toolhost"
-            | "pi-net" | "skills" | "pi" | "sessions",
+            | "pi-net" | "skills" | "pi" | "sessions" | "ssh",
             ..,
         ] => true,
         _ => false,
@@ -1390,12 +1395,22 @@ impl HostRules {
             .iter()
             .enumerate()
             .flat_map(|(i, w)| {
-                let here = w.closed == crate::walls::Closed::Hidden || w.path == "~/.agents";
+                let here = w.closed != crate::walls::Closed::ReadOnly || w.path == "~/.agents";
                 crate::walls::path_of(w, home)
                     .into_iter()
                     .map(move |p| (i, Named::new(home, &p, here)))
             })
             .collect();
+        self
+    }
+
+    /// `dir` (where the jail's `ssh` reads keys, the passwd home's `.ssh`, or an identity file
+    /// Clio's ssh agent uses) as the `~/.ssh` row too, when it is not the home's own (S-75).
+    pub fn with_ssh_dir(mut self, dir: &Path) -> Self {
+        if dir != self.home.join(".ssh") {
+            let n = Named::new(&self.home, dir, true);
+            self.walls.push((crate::walls::index("~/.ssh"), n));
+        }
         self
     }
 
@@ -1428,9 +1443,18 @@ impl HostRules {
     /// `hidden`.
     fn in_wall(&self, path: &Path, hidden: bool) -> bool {
         self.walls.iter().any(|(i, n)| {
-            (!hidden || crate::walls::WALLS[*i].closed == crate::walls::Closed::Hidden)
+            (!hidden || crate::walls::WALLS[*i].closed != crate::walls::Closed::ReadOnly)
                 && n.dirs.iter().any(|d| path.starts_with(d))
         })
+    }
+
+    /// `path` (already resolved) lies in `~/.ssh` (S-75): a file tool there waits for the person
+    /// alone (`SSH_DIR`).
+    pub fn in_ssh_dir(&self, path: &Path) -> bool {
+        let ssh = crate::walls::index("~/.ssh");
+        self.walls
+            .iter()
+            .any(|(i, n)| *i == ssh && n.dirs.iter().any(|d| path.starts_with(d)))
     }
 
     /// `text` names one of Clio's paths through a glob (`~/.config/cl?o/x`, `/home/u/.loc*/share/
@@ -1804,7 +1828,7 @@ impl HostRules {
                 if row.opens.iter().any(|k| open.contains(k)) {
                     continue;
                 }
-                if row.closed == crate::walls::Closed::Hidden || writes {
+                if row.closed != crate::walls::Closed::ReadOnly || writes {
                     return Some(Control);
                 }
             }

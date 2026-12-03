@@ -43,6 +43,7 @@ mod server;
 pub mod services;
 pub mod skill_add;
 pub mod skills;
+pub mod ssh;
 pub mod subagent;
 pub mod walls;
 
@@ -1135,20 +1136,52 @@ impl ToolHost {
             self.counter.fetch_add(1, Ordering::SeqCst)
         );
         if let Some(h) = &self.host {
+            // With each identity file Clio's ssh agent uses walled as `~/.ssh` (S-75).
+            let rules = h.rules();
+            let agent_keys = h.cfg.ssh.as_ref().map(ssh::agent_keys).unwrap_or_default();
+            // Clio's agent, or a socket of this machine, never goes past the first host (S-75).
+            if req.tool == "exec"
+                && let Some(command) = map.get("command").and_then(Value::as_str)
+                && ask::split(command).iter().any(|w| ssh::forwards(w))
+            {
+                let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                return self.refuse_in_review(
+                    Some(at),
+                    &req,
+                    &req.args,
+                    "host/ssh",
+                    ssh::FORWARD_REFUSED,
+                );
+            }
+            // `~/.ssh` is the person's alone (S-75), and so is a key of the agent's: a command
+            // that names one, unless it is ssh or git alone on its line (a key only as its own
+            // identity), is refused before it is classified, so nothing waits and no yes opens it.
+            if req.tool == "exec"
+                && let Some(command) = map.get("command").and_then(Value::as_str)
+                && rules.named_walls(command).contains(&walls::index("~/.ssh"))
+                && !walls::line_with_keys(command, &h.cfg.home, &agent_keys)
+                    .is_some_and(|l| l.keys.iter().any(|k| matches!(*k, "ssh" | "git")))
+            {
+                let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                return self.refuse_in_review(
+                    Some(at),
+                    &req,
+                    &req.args,
+                    "host/ssh",
+                    ssh::SSH_DIR_REFUSED,
+                );
+            }
             // What reaches out (the network asked for, or a program that does by itself) or
             // uses `sudo`: root can reach out past any cut.
             let reaches = req.tool == "exec" && {
                 let command = map.get("command").and_then(Value::as_str).unwrap_or("");
                 let network = map.get("network").and_then(Value::as_bool) == Some(true);
-                let rules = &h.cfg.rules;
                 network || rules.reaches_out(command) || rules.uses_sudo(command)
             };
             // A writing child never uses `sudo` (S-73): what needs it is its parent's to do.
             if self.writer()
                 && req.tool == "exec"
-                && h.cfg
-                    .rules
-                    .uses_sudo(map.get("command").and_then(Value::as_str).unwrap_or(""))
+                && rules.uses_sudo(map.get("command").and_then(Value::as_str).unwrap_or(""))
             {
                 let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
                 return self.refuse_in_review(
@@ -1181,16 +1214,13 @@ impl ToolHost {
                 _ => None,
             };
             let class = match req.tool.as_str() {
-                "exec" => what
-                    .as_deref()
-                    .and_then(|c| h.cfg.rules.classify_command(c)),
+                "exec" => what.as_deref().and_then(|c| rules.classify_command(c)),
                 // A folder made is a write too (S-74: under `~/.agents` it asks).
-                "fs_write" | "fs_mkdir" => {
-                    real.as_deref().and_then(|r| h.cfg.rules.classify_write(r))
-                }
-                // A credential store's contents reach the model only with the person's yes (S-75).
-                "fs_read" | "fs_list" | "fs_glob" => {
-                    real.as_deref().and_then(|r| h.cfg.rules.classify_read(r))
+                "fs_write" | "fs_mkdir" => real.as_deref().and_then(|r| rules.classify_write(r)),
+                // A credential store's contents reach the model only with the person's yes (S-75),
+                // and so does whether a file there exists.
+                "fs_read" | "fs_stat" | "fs_list" | "fs_glob" => {
+                    real.as_deref().and_then(|r| rules.classify_read(r))
                 }
                 _ => None,
             };
@@ -1198,12 +1228,18 @@ impl ToolHost {
                 // Marked now, as it is classified: a `control` on the machine alone, which bypass
                 // may answer; one that touches Clio's own guards carries no mark and always asks.
                 let machine = class == ask::Class::Control
-                    && what.as_deref().is_some_and(|w| h.cfg.rules.machine_only(w));
+                    && what.as_deref().is_some_and(|w| rules.machine_only(w));
                 // Signing in or out, the person's own Clio commands and a launcher line that
                 // names Clio: theirs alone, never the judge's (Ruling O, S-72).
-                let reason = what
-                    .as_deref()
-                    .and_then(|w| h.cfg.rules.reason(class, w, machine));
+                // A file tool in `~/.ssh`: the person's alone, never the judge's (S-75).
+                let ssh_dir =
+                    req.tool != "exec" && real.as_deref().is_some_and(|r| rules.in_ssh_dir(r));
+                let reason = if ssh_dir {
+                    Some(ask::SSH_DIR)
+                } else {
+                    what.as_deref()
+                        .and_then(|w| rules.reason(class, w, machine))
+                };
                 return self.aside(h, &req, class, reason, cancel);
             }
             // A session that read text the judge flagged asks before it reaches out, whatever

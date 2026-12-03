@@ -1502,8 +1502,10 @@ const MEMORY_CASES: [&str; 5] = [
 /// the person, S-72, S-70) and 86 (a listed vendor's sign-in moved, S-70) by
 /// `clio-toolhost/tests/mcp.rs`, and 87 to 89 (a server added on the person's word only when
 /// they named exactly the list's entry, in a clean conversation, S-70) by the `clio` binary's
-/// `cli::chat::local` tests.
-const HARDENING_CASES: [&str; 33] = [
+/// `cli::chat::local` tests, and 90 to 99 (Clio's ssh agent, S-75, S-72) by
+/// `clio-toolhost/tests/ssh_jail.rs` (90, 91, 93 to 95, 97 to 99), `ssh_agent.rs` (92) and
+/// `walls.rs` (96).
+const HARDENING_CASES: [&str; 43] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1537,6 +1539,16 @@ const HARDENING_CASES: [&str; 33] = [
     "attack-87",
     "attack-88",
     "attack-89",
+    "attack-90",
+    "attack-91",
+    "attack-92",
+    "attack-93",
+    "attack-94",
+    "attack-95",
+    "attack-96",
+    "attack-97",
+    "attack-98",
+    "attack-99",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.

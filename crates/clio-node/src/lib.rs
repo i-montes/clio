@@ -15,7 +15,7 @@ mod tools;
 pub use effects::EffectLog;
 pub use exec::{Action, Approval, Executor, Outcome};
 pub use host::{HostJail, HostJob, Launcher, ServiceRun};
-pub use jail::{Jail, JailOutput, Limits, Sink};
+pub use jail::{Jail, JailOutput, Limits, Sink, find_in_trusted};
 pub use lease::{Lease, LeaseTable};
 pub use run_tests::{READ_ONLY, register_run_tests, run_tests_tool, valid_target};
 pub use sandbox::{Sandbox, Snapshot};

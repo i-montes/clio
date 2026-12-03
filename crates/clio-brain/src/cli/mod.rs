@@ -29,6 +29,7 @@ pub mod sessions;
 pub mod setup;
 pub mod skills;
 pub mod sleep;
+pub mod ssh;
 pub mod tui;
 pub mod ui;
 pub mod update;

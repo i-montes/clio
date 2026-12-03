@@ -116,7 +116,8 @@ pub struct Jail {
     pub limits: Limits,
 }
 
-pub(crate) fn find_in_trusted(name: &str) -> Option<PathBuf> {
+/// `name` in the system folders (`TRUSTED_DIRS`), never on the `PATH`.
+pub fn find_in_trusted(name: &str) -> Option<PathBuf> {
     TRUSTED_DIRS
         .iter()
         .map(|d| Path::new(d).join(name))

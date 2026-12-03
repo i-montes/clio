@@ -69,6 +69,7 @@ fn cfg(r: &Path) -> Config {
             .unwrap(),
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
+        ssh: None,
     });
     c
 }

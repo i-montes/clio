@@ -31,6 +31,9 @@ pub struct HostCfg {
     pub run: String,
     /// `None`: `HostJail::detect` (it tries `sudo`). Tests pick `Bwrap`, which never does.
     pub launcher: Option<Launcher>,
+    /// Clio's ssh agent (S-75): a line that is nothing but ssh or git reaches the person's hosts
+    /// through it. `None`: no line gets it, and the walls are as they were.
+    pub ssh: Option<crate::ssh::SshCfg>,
 }
 
 pub(crate) struct Host {
@@ -62,7 +65,8 @@ pub(crate) struct JobWalls {
     /// The credential stores (and daemons' sockets) it sees empty, and under bwrap the system's
     /// ssh drop-ins (`walls::UNMAPPED`): added to the masks.
     pub(crate) hidden: Vec<PathBuf>,
-    /// Clio's programs and the other agents' homes it sees read-only: added to the shows.
+    /// Clio's programs and the other agents' homes it sees read-only, and the filter socket of
+    /// Clio's ssh agent for a line it serves: added to the shows.
     pub(crate) read_only: Vec<PathBuf>,
     /// `false` for a client's line: no login files, the system's `PATH`.
     pub(crate) login: bool,
@@ -71,6 +75,12 @@ pub(crate) struct JobWalls {
     pub(crate) prefix: String,
     /// It was nothing but clients: its stores were opened.
     pub(crate) pure: bool,
+    /// `SSH_AUTH_SOCK` for a line Clio's ssh agent serves.
+    pub(crate) env: Vec<(String, String)>,
+    /// Clio's stand-in for `~/.ssh`, bound read-only at the passwd home's `.ssh`.
+    pub(crate) binds: Vec<(PathBuf, PathBuf)>,
+    /// A line that is nothing but ssh or git, with Clio's agent set up: what `ssh::refresh` gave.
+    pub(crate) ssh: Option<Result<crate::ssh::Ready, String>>,
     /// Every row of the table, there or not, and Clio's folders: the folders that hold them stay
     /// where they are for the whole job, a wall that appears while it runs too.
     pub(crate) holds: Vec<PathBuf>,
@@ -85,8 +95,11 @@ impl ToolHost {
     /// The walls of `command`'s jail: every row closed but those its own clients open (a line
     /// that is nothing but them, `walls::line`) and, when the person approved this very command
     /// (`approved`), those it names (S-74's `~/.agents` among them). A review, a round and a
-    /// subagent never have one opened.
+    /// subagent never have one opened. With Clio's ssh agent (`HostCfg.ssh`) the person's
+    /// `~/.ssh` is hidden from every line, and a line that is nothing but ssh or git gets the
+    /// agent's filter socket and its stand-in `~/.ssh` (S-75).
     pub(crate) fn job_walls(&self, h: &Host, command: &str, approved: bool) -> JobWalls {
+        crate::walls::fill_missing(&h.cfg.home);
         let line = if self.review || self.unattended || self.child.is_some() {
             None
         } else {
@@ -98,20 +111,73 @@ impl ToolHost {
             vec![]
         };
         let keys = line.as_ref().map(|l| l.keys.clone()).unwrap_or_default();
-        let (mut hidden, read_only) = crate::walls::closed(&h.cfg.home, &keys, &named);
+        let (mut hidden, mut read_only) = crate::walls::closed(&h.cfg.home, &keys, &named);
         // Not there now: the launcher skips them; outside a view the job stops when one is made.
         hidden.extend(crate::walls::missing(&h.cfg.home, &keys, &named));
         let launcher = h.jail.as_ref().map(HostJail::launcher);
         hidden.extend(crate::walls::unmapped(launcher, crate::walls::UNMAPPED));
         let cred = line.as_ref().is_some_and(|l| l.cred);
+        let (mut env, mut binds, mut ssh, mut agent_keys) =
+            (Vec::new(), Vec::new(), None, Vec::new());
+        if let Some(cfg) = &h.cfg.ssh {
+            // The person's own `~/.ssh` is no command's: at most Clio's stand-in shows there.
+            for d in [Some(h.cfg.home.join(".ssh")), crate::ssh::jail_ssh_dir()]
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d.canonicalize().ok())
+            {
+                if !hidden.contains(&d) {
+                    hidden.push(d);
+                }
+            }
+            if keys.iter().any(|k| matches!(*k, "ssh" | "git")) {
+                let r = crate::ssh::refresh(cfg, &crate::ssh::destinations(command));
+                if let Ok(ready) = &r {
+                    env.push((
+                        "SSH_AUTH_SOCK".to_owned(),
+                        ready.socket.to_string_lossy().into_owned(),
+                    ));
+                    read_only.push(ready.socket.clone());
+                    binds.extend(ready.mount.clone().map(|m| (ready.jail.clone(), m)));
+                }
+                ssh = Some(r);
+            }
+            // The identity files the agent uses, wherever they lie, as `~/.ssh` is: hidden where
+            // they lead now and where they led when it took them; one not there now hidden when
+            // it is made (the launcher skips it, and its folder is a view below).
+            for k in crate::ssh::agent_keys(cfg) {
+                let p = match k.canonicalize() {
+                    Ok(c) => c,
+                    Err(_) if k.symlink_metadata().is_err() => k,
+                    Err(_) => continue,
+                };
+                if !hidden.iter().any(|d| p.starts_with(d)) {
+                    hidden.push(p.clone());
+                    agent_keys.push(p);
+                }
+            }
+        }
         let opens_a_file = crate::walls::opens_a_file(&h.cfg.home, &keys, &named);
         let read_only = [programs(&h.cfg.home), read_only].concat();
-        let views = crate::walls::views(
+        let mut views = crate::walls::views(
             &h.cfg.home,
             &[&h.cfg.control[..], &hidden, &read_only].concat(),
             &keys,
             &named,
         );
+        // Each agent key's folder too, as a file row's, but `/` or a folder every user shares.
+        views.extend(
+            agent_keys
+                .iter()
+                .filter_map(|k| k.parent()?.canonicalize().ok())
+                .filter(|d| {
+                    d.parent().is_some()
+                        && d.metadata()
+                            .is_ok_and(|m| m.permissions().mode() & 0o1000 == 0)
+                }),
+        );
+        views.sort();
+        views.dedup();
         JobWalls {
             opens_a_file,
             views,
@@ -131,12 +197,71 @@ impl ToolHost {
                 ),
             },
             pure: line.is_some(),
+            env,
+            binds,
+            ssh,
             holds: crate::walls::WALLS
                 .iter()
                 .flat_map(|w| crate::walls::path_of(w, &h.cfg.home))
                 .chain(h.cfg.control.iter().cloned())
+                .chain(agent_keys)
                 .collect(),
         }
+    }
+
+    /// The fixed words a failed line Clio's ssh agent served gets instead of `walls::HINT`, at
+    /// most one: the agent was not ready; a passphrase key one of its hosts would use is locked
+    /// (its box asked for, once per start, where the person can be asked) or waits for the
+    /// agent's next start for that host; the host was not accepted. A key is named only when the
+    /// host turned the agent's keys down, and only a key the line's own hosts would use.
+    fn ssh_words(
+        &self,
+        (cfg, session, command): (&crate::ssh::SshCfg, &str, &str),
+        ready: &Result<crate::ssh::Ready, String>,
+        output: &str,
+    ) -> Option<&'static str> {
+        let r = match ready {
+            Err(_) => return Some(crate::ssh::NO_AGENT),
+            Ok(r) => r,
+        };
+        let low = output.to_lowercase();
+        let denied = low.contains("permission denied (publickey");
+        let (locked, waiting) = if denied {
+            crate::ssh::held_back(cfg, &crate::ssh::destinations(command))
+        } else {
+            (vec![], vec![])
+        };
+        if !locked.is_empty() {
+            let asked = self.secrets.as_ref().is_some_and(|s| {
+                for k in &locked {
+                    let _ = crate::pending::request_ssh_unlock(
+                        &s.state,
+                        (&s.run, session),
+                        k,
+                        r.start_ms,
+                    );
+                }
+                // Said only while each box waits: one answered already is not asked again.
+                let items = crate::pending::list(&s.state);
+                locked.iter().all(|k| {
+                    items.iter().any(|p| {
+                        p.tool == crate::ssh::UNLOCK_TOOL
+                            && p.state == crate::pending::State::Waiting
+                            && p.args["key"] == *k.to_string_lossy()
+                            && p.args["start"] == r.start_ms
+                    })
+                })
+            });
+            return Some(if asked {
+                crate::ssh::LOCKED_ASKED
+            } else {
+                crate::ssh::LOCKED_RELOAD
+            });
+        }
+        if !waiting.is_empty() {
+            return Some(crate::ssh::WAITS_RESTART);
+        }
+        (denied || low.contains("host key verification failed")).then_some(crate::ssh::NOT_ACCEPTED)
     }
 }
 
@@ -184,11 +309,18 @@ pub(crate) fn real(p: &Path) -> Option<PathBuf> {
 impl Host {
     pub(crate) fn new(mut cfg: HostCfg, scratch: &Path, exec: bool) -> (Self, Result<(), String>) {
         ensure_agents(&cfg.home);
+        // Clio's ssh agent's folder is Clio's (its own socket hands out keys): masked in every
+        // jail, wherever it is, and only its filter socket shown, to a line it serves.
+        cfg.control.extend(cfg.ssh.as_ref().map(|s| s.dir.clone()));
         // Both spellings: a folder made later is still caught by the one given.
         let mut control = cfg.control.clone();
         control.extend(cfg.control.iter().filter_map(|c| c.canonicalize().ok()));
         control.dedup();
         cfg.rules = cfg.rules.with_control(&cfg.home, &control);
+        // With Clio's agent, the passwd home's `.ssh` (`SshCfg.home`) is the person's too.
+        if let Some(s) = &cfg.ssh {
+            cfg.rules = cfg.rules.with_ssh_dir(&s.home.join(".ssh"));
+        }
         cfg.control = control;
         let jail = if exec {
             cfg.launcher
@@ -198,12 +330,45 @@ impl Host {
             Err("the jail is switched off".to_owned())
         };
         let status = jail.as_ref().map(|_| ()).map_err(Clone::clone);
+        // Clio's agent reads the person's ssh config under this same launcher, Clio's folders
+        // hidden there; with no launcher it reads nothing (S-75). And `~/.ssh` exists (empty,
+        // 0700, made here on the person's side when it was missing), so every line's wall hides
+        // it: no command can make one for the next build to read.
+        if let Some(s) = &mut cfg.ssh {
+            let dot = s.home.join(".ssh");
+            if fs::symlink_metadata(&dot).is_err() {
+                let _ = fs::DirBuilder::new().mode(0o700).create(&dot);
+            }
+            // Where it really is, seen before any command runs (a refusal stands for every
+            // line, `ssh::check_home`); and no copy left by a build cut short.
+            let _ = crate::ssh::check_home(s);
+            crate::ssh::clear_left_copies(s);
+            s.jail = jail.as_ref().ok().cloned();
+            s.control.clone_from(&cfg.control);
+        }
         (
             Self {
                 cfg,
                 jail: jail.ok(),
             },
             status,
+        )
+    }
+
+    /// The rules, with each identity file Clio's ssh agent uses as the `~/.ssh` row (S-75).
+    pub(crate) fn rules(&self) -> std::borrow::Cow<'_, crate::ask::HostRules> {
+        let keys = self
+            .cfg
+            .ssh
+            .as_ref()
+            .map(crate::ssh::agent_keys)
+            .unwrap_or_default();
+        if keys.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.cfg.rules);
+        }
+        std::borrow::Cow::Owned(
+            keys.iter()
+                .fold(self.cfg.rules.clone(), |r, k| r.with_ssh_dir(k)),
         )
     }
 
@@ -691,12 +856,10 @@ impl ToolHost {
             let stop = || cancel() || self.stopping.load(std::sync::atomic::Ordering::SeqCst);
             let command = args.get("command").and_then(Value::as_str).unwrap_or("");
             let walls = self.job_walls(h, command, approved);
-            // Held while it runs: no background command of the session starts meanwhile.
-            let (stopped, _line) = if walls.opens_a_file {
-                let (s, l) = self.stop_for_walls(&req.session)?;
-                (s, Some(l))
+            let stopped = if walls.opens_a_file {
+                self.stop_for_walls(&req.session)?
             } else {
-                (String::new(), None)
+                String::new()
             };
             let job = HostJob {
                 command: format!("{}{command}", walls.prefix),
@@ -710,6 +873,8 @@ impl ToolHost {
                 sockets: self.unattended,
                 shows: [self.windows(), walls.read_only].concat(),
                 login: walls.login,
+                env: walls.env,
+                binds: walls.binds,
                 holds: walls.holds,
                 views: walls.views,
             };
@@ -720,13 +885,19 @@ impl ToolHost {
             // A failure a closed wall likely caused: one fixed line on what to do (S-75).
             if !out.success()
                 && let Some(o) = result.get_mut("output")
-                && crate::walls::needs_hint(command, walls.pure, o.as_str().unwrap_or(""))
             {
-                *o = Value::from(format!(
-                    "{}\n{}",
-                    o.as_str().unwrap_or(""),
-                    crate::walls::HINT
-                ));
+                let said = o.as_str().unwrap_or("");
+                let words = match (&walls.ssh, &h.cfg.ssh) {
+                    (Some(r), Some(cfg)) => self.ssh_words((cfg, &req.session, command), r, said),
+                    _ => None,
+                }
+                .or_else(|| {
+                    crate::walls::needs_hint(command, walls.pure, said)
+                        .then_some(crate::walls::HINT)
+                });
+                if let Some(w) = words {
+                    *o = Value::from(format!("{said}\n{w}"));
+                }
             }
             // A change at the top of a view (O-1): what the command may do instead.
             if !out.success()
@@ -747,13 +918,12 @@ impl ToolHost {
         }
         let real = real.ok_or("a file tool needs a path")?;
         // A walled file of the home, changed with the person's yes: as a line that opens it.
-        let (stopped, _line) = if matches!(tool, "fs_write" | "fs_mkdir")
+        let stopped = if matches!(tool, "fs_write" | "fs_mkdir")
             && crate::walls::names_a_file(&h.cfg.home, real)
         {
-            let (s, l) = self.stop_for_walls(&req.session)?;
-            (s, Some(l))
+            self.stop_for_walls(&req.session)?
         } else {
-            (String::new(), None)
+            String::new()
         };
         if matches!(tool, "fs_write" | "fs_mkdir") {
             let content = args.get("content").and_then(Value::as_str);
@@ -769,8 +939,15 @@ impl ToolHost {
             Value::from(rel.to_string_lossy().into_owned()),
         );
         if tool == "fs_glob" {
-            // Clio's folders, and the credential stores (S-75).
-            let (stores, _) = crate::walls::closed(&h.cfg.home, &[], &[]);
+            // Clio's folders, and the credential stores and the agent's keys (S-75).
+            let (mut stores, _) = crate::walls::closed(&h.cfg.home, &[], &[]);
+            stores.extend(
+                h.cfg
+                    .ssh
+                    .as_ref()
+                    .map(crate::ssh::agent_keys)
+                    .unwrap_or_default(),
+            );
             let skip: Vec<Value> = h
                 .cfg
                 .control
@@ -829,6 +1006,7 @@ mod tests {
             rules: HostRules::factory(),
             run: "r1".into(),
             launcher: Some(Launcher::Bwrap),
+            ssh: None,
         });
         let mut th = ToolHost::new(c).unwrap();
         th.host.as_mut().unwrap().jail = Some(jail.clone());
@@ -846,6 +1024,8 @@ mod tests {
             sockets: false,
             shows: walls.read_only,
             login: walls.login,
+            env: vec![],
+            binds: vec![],
             holds: walls.holds,
             views: walls.views,
         };
@@ -859,5 +1039,145 @@ mod tests {
             Some(d) => assert!(hidden(&d), "{a:?}"),
             None => assert!(!a.iter().any(|x| x.contains("ssh_config.d")), "{a:?}"),
         }
+    }
+
+    // S-75: without `HostCfg.ssh` (a review, a round, a subagent) a line that is nothing but ssh
+    // or git gets no variable, no stand-in and no agent started, and `~/.ssh` stays hidden.
+    #[test]
+    fn without_clios_agent_no_line_sees_the_ssh_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        fs::create_dir_all(home.join(".ssh")).unwrap();
+        let mut c = crate::Config::new(&home, &t.path().join("scratch"), &t.path().join("run"));
+        c.jail = crate::JailMode::Off;
+        c.host = Some(HostCfg {
+            home: home.clone(),
+            state: t.path().join("state"),
+            control: vec![t.path().join("data")],
+            rules: HostRules::factory(),
+            run: "r1".into(),
+            launcher: Some(Launcher::Bwrap),
+            ssh: None,
+        });
+        let th = ToolHost::new(c).unwrap();
+        let h = th.host.as_ref().unwrap();
+        let ssh_dir = home.join(".ssh").canonicalize().unwrap();
+        for line in ["ssh host uptime", "git push origin main", "cat x"] {
+            let walls = th.job_walls(h, line, false);
+            assert!(walls.env.is_empty(), "{line}");
+            assert!(walls.binds.is_empty(), "{line}");
+            assert!(walls.ssh.is_none(), "{line}");
+            // Hidden from every line, its own clients' too (S-75): only Clio's agent serves them.
+            assert!(walls.hidden.contains(&ssh_dir), "{line}");
+        }
+        assert_eq!(h.cfg.control, vec![t.path().join("data")]);
+    }
+
+    // S-75: with Clio's agent set up, every line's jail hides the person's `~/.ssh` (the home's
+    // and the passwd home's, where `ssh` looks); a line the agent cannot serve (here its folder's
+    // path is too long for a socket, so nothing starts) gets no socket and no stand-in, and its
+    // `~/.ssh` stays hidden: nothing falls back to the person's own.
+    #[test]
+    fn a_line_the_agent_cannot_serve_gets_no_socket_and_no_ssh_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        fs::create_dir_all(home.join(".ssh")).unwrap();
+        let dir = t.path().join("x".repeat(100)).join("ssh");
+        let mut c = crate::Config::new(&home, &t.path().join("scratch"), &t.path().join("run"));
+        c.jail = crate::JailMode::Off;
+        c.host = Some(HostCfg {
+            home: home.clone(),
+            state: t.path().join("state"),
+            control: vec![t.path().join("data")],
+            rules: HostRules::factory(),
+            run: "r1".into(),
+            launcher: Some(Launcher::Bwrap),
+            ssh: Some(crate::ssh::SshCfg {
+                dir: dir.clone(),
+                named: t.path().join("state/ssh-named"),
+                home: home.clone(),
+                own_keys: t.path().join("etc-ssh"),
+                serve: vec!["/nonexistent".into()],
+                jail: None,
+                control: vec![],
+                budget: crate::ssh::hosts::BUDGET,
+                test_lab_loopback_ports: vec![],
+                test_after_build: None,
+                test_in_build: None,
+            }),
+        });
+        // The clients from a folder of the system's to keep, searched first: not this machine's
+        // `PATH`, where a folder the user can write may come before them (then no line is a
+        // client's, and none would get Clio's agent).
+        let sys = t.path().join("sys");
+        fs::create_dir_all(&sys).unwrap();
+        for n in ["ssh", "git"] {
+            fs::write(sys.join(n), "").unwrap();
+            fs::set_permissions(sys.join(n), fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        fs::set_permissions(&sys, fs::Permissions::from_mode(0o555)).unwrap();
+        // Ours again when the test ends, to clean up.
+        struct Open(PathBuf);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        let _open = Open(sys.clone());
+        c.system_path.insert(0, sys);
+        let mut th = ToolHost::new(c).unwrap();
+        let ssh_dirs: Vec<PathBuf> = [Some(home.join(".ssh")), crate::ssh::jail_ssh_dir()]
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.canonicalize().ok())
+            .collect();
+        let h = th.host.as_ref().unwrap();
+        // The agent's folder is Clio's: masked in every jail.
+        assert!(h.cfg.control.contains(&dir), "{:?}", h.cfg.control);
+        for line in ["cat x", "ssh host uptime", "git push origin work"] {
+            let walls = th.job_walls(h, line, false);
+            assert!(walls.env.is_empty() && walls.binds.is_empty(), "{line}");
+            assert_eq!(walls.ssh.is_some(), line != "cat x", "{line}");
+            assert!(walls.ssh.as_ref().is_none_or(Result::is_err), "{line}");
+            for d in &ssh_dirs {
+                assert!(walls.hidden.contains(d), "{line}: {}", d.display());
+            }
+        }
+        assert!(!dir.join("broker.json").exists(), "something started");
+        // As bwrap is told: each `.ssh` an empty mask, nothing bound over it, no agent variable.
+        let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
+            eprintln!("SKIPPED (no bwrap here, its arguments were not checked)");
+            return;
+        };
+        th.host.as_mut().unwrap().jail = Some(jail.clone());
+        let h = th.host.as_ref().unwrap();
+        let walls = th.job_walls(h, "ssh host uptime", false);
+        let job = HostJob {
+            command: "true".into(),
+            cwd: home.clone(),
+            home: home.clone(),
+            network: false,
+            timeout: None,
+            max_output: 1024,
+            masks: [h.cfg.control.clone(), walls.hidden].concat(),
+            read_only: false,
+            sockets: false,
+            shows: walls.read_only,
+            login: walls.login,
+            env: walls.env,
+            binds: walls.binds,
+            holds: walls.holds,
+            views: walls.views,
+        };
+        let (_, a) = jail.args(&job).unwrap();
+        for d in &ssh_dirs {
+            let d = d.to_string_lossy();
+            assert!(
+                a.windows(2).any(|w| w[0] == "--tmpfs" && w[1] == d),
+                "{d}: {a:?}"
+            );
+            assert_eq!(a.iter().filter(|x| **x == d).count(), 2, "{d}: {a:?}");
+        }
+        assert!(!a.iter().any(|x| x == "SSH_AUTH_SOCK"), "{a:?}");
     }
 }

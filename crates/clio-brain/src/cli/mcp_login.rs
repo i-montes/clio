@@ -2976,6 +2976,7 @@ mod tests {
                 rules: HostRules::factory(),
                 run: "r1".into(),
                 launcher: Some(clio_node::Launcher::Bwrap),
+                ssh: None,
             });
             clio_toolhost::ToolHost::new(c).unwrap()
         };

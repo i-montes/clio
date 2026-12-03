@@ -871,6 +871,69 @@ fn host_lines(o: &mut Report, script: &Path) {
     }
 }
 
+/// Clio's ssh agent (S-75): whether it runs and each key's state, as its last list left them; keys
+/// it does not use for lack of a public half; an OpenSSH or an `ssh-agent` it cannot work with.
+/// Nothing of the person's ssh files is read here.
+fn ssh_lines(o: &mut Report, dirs: &Dirs) {
+    use clio_toolhost::ssh::{self, KeyState, agent};
+    if clio_node::find_in_trusted("ssh-agent").is_none() {
+        o.say(
+            Level::Warn,
+            "ssh-agent is not installed: commands get no ssh key".into(),
+            None,
+        );
+        return;
+    }
+    let Some(cfg) = super::ssh::cfg(dirs) else {
+        return;
+    };
+    let st = ssh::status(&cfg);
+    if let Some((major, minor)) = st.openssh.filter(|v| *v < agent::MIN_OPENSSH) {
+        o.say(
+            Level::Warn,
+            format!("OpenSSH {major}.{minor} is older than 8.9: Clio's ssh agent cannot limit keys to hosts, so commands get no key"),
+            None,
+        );
+    }
+    if st.running {
+        o.say(
+            Level::Pass,
+            format!(
+                "ssh agent: running, {} key(s) for {} host(s)",
+                st.keys.len(),
+                st.hosts
+            ),
+            None,
+        );
+        for (key, state, _) in &st.keys {
+            let name = key.file_name().unwrap_or_default().to_string_lossy();
+            let said = match state {
+                KeyState::Loaded => "loaded",
+                KeyState::Locked => "locked (asked at its first use)",
+                KeyState::Waiting => "new hosts wait for the next start",
+            };
+            o.say(Level::Pass, format!("ssh key {name}: {said}"), None);
+        }
+    } else {
+        o.say(
+            Level::Warn,
+            "ssh agent: not running".into(),
+            Some("It starts at the first ssh or git line of a host-mode chat; clio ssh reload starts it now.".into()),
+        );
+    }
+    if let Some(why) = &st.problem {
+        o.say(Level::Warn, format!("ssh agent: {why}"), None);
+    }
+    for k in &st.skipped {
+        let k = k.display();
+        o.say(
+            Level::Warn,
+            format!("ssh key {k} has no {k}.pub beside it: Clio's agent does not use it"),
+            Some(format!("ssh-keygen -y -f {k} > {k}.pub")),
+        );
+    }
+}
+
 /// Host mode's console: which launcher runs the commands, and whether it passes its self-test
 /// (in a fresh folder). Only when host mode is configured: the self-test runs commands, with
 /// `sudo` where there is passwordless `sudo`.
@@ -1079,6 +1142,8 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
             Some("Stop that process: Clio must not listen on a public address.".into()),
         );
     }
+    t.next(&o, Some("Clio's ssh agent"));
+    ssh_lines(&mut o, dirs);
     t.next(&o, Some("Node and Pi"));
     for (level, msg, hint) in super::pi::checks(dirs) {
         o.say(level, msg, hint);

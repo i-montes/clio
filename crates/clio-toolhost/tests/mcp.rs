@@ -257,6 +257,7 @@ fn env_with(node: PathBuf, edit: fn(&mut Config)) -> Env {
         rules: HostRules::factory(),
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
+        ssh: None,
     });
     edit(&mut c);
     Env {

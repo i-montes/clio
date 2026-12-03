@@ -122,6 +122,7 @@ fn env_with(judge: Judge, wired: bool, host: bool, exec: bool) -> Env {
                 .unwrap(),
             run: "r1".into(),
             launcher: Some(clio_node::Launcher::Bwrap),
+            ssh: None,
         });
     }
     let host = ToolHost::new(c).unwrap();

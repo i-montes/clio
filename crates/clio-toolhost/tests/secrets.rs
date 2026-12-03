@@ -307,6 +307,7 @@ fn a_secret_request_is_answered_once_and_never_run_as_an_action() {
         rules: clio_toolhost::ask::HostRules::factory(),
         run: "run1".into(),
         launcher: None,
+        ssh: None,
     });
     let host = ToolHost::new(cfg).unwrap();
     let err = host.approve(&id, now).unwrap_err();

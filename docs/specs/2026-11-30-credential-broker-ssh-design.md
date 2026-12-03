@@ -124,6 +124,73 @@ themselves and accepted it. Clio never adds to that file, and no jailed command 
   and every destination a line of Clio's has named before, kept in a file of Clio's own. A
   candidate can come from anywhere, the model included: only the person's own acceptance, in
   their own file, makes it a permitted host.
+- Clio's `ssh -G` on the person's config runs a `Match exec` in it, and a command can write a file
+  the config includes from outside `~/.ssh`. So every name's `ssh -G` runs in ONE jail per build
+  (the launcher's read-only job): no network, no write, `/run` and Clio's folders and every
+  credential row hidden; under bwrap no Unix socket either (a seccomp filter), while under the
+  systemd launcher a socket outside `/run` and `/tmp` can still be opened (that path was not run
+  where this was built). Its `~/.ssh` is a copy Clio makes, removed as soon as that jail has run,
+  by walking what really lies in `~/.ssh` and nothing else: no `Include` line and no judgement of
+  where a link leads adds anything to it. When `~/.ssh` is a link, the walk reads only the folder
+  Clio recorded for it (checked by device and inode on the opened folder, and again right before
+  the jail starts), the jail hides that folder as well as wherever the link leads by then, and a link that led elsewhere at any moment
+  of the build permits nothing for that line (nothing saved; the next line reads it again).
+  Each entry is opened beneath its folder without following a link (`openat2` with
+  `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, else `O_NOFOLLOW` one step at a time) and judged on
+  what was opened:
+  - a folder is made again and walked;
+  - a link is made again as a link with the same text, and Clio never opens or reads through it:
+    in the jail it resolves in the jail's own view, so a link into `~/.ssh` lands in the copy
+    (by its real path too, when `~/.ssh` is a link), and a link out reads what any command there
+    can already read; a dotfiles-linked `conf.d/work.conf` or config works;
+  - a plain file with one link and at most 1 MiB is copied from the bytes that were judged, and
+    only what reading the config needs: a `*.pub` that holds nothing but public keys,
+    `known_hosts{,2}`, or the config and a file it includes through files that ALL lie in
+    `~/.ssh` (each compared by device and inode with what the walk found, so a file outside, or
+    a config linked out, which a command may have written, names nothing copied); never one that
+    looks like a private key (a private-key header anywhere, a `.pub` beside it, ssh's default
+    names, a file the config names as an `IdentityFile`). This narrows what the walk found and
+    never adds to it; a token file, `authorized_keys` or notes kept in `~/.ssh` are not there;
+  - a FIFO, a socket or a device is left out, never opened.
+  The walk has bounds (folders 8 deep, 1000 entries in a folder, 4000 in all, 4 MiB of files):
+  past one, nothing is copied and nothing permitted, and the reason is said. `known_hosts{,2}`
+  count as the person's acceptance only as the walk found them: plain files in `~/.ssh` itself.
+  Clio still reads the config and the files it includes, for candidate names, the files and
+  `IdentityFile` names above and which files to watch for a change (the stamp); a mistake there
+  leaves a host or a file out or a change unnoticed, never a key in the copy. It follows an `Include` only
+  in the forms it reads exactly as ssh does (plain ASCII words split on spaces and tabs, `=`, a
+  `#` comment, `~/`, a path relative to `~/.ssh`, `*` and `?` in the last part). Each build
+  copies into a folder of its own, and a tool host's start removes left copies only when no
+  build runs; a build whose own copies go away under it permits nothing and is read again. No
+  jail, no list. The permitted keys come only from
+  `~/.ssh/known_hosts{,2}`, never from a `UserKnownHostsFile` the config names. Each file is read
+  as a plain file of at most 1 MiB (a FIFO, a device or a larger file is refused), and a build has
+  15 s: past them it permits nothing and takes every key out, and that stands (later lines fail at
+  once, the reason in `clio doctor`) until a file it read changes or the person runs `clio ssh
+  reload`. An included folder of more than 1000 entries permits nothing.
+  Costs: a person's `Match exec` that needs the network, a write or (under bwrap) a socket
+  evaluates as it does in that jail (usually false), so a block it guards is not applied when
+  Clio builds the list and its hosts may be left out; a config over 1 MiB, or one with a second
+  hard link, is not in the copy, so its hosts are left out; a known_hosts over 1 MiB, with a
+  second hard link, or that is a link (even within `~/.ssh`) is not the person's acceptance;
+  a `~/.ssh` past the walk's bounds permits nothing; a file of the person's in `~/.ssh` that looks
+  like a key is absent there even when the config includes it, and so is one the config reads
+  only through a form of `Include` Clio does not follow; a config outside `~/.ssh` (or linked
+  out of it), or any included file there, loses its includes of `~/.ssh` files when Clio builds
+  the list, so their hosts are left out; under bwrap a config that
+  includes the whole `/etc/ssh/ssh_config` is refused by ssh (root's file shows as nobody's) and
+  permits nothing; the hosts of an included file Clio does not read (an `Include` form it does
+  not follow) are candidates only once a line names them, and a change to that file alone is
+  not noticed until another file the build read changes or the person reloads; on a machine
+  where an honest build once took longer than 15 s, ssh through Clio stays off until a file
+  changes or the person reloads. The person's own `ssh` is unaffected.
+- With Clio's agent set up, `~/.ssh` is hidden from every command; Clio creates it empty (0700)
+  where it does not exist, so no command can create one for a build to read. Cost: a machine with
+  no `~/.ssh` gets an empty one. A `~/.ssh` that is a link to a folder works; Clio notes where it
+  leads when it first sees it, and a link that leads nowhere, to a file, or since then elsewhere
+  (a command can replace a link in the home) permits nothing until the person runs `clio ssh
+  reload`. That note lives in Clio's persistent state, so a link repointed before a restart is
+  refused after it too.
 - A host that is not in the list: the command fails as ssh fails for an unknown key, and the model
   is told in fixed words that the person accepts a new host by connecting to it once themselves.
 - **`~/.ssh` is the person's alone.** A command that names it is refused with fixed words (its

@@ -32,6 +32,8 @@
 //!
 //! Host mode: `--host-home H --host-state S --host-run ID [--host-control P]... [--host-rules
 //! FILE]` (the person's `host.json`). `--work` is then not needed: the tools work on `/`.
+//! `--host-ssh D`: Clio's ssh agent's folder (`<runtime>/ssh`); a line that is nothing but ssh or
+//! git reaches the person's hosts through it (its broker is this executable's `ssh serve D`).
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -69,6 +71,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     )
 }
 
+/// Clio's ssh agent is a session's (S-75): a review, a round and a subagent never get it.
+const SSH_NOT_HERE: &str = "--host-ssh is a session's, never a review's (--review), a round's (--unattended) or a subagent's (--child)";
+
 pub fn run_with(
     args: Vec<String>,
     memory: MemoryFactory<'_>,
@@ -79,7 +84,7 @@ pub fn run_with(
     let (mut rules, mut vault, mut jail) = (None, None, JailMode::Auto);
     let (mut memory_data, mut memory_model) = (None, Vec::new());
     let (mut host_home, mut host_state, mut host_run) = (None, None, None);
-    let (mut host_control, mut host_rules) = (Vec::new(), None);
+    let (mut host_control, mut host_rules, mut host_ssh) = (Vec::new(), None, None);
     let (mut secret_state, mut secret_run, mut vault_person) = (None, None, None);
     let mut review = false;
     let mut unattended = false;
@@ -118,6 +123,7 @@ pub fn run_with(
             "--host-state" => host_state = Some(PathBuf::from(value()?)),
             "--host-control" => host_control.push(PathBuf::from(value()?)),
             "--host-rules" => host_rules = Some(PathBuf::from(value()?)),
+            "--host-ssh" => host_ssh = Some(PathBuf::from(value()?)),
             "--host-run" => host_run = Some(value()?),
             "--secret-state" => secret_state = Some(PathBuf::from(value()?)),
             "--secret-run" => secret_run = Some(value()?),
@@ -132,6 +138,9 @@ pub fn run_with(
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    if host_ssh.is_some() && (review || unattended || child.is_some()) {
+        return Err(SSH_NOT_HERE.into());
+    }
     let need = |v: Option<PathBuf>, n: &str| v.ok_or_else(|| format!("{n} is required"));
     let dir = need(dir, "--socket-dir")?;
     let host = match host_home {
@@ -142,18 +151,37 @@ pub fn run_with(
                     std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
                 rules = rules.with_file(&text)?;
             }
+            let state = need(host_state, "--host-state")?;
+            // `None` where `ssh` cannot say the passwd home: no line gets Clio's agent.
+            let ssh = match host_ssh {
+                Some(dir) => {
+                    let exe = std::env::current_exe().map_err(|e| format!("--host-ssh: {e}"))?;
+                    let cfg = crate::ssh::SshCfg::new(dir, &state, exe);
+                    if cfg.is_none() {
+                        eprintln!(
+                            "clio-toolhost: Clio's ssh agent is not available: ssh does not say the passwd home"
+                        );
+                        // Asked for: `~/.ssh` stays hidden from every line all the same.
+                        host_control.push(home.join(".ssh"));
+                    }
+                    cfg
+                }
+                None => None,
+            };
             Some(HostCfg {
                 home,
-                state: need(host_state, "--host-state")?,
+                state,
                 control: host_control,
                 rules,
                 run: host_run.ok_or("--host-run is required")?,
                 launcher: crate::subagent::launcher_for(review, unattended, child),
+                ssh,
             })
         }
         None if host_state.is_some()
             || host_run.is_some()
             || host_rules.is_some()
+            || host_ssh.is_some()
             || !host_control.is_empty() =>
         {
             return Err("the --host-* options need --host-home".into());
@@ -280,4 +308,39 @@ pub fn run_with(
     host.stop(std::time::Duration::from_secs(2));
     drop(server);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Clio's ssh agent is a host-mode setting: asked for without the host, nothing starts.
+    #[test]
+    fn host_ssh_needs_the_host() {
+        let args = ["--socket-dir", "/nowhere", "--host-ssh", "/nowhere/ssh"];
+        let e = run(args.iter().map(|s| (*s).to_owned()).collect()).unwrap_err();
+        assert_eq!(e, "the --host-* options need --host-home");
+    }
+
+    // S-75: a review, a round and a subagent never get Clio's ssh agent: a tool host asked for
+    // both does not start.
+    #[test]
+    fn host_ssh_is_never_a_reviews_a_rounds_or_a_subagents() {
+        for extra in [
+            &["--review"][..],
+            &["--unattended"],
+            &["--child", "read"],
+            &["--child", "write"],
+        ] {
+            let mut args: Vec<String> = ["--socket-dir", "/nowhere", "--host-home", "/nowhere"]
+                .iter()
+                .chain(["--host-ssh", "/nowhere/ssh"].iter())
+                .chain(extra)
+                .map(|s| (*s).to_owned())
+                .collect();
+            assert_eq!(run(args.clone()).unwrap_err(), SSH_NOT_HERE, "{extra:?}");
+            args.retain(|a| a != "--host-ssh" && a != "/nowhere/ssh");
+            assert_ne!(run(args).unwrap_err(), SSH_NOT_HERE, "{extra:?}");
+        }
+    }
 }

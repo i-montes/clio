@@ -217,6 +217,10 @@ impl Watch {
 /// The most processes a service's run may have at once.
 pub const SERVICE_TASKS: u32 = 256;
 
+/// The only variables a job may add (`HostJob::env`): `SSH_AUTH_SOCK`, for a line Clio's ssh
+/// agent serves. Never one of the launcher's own, never one that makes a shell run a file.
+pub const JOB_ENV_KEYS: [&str; 1] = ["SSH_AUTH_SOCK"];
+
 /// One command to run on the host.
 #[derive(Debug, Clone)]
 pub struct HostJob {
@@ -263,6 +267,15 @@ pub struct HostJob {
     /// `PATH` only, for a line that runs with a credential store open (S-75): no file an earlier
     /// command could write runs before it. A service's run never reads them.
     pub login: bool,
+    /// Variables besides the launcher's own, only those of `JOB_ENV_KEYS`. Never a secret. Any
+    /// other key, or a value with a new line or NUL: `Err`.
+    pub env: Vec<(String, String)>,
+    /// `(source, destination)`: `source` shown read-only at `destination`, after every mask and
+    /// shown path (Clio's stand-in for `~/.ssh`). Absolute; skipped when either does not exist: a
+    /// mount point is never created on the host. `Err` for a destination strictly inside a mask,
+    /// at a mask that is not a folder, or at or above a shown or writable path: the launchers
+    /// would differ there.
+    pub binds: Vec<(PathBuf, PathBuf)>,
 }
 
 /// A service's run (stage 3, S-69): `job` (its command, its files' folder as `cwd`, masks, the
@@ -637,6 +650,13 @@ impl HostJail {
         let all = masks.clone();
         masks.retain(|m| !all.iter().any(|o| o != m && Path::new(m).starts_with(o)));
         let shows = canon(&job.shows, "shown folder")?;
+        let mut binds = Vec::new();
+        for (s, d) in &job.binds {
+            let one = |p: &PathBuf| canon(std::slice::from_ref(p), "bound path");
+            if let ([s], [d]) = (&one(s)?[..], &one(d)?[..]) {
+                binds.push((s.clone(), d.clone()));
+            }
+        }
         // A service's writable paths: each must exist and be named as it is (no link in it).
         let mut writable = Vec::new();
         for w in svc.map_or(&[][..], |s| &s.writable[..]) {
@@ -650,6 +670,23 @@ impl HostJail {
                 ));
             }
             writable.push(c.to_string_lossy().into_owned());
+        }
+        // bwrap cannot mount inside a read-only mask; systemd keeps a masked file over a bind, and
+        // makes a window under a bind's destination in its source on the host.
+        for (_, d) in &binds {
+            let at = Path::new(d);
+            if masks
+                .iter()
+                .any(|m| (m != d && at.starts_with(m)) || (m == d && !at.is_dir()))
+                || shows
+                    .iter()
+                    .chain(&writable)
+                    .any(|w| Path::new(w).starts_with(at))
+            {
+                return Err(format!(
+                    "bound path {d} is inside a mask, a masked file, or holds a shown path"
+                ));
+            }
         }
         let inside = |w: &str| masks.iter().any(|m| Path::new(w).starts_with(m));
         // Where the root is writable: each folder that holds a mask or a shown path stays where
@@ -741,6 +778,15 @@ impl HostJail {
         .map(|(k, v)| (k.to_owned(), v))
         .to_vec();
         env.extend(svc.iter().flat_map(|s| s.env.iter().cloned()));
+        for (k, v) in &job.env {
+            if !JOB_ENV_KEYS.contains(&k.as_str()) {
+                return Err(format!("variable {k:?} is not one a job may set"));
+            }
+            if v.contains(['\n', '\0']) {
+                return Err(format!("variable {k:?} has a new line or NUL in its value"));
+            }
+            env.push((k.clone(), v.clone()));
+        }
         let mut shell = vec![
             self.bash.to_string_lossy().into_owned(),
             if svc.is_some() || !job.login {
@@ -879,8 +925,13 @@ impl HostJail {
                 for m in late.into_iter().filter(|m| !gone(m)) {
                     mask(&mut a, m);
                 }
-                // Last: the view's own entries are made. (A bind into a view made by another
-                // part of the launcher goes before this, its mount point an entry of the view.)
+                // Clio's stand-in for `~/.ssh`, over its mask: nothing bound after it covers it.
+                for (s, d) in binds {
+                    a.extend(["--ro-bind".into(), s, d]);
+                }
+                // Last: the views made read-only, once every mount point in them is made (a mask,
+                // a shown path or a bind above, each on an entry of the view). Not recursive: what
+                // is mounted in a view keeps its own mode.
                 for v in &views {
                     a.extend(["--remount-ro".into(), v.clone()]);
                 }
@@ -904,9 +955,10 @@ impl HostJail {
                     .chain(&writable)
                     .chain(&holds)
                     .chain(&views)
+                    .chain(binds.iter().flat_map(|(s, d)| [s, d]))
                     .find(|m| unsafe_path(m))
                 {
-                    return Err(format!("mask {m} cannot be passed to systemd safely"));
+                    return Err(format!("path {m} cannot be passed to systemd safely"));
                 }
                 a.extend([
                     "-n".into(),
@@ -1003,7 +1055,11 @@ impl HostJail {
                         a.extend(["-p".into(), format!("{key}=-{e}")]);
                     }
                 }
-                for m in masks.iter().filter(|m| !gone(m)) {
+                // A bind's destination is covered by its source alone: one mount on that path.
+                for m in masks
+                    .iter()
+                    .filter(|m| !gone(m) && !binds.iter().any(|(_, d)| d == *m))
+                {
                     // systemd orders the mounts by path: one inside a shown path comes after it.
                     let p = if Path::new(m).is_dir() {
                         format!("TemporaryFileSystem={m}:ro")
@@ -1024,6 +1080,9 @@ impl HostJail {
                     .filter(|w| !inside(w) && !under_view(w) && !views.contains(w))
                 {
                     a.extend(["-p".into(), format!("ReadOnlyPaths={w}")]);
+                }
+                for (s, d) in &binds {
+                    a.extend(["-p".into(), format!("BindReadOnlyPaths={s}:{d}")]);
                 }
                 for (k, v) in env {
                     a.extend(["-E".into(), format!("{k}={v}")]);
@@ -1254,6 +1313,8 @@ impl HostJail {
                 read_only: false,
                 sockets: false,
                 login: true,
+                env: vec![],
+                binds: vec![],
                 holds: vec![],
                 views: vec![],
             })?;

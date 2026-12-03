@@ -193,6 +193,7 @@ pub fn bypass_judges(p: &Pending) -> bool {
                 && !crate::ask::signs_in_reason(p.reason.as_deref())
                 && !crate::ask::own_reason(p.reason.as_deref())
                 && p.reason.as_deref() != Some(crate::ask::BODY_LINE)
+                && p.reason.as_deref() != Some(crate::ask::SSH_DIR)
         }
         _ => false,
     }
@@ -254,9 +255,13 @@ pub const UNCLEAN_KEPT: &str = "the judge did not read it clean";
 /// anywhere else).
 pub const OUTSIDE_LIST_KEPT: &str = "a server outside Clio's verified list is the person's to add";
 
+/// … a file tool's act on a file in `~/.ssh` (`ask::SSH_DIR`).
+pub const SSH_KEPT: &str =
+    "it needs you by nature: ~/.ssh is yours alone, never a window's or the judge's";
+
 /// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
 /// line names each one.
-pub const KEPT_REASONS: [&str; 12] = [
+pub const KEPT_REASONS: [&str; 13] = [
     UNJUDGED_KEPT,
     SUSPECT_KEPT,
     ROUND_KEPT,
@@ -269,6 +274,7 @@ pub const KEPT_REASONS: [&str; 12] = [
     UNCLEAN_KEPT,
     NOT_JUDGED_NOW,
     OUTSIDE_LIST_KEPT,
+    SSH_KEPT,
 ];
 
 /// Why bypass leaves `p` (of conversation `c`) to the person, in plain words; `None`: it answers
@@ -295,6 +301,7 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
         Class::Control if crate::ask::signs_in_reason(reason) => Some(SIGN_IN_KEPT),
         Class::Control if crate::ask::own_reason(reason) => Some(OWN_KEPT),
         Class::Control if reason == Some(crate::ask::BODY_LINE) => Some(BODY_KEPT),
+        Class::Control if reason == Some(crate::ask::SSH_DIR) => Some(SSH_KEPT),
         // A skill from outside the model proposed holds the judge's verdict on every file: clean,
         // bypass adds it. What the shared folder's look found nobody asked for (S-74).
         Class::Skill if p.tool == crate::skill_add::TOOL => {
@@ -814,6 +821,7 @@ mod tests {
                 Some(crate::ask::SIGNS_IN),
                 Some(crate::ask::OWN_COMMAND),
                 Some(crate::ask::BODY_LINE),
+                Some(crate::ask::SSH_DIR),
                 Some("another reason"),
             ] {
                 for (tool, run, judge) in [
@@ -849,6 +857,22 @@ mod tests {
             class = next_class(c);
         }
         assert_eq!(seen.len(), KEPT_REASONS.len(), "{seen:?}");
+    }
+
+    // S-75 S-72: a file tool's item in `~/.ssh` is the person's alone: bypass keeps it, for that
+    // reason, and never has the judge answer it in their place.
+    #[test]
+    fn bypass_leaves_a_file_in_ssh_to_the_person() {
+        let mut p = crate::pending::tests_item("s");
+        p.class = Class::Control;
+        p.tool = "fs_write".into();
+        p.reason = Some(crate::ask::SSH_DIR.into());
+        assert!(!bypass_judges(&p));
+        assert!(!bypass_answers(&p));
+        assert_eq!(bypass_keeps(&p, Conversation::default()), Some(SSH_KEPT));
+        assert!(KEPT_REASONS.contains(&SSH_KEPT));
+        p.reason = None;
+        assert!(bypass_judges(&p));
     }
 
     // S-72: bypass adds an MCP server only when the proposal is an entry of Clio's catalog; a

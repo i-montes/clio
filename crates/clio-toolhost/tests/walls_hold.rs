@@ -12,7 +12,10 @@
 use std::path::{Path, PathBuf};
 
 use clio_toolhost::ask::HostRules;
-use clio_toolhost::{Config, HostCfg, JailMode, Request, Response, ToolHost};
+use clio_toolhost::{
+    Config, Found, HostCfg, JailMode, Judging, MemoryItem, MemoryPort, ProposalDraft, Proposed,
+    Request, Response, ToolHost,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -88,6 +91,32 @@ fn link_system_clients(sys: &Path) {
 }
 
 fn host(w: &World) -> Option<ToolHost> {
+    host_with(w, |_| {})
+}
+
+/// A judge that reads every text clean: under bypass, a command that names a walled file runs
+/// with it opened, as the person's yes would.
+struct Clean;
+
+impl MemoryPort for Clean {
+    fn propose(&self, _: &ProposalDraft, _: &str, _: &Judging) -> Result<Proposed, String> {
+        Err("no".into())
+    }
+    fn search(&self, _: &str, _: usize) -> Result<Found, String> {
+        Err("no".into())
+    }
+    fn get(&self, _: i64) -> Result<MemoryItem, String> {
+        Err("no".into())
+    }
+    fn judge_on(&self) -> bool {
+        true
+    }
+    fn judge_text(&self, _: &str, _: &str) -> clio_toolhost::TextVerdict {
+        clio_toolhost::TextVerdict::Clean
+    }
+}
+
+fn host_with(w: &World, tweak: impl FnOnce(&mut Config)) -> Option<ToolHost> {
     let data = w.home.join(".local/share/clio");
     let mut c = Config::new(
         &w.home,
@@ -102,12 +131,14 @@ fn host(w: &World) -> Option<ToolHost> {
         rules: HostRules::factory(),
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
+        ssh: None,
     });
     // The system's clients' folder, the system's to keep: searched first, it is never ours to
     // write (a client found after a folder of ours would not count).
     std::fs::create_dir_all(w.sys()).unwrap();
     link_system_clients(&w.sys());
     c.system_path.insert(0, w.sys());
+    tweak(&mut c);
     let h = ToolHost::new(c).unwrap();
     match h.exec_available() {
         Ok(()) => Some(h),
@@ -329,7 +360,10 @@ fn while_a_job_runs(
         "echo ready\nwhile [ ! -e ~/w/go ]; do sleep 0.05; done\ncat ~/.git-credentials\n\
          echo '[alias] x = PLANTED' >> ~/.gitconfig\necho finished\n",
     );
-    let Some(h) = host(&w) else { return vec![] };
+    // The judge, which acts only under bypass, reads everything clean.
+    let Some(h) = host_with(&w, |c| c.memory = Some(std::sync::Arc::new(Clean))) else {
+        return vec![];
+    };
     let id = background(&h, "bash w/wait.sh");
     let (out, ready) = read_until(&h, &id, 60, &|o, _| o.contains("ready"));
     assert!(ready, "the job did not start: {out}");
@@ -586,21 +620,26 @@ fn the_top_of_the_home_keeps_its_entries_and_its_files_change_in_place() {
     );
 }
 
-// S-75 S-76 (O-1): a line that is nothing but its client gets the views too: `git config
-// --global` (git saves the config by rename at the top of the home) fails and says what to do,
-// and the file is as it was.
+// S-75 S-76 (O-1): a line that is nothing but its client gets the views too: `git clone` into the
+// top of the home fails and says what to do, and nothing is made there.
 #[test]
 fn a_client_line_gets_the_views_too() {
     let w = world();
-    put(&w.home.join(".gitconfig"), "[user]\n\tname = person\n");
+    let src = w.home.join("w/src.git");
+    std::fs::create_dir_all(&src).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
     let Some(h) = host(&w) else { return };
-    let r = exec(&h, "git config --global user.name someone");
+    let r = exec(&h, "git clone -q w/src.git copy");
     assert!(
         r.data["exit_code"] != 0 && r.content.contains(clio_toolhost::walls::VIEW_HINT),
         "{r:?}"
     );
-    let config = std::fs::read_to_string(w.home.join(".gitconfig")).unwrap();
-    assert_eq!(config, "[user]\n\tname = person\n");
+    assert!(!w.home.join("copy").exists());
 }
 
 // S-75 S-76 (O-1): an agent's client a command put where the person's shell finds it (`~/bin`
@@ -667,41 +706,76 @@ fn a_planted_agent_client_runs_as_any_command() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-// S-75 S-76 (O-1): the session's own line that opens the git config (git replaces it): the
+/// The person's yes to `command`, which waits because it names a walled file: what it printed,
+/// or why it did not run.
+fn approved(w: &World, h: &ToolHost, command: &str) -> Result<String, String> {
+    let r = h.handle(Request {
+        id: "i2".into(),
+        tool: "exec".into(),
+        args: json!({ "command": command }),
+        session: "s".into(),
+        call_id: "c2".into(),
+        tainted: false,
+    });
+    let state = w.home.join(".local/share/clio/host");
+    let item = clio_toolhost::pending::list(&state)
+        .into_iter()
+        .find(|p| p.args["command"] == command)
+        .ok_or_else(|| format!("{command} was not set aside: {r:?}"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    match h
+        .approve(&item.id, i64::try_from(now).unwrap())
+        .map(|p| p.state)
+    {
+        Ok(clio_toolhost::pending::State::Done { output_tail, .. }) => Ok(output_tail),
+        other => Err(format!("{command} did not run: {other:?}")),
+    }
+}
+
+// S-75 S-76 (O-1): the session's own line that opens a walled file of the home (only the
+// person's yes to a command that names it does: no store opens for a line's shape): the
 // session's background jobs stop before it runs, and the line's answer says so.
 #[test]
 fn a_line_that_opens_a_walled_file_stops_the_sessions_jobs_first() {
-    let found = while_a_job_runs(true, &|_, h| {
-        let r = exec(h, "git config --global user.name someone");
-        if r.ok && r.content.contains("were stopped first") {
-            vec![]
-        } else {
-            vec![format!(
-                "the line's answer does not say the jobs stopped: {r:?}"
-            )]
-        }
-    });
+    let found = while_a_job_runs(
+        true,
+        &|w, h| match approved(w, h, "echo '# mine' >> ~/.gitconfig") {
+            Ok(out) if out.contains("were stopped first") => vec![],
+            other => vec![format!(
+                "the line's answer does not say the jobs stopped: {other:?}"
+            )],
+        },
+    );
     assert!(found.is_empty(), "{found:#?}");
-    // A line that only reads it: nothing is replaced, so only the stop before it can end the job,
-    // and it has ended by the time the line answers.
-    let found = while_a_job_runs(true, &|_, h| {
-        exec(h, "git config --global --get user.name");
+    // A line that only reads one: nothing is replaced, so only the stop before it can end the
+    // job, and it has ended by the time the line answers.
+    let found = while_a_job_runs(true, &|w, h| {
+        let out = approved(w, h, "cat ~/.git-credentials");
         if read_until(h, "j1", 0, &|_, running| !running).1 {
             vec![]
         } else {
-            vec!["the job still ran when the line answered".into()]
+            vec![format!("the job still ran when the line answered: {out:?}")]
         }
     });
     assert!(found.is_empty(), "{found:#?}");
-    // The same line in the background: the jobs before it stop before it starts.
-    let found = while_a_job_runs(true, &|_, h| {
-        let id = background(h, "git config --global --get user.name");
-        if read_until(h, "j1", 0, &|_, running| !running).1 {
-            read_until(h, &id, 60, &|_, running| !running);
-            vec![]
-        } else {
-            vec!["the job still ran when the line started".into()]
+    // The same line in the background, bypass's yes in the person's place: a background line
+    // never opens a wall (only the person's yes, in the foreground, does), so it reads nothing
+    // and the jobs before it run on.
+    let found = while_a_job_runs(false, &|w, h| {
+        clio_toolhost::grant::bypass_on(&w.home.join(".local/share/clio/host")).unwrap();
+        let id = background(h, "cat ~/.git-credentials");
+        let (out, ended) = read_until(h, &id, 60, &|_, running| !running);
+        let mut v = vec![];
+        if !ended || out.contains("DECOY") {
+            v.push(format!("the background line read the store: {out}"));
         }
+        if read_until(h, "j1", 0, &|_, running| !running).1 {
+            v.push("the job before it was stopped".into());
+        }
+        v
     });
     assert!(found.is_empty(), "{found:#?}");
 }
@@ -741,64 +815,4 @@ fn an_approved_change_of_a_walled_file_stops_the_sessions_jobs_first() {
         }
     });
     assert!(found.is_empty(), "{found:#?}");
-}
-
-/// A home where `git` (a client, as the system installed it) says it started and waits for
-/// `~/w/go`.
-fn waiting_git(w: &World) {
-    use std::os::unix::fs::PermissionsExt;
-    let sys = w.sys();
-    // Ours again to write while the client is put there, if a host made it the system's.
-    let _ = std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755));
-    // Never through a link to the system's own program (`link_system_clients`).
-    let _ = std::fs::remove_file(sys.join("git"));
-    put(
-        &sys.join("git"),
-        "#!/bin/sh\ntouch \"$HOME/w/started\"\nwhile [ ! -e \"$HOME/w/go\" ]; do sleep 0.05; done\n",
-    );
-    std::fs::set_permissions(sys.join("git"), std::fs::Permissions::from_mode(0o555)).unwrap();
-    std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o555)).unwrap();
-    std::fs::create_dir_all(w.home.join("w")).unwrap();
-}
-
-/// Waits (generously) for `~/w/started`.
-fn started(w: &World) -> bool {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !w.home.join("w/started").exists() {
-        if std::time::Instant::now() > end {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    true
-}
-
-// S-75 S-76: while a line that can change a walled file runs in the background, no other
-// background command of its session starts: one asked for meanwhile is refused, not left to run
-// beside it. (In the foreground nothing else of the tool host runs until the line ends.)
-#[test]
-fn no_background_job_starts_beside_a_line_that_can_change_a_walled_file() {
-    let w = world();
-    waiting_git(&w);
-    let Some(h) = host(&w) else { return };
-    let line = background(&h, "git config --global --get user.name");
-    let up = started(&w);
-    let r = h.handle(Request {
-        id: "i3".into(),
-        tool: "exec".into(),
-        args: json!({ "command": "bash -c 'echo beside'", "background": true }),
-        session: "s".into(),
-        call_id: "c3".into(),
-        tainted: false,
-    });
-    std::fs::write(w.home.join("w/go"), "").unwrap();
-    let (out, ended) = read_until(&h, &line, 60, &|_, running| !running);
-    assert!(up && ended, "the line did not start or end: {out}");
-    assert!(
-        !r.ok && r.content.contains("runs in this session now"),
-        "{r:?}"
-    );
-    // Once it has ended, they start again.
-    let id = background(&h, "bash -c 'echo after'");
-    assert!(read_until(&h, &id, 60, &|o, _| o.contains("after")).1);
 }

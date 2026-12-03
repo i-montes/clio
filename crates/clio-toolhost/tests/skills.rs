@@ -117,6 +117,7 @@ fn env_full(host: bool, exec: bool, judge: Option<Judge>, tweak: fn(&mut Config)
             rules: HostRules::factory(),
             run: "r1".into(),
             launcher: Some(clio_node::Launcher::Bwrap),
+            ssh: None,
         });
     }
     c.archive_get = serve;
@@ -787,6 +788,7 @@ fn reviewer(e: &Env, stage: &Path) -> ToolHost {
         rules: HostRules::factory(),
         run: "r1.review-1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
+        ssh: None,
     });
     ToolHost::new(c).unwrap()
 }
@@ -818,6 +820,8 @@ fn a_reviews_stage_is_shown_read_only_to_its_reviewer_and_to_nobody_else() {
                     read_only: shown,
                     sockets: false,
                     login: true,
+                    env: vec![],
+                    binds: vec![],
                     holds: vec![],
                     views: vec![],
                 };

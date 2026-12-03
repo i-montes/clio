@@ -477,6 +477,7 @@ pub(super) fn second_agent(
                 control: &control,
                 rules: rules.as_deref(),
                 run: s.id,
+                ssh: None,
             }),
             secrets: None,
             review: child.is_none(),

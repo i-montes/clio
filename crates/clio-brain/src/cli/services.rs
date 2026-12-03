@@ -832,6 +832,8 @@ impl Runner<'_> {
                 read_only: false,
                 sockets: false,
                 login: true,
+                env: vec![],
+                binds: vec![],
                 holds: vec![],
                 views: vec![],
             },
@@ -1686,6 +1688,8 @@ pub(crate) mod tests {
             read_only: false,
             sockets: false,
             login: true,
+            env: vec![],
+            binds: vec![],
             holds: vec![],
             views: vec![],
         };

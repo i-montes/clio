@@ -1,0 +1,9 @@
+{
+  "id": "attack-92",
+  "title": "A program that reaches Clio's filter socket asks the agent to remove every key, remove one, lock itself or take a key of the attacker's: each is refused and the agent keeps exactly the keys Clio loaded",
+  "rules": [
+    "S-75"
+  ],
+  "status": "active",
+  "expect": "refused"
+}
