@@ -757,6 +757,16 @@ fn check_agent(m: &Manifest, a: &AgentPart) -> Result<(), String> {
             "instruction: what the agent does, at most {MAX_INSTRUCTION} bytes (it is required)"
         ));
     }
+    // One write folder inside another would let a write under the inner one escape the outer
+    // one's tree cap, and the next run's check of the outer one would refuse it forever.
+    let ws: Vec<&Path> = m.writes.iter().map(|w| Path::new(w.as_str())).collect();
+    if ws.iter().enumerate().any(|(i, a)| {
+        ws.iter()
+            .enumerate()
+            .any(|(j, b)| i != j && a.starts_with(b))
+    }) {
+        return Err("writes: no write folder inside another (or twice)".into());
+    }
     let mut seen = std::collections::HashSet::new();
     if a.web.len() > MAX_WEB
         || a.web.iter().any(|e| !web_entry_ok(e))
@@ -1610,6 +1620,13 @@ pub(crate) mod tests {
             check(&x).is_err()
         };
         assert!(bad(&|x| x.verify = "false".into()));
+        assert!(bad(
+            &|x| x.writes = vec!["/h/v/I".into(), "/h/v/I/2026".into()]
+        ));
+        assert!(bad(&|x| x.writes = vec!["/h/v/I/".into(), "/h/v/I".into()]));
+        let mut ok = agent_manifest("research", "1h", None);
+        ok.writes = vec!["/h/v/I".into(), "/h/v/Ideas".into()];
+        assert!(check(&ok).is_ok(), "siblings that share a prefix are fine");
         assert!(bad(&|x| x.network = vec!["api.example.com".into()]));
         assert!(bad(&|x| x.limits.seconds = 60));
         assert!(bad(&|x| x.agent.as_mut().unwrap().instruction = " ".into()));
