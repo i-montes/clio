@@ -161,9 +161,18 @@ pub trait Session: Send + Sync {
     /// when they skipped it.
     fn ui_respond(&self, _id: &str, _value: Option<&str>) {}
     fn refresh(&self) -> Result<Refresh, PiError>;
-    /// Before closing a session the person worked in: asks the model, under a short cap, to save
-    /// the session's summary. Nothing when it does not apply. Runs once.
-    fn summarize(&self) {}
+    /// Whether a session the person worked in is due its summary when it closes: the chat hands
+    /// that turn to a `clio close-session` of its own and gives the terminal back at once.
+    fn wants_summary(&self) -> bool {
+        false
+    }
+    /// The closing turn: asks the model, under a short cap, to save the session's summary. The
+    /// chat that closed the conversation decided it was due (`wants_summary`). Runs once.
+    fn summarize_anyway(&self) {}
+    /// The session's file, as `SessionSource::open` takes it (`Target::Existing`).
+    fn reference(&self) -> Option<String> {
+        None
+    }
     /// Host mode: what this session set aside for the person since the last call, each once.
     fn new_pending(&self) -> Vec<clio_toolhost::pending::Pending> {
         Vec::new()
