@@ -377,6 +377,12 @@ pub enum Bg {
     /// Acts on what Clio created, done when a turn ended (free, or under the permission window):
     /// their notes; once the chat is idle, a turn tells the model what came of them.
     Acted(Vec<String>),
+    /// An agent service's trial this chat (`session`) started ended (S-78): what it did, then
+    /// its keep box comes with the approvals' check.
+    Trial {
+        session: String,
+        notes: Vec<String>,
+    },
     /// A review of `session` started (`auto`: the judge asked for it, `why` its reason).
     ReviewStarted {
         session: String,
@@ -1738,6 +1744,15 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 .items
                 .extend(notes.into_iter().map(super::chat::Item::Note));
             app.chat.approvals.acted = true;
+            vec![]
+        }
+        Bg::Trial { session, notes } => {
+            if session == app.chat.session_id {
+                app.chat
+                    .items
+                    .extend(notes.into_iter().map(super::chat::Item::Note));
+                app.chat.approvals.check = true;
+            }
             vec![]
         }
         Bg::SkillNews(drafts, notes) => {

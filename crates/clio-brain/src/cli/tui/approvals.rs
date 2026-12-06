@@ -270,7 +270,13 @@ pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Opt
         let manage = block
             .as_ref()
             .is_some_and(|b| b.action == super::ask::MANAGE);
+        // An agent service (S-78): only the person's own yes, whatever is on.
+        let agent = block
+            .as_ref()
+            .and_then(|b| b.skill.as_ref())
+            .is_some_and(|s| s.agent.is_some());
         let note = match app.chat.approvals.keeps.get(&id) {
+            _ if agent => " · this one always asks you".to_owned(),
             Some(why) if bypass => format!(" · bypass leaves it to you: {why}"),
             // Bypass would answer it, and did not: it was tried and failed, or turned on since.
             None if bypass => " · bypass did not do it, so it asks you".to_owned(),
@@ -1174,6 +1180,69 @@ mod tests {
             "yes, turn it on",
         ] {
             assert!(text.contains(s), "{s}: {text}");
+        }
+    }
+
+    // S-78: an agent service's first box says what it is told and all it may do, alone; it
+    // always asks the person, bypass on or not.
+    #[test]
+    fn an_agent_services_first_box_says_its_whole_scope_and_always_asks() {
+        use super::super::tests_gallery::conversation;
+        let m = crate::cli::agent_service::tests::agent("research");
+        let md = clio_toolhost::services::compose(&m);
+        let p = clio_toolhost::pending::Pending {
+            id: "s1a2b3c4".into(),
+            class: clio_toolhost::ask::Class::Service,
+            tool: "service_write".into(),
+            args: serde_json::json!({"name": m.name, "description": m.description,
+                "skill_md": md, "files": [], "update": false, "verdict": "trial"}),
+            hash: String::new(),
+            what: String::new(),
+            run: "r1".into(),
+            session: "sid".into(),
+            created_ms: 0,
+            seq: 0,
+            expires_ms: 1,
+            state: clio_toolhost::pending::State::Waiting,
+            reason: Some(crate::cli::agent_service::TRIAL_REASON.into()),
+            granted: None,
+        };
+        for bypass in [false, true] {
+            let mut a = conversation(true);
+            a.chat.approvals.bypass = bypass;
+            let what = format!(
+                "{} {}",
+                crate::cli::pending::label(&p),
+                crate::cli::pending::what(&p)
+            );
+            a.confirm = super::one_box(
+                &a,
+                vec![(
+                    p.id.clone(),
+                    what,
+                    super::super::ask::BlockAsk::new(&p, false),
+                )],
+            );
+            a.now_ms = 300_000;
+            a.last_key_ms = Some(0);
+            let (_, seen, _) = read_to_the_end(a, 120, 30, 302_000);
+            let seen = seen
+                .split_whitespace()
+                .filter(|w| *w != "│")
+                .collect::<Vec<_>>()
+                .join(" ");
+            for s in [
+                "Busca las noticias del día y escribe una nota.",
+                "/home/ana/Documents/Obsidian-data/Investigación",
+                "nothing else in your home",
+                "tavily.search",
+                "api.tavily.com",
+                "it acts alone within this scope, without asking you; what is outside is refused and reported",
+                "this one always asks you",
+                "yes, try it",
+            ] {
+                assert!(seen.contains(s), "bypass {bypass}: {s}: {seen}");
+            }
         }
     }
 

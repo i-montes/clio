@@ -250,12 +250,13 @@ fn skill_ended(app: &mut App, rv: &Reviewed, outcome: &SkillOutcome) {
             )));
         }
         SkillOutcome::Waits { id, ask, by } => {
-            let service = (**ask)
-                .as_ref()
-                .and_then(|b| b.skill.as_ref())
-                .is_some_and(|s| s.service.is_some());
+            let skill = (**ask).as_ref().and_then(|b| b.skill.as_ref());
+            let service = skill.is_some_and(|s| s.service.is_some());
             let kind = if service { "service" } else { "skill" };
             app.chat.items.push(Item::Note(match by {
+                _ if skill.is_some_and(|s| s.agent.is_some()) => format!(
+                    "an agent service waits for your yes ({id}): it is tried once before it is kept"
+                ),
                 Some(by) => format!("a {kind} is approved by your {by} ({id}) · review: {verdict}"),
                 None => format!("a {kind} waits for your approval ({id}) · review: {verdict}"),
             }));
@@ -367,6 +368,13 @@ pub fn ended(app: &mut App, session: &str, result: Result<Box<Reviewed>, String>
     // by itself in it, before the next check says so too.
     if rv.marked == Some(true) {
         app.chat.approvals.suspect = true;
+    }
+    // An agent service's draft has no reviewer (S-78): only what came of it.
+    if rv.model.is_empty()
+        && let Some(o) = &rv.skill
+    {
+        skill_ended(app, &rv, o);
+        return;
     }
     let r = &mut app.chat.review;
     let u = &mut r.usage;

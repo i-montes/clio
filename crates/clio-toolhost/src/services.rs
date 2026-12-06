@@ -1434,7 +1434,7 @@ pub fn status_one(root: &Path, r: &Value, now: i64, offset: i64) -> String {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn m() -> Manifest {
@@ -1456,7 +1456,7 @@ mod tests {
         }
     }
 
-    fn agent_manifest(name: &str, every: &str, at: Option<&str>) -> Manifest {
+    pub(crate) fn agent_manifest(name: &str, every: &str, at: Option<&str>) -> Manifest {
         Manifest {
             name: name.into(),
             description: "Researches the day's news and writes a note.".into(),

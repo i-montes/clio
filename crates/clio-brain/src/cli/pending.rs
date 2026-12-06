@@ -203,8 +203,12 @@ fn open_now(dirs: &Dirs, kind: grant::Kind) -> Option<grant::Window> {
 }
 
 /// What answers `p` by itself now (`grant::answering`: bypass, else the window), the judge on:
-/// found with the judge off, it closes and nothing does.
+/// found with the judge off, it closes and nothing does. Never an agent service (S-78): it acts
+/// alone on the person's files, so only their own yes answers it.
 pub fn answering(dirs: &Dirs, p: &Pending) -> Option<grant::Window> {
+    if pending::is_agent(p) {
+        return None;
+    }
     let w = grant::answering(&state(dirs), p)?;
     open_now(dirs, grant::Kind::of(&w))
 }
@@ -841,6 +845,11 @@ pub fn approve_as(dirs: &Dirs, id: &str, granted: Option<&str>) -> Res<Pending> 
     } else if pending::skill_of(&p).is_some() {
         // Registered here, by the person's own `clio`: never from the jail (S-68).
         pending::approve_skill(&state(dirs), id, at, |p| register_skill(dirs, p))?
+    } else if pending::is_agent(&p) && pending::trial_of(&p).is_none() {
+        // An agent service's first yes tries it (S-78): nothing is registered until the keep box.
+        pending::approve_service(&state(dirs), id, at, |p| {
+            super::agent_service::start_trial(dirs, p)
+        })?
     } else if pending::service_of(&p).is_some() {
         // Only here, by the person's own `clio` (S-69): never from the jail, never by a review.
         pending::approve_service(&state(dirs), id, at, |p| {
@@ -949,6 +958,10 @@ fn approve_cmd_with(
     }
     let question = if pending::mcp_of(&p).is_some() {
         Some("download this package, list its tools (no network, no secrets) and turn it on?")
+    } else if pending::is_agent(&p) && pending::trial_of(&p).is_none() {
+        Some(
+            "try this agent service once now, in the background, exactly as shown above? it writes for real; you then decide whether to keep it",
+        )
     } else if pending::service_of(&p).is_some() {
         Some("register this service exactly as shown above? it then runs on its schedule")
     } else if p.tool == clio_toolhost::skill_add::TOOL {
@@ -2371,6 +2384,40 @@ mod tests {
             .collect();
         callers.sort_unstable();
         assert_eq!(callers, ["cli/pending.rs", "cli/tui/mod.rs"], "{yes:?}");
+    }
+
+    // S-78: an agent service is the person's alone: neither a window nor bypass answers its
+    // first box or its keep box, where bypass answers a service with a command.
+    #[test]
+    fn an_agent_item_is_never_answered_by_a_window_or_bypass() {
+        use crate::cli::agent_service::tests::{agent_in, agent_item};
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        std::fs::create_dir_all(state(&d)).unwrap();
+        with_hours(&d, 4);
+        assert!(person_said_yes(&d, &["a1".into()], false).is_some());
+        let m = agent_in(&d);
+        let first = agent_item(&d, &m, json!({}));
+        let keep = agent_item(&d, &m, json!({"trial": "r", "verdict": "tried"}));
+        for p in [&first, &keep] {
+            assert!(answers_later(&d, p, false).is_none(), "the window");
+        }
+        bypass_on(&d, &Marks::default()).unwrap();
+        for p in [&first, &keep] {
+            assert!(answers_later(&d, p, false).is_none(), "bypass");
+        }
+        let c = crate::cli::services::tests::manifest("disk", "true");
+        let md = clio_toolhost::services::compose(&c);
+        let command = pending::set_aside_service(
+            &state(&d),
+            "r1",
+            "sid",
+            json!({"name": "disk", "description": c.description, "skill_md": md, "files": [],
+                "sha256": clio_toolhost::skills::digest(&md, &[]), "verdict": "passes"}),
+            "a service always waits for your approval",
+        )
+        .unwrap();
+        assert!(answers_later(&d, &command, false).is_some());
     }
 
     // S-36: a window that ended is summed up once: its record lists every act; claimed once; the

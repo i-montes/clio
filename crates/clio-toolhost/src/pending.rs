@@ -208,6 +208,22 @@ pub fn service_of(p: &Pending) -> Option<SkillOf<'_>> {
     made_of(p, Class::Service)
 }
 
+/// An agent service waiting (S-78): a service item whose manifest is an agent's. Only the
+/// person's own yes answers it, never a window's or bypass's.
+pub fn is_agent(p: &Pending) -> bool {
+    service_of(p).is_some_and(|(_, _, md, _)| {
+        serde_json::from_str::<crate::services::Manifest>(md)
+            .is_ok_and(|m| crate::services::is_agent(&m))
+    })
+}
+
+/// An agent service's trial (`args["trial"]`): the trial's run id (the keep box), or
+/// `unchanged` (only its schedule, limits or model changed: no trial); `None`: the first box,
+/// whose yes tries it.
+pub fn trial_of(p: &Pending) -> Option<&str> {
+    p.args.get("trial").and_then(Value::as_str)
+}
+
 /// An MCP server waiting to be installed (S-70): name, description, its `mcp.json` (kept as
 /// `skill_md`) and no files. npm's facts about it are `p.args["npm"]`.
 pub fn mcp_of(p: &Pending) -> Option<SkillOf<'_>> {
@@ -564,6 +580,12 @@ fn approve_made(
     {
         return Err(format!(
             "{id} is a skill from outside: only the person's own yes adds it, or bypass's once the judge read it clean"
+        ));
+    }
+    // An agent service acts alone on the person's files (S-78): only their own yes.
+    if granted.is_some() && is_agent(&p) {
+        return Err(format!(
+            "{id} is an agent service: only the person's own yes answers it, never a window or bypass"
         ));
     }
     if hash_of(&p.tool, &p.args) != p.hash {
@@ -1794,6 +1816,26 @@ mod tests {
         let listed: Vec<String> = list(t.path()).into_iter().map(|p| p.id).collect();
         assert_eq!(listed[0], "ffffffff");
         assert_eq!(listed[1..], ids[..]);
+    }
+
+    // S-78: an agent service waits for the person's own yes: a window's or bypass's is refused
+    // and leaves it waiting; the person's goes through.
+    #[test]
+    fn an_agent_service_is_never_approved_by_a_window_or_bypass() {
+        let t = tempfile::tempdir().unwrap();
+        let m = crate::services::tests::agent_manifest("research", "1d", Some("10:00"));
+        let md = crate::services::compose(&m);
+        let args = json!({"name": "research", "description": m.description, "skill_md": md,
+            "files": [], "sha256": crate::skills::digest(&md, &[]), "verdict": "trial"});
+        let p = set_aside_service(t.path(), "r", "s", args, "tried first").unwrap();
+        assert!(is_agent(&p) && trial_of(&p).is_none());
+        for g in ["w1", "bypass-1"] {
+            let e = approve_service(t.path(), &p.id, (now_ms(), Some(g)), |_| Ok("x".into()))
+                .unwrap_err();
+            assert!(e.contains("only the person's own yes"), "{e}");
+        }
+        let done = approve_service(t.path(), &p.id, (now_ms(), None), |_| Ok("tried".into()));
+        assert!(done.is_ok(), "{done:?}");
     }
 
     // A permission window never answers a secret request: the value is the person's to type.

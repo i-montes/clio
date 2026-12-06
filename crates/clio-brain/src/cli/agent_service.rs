@@ -11,12 +11,15 @@
 //! - **A judge flag or a judge that does not answer** ends it at once (`round::ender`), and the
 //!   run failed.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use clio_brain::control::{Budget, DayBudget, Stop};
 use clio_brain::pi::round::cap;
 use clio_brain::pi::rpc::{Cancel, RunSummary};
+use clio_toolhost::pending::Pending;
 use clio_toolhost::scope::{self, Refusal, Scope};
 use clio_toolhost::services::{AgentLimits, Manifest, Run};
 
@@ -208,11 +211,11 @@ fn some_of(v: &[String], max: usize) -> String {
     s
 }
 
-/// The notice of `run`: its report's first line (a failed run: why it failed), the files it
+/// The notice of `run`: its report's first line (a failed or waiting run: why), the files it
 /// wrote, what was refused, and the Obsidian warning.
 pub(crate) fn notice_of(name: &str, run: &Run, at_hhmm: &str, obsidian: Option<&str>) -> String {
-    let first = if run.outcome == "failed" {
-        format!("failed: {}", run.why)
+    let first = if run.outcome == "failed" || run.outcome == "waiting" {
+        format!("{}: {}", run.outcome, run.why)
     } else {
         run.report
             .lines()
@@ -262,15 +265,24 @@ pub(crate) fn obsidian_warning(writes: &[String]) -> Option<String> {
 
 /// Keeps the notice of `run` for the next chat.
 pub(crate) fn notice(root: &std::path::Path, name: &str, run: &Run, writes: &[String]) {
-    let n = super::services::Notice {
-        at_ms: now_ms(),
-        name: name.into(),
-        text: notice_of(
+    keep_notice(
+        root,
+        name,
+        notice_of(
             name,
             run,
             &round::hhmm(run.start_ms),
             obsidian_warning(writes).as_deref(),
         ),
+    );
+}
+
+/// Keeps `text`, about agent service `name`, for the next chat.
+fn keep_notice(root: &Path, name: &str, text: String) {
+    let n = super::services::Notice {
+        at_ms: now_ms(),
+        name: name.into(),
+        text,
         seen: false,
     };
     if let Err(e) = super::services::with_notices_in(root, NOTICES, |all| all.push(n)) {
@@ -283,6 +295,291 @@ pub fn take_notices(d: &Dirs) -> Vec<String> {
     super::services::take_from(&super::services::root(d), NOTICES, |n| {
         super::tui::sanitize::line(&format!("agent service {}", n.text))
     })
+}
+
+// ---- the trial: tried once, then kept --------------------------------------------------------
+
+/// `<services>/trials/<pending id>/`: the manifest a trial ran (`service.json`) and its run
+/// (`run.json`, written last: the chat that started it waits for it).
+pub const TRIALS: &str = "trials";
+/// Why an agent service's box waits, the first (to try it) and the second (to keep it).
+pub const TRIAL_REASON: &str =
+    "an agent service is tried once before it is kept; neither a window nor bypass answers it";
+/// What a trial run leaves.
+const TRIAL_RUN: &str = "run.json";
+/// How long a trial waits for another agent run to end: within its scope's five extra minutes,
+/// so that its own run still has all its time.
+const TRIAL_WAIT: Duration = Duration::from_secs(240);
+
+fn trial_dir(d: &Dirs, id: &str) -> PathBuf {
+    super::services::root(d).join(TRIALS).join(id)
+}
+
+/// `m` has the instruction, reads, writes and web tools of the registered version of its
+/// service: only its schedule, limits or model changed, and it is kept without a trial.
+pub(crate) fn unchanged(root: &Path, m: &Manifest) -> bool {
+    let Some(cur) = clio_toolhost::services::record(root, &m.name)
+        .and_then(|r| clio_toolhost::services::current_manifest(root, &r))
+    else {
+        return false;
+    };
+    let scope = |m: &Manifest| {
+        m.agent.as_ref().map(|a| {
+            (
+                a.instruction.clone(),
+                a.web.clone(),
+                m.reads.clone(),
+                m.writes.clone(),
+            )
+        })
+    };
+    scope(m).is_some() && scope(m) == scope(&cur)
+}
+
+/// When `m` runs, for the keep box: `daily at 10:00`, or `every 6h`.
+fn when_of(m: &Manifest) -> String {
+    match &m.schedule.at {
+        Some(at) if m.schedule.every == "1d" => format!("daily at {at}"),
+        Some(at) => format!("every {} at {at}", m.schedule.every),
+        None => format!("every {}", m.schedule.every),
+    }
+}
+
+/// The keep box's question.
+pub(crate) fn keep_question(m: &Manifest) -> String {
+    format!("keep «{}» on its schedule ({})?", m.name, when_of(m))
+}
+
+/// The person's first yes to agent service `p` (S-78): it is tried once now, in a scope of its own
+/// stopped past its time, and nothing is registered.
+pub fn start_trial(d: &Dirs, p: &Pending) -> Res<String> {
+    let jail = super::services::service_jail().ok();
+    start_trial_with(d, p, jail.as_ref().and_then(|j| j.scope()))
+}
+
+/// `start_trial`, with `systemd_run` the scopes' launcher (`None`: there is none).
+pub(crate) fn start_trial_with(d: &Dirs, p: &Pending, systemd_run: Option<&Path>) -> Res<String> {
+    let (m, _) = super::services::approved_manifest(d, p)?;
+    let Some(agent) = m.agent.as_ref() else {
+        return Err(format!("{} is not an agent service", p.id));
+    };
+    let sr =
+        systemd_run.ok_or_else(|| format!("{}: nothing was tried", super::services::NO_SCOPE))?;
+    // One level, never recursively: its folder goes in one that is there (`agent_write_refused`).
+    for w in &m.writes {
+        if std::fs::symlink_metadata(w).is_err() {
+            std::fs::create_dir(w).map_err(|e| io_err(Path::new(w), &e))?;
+        }
+    }
+    let dir = trial_dir(d, &p.id);
+    mkdir_private(&dir)?;
+    let _ = std::fs::remove_file(dir.join(TRIAL_RUN));
+    write_private(
+        &dir.join(clio_toolhost::services::MANIFEST),
+        clio_toolhost::services::compose(&m).as_bytes(),
+    )?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let props = [format!(
+        "RuntimeMaxSec={}",
+        agent.limits.seconds.saturating_add(300)
+    )];
+    if let Err(e) = super::services::start_detached(sr, &props, &exe, &["services", "trial", &p.id])
+    {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("its trial did not start: {e}"));
+    }
+    Ok(format!(
+        "trying «{}» now, in the background (up to {} min); you can keep talking",
+        m.name,
+        agent.limits.seconds.div_ceil(60)
+    ))
+}
+
+/// `clio services trial <id>`, started by `start_trial` in its scope: the run of the item the
+/// person said yes to try, held by the same locks as a scheduled run (waiting a while for another
+/// agent run to end); then its keep box (the same draft with the trial's id, report and files),
+/// its notice, and `run.json` last.
+pub fn trial_main(d: &Dirs, id: &str) -> Res<()> {
+    let st = super::pending::state(d);
+    let p = clio_toolhost::pending::list(&st)
+        .into_iter()
+        .find(|q| q.id == id)
+        .ok_or_else(|| format!("there is no item {id}"))?;
+    // Only one the person said yes to themselves (`start_trial`): never one still waiting.
+    let said_yes =
+        matches!(p.state, clio_toolhost::pending::State::Done { .. }) && p.granted.is_none();
+    if !said_yes
+        || !clio_toolhost::pending::is_agent(&p)
+        || clio_toolhost::pending::trial_of(&p).is_some()
+    {
+        return Err(format!(
+            "{id} is not an agent service the person said yes to try"
+        ));
+    }
+    let (m, _) = super::services::approved_manifest(d, &p)?;
+    let dir = trial_dir(d, id);
+    let kept = std::fs::read_to_string(dir.join(clio_toolhost::services::MANIFEST))
+        .map_err(|e| io_err(&dir, &e))?;
+    if kept != clio_toolhost::services::compose(&m) {
+        return Err(format!(
+            "{id}: its trial's manifest is not what was approved"
+        ));
+    }
+    let root = super::services::root(d);
+    let name = m.name.clone();
+    let start = now_ms();
+    let run = match trial_locks(&root, &name)? {
+        Some(_held) => run_once(d, &name, &m, "trial").unwrap_or_else(|why| Run {
+            start_ms: start,
+            outcome: "failed".into(),
+            why,
+            by: "trial".into(),
+            ..Run::default()
+        }),
+        None => Run {
+            start_ms: start,
+            outcome: "waiting".into(),
+            why: "another agent service ran all along: ask Clio to try it again".into(),
+            by: "trial".into(),
+            ..Run::default()
+        },
+    };
+    let mut args = p.args.clone();
+    args["trial"] = run.run.clone().unwrap_or_default().into();
+    args["verdict"] = "tried".into();
+    args["report"] = head(&run.report, PREVIOUS_REPORT).into();
+    // Not `files`: those are the draft's own, hashed with it.
+    args["wrote"] = run.files.clone().into();
+    args["refused"] = run.refused.clone().into();
+    let keep =
+        clio_toolhost::pending::set_aside_service(&st, &p.run, &p.session, args, TRIAL_REASON);
+    let next = match &keep {
+        Ok(k) => format!(
+            "{} it waits for your approval ({})",
+            keep_question(&m),
+            k.id
+        ),
+        Err(e) => format!("its keep box was not set aside: {e}"),
+    };
+    keep_notice(
+        &root,
+        &name,
+        format!(
+            "trial of {}; {next}",
+            notice_of(
+                &name,
+                &run,
+                &round::hhmm(run.start_ms),
+                obsidian_warning(&m.writes).as_deref()
+            )
+        ),
+    );
+    let out = dir.join(TRIAL_RUN);
+    let tmp = out.with_extension("json.tmp");
+    write_private(
+        &tmp,
+        &serde_json::to_vec_pretty(&run).map_err(|e| e.to_string())?,
+    )?;
+    std::fs::rename(&tmp, &out).map_err(|e| io_err(&out, &e))?;
+    keep.map(drop)
+}
+
+/// The service's lock and the agent lock, as a scheduled run takes them, asked for every few
+/// seconds up to `TRIAL_WAIT`: `None` when another run held one all along.
+fn trial_locks(root: &Path, name: &str) -> Res<Option<(std::fs::File, std::fs::File)>> {
+    let own = super::services::lock_file(root, &format!("{name}.lock"))?;
+    let agent = super::services::lock_file(root, super::services::AGENT_LOCK)?;
+    let until = Instant::now() + TRIAL_WAIT;
+    while !super::lock_soon(&own) {
+        if Instant::now() > until {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    while !super::lock_soon(&agent) {
+        if Instant::now() > until {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    Ok(Some((own, agent)))
+}
+
+/// The chat that started trial `id` waits for its `run.json` (every 2 s, as long as its scope
+/// may live), then `done` gets what to show: the result, then the keep box's question.
+pub(crate) fn watch_trial(d: Dirs, id: String, done: impl FnOnce(Vec<String>) + Send + 'static) {
+    std::thread::spawn(move || {
+        let dir = trial_dir(&d, &id);
+        let m: Option<Manifest> =
+            std::fs::read_to_string(dir.join(clio_toolhost::services::MANIFEST))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok());
+        let Some(m) = m else { return };
+        let secs = m.agent.as_ref().map_or(0, |a| a.limits.seconds);
+        let until = Instant::now() + Duration::from_secs(secs.saturating_add(360));
+        loop {
+            let run: Option<Run> = std::fs::read_to_string(dir.join(TRIAL_RUN))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok());
+            if let Some(run) = run {
+                return done(trial_lines(&d, &m, &run));
+            }
+            if Instant::now() > until {
+                return done(vec![format!(
+                    "the trial of «{}» left no result in time: `clio services logs` and `clio pending` say more",
+                    m.name
+                )]);
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
+/// What the chat shows of a trial: how it ended, its steps, time and cost; its report; each file
+/// it wrote; each refusal; then the keep box's question.
+fn trial_lines(d: &Dirs, m: &Manifest, run: &Run) -> Vec<String> {
+    use super::tui::sanitize;
+    let usage = run
+        .run
+        .as_ref()
+        .map(|r| super::usage::RunUsage::load(&d.runs.join(r)))
+        .unwrap_or_default();
+    let why = if run.why.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", run.why)
+    };
+    let mut out = vec![sanitize::line(&format!(
+        "trial of «{}»: {}{why} · {} steps · {} · {}",
+        m.name,
+        run.outcome,
+        usage.calls.len(),
+        super::usage::duration(run.ms / 1000),
+        super::usage::usd(usage.totals().2)
+    ))];
+    if !run.report.trim().is_empty() {
+        out.push(sanitize::multiline(&format!("its report:\n{}", run.report)));
+    }
+    if !run.files.is_empty() {
+        out.push(sanitize::multiline(&format!(
+            "it wrote:\n{}",
+            run.files.join("\n")
+        )));
+    }
+    if !run.refused.is_empty() {
+        out.push(sanitize::multiline(&format!(
+            "refused:\n{}",
+            run.refused.join("\n")
+        )));
+    }
+    out.push(sanitize::line(&format!(
+        "{} its box follows{}",
+        keep_question(m),
+        run.run.as_ref().map_or_else(String::new, |r| format!(
+            "; a no keeps its files (clio undo {r} takes them back)"
+        ))
+    )));
+    out
 }
 
 /// Runs agent service `name` (manifest `m`) once now, `by` the timer or the person. Every end
@@ -409,7 +706,7 @@ pub(crate) mod tests {
     use crate::cli::home::Config;
     use crate::cli::services::tests::{dirs_in, manifest};
 
-    fn agent(name: &str) -> Manifest {
+    pub(crate) fn agent(name: &str) -> Manifest {
         let mut m = manifest(name, "");
         m.verify = String::new();
         m.writes = vec!["/home/ana/Documents/Obsidian-data/Investigación".into()];
@@ -587,6 +884,253 @@ pub(crate) mod tests {
         // A file that does not read as a list may still load plugins: warned too.
         std::fs::write(&plugins, "[\"dataview\"").unwrap();
         assert!(obsidian_warning(&writes).is_some());
+    }
+
+    /// An agent service of `d` that writes `<home>/vault/Investigación` (its `vault` there).
+    pub(crate) fn agent_in(d: &Dirs) -> Manifest {
+        std::fs::create_dir_all(d.home.join("vault")).unwrap();
+        let mut m = agent("research");
+        m.limits = clio_toolhost::services::DEFAULT_LIMITS;
+        m.schedule.every = "1d".into();
+        m.schedule.at = Some("10:00".into());
+        m.writes = vec![d.home.join("vault/Investigación").display().to_string()];
+        m
+    }
+
+    /// `m` set aside as the chat does with an agent draft, with `extra` in its arguments.
+    pub(crate) fn agent_item(
+        d: &Dirs,
+        m: &Manifest,
+        extra: serde_json::Value,
+    ) -> clio_toolhost::pending::Pending {
+        let md = clio_toolhost::services::compose(m);
+        let mut args = serde_json::json!({"name": m.name, "description": m.description,
+            "skill_md": md, "files": [], "sha256": clio_toolhost::skills::digest(&md, &[]),
+            "draft": "s1", "update": false, "verdict": "trial"});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        clio_toolhost::pending::set_aside_service(
+            &crate::cli::pending::state(d),
+            "r1",
+            "sid",
+            args,
+            TRIAL_REASON,
+        )
+        .unwrap()
+    }
+
+    /// The person's first yes to `p`, the trial started by a stand-in `systemd-run` that logs its
+    /// arguments (`<it>.log`) and exits 0: what the yes said, or why it failed.
+    fn first_yes(
+        d: &Dirs,
+        p: &clio_toolhost::pending::Pending,
+        sr: &std::path::Path,
+    ) -> Result<String, String> {
+        clio_toolhost::pending::approve_service(
+            &crate::cli::pending::state(d),
+            &p.id,
+            (now_ms(), None),
+            |p| start_trial_with(d, p, Some(sr)),
+        )
+        .map(|p| match p.state {
+            clio_toolhost::pending::State::Done { output_tail, .. } => output_tail,
+            s => panic!("{s:?}"),
+        })
+    }
+
+    // S-78: the first yes tries it, in a scope stopped past its time plus five minutes, from a
+    // copy of its manifest kept for the trial (0600); nothing is registered.
+    #[test]
+    fn the_first_yes_starts_a_trial_and_registers_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = crate::cli::services::tests::tmp();
+        let d = judge_off(t.path());
+        let p = agent_item(&d, &agent_in(&d), serde_json::json!({}));
+        let sr = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+        let said = first_yes(&d, &p, &sr).unwrap();
+        assert_eq!(
+            said,
+            "trying «research» now, in the background (up to 30 min); you can keep talking"
+        );
+        let root = crate::cli::services::root(&d);
+        assert!(crate::cli::skills::record(&root, "research").is_none());
+        let kept = root.join(TRIALS).join(&p.id).join("service.json");
+        assert_eq!(
+            std::fs::read_to_string(&kept).unwrap(),
+            p.args["skill_md"].as_str().unwrap()
+        );
+        assert_eq!(
+            std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let log = std::fs::read_to_string(format!("{}.log", sr.display())).unwrap();
+        assert!(log.contains("-p RuntimeMaxSec=2100 --"), "{log}");
+        assert!(
+            log.trim_end()
+                .ends_with(&format!("services trial {}", p.id)),
+            "{log}"
+        );
+        // No scope: it says why, and it is not tried.
+        let q = agent_item(&d, &agent_in(&d), serde_json::json!({"draft": "s2"}));
+        let e = clio_toolhost::pending::approve_service(
+            &crate::cli::pending::state(&d),
+            &q.id,
+            (now_ms(), None),
+            |p| start_trial_with(&d, p, None),
+        )
+        .unwrap_err();
+        assert!(e.contains("systemd-run"), "{e}");
+        assert!(!root.join(TRIALS).join(&q.id).exists());
+    }
+
+    // S-78: a write folder that is not there yet is made, one level only, its name as written.
+    #[test]
+    fn the_first_yes_creates_a_missing_write_folder_with_its_accented_name() {
+        let t = crate::cli::services::tests::tmp();
+        let d = judge_off(t.path());
+        let m = agent_in(&d);
+        let p = agent_item(&d, &m, serde_json::json!({}));
+        let sr = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+        first_yes(&d, &p, &sr).unwrap();
+        assert!(d.home.join("vault/Investigación").is_dir());
+        let mut deep = m.clone();
+        deep.writes = vec![d.home.join("none/Investigación").display().to_string()];
+        let q = agent_item(&d, &deep, serde_json::json!({}));
+        assert!(first_yes(&d, &q, &sr).is_err());
+        assert!(!d.home.join("none").exists(), "never recursively");
+    }
+
+    // S-78: the keep yes registers exactly what was tried, recorded as tried.
+    #[test]
+    fn the_keep_yes_registers_what_was_tried() {
+        let t = crate::cli::services::tests::tmp();
+        let d = judge_off(t.path());
+        let p = agent_item(
+            &d,
+            &agent_in(&d),
+            serde_json::json!({"trial": "20261206-100000-ab12", "verdict": "tried"}),
+        );
+        crate::cli::pending::approve(&d, &p.id).unwrap();
+        let rec = crate::cli::skills::record(&crate::cli::services::root(&d), "research").unwrap();
+        assert_eq!(rec.versions.last().unwrap().verdict, "tried, approved");
+    }
+
+    // S-78: only the schedule, limits or model changed: the first yes registers it, no trial.
+    #[test]
+    fn an_unchanged_scope_registers_on_the_first_yes() {
+        let t = crate::cli::services::tests::tmp();
+        let d = judge_off(t.path());
+        let root = crate::cli::services::root(&d);
+        let m = agent_in(&d);
+        assert!(!unchanged(&root, &m), "nothing registered yet");
+        let p = agent_item(
+            &d,
+            &m,
+            serde_json::json!({"trial": "r", "verdict": "tried"}),
+        );
+        crate::cli::pending::approve(&d, &p.id).unwrap();
+        let mut later = m.clone();
+        later.schedule.at = Some("18:00".into());
+        later.agent.as_mut().unwrap().limits.steps = 10;
+        assert!(unchanged(&root, &later));
+        let mut other = later.clone();
+        other
+            .agent
+            .as_mut()
+            .unwrap()
+            .instruction
+            .push_str(" And a summary.");
+        assert!(!unchanged(&root, &other));
+        let mut web = later.clone();
+        web.agent.as_mut().unwrap().web.pop();
+        assert!(!unchanged(&root, &web));
+        let q = agent_item(&d, &later, serde_json::json!({"trial": "unchanged"}));
+        crate::cli::pending::approve(&d, &q.id).unwrap();
+        let rec = crate::cli::skills::record(&root, "research").unwrap();
+        assert_eq!(rec.current, 2);
+        assert_eq!(
+            rec.versions.last().unwrap().verdict,
+            "unchanged scope, approved"
+        );
+        assert!(!root.join(TRIALS).exists());
+    }
+
+    // S-78: a trial run with nobody watching (the chat closed) leaves its run, the keep item in
+    // pending (the same draft, with the trial's id, report and files) and a notice.
+    #[test]
+    fn a_trial_after_the_chat_closed_leaves_its_keep_item_and_notice() {
+        let t = crate::cli::services::tests::tmp();
+        let d = judge_off(t.path());
+        let p = agent_item(&d, &agent_in(&d), serde_json::json!({}));
+        let sr = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+        first_yes(&d, &p, &sr).unwrap();
+        trial_main(&d, &p.id).unwrap();
+        let dir = crate::cli::services::root(&d).join(TRIALS).join(&p.id);
+        let run: Run =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("run.json")).unwrap()).unwrap();
+        assert_eq!(
+            (run.outcome.as_str(), run.by.as_str()),
+            ("waiting", "trial")
+        );
+        let keep = crate::cli::pending::waiting(&d)
+            .into_iter()
+            .find(|q| clio_toolhost::pending::trial_of(q).is_some())
+            .unwrap();
+        assert!(clio_toolhost::pending::is_agent(&keep));
+        assert_eq!(keep.args["verdict"], "tried");
+        assert_eq!(keep.args["sha256"], p.args["sha256"]);
+        assert_eq!((keep.run.as_str(), keep.session.as_str()), ("r1", "sid"));
+        let told = take_notices(&d);
+        assert!(
+            told.iter().any(|n| n.contains("trial of «research»")),
+            "{told:?}"
+        );
+        // Run once more, it is no first box any more: refused.
+        assert!(trial_main(&d, &keep.id).is_err());
+    }
+
+    // S-78: the chat that started a trial sees its result once its run is written.
+    #[test]
+    fn the_trial_watcher_shows_the_result_when_its_run_is_written() {
+        let t = crate::cli::services::tests::tmp();
+        let d = judge_off(t.path());
+        let m = agent_in(&d);
+        let dir = crate::cli::services::root(&d).join(TRIALS).join("ab12");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("service.json"),
+            clio_toolhost::services::compose(&m),
+        )
+        .unwrap();
+        let run = Run {
+            outcome: "attention".into(),
+            report: "look: two sources disagree\nThe rest.".into(),
+            files: vec!["/h/vault/Investigación/hoy.md".into()],
+            refused: vec!["write /h/x: outside this service's scope".into()],
+            ms: 65_000,
+            run: Some("20261206-100000-ab12".into()),
+            ..Run::default()
+        };
+        std::fs::write(dir.join("run.json"), serde_json::to_vec(&run).unwrap()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        watch_trial(d.clone(), "ab12".into(), move |lines| {
+            let _ = tx.send(lines);
+        });
+        let lines = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .join("\n");
+        for s in [
+            "trial of «research»: attention",
+            "look: two sources disagree",
+            "/h/vault/Investigación/hoy.md",
+            "outside this service's scope",
+            "1 min",
+            "keep «research» on its schedule (daily at 10:00)?",
+        ] {
+            assert!(lines.contains(s), "{s}: {lines}");
+        }
     }
 
     // A run's notice is taken once, by the chat that opens next.

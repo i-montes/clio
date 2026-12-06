@@ -1343,7 +1343,25 @@ impl Ctx {
                 let mut opened = !yes;
                 let mut last = None;
                 for (i, id) in ids.iter().enumerate() {
+                    // An agent service's first box (S-78): a yes starts its trial, watched here.
+                    let trial = super::pending::waiting(d)
+                        .into_iter()
+                        .find(|p| {
+                            p.id == *id
+                                && clio_toolhost::pending::is_agent(p)
+                                && clio_toolhost::pending::trial_of(p).is_none()
+                        })
+                        .map(|p| p.session);
                     let r = session.answer(id, yes);
+                    if let Some(sid) = trial.filter(|_| yes && r.is_ok()) {
+                        let tx = tx.clone();
+                        super::agent_service::watch_trial(d.clone(), id.clone(), move |notes| {
+                            let _ = tx.send(Input::Bg(Bg::Trial {
+                                session: sid,
+                                notes,
+                            }));
+                        });
+                    }
                     if !opened && r.is_ok() {
                         opened = true;
                         if let Some(w) =

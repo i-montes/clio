@@ -1655,6 +1655,48 @@ impl ChatSession {
             by,
         })
     }
+
+    /// An agent service's draft (S-78), with no reviewer: set aside for the person's first yes,
+    /// which tries it; when only its schedule, limits or model changed (`unchanged`), that yes
+    /// keeps it. Neither a window nor bypass answers it.
+    fn after_agent_draft(
+        &self,
+        h: &HostSide,
+        d: &clio_toolhost::skills::Draft,
+        m: &clio_toolhost::services::Manifest,
+    ) -> Result<super::SkillOutcome, String> {
+        let (_, suspect) = marks(d, self.mark_file(), None);
+        let mut args = json!({
+            "name": d.name,
+            "description": d.description,
+            "skill_md": d.skill_md,
+            "files": d.files,
+            "sha256": d.sha256,
+            "draft": d.id,
+            "update": d.update,
+            "verdict": "trial",
+        });
+        if crate::cli::agent_service::unchanged(&crate::cli::services::root(&self.dirs), m) {
+            args["trial"] = "unchanged".into();
+        }
+        let p = clio_toolhost::pending::set_aside_service(
+            &pending::state(&self.dirs),
+            &self.id,
+            &self.pi.session_id,
+            args,
+            crate::cli::agent_service::TRIAL_REASON,
+        )?;
+        locked(&h.asked).insert(p.id.clone());
+        locked(&h.notes).push(format!(
+            "your agent service «{}» waits for the person ({}): their yes tries it once, then they decide whether to keep it; do not write it again meanwhile.",
+            d.name, p.id
+        ));
+        Ok(super::SkillOutcome::Waits {
+            ask: Box::new(crate::cli::tui::ask::BlockAsk::new(&p, suspect)),
+            id: p.id,
+            by: None,
+        })
+    }
 }
 
 /// Which of bypass or the window approves `p` by itself when the chat's check runs
@@ -2277,13 +2319,35 @@ impl Session for ChatSession {
         }
         // A service's draft (its id says so) must be a service's, a skill's a skill's.
         let stored = if clio_toolhost::services::is_service_draft(&d.id) {
-            clio_toolhost::services::check_stored(&d.name, &d.skill_md, &d.files).map(drop)
+            clio_toolhost::services::check_stored(&d.name, &d.skill_md, &d.files).map(Some)
         } else {
-            clio_toolhost::skills::check_stored(&d.name, &d.skill_md, &d.files)
+            clio_toolhost::skills::check_stored(&d.name, &d.skill_md, &d.files).map(|()| None)
         };
-        if let Err(e) = stored {
+        let stored = match stored {
+            Ok(m) => m,
+            Err(e) => {
+                done()?;
+                return Err(e);
+            }
+        };
+        // An agent service has no code to review: its trial is the check (S-78).
+        if let Some(m) = stored.filter(clio_toolhost::services::is_agent) {
+            let outcome = self.after_agent_draft(h, &d, &m);
             done()?;
-            return Err(e);
+            return Ok(super::Reviewed {
+                answer: clio_brain::pi::review::Answer::could_not_check(
+                    "no review: an agent service is tried before it is kept",
+                    None,
+                ),
+                model: String::new(),
+                fallback: None,
+                secs: 0,
+                commands: 0,
+                marked: None,
+                full: None,
+                usage: clio_brain::pi::rpc::Usage::default(),
+                skill: Some(outcome?),
+            });
         }
         // The reviewer is marked like the session was when the draft was written, or is now.
         let (m, suspect) = marks(&d, self.mark_file(), None);
@@ -2756,8 +2820,18 @@ impl ChatSession {
                         })
                     })
                     .or_else(|| {
-                        clio_toolhost::pending::service_of(p)
-                            .map(|s| format!("the service «{}» is not registered", s.0))
+                        clio_toolhost::pending::service_of(p).map(|s| {
+                            match clio_toolhost::pending::trial_of(p)
+                                .filter(|t| !t.is_empty() && *t != "unchanged")
+                            {
+                                // A no to keeping it: what its trial wrote is the person's to undo.
+                                Some(run) => format!(
+                                    "the service «{}» is not registered; the trial's files stay: clio undo {run} takes them back",
+                                    s.0
+                                ),
+                                None => format!("the service «{}» is not registered", s.0),
+                            }
+                        })
                     })
                     .or_else(|| {
                         clio_toolhost::pending::mcp_of(p)
