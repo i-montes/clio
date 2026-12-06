@@ -373,7 +373,7 @@ pub enum Bg {
     /// What the turn about to settle changed (it changed something).
     TurnWork(Box<crate::cli::chat::TurnWork>),
     /// Skills, after a turn: the drafts to review (id, name) and notes for the person.
-    SkillNews(Vec<(String, String)>, Vec<String>),
+    SkillNews(Vec<(String, String, bool)>, Vec<String>),
     /// Acts on what Clio created, done when a turn ended (free, or under the permission window):
     /// their notes; once the chat is idle, a turn tells the model what came of them.
     Acted(Vec<String>),

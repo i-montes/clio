@@ -293,7 +293,7 @@ pub trait Session: Send + Sync {
     }
     /// Skills (S-68), after a turn: the drafts `skill_write` stored since the last call (each
     /// once: id and name), and what the person is told of the skills' reports (one turned off).
-    fn skill_news(&self) -> (Vec<(String, String)>, Vec<String>) {
+    fn skill_news(&self) -> (Vec<(String, String, bool)>, Vec<String>) {
         (Vec::new(), Vec::new())
     }
     /// What the model asked of what it created, free (S-69), after a turn or when the chat opens:

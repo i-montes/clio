@@ -203,7 +203,14 @@ pub fn register_approved(d: &Dirs, p: &clio_toolhost::pending::Pending) -> Res<S
     let (name, description, manifest, _) = clio_toolhost::pending::service_of(p)
         .ok_or_else(|| format!("{} is not a service", p.id))?;
     let root = root(d);
-    // Kept with no trial only while its scope is still the registered version's.
+    // An agent service is kept only after a trial that ran (its run's id), or with none while
+    // its scope is still the registered version's.
+    if sv::is_agent(&m) && clio_toolhost::pending::trial_of(p).is_none_or(str::is_empty) {
+        return Err(format!(
+            "{}: an agent service is kept only after its trial ran: nothing was registered",
+            p.id
+        ));
+    }
     if clio_toolhost::pending::trial_of(p) == Some("unchanged")
         && !super::agent_service::unchanged(&root, &m)
     {

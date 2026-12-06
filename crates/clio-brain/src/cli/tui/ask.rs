@@ -362,7 +362,14 @@ fn agent_rows(
                 })
                 .unwrap_or_default()
         };
-        rows.push(format!("its trial ({run}):"));
+        let outcome = p.args["outcome"].as_str().unwrap_or("");
+        rows.push(format!("its trial ({run}): {outcome}"));
+        if outcome == "failed" {
+            rows.push(format!(
+                "its trial failed: {}",
+                p.args["why"].as_str().unwrap_or("")
+            ));
+        }
         rows.extend(
             p.args["report"]
                 .as_str()
@@ -396,7 +403,13 @@ fn agent_head(p: &clio_toolhost::pending::Pending, md: &str) -> Option<(String, 
             format!("{keep} Only its schedule, limits or model changed: no trial."),
             " yes, keep it",
         ),
-        Some(_) => (keep, " yes, keep it"),
+        Some(_) => (
+            format!(
+                "{keep} Its trial: {}.",
+                p.args["outcome"].as_str().unwrap_or("not known")
+            ),
+            " yes, keep it",
+        ),
     })
 }
 

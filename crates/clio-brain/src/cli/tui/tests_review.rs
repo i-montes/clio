@@ -616,7 +616,10 @@ fn skill_reviewed(text: &str, outcome: crate::cli::chat::SkillOutcome) -> Input 
 fn a_skill_draft_is_reviewed_and_its_outcome_reaches_the_person_and_the_model() {
     use crate::cli::chat::SkillOutcome;
     let news = Input::Bg(Bg::SkillNews(
-        vec![("d1".into(), "hello".into()), ("d2".into(), "bye".into())],
+        vec![
+            ("d1".into(), "hello".into(), false),
+            ("d2".into(), "bye".into(), false),
+        ],
         vec!["the skill «x» failed 3 times in a row and was turned off".into()],
     ));
     let (a, cmds) = feed(idle(), vec![news]);
@@ -824,7 +827,7 @@ fn a_service_registered_under_bypass_is_said_so_and_the_model_gets_one_turn() {
     let mut a = idle();
     a.chat.approvals.bypass = true;
     let news = Input::Bg(Bg::SkillNews(
-        vec![("s1a2b3c4".into(), "prueba-bypass".into())],
+        vec![("s1a2b3c4".into(), "prueba-bypass".into(), false)],
         vec![],
     ));
     let (a, _) = feed(a, vec![news]);
@@ -875,7 +878,7 @@ fn a_service_registered_under_bypass_is_said_so_and_the_model_gets_one_turn() {
         m.chat.approvals.suspect = !judge_said;
         m.chat.judge_said = judge_said;
         let news = Input::Bg(Bg::SkillNews(
-            vec![("s1a2b3c4".into(), "marked".into())],
+            vec![("s1a2b3c4".into(), "marked".into(), false)],
             vec![],
         ));
         let (m, _) = feed(m, vec![news]);
@@ -890,7 +893,7 @@ fn a_service_registered_under_bypass_is_said_so_and_the_model_gets_one_turn() {
 
     // Bypass off: as before.
     let news = Input::Bg(Bg::SkillNews(
-        vec![("s1a2b3c4".into(), "prueba".into())],
+        vec![("s1a2b3c4".into(), "prueba".into(), false)],
         vec![],
     ));
     let (a, _) = feed(idle(), vec![news]);

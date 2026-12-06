@@ -1006,6 +1006,20 @@ fn approve_cmd_with(
     Ok(())
 }
 
+/// What a no to service item `p` leaves: nothing registered; for an agent service's keep box,
+/// that its trial's files stay and how to take them back (S-78).
+pub fn service_no(p: &Pending) -> Option<String> {
+    let (name, ..) = pending::service_of(p)?;
+    Some(
+        match pending::trial_of(p).filter(|t| !t.is_empty() && *t != "unchanged") {
+            Some(run) => format!(
+                "the service «{name}» is not registered; the trial's files stay: clio undo {run} takes them back"
+            ),
+            None => format!("the service «{name}» is not registered"),
+        },
+    )
+}
+
 /// `clio reject ID`.
 pub fn reject_cmd(dirs: &Dirs, id: &str) -> Res<()> {
     if pending::check(&state(dirs), id, now_ms()).is_ok_and(|p| is_unlock(&p)) {
@@ -1025,12 +1039,8 @@ pub fn reject_cmd(dirs: &Dirs, id: &str) -> Res<()> {
         );
         return Ok(());
     }
-    if let Some((name, ..)) = pending::service_of(&p) {
-        println!(
-            "rejected {}: the service «{}» is not registered",
-            p.id,
-            sanitize::line(name)
-        );
+    if let Some(no) = service_no(&p) {
+        println!("rejected {}: {}", p.id, sanitize::line(&no));
         return Ok(());
     }
     if let Some((name, ..)) = pending::skill_of(&p) {

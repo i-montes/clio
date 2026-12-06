@@ -1416,13 +1416,22 @@ fn done_marker(th: &Path, id: &str) -> PathBuf {
 
 /// Drafts of `session` taken for review whose outcome was never decided (a quit, `/new` or a
 /// crash during their review): reviewed again, in the session that wrote them.
-fn unfinished(th: &Path, session: &str) -> Vec<(String, String)> {
+fn unfinished(th: &Path, session: &str) -> Vec<(String, String, bool)> {
     clio_toolhost::skills::drafts_in(&clio_toolhost::skills::taken_dir(th))
         .into_iter()
         .filter(|d| d.session == session && valid_draft_id(&d.id))
         .filter(|d| !done_marker(th, &d.id).exists())
-        .map(|d| (d.id, d.name))
+        .map(news_of)
         .collect()
+}
+
+/// A draft as the chat hears of it: id, name, and whether it is an agent service's (S-78: no
+/// review; its trial is the check).
+fn news_of(d: clio_toolhost::skills::Draft) -> (String, String, bool) {
+    let agent = clio_toolhost::services::is_service_draft(&d.id)
+        && serde_json::from_str::<clio_toolhost::services::Manifest>(&d.skill_md)
+            .is_ok_and(|m| clio_toolhost::services::is_agent(&m));
+    (d.id, d.name, agent)
 }
 
 /// Failed reviews of a skill's drafts, in a row, after which the draft is dropped.
@@ -2256,7 +2265,7 @@ impl Session for ChatSession {
         h.acted(model, chat)
     }
 
-    fn skill_news(&self) -> (Vec<(String, String)>, Vec<String>) {
+    fn skill_news(&self) -> (Vec<(String, String, bool)>, Vec<String>) {
         let th = self.run_dir.join("toolhost");
         let Some(root) = &self.skills else {
             return (vec![], vec![]);
@@ -2266,9 +2275,9 @@ impl Session for ChatSession {
         let taken = clio_toolhost::skills::taken_dir(&th);
         let mut handed = locked(&self.skill_handed);
         // Taken before and never answered: once per opening of the session.
-        let mut out: Vec<(String, String)> = unfinished(&th, &self.pi.session_id)
+        let mut out: Vec<(String, String, bool)> = unfinished(&th, &self.pi.session_id)
             .into_iter()
-            .filter(|(id, _)| handed.insert(id.clone()))
+            .filter(|(id, ..)| handed.insert(id.clone()))
             .collect();
         for d in clio_toolhost::skills::drafts(&th) {
             if d.session != self.pi.session_id || !valid_draft_id(&d.id) {
@@ -2280,7 +2289,7 @@ impl Session for ChatSession {
                 && std::fs::rename(&from, taken.join(format!("{}.json", d.id))).is_ok()
             {
                 handed.insert(d.id.clone());
-                out.push((d.id, d.name));
+                out.push(news_of(d));
             }
         }
         (out, notes)
@@ -2819,20 +2828,7 @@ impl ChatSession {
                             }
                         })
                     })
-                    .or_else(|| {
-                        clio_toolhost::pending::service_of(p).map(|s| {
-                            match clio_toolhost::pending::trial_of(p)
-                                .filter(|t| !t.is_empty() && *t != "unchanged")
-                            {
-                                // A no to keeping it: what its trial wrote is the person's to undo.
-                                Some(run) => format!(
-                                    "the service «{}» is not registered; the trial's files stay: clio undo {run} takes them back",
-                                    s.0
-                                ),
-                                None => format!("the service «{}» is not registered", s.0),
-                            }
-                        })
-                    })
+                    .or_else(|| pending::service_no(p))
                     .or_else(|| {
                         clio_toolhost::pending::mcp_of(p)
                             .map(|s| format!("the MCP server «{}» is not installed", s.0))
@@ -4859,7 +4855,10 @@ pub(crate) mod tests {
             .unwrap();
         }
         std::fs::write(done_marker(&th, "a2"), "").unwrap();
-        assert_eq!(unfinished(&th, "s"), vec![("a1".into(), "open".into())]);
+        assert_eq!(
+            unfinished(&th, "s"),
+            vec![("a1".into(), "open".into(), false)]
+        );
         assert!(unfinished(&t.path().join("none"), "s").is_empty());
     }
 
