@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use clio_toolhost::ask::HostRules;
+use clio_toolhost::mcp::{McpPort, Proc};
 use clio_toolhost::services;
 use clio_toolhost::skills::{self, Draft};
 use clio_toolhost::{
@@ -45,6 +46,27 @@ impl MemoryPort for Judge {
     }
 }
 
+/// An MCP port that holds only a root: `service_write` looks no further than its records.
+struct Root(PathBuf);
+
+impl McpPort for Root {
+    fn root(&self) -> PathBuf {
+        self.0.clone()
+    }
+    fn npm_view(&self, _: &str, _: &str, _: &str) -> Result<Value, String> {
+        Err("no".into())
+    }
+    fn look(&self, _: &str, _: &str) -> Result<Value, String> {
+        Err("no".into())
+    }
+    fn start(&self, _: &str) -> Result<Proc, String> {
+        Err("no".into())
+    }
+    fn refresh(&self, _: &str, _: u64) -> Result<(), String> {
+        Err("no".into())
+    }
+}
+
 struct Env {
     _t: TempDir,
     home: PathBuf,
@@ -62,6 +84,11 @@ fn env_with(host: bool, judge_on: bool) -> Env {
 /// `env_with`, in a person's chat (`chat`: a person can be asked, `Config.secrets`) or not (a
 /// `clio run`).
 fn env_at(host: bool, judge_on: bool, chat: bool) -> Env {
+    env_full(host, judge_on, chat, false)
+}
+
+/// `env_at`, with an MCP port whose root holds one record, `tavily`, when `mcp`.
+fn env_full(host: bool, judge_on: bool, chat: bool, mcp: bool) -> Env {
     let t = tempfile::tempdir().unwrap();
     let r = t.path().canonicalize().unwrap();
     let (home, data) = (r.join("home"), r.join("clio/data"));
@@ -115,6 +142,12 @@ fn env_at(host: bool, judge_on: bool, chat: bool) -> Env {
     // The judge off: no port at all, as `jev.enabled: false` leaves it.
     c.memory = judge_on.then(|| judge.clone() as Arc<dyn MemoryPort>);
     c.skills = Some(data.join("skills"));
+    if mcp {
+        let root = data.join("mcp");
+        std::fs::create_dir_all(root.join("records")).unwrap();
+        std::fs::write(root.join("records/tavily.json"), "{}").unwrap();
+        c.mcp = Some(Arc::new(Root(root)));
+    }
     if chat {
         c.secrets = Some(clio_toolhost::pending::SecretCfg {
             state: data.join("host"),
@@ -164,6 +197,18 @@ fn draft_args(name: &str) -> Value {
         "files": [{"path": "check.sh", "content": "df -h / | tail -1 > \"$CLIO_STATE_DIR/last\"\n"}],
         "network": ["api.example.com"],
         "secrets": [{"name": "status-key", "env": "STATUS_KEY", "host": "api.example.com"}],
+        "reason": "the person asked for it",
+    })
+}
+
+fn agent_args(name: &str) -> Value {
+    json!({
+        "kind": "agent",
+        "name": name,
+        "description": "Looks up the day's news and writes the person a note.",
+        "schedule": {"every": "1d", "at": "07:00"},
+        "instruction": "Look up the day's news and write a short note.",
+        "web": ["tavily.search"],
         "reason": "the person asked for it",
     })
 }
@@ -911,4 +956,73 @@ fn the_model_asks_clio_to_open_a_sign_in_and_never_sees_it() {
     ] {
         assert!(!c.contains("/mcp login"), "{c}");
     }
+}
+
+// Agent services: a draft with no files, never reviewed by a second agent, tried by the person
+// first; the text says so, whatever bypass is.
+#[test]
+fn an_agent_draft_is_stored_with_no_files_and_says_it_waits_for_a_trial() {
+    let e = env_full(true, true, true, true);
+    let r = call(&e, "s", "service_write", agent_args("news"));
+    assert!(r.ok, "{r:?}");
+    assert!(
+        r.content.contains("try it once") && !r.content.contains("reviewer checks it"),
+        "{}",
+        r.content
+    );
+    let ds = skills::drafts(&e.data.join("runs/r1"));
+    let d: &Draft = &ds[0];
+    assert!(d.files.is_empty());
+    let m = services::check_stored(&d.name, &d.skill_md, &d.files).unwrap();
+    assert!(m.agent.is_some());
+}
+
+#[test]
+fn an_agent_draft_refuses_a_command_a_dot_folder_and_an_unknown_server() {
+    let e = env_full(true, true, true, true);
+    std::fs::create_dir_all(e.home.join("vault/.obsidian")).unwrap();
+    let obsidian = e.home.join("vault/.obsidian").display().to_string();
+    for (k, v, says) in [
+        ("command", json!("true"), "the instruction is the service"),
+        ("writes", json!([obsidian]), "writes"),
+        (
+            "web",
+            json!(["nosuch.search"]),
+            "not an installed MCP server",
+        ),
+        ("web", json!(["tavily"]), "web"),
+        ("kind", json!("command"), "leave it out"),
+    ] {
+        let mut a = agent_args("news");
+        a[k] = v;
+        let r = call(&e, "s", "service_write", a);
+        assert!(
+            !r.ok && r.content.contains("Nothing was stored") && r.content.contains(says),
+            "{k}: {}",
+            r.content
+        );
+    }
+    // No MCP port: no web.
+    let none = env_with(true, true);
+    let r = call(&none, "s", "service_write", agent_args("news"));
+    assert!(
+        !r.ok
+            && r.content
+                .contains("web: MCP servers are not available in this chat"),
+        "{}",
+        r.content
+    );
+    assert!(skills::drafts(&e.data.join("runs/r1")).is_empty());
+}
+
+#[test]
+fn an_agent_draft_under_bypass_still_says_the_person_tries_it() {
+    let e = env_full(true, true, true, true);
+    clio_toolhost::grant::bypass_on(&e.data.join("host")).unwrap();
+    let r = call(&e, "s", "service_write", agent_args("news"));
+    assert!(
+        r.ok && r.content.contains("neither a permission window nor bypass"),
+        "{}",
+        r.content
+    );
 }

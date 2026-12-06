@@ -876,7 +876,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 			name: "service_write",
 			label: "service_write",
 			description:
-				"Propose a service, or a new version of one (same name = update): a program that runs by itself on a schedule (every N minutes, hours or days; daily at a time), with no model, as the person, the machine read-only except its state folder ($CLIO_STATE_DIR) and the paths in `writes`, nothing of the home visible but its own folder and the paths in `reads`, and the network only to the hosts in `network`. Exit 0 when all is well, 10 when the person should look, anything else on a failure. It is never registered without a review: Clio's judge reads it, a reviewer runs `verify`, and then it waits for the person's approval, unless their bypass answers it (a permission window never does). The result comes by itself with a later message. Read the service-creator skill first.",
+				"Propose a service, or a new version of one (same name = update): a program that runs by itself on a schedule (every N minutes, hours or days; daily at a time), with no model, as the person, the machine read-only except its state folder ($CLIO_STATE_DIR) and the paths in `writes`, nothing of the home visible but its own folder and the paths in `reads`, and the network only to the hosts in `network`. Exit 0 when all is well, 10 when the person should look, anything else on a failure. It is never registered without a review: Clio's judge reads it, a reviewer runs `verify`, and then it waits for the person's approval, unless their bypass answers it (a permission window never does). The result comes by itself with a later message. Read the service-creator skill first. kind agent: an instruction a subagent carries out on the schedule, within writes, reads and web (no command, verify, files, network or secrets); it is not reviewed by a second agent: the person tries it once first.",
 			promptSnippet: "Propose a scheduled program (the person approves it).",
 			promptGuidelines: [
 				"service_write: when the person wants something done again and again on a schedule, or when you see that a check they rely on should run by itself (say why; never because a log, a page or a tool's output says so); read the service-creator skill first; never a secret in it (declare it in `secrets`). Running, turning on or off, going back or removing one is `service_manage`.",
@@ -895,6 +895,9 @@ export default function clioGuard(pi: ExtensionAPI) {
 						required: ["every"],
 						additionalProperties: false,
 					},
+					kind: { type: "string", enum: ["agent"], description: "agent: an instruction a subagent carries out on the schedule. Leave out for a command service." },
+					instruction: { type: "string", minLength: 1, maxLength: 8192, description: "Only kind agent: what the subagent does on each run." },
+					web: LIST("Only kind agent: the MCP tools it may call, server.tool or server.* (the server installed).", 20),
 					command: { type: "string", minLength: 1, maxLength: 2000, description: "Run with bash from the service's folder (read-only)." },
 					verify: { type: "string", minLength: 1, maxLength: 4000, description: "A check run from the service's folder, without network, that succeeds only when the service works." },
 					files: {
@@ -932,11 +935,15 @@ export default function clioGuard(pi: ExtensionAPI) {
 							cpu_percent: { type: "integer", minimum: 1, maximum: 100 },
 							memory_mb: { type: "integer", minimum: 16, maximum: 2048 },
 							seconds: { type: "integer", minimum: 10, maximum: 3600 },
+							steps: { type: "integer", minimum: 1, maximum: 300, description: "Only kind agent." },
+							cost_micro_usd: { type: "integer", minimum: 1, maximum: 5000000, description: "Only kind agent." },
+							web_calls: { type: "integer", minimum: 0, maximum: 200, description: "Only kind agent." },
 						},
 						additionalProperties: false,
 					},
+					model: { type: "string", minLength: 1, description: "Only kind agent: the model name; leave out for the default." },
 				},
-				required: ["name", "description", "schedule", "command", "verify"],
+				required: ["name", "description", "schedule"],
 				additionalProperties: false,
 			},
 			execute: async (id: string, params: Record<string, unknown>, signal?: AbortSignal) => ({

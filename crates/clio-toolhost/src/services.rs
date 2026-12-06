@@ -889,10 +889,10 @@ pub fn manifest_of(args: &Map<String, Value>) -> Result<Manifest, String> {
     if sched.keys().any(|k| k != "every" && k != "at") {
         return Err("schedule: only every and at".into());
     }
-    let agent = if args.get("kind").and_then(Value::as_str) == Some("agent") {
-        Some(agent_of(args)?)
-    } else {
-        None
+    let agent = match args.get("kind") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(k)) if k == "agent" => Some(agent_of(args)?),
+        Some(_) => return Err("kind: \"agent\", or leave it out for a command service".into()),
     };
     let secrets = secrets_of(args.get("secrets"))?;
     let (limits, agent) = match agent {
@@ -1051,12 +1051,28 @@ impl ToolHost {
         if let Err(why) = check(&m).and_then(|()| check_files(&files)) {
             return fail(&why);
         }
-        if let Some(why) = m
-            .writes
-            .iter()
-            .find_map(|w| write_refused(w, &h.cfg.home, &h.cfg.control))
-        {
+        let agent = is_agent(&m);
+        if let Some(why) = m.writes.iter().find_map(|w| {
+            if agent {
+                agent_write_refused(w, &h.cfg.home, &h.cfg.control)
+            } else {
+                write_refused(w, &h.cfg.home, &h.cfg.control)
+            }
+        }) {
             return fail(&format!("writes: {why}"));
+        }
+        // A tool of a server that is not installed would only fail at every run.
+        for w in m.agent.iter().flat_map(|a| &a.web) {
+            let Some(port) = self.mcp.as_ref() else {
+                return fail("web: MCP servers are not available in this chat");
+            };
+            let server = w.split_once('.').map_or(w.as_str(), |(s, _)| s);
+            if crate::mcp::record(&port.root(), server).is_none() {
+                return fail(&format!(
+                    "web: «{}» is not an installed MCP server",
+                    one_line(server)
+                ));
+            }
         }
         if let Some(why) = m
             .reads
@@ -1187,7 +1203,9 @@ impl ToolHost {
         };
         // What happens after the review, as it will: bypass registers a service by itself (a
         // window never does); else the person decides.
-        let then = if self.bypass_acts(&h.cfg.state, &req.session) {
+        let then = if agent {
+            "it is not reviewed by a second agent: it waits for the person's yes to try it once, exactly as it would run (neither a permission window nor bypass ever answers it); the person sees the trial's result and then decides whether to keep it. The result comes by itself with a later message"
+        } else if self.bypass_acts(&h.cfg.state, &req.session) {
             "if it passes, Clio registers it by herself, since the person's bypass is on, and you are told what came of it (registered, the review's findings, or a failure) in a turn she starts by herself"
         } else {
             "then it waits for the person's approval (a permission window never registers a service). The result comes by itself with a later message"
@@ -1197,7 +1215,12 @@ impl ToolHost {
             true,
             "services/draft",
             format!(
-                "draft {id} of {what} «{name}» stored. It is not registered: a reviewer checks it now, in the background, and {then}. Go on with the rest; do not write it again until then."
+                "draft {id} of {what} «{name}» stored. It is not registered{}. Go on with the rest; do not write it again until then.",
+                if agent {
+                    format!(", and {then}")
+                } else {
+                    format!(": a reviewer checks it now, in the background, and {then}")
+                }
             ),
         )
     }
@@ -1547,6 +1570,26 @@ mod tests {
         let mut x = base.clone();
         x["limits"] = json!({"minutes": 5});
         assert!(manifest_of(&args(x)).is_err());
+    }
+
+    #[test]
+    fn a_kind_other_than_agent_is_refused() {
+        let base = json!({
+            "name": "disk", "description": "Checks the disk every hour for the person.",
+            "schedule": {"every": "1h"}, "command": "true", "verify": "true"
+        });
+        let of = |k: Value| {
+            let mut x = base.clone();
+            x["kind"] = k;
+            manifest_of(x.as_object().unwrap())
+        };
+        assert!(manifest_of(base.as_object().unwrap()).is_ok());
+        for k in [json!("command"), json!("Agent"), json!(""), json!(1)] {
+            assert_eq!(
+                of(k).unwrap_err(),
+                "kind: \"agent\", or leave it out for a command service"
+            );
+        }
     }
 
     #[test]
