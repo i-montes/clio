@@ -88,6 +88,7 @@ fn env_at(host: bool, judge_on: bool, chat: bool) -> Env {
         writes: vec![],
         reads: vec![],
         limits: services::DEFAULT_LIMITS,
+        agent: None,
     };
     let v = svc.join("versions/backup/1");
     std::fs::create_dir_all(&v).unwrap();

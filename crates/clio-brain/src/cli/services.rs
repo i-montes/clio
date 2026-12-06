@@ -1644,6 +1644,7 @@ pub(crate) mod tests {
                 memory_mb: 512,
                 seconds: 20,
             },
+            agent: None,
         }
     }
 
