@@ -450,6 +450,65 @@ fn waiting(e: &Env) -> Vec<clio_toolhost::pending::Pending> {
     clio_toolhost::pending::list(&e.data.join("host"))
 }
 
+// S-78: the model's `run` of an agent service reaches the web and spends: it is set aside as
+// `send` for the person, never done by itself; a command service that reaches nothing still runs
+// at once.
+#[test]
+fn manage_run_of_an_agent_service_waits_for_the_person() {
+    let e = env_with(true, true);
+    let svc = e.data.join("services");
+    let mut m = services::Manifest {
+        name: "research".into(),
+        description: "Looks up the news.".into(),
+        schedule: services::Schedule {
+            every: "1d".into(),
+            at: Some("07:00".into()),
+        },
+        command: String::new(),
+        verify: String::new(),
+        network: vec![],
+        secrets: vec![],
+        writes: vec![],
+        reads: vec![],
+        limits: services::DEFAULT_LIMITS,
+        agent: None,
+    };
+    m.agent = Some(services::AgentPart {
+        instruction: "Look up the news.".into(),
+        web: vec!["tavily.search".into()],
+        limits: services::AGENT_DEFAULT_LIMITS,
+        model: None,
+    });
+    let v = svc.join("versions/research/1");
+    std::fs::create_dir_all(&v).unwrap();
+    std::fs::write(v.join(services::MANIFEST), services::compose(&m)).unwrap();
+    std::fs::write(
+        svc.join("records/research.json"),
+        json!({"name": "research", "description": m.description, "enabled": true, "current": 1,
+            "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "tried"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let r = manage(&e, "s", "service_manage", "research", "run");
+    assert_eq!(r.decision.outcome, "ask", "{r:?}");
+    let w = waiting(&e);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(format!("{:?}", w[0].class), "Send");
+    let (does, _) = clio_toolhost::manage::what(&w[0]).unwrap();
+    assert!(
+        does.contains("tavily.search") && does.contains("spends"),
+        "{does}"
+    );
+    // Nothing was asked of the person's `clio`: no request file line.
+    let asked = std::fs::read_to_string(clio_toolhost::manage::requests_file(
+        &e.data.join("runs/r1"),
+    ))
+    .unwrap_or_default();
+    assert!(asked.is_empty(), "{asked}");
+    let r = manage(&e, "s", "service_manage", "backup", "run");
+    assert!(r.ok && r.decision.rule == "manage/free", "{r:?}");
+}
+
 // S-68 S-69 S-70: the manage tools never write a registry. `status` and `logs` answer at once
 // (a service's or a server's text is outside data that marks the session; a skill's record is
 // not); `off` and `run` are recorded for the person's `clio` and need no permission; `on`,

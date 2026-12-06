@@ -1624,7 +1624,34 @@ pub(crate) fn run_by(d: &Dirs, name: &str, by: &str) -> Res<Option<Run>> {
     Runner::new(d, &jail)?.run(name, by)
 }
 
+/// The person's `run`: a command service runs here and its outcome is said; an agent service
+/// starts in the background, in a scope of its own that systemd stops past its time (as `run-due`
+/// starts it; `clio services run-now <name>` takes its locks), and its result is a notice at the
+/// next chat (S-78). Without `systemd-run` it is refused (`NO_SCOPE`).
 fn run_now(d: &Dirs, name: &str) -> Res<String> {
+    let jail = service_jail().ok();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    run_now_with(d, name, jail.as_ref().and_then(|j| j.scope()), &exe)
+}
+
+/// `run_now`, with `systemd_run` the scopes' launcher (`None`: there is none) and `exe` the
+/// program the scope runs.
+fn run_now_with(d: &Dirs, name: &str, systemd_run: Option<&Path>, exe: &Path) -> Res<String> {
+    let root = root(d);
+    let agent = sv::record(&root, name)
+        .and_then(|rec| sv::current_manifest(&root, &rec))
+        .and_then(|m| m.agent);
+    if let Some(a) = agent {
+        let sr = systemd_run.ok_or_else(|| format!("«{name}»: {NO_SCOPE}"))?;
+        let props = [format!(
+            "RuntimeMaxSec={}",
+            a.limits.seconds.saturating_add(300)
+        )];
+        start_detached(sr, &props, exe, &["services", "run-now", name])?;
+        return Ok(format!(
+            "«{name}» started in the background; its result comes as a notice"
+        ));
+    }
     Ok(match run_by(d, name, "person")? {
         None => format!("«{name}» is running already: nothing was started"),
         Some(r) => {
@@ -1710,6 +1737,16 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             match runner.run_checked(&n, "timer", Some(now_ms()))? {
                 Some(r) => println!("{n}: {}", r.outcome),
                 None => println!("{n}: not due, or a run of it is still going"),
+            }
+            Ok(())
+        }
+        // The person's `run` of an agent service, in its own scope (`run_now`): not only if due.
+        Some("run-now") => {
+            let n = name()?;
+            let jail = service_jail()?;
+            match Runner::new(d, &jail)?.run(&n, "person")? {
+                Some(r) => println!("{n}: {}", r.outcome),
+                None => println!("{n}: a run of it is still going"),
             }
             Ok(())
         }
@@ -3173,6 +3210,45 @@ pub(crate) mod tests {
             l.contains("plain [on]") && !l.contains("plain · agent"),
             "{l}"
         );
+    }
+
+    // S-78: the person's `run` of an agent service starts it detached, in a scope stopped from
+    // outside past its time (`RuntimeMaxSec` = seconds + 300), and says so; with no
+    // `systemd-run` it is refused with the same words as the timer's. A command service is run
+    // here, as before.
+    #[test]
+    fn run_of_an_agent_service_starts_it_in_the_background_in_a_scope() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        research(&d);
+        let sr = fake_systemd_run(t.path(), true);
+        let exe = Path::new("/bin/clio");
+        let said = run_now_with(&d, "research", Some(&sr), exe).unwrap();
+        assert_eq!(
+            said,
+            "«research» started in the background; its result comes as a notice"
+        );
+        let log = fs::read_to_string(format!("{}.log", sr.display())).unwrap();
+        assert!(log.contains("-p RuntimeMaxSec=2100 --"), "{log}");
+        assert!(
+            log.trim_end()
+                .ends_with("/bin/clio services run-now research"),
+            "{log}"
+        );
+        assert!(
+            sv::runs(&root(&d), "research").is_empty(),
+            "nothing ran here"
+        );
+        let e = run_now_with(&d, "research", None, exe).unwrap_err();
+        assert!(e.contains(NO_SCOPE), "{e}");
+        let e = run_now_with(
+            &d,
+            "research",
+            Some(&fake_systemd_run(t.path(), false)),
+            exe,
+        )
+        .unwrap_err();
+        assert!(e.contains("did not start"), "{e}");
     }
 
     #[test]

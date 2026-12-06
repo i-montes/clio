@@ -1411,6 +1411,22 @@ pub(crate) mod tests {
     }
 
     // A run's notice is taken once, by the chat that opens next.
+    #[test]
+    fn agent_notices_reach_the_model_once() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        assert!(take_notices(&d).is_empty());
+        let run = run_with_report("ok: wrote today's note".into());
+        notice(&super::super::services::root(&d), "research", &run, &[]);
+        let shown = take_notices(&d);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(
+            shown[0].contains("«research»") && shown[0].contains("ok: wrote today's note"),
+            "{shown:?}"
+        );
+        assert!(take_notices(&d).is_empty(), "once");
+    }
+
     // `/usage`: one line for the agent services, from their runs' sessions.
     #[test]
     fn usage_line_adds_up_the_runs_sessions() {
@@ -1462,21 +1478,5 @@ pub(crate) mod tests {
             usage_line(&d).as_deref(),
             Some("agent services: 2 runs · 4 steps · $0.30")
         );
-    }
-
-    #[test]
-    fn agent_notices_reach_the_model_once() {
-        let t = tempfile::tempdir().unwrap();
-        let d = dirs_in(t.path());
-        assert!(take_notices(&d).is_empty());
-        let run = run_with_report("ok: wrote today's note".into());
-        notice(&super::super::services::root(&d), "research", &run, &[]);
-        let shown = take_notices(&d);
-        assert_eq!(shown.len(), 1, "{shown:?}");
-        assert!(
-            shown[0].contains("«research»") && shown[0].contains("ok: wrote today's note"),
-            "{shown:?}"
-        );
-        assert!(take_notices(&d).is_empty(), "once");
     }
 }
