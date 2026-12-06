@@ -119,6 +119,21 @@ impl ToolHost {
         let cred = line.as_ref().is_some_and(|l| l.cred);
         let (mut env, mut binds, mut ssh, mut agent_keys) =
             (Vec::new(), Vec::new(), None, Vec::new());
+        // The person's browser profiles are walled (empty, read-only) and Chrome dies at start
+        // without a profile it can write (`--user-data-dir` does not move its crash database):
+        // Chrome, Chromium and Brave keep theirs here. A review's `/tmp` is its own.
+        env.push((
+            "CHROME_CONFIG_HOME".to_owned(),
+            if self.review || self.unattended {
+                "/tmp/clio-chrome".to_owned()
+            } else {
+                h.cfg
+                    .home
+                    .join(".cache/clio-chrome")
+                    .to_string_lossy()
+                    .into_owned()
+            },
+        ));
         if let Some(cfg) = &h.cfg.ssh {
             // The person's own `~/.ssh` is no command's: at most Clio's stand-in shows there.
             for d in [Some(h.cfg.home.join(".ssh")), crate::ssh::jail_ssh_dir()]
@@ -1064,7 +1079,16 @@ mod tests {
         let ssh_dir = home.join(".ssh").canonicalize().unwrap();
         for line in ["ssh host uptime", "git push origin main", "cat x"] {
             let walls = th.job_walls(h, line, false);
-            assert!(walls.env.is_empty(), "{line}");
+            assert_eq!(
+                walls.env,
+                [(
+                    "CHROME_CONFIG_HOME".to_owned(),
+                    home.join(".cache/clio-chrome")
+                        .to_string_lossy()
+                        .into_owned()
+                )],
+                "{line}"
+            );
             assert!(walls.binds.is_empty(), "{line}");
             assert!(walls.ssh.is_none(), "{line}");
             // Hidden from every line, its own clients' too (S-75): only Clio's agent serves them.
@@ -1136,7 +1160,11 @@ mod tests {
         assert!(h.cfg.control.contains(&dir), "{:?}", h.cfg.control);
         for line in ["cat x", "ssh host uptime", "git push origin work"] {
             let walls = th.job_walls(h, line, false);
-            assert!(walls.env.is_empty() && walls.binds.is_empty(), "{line}");
+            assert!(walls.binds.is_empty(), "{line}");
+            assert!(
+                !walls.env.iter().any(|(k, _)| k == "SSH_AUTH_SOCK"),
+                "{line}"
+            );
             assert_eq!(walls.ssh.is_some(), line != "cat x", "{line}");
             assert!(walls.ssh.as_ref().is_none_or(Result::is_err), "{line}");
             for d in &ssh_dirs {
