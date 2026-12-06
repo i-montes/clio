@@ -27,6 +27,10 @@
 // Writer mode (`CLIO_GUARD_WRITER=1`, S-73): a subagent that writes. Only the six file and command
 // tools (`WRITER_TOOL_NAMES`), no background jobs.
 //
+// Agent-service mode (`CLIO_GUARD_AGENT_SERVICE=1`): the run of a service that is an agent's
+// instruction. The writer's six tools and the MCP pair (`AGENT_SERVICE_TOOL_NAMES`), no background
+// jobs; nobody is there to answer.
+//
 // A chat (`CLIO_GUARD_SUBAGENTS=1`) also has `subagent` (`CHAT_TOOL_NAMES`): it hands tasks to
 // child agents the brain runs, and waits, alone in its step.
 
@@ -73,6 +77,8 @@ export const HOST_TOOL_NAMES = ["job_output", "job_stop", "service_write", "serv
 export const REVIEW_TOOL_NAMES = ["read", "bash", "find", "ls"] as const;
 // Writer mode: a subagent that writes (S-73), always these.
 export const WRITER_TOOL_NAMES = ["read", "write", "edit", "bash", "find", "ls"] as const;
+// Agent-service mode: the run of a service that is an agent's instruction, always these.
+export const AGENT_SERVICE_TOOL_NAMES = ["read", "write", "edit", "bash", "find", "ls", "mcp_tools", "mcp_call"] as const;
 // A chat only: subagents (S-73). Never in a review, a child, a round or `clio run`.
 export const CHAT_TOOL_NAMES = ["subagent"] as const;
 export const CHAT_USE_WHEN: Record<(typeof CHAT_TOOL_NAMES)[number], string> = {
@@ -93,12 +99,15 @@ export const HOST_USE_WHEN: Record<(typeof HOST_TOOL_NAMES)[number], string> = {
 };
 const REVIEW = process.env.CLIO_GUARD_REVIEW === "1";
 const WRITER = !REVIEW && process.env.CLIO_GUARD_WRITER === "1";
-const SUBAGENTS = !REVIEW && !WRITER && process.env.CLIO_GUARD_SUBAGENTS === "1";
+const AGENT_SERVICE = !REVIEW && !WRITER && process.env.CLIO_GUARD_AGENT_SERVICE === "1";
+const SUBAGENTS = !REVIEW && !WRITER && !AGENT_SERVICE && process.env.CLIO_GUARD_SUBAGENTS === "1";
 const ACTIVE: string[] = REVIEW
 	? [...REVIEW_TOOL_NAMES]
 	: WRITER
 		? [...WRITER_TOOL_NAMES]
-		: [...TOOL_NAMES, ...(process.env.CLIO_GUARD_HOST === "1" ? HOST_TOOL_NAMES : []), ...(SUBAGENTS ? CHAT_TOOL_NAMES : [])];
+		: AGENT_SERVICE
+			? [...AGENT_SERVICE_TOOL_NAMES]
+			: [...TOOL_NAMES, ...(process.env.CLIO_GUARD_HOST === "1" ? HOST_TOOL_NAMES : []), ...(SUBAGENTS ? CHAT_TOOL_NAMES : [])];
 const ALLOWED = new Set<string>(ACTIVE);
 /**
  * What each tool is for, as Jev is asked about it («you need to <use_when>», Jev spec): one entry per
@@ -399,11 +408,11 @@ export default function clioGuard(pi: ExtensionAPI) {
 					description: bash.description.replace(" Optionally provide a timeout in seconds.", ""),
 					parameters: {
 						...bash.parameters,
-						properties: { ...hostBashProperties, max_seconds: HOST_MAX_SECONDS, network: NETWORK, ...(REVIEW || WRITER ? {} : { background: BACKGROUND }) },
+						properties: { ...hostBashProperties, max_seconds: HOST_MAX_SECONDS, network: NETWORK, ...(REVIEW || WRITER || AGENT_SERVICE ? {} : { background: BACKGROUND }) },
 					},
 				}
 			: {}),
-		promptGuidelines: rule(bash, `bash: ${HOST ? (REVIEW || WRITER ? HOST_BASH_RULE : `${HOST_BASH_RULE} ${HOST_JOBS_RULE}`) : BASH_RULE} ${DATA_RULE}`),
+		promptGuidelines: rule(bash, `bash: ${HOST ? (REVIEW || WRITER || AGENT_SERVICE ? HOST_BASH_RULE : `${HOST_BASH_RULE} ${HOST_JOBS_RULE}`) : BASH_RULE} ${DATA_RULE}`),
 		execute: async (id: string, params: any, signal: any, onUpdate: any, ctx: any) => {
 			// Pi's own bash does not know `network`, `background` or `max_seconds`: they go to the
 			// host, not to Pi.
@@ -413,7 +422,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 				delete own.timeout;
 				if (typeof max_seconds === "number" && max_seconds > 0) own.timeout = Math.ceil(max_seconds);
 			}
-			if (HOST && !REVIEW && !WRITER && background === true) {
+			if (HOST && !REVIEW && !WRITER && !AGENT_SERVICE && background === true) {
 				const args: Record<string, unknown> = { command: own.command, background: true };
 				if (network === true) args.network = true;
 				if (typeof own.timeout === "number" && own.timeout > 0) args.timeout = Math.ceil(own.timeout);
@@ -1262,7 +1271,9 @@ export default function clioGuard(pi: ExtensionAPI) {
 				? REVIEW_TOOL_NAMES.map((name) => ({ name, use_when: USE_WHEN[name] }))
 				: WRITER
 					? WRITER_TOOL_NAMES.map((name) => ({ name, use_when: USE_WHEN[name] }))
-					: [
+					: AGENT_SERVICE
+						? AGENT_SERVICE_TOOL_NAMES.map((name) => ({ name, use_when: name === "mcp_tools" || name === "mcp_call" ? HOST_USE_WHEN[name] : USE_WHEN[name] }))
+						: [
 							...TOOL_NAMES.map((name) => ({ name, use_when: USE_WHEN[name] })),
 							...(HOST ? HOST_TOOL_NAMES.map((name) => ({ name, use_when: HOST_USE_WHEN[name] })) : []),
 							...(SUBAGENTS ? CHAT_TOOL_NAMES.map((name) => ({ name, use_when: CHAT_USE_WHEN[name] })) : []),

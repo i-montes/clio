@@ -368,6 +368,7 @@ impl SessionSource for LocalSource {
                 child: None,
                 // A conversation's model hands tasks to subagents (S-73).
                 subagents: self.presentation && !self.round,
+                scope: None,
             },
         )?;
         // Clio's identity ships with her: written once, on a memory that has none, and a text of
