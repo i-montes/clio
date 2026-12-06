@@ -3110,15 +3110,23 @@ pub(crate) mod tests {
     /// anything (as a scope that took the command away), else fails (no scope).
     pub(crate) fn fake_systemd_run(dir: &Path, ok: bool) -> PathBuf {
         let p = dir.join(if ok { "sr-ok" } else { "sr-fails" });
-        fs::write(
-            &p,
-            format!(
-                "#!/bin/sh\necho \"$@\" >> \"$0.log\"\nexit {}\n",
-                if ok { 0 } else { 1 }
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        let body = format!(
+            "#!/bin/sh\necho \"$@\" >> \"$0.log\"\nexit {}\n",
+            if ok { 0 } else { 1 }
+        );
+        // Written by a child, never through a descriptor of this process: a thread of another
+        // test that forks while it is open would hold it, and running it would fail (ETXTBSY).
+        let st = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                "sh",
+            ])
+            .arg(&body)
+            .arg(&p)
+            .status()
+            .unwrap();
+        assert!(st.success());
         p
     }
 
