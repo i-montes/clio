@@ -69,11 +69,11 @@ A service draft (`service_write`) with `kind: "agent"` and these fields in place
 | Field | What | Rules |
 |---|---|---|
 | `instruction` | the person's instruction, in their words | at most 8 KiB; judged; nothing secret-shaped |
-| `writes` | folders it may create and change files in | a service's write-path rules: under the home, existing, never Clio's folders, the stores (S-75), a dot-name, a repository or a folder that starts programs |
+| `writes` | folders it may create and change files in | a service's write-path rules: under the home, never Clio's folders, the stores (S-75), a dot-name, a repository or a folder that starts programs; one that does not exist yet but whose parent does is created by the person's own `clio` on the first yes (my call) |
 | `reads` | folders it may read besides its `writes` | a service's read-path rules |
 | `web` | MCP tools it may call, as `server.tool` or `server.*` | only installed servers; the box names each tool and its server's hosts |
 | `schedule` | `every` / `at`, as a service | at least 15 minutes for an agent service (my call: a run costs money) |
-| `limits` | steps, seconds, cost per run | defaults are the subagent's (100 steps, 1800 s, US$ 1.00); at most 300 steps, 3600 s, US$ 5.00 (my call) |
+| `limits` | steps, seconds, cost, web calls per run | defaults are the subagent's (100 steps, 1800 s, US$ 1.00) and 30 web calls; at most 300 steps, 3600 s, US$ 5.00, 200 web calls (my call). The web-call cap is what really bounds spending on a subscription connector priced at 0 and on credit-based servers such as Tavily |
 | `model` | optional | one of the default connector's models |
 | `why` | what it is for | as a service |
 
@@ -137,9 +137,9 @@ guardado". The first yes is needed because the trial already writes for real.
 - **Its tools**:
   - `read`, `write`, `edit`, `find`, `ls`, `bash`;
   - `mcp_call` / `mcp_tools` limited to its `web`;
-  - memory search and get (read only: no save, correct or forget);
   - the registered skills, read only.
   Nothing else:
+  - no memory tools (what it can read can leave through its web tools' arguments, so memory stays out, as in the subagents' design);
   - no `subagent`, `ask_person` ("nobody is here: say it in your report") or `request_secret`;
   - no `skill_write`, `service_write`, `mcp_propose` or managing;
   - no background commands and no block changes.
@@ -157,29 +157,40 @@ approved scope. The prompt asks; the code holds.
   - Never a path with a component that starts with `.` (that is where `.obsidian/plugins`,
     `.git/hooks` and the like live). The path is resolved after links. A link out of scope is
     refused.
+  - Never a name the services' write-path check refuses (`node_modules`, `pyvenv.cfg`), nor more
+    than 2000 entries under a write folder within 4 levels, so its own output never makes the
+    service fail that check before its next run.
   - Anything else: `outside this service's scope`, recorded for the report.
 - **Commands** run in a service's jail:
   - no network;
-  - the home hidden but `reads` (read-only) and `writes` (writable), with their dot-names
-    masked read-only;
+  - the home hidden but `reads` and `writes`, **both read-only**: every change goes through the
+    file tools, so the action log lists each file and `clio undo` can revert it (what a command
+    writes has no copy);
   - their own `/tmp`;
   - Clio's folders and `/run` hidden;
   - their own pid namespace;
   - no new privileges.
   The approval classes still classify a command: one that would wait (delete, spend, send,
-  control, the stores) is refused, as in a child, and recorded. Within its jail a command can
-  only touch its scope anyway.
+  control, the stores) is refused, as in a child, and recorded. A command can change nothing
+  anyway.
 - **MCP**:
   - only the `server.tool` pairs in `web`, on servers that are on;
   - a tool marked `ask` in `/mcp` runs without asking here, because the person approved it by
     name in this box;
   - a tool whose description changed since it was confirmed is refused;
-  - a server that is off: its tools are refused and the report says so.
+  - a server that is off: its tools are refused and the report says so;
+  - each call's arguments are capped (2 KiB) and checked for secret-shaped text, as the chat's
+    `mcp_call`; each call counts against the web-call cap.
 - **The judge**:
   - must be on;
   - reads every outside text (web results, files it reads) and its own first message;
   - a flag or no answer ends the run (the text is withheld), and the notice says so;
   - that counts as a failure.
+- **Obsidian**: when a write folder is inside an Obsidian vault (a `.obsidian` above it), the
+  box and each run check `.obsidian/community-plugins.json`. With a plugin there, the box says
+  that Obsidian plugins (Dataview, Templater…) can run what is written in a note, and the run's
+  notice repeats it. Nothing is blocked (my call). The owner's vault has no community plugins
+  today.
 - **What marks the session changes nothing.** Its scope is fixed. Taint only matters where a
   window or bypass could act, and none acts here.
 - **Never**: a permission window, bypass, the person's box mid-run, or a widening of the scope by
@@ -231,10 +242,16 @@ Tests on both sides:
 - a judge flag ends it;
 - the report is judged before the chat's model sees it.
 
-`docs/threat-model.md` gains a row. A web page can make it write misleading or hostile text
-inside its scope, for example a note in the vault. That is bounded by the scope (no code paths,
-no dot-names), listed file by file in the notice, and reverted by `clio undo`. It is not
-prevented.
+`docs/threat-model.md` gains two rows, both accepted and not prevented:
+
+- **Hostile text in its scope.** A web page can make it write misleading or hostile text inside
+  its scope, for example a note in the vault. That is bounded by the scope (no dot-names, no
+  folder that starts programs), listed file by file in the notice, and reverted by `clio undo`.
+  A note can still be code for an Obsidian plugin, if the person installed one; the box says so.
+- **What it reads can leave.** A page can make it put the content of its folders into a search
+  query or a URL it asks a web tool for. That is bounded by what it may read (its declared
+  folders only, no memory, no secrets), by the argument cap and the secret-shaped check, and by
+  the web-call cap. Outgoing arguments are not judged.
 
 ## Verified for real before merging
 
@@ -242,10 +259,12 @@ With the real model, the owner's case:
 
 1. Clio drafts it from a chat.
 2. The box, then the trial runs while the chat answers.
-3. A note appears in `~/Documents/Obsidian-data/Investigación`, and the result note and the keep
+3. A note appears in `~/Documents/Obsidian-data/Investigación` (created by the first yes), and the result note and the keep
    box follow.
 4. A forced scheduled run (`/services run`) ends in a notice at the next chat.
 5. An instruction that asks to write into `.obsidian/` gets a refusal in the report.
+6. A command that tries to write into its folder fails (read-only), and a run that hits the
+   web-call cap ends as failed with that reason.
 
 ## Left to the builder
 
