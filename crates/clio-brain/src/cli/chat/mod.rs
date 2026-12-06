@@ -286,6 +286,11 @@ pub trait Session: Send + Sync {
     /// (`Some(suspect)`), so they mark this session the same way, and are not given when the
     /// mark cannot be made. `ask` is Clio's request that goes with them.
     fn queue_findings(&self, _findings: &str, _marked: Option<bool>, _ask: &'static str) {}
+    /// Text of this session for the record, read by its judge strictly (`jev::judged_strictly`):
+    /// what may be kept, or why not (a flag, a judge or a host that did not answer).
+    fn judged(&self, _text: &str) -> Result<String, String> {
+        Err("this session has no judge".into())
+    }
     /// Skills (S-68), after a turn: the drafts `skill_write` stored since the last call (each
     /// once: id and name), and what the person is told of the skills' reports (one turned off).
     fn skill_news(&self) -> (Vec<(String, String)>, Vec<String>) {

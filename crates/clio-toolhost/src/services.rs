@@ -190,7 +190,7 @@ pub struct Manifest {
 }
 
 /// One run, as the person's `clio` records it (`<services>/runs/<name>.json`, the last 50).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub start_ms: i64,
     pub ms: u64,
@@ -212,6 +212,18 @@ pub struct Run {
     /// or `per-process` (no scope could be made: each process had them).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub limits: String,
+    /// An agent service's run: its report (capped, scrubbed and judged).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub report: String,
+    /// The files it wrote or changed, as its journal names them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// What its scope refused: `<tool> <what>: <why>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
+    /// Its run folder's id (`clio actions --run <id>`, `clio undo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 pub fn is_agent(m: &Manifest) -> bool {

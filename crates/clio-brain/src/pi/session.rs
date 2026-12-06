@@ -437,6 +437,110 @@ pub struct Toolhost {
 
 static TOOLHOSTS: AtomicU32 = AtomicU32::new(0);
 
+/// The options of `clio toolhost` that `opts` asks for, besides its folders (`Toolhost::start`).
+pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
+    let &ToolhostOpts {
+        memory,
+        host,
+        secrets,
+        review,
+        unattended,
+        skills,
+        show,
+        mcp,
+        child,
+        subagents,
+        scope,
+        ..
+    } = opts;
+    let mut cmd = Flags(Vec::new());
+    if let Some((data, model)) = memory {
+        cmd.arg("--memory-data").arg(data);
+        for model in model {
+            cmd.arg("--memory-model").arg(model);
+        }
+    }
+    if let Some(h) = host {
+        cmd.arg("--host-home")
+            .arg(h.home)
+            .arg("--host-state")
+            .arg(h.state)
+            .arg("--host-run")
+            .arg(h.run);
+        for c in h.control {
+            cmd.arg("--host-control").arg(c);
+        }
+        if let Some(r) = h.rules {
+            cmd.arg("--host-rules").arg(r);
+        }
+        if let Some(s) = h.ssh {
+            cmd.arg("--host-ssh").arg(s);
+        }
+    }
+    if let Some((state, run, person)) = secrets {
+        cmd.arg("--secret-state")
+            .arg(state)
+            .arg("--secret-run")
+            .arg(run)
+            .arg("--vault-person")
+            .arg(person);
+    }
+    if review {
+        cmd.arg("--review");
+    }
+    if unattended {
+        cmd.arg("--unattended");
+    }
+    if let Some(s) = skills {
+        cmd.arg("--skills").arg(s);
+    }
+    if let Some(s) = show {
+        cmd.arg("--show").arg(s);
+    }
+    // A scope is a writer's: `clio toolhost --scope` takes only with `--child write`.
+    match child.or(scope.map(|_| clio_toolhost::subagent::Child::Write)) {
+        Some(clio_toolhost::subagent::Child::Read) => {
+            cmd.args(["--child", "read"]);
+        }
+        Some(clio_toolhost::subagent::Child::Write) => {
+            cmd.args(["--child", "write"]);
+        }
+        None => {}
+    }
+    if let Some(p) = scope {
+        cmd.arg("--scope").arg(p);
+    }
+    if subagents {
+        cmd.arg("--subagents");
+    }
+    if let Some(m) = mcp {
+        cmd.arg("--mcp-config")
+            .arg(m.config)
+            .arg("--mcp-data")
+            .arg(m.data)
+            .arg("--mcp-runtime")
+            .arg(m.runtime)
+            .arg("--mcp-node")
+            .arg(m.node);
+    }
+    cmd.0
+}
+
+/// `Command`'s `arg` and `args`, gathered in a list.
+struct Flags(Vec<std::ffi::OsString>);
+
+impl Flags {
+    fn arg(&mut self, a: impl AsRef<std::ffi::OsStr>) -> &mut Self {
+        self.0.push(a.as_ref().to_owned());
+        self
+    }
+
+    fn args<const N: usize>(&mut self, a: [&str; N]) -> &mut Self {
+        self.0.extend(a.map(std::ffi::OsString::from));
+        self
+    }
+}
+
 impl Toolhost {
     /// `exe` is a `clio` binary; `runtime` the folder for the 0700 socket folder (kept short:
     /// Unix sockets cannot be longer than about 100 bytes); `run_dir` holds `scratch/`,
@@ -452,19 +556,9 @@ impl Toolhost {
         key: &Secret,
         opts: ToolhostOpts<'_>,
     ) -> Result<Self, String> {
+        let flags = flags(&opts);
         let ToolhostOpts {
-            memory,
-            extra_env,
-            host,
-            secrets,
-            review,
-            unattended,
-            skills,
-            show,
-            mcp,
-            child,
-            subagents,
-            scope,
+            extra_env, host, ..
         } = opts;
         // Units a `clio` killed before it could stop them do not run forever as the person.
         // `CLIO_JAIL=off` has no commands: no launcher, and systemd is not asked either.
@@ -503,76 +597,7 @@ impl Toolhost {
         };
         let said_token = random_token()?;
         let mut cmd = clio_core::child::command(exe);
-        cmd.arg("toolhost");
-        if let Some((data, model)) = memory {
-            cmd.arg("--memory-data").arg(data);
-            for model in model {
-                cmd.arg("--memory-model").arg(model);
-            }
-        }
-        if let Some(h) = host {
-            cmd.arg("--host-home")
-                .arg(h.home)
-                .arg("--host-state")
-                .arg(h.state)
-                .arg("--host-run")
-                .arg(h.run);
-            for c in h.control {
-                cmd.arg("--host-control").arg(c);
-            }
-            if let Some(r) = h.rules {
-                cmd.arg("--host-rules").arg(r);
-            }
-            if let Some(s) = h.ssh {
-                cmd.arg("--host-ssh").arg(s);
-            }
-        }
-        if let Some((state, run, person)) = secrets {
-            cmd.arg("--secret-state")
-                .arg(state)
-                .arg("--secret-run")
-                .arg(run)
-                .arg("--vault-person")
-                .arg(person);
-        }
-        if review {
-            cmd.arg("--review");
-        }
-        if unattended {
-            cmd.arg("--unattended");
-        }
-        if let Some(s) = skills {
-            cmd.arg("--skills").arg(s);
-        }
-        if let Some(s) = show {
-            cmd.arg("--show").arg(s);
-        }
-        // A scope is a writer's: `clio toolhost --scope` takes only with `--child write`.
-        match child.or(scope.map(|_| clio_toolhost::subagent::Child::Write)) {
-            Some(clio_toolhost::subagent::Child::Read) => {
-                cmd.args(["--child", "read"]);
-            }
-            Some(clio_toolhost::subagent::Child::Write) => {
-                cmd.args(["--child", "write"]);
-            }
-            None => {}
-        }
-        if let Some(p) = scope {
-            cmd.arg("--scope").arg(p);
-        }
-        if subagents {
-            cmd.arg("--subagents");
-        }
-        if let Some(m) = mcp {
-            cmd.arg("--mcp-config")
-                .arg(m.config)
-                .arg("--mcp-data")
-                .arg(m.data)
-                .arg("--mcp-runtime")
-                .arg(m.runtime)
-                .arg("--mcp-node")
-                .arg(m.node);
-        }
+        cmd.arg("toolhost").args(flags);
         let mut child = cmd
             .arg("--socket-dir")
             .arg(&sock_dir)

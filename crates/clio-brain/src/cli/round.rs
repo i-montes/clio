@@ -157,6 +157,11 @@ fn ready(d: &Dirs, cfg: &Config) -> Res<()> {
     if !cfg.jev.enabled {
         return Err("the judge is off (jev.enabled): a round reads outside content with nobody watching, so it runs only with the judge on".into());
     }
+    key_ready(d, cfg)
+}
+
+/// The vault open and the model's key in it: what a session with nobody there needs to start.
+pub(crate) fn key_ready(d: &Dirs, cfg: &Config) -> Res<()> {
     super::vault::open_now(d)?;
     let c = clio_brain::connector::by_provider(&cfg.model.provider).ok_or("no connector")?;
     super::vault::model_key(d, c).map(drop)
@@ -354,7 +359,7 @@ pub fn budget(cfg: &Config) -> Budget {
 
 /// A round's run, for `settle`: one whose Pi had to be ended past a cap was cut by that cap
 /// (worded with the round's own keys, not the chat's).
-fn ran_of(r: Result<RunSummary, PiError>) -> Result<RunSummary, String> {
+pub(crate) fn ran_of(r: Result<RunSummary, PiError>) -> Result<RunSummary, String> {
     match r {
         Err(PiError::Budget(stop)) => Ok(RunSummary {
             stopped: Some(stop),
@@ -365,7 +370,7 @@ fn ran_of(r: Result<RunSummary, PiError>) -> Result<RunSummary, String> {
 }
 
 /// Which limit cut a round, with the key that sets it (a chat's "go on" is not a round's).
-fn limit(stop: Stop) -> &'static str {
+pub(crate) fn limit(stop: Stop) -> &'static str {
     match stop {
         Stop::Steps => "the task's step limit (round.max_steps)",
         Stop::Time => "the task's time limit (round.max_seconds)",
@@ -521,7 +526,7 @@ fn settle(
 
 /// The marks a round's tool host left in its run folder: flagged (`suspect`), and its judge did
 /// not answer (`unjudged`).
-fn marks(d: &Dirs, run: &str) -> (bool, bool) {
+pub(crate) fn marks(d: &Dirs, run: &str) -> (bool, bool) {
     let t =
         std::fs::read_to_string(d.runs.join(run).join("toolhost/tainted.json")).unwrap_or_default();
     (
@@ -533,7 +538,7 @@ fn marks(d: &Dirs, run: &str) -> (bool, bool) {
 /// A judge flag, or a judge that did not answer, ends the round at once: after each tool and
 /// message, the marks its tool host leaves in its run folder are looked at, and either cancels
 /// the run (`ended`).
-fn ender<'a>(
+pub(crate) fn ender<'a>(
     d: &'a Dirs,
     run: &'a str,
     ended: &'a AtomicBool,

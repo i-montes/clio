@@ -429,7 +429,7 @@ impl<'a> Runner<'a> {
             why: String::new(),
             tail: String::new(),
             by: by.into(),
-            limits: String::new(),
+            ..Run::default()
         };
         let m = match verified(&root, &r) {
             Ok(m) => m,
@@ -2877,7 +2877,7 @@ pub(crate) mod tests {
             why: String::new(),
             tail: "old output".into(),
             by: "timer".into(),
-            limits: String::new(),
+            ..Run::default()
         };
         save_run(&root, "gone", run).unwrap();
         mkdir_private(&root.join("locks")).unwrap();

@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex};
 use clio_core::SystemClock;
 use clio_toolhost::grant;
 use clio_toolhost::pending::Pending;
+use clio_toolhost::services::AgentLimits;
+use clio_toolhost::subagent::Child;
 use clio_vault::SecretValue;
 
 use clio_brain::agent::AgentConfig;
@@ -40,8 +42,9 @@ use clio_brain::pi::preprompt::{
 };
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
-    CHAT_GUARD_TOOLS, GUARD_TOOLS, HOST_GUARD_TOOLS, HostOpts, McpOpts, SUBAGENTS_ENV, Toolhost,
-    ToolhostOpts, ensure_guard, guard_env, round_guard_env,
+    AGENT_SERVICE_GUARD_TOOLS, CHAT_GUARD_TOOLS, GUARD_TOOLS, HOST_GUARD_TOOLS, HostOpts, McpOpts,
+    SUBAGENTS_ENV, Toolhost, ToolhostOpts, agent_service_guard_env, ensure_guard, guard_env,
+    round_guard_env,
 };
 use clio_brain::pi::sessions::{SessionInfo, list_sessions};
 use clio_gateway::Source;
@@ -72,8 +75,20 @@ pub struct LocalSource {
     presentation: bool,
     /// `--host` or `--copy`, over the configuration, for a new session.
     mode: Option<Mode>,
-    /// A round (`round.rs`): its own prompt, caps, model and Pi folders.
+    /// A round (`round.rs`): its own prompt, caps, model and Pi folders. An agent service's run
+    /// is one too, with `agent` set.
     round: bool,
+    /// An agent service's run (`agent_service.rs`).
+    agent: Option<AgentRun>,
+}
+
+/// What an agent service's run is opened with: its name, the scope file its tool host is held
+/// to (`--scope`), its caps and its model (`None`: the configured one).
+pub struct AgentRun {
+    pub name: String,
+    pub scope: PathBuf,
+    pub limits: AgentLimits,
+    pub model: Option<String>,
 }
 
 impl LocalSource {
@@ -83,6 +98,7 @@ impl LocalSource {
             presentation: true,
             mode: None,
             round: false,
+            agent: None,
         }
     }
 
@@ -94,6 +110,38 @@ impl LocalSource {
         self.mode = Some(Mode::Host);
         self.round = true;
         self
+    }
+
+    /// An agent service's run: a round's session (nobody there, its own run folder and Pi
+    /// folders), with the service's prompt `clio-agent-service@1`, a writer's tool host held to
+    /// its scope, its MCP tools, its caps and model.
+    #[must_use]
+    pub fn agent_service(self, run: AgentRun) -> Self {
+        let mut s = self.round();
+        s.agent = Some(run);
+        s
+    }
+
+    /// What sets a session's tool host apart by its kind, over `o` (all it may be given): a
+    /// chat's, a `clio run`'s, a round's or an agent service's.
+    fn kind_opts<'a>(&'a self, mut o: ToolhostOpts<'a>, host: bool) -> ToolhostOpts<'a> {
+        let agent = self.agent.as_ref();
+        o.review = false;
+        // An agent service is no round's reader: its scope holds it (`--scope` refuses
+        // `--unattended`).
+        o.unattended = self.round && agent.is_none();
+        // Only with a person there to answer (not `clio run`, a round or an agent service).
+        o.secrets = o.secrets.filter(|_| self.presentation);
+        // MCP servers (S-70): a host-mode chat, with a person to approve and confirm; an agent
+        // service's run, held to its `web`.
+        o.mcp = o
+            .mcp
+            .filter(|_| host && (self.presentation || agent.is_some()));
+        o.child = agent.map(|_| Child::Write);
+        o.scope = agent.map(|a| a.scope.as_path());
+        // A conversation's model hands tasks to subagents (S-73).
+        o.subagents = self.presentation && !self.round;
+        o
     }
 
     #[must_use]
@@ -201,10 +249,16 @@ impl SessionSource for LocalSource {
     fn open(&self, target: &Target) -> Result<Opened, String> {
         let d = &*self.dirs;
         let mut cfg = Config::load(d)?;
-        if self.round
-            && let Some(m) = cfg.round.model.clone()
-        {
+        let model = match &self.agent {
+            Some(a) => a.model.clone(),
+            None => cfg.round.model.clone().filter(|_| self.round),
+        };
+        if let Some(m) = model {
             cfg.model.model = m;
+        }
+        // No memories in front of an agent service's message either.
+        if self.agent.is_some() {
+            cfg.jev.memory = false;
         }
         let paths = crate::cli::pi::paths(d);
         let node = install::find_node(&crate::cli::pi::node_path(d)).map_err(text)?;
@@ -220,10 +274,10 @@ impl SessionSource for LocalSource {
                 clean_old_runs(d);
                 let id = runs::prepare_host(
                     d,
-                    if self.round {
-                        crate::cli::round::INSTRUCTION
-                    } else {
-                        "Pi session"
+                    &match &self.agent {
+                        Some(a) => crate::cli::agent_service::instruction_of(&a.name),
+                        None if self.round => crate::cli::round::INSTRUCTION.to_owned(),
+                        None => "Pi session".to_owned(),
                     },
                 )?;
                 (id.clone(), SessionTarget::New { id: Some(id) }, true)
@@ -335,41 +389,33 @@ impl SessionSource for LocalSource {
             &run_dir,
             &work,
             &key,
-            ToolhostOpts {
-                memory,
-                // Jev, if the person turned it on (the service that handles the model's proposals
-                // asks it what to do with each; the key stays in the vault), and the project.
-                extra_env: &service_env,
-                host: host.then(|| HostOpts {
-                    home: &d.home,
-                    state: &state,
-                    control: &control,
-                    rules: rules.as_deref(),
-                    run: &id,
-                    ssh: ssh.as_deref(),
-                }),
-                // Only with a person there to answer (not `clio run`).
-                secrets: self.presentation.then_some((
-                    state.as_path(),
-                    id.as_str(),
-                    person.as_path(),
-                )),
-                review: false,
-                unattended: self.round,
-                skills: skills.as_deref(),
-                show: None,
-                // MCP servers (S-70): a host-mode chat, with a person to approve and confirm.
-                mcp: (host && self.presentation).then(|| McpOpts {
-                    config: &d.config,
-                    data: &d.data,
-                    runtime: runtime_dir,
-                    node: &node.path,
-                }),
-                child: None,
-                // A conversation's model hands tasks to subagents (S-73).
-                subagents: self.presentation && !self.round,
-                scope: None,
-            },
+            self.kind_opts(
+                ToolhostOpts {
+                    memory,
+                    // Jev, if the person turned it on (the service that handles the model's
+                    // proposals asks it what to do with each; the key stays in the vault), and
+                    // the project.
+                    extra_env: &service_env,
+                    host: host.then(|| HostOpts {
+                        home: &d.home,
+                        state: &state,
+                        control: &control,
+                        rules: rules.as_deref(),
+                        run: &id,
+                        ssh: ssh.as_deref(),
+                    }),
+                    secrets: Some((state.as_path(), id.as_str(), person.as_path())),
+                    skills: skills.as_deref(),
+                    mcp: Some(McpOpts {
+                        config: &d.config,
+                        data: &d.data,
+                        runtime: runtime_dir,
+                        node: &node.path,
+                    }),
+                    ..ToolhostOpts::default()
+                },
+                host,
+            ),
         )?;
         // Clio's identity ships with her: written once, on a memory that has none, and a text of
         // the first set renewed, before Pi starts, so the first session's prompt holds it. A
@@ -388,17 +434,23 @@ impl SessionSource for LocalSource {
         // 3. Pi
         let launch = Launch {
             guard: Some(ensure_guard(&install)?),
-            guard_tools: GUARD_TOOLS
-                .iter()
-                .chain(HOST_GUARD_TOOLS.iter().filter(|_| host))
-                .chain(
-                    CHAT_GUARD_TOOLS
-                        .iter()
-                        .filter(|_| self.presentation && !self.round),
-                )
-                .map(|t| (*t).to_owned())
-                .collect(),
-            extra_env: if self.round {
+            guard_tools: if self.agent.is_some() {
+                AGENT_SERVICE_GUARD_TOOLS.map(String::from).to_vec()
+            } else {
+                GUARD_TOOLS
+                    .iter()
+                    .chain(HOST_GUARD_TOOLS.iter().filter(|_| host))
+                    .chain(
+                        CHAT_GUARD_TOOLS
+                            .iter()
+                            .filter(|_| self.presentation && !self.round),
+                    )
+                    .map(|t| (*t).to_owned())
+                    .collect()
+            },
+            extra_env: if self.agent.is_some() {
+                agent_service_guard_env(&paths, &toolhost)?
+            } else if self.round {
                 round_guard_env(&paths, &toolhost)?
             } else {
                 let clean: Vec<String> = blocks.iter().map(|(_, c)| c.clone()).collect();
@@ -499,7 +551,9 @@ impl SessionSource for LocalSource {
             session_file,
             lock: Mutex::new(Some(lock)),
             down: Mutex::new(false),
-            budget: if self.round {
+            budget: if let Some(a) = &self.agent {
+                crate::cli::agent_service::budget(&cfg, &a.limits)
+            } else if self.round {
                 crate::cli::round::budget(&cfg)
             } else if host {
                 host_budget(task_budget(&cfg.limits))
@@ -2122,6 +2176,10 @@ impl Session for ChatSession {
         *locked(&self.findings) = Some((findings.to_owned(), marked, ask));
     }
 
+    fn judged(&self, text: &str) -> Result<String, String> {
+        jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, text)
+    }
+
     fn manage_news(&self) -> (Vec<String>, Vec<crate::cli::manage::Request>) {
         let Some(h) = &self.host else {
             return (vec![], vec![]);
@@ -3093,6 +3151,58 @@ pub(crate) mod tests {
             .with_mode(Some(Mode::Host));
         assert!(!run.round && !run.presentation);
         assert!(LocalSource::new(d).round().round);
+    }
+
+    // S-78: an agent service's tool host is a writer held to its scope (`--child write --scope`),
+    // with its MCP tools and the memory port (its judge's way in; the guard registers no memory
+    // tool), no secrets or subagents; never `--review` or `--unattended`
+    // (the tool host refuses `--scope` with either). A round's stays `--unattended`.
+    #[test]
+    fn an_agent_services_tool_host_is_a_scoped_writer_never_unattended_nor_a_review() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let scope = t.path().join("scope.json");
+        let p = Path::new("/x");
+        let models = [p.to_path_buf()];
+        let all = ToolhostOpts {
+            memory: Some((p, &models[..])),
+            secrets: Some((p, "run", p)),
+            mcp: Some(McpOpts {
+                config: p,
+                data: p,
+                runtime: p,
+                node: p,
+            }),
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, true))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let src = LocalSource::new(d.clone()).agent_service(AgentRun {
+            name: "research".into(),
+            scope: scope.clone(),
+            limits: clio_toolhost::services::AGENT_DEFAULT_LIMITS,
+            model: None,
+        });
+        let a = args(&src);
+        let has = |pair: [&str; 2]| a.windows(2).any(|w| w == pair);
+        assert!(has(["--child", "write"]), "{a:?}");
+        assert!(has(["--scope", &scope.to_string_lossy()]), "{a:?}");
+        assert!(a.iter().any(|x| x == "--mcp-config"), "{a:?}");
+        assert!(a.iter().any(|x| x == "--memory-data"), "{a:?}");
+        for no in ["--review", "--unattended", "--subagents", "--secret-state"] {
+            assert!(!a.iter().any(|x| x == no), "{no} in {a:?}");
+        }
+        assert!(!src.presentation && src.mode == Some(Mode::Host));
+        let r = args(&LocalSource::new(d).round());
+        assert!(r.iter().any(|x| x == "--unattended"), "{r:?}");
+        assert!(
+            !r.iter()
+                .any(|x| x == "--scope" || x == "--child" || x == "--mcp-config")
+        );
     }
 
     // S-74: only a person's chat looks at the shared folder (beside it, once it is open) and gets
