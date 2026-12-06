@@ -460,12 +460,13 @@ pub fn install(port: &Port, mf: &Manifest, manifest: &str) -> Result<String, Str
 
 fn on_text(mf: &Manifest, tools: &[Tool]) -> String {
     format!(
-        "the remote MCP server «{}» ({}) is added and on; it offers {} tool{} ({} run without asking: they only read; every other call asks): /mcp show {} lists them",
+        "the remote MCP server «{}» ({}) is added and on; it offers {} tool{} ({} run without asking: they only read; {}): /mcp show {} lists them",
         mf.name,
         mf.identity(),
         tools.len(),
         if tools.len() == 1 { "" } else { "s" },
         tools.iter().filter(|t| t.mode == Mode::Free).count(),
+        super::mcp_servers::OTHER_CALLS,
         mf.name
     )
 }
