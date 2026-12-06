@@ -46,8 +46,8 @@ const MAX_HOSTS: usize = 10;
 const MAX_SECRETS: usize = 8;
 const MAX_WRITES: usize = 10;
 /// A write path's tree is walked this deep and this far, at most; past it, it is refused.
-const TREE_DEPTH: usize = 4;
-const TREE_ENTRIES: usize = 2000;
+pub(crate) const TREE_DEPTH: usize = 4;
+pub(crate) const TREE_ENTRIES: usize = 2000;
 /// Names in a write path's tree that load code or settings by themselves, besides
 /// `PROTECTED_PATHS` and the home's own (`PROTECTED_HOME`): a direnv file, Node's packages
 /// (their `.bin`), a virtualenv.
@@ -445,6 +445,14 @@ pub fn read_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<String>
 /// levels, `TREE_ENTRIES` entries at most, past that refused) holds no repository and nothing
 /// that loads code by itself. Checked at draft time, at approval and before each run.
 pub fn write_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<String> {
+    write_path_refused(p, home, control).or_else(|| {
+        tree_refused(Path::new(p), 0)
+            .map(|why| format!("{}: {why}; declare a narrower folder", one_line(p)))
+    })
+}
+
+/// `write_refused` but the walk of its tree: the rules on the path itself.
+fn write_path_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<String> {
     if let Some(why) = path_refused(p, home, control, &PROTECTED_HOME, false) {
         return Some(why);
     }
@@ -468,11 +476,12 @@ pub fn write_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<String
             one_line(p)
         ));
     }
-    tree_refused(path).map(|why| format!("{}: {why}; declare a narrower folder", one_line(p)))
+    None
 }
 
 /// `write_refused` for an agent service: it may also name a folder that does not exist yet, if
-/// the one it goes in passes `write_refused` and its own name is a plain one.
+/// its own name is a plain one and the one it goes in passes `write_refused`'s rules on the path
+/// (not the walk of its tree: only the new, empty folder is written, and is walked once there).
 pub fn agent_write_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<String> {
     // A link, even a dangling one, counts as there: `write_refused` refuses it.
     if fs::symlink_metadata(p).is_ok() {
@@ -488,19 +497,53 @@ pub fn agent_write_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<
     if !plain {
         return Some(format!("{}: a plain name for a new folder", one_line(p)));
     }
-    write_refused(parent, home, control)
+    write_path_refused(parent, home, control)
 }
 
 /// What in the tree under `top` makes it no service's to write: a repository or something that
-/// loads code by itself, or more than can be checked. Links are not followed.
-pub(crate) fn tree_refused(top: &Path) -> Option<String> {
+/// loads code by itself, or more than can be checked, with `adds` new entries counted as there
+/// already (what a write is about to make). Links are not followed.
+pub(crate) fn tree_refused(top: &Path, adds: usize) -> Option<String> {
     let loads = |n: &str| {
         crate::PROTECTED_PATHS.contains(&n)
             || TREE_LOADS.contains(&n)
             || PROTECTED_HOME.iter().any(|h| !h.contains('/') && *h == n)
     };
+    walk_tree(top, adds, |name, path| {
+        if loads(name) {
+            return Err(format!(
+                "it holds {} (a repository, or something that loads code by itself)",
+                path.display()
+            ));
+        }
+        Ok(true)
+    })
+}
+
+/// Every entry under `top` whose name starts with a dot, none looked into (each is hidden whole
+/// from an agent service's commands, S-78), within the tree's limits: `Err` when the folder holds
+/// more than can be checked, or cannot be read. Links are not followed.
+pub(crate) fn dot_names(top: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut dots = Vec::new();
+    let refused = walk_tree(top, 0, |name, path| {
+        let dot = name.starts_with('.');
+        if dot {
+            dots.push(path.to_path_buf());
+        }
+        Ok(!dot)
+    });
+    refused.map_or(Ok(dots), Err)
+}
+
+/// Walks the tree under `top`, `TREE_DEPTH` levels and `TREE_ENTRIES` entries at most (`seen`
+/// counted already), links not followed: `visit` gets each entry's name and path and says
+/// whether to go into it if it is a folder, or why the tree is refused.
+fn walk_tree(
+    top: &Path,
+    mut seen: usize,
+    mut visit: impl FnMut(&str, &Path) -> Result<bool, String>,
+) -> Option<String> {
     let mut todo = vec![(top.to_path_buf(), 0)];
-    let mut seen = 0;
     while let Some((dir, depth)) = todo.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             return Some(format!("{} cannot be read", dir.display()));
@@ -516,14 +559,12 @@ pub(crate) fn tree_refused(top: &Path) -> Option<String> {
                 ));
             }
             let name = e.file_name().to_string_lossy().into_owned();
-            if loads(&name) {
-                return Some(format!(
-                    "it holds {} (a repository, or something that loads code by itself)",
-                    e.path().display()
-                ));
-            }
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                todo.push((e.path(), depth + 1));
+            match visit(&name, &e.path()) {
+                Err(why) => return Some(why),
+                Ok(true) if e.file_type().is_ok_and(|t| t.is_dir()) => {
+                    todo.push((e.path(), depth + 1));
+                }
+                Ok(_) => {}
             }
         }
     }
@@ -1693,6 +1734,18 @@ pub(crate) mod tests {
         assert_eq!(agent_write_refused(&there, &home, &control), None);
         fs::create_dir_all(home.join("Documents/repo/.git")).unwrap();
         assert!(agent_write_refused(&at("Documents/repo"), &home, &control).is_some());
+        // The folder a new one goes in is held to the rules on its path, not walked: only the
+        // new, empty folder is written (and walked from then on).
+        for i in 0..=TREE_ENTRIES {
+            fs::write(home.join(format!("Documents/Obsidian-data/{i}.md")), "").unwrap();
+        }
+        assert_eq!(agent_write_refused(p, &home, &control), None);
+        assert_eq!(
+            agent_write_refused(&at("Documents/repo/Notas"), &home, &control),
+            None
+        );
+        fs::create_dir_all(home.join(".config")).unwrap();
+        assert!(agent_write_refused(&at(".config/Notas"), &home, &control).is_some());
     }
 
     // S-70, S-69: an MCP server's key and tokens (`mcp-<server>-…`) are never a service's or a

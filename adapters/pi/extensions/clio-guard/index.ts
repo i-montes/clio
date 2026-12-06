@@ -408,7 +408,13 @@ export default function clioGuard(pi: ExtensionAPI) {
 					description: bash.description.replace(" Optionally provide a timeout in seconds.", ""),
 					parameters: {
 						...bash.parameters,
-						properties: { ...hostBashProperties, max_seconds: HOST_MAX_SECONDS, network: NETWORK, ...(REVIEW || WRITER || AGENT_SERVICE ? {} : { background: BACKGROUND }) },
+						// An agent service's commands never have the network (S-78): not offered.
+						properties: {
+							...hostBashProperties,
+							max_seconds: HOST_MAX_SECONDS,
+							...(AGENT_SERVICE ? {} : { network: NETWORK }),
+							...(REVIEW || WRITER || AGENT_SERVICE ? {} : { background: BACKGROUND }),
+						},
 					},
 				}
 			: {}),
@@ -429,7 +435,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 				const res = await host("exec", args, id, signal);
 				return { content: [{ type: "text" as const, text: res.content }], details: {} };
 			}
-			return createBashToolDefinition(cwd, { operations: bashOps(id, HOST && network === true) }).execute(id, own, signal, onUpdate, ctx);
+			return createBashToolDefinition(cwd, { operations: bashOps(id, HOST && !AGENT_SERVICE && network === true) }).execute(id, own, signal, onUpdate, ctx);
 		},
 	});
 	register({

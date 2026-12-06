@@ -180,6 +180,47 @@ fn scope_refuses_dot_names_links_out_and_loads() {
     assert_eq!(scope::refusals(&e.run_dir).len(), 5);
 }
 
+// A new path is held to what the write folder's own check accepts at the next run: four levels
+// at most, and 2000 entries with the folders a write makes above it. Notes stay possible.
+#[test]
+fn scope_never_writes_what_the_next_runs_check_refuses() {
+    let e = env();
+    let w = e.home.join("vault/Investigación");
+    let h = host(&e, the_scope(&e, &[], 1), JailMode::Off, None);
+    let write = |path: &str| call(&h, "fs_write", json!({"path": path, "content": "x"}));
+    assert!(write("vault/Investigación/2026/12/06/nota.md").ok);
+    let r = write("vault/Investigación/2026/12/06/tema/nota.md");
+    assert!(!r.ok && r.content.contains(scope::OUTSIDE), "{r:?}");
+    assert!(!w.join("2026/12/06/tema").exists());
+    let r = call(
+        &h,
+        "fs_mkdir",
+        json!({"path": "vault/Investigación/2026/12/06/tema/sub"}),
+    );
+    assert!(!r.ok, "{r:?}");
+    // 1997 entries with the 4 above; a new file is the 1998th. Once 1999 are there, a folder and
+    // a file in it would be past the 2000th, a file alone is the 2000th, and then no more.
+    for i in 0..1993 {
+        std::fs::write(w.join(format!("n{i}.md")), "").unwrap();
+    }
+    assert!(write("vault/Investigación/ultima.md").ok);
+    std::fs::write(w.join("n-a.md"), "").unwrap();
+    let r = write("vault/Investigación/carpeta/nota.md");
+    assert!(
+        !r.ok && r.content.contains("more than can be checked"),
+        "{r:?}"
+    );
+    assert!(write("vault/Investigación/otra.md").ok, "the 2000th");
+    assert!(!write("vault/Investigación/una-mas.md").ok);
+    // An existing note is still rewritten.
+    assert!(write("vault/Investigación/ultima.md").ok);
+    // The folder gone: never made again, by a write or a mkdir.
+    std::fs::remove_dir_all(&w).unwrap();
+    assert!(!write("vault/Investigación/nota.md").ok);
+    assert!(!call(&h, "fs_mkdir", json!({"path": "vault/Investigación"})).ok);
+    assert!(!w.exists());
+}
+
 #[test]
 fn scope_reads_only_declared_folders() {
     let e = env();
@@ -600,4 +641,58 @@ fn scope_commands_never_see_a_credential_store_inside_a_read_folder() {
     );
     assert!(r.ok && r.content.contains("PLAIN"), "{r:?}");
     assert!(!r.content.contains("TOKEN"), "{r:?}");
+}
+
+// Every dot-name in its folders is hidden from its commands, as its file tools read none, nested
+// ones too; every other note is read as it is. A folder past what can be looked through runs no
+// command, and its notes are still read by the file tools.
+#[test]
+fn scope_commands_see_every_note_and_no_dot_name() {
+    let e = env();
+    let (r, w) = (
+        e.home.join("vault/Lecturas"),
+        e.home.join("vault/Investigación"),
+    );
+    std::fs::create_dir_all(r.join("libros/.trash")).unwrap();
+    std::fs::write(r.join("libros/.trash/viejo.md"), "TRASHED").unwrap();
+    std::fs::write(r.join("libros/nota.md"), "NOTA-LEIDA").unwrap();
+    std::fs::write(w.join(".env"), "WRITE-DOTENV").unwrap();
+    std::fs::write(w.join("borrador.md"), "BORRADOR").unwrap();
+    let h = host(&e, the_scope(&e, &[], 1), JailMode::Auto, None);
+    if !jailed(&h) {
+        return;
+    }
+    let hex = |path: &Path| -> String { p(path).bytes().map(|b| format!("\\x{b:02x}")).collect() };
+    let command = format!(
+        "cat {} {}; cat \"$(printf '{}')\" \"$(printf '{}')\"; ls -A {}; true",
+        p(&r.join("libros/nota.md")),
+        p(&w.join("borrador.md")),
+        hex(&r.join("libros/.trash/viejo.md")),
+        hex(&w.join(".env")),
+        p(&r.join("libros/.trash")),
+    );
+    let out = call(&h, "exec", json!({"command": command}));
+    assert!(out.ok, "{out:?}");
+    assert!(
+        out.content.contains("NOTA-LEIDA") && out.content.contains("BORRADOR"),
+        "{out:?}"
+    );
+    assert!(
+        !out.content.contains("TRASHED") && !out.content.contains("WRITE-DOTENV"),
+        "{out:?}"
+    );
+    // Too deep to look through: no command, the notes still read.
+    std::fs::create_dir_all(r.join("a/b/c/d")).unwrap();
+    std::fs::write(r.join("a/b/c/d/hondo.md"), "HONDO").unwrap();
+    let out = call(&h, "exec", json!({"command": "echo RAN"}));
+    assert!(
+        !out.ok && out.content.contains(scope::OUTSIDE) && !out.content.contains("RAN"),
+        "{out:?}"
+    );
+    let read = call(
+        &h,
+        "fs_read",
+        json!({"path": "vault/Lecturas/a/b/c/d/hondo.md"}),
+    );
+    assert!(read.ok && read.content.contains("HONDO"), "{read:?}");
 }

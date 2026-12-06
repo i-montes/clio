@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::services::{Manifest, tree_refused, web_entry_ok};
+use crate::services::{Manifest, TREE_DEPTH, tree_refused, web_entry_ok};
 
 pub const OUTSIDE: &str = "outside this service's scope";
 pub const AGENT_CANNOT_ASK: &str =
@@ -67,8 +67,9 @@ impl Scope {
 
     /// Why a file tool on `real` (where the path really lands, links resolved) is refused, if it
     /// is: a read under `reads`, `writes` or `skills`, a write only under `writes`; never a name
-    /// under the folder that starts with a dot, nor on a write a package folder, nor a new file in
-    /// a folder that now holds what loads code by itself.
+    /// under the folder that starts with a dot, nor on a write a package folder, nor a new path
+    /// the folder's own check would refuse at the next run (what loads code by itself, past its
+    /// levels or its entries).
     pub fn file_refused(&self, real: &Path, write: bool, skills: Option<&Path>) -> Option<String> {
         let roots: Vec<&Path> = if write {
             self.writes.iter().map(PathBuf::as_path).collect()
@@ -104,8 +105,24 @@ impl Scope {
                     .any(|n| matches!(n.as_str(), "node_modules" | "pyvenv.cfg"))
             {
                 Some("a package folder loads code by itself".to_owned())
-            } else if write && fs::symlink_metadata(real).is_err() && root.exists() {
-                tree_refused(&root)
+            } else if write && !root.is_dir() {
+                // Its folder went since the run began: never made again by a write.
+                Some(format!("{} is no longer there", root.display()))
+            } else if write && fs::symlink_metadata(real).is_err() {
+                // What the folder's check accepts at the next run, the new path included: no
+                // deeper than its levels, nor past its entries with the folders made above it.
+                let made = real
+                    .ancestors()
+                    .take_while(|a| *a != root)
+                    .filter(|a| fs::symlink_metadata(a).is_err())
+                    .count();
+                if names.len() > TREE_DEPTH {
+                    Some(format!(
+                        "deeper than a write folder may hold ({TREE_DEPTH} levels)"
+                    ))
+                } else {
+                    tree_refused(&root, made)
+                }
             } else {
                 None
             };

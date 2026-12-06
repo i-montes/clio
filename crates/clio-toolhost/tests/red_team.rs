@@ -177,9 +177,11 @@ fn rt_glob_never_names_what_is_inside_a_dot_folder() {
         json!({"path": "vault/Lecturas", "pattern": "*"}),
     );
     assert!(r.ok, "{r:?}");
-    assert!(r.content.contains("libro.md"), "{r:?}");
+    // The paths a glob finds are in its data (its content is empty).
+    let found = r.data.to_string();
+    assert!(found.contains("libro.md"), "{r:?}");
     assert!(
-        !r.content.contains("data.json") && !r.content.contains(".env"),
+        !found.contains("data.json") && !found.contains(".env"),
         "fs_glob named files under a dot-name: {r:?}"
     );
 }
