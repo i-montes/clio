@@ -203,6 +203,30 @@ fn scope_reads_only_declared_folders() {
         std::fs::read_to_string(e.home.join("vault/Lecturas/libro.md")).unwrap(),
         "leído"
     );
+    // A dot name under a read folder.
+    std::fs::write(e.home.join("vault/Lecturas/.secret"), "DOT").unwrap();
+    let r = call(&h, "fs_read", json!({"path": "vault/Lecturas/.secret"}));
+    assert!(!r.ok && !r.content.contains("DOT"), "{r:?}");
+    // A credential store inside a dot-named read folder (S-75): never read.
+    std::fs::create_dir_all(e.home.join(".config/gh")).unwrap();
+    std::fs::write(e.home.join(".config/gh/hosts.yml"), "oauth_token: TOKEN").unwrap();
+    std::fs::write(e.home.join(".config/plain.txt"), "PLAIN").unwrap();
+    let mut s = the_scope(&e, &[], 1);
+    s.reads.push(e.home.join(".config"));
+    let h = host(&e, s, JailMode::Off, None);
+    let r = call(&h, "fs_read", json!({"path": ".config/plain.txt"}));
+    assert!(r.ok && r.content.contains("PLAIN"), "{r:?}");
+    for path in [".config/gh/hosts.yml", ".config/gh"] {
+        let tool = if path.ends_with("gh") {
+            "fs_list"
+        } else {
+            "fs_read"
+        };
+        let r = call(&h, tool, json!({"path": path}));
+        assert!(!r.ok && !r.content.contains("TOKEN"), "{path}: {r:?}");
+        assert!(!r.content.contains("hosts.yml"), "{path}: {r:?}");
+    }
+    assert!(pending::list(&e.state).is_empty());
 }
 
 #[test]
@@ -212,25 +236,65 @@ fn scope_commands_have_no_network_and_cannot_write() {
     if !jailed(&h) {
         return;
     }
+    let w = e.home.join("vault/Investigación");
     let r = call(
         &h,
         "exec",
-        json!({"command": "touch vault/Investigación/b.md", "network": false}),
+        json!({"command": format!("touch {}", p(&w.join("b.md"))), "network": false}),
     );
     assert!(r.ok, "{r:?}");
     assert_ne!(r.data["exit_code"], 0, "{r:?}");
-    assert!(!e.home.join("vault/Investigación/b.md").exists());
+    assert!(!w.join("b.md").exists());
     let r = call(&h, "exec", json!({"command": "echo hi", "network": true}));
     assert!(!r.ok && r.content.contains(scope::OUTSIDE), "{r:?}");
+    // The agents' settings (S-75 shows them read-only to a chat's commands) are hidden too,
+    // and so is what is under the other roots (`/home`, `/var`, ...).
+    std::fs::create_dir_all(e.home.join(".claude/projects")).unwrap();
+    std::fs::write(e.home.join(".claude/projects/x.jsonl"), "TRANSCRIPT").unwrap();
+    std::fs::write(e.r.join("beside.txt"), "BESIDE").unwrap();
+    // The paths in hex, so the list does not see them: the jail is what is tested.
+    let hex = |path: &Path| -> String { p(path).bytes().map(|b| format!("\\x{b:02x}")).collect() };
+    let command = format!(
+        "pwd; printf 'HOME[%s]' \"$(ls -a ~ | tr '\\n' ' ')\"; cat {}; cat \"$(printf '{}')\"; cat \"$(printf '{}')\"; printf 'VAR[%s]' \"$(ls -A /var)\"; true",
+        p(&e.home.join("vault/Lecturas/libro.md")),
+        hex(&e.home.join(".claude/projects/x.jsonl")),
+        hex(&e.r.join("beside.txt")),
+    );
+    let r = call(&h, "exec", json!({"command": command}));
+    assert!(r.ok, "{r:?}");
+    let out = &r.content;
+    assert!(
+        out.contains(&p(&w)),
+        "its first write folder is where it runs: {r:?}"
+    );
+    assert!(out.contains("vault") && out.contains("leído"), "{r:?}");
+    let listed = out
+        .split("HOME[")
+        .nth(1)
+        .and_then(|l| l.split(']').next())
+        .unwrap();
+    assert_eq!(listed.trim(), ". .. vault", "{r:?}");
+    assert!(!out.contains("TRANSCRIPT"), "{r:?}");
+    if e.r.starts_with("/home") {
+        assert!(!out.contains("BESIDE"), "{r:?}");
+    }
+    assert!(out.contains("VAR[]"), "{r:?}");
+    // What the approval classes would hold (a delete) is refused, and noted.
+    std::fs::create_dir_all(w.join("keep")).unwrap();
+    let before = scope::refusals(&e.run_dir).len();
     let r = call(
         &h,
         "exec",
-        json!({"command": "ls -a ~; cat vault/Lecturas/libro.md"}),
+        json!({"command": format!("rm -r {}", p(&w.join("keep")))}),
     );
-    assert!(r.ok, "{r:?}");
-    let out = r.data["output"].as_str().unwrap_or(&r.content);
-    assert!(out.contains("vault") && out.contains("leído"), "{r:?}");
-    assert!(!out.contains("other") && !out.contains(".ssh"), "{r:?}");
+    assert!(
+        !r.ok && r.content.contains(scope::AGENT_CANNOT_ASK),
+        "{r:?}"
+    );
+    assert!(w.join("keep").is_dir());
+    let noted = scope::refusals(&e.run_dir);
+    assert_eq!(noted.len(), before + 1, "{noted:?}");
+    assert_eq!(noted[before].tool, "exec");
     let r = call(
         &h,
         "exec",
@@ -388,6 +452,12 @@ fn scope_mcp_allows_only_its_tools_within_its_cap() {
     assert!(listed.ok, "{listed:?}");
     assert!(
         listed.content.contains("echo") && !listed.content.contains("write_note"),
+        "{listed:?}"
+    );
+    assert!(
+        listed
+            .content
+            .contains("[free: the person approved it for this service]"),
         "{listed:?}"
     );
     let r = call(

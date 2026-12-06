@@ -861,27 +861,36 @@ impl ToolHost {
             } else {
                 String::new()
             };
-            // An agent service's (S-78): the home hidden but its scope's folders, shown
-            // read-only (it writes with the file tools alone), and no network.
-            let (home, scoped): (Vec<PathBuf>, Vec<PathBuf>) = match &self.scope {
+            // An agent service's (S-78), in a service's jail: the home and the other roots
+            // hidden but its scope's folders, shown read-only (it writes with the file tools
+            // alone), not even the agents' settings shown, from its first write folder, and no
+            // network.
+            let (hidden, shows, cwd) = match &self.scope {
                 Some(s) => (
-                    vec![h.cfg.home.clone()],
+                    std::iter::once(h.cfg.home.clone())
+                        .chain(crate::services::HIDDEN_ROOTS.iter().map(PathBuf::from))
+                        .collect(),
                     s.reads.iter().chain(&s.writes).cloned().collect(),
+                    s.writes
+                        .iter()
+                        .find(|w| w.is_dir())
+                        .cloned()
+                        .unwrap_or_else(|| PathBuf::from("/tmp")),
                 ),
-                None => (vec![], vec![]),
+                None => (vec![], walls.read_only, h.cfg.home.clone()),
             };
             let job = HostJob {
                 command: format!("{}{command}", walls.prefix),
-                cwd: h.cfg.home.clone(),
+                cwd,
                 home: h.cfg.home.clone(),
                 network: self.scope.is_none()
                     && args.get("network").and_then(Value::as_bool) == Some(true),
                 timeout: secs.map(Duration::from_secs),
                 max_output: Limits::default().max_output,
-                masks: [h.cfg.control.clone(), walls.hidden, home].concat(),
+                masks: [h.cfg.control.clone(), walls.hidden, hidden].concat(),
                 read_only: self.review || self.unattended || self.scope.is_some(),
                 sockets: self.unattended,
-                shows: [self.windows(), walls.read_only, scoped].concat(),
+                shows: [self.windows(), shows].concat(),
                 login: walls.login,
                 env: walls.env,
                 binds: walls.binds,

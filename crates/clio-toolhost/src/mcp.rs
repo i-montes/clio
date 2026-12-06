@@ -2030,6 +2030,10 @@ impl ToolHost {
                 let mode = match (t.mode, t.flagged) {
                     (_, true) => "ask: it changed since the person confirmed it",
                     (Mode::Free, false) => "free",
+                    // The person named it in the agent service they approved (S-78).
+                    (Mode::Ask, false) if self.scope.is_some() => {
+                        "free: the person approved it for this service"
+                    }
                     (Mode::Ask, false) => "ask: each call needs the person's permission",
                 };
                 out.push(format!("- {} [{mode}]: {}", t.name, t.description));
