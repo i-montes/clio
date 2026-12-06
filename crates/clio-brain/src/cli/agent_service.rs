@@ -1480,3 +1480,8 @@ pub(crate) mod tests {
         );
     }
 }
+
+// The red team of 2026-12-06 (S-78): attacks on the trial and keep boxes.
+#[cfg(test)]
+#[path = "agent_service_red_team.rs"]
+mod red_team;
