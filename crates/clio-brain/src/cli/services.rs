@@ -1624,37 +1624,79 @@ pub(crate) fn run_by(d: &Dirs, name: &str, by: &str) -> Res<Option<Run>> {
     Runner::new(d, &jail)?.run(name, by)
 }
 
-/// The person's `run`: a command service runs here and its outcome is said; an agent service
-/// starts in the background, in a scope of its own that systemd stops past its time (as `run-due`
-/// starts it; `clio services run-now <name>` takes its locks), and its result is a notice at the
-/// next chat (S-78). Without `systemd-run` it is refused (`NO_SCOPE`).
+/// What starting a service for the person or for Clio came to.
+pub(crate) enum Went {
+    /// Run here: `None` when a run of it is still going.
+    Ran(Option<Box<Run>>),
+    /// An agent service, started in the background: what to say.
+    Background(String),
+}
+
+/// `by` (`person` or `clio`) runs `name` now: a command service runs here (`run_by`); an agent
+/// service starts in the background, in a scope of its own that systemd stops past its time (as
+/// `run-due` starts it; `clio services run-now <name> --by <by>` takes its locks), and its result
+/// is a notice at the next chat (S-78). Without `systemd-run` it is refused (`NO_SCOPE`).
+pub(crate) fn run_for(d: &Dirs, name: &str, by: &str) -> Res<Went> {
+    let jail = service_jail().ok();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    run_for_with(d, name, by, jail.as_ref().and_then(|j| j.scope()), &exe)
+}
+
+/// `run_for`, with `systemd_run` the scopes' launcher (`None`: there is none) and `exe` the
+/// program the scope runs.
+pub(crate) fn run_for_with(
+    d: &Dirs,
+    name: &str,
+    by: &str,
+    systemd_run: Option<&Path>,
+    exe: &Path,
+) -> Res<Went> {
+    let root = root(d);
+    let agent = sv::record(&root, name)
+        .and_then(|rec| sv::current_manifest(&root, &rec))
+        .and_then(|m| m.agent);
+    let Some(a) = agent else {
+        return run_by(d, name, by).map(|r| Went::Ran(r.map(Box::new)));
+    };
+    let sr = systemd_run.ok_or_else(|| format!("«{name}»: {NO_SCOPE}"))?;
+    // What the detached run would find: said now, as the in-process path says it.
+    let r = skills::record(&root, name).ok_or_else(|| format!("there is no service «{name}»"))?;
+    if !r.enabled {
+        return Err(format!(
+            "«{name}» is off ({}): clio services on {name}",
+            r.off.as_deref().unwrap_or("off")
+        ));
+    }
+    if !crate::cli::lock_soon(&lock_file(&root, &format!("{name}.lock"))?) {
+        return Ok(Went::Ran(None));
+    }
+    if !crate::cli::lock_soon(&lock_file(&root, AGENT_LOCK)?) {
+        return Err(format!(
+            "another agent service is running now: ask for «{name}» again when it ends"
+        ));
+    }
+    let props = [format!(
+        "RuntimeMaxSec={}",
+        a.limits.seconds.saturating_add(300)
+    )];
+    start_detached(sr, &props, exe, &["services", "run-now", name, "--by", by])?;
+    Ok(Went::Background(format!(
+        "«{name}» started in the background; its result comes as a notice"
+    )))
+}
+
 fn run_now(d: &Dirs, name: &str) -> Res<String> {
     let jail = service_jail().ok();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     run_now_with(d, name, jail.as_ref().and_then(|j| j.scope()), &exe)
 }
 
-/// `run_now`, with `systemd_run` the scopes' launcher (`None`: there is none) and `exe` the
-/// program the scope runs.
+/// The person's `run`, said.
 fn run_now_with(d: &Dirs, name: &str, systemd_run: Option<&Path>, exe: &Path) -> Res<String> {
-    let root = root(d);
-    let agent = sv::record(&root, name)
-        .and_then(|rec| sv::current_manifest(&root, &rec))
-        .and_then(|m| m.agent);
-    if let Some(a) = agent {
-        let sr = systemd_run.ok_or_else(|| format!("«{name}»: {NO_SCOPE}"))?;
-        let props = [format!(
-            "RuntimeMaxSec={}",
-            a.limits.seconds.saturating_add(300)
-        )];
-        start_detached(sr, &props, exe, &["services", "run-now", name])?;
-        return Ok(format!(
-            "«{name}» started in the background; its result comes as a notice"
-        ));
-    }
-    Ok(match run_by(d, name, "person")? {
-        None => format!("«{name}» is running already: nothing was started"),
-        Some(r) => {
+    Ok(match run_for_with(d, name, "person", systemd_run, exe)? {
+        Went::Background(said) => said,
+        Went::Ran(None) => format!("«{name}» is running already: nothing was started"),
+        Went::Ran(Some(r)) => {
             let mut s = format!(
                 "«{name}»: {}",
                 sv::run_line(&r, now_ms(), sv::local_offset(now_ms()))
@@ -1743,8 +1785,13 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         // The person's `run` of an agent service, in its own scope (`run_now`): not only if due.
         Some("run-now") => {
             let n = name()?;
+            let by = match args.get(2..) {
+                Some([]) | None => "person",
+                Some([f, by]) if f == "--by" && matches!(by.as_str(), "person" | "clio") => by,
+                _ => return Err("clio services run-now <name> [--by person|clio]".into()),
+            };
             let jail = service_jail()?;
-            match Runner::new(d, &jail)?.run(&n, "person")? {
+            match Runner::new(d, &jail)?.run(&n, by)? {
                 Some(r) => println!("{n}: {}", r.outcome),
                 None => println!("{n}: a run of it is still going"),
             }
@@ -3232,15 +3279,52 @@ pub(crate) mod tests {
         assert!(log.contains("-p RuntimeMaxSec=2100 --"), "{log}");
         assert!(
             log.trim_end()
-                .ends_with("/bin/clio services run-now research"),
+                .ends_with("/bin/clio services run-now research --by person"),
             "{log}"
         );
         assert!(
             sv::runs(&root(&d), "research").is_empty(),
             "nothing ran here"
         );
+        // Clio's own request (after the person's yes) is the same, by `clio`.
+        match run_for_with(&d, "research", "clio", Some(&sr), exe).unwrap() {
+            Went::Background(_) => {}
+            Went::Ran(_) => panic!("an agent service never runs here"),
+        }
+        let log = fs::read_to_string(format!("{}.log", sr.display())).unwrap();
+        assert!(
+            log.trim_end().ends_with("run-now research --by clio"),
+            "{log}"
+        );
         let e = run_now_with(&d, "research", None, exe).unwrap_err();
         assert!(e.contains(NO_SCOPE), "{e}");
+        // What the detached run would find is said now and nothing is started: a run of it going
+        // (its lock), another agent service running (the agent lock), or it being off.
+        let started = |sr: &Path| {
+            fs::read_to_string(format!("{}.log", sr.display()))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let before = started(&sr);
+        let own = lock_file(&root(&d), "research.lock").unwrap();
+        assert!(crate::cli::lock_now(&own));
+        assert_eq!(
+            run_now_with(&d, "research", Some(&sr), exe).unwrap(),
+            "«research» is running already: nothing was started"
+        );
+        drop(own);
+        let agent = lock_file(&root(&d), AGENT_LOCK).unwrap();
+        assert!(crate::cli::lock_now(&agent));
+        let e = run_now_with(&d, "research", Some(&sr), exe).unwrap_err();
+        assert!(e.contains("another agent service is running"), "{e}");
+        drop(agent);
+        let off = skills::OFF_BY_PERSON;
+        skills::set_enabled_in(&root(&d), Kind::Service, "research", false, off).unwrap();
+        let e = run_now_with(&d, "research", Some(&sr), exe).unwrap_err();
+        assert!(e.contains("«research» is off ("), "{e}");
+        assert_eq!(started(&sr), before, "nothing was started");
+        skills::set_enabled_in(&root(&d), Kind::Service, "research", true, "").unwrap();
         let e = run_now_with(
             &d,
             "research",
