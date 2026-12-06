@@ -685,13 +685,36 @@ impl ToolHost {
 
     /// One request line in, one response line out. Never panics, never executes on a bad line.
     pub fn handle_line(&self, line: &str) -> String {
-        self.handle_line_until(line, &|| false)
+        self.handle_line_until(line, &|| false, &|_| {})
     }
 
-    /// `handle_line` with `handle_until`'s `cancel`.
-    pub fn handle_line_until(&self, line: &str, cancel: &dyn Fn() -> bool) -> String {
-        let resp = match serde_json::from_str::<Request>(line) {
-            Ok(req) => self.handle_until(req, cancel),
+    /// `handle_line` with `handle_until`'s `cancel`. A request with `"queue": true` also gets,
+    /// through `say` and before its answer, `{"id": …, "queued": true}` when it waits for the
+    /// call before it and `{"id": …, "queued": false}` when it starts: the caller's time limit
+    /// then counts from the start, not while it waits in line.
+    pub fn handle_line_until(
+        &self,
+        line: &str,
+        cancel: &dyn Fn() -> bool,
+        say: &dyn Fn(String),
+    ) -> String {
+        let mut v = serde_json::from_str::<Value>(line);
+        let queue = v
+            .as_mut()
+            .ok()
+            .and_then(Value::as_object_mut)
+            .and_then(|o| o.remove("queue"))
+            == Some(Value::Bool(true));
+        let resp = match v.and_then(serde_json::from_value::<Request>) {
+            Ok(req) => {
+                let id = req.id.clone();
+                let queued = |waits: bool| {
+                    if queue {
+                        say(json!({ "id": id, "queued": waits }).to_string());
+                    }
+                };
+                self.handle_queued(req, cancel, &queued)
+            }
             Err(e) => self.refuse(
                 "",
                 "protocol",
@@ -834,7 +857,18 @@ impl ToolHost {
 
     /// `handle`, but a host-mode command stops as soon as `cancel` says so (the caller went away:
     /// the person aborted, the session ended). Its log line then says `stopped`.
-    pub fn handle_until(&self, mut req: Request, cancel: &dyn Fn() -> bool) -> Response {
+    pub fn handle_until(&self, req: Request, cancel: &dyn Fn() -> bool) -> Response {
+        self.handle_queued(req, cancel, &|_| {})
+    }
+
+    /// `handle_until`; `queued(true)` when the call waits for the one before it, `queued(false)`
+    /// when it then starts.
+    fn handle_queued(
+        &self,
+        mut req: Request,
+        cancel: &dyn Fn() -> bool,
+        queued: &dyn Fn(bool),
+    ) -> Response {
         if req.tool == memory::OLD_SAVE {
             req.tool = "memory_save".into();
         }
@@ -912,7 +946,16 @@ impl ToolHost {
             }
             _ => {}
         }
-        let _one_at_a_time = lock(&self.busy);
+        let _one_at_a_time = match self.busy.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                queued(true);
+                let g = lock(&self.busy);
+                queued(false);
+                g
+            }
+        };
         // The caller gave up while this waited for the one before: nothing runs for nobody.
         if cancel() {
             return self.refuse(

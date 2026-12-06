@@ -1199,6 +1199,65 @@ fn a_running_command_stops_when_its_caller_goes_away() {
     });
 }
 
+// A read sent while a command runs waits for it: the caller that asked (`queue`) hears that it
+// waits and when it starts, so its time limit counts from the start; one that did not ask gets
+// only its answer.
+#[test]
+fn a_call_behind_a_running_command_says_it_waits_and_when_it_starts() {
+    use std::io::{BufRead, BufReader, Write};
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path().canonicalize().unwrap();
+    let host = Arc::new(ToolHost::new(cfg(&r)).unwrap());
+    if let Err(why) = host.exec_available() {
+        eprintln!("SKIPPED (the host launcher cannot run here, exec was not tested): {why}");
+        return;
+    }
+    std::fs::write(r.join("a.txt"), "hola").unwrap();
+    let dir = r.join("sock");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let server = clio_toolhost::Server::start(host.clone(), &dir).unwrap();
+    let m = format!("clio-queue-test-{}", std::process::id());
+    let mut c = std::os::unix::net::UnixStream::connect(server.path()).unwrap();
+    let run = json!({"id": "i1", "tool": "exec", "args": {"command": format!("sleep 2; echo {m}"), "timeout": 30}, "session": "s", "call_id": "c1"});
+    writeln!(c, "{run}").unwrap();
+    wait_for("the command started", || procs_with(&m) > 0);
+    let read = |id: &str, queue: bool| {
+        let mut q = std::os::unix::net::UnixStream::connect(server.path()).unwrap();
+        let mut req = json!({"id": id, "tool": "fs_read", "args": {"path": p(&r.join("a.txt"))}, "session": "s", "call_id": id});
+        if queue {
+            req["queue"] = json!(true);
+        }
+        writeln!(q, "{req}").unwrap();
+        let mut before = vec![];
+        for l in BufReader::new(q).lines() {
+            let v: Value = serde_json::from_str(&l.unwrap()).unwrap();
+            if v.get("ok").is_some() {
+                assert!(v["ok"] == true && v["content"] == "hola", "{v}");
+                break;
+            }
+            before.push(v);
+        }
+        before
+    };
+    let (asked, plain) = std::thread::scope(|s| {
+        let a = s.spawn(|| read("i2", true));
+        let b = s.spawn(|| read("i3", false));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert_eq!(
+        asked,
+        [
+            json!({"id": "i2", "queued": true}),
+            json!({"id": "i2", "queued": false})
+        ]
+    );
+    assert!(plain.is_empty(), "{plain:?}");
+    let mut done = String::new();
+    BufReader::new(c).read_line(&mut done).unwrap();
+    assert!(done.contains(&m), "{done}");
+}
+
 // Quitting, a signal or the end of the session stop the service: the command it runs stops too.
 #[test]
 fn stopping_the_service_stops_the_command_it_runs() {

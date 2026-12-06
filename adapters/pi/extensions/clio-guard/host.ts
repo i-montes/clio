@@ -40,30 +40,41 @@ export function callHost(
 		};
 		const unknown = (why: string) =>
 			new Error(`the tool host ${why}; the call may or may not have run, check before repeating it`);
-		const timer = timeoutMs === undefined ? undefined : setTimeout(() => finish(unknown(`did not answer in ${timeoutMs} ms`)), timeoutMs);
+		// The limit counts while the call runs, not while it waits in line behind another one:
+		// the host says `queued: true` when it waits and `queued: false` when it starts.
+		const start = () => (timeoutMs === undefined ? undefined : setTimeout(() => finish(unknown(`did not answer in ${timeoutMs} ms`)), timeoutMs));
+		let timer = start();
 		const onAbort = () => finish(new Error("the call was aborted"));
 		signal?.addEventListener("abort", onAbort, { once: true });
 		conn.on("connect", () => {
 			sent = true;
-			conn.write(JSON.stringify(request) + "\n");
+			conn.write(JSON.stringify({ ...request, queue: true }) + "\n");
 		});
 		conn.on("data", (d: Buffer) => {
 			chunks.push(d);
 			size += d.length;
 			if (size > MAX_RESPONSE) return finish(unknown("sent an answer that is too large"));
-			if (d.includes(10)) {
+			let buf = Buffer.concat(chunks.splice(0));
+			for (let nl = buf.indexOf(10); nl >= 0 && !done; nl = buf.indexOf(10)) {
+				const line = buf.subarray(0, nl).toString("utf8");
+				buf = buf.subarray(nl + 1);
 				try {
-					const line = Buffer.concat(chunks).toString("utf8").split("\n")[0];
-					const r = JSON.parse(line) as HostResponse;
+					const r = JSON.parse(line) as HostResponse & { queued?: unknown };
+					if (r.id === request.id && typeof r.queued === "boolean" && r.ok === undefined) {
+						clearTimeout(timer);
+						timer = r.queued ? undefined : start();
+						continue;
+					}
 					if (typeof r.ok !== "boolean" || typeof r.content !== "string" || r.id !== request.id) {
 						return finish(unknown("sent an answer that does not match the request"));
 					}
 					r.data = r.data && typeof r.data === "object" ? r.data : {};
-					finish(undefined, r);
+					return finish(undefined, r);
 				} catch {
-					finish(unknown("sent an answer that is not valid JSON"));
+					return finish(unknown("sent an answer that is not valid JSON"));
 				}
 			}
+			chunks.push(buf);
 		});
 		conn.on("error", (e: Error) =>
 			finish(
