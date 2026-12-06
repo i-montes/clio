@@ -531,9 +531,16 @@ impl SessionSource for LocalSource {
             notes.extend(crate::cli::services::take_notices(d));
             // An MCP server turned off because its installed files changed (S-70).
             notes.extend(crate::cli::mcp_servers::take_notices(d));
-            // What the rounds found: shown once, and given with the person's next message.
-            round_news = crate::cli::round::take_notices(d);
-            notes.extend(round_news.iter().cloned());
+            // What the rounds and the agent services found: shown once, and given with the
+            // person's next message.
+            let rounds = crate::cli::round::take_notices(d);
+            let agents = crate::cli::agent_service::take_notices(d);
+            notes.extend(rounds.iter().chain(&agents).cloned());
+            round_news = [(rounds, "round"), (agents, "agent service")]
+                .into_iter()
+                .filter(|(l, _)| !l.is_empty())
+                .map(|(l, label)| crate::cli::round::for_model(&l, label))
+                .collect();
         }
         let session_file =
             session_file.or_else(|| pi.state.session_file.clone().map(PathBuf::from));
@@ -747,7 +754,8 @@ struct ChatSession {
     skill_notes: Mutex<std::collections::HashMap<String, i64>>,
     /// The drafts this opening of the session handed out for review.
     skill_handed: Mutex<HashSet<String>>,
-    /// The rounds' notices shown when this chat opened: they go with the person's next message.
+    /// The rounds' and agent services' notices shown when this chat opened, wrapped for the
+    /// model (`round::for_model`): they go with the person's next message.
     round_news: Mutex<Vec<String>>,
     /// A round's session (`LocalSource::round`).
     round: bool,
@@ -1911,7 +1919,7 @@ impl Session for ChatSession {
             )),
             None => None,
         };
-        // The rounds' notices this chat showed when it opened go with the person's next message,
+        // The rounds' and agent services' notices this chat showed when it opened go with the person's next message,
         // once, as outside text: the session is marked first and the judge reads them; not given
         // when the mark cannot be made.
         let round = Some(text)
@@ -1919,7 +1927,7 @@ impl Session for ChatSession {
             .map(|_| std::mem::take(&mut *locked(&self.round_news)))
             .filter(|r| !r.is_empty())
             .and_then(|r| {
-                let data = crate::cli::round::for_model(&r);
+                let data = r.join("\n\n");
                 let (socket, sid) = (&self.toolhost.socket, &self.pi.session_id);
                 jev::taint_session(socket, sid, false).then(|| {
                     jev::judged_for_model(socket, sid, &data, "round").map_or(data, |(s, _)| s)

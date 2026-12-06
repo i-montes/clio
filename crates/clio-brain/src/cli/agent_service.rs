@@ -192,10 +192,101 @@ fn changed_files(toolhost: &std::path::Path) -> Vec<String> {
     out
 }
 
+/// `<services>/agent-notices.json`: one notice per run, shown when a chat opens and given to its
+/// model with the person's next message (the services' quiet notices are never given to it).
+const NOTICES: &str = "agent-notices.json";
+/// A notice names at most this many files, and this many refusals.
+const NOTICE_FILES: usize = 10;
+const NOTICE_REFUSED: usize = 5;
+
+/// `v`, at most `max` of them, then how many more.
+fn some_of(v: &[String], max: usize) -> String {
+    let mut s = v.iter().take(max).cloned().collect::<Vec<_>>().join(", ");
+    if v.len() > max {
+        s.push_str(&format!(" and {} more", v.len() - max));
+    }
+    s
+}
+
+/// The notice of `run`: its report's first line (a failed run: why it failed), the files it
+/// wrote, what was refused, and the Obsidian warning.
+pub(crate) fn notice_of(name: &str, run: &Run, at_hhmm: &str, obsidian: Option<&str>) -> String {
+    let first = if run.outcome == "failed" {
+        format!("failed: {}", run.why)
+    } else {
+        run.report
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map_or_else(|| "(it left no report)".to_owned(), |l| cap(l, WHY_MAX))
+    };
+    let mut parts = vec![format!("«{name}» ({at_hhmm}): {first}")];
+    if !run.files.is_empty() {
+        let names: Vec<String> = run
+            .files
+            .iter()
+            .map(|f| f.rsplit('/').next().unwrap_or(f).to_owned())
+            .collect();
+        parts.push(format!("wrote: {}", some_of(&names, NOTICE_FILES)));
+    }
+    if !run.refused.is_empty() {
+        parts.push(format!(
+            "refused: {}",
+            some_of(&run.refused, NOTICE_REFUSED)
+        ));
+    }
+    parts.extend(obsidian.map(str::to_owned));
+    parts.join("; ")
+}
+
+/// When a write folder is inside an Obsidian vault (a `.obsidian` above it) with community
+/// plugins: those can run what is written in a note. Nothing is blocked; the person is told.
+pub(crate) fn obsidian_warning(writes: &[String]) -> Option<String> {
+    writes.iter().find_map(|w| {
+        std::path::Path::new(w).ancestors().find_map(|a| {
+            let text = std::fs::read_to_string(a.join(".obsidian/community-plugins.json")).ok()?;
+            // Anything but an empty list counts as plugins.
+            let none = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.as_array().map(Vec::is_empty))
+                .unwrap_or(false);
+            (!none).then(|| {
+                format!(
+                    "{} is an Obsidian vault with community plugins: a plugin (Dataview, Templater…) can run what is written in a note",
+                    a.display()
+                )
+            })
+        })
+    })
+}
+
+/// Keeps the notice of `run` for the next chat.
+pub(crate) fn notice(root: &std::path::Path, name: &str, run: &Run, writes: &[String]) {
+    let n = super::services::Notice {
+        at_ms: now_ms(),
+        name: name.into(),
+        text: notice_of(
+            name,
+            run,
+            &round::hhmm(run.start_ms),
+            obsidian_warning(writes).as_deref(),
+        ),
+        seen: false,
+    };
+    if let Err(e) = super::services::with_notices_in(root, NOTICES, |all| all.push(n)) {
+        eprintln!("clio services: a notice was lost: {e}");
+    }
+}
+
+/// The agent services' notices no chat has shown yet, now marked seen.
+pub fn take_notices(d: &Dirs) -> Vec<String> {
+    super::services::take_from(&super::services::root(d), NOTICES, |n| {
+        super::tui::sanitize::line(&format!("agent service {}", n.text))
+    })
+}
+
 /// Runs agent service `name` (manifest `m`) once now, `by` the timer or the person. Every end
-/// is a run, recorded by the caller.
-// Called by the services' timer from the next task on (`Runner::run_checked`).
-#[allow(dead_code)]
+/// is a run, recorded by the caller (`Runner::run_checked`).
 pub fn run_once(d: &Dirs, name: &str, m: &Manifest, by: &str) -> Res<Run> {
     let root = super::services::root(d);
     let (Some(sc), Some(agent)) = (Scope::of(m), m.agent.as_ref()) else {
@@ -310,7 +401,7 @@ pub fn run_once(d: &Dirs, name: &str, m: &Manifest, by: &str) -> Res<Run> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use clio_brain::control::Stop;
     use clio_toolhost::services::{AGENT_DEFAULT_LIMITS, AgentPart};
 
@@ -399,7 +490,7 @@ mod tests {
         assert!(r.contains(&"x".repeat(1000)));
     }
 
-    fn judge_off(t: &std::path::Path) -> Dirs {
+    pub(crate) fn judge_off(t: &std::path::Path) -> Dirs {
         let d = dirs_in(t);
         let mut cfg = Config::default_with(vec!["pi".into()]);
         cfg.jev.enabled = false;
@@ -451,5 +542,64 @@ mod tests {
             std::fs::read_dir(&d.runs).map_or(true, |mut e| e.next().is_none()),
             "a run folder was made"
         );
+    }
+
+    // The notice of a run: its first line, at most 10 files then how many more, at most 5
+    // refusals, the Obsidian warning; a failed run says why it failed.
+    #[test]
+    fn notice_of_lists_files_refusals_and_the_obsidian_warning() {
+        let run = Run {
+            outcome: "attention".into(),
+            report: "look: two sources disagree\nThe rest of the report.".into(),
+            files: (0..12).map(|i| format!("/h/Notes/f{i}.md")).collect(),
+            refused: vec!["write /h/.obsidian/x: outside this service's scope".into()],
+            ..Run::default()
+        };
+        assert_eq!(
+            notice_of("research", &run, "10:00", Some("Obsidian warns")),
+            "«research» (10:00): look: two sources disagree; wrote: f0.md, f1.md, f2.md, f3.md, f4.md, f5.md, f6.md, f7.md, f8.md, f9.md and 2 more; refused: write /h/.obsidian/x: outside this service's scope; Obsidian warns"
+        );
+        let failed = Run {
+            outcome: "failed".into(),
+            why: "cut by a limit: the run's step limit (limits.steps)".into(),
+            ..Run::default()
+        };
+        assert_eq!(
+            notice_of("research", &failed, "10:00", None),
+            "«research» (10:00): failed: cut by a limit: the run's step limit (limits.steps)"
+        );
+    }
+
+    // A vault's community plugins can run what a note holds: said only when there are some.
+    #[test]
+    fn obsidian_warning_only_with_community_plugins() {
+        let t = tempfile::tempdir().unwrap();
+        let vault = t.path().join("Obsidian-data");
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        let writes = [vault.join("Investigación").display().to_string()];
+        assert_eq!(obsidian_warning(&writes), None);
+        let plugins = vault.join(".obsidian/community-plugins.json");
+        std::fs::write(&plugins, "[]").unwrap();
+        assert_eq!(obsidian_warning(&writes), None);
+        std::fs::write(&plugins, r#"["dataview"]"#).unwrap();
+        let w = obsidian_warning(&writes).unwrap();
+        assert!(w.contains("Obsidian") && w.contains("plugin"), "{w}");
+    }
+
+    // A run's notice is taken once, by the chat that opens next.
+    #[test]
+    fn agent_notices_reach_the_model_once() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        assert!(take_notices(&d).is_empty());
+        let run = run_with_report("ok: wrote today's note".into());
+        notice(&super::super::services::root(&d), "research", &run, &[]);
+        let shown = take_notices(&d);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(
+            shown[0].contains("«research»") && shown[0].contains("ok: wrote today's note"),
+            "{shown:?}"
+        );
+        assert!(take_notices(&d).is_empty(), "once");
     }
 }

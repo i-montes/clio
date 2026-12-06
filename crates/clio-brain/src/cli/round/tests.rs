@@ -411,7 +411,7 @@ fn notices_are_shown_once_and_an_empty_round_shows_nothing() {
         ]
     );
     assert!(take_notices(&d).is_empty(), "each once");
-    let m = for_model(&shown);
+    let m = for_model(&shown, "round");
     assert!(m.starts_with("Notices from Clio's rounds") && m.contains("«disk-root»"));
 }
 

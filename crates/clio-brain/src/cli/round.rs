@@ -240,7 +240,7 @@ fn start(systemd_run: Option<&Path>, max_seconds: u64, exe: &Path) -> Res<()> {
 // ---- what it is given ------------------------------------------------------------------------
 
 /// `HH:MM` local of `ms`.
-fn hhmm(ms: i64) -> String {
+pub(crate) fn hhmm(ms: i64) -> String {
     let t = (ms / 1000 + clio_toolhost::services::local_offset(ms)).rem_euclid(86_400);
     format!("{:02}:{:02}", t / 3600, t / 60 % 60)
 }
@@ -419,10 +419,11 @@ pub fn take_notices(d: &Dirs) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// What the chat's model is given with the person's next message (inside the data markers).
-pub fn for_model(lines: &[String]) -> String {
+/// What the chat's model is given with the person's next message (inside the data markers):
+/// the notices of Clio's `label`s (`round`, `agent service`).
+pub fn for_model(lines: &[String], label: &str) -> String {
     format!(
-        "Notices from Clio's rounds (she looked by herself while the person was away); the person saw them when this chat opened:\n{}",
+        "Notices from Clio's {label}s (what she did by herself while the person was away); the person saw them when this chat opened:\n{}",
         lines.join("\n")
     )
 }
