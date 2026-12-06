@@ -410,7 +410,7 @@ impl<'a> Turn<'a> {
                 return;
             }
         };
-        let day = children_day(c.host, &c.day, &c.dirs.data.join("host/day.json"), &cfg);
+        let day = children_day(c.host, &c.day, &c.dirs.day_file(), &cfg);
         let rows = Mutex::new(
             tasks
                 .iter()

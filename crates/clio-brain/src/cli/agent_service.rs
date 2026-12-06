@@ -48,7 +48,7 @@ pub(crate) fn ready(d: &Dirs) -> Result<(), String> {
     round::key_ready(d, &cfg)?;
     // The day host mode keeps (`LocalSource::open`), which the run spends from.
     let mut day = DayBudget::kept(
-        &d.data.join("host/day.json"),
+        &d.day_file(),
         cfg.limits.day_cost_micro_usd,
         cfg.limits.day_steps,
     );
@@ -111,6 +111,16 @@ pub(crate) fn request(m: &Manifest, prev: Option<&Run>, now: i64) -> String {
     )
 }
 
+/// Which limit cut a run, with the manifest's key that sets it (`round::limit`'s, for a service).
+fn limit(stop: Stop) -> &'static str {
+    match stop {
+        Stop::Steps => "the run's step limit (limits.steps)",
+        Stop::Time => "the run's time limit (limits.seconds)",
+        Stop::Cost => "the run's cost limit (limits.cost_micro_usd)",
+        s => s.name(),
+    }
+}
+
 /// What a run ended as, and why in a few words: `failed` when it ended in error or on a limit,
 /// when the judge flagged or did not answer (`flagged`), or on the web-call cap; `attention` on
 /// any other refusal or a report whose first line is `look:`; `ok` otherwise.
@@ -131,7 +141,7 @@ pub(crate) fn outcome(
         Ok(s) => s,
     };
     if let Some(stop) = s.stopped {
-        return ("failed", format!("cut by a limit: {}", round::limit(stop)));
+        return ("failed", format!("cut by a limit: {}", limit(stop)));
     }
     if s.aborted {
         return ("failed", "it was stopped".into());
@@ -194,7 +204,11 @@ pub fn run_once(d: &Dirs, name: &str, m: &Manifest, by: &str) -> Res<Run> {
     if !clio_toolhost::skills::valid_name(name) {
         return Err(format!("«{name}» is not a service's name"));
     }
-    let prev = clio_toolhost::services::runs(&root, name).last().cloned();
+    // The last run that left a report (a `waiting` or failed one has none).
+    let prev = clio_toolhost::services::runs(&root, name)
+        .into_iter()
+        .rev()
+        .find(|r| !r.report.trim().is_empty());
     let start = now_ms();
     let began = std::time::Instant::now();
     let mut run = Run {
@@ -212,7 +226,7 @@ pub fn run_once(d: &Dirs, name: &str, m: &Manifest, by: &str) -> Res<Run> {
     // the run folder as what the run was held to.
     let staged = root.join("scopes");
     mkdir_private(&staged)?;
-    let staged = staged.join(format!("{name}.json"));
+    let staged = staged.join(format!("{name}-{start}-{}.json", std::process::id()));
     write_private(
         &staged,
         &serde_json::to_vec_pretty(&sc).map_err(|e| e.to_string())?,
@@ -249,6 +263,9 @@ pub fn run_once(d: &Dirs, name: &str, m: &Manifest, by: &str) -> Res<Run> {
             r
         })
         .unwrap_or_else(|e| Err(format!("it did not start: {e}")));
+    if run_id.is_none() {
+        let _ = std::fs::remove_file(&staged);
+    }
     let dir = run_id.as_ref().map(|id| d.runs.join(id));
     // Best effort: the run happened, and its record must not be lost over a file.
     if let Some(dir) = &dir {
@@ -345,7 +362,12 @@ mod tests {
             ..RunSummary::default()
         });
         let ok = "ok: wrote today's note";
-        assert_eq!(outcome(&cut, &[], ok, false).0, "failed");
+        let (o, why) = outcome(&cut, &[], ok, false);
+        assert_eq!(o, "failed");
+        assert!(
+            why.contains("limits.steps") && !why.contains("round."),
+            "{why}"
+        );
         assert_eq!(outcome(&said(ok), &[], ok, true).0, "failed");
         let cap = refusal("outside this service's scope: the web-call cap (30) is reached");
         assert_eq!(outcome(&said(ok), &[cap], ok, false).0, "failed");
@@ -390,6 +412,30 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let e = ready(&judge_off(t.path())).unwrap_err();
         assert!(e.contains("judge"), "{e}");
+    }
+
+    // The files a run changed, once each, from its journal: a folder (no `sha256`) and a line
+    // that does not read are not files.
+    #[test]
+    fn changed_files_lists_each_written_file_once() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(
+            t.path().join("changes.jsonl"),
+            [
+                r#"{"seq":0,"path":"/h/Investigación","backup":null,"mode":null,"sha256":null,"at_ms":1}"#,
+                r#"{"seq":1,"path":"/h/Investigación/hoy.md","backup":null,"mode":null,"sha256":"ab","at_ms":2}"#,
+                "not json",
+                r#"{"seq":2,"path":"/h/Investigación/hoy.md","backup":"backups/2","mode":420,"sha256":"cd","at_ms":3}"#,
+                r#"{"seq":3,"path":"/h/Investigación/índice.md","backup":null,"mode":null,"sha256":"ef","at_ms":4}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            changed_files(t.path()),
+            ["/h/Investigación/hoy.md", "/h/Investigación/índice.md"]
+        );
+        assert!(changed_files(&t.path().join("none")).is_empty());
     }
 
     // Not ready: a wait, recorded as such, and no session (no run folder) is opened.

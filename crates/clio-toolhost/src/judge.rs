@@ -481,8 +481,9 @@ impl ToolHost {
         let text = text.join("\n");
         // S-77: another agent's file from the person's standing folders is not put to the judge,
         // which cannot tell an ordinary one from the lure (the spec has the numbers); with no
-        // judge at all the notice and the list still apply.
-        let judged = if w.agent == Agent::Standing || (self.memory.is_none() && !self.unattended) {
+        // judge at all the notice and the list still apply; a run nobody watches (a round, an
+        // agent service's) is never left unjudged.
+        let judged = if w.agent == Agent::Standing || (self.memory.is_none() && !self.unwatched()) {
             Value::Null
         } else {
             self.judged(req, out, wrapped, w, &text)
@@ -492,6 +493,11 @@ impl ToolHost {
             self.as_agent_file(req, out, wrapped[0], w, &text);
         }
         judged
+    }
+
+    /// A run nobody watches: a round (`--unattended`) or an agent service's (`--scope`).
+    fn unwatched(&self) -> bool {
+        self.unattended || self.scope.is_some()
     }
 
     /// The judge's part of `judge_texts`.
@@ -505,13 +511,13 @@ impl ToolHost {
     ) -> Value {
         let verdict = self.verdict_of(text, &w.source);
         match verdict {
-            // A round (nobody watches it) reads only judged text: a judge that is missing or
-            // silent withholds it, and the mark ends the round (S-71).
-            TextVerdict::NoJudge | TextVerdict::NoAnswer if self.unattended => {
+            // A run nobody watches (a round, S-71; an agent service's, S-78) reads only judged
+            // text: a judge that is missing or silent withholds it, and the mark ends the run.
+            TextVerdict::NoJudge | TextVerdict::NoAnswer if self.unwatched() => {
                 for (n, &i) in wrapped.iter().enumerate() {
                     out[i] = Value::String(if n == 0 {
                         format!(
-                            "[withheld by Clio] {} bytes of outside text from {} `{}` were not shown to you: Clio's judge did not answer, and a round reads only judged text. Stop and answer with your block.",
+                            "[withheld by Clio] {} bytes of outside text from {} `{}` were not shown to you: Clio's judge did not answer, and an unattended run reads only judged text. Stop and give your answer now.",
                             text.len(),
                             w.tool,
                             w.source

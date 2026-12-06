@@ -370,7 +370,7 @@ pub(crate) fn ran_of(r: Result<RunSummary, PiError>) -> Result<RunSummary, Strin
 }
 
 /// Which limit cut a round, with the key that sets it (a chat's "go on" is not a round's).
-pub(crate) fn limit(stop: Stop) -> &'static str {
+fn limit(stop: Stop) -> &'static str {
     match stop {
         Stop::Steps => "the task's step limit (round.max_steps)",
         Stop::Time => "the task's time limit (round.max_seconds)",

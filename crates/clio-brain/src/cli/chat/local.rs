@@ -564,7 +564,7 @@ impl SessionSource for LocalSource {
             // kept between sessions.
             day: Arc::new(Mutex::new(if host {
                 DayBudget::kept(
-                    &state.join("day.json"),
+                    &d.day_file(),
                     cfg.limits.day_cost_micro_usd,
                     cfg.limits.day_steps,
                 )
