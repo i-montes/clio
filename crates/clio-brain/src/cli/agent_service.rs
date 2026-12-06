@@ -584,6 +584,9 @@ pub(crate) mod tests {
         std::fs::write(&plugins, r#"["dataview"]"#).unwrap();
         let w = obsidian_warning(&writes).unwrap();
         assert!(w.contains("Obsidian") && w.contains("plugin"), "{w}");
+        // A file that does not read as a list may still load plugins: warned too.
+        std::fs::write(&plugins, "[\"dataview\"").unwrap();
+        assert!(obsidian_warning(&writes).is_some());
     }
 
     // A run's notice is taken once, by the chat that opens next.

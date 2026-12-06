@@ -1919,9 +1919,9 @@ impl Session for ChatSession {
             )),
             None => None,
         };
-        // The rounds' and agent services' notices this chat showed when it opened go with the person's next message,
-        // once, as outside text: the session is marked first and the judge reads them; not given
-        // when the mark cannot be made.
+        // The rounds' and agent services' notices this chat showed when it opened go with the
+        // person's next message, once, as outside text: the session is marked first and the judge
+        // reads them; not given when the mark cannot be made.
         let round = Some(text)
             .filter(|t| !t.is_empty())
             .map(|_| std::mem::take(&mut *locked(&self.round_news)))
@@ -1930,7 +1930,7 @@ impl Session for ChatSession {
                 let data = r.join("\n\n");
                 let (socket, sid) = (&self.toolhost.socket, &self.pi.session_id);
                 jev::taint_session(socket, sid, false).then(|| {
-                    jev::judged_for_model(socket, sid, &data, "round").map_or(data, |(s, _)| s)
+                    jev::judged_for_model(socket, sid, &data, "notices").map_or(data, |(s, _)| s)
                 })
             });
         // Only what the person typed counts toward the closing summary.

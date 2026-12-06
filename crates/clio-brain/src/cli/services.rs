@@ -45,6 +45,11 @@ const KEPT_NOTICES: usize = 50;
 /// `<services>/locks/agent.lock`: held while an agent service runs. One at a time on the machine
 /// (cost, the judge's load): another due meanwhile is skipped, and the next minute tries again.
 pub const AGENT_LOCK: &str = "agent.lock";
+/// `state/<name>/agent-started` (its start and who started it): written before an agent
+/// service's session, removed once its run is recorded. Found while its lock is held, that run
+/// was stopped from outside (its scope's `RuntimeMaxSec`) and recorded nothing.
+const AGENT_STARTED: &str = "agent-started";
+pub const STOPPED_OUTSIDE: &str = "stopped from outside past its time";
 /// Why no agent service runs without scopes.
 const NO_SCOPE: &str = "systemd-run is not here, so an agent service cannot run in a scope of its own, stopped from outside past its time";
 /// A service waiting for the vault or a secret is tried again by the timer at most this often.
@@ -433,6 +438,11 @@ impl<'a> Runner<'a> {
         if !crate::cli::lock_soon(&lock) {
             return Ok(None);
         }
+        if let Some(stopped) = self.stopped_outside(&root, &r)?
+            && !skills::record(&root, name).is_some_and(|r| r.enabled)
+        {
+            return Ok(Some(stopped));
+        }
         if let Some(now) = due_at
             && !due_now(&root, name, now)?
         {
@@ -485,6 +495,12 @@ impl<'a> Runner<'a> {
             {
                 run.why = format!("writes: {why}");
             } else {
+                let state = state_dir(&root, name);
+                mkdir_private(&state)?;
+                write_private(
+                    &state.join(AGENT_STARTED),
+                    format!("{start}\n{by}").as_bytes(),
+                )?;
                 run = super::agent_service::run_once(self.dirs, name, &m, by).unwrap_or_else(|e| {
                     run.why = e;
                     run
@@ -512,10 +528,36 @@ impl<'a> Runner<'a> {
         m: &Manifest,
     ) -> Res<Option<Run>> {
         save_run(root, name, run.clone())?;
+        let _ = fs::remove_file(state_dir(root, name).join(AGENT_STARTED));
         self.after(root, name, &run, prev, m);
         // An agent's run reaches the web through its tools.
         self.log(name, &run, !m.network.is_empty() || sv::is_agent(m));
         Ok(Some(run))
+    }
+
+    /// The run of `r` that left its `AGENT_STARTED` and never ended (we hold its lock), recorded
+    /// now as failed: it counts toward the pause and is one notice.
+    fn stopped_outside(&self, root: &Path, r: &Record) -> Res<Option<Run>> {
+        let marker = state_dir(root, &r.name).join(AGENT_STARTED);
+        let Ok(text) = fs::read_to_string(&marker) else {
+            return Ok(None);
+        };
+        let Ok(m) = verified(root, r) else {
+            // Its files changed: the run that follows pauses it.
+            let _ = fs::remove_file(&marker);
+            return Ok(None);
+        };
+        let (start, by) = text.split_once('\n').unwrap_or((&text, "timer"));
+        let run = Run {
+            start_ms: start.trim().parse().unwrap_or(0),
+            version: r.current,
+            outcome: "failed".into(),
+            why: STOPPED_OUTSIDE.into(),
+            by: by.trim().into(),
+            ..Run::default()
+        };
+        let prev = sv::runs(root, &r.name).last().cloned();
+        self.finish(root, &r.name, run, prev.as_ref(), &m)
     }
 
     /// The failures in a row, the pause after the third, the notice of an `attention`, and of a
@@ -1022,6 +1064,7 @@ pub fn run_due(runner: &Runner<'_>, now: i64) -> Vec<String> {
                     continue;
                 }
                 Err(e) if agent.is_some() => {
+                    notice_once(&root, &r.name, &format!("its scope did not start: {e}"));
                     out.push(format!("{}: {e}", r.name));
                     continue;
                 }
@@ -3019,6 +3062,7 @@ pub(crate) mod tests {
     #[test]
     fn two_agent_services_due_at_once_run_one_after_the_other() {
         let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
+            eprintln!("SKIPPED: a Runner needs bwrap, which is not here");
             return;
         };
         let t = tmp();
@@ -3058,6 +3102,7 @@ pub(crate) mod tests {
     #[test]
     fn a_write_folder_gone_since_approval_is_a_failed_run_not_a_panic() {
         let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
+            eprintln!("SKIPPED: a Runner needs bwrap, which is not here");
             return;
         };
         let t = tmp();
@@ -3078,6 +3123,7 @@ pub(crate) mod tests {
     #[test]
     fn three_failed_agent_runs_pause_it() {
         let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
+            eprintln!("SKIPPED: a Runner needs bwrap, which is not here");
             return;
         };
         let t = tmp();
@@ -3108,6 +3154,7 @@ pub(crate) mod tests {
     #[test]
     fn run_due_starts_an_agent_service_only_in_a_scope_with_its_time() {
         let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
+            eprintln!("SKIPPED: a Runner needs bwrap, which is not here");
             return;
         };
         let t = tmp();
@@ -3124,6 +3171,17 @@ pub(crate) mod tests {
         let told = take_notices(&d);
         assert_eq!(told.len(), 1, "told once: {told:?}");
         assert!(told[0].contains("systemd-run is not here"), "{told:?}");
+        let fails = jail
+            .clone()
+            .with_scope(Some(fake_systemd_run(t.path(), false)));
+        let r = runner(&d, &fails, t.path());
+        assert_eq!(run_due(&r, now).len(), 1);
+        assert!(sv::runs(&root(&d), "research").is_empty(), "not run here");
+        let told = take_notices(&d);
+        assert!(
+            told.len() == 1 && told[0].contains("its scope did not start"),
+            "{told:?}"
+        );
         let ok = fake_systemd_run(t.path(), true);
         let scoped = jail.clone().with_scope(Some(ok.clone()));
         let r = runner(&d, &scoped, t.path());
@@ -3138,6 +3196,50 @@ pub(crate) mod tests {
                 "--user --scope --quiet --collect -p RuntimeMaxSec={secs} -- {} services run-timer research\n",
                 r.exe.display()
             )
+        );
+    }
+
+    // S-78: a run stopped from outside (its scope's RuntimeMaxSec) never recorded itself: the
+    // marker it left is found under its lock next time, recorded as a failed run (one notice),
+    // and three of them pause it.
+    #[test]
+    fn an_agent_run_stopped_from_outside_is_a_failed_run_and_three_pause_it() {
+        let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
+            eprintln!("SKIPPED: a Runner needs bwrap, which is not here");
+            return;
+        };
+        let t = tmp();
+        let d = crate::cli::agent_service::tests::judge_off(t.path());
+        let notes = d.home.join("Notes");
+        fs::create_dir_all(&notes).unwrap();
+        approve(&d, &agent_manifest("killed", &notes), &[]);
+        let r = runner(&d, &jail, t.path());
+        let marker = state_dir(&root(&d), "killed").join(AGENT_STARTED);
+        for i in 1..=3 {
+            fs::write(&marker, format!("{i}\ntimer")).unwrap();
+            let _ = r.run_checked("killed", "timer", Some(now_ms()));
+            assert!(!marker.exists(), "the marker is gone once recorded");
+            let stopped: Vec<Run> = sv::runs(&root(&d), "killed")
+                .into_iter()
+                .filter(|x| x.why == STOPPED_OUTSIDE)
+                .collect();
+            assert_eq!(stopped.len(), i as usize, "{stopped:?}");
+            let last = stopped.last().unwrap();
+            assert_eq!(
+                (last.outcome.as_str(), last.start_ms, last.by.as_str()),
+                ("failed", i, "timer")
+            );
+        }
+        let rec = skills::record(&root(&d), "killed").unwrap();
+        assert_eq!(
+            (rec.enabled, rec.off.as_deref()),
+            (false, Some(PAUSED_FAILS))
+        );
+        let told = crate::cli::agent_service::take_notices(&d);
+        assert_eq!(
+            told.iter().filter(|n| n.contains(STOPPED_OUTSIDE)).count(),
+            3,
+            "{told:?}"
         );
     }
 }
