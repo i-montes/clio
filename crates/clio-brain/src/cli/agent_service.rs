@@ -308,6 +308,8 @@ pub const TRIAL_REASON: &str =
     "an agent service is tried once before it is kept; neither a window nor bypass answers it";
 /// What a trial run leaves.
 const TRIAL_RUN: &str = "run.json";
+/// How long a trial waits for the yes that started it to be saved (`trial_main_within`).
+const YES_WAIT: Duration = Duration::from_secs(15);
 /// Made once, when its trial starts: a trial runs once.
 const TRIAL_CLAIM: &str = "claimed";
 /// How long a trial waits for another agent run to end: well within its scope's five extra
@@ -398,7 +400,7 @@ pub(crate) fn start_trial_with(d: &Dirs, p: &Pending, systemd_run: Option<&Path>
     if let Err(e) = started {
         let _ = std::fs::remove_dir_all(&dir);
         // Only what it made, and only while still empty (`remove_dir` takes nothing else).
-        for w in made {
+        for w in made.iter().rev() {
             let _ = std::fs::remove_dir(w);
         }
         return Err(e);
@@ -417,11 +419,28 @@ pub(crate) fn start_trial_with(d: &Dirs, p: &Pending, systemd_run: Option<&Path>
 /// again; one that could not start (its item or folders no longer pass) gets neither. Each has
 /// its notice, and `run.json` comes last: the chat that started it waits for it.
 pub fn trial_main(d: &Dirs, id: &str) -> Res<()> {
+    trial_main_within(d, id, YES_WAIT)
+}
+
+/// `trial_main`, waiting at most `wait` for the yes that started it to be saved.
+fn trial_main_within(d: &Dirs, id: &str, wait: Duration) -> Res<()> {
     let st = super::pending::state(d);
-    let p = clio_toolhost::pending::list(&st)
-        .into_iter()
-        .find(|q| q.id == id)
-        .ok_or_else(|| format!("there is no item {id}"))?;
+    let until = Instant::now() + wait;
+    let p = loop {
+        let p = clio_toolhost::pending::list(&st)
+            .into_iter()
+            .find(|q| q.id == id)
+            .ok_or_else(|| format!("there is no item {id}"))?;
+        // `start_trial` runs inside the yes, before its item is saved as done: this may start
+        // first. A first box still waiting is looked at again for a moment; nothing else is.
+        let first =
+            clio_toolhost::pending::is_agent(&p) && clio_toolhost::pending::trial_of(&p).is_none();
+        if first && p.state == clio_toolhost::pending::State::Waiting && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        break p;
+    };
     // Only one the person said yes to themselves (`start_trial`): never one still waiting.
     let said_yes =
         matches!(p.state, clio_toolhost::pending::State::Done { .. }) && p.granted.is_none();
@@ -1210,7 +1229,49 @@ pub(crate) mod tests {
         let e = trial_main(&d, &p.id).unwrap_err();
         assert!(e.contains("ran already"), "{e}");
         assert_eq!(read(), run);
-        assert!(trial_main(&d, &again.id).is_err());
+        assert!(trial_main_within(&d, &again.id, Duration::from_millis(300)).is_err());
+    }
+
+    // S-78: the trial may start before the yes that started it is saved: it waits for it a
+    // moment, and runs once it is; an item never said yes to is refused after that moment.
+    #[test]
+    fn a_trial_waits_a_moment_for_its_yes_to_be_saved() {
+        let t = crate::cli::services::tests::tmp();
+        let d = judge_off(t.path());
+        let p = agent_item(&d, &agent_in(&d), serde_json::json!({}));
+        let sr = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+        let mut trial = None;
+        clio_toolhost::pending::approve_service(
+            &crate::cli::pending::state(&d),
+            &p.id,
+            (now_ms(), None),
+            |q| {
+                let said = start_trial_with(&d, q, Some(&sr));
+                let (d, id) = (d.clone(), q.id.clone());
+                trial = Some(std::thread::spawn(move || trial_main(&d, &id)));
+                std::thread::sleep(Duration::from_secs(1));
+                said
+            },
+        )
+        .unwrap();
+        trial.unwrap().join().unwrap().unwrap();
+        let dir = crate::cli::services::root(&d).join(TRIALS).join(&p.id);
+        let run: Run =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("run.json")).unwrap()).unwrap();
+        assert_eq!(run.outcome, "waiting", "it ran (the judge is off)");
+        assert_eq!(
+            crate::cli::pending::waiting(&d).len(),
+            1,
+            "its first box again"
+        );
+        assert!(
+            take_notices(&d)
+                .iter()
+                .any(|n| n.contains("trial of «research»"))
+        );
+        let never = agent_item(&d, &agent_in(&d), serde_json::json!({"draft": "s5"}));
+        let e = trial_main_within(&d, &never.id, Duration::from_millis(300)).unwrap_err();
+        assert!(e.contains("said yes"), "{e}");
     }
 
     // S-78: a trial whose item no longer passes (here its kept manifest changed) cannot start:
