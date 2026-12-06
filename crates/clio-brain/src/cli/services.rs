@@ -1805,7 +1805,7 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         // An agent service's trial, from the person's first yes (`agent_service::start_trial`).
         Some("trial") => super::agent_service::trial_main(d, &name()?),
         Some(other) => Err(format!(
-            "clio services: unknown {other:?} (list, show, on, off, undo, remove, run, logs, enable, disable, run-due)"
+            "clio services: unknown {other:?} (list, show, on, off, undo, remove, run, logs, enable, disable, run-due, run-timer, run-now, trial)"
         )),
     }
 }

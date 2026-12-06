@@ -420,6 +420,9 @@ pub struct Reviewed {
     pub usage: clio_brain::pi::rpc::Usage,
     /// A skill draft's review: what came of it.
     pub skill: Option<SkillOutcome>,
+    /// No reviewer ran: an agent service's draft, tried before it is kept (S-78). Only `skill`
+    /// says anything.
+    pub unreviewed: bool,
 }
 
 pub trait SessionSource: Send + Sync {

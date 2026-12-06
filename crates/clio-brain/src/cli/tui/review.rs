@@ -374,7 +374,7 @@ pub fn ended(app: &mut App, session: &str, result: Result<Box<Reviewed>, String>
         app.chat.approvals.suspect = true;
     }
     // An agent service's draft has no reviewer (S-78): only what came of it.
-    if rv.model.is_empty()
+    if rv.unreviewed
         && let Some(o) = &rv.skill
     {
         skill_ended(app, &rv, o);

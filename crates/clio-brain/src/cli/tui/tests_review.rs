@@ -76,6 +76,7 @@ pub(super) fn reviewed(text: &str, marked: Option<bool>) -> Input {
                 ..Usage::default()
             },
             skill: None,
+            unreviewed: false,
         })),
     })
 }
@@ -286,6 +287,37 @@ fn the_reviewers_mark_goes_with_its_findings_and_a_clean_one_marks_nothing() {
     // A pass with no findings has nothing to say to the model.
     let (_, cmds) = feed(idle(), vec![reviewed(PASSES, Some(false))]);
     assert!(reviews(&cmds).is_empty());
+}
+
+// S-78: an agent service's draft has no reviewer, marked as such (not by an empty model): only
+// what came of it is shown, never a review's line, and nothing is counted as a review.
+#[test]
+fn an_unreviewed_agent_draft_shows_only_what_came_of_it() {
+    let rejected = || crate::cli::chat::SkillOutcome::ServiceRejected {
+        name: "research".into(),
+        attempt: 1,
+        dropped: false,
+        to_model: "x".into(),
+    };
+    let Input::Bg(Bg::Reviewed { session, result }) = reviewed(PASSES, None) else {
+        unreachable!()
+    };
+    let mut rv = result.unwrap();
+    rv.skill = Some(rejected());
+    rv.unreviewed = true;
+    let (a, _) = feed(
+        idle(),
+        vec![Input::Bg(Bg::Reviewed {
+            session,
+            result: Ok(rv),
+        })],
+    );
+    assert_eq!(a.chat.review.count, 0);
+    assert!(
+        notes(&a).iter().all(|n| !n.starts_with("review: passes")),
+        "{:?}",
+        notes(&a)
+    );
 }
 
 #[test]

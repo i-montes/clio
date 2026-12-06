@@ -2362,6 +2362,7 @@ impl Session for ChatSession {
                 full: None,
                 usage: clio_brain::pi::rpc::Usage::default(),
                 skill: Some(outcome?),
+                unreviewed: true,
             });
         }
         // The reviewer is marked like the session was when the draft was written, or is now.

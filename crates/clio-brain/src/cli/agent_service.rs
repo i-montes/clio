@@ -248,12 +248,15 @@ pub(crate) fn notice_of(name: &str, run: &Run, at_hhmm: &str, obsidian: Option<&
 pub(crate) fn obsidian_warning(writes: &[String]) -> Option<String> {
     writes.iter().find_map(|w| {
         std::path::Path::new(w).ancestors().find_map(|a| {
-            let text = std::fs::read_to_string(a.join(".obsidian/community-plugins.json")).ok()?;
-            // Anything but an empty list counts as plugins.
-            let none = serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|v| v.as_array().map(Vec::is_empty))
-                .unwrap_or(false);
+            // Anything but an empty list counts as plugins, a file that cannot be read too.
+            let none = match std::fs::read_to_string(a.join(".obsidian/community-plugins.json")) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+                Err(_) => false,
+                Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|v| v.as_array().map(Vec::is_empty))
+                    .unwrap_or(false),
+            };
             (!none).then(|| {
                 format!(
                     "{} is an Obsidian vault with community plugins: a plugin (Dataview, Templater…) can run what is written in a note",
@@ -1118,6 +1121,10 @@ pub(crate) mod tests {
         assert!(w.contains("Obsidian") && w.contains("plugin"), "{w}");
         // A file that does not read as a list may still load plugins: warned too.
         std::fs::write(&plugins, "[\"dataview\"").unwrap();
+        assert!(obsidian_warning(&writes).is_some());
+        // One that cannot be read at all, too.
+        std::fs::remove_file(&plugins).unwrap();
+        std::fs::create_dir(&plugins).unwrap();
         assert!(obsidian_warning(&writes).is_some());
     }
 
