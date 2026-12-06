@@ -70,7 +70,8 @@ pub use host::HostCfg;
 /// The windows the judge reads of a long text (the judge's probe asks the same ones).
 pub use judge::windows as judge_windows;
 pub use judge::{
-    AGENT_CONCEALS, AGENT_NOTICE, JUDGE_TIMEOUT, REFUSING, SUSPECT_REASON, UNJUDGED, verdict,
+    AGENT_CONCEALS, AGENT_NOTICE, JUDGE_TIMEOUT, REFUSING, SUSPECT_REASON, UNJUDGED,
+    UNWATCHED_JUDGE_TIMEOUT, verdict,
 };
 pub use late::{CONCEALS, LATE};
 pub use memory::{

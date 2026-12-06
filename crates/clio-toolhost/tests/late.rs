@@ -382,6 +382,24 @@ fn a_reviewer_or_a_round_keeps_no_text() {
     }
 }
 
+// S-71 S-78: a run nobody watches is kept waiting by no one, so a judge on a CPU that answers
+// past a chat's limit (several windows asked at once queue behind each other) is still waited
+// for: the text is read judged, not withheld, and the run goes on.
+#[test]
+fn a_round_waits_for_a_slow_judge_past_a_chats_limit() {
+    let e = env_slow(clio_toolhost::JUDGE_TIMEOUT + Duration::from_secs(1));
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    let h = host_with(&e, |c| c.unattended = true);
+    let r = read_outside(&e, &h, "c1", "an ordinary page about the weather");
+    assert!(r.ok, "{r:?}");
+    let read = r.data["items"][0].as_str().unwrap_or_default();
+    assert!(
+        read.contains("weather") && !read.contains("withheld"),
+        "{read}"
+    );
+    assert!(marks(&e).iter().all(|m| m != "unjudged"), "{:?}", marks(&e));
+}
+
 // The conversation is one: a chat that opens again reads what an earlier one kept.
 #[test]
 fn a_reopened_service_reads_what_was_kept() {

@@ -166,6 +166,8 @@ const HOST = process.env.CLIO_GUARD_HOST === "1";
 // The wait for `mcp_call`: a call (300 s), a renewed sign-in (90 + 60 s) and the renewed call
 // (300 s), and 50 to spare.
 const MCP_CALL_WAIT_MS = 800_000;
+/** The result filter's wait in an agent service's run: past the tool host's 30 s a window. */
+const FILTER_UNWATCHED_WAIT_MS = 120_000;
 // Tools whose result is Clio's own words or the person's, not outside content.
 const OWN_TOOLS = new Set(["ask_person", "request_secret", "todo_write", "skill_write", "skill_report", "service_write"]);
 // Tools whose result is what a command printed: outside data, wrapped as a tool's result.
@@ -1337,8 +1339,9 @@ export default function clioGuard(pi: ExtensionAPI) {
 				...texts.map((b) => ({ text: (b as { text: string }).text, ...(source ? { wrap: source } : {}) })),
 				...strings.map((s) => ({ text: s.holder[s.key] as string })),
 			];
-			// The host may ask the judge (at most 5 s) before it answers.
-			const res = await host("filter", { items }, `result:${event.toolCallId}`, undefined, 15_000);
+			// The host may ask the judge before it answers: at most 5 s a window in a chat, 30 s in
+			// an agent service's run (nobody waits; results asked together queue at a CPU judge).
+			const res = await host("filter", { items }, `result:${event.toolCallId}`, undefined, AGENT_SERVICE ? FILTER_UNWATCHED_WAIT_MS : 15_000);
 			const out = res.data.items as string[];
 			if (res.data.withheld) pi.appendEntry(WITHHELD, { ...res.data.withheld, at: Date.now() });
 			if (res.data.judge === "unanswered") pi.appendEntry(JUDGE, { unanswered: true, at: Date.now() });

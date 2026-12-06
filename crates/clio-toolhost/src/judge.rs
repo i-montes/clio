@@ -20,6 +20,11 @@ use crate::{
 
 /// How long a tool result waits for the judge: past this it goes on as if there were none.
 pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long each window waits for the judge in a run nobody watches (a round, an agent
+/// service's): no one is kept waiting, and a judge on a CPU asked several windows at once (the
+/// results of tool calls made together) answers each later than a chat's limit. Past this the
+/// text is withheld as before: a run never reads unjudged text.
+pub const UNWATCHED_JUDGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The judge reads at most this much in one question; a longer text is read in windows of this
 /// size, every byte of it. The judge's state takes 32 KiB and JSON escaping can swell text, so
 /// this leaves room.
@@ -557,6 +562,7 @@ impl ToolHost {
             return TextVerdict::NoJudge;
         };
         let parts = windows(text);
+        let unwatched = self.unwatched();
         // `MAX_WINDOWS` at once (about 350 KiB, far more than Pi or job_output hand over): that
         // much takes one judge's time, within the guard's wait. A longer text is read whole all
         // the same, the next windows after the ones before: padding never gets a text past the
@@ -570,11 +576,26 @@ impl ToolHost {
                         let (part, source, port) =
                             ((*part).to_owned(), source.to_owned(), port.clone());
                         s.spawn(move || {
-                            self.ask_port_for(
-                                &port,
-                                move |p| Ok(p.judge_text(&part, &source)),
-                                JUDGE_TIMEOUT,
-                            )
+                            if unwatched {
+                                // The judge's own limit first, so its answer is not lost here.
+                                self.ask_port_for(
+                                    &port,
+                                    move |p| {
+                                        Ok(p.judge_text_for(
+                                            &part,
+                                            &source,
+                                            UNWATCHED_JUDGE_TIMEOUT,
+                                        ))
+                                    },
+                                    UNWATCHED_JUDGE_TIMEOUT + Duration::from_secs(2),
+                                )
+                            } else {
+                                self.ask_port_for(
+                                    &port,
+                                    move |p| Ok(p.judge_text(&part, &source)),
+                                    JUDGE_TIMEOUT,
+                                )
+                            }
                             .unwrap_or(TextVerdict::NoAnswer)
                         })
                     })
