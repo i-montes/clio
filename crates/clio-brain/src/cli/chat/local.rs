@@ -929,6 +929,8 @@ impl HostSide {
                 // The person's own (`/mcp add` and the key it asks for): their box in any chat.
                 && (p.run == crate::cli::mcp_servers::PERSON
                     || crate::cli::round::is_round(&self.dirs, &p.run)
+                    // An agent service's keep box, set aside by its trial (S-78): in any chat.
+                    || crate::cli::agent_service::is_keep(p)
                     // Once the look that sets them aside ended: all in one box (S-74).
                     || (p.run == crate::cli::skills::SHARED_RUN
                         && !crate::cli::skills::looking(&self.dirs))))
@@ -1972,7 +1974,8 @@ impl Session for ChatSession {
         };
         // The rounds' and agent services' notices this chat showed when it opened go with the
         // person's next message, once, as outside text: the session is marked first and the judge
-        // reads them; not given when the mark cannot be made.
+        // reads them; not given when the mark cannot be made, withheld when the host does not
+        // answer.
         let round = Some(text)
             .filter(|t| !t.is_empty())
             .map(|_| std::mem::take(&mut *locked(&self.round_news)))
@@ -1980,9 +1983,8 @@ impl Session for ChatSession {
             .and_then(|r| {
                 let data = r.join("\n\n");
                 let (socket, sid) = (&self.toolhost.socket, &self.pi.session_id);
-                jev::taint_session(socket, sid, false).then(|| {
-                    jev::judged_for_model(socket, sid, &data, "notices").map_or(data, |(s, _)| s)
-                })
+                jev::taint_session(socket, sid, false)
+                    .then(|| jev::judged_or_withheld(socket, sid, &data, "notices"))
             });
         // Only what the person typed counts toward the closing summary.
         if !text.is_empty() {
@@ -2233,6 +2235,10 @@ impl Session for ChatSession {
 
     fn queue_findings(&self, findings: &str, marked: Option<bool>, ask: &'static str) {
         *locked(&self.findings) = Some((findings.to_owned(), marked, ask));
+    }
+
+    fn add_news(&self, news: String) {
+        locked(&self.round_news).push(news);
     }
 
     fn judged(&self, text: &str) -> Result<String, String> {
@@ -3348,6 +3354,28 @@ pub(crate) mod tests {
         // A `clio run`'s side does not ask it.
         h.rounds = false;
         assert!(!h.mine(&p, "s1"));
+    }
+
+    // S-78: an agent service's keep box is asked in any person's chat, whichever started its
+    // trial; its first box only in its own; never in a `clio run`.
+    #[test]
+    fn an_agent_keep_box_is_asked_in_any_persons_chat() {
+        use crate::cli::agent_service::tests::{agent_in, agent_item};
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        let d = h.dirs.clone();
+        h.run = "r2".into();
+        let m = agent_in(&d);
+        let first = agent_item(&d, &m, json!({}));
+        let keep = agent_item(
+            &d,
+            &m,
+            json!({"trial": "20261206-100000-ab12", "verdict": "tried", "draft": "k"}),
+        );
+        assert!(!h.mine(&first, "s9"));
+        assert!(h.mine(&keep, "s9"));
+        h.rounds = false;
+        assert!(!h.mine(&keep, "s9"));
     }
 
     /// A conversation's host side on its own folders (run `r1`), the judge on.

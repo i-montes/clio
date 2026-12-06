@@ -1354,8 +1354,24 @@ impl Ctx {
                         .map(|p| p.session);
                     let r = session.answer(id, yes);
                     if let Some(sid) = trial.filter(|_| yes && r.is_ok()) {
-                        let tx = tx.clone();
-                        super::agent_service::watch_trial(d.clone(), id.clone(), move |notes| {
+                        let (tx, s, slot, dirs) =
+                            (tx.clone(), session.clone(), slot.clone(), d.clone());
+                        super::agent_service::watch_trial(d.clone(), id.clone(), move |name, notes| {
+                            // Still the open chat: it shows the result, and its model gets the
+                            // trial's notice with the next message, judged; no other chat
+                            // shows it again. Else the next chat to open does.
+                            let open = slot
+                                .lock()
+                                .ok()
+                                .and_then(|g| g.session.clone())
+                                .is_some_and(|c| Arc::ptr_eq(&c, &s));
+                            if !open {
+                                return;
+                            }
+                            let news = super::agent_service::take_trial_notices(&dirs, name);
+                            if !news.is_empty() {
+                                s.add_news(super::round::for_model(&news, "agent service"));
+                            }
                             let _ = tx.send(Input::Bg(Bg::Trial {
                                 session: sid,
                                 notes,
@@ -2094,6 +2110,7 @@ impl Ctx {
                             .filter(|p| {
                                 p.session != session
                                     && !super::round::is_round(d, &p.run)
+                                    && !super::agent_service::is_keep(p)
                                     && p.run != super::skills::SHARED_RUN
                             })
                             .count();

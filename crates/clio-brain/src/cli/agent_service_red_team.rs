@@ -50,7 +50,7 @@ fn rt_the_unchanged_shortcut_never_widens_a_scope() {
     let p = agent_item(
         &d,
         &m,
-        serde_json::json!({"trial": "r", "verdict": "tried"}),
+        serde_json::json!({"trial": super::tests::tried_in(&d, &m), "verdict": "tried"}),
     );
     crate::cli::pending::approve(&d, &p.id).unwrap();
     std::fs::create_dir_all(d.home.join("Documents")).unwrap();

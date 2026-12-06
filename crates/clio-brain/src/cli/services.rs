@@ -203,9 +203,13 @@ pub fn register_approved(d: &Dirs, p: &clio_toolhost::pending::Pending) -> Res<S
     let (name, description, manifest, _) = clio_toolhost::pending::service_of(p)
         .ok_or_else(|| format!("{} is not a service", p.id))?;
     let root = root(d);
-    // An agent service is kept only after a trial that ran (its run's id), or with none while
-    // its scope is still the registered version's.
-    if sv::is_agent(&m) && clio_toolhost::pending::trial_of(p).is_none_or(str::is_empty) {
+    // An agent service is kept only after a trial that ran (its run's id, a trial on record that
+    // ran this very manifest), or with none while its scope is still the registered version's.
+    let trial = clio_toolhost::pending::trial_of(p);
+    if sv::is_agent(&m)
+        && trial != Some("unchanged")
+        && !trial.is_some_and(|t| super::agent_service::tried(&root, t, &m))
+    {
         return Err(format!(
             "{}: an agent service is kept only after its trial ran: nothing was registered",
             p.id
@@ -509,12 +513,13 @@ impl<'a> Runner<'a> {
             if !crate::cli::lock_soon(&agent) {
                 return Ok(None);
             }
-            // Its folders as approved may have changed since: checked again before any session.
+            // Its folders as approved may have changed since: checked again before any session,
+            // each there (its trial's yes made it; one gone since is never made again).
             let control = self.dirs.closed();
             if let Some(why) = m
                 .writes
                 .iter()
-                .find_map(|w| sv::agent_write_refused(w, &self.dirs.home, &control))
+                .find_map(|w| sv::write_refused(w, &self.dirs.home, &control))
             {
                 run.why = format!("writes: {why}");
             } else {
@@ -1945,7 +1950,7 @@ pub(crate) mod tests {
             "files": files, "sha256": clio_toolhost::skills::digest(&md, files), "draft": "s1",
             "update": false, "verdict": "passes", "notes": "verdict: passes"});
         if sv::is_agent(m) {
-            args["trial"] = "20261206-100000-ab12".into();
+            args["trial"] = crate::cli::agent_service::tests::tried_in(d, m).into();
             args["verdict"] = "tried".into();
         }
         clio_toolhost::pending::set_aside_service(
@@ -3432,8 +3437,8 @@ pub(crate) mod tests {
         assert!(x.why.contains("judge"), "{x:?}");
     }
 
-    // S-78: a write folder gone since the approval (with its parent) fails the run before any
-    // session starts.
+    // S-78: a write folder gone since the approval (with its parent, or alone) fails the run
+    // before any session starts, and is never made again.
     #[test]
     fn a_write_folder_gone_since_approval_is_a_failed_run_not_a_panic() {
         let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
@@ -3445,12 +3450,16 @@ pub(crate) mod tests {
         let folder = d.home.join("Vault/Research");
         fs::create_dir_all(&folder).unwrap();
         approve(&d, &agent_manifest("gone", &folder), &[]);
-        fs::remove_dir_all(d.home.join("Vault")).unwrap();
         let r = runner(&d, &jail, t.path());
-        let x = run_now(&r, "gone", "person");
-        assert_eq!(x.outcome, "failed", "{x:?}");
-        assert!(x.why.contains("writes"), "{x:?}");
-        assert!(x.run.is_none(), "no session: {x:?}");
+        for gone in [folder.clone(), d.home.join("Vault")] {
+            fs::create_dir_all(&folder).unwrap();
+            fs::remove_dir_all(&gone).unwrap();
+            let x = run_now(&r, "gone", "person");
+            assert_eq!(x.outcome, "failed", "{x:?}");
+            assert!(x.why.contains("writes"), "{x:?}");
+            assert!(x.run.is_none(), "no session: {x:?}");
+            assert!(!folder.exists(), "never made again");
+        }
     }
 
     // S-78: three failed agent runs pause it, as a service's; each run is one notice, given to
