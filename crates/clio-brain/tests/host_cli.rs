@@ -560,3 +560,16 @@ fn vault_stop_stops_the_ssh_agent() {
     assert_eq!(clio_toolhost::ssh::agent::running(&a.cfg.dir), None);
     assert!(!a.ready.socket.exists());
 }
+
+// S-78: the commands Clio starts by herself in a scope (`start_detached`) are read by the
+// binary's own parser: an option of theirs it does not pass on fails them with no trace.
+#[test]
+fn the_commands_clio_starts_in_a_scope_parse() {
+    let w = world();
+    for by in ["person", "clio"] {
+        let o = w.clio(&["services", "run-now", "nothing-here", "--by", by]);
+        assert!(!out(&o).contains("unknown option"), "{}", out(&o));
+    }
+    let o = w.clio(&["services", "run-now", "nothing-here", "--by", "someone"]);
+    assert!(out(&o).contains("run-now <name>"), "{}", out(&o));
+}

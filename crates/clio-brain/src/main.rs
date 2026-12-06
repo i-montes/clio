@@ -328,9 +328,14 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
         }
         "services" => {
             let yes = args.flag("--yes");
+            // `run-now <name> --by person|clio`, as `start_detached` starts it in a scope.
+            let by = args.value("--by")?;
             let mut rest = args.rest()?;
             if yes {
                 rest.push("--yes".into());
+            }
+            if let Some(by) = by {
+                rest.extend(["--by".into(), by]);
             }
             cli::services::cmd(&dirs, &rest)?;
         }
