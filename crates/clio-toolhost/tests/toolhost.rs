@@ -113,6 +113,21 @@ fn reads_are_external_and_taint_and_writes_are_not() {
     assert!(call_t(&e, "s3", "fs_mkdir", json!({"path":"y2"}), false).tainted);
 }
 
+// An image read goes to the model as base64, untouched by the scrubber, and taints as any read.
+#[test]
+fn an_image_read_is_base64_and_taints_and_a_non_image_is_refused() {
+    let e = env();
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    std::fs::write(e.work.join("shot.png"), png).unwrap();
+    std::fs::write(e.work.join("fake.png"), "<svg/>").unwrap();
+    let r = call(&e, "s1", "fs_read", json!({"path":"shot.png","image":true}));
+    assert!(r.ok && r.external && r.tainted, "{r:?}");
+    assert_eq!(r.content, "iVBORw0KGgoAAAANSUhEUg==");
+    assert_eq!(r.data["mime"], "image/png");
+    let f = call(&e, "s2", "fs_read", json!({"path":"fake.png","image":true}));
+    assert!(!f.ok && f.content.contains("not a PNG"), "{f:?}");
+}
+
 #[test]
 fn list_and_glob_do_not_follow_links_and_are_external() {
     let e = env();
