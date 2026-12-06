@@ -23,6 +23,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
@@ -2011,8 +2012,21 @@ impl ToolHost {
             } else {
                 format!("{}@{}", s.package, s.version)
             };
+            // An agent service sees its web tools alone (S-78).
+            let tools: Vec<&Tool> = s
+                .tools
+                .iter()
+                .filter(|t| {
+                    self.scope
+                        .as_ref()
+                        .is_none_or(|sc| sc.web_allows(&n, &t.name))
+                })
+                .collect();
+            if tools.is_empty() && self.scope.is_some() {
+                continue;
+            }
             out.push(format!("server «{n}» ({from}):"));
-            for t in &s.tools {
+            for t in tools {
                 let mode = match (t.mode, t.flagged) {
                     (_, true) => "ask: it changed since the person confirmed it",
                     (Mode::Free, false) => "free",
@@ -2050,6 +2064,29 @@ impl ToolHost {
         let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim();
         let (server, tool) = (s("server"), s("tool"));
         let arguments = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let outside = |why: String| {
+            self.mcp_answer(
+                req,
+                false,
+                "scope/web",
+                format!(
+                    "mcp_call failed: {}: {}",
+                    crate::scope::OUTSIDE,
+                    one_line(&self.clean(&why))
+                ),
+            )
+        };
+        // An agent service (S-78): only its web tools, with small arguments.
+        if let Some(sc) = &self.scope {
+            let len = serde_json::to_string(&arguments).map_or(usize::MAX, |t| t.len());
+            if !sc.web_allows(server, tool) {
+                return outside(format!("«{server}.{tool}» is not one of its web tools"));
+            }
+            if len > crate::scope::MAX_WEB_ARGS {
+                let max = crate::scope::MAX_WEB_ARGS;
+                return outside(format!("the arguments are over {max} bytes"));
+            }
+        }
         let root = port.root();
         // A copy turned off, removed or updated meanwhile stops before anything else.
         prune(&self.mcp_pool.servers, &root);
@@ -2108,11 +2145,13 @@ impl ToolHost {
                 );
             }
         }
+        // An agent service's own tool needs no yes: the person gave it with the service. What
+        // else would wait is refused there (`aside`: nobody can be asked).
         let why = if self.is_suspect(&req.session) {
             Some(SUSPECT_REASON)
         } else if t.flagged {
             Some("the tool changed since the person confirmed it")
-        } else if t.mode == Mode::Ask {
+        } else if t.mode == Mode::Ask && self.scope.is_none() {
             Some(ASK_TOOL)
         } else {
             None
@@ -2128,6 +2167,17 @@ impl ToolHost {
             });
             // An MCP call has its own time limit and nothing to cancel it by.
             return self.aside(h, &r, Class::Send, Some(why), &|| false);
+        }
+        // An agent service's calls that run count against its cap.
+        if let Some(sc) = &self.scope
+            && self
+                .web_calls
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                    (n < sc.web_calls).then_some(n + 1)
+                })
+                .is_err()
+        {
+            return outside(format!("the web-call cap ({}) is reached", sc.web_calls));
         }
         let (ok, raw) = self.mcp_run(server, tool, &arguments);
         if let Err(e) = h.log(

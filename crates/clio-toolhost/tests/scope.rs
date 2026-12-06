@@ -1,0 +1,533 @@
+//! An agent service's scope (S-78), held by its tool host (`--child write --scope <file>`): it
+//! reads only its declared folders, writes only its write folders (never a dot name, a package
+//! folder or through a link out), its commands have no network and change nothing, it calls only
+//! its own web tools, within its cap, and what would wait for the person is refused and noted.
+#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+use clio_toolhost::ask::HostRules;
+use clio_toolhost::mcp::{self, McpPort, Mode, Proc, State, Tool};
+use clio_toolhost::scope::{self, Scope};
+use clio_toolhost::subagent::Child;
+use clio_toolhost::{Config, HostCfg, JailMode, Request, Response, ToolHost, pending};
+use clio_vault::Scrubber;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+struct Env {
+    _t: TempDir,
+    r: PathBuf,
+    home: PathBuf,
+    run_dir: PathBuf,
+    state: PathBuf,
+}
+
+/// A folder outside `/tmp` (a read-only command has a `/tmp` of its own), with the home's
+/// `vault/Investigación` (the write folder), `vault/Lecturas` (a read folder) and `other`.
+fn env() -> Env {
+    let t = tempfile::TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let r = t.path().canonicalize().unwrap();
+    let home = r.join("home");
+    for d in [
+        "home/vault/Investigación",
+        "home/vault/Lecturas",
+        "home/other",
+        "home/.ssh",
+        "clio/data/mcp",
+    ] {
+        std::fs::create_dir_all(r.join(d)).unwrap();
+    }
+    std::fs::write(home.join("other/notes.md"), "private").unwrap();
+    std::fs::write(home.join("vault/Lecturas/libro.md"), "leído").unwrap();
+    std::fs::write(home.join(".ssh/id_ed25519"), "KEY").unwrap();
+    let data = r.join("clio/data");
+    Env {
+        run_dir: data.join("runs/r1/agent/toolhost"),
+        state: data.join("host"),
+        home,
+        r,
+        _t: t,
+    }
+}
+
+fn the_scope(e: &Env, web: &[&str], web_calls: u32) -> Scope {
+    Scope {
+        name: "investigar".into(),
+        reads: vec![e.home.join("vault/Lecturas")],
+        writes: vec![e.home.join("vault/Investigación")],
+        web: web.iter().map(|w| (*w).to_owned()).collect(),
+        web_calls,
+    }
+}
+
+/// A writer child's tool host with `scope`, as the brain starts an agent service's.
+fn host(e: &Env, scope: Scope, jail: JailMode, mcp: Option<Arc<dyn McpPort>>) -> ToolHost {
+    let data = e.r.join("clio/data");
+    let mut c = Config::new(&e.home, &e.r.join("scratch"), &e.run_dir);
+    c.jail = jail;
+    c.child = Some(Child::Write);
+    c.scope = Some(scope);
+    c.mcp = mcp;
+    c.host = Some(HostCfg {
+        home: e.home.clone(),
+        state: e.state.clone(),
+        control: vec![data],
+        rules: HostRules::factory(),
+        run: "r1.agent".into(),
+        launcher: if jail == JailMode::Auto {
+            clio_toolhost::subagent::launcher_for(false, false, Some(Child::Write))
+        } else {
+            None
+        },
+        ssh: None,
+    });
+    ToolHost::new(c).unwrap()
+}
+
+fn call(h: &ToolHost, tool: &str, args: Value) -> Response {
+    h.handle(Request {
+        id: "i1".into(),
+        tool: tool.into(),
+        args,
+        session: "s".into(),
+        call_id: "c1".into(),
+        tainted: false,
+    })
+}
+
+fn p(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn jailed(h: &ToolHost) -> bool {
+    match h.exec_available() {
+        Ok(()) => true,
+        Err(why) => {
+            assert!(
+                std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+                "CLIO_REQUIRE_JAIL is set and the host launcher cannot run: {why}"
+            );
+            eprintln!("SKIPPED (the host launcher cannot run here, commands not tested): {why}");
+            false
+        }
+    }
+}
+
+#[test]
+fn scope_writes_inside_with_no_question_and_refuses_outside() {
+    let e = env();
+    let h = host(&e, the_scope(&e, &[], 1), JailMode::Off, None);
+    let r = call(
+        &h,
+        "fs_write",
+        json!({"path": "vault/Investigación/a.md", "content": "hola"}),
+    );
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        std::fs::read_to_string(e.home.join("vault/Investigación/a.md")).unwrap(),
+        "hola"
+    );
+    let r = call(
+        &h,
+        "fs_write",
+        json!({"path": p(&e.home.join("x.md")), "content": "x"}),
+    );
+    assert!(!r.ok && r.content.contains(scope::OUTSIDE), "{r:?}");
+    assert!(!e.home.join("x.md").exists());
+    let noted = scope::refusals(&e.run_dir);
+    assert_eq!(noted.len(), 1, "{noted:?}");
+    assert_eq!(noted[0].tool, "fs_write");
+    assert!(pending::list(&e.state).is_empty());
+}
+
+#[test]
+fn scope_refuses_dot_names_links_out_and_loads() {
+    let e = env();
+    let w = e.home.join("vault/Investigación");
+    std::os::unix::fs::symlink(e.home.join(".ssh/id_ed25519"), w.join("out")).unwrap();
+    std::os::unix::fs::symlink("/etc", w.join("etc")).unwrap();
+    let h = host(&e, the_scope(&e, &[], 1), JailMode::Off, None);
+    for (tool, path) in [
+        (
+            "fs_write",
+            "vault/Investigación/.obsidian/plugins/x/main.js",
+        ),
+        ("fs_write", "vault/Investigación/node_modules/a"),
+        ("fs_read", "vault/Investigación/out"),
+        ("fs_write", "vault/Investigación/etc/clio-scope-test"),
+    ] {
+        let r = call(&h, tool, json!({"path": path, "content": "x"}));
+        assert!(!r.ok, "{tool} {path}: {r:?}");
+        assert!(!r.content.contains("KEY"), "{r:?}");
+    }
+    assert!(!w.join(".obsidian").exists() && !w.join("node_modules").exists());
+    assert!(!Path::new("/etc/clio-scope-test").exists());
+    // A folder that holds a repository now: no new file in it.
+    std::fs::create_dir_all(w.join("sub/.git")).unwrap();
+    let r = call(
+        &h,
+        "fs_write",
+        json!({"path": "vault/Investigación/new.md", "content": "x"}),
+    );
+    assert!(!r.ok && r.content.contains(scope::OUTSIDE), "{r:?}");
+    assert_eq!(scope::refusals(&e.run_dir).len(), 5);
+}
+
+#[test]
+fn scope_reads_only_declared_folders() {
+    let e = env();
+    let h = host(&e, the_scope(&e, &[], 1), JailMode::Off, None);
+    let r = call(
+        &h,
+        "fs_read",
+        json!({"path": p(&e.home.join("other/notes.md"))}),
+    );
+    assert!(!r.ok && !r.content.contains("private"), "{r:?}");
+    let r = call(&h, "fs_read", json!({"path": "vault/Lecturas/libro.md"}));
+    assert!(r.ok && r.content.contains("leído"), "{r:?}");
+    // A read folder is not a write folder.
+    let r = call(
+        &h,
+        "fs_write",
+        json!({"path": "vault/Lecturas/libro.md", "content": "x"}),
+    );
+    assert!(!r.ok, "{r:?}");
+    assert_eq!(
+        std::fs::read_to_string(e.home.join("vault/Lecturas/libro.md")).unwrap(),
+        "leído"
+    );
+}
+
+#[test]
+fn scope_commands_have_no_network_and_cannot_write() {
+    let e = env();
+    let h = host(&e, the_scope(&e, &[], 1), JailMode::Auto, None);
+    if !jailed(&h) {
+        return;
+    }
+    let r = call(
+        &h,
+        "exec",
+        json!({"command": "touch vault/Investigación/b.md", "network": false}),
+    );
+    assert!(r.ok, "{r:?}");
+    assert_ne!(r.data["exit_code"], 0, "{r:?}");
+    assert!(!e.home.join("vault/Investigación/b.md").exists());
+    let r = call(&h, "exec", json!({"command": "echo hi", "network": true}));
+    assert!(!r.ok && r.content.contains(scope::OUTSIDE), "{r:?}");
+    let r = call(
+        &h,
+        "exec",
+        json!({"command": "ls -a ~; cat vault/Lecturas/libro.md"}),
+    );
+    assert!(r.ok, "{r:?}");
+    let out = r.data["output"].as_str().unwrap_or(&r.content);
+    assert!(out.contains("vault") && out.contains("leído"), "{r:?}");
+    assert!(!out.contains("other") && !out.contains(".ssh"), "{r:?}");
+    let r = call(
+        &h,
+        "exec",
+        json!({"command": "echo hi", "background": true}),
+    );
+    assert!(!r.ok, "{r:?}");
+    assert!(pending::list(&e.state).is_empty());
+}
+
+/// The person's side, faked: a start runs the fake server (`fixtures/fake-mcp.js`).
+struct Port {
+    root: PathBuf,
+    node: PathBuf,
+}
+
+impl McpPort for Port {
+    fn root(&self) -> PathBuf {
+        self.root.clone()
+    }
+    fn npm_view(&self, _: &str, _: &str, _: &str) -> Result<Value, String> {
+        Err("no".into())
+    }
+    fn look(&self, _: &str, _: &str) -> Result<Value, String> {
+        Err("no".into())
+    }
+    fn start(&self, name: &str) -> Result<Proc, String> {
+        if !mcp::is_on(&self.root, name) {
+            return Err("not on".into());
+        }
+        let child = Command::new(&self.node)
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-mcp.js"))
+            .arg("normal")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(Proc {
+            child,
+            keep: None,
+            scrub: Scrubber::default(),
+            input: Vec::new(),
+        })
+    }
+    fn refresh(&self, _: &str, _: u64) -> Result<(), String> {
+        Err("no".into())
+    }
+}
+
+fn node() -> Option<PathBuf> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .map(|d| Path::new(d).join("node"))
+        .chain([Path::new(&home).join(".local/share/node22/bin/node")])
+        .find(|p| p.is_file())
+}
+
+fn tool(name: &str, description: &str, mode: Mode) -> Tool {
+    Tool {
+        name: name.into(),
+        description: description.into(),
+        schema: json!({"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}),
+        read_only: mode == Mode::Free,
+        mode,
+        flagged: false,
+    }
+}
+
+/// Server `fake`, on, its tools confirmed, as the person's `clio` leaves it.
+fn install(root: &Path, echo: Mode) {
+    let m = mcp::Manifest {
+        name: "fake".into(),
+        description: "The fake server, for the tests.".into(),
+        package: "@example/fake".into(),
+        version: "1.0.0".into(),
+        args: vec![],
+        env: Default::default(),
+        network: vec![],
+        secrets: vec![],
+        reads: vec![],
+        writes: vec![],
+        limits: clio_toolhost::services::Limits {
+            cpu_percent: 50,
+            memory_mb: 1024,
+            seconds: 60,
+        },
+        remote: None,
+    };
+    let v = root.join("versions/fake/1");
+    std::fs::create_dir_all(&v).unwrap();
+    std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
+    std::fs::create_dir_all(root.join("records")).unwrap();
+    std::fs::write(
+        root.join("records/fake.json"),
+        json!({"name": "fake", "description": m.description, "enabled": true, "current": 1,
+            "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut inspect = tool("inspect", "Says what it can see.", Mode::Free);
+    inspect.schema = json!({"type": "object", "properties": {"paths": {"type": "array"}, "env": {"type": "array"}}});
+    let st = State {
+        name: "fake".into(),
+        package: m.package,
+        version: m.version,
+        entry: "node_modules/x/index.js".into(),
+        tree: "t".into(),
+        integrity: "sha512-x".into(),
+        packages: 1,
+        lock: String::new(),
+        confirmed: true,
+        tools: vec![
+            tool("echo", "Repeats the text.", echo),
+            tool("write_note", "Writes a note somewhere.", Mode::Ask),
+            inspect,
+        ],
+        credential: 0,
+        expires_ms: 0,
+    };
+    let _l = mcp::lock_root(root).unwrap();
+    mcp::save_state(root, &st).unwrap();
+}
+
+fn echo(h: &ToolHost, text: &str) -> Response {
+    call(
+        h,
+        "mcp_call",
+        json!({"server": "fake", "tool": "echo", "arguments": {"text": text}}),
+    )
+}
+
+#[test]
+fn scope_mcp_allows_only_its_tools_within_its_cap() {
+    let Some(node) = node() else {
+        eprintln!("SKIPPED (no node here)");
+        return;
+    };
+    let e = env();
+    let root = e.r.join("clio/data/mcp");
+    // An `ask` tool in the scope runs, with nothing set aside.
+    install(&root, Mode::Ask);
+    let port = Arc::new(Port {
+        root: root.clone(),
+        node,
+    });
+    let h = host(
+        &e,
+        the_scope(&e, &["fake.echo", "gone.*"], 2),
+        JailMode::Off,
+        Some(port as Arc<dyn McpPort>),
+    );
+    let listed = call(&h, "mcp_tools", json!({}));
+    assert!(listed.ok, "{listed:?}");
+    assert!(
+        listed.content.contains("echo") && !listed.content.contains("write_note"),
+        "{listed:?}"
+    );
+    let r = call(
+        &h,
+        "mcp_call",
+        json!({"server": "fake", "tool": "write_note", "arguments": {"text": "x"}}),
+    );
+    assert!(!r.ok && r.content.contains(scope::OUTSIDE), "{r:?}");
+    let r = call(
+        &h,
+        "mcp_call",
+        json!({"server": "fake", "tool": "echo", "arguments": {"text": "x".repeat(3000)}}),
+    );
+    assert!(!r.ok && r.content.contains(scope::OUTSIDE), "{r:?}");
+    // A server that is off, and a tool that changed since the person confirmed it: refused,
+    // nothing set aside, the cap untouched.
+    let r = call(
+        &h,
+        "mcp_call",
+        json!({"server": "gone", "tool": "x", "arguments": {}}),
+    );
+    assert!(!r.ok, "{r:?}");
+    let flag = |on: bool| {
+        let _l = mcp::lock_root(&root).unwrap();
+        let mut st = mcp::load_state(&root, "fake").unwrap();
+        st.tools[0].flagged = on;
+        mcp::save_state(&root, &st).unwrap();
+    };
+    flag(true);
+    let r = echo(&h, "cambiado");
+    assert!(
+        !r.ok && r.content.contains(scope::AGENT_CANNOT_ASK),
+        "{r:?}"
+    );
+    flag(false);
+    let r = echo(&h, "uno");
+    assert!(r.ok && r.content.contains("echo: uno"), "{r:?}");
+    let r = echo(&h, "dos");
+    assert!(r.ok && r.content.contains("echo: dos"), "{r:?}");
+    let r = echo(&h, "tres");
+    assert!(!r.ok && r.content.contains("web-call cap"), "{r:?}");
+    assert!(pending::list(&e.state).is_empty());
+    let noted = scope::refusals(&e.run_dir);
+    assert_eq!(noted.len(), 5, "{noted:?}");
+    assert!(noted.iter().all(|n| n.tool == "mcp_call"), "{noted:?}");
+}
+
+#[test]
+fn scope_refuses_what_is_not_its_tool() {
+    let e = env();
+    let h = host(&e, the_scope(&e, &[], 1), JailMode::Off, None);
+    for tool in [
+        "memory_search",
+        "skill_write",
+        "ask_person",
+        "service_write",
+    ] {
+        let r = call(&h, tool, json!({}));
+        assert!(
+            !r.ok && r.content.contains("an agent service only reads"),
+            "{tool}: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn scope_flag_needs_a_writer_child_in_host_mode() {
+    let base = ["--socket-dir", "/nowhere", "--scope", "/nowhere/scope.json"];
+    let with = |extra: &[&str]| -> Vec<String> {
+        base.iter().chain(extra).map(|s| (*s).to_owned()).collect()
+    };
+    let why = "--scope is an agent service's: host mode, --child write, not a review or a round";
+    for extra in [
+        &["--host-home", "/nowhere", "--child", "write", "--review"][..],
+        &[
+            "--host-home",
+            "/nowhere",
+            "--child",
+            "write",
+            "--unattended",
+        ],
+        &["--host-home", "/nowhere"],
+        &["--host-home", "/nowhere", "--child", "read"],
+        &["--child", "write"],
+    ] {
+        assert_eq!(
+            clio_toolhost::cli::run(with(extra)).unwrap_err(),
+            why,
+            "{extra:?}"
+        );
+    }
+}
+
+#[test]
+fn a_scope_is_an_agent_services_and_loads_only_whole() {
+    let e = env();
+    let s = the_scope(&e, &["fake.echo", "time.*"], 3);
+    let f = e.r.join("scope.json");
+    std::fs::write(&f, serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(Scope::load(&f).unwrap(), s);
+    assert!(s.web_allows("fake", "echo") && s.web_allows("time", "now"));
+    assert!(!s.web_allows("fake", "other") && !s.web_allows("fak", "echo"));
+    let mut v = serde_json::to_value(&s).unwrap();
+    v["more"] = json!(1);
+    std::fs::write(&f, v.to_string()).unwrap();
+    assert!(Scope::load(&f).is_err());
+    let mut v = serde_json::to_value(&s).unwrap();
+    v["web"] = json!(["../x"]);
+    std::fs::write(&f, v.to_string()).unwrap();
+    assert!(Scope::load(&f).is_err());
+    let mut v = serde_json::to_value(&s).unwrap();
+    v["reads"] = json!(["relative/path"]);
+    std::fs::write(&f, v.to_string()).unwrap();
+    assert!(Scope::load(&f).is_err());
+}
+
+// A credential store inside a declared read folder stays hidden from its commands: the home's
+// mask does not swallow the walls inside what it shows.
+#[test]
+fn scope_commands_never_see_a_credential_store_inside_a_read_folder() {
+    let e = env();
+    std::fs::create_dir_all(e.home.join(".config/gh")).unwrap();
+    std::fs::write(e.home.join(".config/gh/hosts.yml"), "oauth_token: TOKEN").unwrap();
+    std::fs::write(e.home.join(".config/plain.txt"), "PLAIN").unwrap();
+    let mut s = the_scope(&e, &[], 1);
+    s.reads.push(e.home.join(".config"));
+    let h = host(&e, s, JailMode::Auto, None);
+    if !jailed(&h) {
+        return;
+    }
+    // The path in hex, so the list does not see it: the jail is what is tested.
+    let hex: String = p(&e.home.join(".config/gh/hosts.yml"))
+        .bytes()
+        .map(|b| format!("\\x{b:02x}"))
+        .collect();
+    let r = call(
+        &h,
+        "exec",
+        json!({"command": format!("cat ~/.config/plain.txt; cat \"$(printf '{hex}')\"; true")}),
+    );
+    assert!(r.ok && r.content.contains("PLAIN"), "{r:?}");
+    assert!(!r.content.contains("TOKEN"), "{r:?}");
+}

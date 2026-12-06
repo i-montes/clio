@@ -861,17 +861,27 @@ impl ToolHost {
             } else {
                 String::new()
             };
+            // An agent service's (S-78): the home hidden but its scope's folders, shown
+            // read-only (it writes with the file tools alone), and no network.
+            let (home, scoped): (Vec<PathBuf>, Vec<PathBuf>) = match &self.scope {
+                Some(s) => (
+                    vec![h.cfg.home.clone()],
+                    s.reads.iter().chain(&s.writes).cloned().collect(),
+                ),
+                None => (vec![], vec![]),
+            };
             let job = HostJob {
                 command: format!("{}{command}", walls.prefix),
                 cwd: h.cfg.home.clone(),
                 home: h.cfg.home.clone(),
-                network: args.get("network").and_then(Value::as_bool) == Some(true),
+                network: self.scope.is_none()
+                    && args.get("network").and_then(Value::as_bool) == Some(true),
                 timeout: secs.map(Duration::from_secs),
                 max_output: Limits::default().max_output,
-                masks: [h.cfg.control.clone(), walls.hidden].concat(),
-                read_only: self.review || self.unattended,
+                masks: [h.cfg.control.clone(), walls.hidden, home].concat(),
+                read_only: self.review || self.unattended || self.scope.is_some(),
                 sockets: self.unattended,
-                shows: [self.windows(), walls.read_only].concat(),
+                shows: [self.windows(), walls.read_only, scoped].concat(),
                 login: walls.login,
                 env: walls.env,
                 binds: walls.binds,
