@@ -635,6 +635,33 @@ pub(crate) fn watch_trial(d: Dirs, id: String, done: impl FnOnce(Vec<String>) + 
     });
 }
 
+/// The `/usage` line of the agent services' runs (each service's last runs kept), from their
+/// sessions as the subagents' line is built: `agent services: 3 runs · 41 steps · $0.27`. `None`
+/// while none has run.
+pub fn usage_line(d: &Dirs) -> Option<String> {
+    let root = super::services::root(d);
+    let (mut runs, mut steps, mut cost) = (0usize, 0usize, 0u64);
+    for rec in super::skills::records(&root) {
+        // Only an agent service's run has a session.
+        for id in clio_toolhost::services::runs(&root, &rec.name)
+            .iter()
+            .filter_map(|r| r.run.as_ref())
+        {
+            let u = super::usage::RunUsage::load(&d.runs.join(id));
+            runs += 1;
+            steps += u.calls.len();
+            cost = cost.saturating_add(u.totals().2);
+        }
+    }
+    (runs > 0).then(|| {
+        format!(
+            "agent services: {runs} run{} · {steps} steps · {}",
+            if runs == 1 { "" } else { "s" },
+            super::usage::usd(cost)
+        )
+    })
+}
+
 /// What the chat shows of a trial: how it ended, its steps, time and cost; its report; each file
 /// it wrote; each refusal; then the keep box's question.
 fn trial_lines(d: &Dirs, m: &Manifest, run: &Run) -> Vec<String> {
@@ -1384,6 +1411,59 @@ pub(crate) mod tests {
     }
 
     // A run's notice is taken once, by the chat that opens next.
+    // `/usage`: one line for the agent services, from their runs' sessions.
+    #[test]
+    fn usage_line_adds_up_the_runs_sessions() {
+        use super::super::usage::RunUsage;
+        use clio_brain::agent::CallUsage;
+        let t = crate::cli::services::tests::tmp();
+        let d = judge_off(t.path());
+        assert_eq!(usage_line(&d), None);
+        let root = super::super::services::root(&d);
+        let usage = |cost| RunUsage {
+            calls: vec![
+                CallUsage {
+                    call: 1,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cost_micro: cost,
+                    model_ms: 0,
+                    at_ms: 0,
+                    retries: 0,
+                };
+                2
+            ],
+            ..RunUsage::default()
+        };
+        for (id, cost) in [("r1", 100_000), ("r2", 50_000)] {
+            std::fs::create_dir_all(d.runs.join(id)).unwrap();
+            std::fs::write(
+                d.runs.join(id).join("usage.json"),
+                serde_json::to_vec(&usage(cost)).unwrap(),
+            )
+            .unwrap();
+        }
+        let m = agent_in(&d);
+        super::super::services::tests::approve(&d, &m, &[]);
+        let runs: Vec<Run> = ["r1", "r2"]
+            .into_iter()
+            .map(|id| Run {
+                run: Some(id.into()),
+                ..Run::default()
+            })
+            .collect();
+        std::fs::create_dir_all(root.join("runs")).unwrap();
+        std::fs::write(
+            root.join("runs/research.json"),
+            serde_json::to_vec(&runs).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            usage_line(&d).as_deref(),
+            Some("agent services: 2 runs · 4 steps · $0.30")
+        );
+    }
+
     #[test]
     fn agent_notices_reach_the_model_once() {
         let t = tempfile::tempdir().unwrap();

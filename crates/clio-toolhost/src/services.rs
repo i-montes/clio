@@ -1376,7 +1376,13 @@ pub fn status_list(root: &Path, now: i64, offset: i64) -> String {
     for n in names {
         let Some(r) = record(root, &n) else { continue };
         let runs = runs(root, &n);
-        let sched = current_manifest(root, &r).map_or_else(String::new, |m| {
+        let manifest = current_manifest(root, &r);
+        let kind = if manifest.as_ref().is_some_and(is_agent) {
+            " · agent"
+        } else {
+            ""
+        };
+        let sched = manifest.map_or_else(String::new, |m| {
             let next = next_ms(&m.schedule, last_start(&runs), since_of(&r), now, offset)
                 .map_or_else(
                     || "due now".into(),
@@ -1388,13 +1394,48 @@ pub fn status_list(root: &Path, now: i64, offset: i64) -> String {
             || " · never ran".into(),
             |l| format!(" · last: {}", run_line(l, now, offset)),
         );
-        out.push(format!("{n} [{}]{sched}{last}", state_of(&r, runs.last())));
+        out.push(format!(
+            "{n}{kind} [{}]{sched}{last}",
+            state_of(&r, runs.last())
+        ));
     }
     if out.is_empty() {
         "no services yet".into()
     } else {
         out.join("\n")
     }
+}
+
+/// An agent service as the person approved it: its instruction whole, then what it may touch and
+/// spend.
+fn agent_lines(m: &Manifest, a: &AgentPart) -> Vec<String> {
+    let list = |v: &[String], none: &str| {
+        if v.is_empty() {
+            none.to_owned()
+        } else {
+            v.join(", ")
+        }
+    };
+    let l = &a.limits;
+    let mut out = vec!["instruction:".to_owned()];
+    out.extend(a.instruction.lines().map(|x| format!("  {x}")));
+    out.push(format!("writes: {}", list(&m.writes, "nowhere")));
+    out.push(format!(
+        "reads: {}",
+        list(&m.reads, "nothing besides its writes")
+    ));
+    out.push(format!("web tools: {}", list(&a.web, "none")));
+    out.push(format!(
+        "limits: {} steps · {} s · ${:.2} · {} web calls{}",
+        l.steps,
+        l.seconds,
+        l.cost_micro_usd as f64 / 1e6,
+        l.web_calls,
+        a.model
+            .as_ref()
+            .map_or_else(String::new, |x| format!(" · model {x}"))
+    ));
+    out
 }
 
 pub fn status_one(root: &Path, r: &Value, now: i64, offset: i64) -> String {
@@ -1413,7 +1454,11 @@ pub fn status_one(root: &Path, r: &Value, now: i64, offset: i64) -> String {
             "schedule: {} · next run: {next}",
             schedule_words(&m.schedule)
         ));
-        out.push(format!("command: {}", m.command));
+        if let Some(a) = &m.agent {
+            out.extend(agent_lines(&m, a));
+        } else {
+            out.push(format!("command: {}", m.command));
+        }
         if !m.network.is_empty() {
             out.push(format!("hosts: {}", m.network.join(", ")));
         }

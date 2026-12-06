@@ -1882,6 +1882,10 @@ impl Ctx {
                 move |d, _| super::services::chat_command(d, &args),
                 |r| Bg::Modal(r.and_then(|x| x)),
             ),
+            Cmd::AgentUsage => self.spawn(
+                |d, _| super::agent_service::usage_line(d),
+                |r| Bg::AgentUsage(r.ok().flatten()),
+            ),
             Cmd::Round => self.spawn(move |d, _| super::round::chat_command(d), Bg::Modal),
             // The person's own `/mcp add <catalog name>` in an open chat is their yes (S-70): a
             // remote server's sign-in opens at once, as after the approvals' check (a key's box

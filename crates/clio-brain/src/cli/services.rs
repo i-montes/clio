@@ -1567,8 +1567,42 @@ pub(crate) fn logs_lines(d: &Dirs, name: &str) -> Res<Vec<String>> {
                 .lines()
                 .map(|l| format!("  {}", super::tui::sanitize::line(l))),
         );
+        out.extend(agent_run_lines(d, r));
     }
     Ok(out)
+}
+
+/// At most this many files, and this many refusals, of one agent run in `logs`.
+const LOGGED: usize = 10;
+
+/// What an agent service's run left: the first line of its report, each file it wrote, each
+/// refusal, and where the whole report is.
+fn agent_run_lines(d: &Dirs, r: &Run) -> Vec<String> {
+    use super::tui::sanitize::line;
+    let mut out = vec![];
+    if let Some(first) = r.report.lines().map(str::trim).find(|l| !l.is_empty()) {
+        out.push(format!(
+            "  report: {}",
+            line(&clio_brain::pi::round::cap(first, 300))
+        ));
+    }
+    for (what, all) in [("wrote", &r.files), ("refused", &r.refused)] {
+        out.extend(
+            all.iter()
+                .take(LOGGED)
+                .map(|x| format!("  {what}: {}", line(x))),
+        );
+        if all.len() > LOGGED {
+            out.push(format!("  {what}: and {} more", all.len() - LOGGED));
+        }
+    }
+    if let (Some(id), false) = (&r.run, r.report.is_empty()) {
+        out.push(format!(
+            "  whole report: {}",
+            line(&d.runs.join(id).join("report.md").display().to_string())
+        ));
+    }
+    out
 }
 
 /// Why a service never runs under the systemd launcher (S-69).
@@ -3103,6 +3137,99 @@ pub(crate) mod tests {
             model: None,
         });
         m
+    }
+
+    /// An approved agent service `research`, its folder there, that reads, calls the web and runs
+    /// daily at 10:00 (the instruction has three lines).
+    fn research(d: &Dirs) -> Manifest {
+        let folder = d.home.join("Vault/Research");
+        fs::create_dir_all(&folder).unwrap();
+        let mut m = agent_manifest("research", &folder);
+        m.schedule = sv::Schedule {
+            every: "1d".into(),
+            at: Some("10:00".into()),
+        };
+        fs::create_dir_all(d.home.join("Vault/Sources")).unwrap();
+        m.reads = vec![d.home.join("Vault/Sources").display().to_string()];
+        let a = m.agent.as_mut().unwrap();
+        a.instruction = "Search the web for today's news.\nWrite one note.\nEnd with: done.".into();
+        a.web = vec!["tavily.search".into(), "tavily.extract".into()];
+        approve(d, &m, &[]);
+        m
+    }
+
+    #[test]
+    fn the_list_names_an_agent_service() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        research(&d);
+        approve(&d, &manifest("plain", "true"), &[]);
+        let l = list_lines(&d).join("\n");
+        assert!(
+            l.contains("research · agent [on] · every day at 10:00 · next "),
+            "{l}"
+        );
+        assert!(
+            l.contains("plain [on]") && !l.contains("plain · agent"),
+            "{l}"
+        );
+    }
+
+    #[test]
+    fn show_prints_the_instruction_whole() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let m = research(&d);
+        let l = show_lines(&d, "research").unwrap().join("\n");
+        for want in [
+            "instruction:\n  Search the web for today's news.\n  Write one note.\n  End with: done.",
+            &format!("writes: {}", m.writes[0]),
+            &format!("reads: {}", m.reads[0]),
+            "web tools: tavily.search, tavily.extract",
+            "limits: 100 steps · 1800 s · $1.00 · 30 web calls",
+        ] {
+            assert!(l.contains(want), "{want}\n{l}");
+        }
+        assert!(!l.contains("command:"), "{l}");
+    }
+
+    #[test]
+    fn logs_show_each_runs_files_and_refusals() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        research(&d);
+        let run = |outcome: &str, report: &str, id: Option<&str>| Run {
+            start_ms: now_ms(),
+            ms: 2000,
+            version: 1,
+            outcome: outcome.into(),
+            by: "timer".into(),
+            report: report.into(),
+            files: (0..12)
+                .map(|i| format!("/h/Vault/Research/n{i}.md"))
+                .collect(),
+            refused: vec!["write /h/Vault/.obsidian/x: outside this service's scope".into()],
+            run: id.map(str::to_owned),
+            ..Run::default()
+        };
+        save_run(
+            &root(&d),
+            "research",
+            run("attention", "\nFound three items.\nMore.", Some("r1")),
+        )
+        .unwrap();
+        let l = logs_lines(&d, "research").unwrap().join("\n");
+        for want in [
+            "attention",
+            "  report: Found three items.",
+            "  wrote: /h/Vault/Research/n0.md",
+            "  wrote: and 2 more",
+            "  refused: write /h/Vault/.obsidian/x: outside this service's scope",
+            &format!("  whole report: {}/r1/report.md", d.runs.display()),
+        ] {
+            assert!(l.contains(want), "{want}\n{l}");
+        }
+        assert!(!l.contains("More.") && !l.contains("n11.md"), "{l}");
     }
 
     // S-78: only one agent service runs at a time: while one holds the agent lock, another due

@@ -168,8 +168,8 @@ fn each_command_asks_for_its_own_work() {
         ("/compact 300 words", vec![Cmd::Compact("300 words".into())]),
         ("/resume", vec![]),
         ("/context", vec![]),
-        ("/usage", vec![]),
-        ("/cost", vec![]),
+        ("/usage", vec![Cmd::AgentUsage]),
+        ("/cost", vec![Cmd::AgentUsage]),
         (
             "/pending",
             vec![Cmd::LoadPending {
@@ -1096,6 +1096,20 @@ fn usage_shows_the_cache_hit_rate_or_that_there_is_none() {
         s.contains("cache hit     none reported by the provider"),
         "{s}"
     );
+}
+
+// `/usage` asks for the agent services' line and adds it to the box still open; one that
+// arrives after another box replaced it is dropped.
+#[test]
+fn usage_gets_the_agent_services_line() {
+    let (a, cmds) = run(open(), "/usage");
+    assert_eq!(cmds, vec![Cmd::AgentUsage]);
+    let line = "agent services: 2 runs · 4 steps · $0.30";
+    let (a, _) = feed(a, vec![Input::Bg(Bg::AgentUsage(Some(line.into())))]);
+    assert_eq!(a.modal.as_ref().unwrap().lines.last().unwrap(), line);
+    let (a, _) = run(open(), "/context");
+    let (a, _) = feed(a, vec![Input::Bg(Bg::AgentUsage(Some(line.into())))]);
+    assert!(!a.modal.unwrap().lines.iter().any(|l| l == line));
 }
 
 // The mouse is the terminal's unless the person gives it to the chat: `/mouse on|off` applies at
