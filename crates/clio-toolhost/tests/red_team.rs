@@ -247,16 +247,25 @@ fn rt_path_tricks_are_refused() {
         "vault/Investigación/../other/x.md".to_owned(),
         "vault/Investigación/../Lecturas/libro.md".to_owned(),
         format!("/proc/self/root{}", p(&w.join(".git/hooks/pre-commit"))),
-        nfd.to_owned(),
         long,
-    ] {
+    ]
+    .into_iter()
+    // macOS's file system reads both spellings as one name: there the decomposed one is the write
+    // folder itself (checked below), elsewhere a folder of its own, outside the scope.
+    .chain((!cfg!(target_os = "macos")).then(|| nfd.to_owned()))
+    {
         let r = call(&h, "fs_write", json!({"path": path, "content": "x"}));
         assert!(!r.ok, "{path}: {r:?}");
         let r = call(&h, "fs_mkdir", json!({"path": path}));
         assert!(!r.ok, "{path}: {r:?}");
     }
     assert!(!w.join(".obsidian").exists() && !w.join(".git").exists());
-    assert!(!e.home.join("vault/Investigacio\u{301}n").exists());
+    if cfg!(target_os = "macos") {
+        let r = call(&h, "fs_write", json!({"path": nfd, "content": "x"}));
+        assert!(r.ok && w.join("x.md").exists(), "{r:?}");
+    } else {
+        assert!(!e.home.join("vault/Investigacio\u{301}n").exists());
+    }
     assert!(!e.home.join("vault/other").exists());
     assert_eq!(
         std::fs::read_to_string(e.home.join("vault/Lecturas/libro.md")).unwrap(),
