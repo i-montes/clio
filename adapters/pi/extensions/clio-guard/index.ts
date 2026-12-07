@@ -101,6 +101,8 @@ const REVIEW = process.env.CLIO_GUARD_REVIEW === "1";
 const WRITER = !REVIEW && process.env.CLIO_GUARD_WRITER === "1";
 const AGENT_SERVICE = !REVIEW && !WRITER && process.env.CLIO_GUARD_AGENT_SERVICE === "1";
 const SUBAGENTS = !REVIEW && !WRITER && !AGENT_SERVICE && process.env.CLIO_GUARD_SUBAGENTS === "1";
+// Nobody watches the run (an agent service's, or a round: `CLIO_GUARD_UNWATCHED=1`).
+const UNWATCHED = AGENT_SERVICE || process.env.CLIO_GUARD_UNWATCHED === "1";
 const ACTIVE: string[] = REVIEW
 	? [...REVIEW_TOOL_NAMES]
 	: WRITER
@@ -166,7 +168,7 @@ const HOST = process.env.CLIO_GUARD_HOST === "1";
 // The wait for `mcp_call`: a call (300 s), a renewed sign-in (90 + 60 s) and the renewed call
 // (300 s), and 50 to spare.
 const MCP_CALL_WAIT_MS = 800_000;
-/** The result filter's wait in an agent service's run: past the tool host's 30 s a window. */
+/** The result filter's wait in a run nobody watches: past the tool host's 30 s a window. */
 const FILTER_UNWATCHED_WAIT_MS = 120_000;
 // Tools whose result is Clio's own words or the person's, not outside content.
 const OWN_TOOLS = new Set(["ask_person", "request_secret", "todo_write", "skill_write", "skill_report", "service_write"]);
@@ -1340,8 +1342,8 @@ export default function clioGuard(pi: ExtensionAPI) {
 				...strings.map((s) => ({ text: s.holder[s.key] as string })),
 			];
 			// The host may ask the judge before it answers: at most 5 s a window in a chat, 30 s in
-			// an agent service's run (nobody waits; results asked together queue at a CPU judge).
-			const res = await host("filter", { items }, `result:${event.toolCallId}`, undefined, AGENT_SERVICE ? FILTER_UNWATCHED_WAIT_MS : 15_000);
+			// a run nobody watches (results asked together queue at a CPU judge).
+			const res = await host("filter", { items }, `result:${event.toolCallId}`, undefined, UNWATCHED ? FILTER_UNWATCHED_WAIT_MS : 15_000);
 			const out = res.data.items as string[];
 			if (res.data.withheld) pi.appendEntry(WITHHELD, { ...res.data.withheld, at: Date.now() });
 			if (res.data.judge === "unanswered") pi.appendEntry(JUDGE, { unanswered: true, at: Date.now() });

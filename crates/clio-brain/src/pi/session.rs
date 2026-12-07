@@ -240,14 +240,16 @@ pub fn round_guard_env(
     paths: &PiPaths,
     toolhost: &Toolhost,
 ) -> Result<Vec<(String, String)>, String> {
-    guard_env_with(
+    let mut env = guard_env_with(
         paths,
         toolhost,
         true,
         false,
         (ROUND_PROMPT_NAME, ROUND_PROMPT),
         &[],
-    )
+    )?;
+    env.push((UNWATCHED_ENV.into(), "1".into()));
+    Ok(env)
 }
 
 /// `guard_env` for an agent service's run: host mode, nobody to ask, its own prompt and
@@ -358,6 +360,9 @@ pub const REVIEW_ENV: &str = "CLIO_GUARD_REVIEW";
 pub const WRITER_ENV: &str = "CLIO_GUARD_WRITER";
 /// Set in Pi's environment for an agent service's run.
 pub const AGENT_SERVICE_ENV: &str = "CLIO_GUARD_AGENT_SERVICE";
+/// Set in Pi's environment for a round: nobody watches it, so the guard waits for its tool
+/// host's slower judge (`UNWATCHED_JUDGE_TIMEOUT`), as an agent service's does.
+pub const UNWATCHED_ENV: &str = "CLIO_GUARD_UNWATCHED";
 /// Set in Pi's environment for a chat: it has `subagent` (S-73).
 pub const SUBAGENTS_ENV: &str = "CLIO_GUARD_SUBAGENTS";
 /// Set in Pi's environment for a host-mode session.
@@ -768,6 +773,9 @@ mod tests {
             sock_dir: d.path().to_path_buf(),
             host: true,
         };
+        // A round's guard waits for its unwatched tool host's slower judge (S-71).
+        let round = round_guard_env(&paths, &toolhost).unwrap();
+        assert!(round.iter().any(|(n, v)| n == UNWATCHED_ENV && v == "1"));
         let env = agent_service_guard_env(&paths, &toolhost).unwrap();
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get(AGENT_SERVICE_ENV), Some("1"));
