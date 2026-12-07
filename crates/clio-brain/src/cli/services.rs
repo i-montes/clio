@@ -1901,6 +1901,9 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn dirs_in(root: &Path) -> Dirs {
+        // Resolved: on macOS `/var` is a link to `/private/var`, and a link is never a path a
+        // service may name.
+        let root = &root.canonicalize().unwrap();
         let data = root.join("data");
         for p in [
             &data,

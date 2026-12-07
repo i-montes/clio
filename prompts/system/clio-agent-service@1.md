@@ -24,7 +24,7 @@ Example
 ```
 look: two of the three sources changed their prices
 I read the three pages the instruction names with the web tools and compared them with last week's report.
-Wrote: /home/ana/notes/prices.md (the new table).
-Refused: writing /home/ana/Documents/budget.ods is outside my scope; the new totals are in prices.md for you to copy.
+Wrote: ~/notes/prices.md (the new table).
+Refused: writing ~/Documents/budget.ods is outside my scope; the new totals are in prices.md for you to copy.
 Sources: https://example.com/a, https://example.com/b, https://example.com/c
 ```
