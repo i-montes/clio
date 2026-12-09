@@ -157,6 +157,8 @@ pub trait Session: Send + Sync {
     ) -> Result<RunSummary, PiError>;
     /// Adds a message to the run in progress.
     fn steer(&self, text: &str) -> Result<(), PiError>;
+    /// The images the person pasted go with the next `run_prompt` or `steer`.
+    fn attach(&self, _images: Vec<clio_brain::pi::rpc::Image>) {}
     /// The person's answer to one of the guard's dialogs (`ask_person`): the value, or `None`
     /// when they skipped it.
     fn ui_respond(&self, _id: &str, _value: Option<&str>) {}

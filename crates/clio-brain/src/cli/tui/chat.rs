@@ -179,6 +179,8 @@ pub struct Chat {
     pub input_w: Cell<u16>,
     /// The message sent while the session opens or compacts, sent once it can be.
     pub queued: Option<String>,
+    /// The images pasted in this session: `[Image #N]` in a message is the N-th.
+    pub images: Vec<clio_brain::pi::rpc::Image>,
     /// The slash commands' menu over the composer, while it is open.
     pub menu: Option<super::commands::Menu>,
     /// The person's own commands, as read when the menu last opened.
@@ -260,6 +262,7 @@ impl Chat {
             view_w: Cell::new(0),
             input_w: Cell::new(0),
             queued: None,
+            images: vec![],
             menu: None,
             customs: vec![],
             compacting: false,
@@ -864,6 +867,7 @@ fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
             return vec![];
         }
         Act::Open => return send(app),
+        Act::PasteImage => return vec![Cmd::PasteImage],
         _ => {}
     }
     let page = isize::try_from(app.chat.view_h.get().max(2) - 1).unwrap_or(1);
@@ -1000,6 +1004,35 @@ pub fn paste(app: &mut App, text: &str) {
     let ch = &mut app.chat;
     composer::insert(&mut ch.input, &mut ch.cursor, &sanitize::multiline(text));
     super::commands::sync(app, &before);
+}
+
+/// A pasted image goes in at the cursor as `[Image #N]`, numbered within the session.
+pub fn pasted_image(app: &mut App, image: clio_brain::pi::rpc::Image) {
+    let c = &mut app.chat;
+    c.images.push(image);
+    let tag = format!("[Image #{}]", c.images.len());
+    composer::insert(&mut c.input, &mut c.cursor, &tag);
+}
+
+/// The images a message names go out with it: a `ChatAttach` right before its send or steer.
+pub fn with_images(app: &App, cmds: Vec<Cmd>) -> Vec<Cmd> {
+    if app.chat.images.is_empty() {
+        return cmds;
+    }
+    let mut out = Vec::with_capacity(cmds.len() + 1);
+    for cmd in cmds {
+        if let Cmd::ChatSend { text } | Cmd::ChatSteer { text } = &cmd {
+            let images: Vec<_> = (app.chat.images.iter().enumerate())
+                .filter(|(i, _)| text.contains(&format!("[Image #{}]", i + 1)))
+                .map(|(_, image)| image.clone())
+                .collect();
+            if !images.is_empty() {
+                out.push(Cmd::ChatAttach { images });
+            }
+        }
+        out.push(cmd);
+    }
+    out
 }
 
 /// What a tool does, as a title ("Read file"), like Aria's steps.
@@ -3020,6 +3053,50 @@ mod tests {
             }]
         );
         assert!(app.confirm.is_none());
+    }
+
+    // Ctrl-V reads the clipboard; its image goes in as `[Image #N]` and out with the message
+    // that names it, attached right before it is sent (#10 is not #1).
+    #[test]
+    fn a_pasted_image_goes_out_with_the_message_that_names_it() {
+        use clio_brain::pi::rpc::Image;
+        let mut app = typed(pi_app(false, 100), "mira ");
+        let (a, cmds) = press(app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(cmds, vec![Cmd::PasteImage]);
+        app = a;
+        let img = |d: &str| Image {
+            mime: "image/png",
+            data: d.into(),
+        };
+        for d in ["uno", "dos"] {
+            app = super::super::app::update(
+                app,
+                super::super::app::Input::Bg(super::super::app::Bg::ClipImage(Ok(img(d)))),
+            )
+            .0;
+        }
+        assert_eq!(app.chat.input, "mira [Image #1][Image #2]");
+        let sent = with_images(
+            &app,
+            vec![Cmd::ChatSend {
+                text: "[Image #2] y [Image #10]".into(),
+            }],
+        );
+        assert_eq!(
+            sent,
+            vec![
+                Cmd::ChatAttach {
+                    images: vec![img("dos")]
+                },
+                Cmd::ChatSend {
+                    text: "[Image #2] y [Image #10]".into()
+                }
+            ]
+        );
+        let plain = vec![Cmd::ChatSteer {
+            text: "sin imagen".into(),
+        }];
+        assert_eq!(with_images(&app, plain.clone()), plain);
     }
 
     // The composer edits where its cursor is: arrows, Home/End and Ctrl-A/E, words, Backspace and

@@ -116,6 +116,8 @@ pub enum Act {
     DelBack,
     DelNext,
     DelWord,
+    /// Ctrl-V: the image on the clipboard goes in the message.
+    PasteImage,
 }
 
 pub struct Bind {
@@ -921,6 +923,13 @@ const CHAT: &[Bind] = &{
         pd,
         top,
         bottom,
+        b(
+            &[Ctrl('v')],
+            Act::PasteImage,
+            "Ctrl-V",
+            "paste an image",
+            false,
+        ),
         b(&[Ctrl('c')], Act::Quit, "Ctrl-C", "quit", false),
         b(&[Code(KeyCode::F(1))], Act::Help, "F1", "help", true),
     ]
@@ -967,6 +976,13 @@ const CHAT_RUN: &[Bind] = &{
         pd,
         top,
         bottom,
+        b(
+            &[Ctrl('v')],
+            Act::PasteImage,
+            "Ctrl-V",
+            "paste an image",
+            false,
+        ),
         b(&[Code(KeyCode::F(1))], Act::Help, "F1", "help", true),
     ]
 };

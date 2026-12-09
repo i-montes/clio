@@ -136,6 +136,12 @@ pub enum Cmd {
         text: String,
     },
     ChatAbort,
+    /// Ctrl-V in the chat: the image on the system clipboard, read in the background.
+    PasteImage,
+    /// The images the next `ChatSend` or `ChatSteer` names (`[Image #N]`), sent with it.
+    ChatAttach {
+        images: Vec<clio_brain::pi::rpc::Image>,
+    },
     /// Esc during an automatic compaction: Pi's `abort` cancels it.
     CompactAbort,
     /// The person's answer to an action the session set aside (host mode).
@@ -275,6 +281,8 @@ pub type Waiting = (Vec<(String, super::commands::Pick)>, Vec<String>, usize);
 
 /// What a worker thread reports back.
 pub enum Bg {
+    /// The clipboard's image (Ctrl-V), or why there is none.
+    ClipImage(Result<clio_brain::pi::rpc::Image, String>),
     /// The header, the runs (newest first) and the usage saved for the newest one.
     Home(Box<(Header, Vec<RunInfo>, RunUsage)>),
     Doctor(Report),
@@ -870,6 +878,7 @@ pub fn update(mut app: App, input: Input) -> (App, Vec<Cmd>) {
         cmds.extend(super::onward::deliver(&mut app));
         cmds.extend(super::approvals::check(&mut app));
     }
+    let cmds = super::chat::with_images(&app, cmds);
     (app, cmds)
 }
 
@@ -1229,6 +1238,14 @@ fn looking_at(app: &App, id: &str) -> bool {
 
 fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
     match bg {
+        Bg::ClipImage(r) => {
+            match r {
+                Ok(image) if app.screen == Screen::Chat => super::chat::pasted_image(app, image),
+                Ok(_) => {}
+                Err(e) => app.flash = Some(e),
+            }
+            vec![]
+        }
         Bg::Home(b) => {
             let (header, runs, last) = *b;
             app.home.header = Some(header);

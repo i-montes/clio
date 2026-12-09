@@ -164,13 +164,17 @@ pub(crate) fn install_panic_hook() {
 /// The terminal's "set clipboard" sequence (OSC 52) for `text`, at most 64 KiB of it: base64, so
 /// nothing in the text can end the sequence or reach the terminal as a command.
 pub fn osc52(text: &str) -> String {
-    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut end = text.len().min(64 * 1024);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    let bytes = &text.as_bytes()[..end];
-    let mut out = String::from("\x1b]52;c;");
+    format!("\x1b]52;c;{}\x07", base64(&text.as_bytes()[..end]))
+}
+
+/// Standard base64, padded.
+fn base64(bytes: &[u8]) -> String {
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let n = chunk
             .iter()
@@ -184,8 +188,43 @@ pub fn osc52(text: &str) -> String {
             }
         }
     }
-    out.push('\x07');
     out
+}
+
+/// The model takes an image of up to 5 MB in base64.
+const IMAGE_MAX: usize = 5 * 1024 * 1024 / 4 * 3;
+
+/// The PNG on the system clipboard (`wl-paste` on Wayland, else `xclip`), checked by its bytes.
+/// shortcut: PNG only and no resizing (what screenshots and browsers copy); add JPEG or scaling
+/// if a clipboard offers only those or a screenshot passes 3.75 MB.
+fn clipboard_image() -> Result<clio_brain::pi::rpc::Image, String> {
+    let (prog, args): (&str, &[&str]) = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        ("wl-paste", &["--no-newline", "--type", "image/png"])
+    } else {
+        (
+            "xclip",
+            &["-selection", "clipboard", "-target", "image/png", "-out"],
+        )
+    };
+    let out = clio_core::child::command(prog)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot read the clipboard: {prog}: {e}"))?;
+    if !out.status.success() || !out.stdout.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("no image on the clipboard".into());
+    }
+    if out.stdout.len() > IMAGE_MAX {
+        return Err(format!(
+            "the image is too large ({:.1} MB; up to {:.2} MB)",
+            out.stdout.len() as f64 / 1048576.0,
+            IMAGE_MAX as f64 / 1048576.0
+        ));
+    }
+    Ok(clio_brain::pi::rpc::Image {
+        mime: "image/png",
+        data: base64(&out.stdout),
+    })
 }
 
 /// Restores the terminal when dropped, on every way out of `run` (and of `clio setup`'s screens).
@@ -1452,6 +1491,17 @@ impl Ctx {
                     Err(e) => Bg::Done(Err(e)),
                 },
             ),
+            Cmd::PasteImage => {
+                self.spawn(
+                    |_, _| clipboard_image(),
+                    |r| Bg::ClipImage(r.and_then(|x| x)),
+                );
+            }
+            Cmd::ChatAttach { images } => {
+                if let Some(session) = self.current_chat() {
+                    session.attach(images);
+                }
+            }
             Cmd::Clipboard(text) => {
                 use std::io::Write;
                 let mut out = std::io::stdout();
