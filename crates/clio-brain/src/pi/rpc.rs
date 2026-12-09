@@ -582,6 +582,15 @@ pub struct RpcClient {
     interactive: Arc<AtomicBool>,
     /// Events of Clio's own for the run in progress (`inject`): how a call's subagents stand.
     injected: Mutex<std::collections::VecDeque<Event>>,
+    /// Images the person pasted, sent with the next `prompt` or `steer` (`attach`).
+    attached: Mutex<Vec<Image>>,
+}
+
+/// An image the person pasted: its MIME type and its bytes in base64 (Pi's `ImageContent`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub mime: &'static str,
+    pub data: String,
 }
 
 /// Kills a whole process group (Pi and anything it started). Only called while the leader has
@@ -657,6 +666,7 @@ impl RpcClient {
             allowed_tools: Mutex::new(None),
             interactive,
             injected: Mutex::default(),
+            attached: Mutex::default(),
         })
     }
 
@@ -909,8 +919,29 @@ impl RpcClient {
         .map(|_| ())
     }
     pub fn steer(&self, message: &str) -> Result<(), PiError> {
-        self.request("steer", json!({"message": message}))
-            .map(|_| ())
+        self.request("steer", self.with_images(message)).map(|_| ())
+    }
+    /// The next `prompt` or `steer` carries `images` (the person's message that names them).
+    pub fn attach(&self, images: Vec<Image>) {
+        if let Ok(mut a) = self.attached.lock() {
+            *a = images;
+        }
+    }
+    /// `message` with the images attached, taken: they go out once.
+    fn with_images(&self, message: &str) -> Value {
+        let images = self
+            .attached
+            .lock()
+            .map(|mut a| std::mem::take(&mut *a))
+            .unwrap_or_default();
+        if images.is_empty() {
+            return json!({"message": message});
+        }
+        let images: Vec<Value> = images
+            .iter()
+            .map(|i| json!({"type": "image", "data": i.data, "mimeType": i.mime}))
+            .collect();
+        json!({"message": message, "images": images})
     }
     pub fn follow_up(&self, message: &str) -> Result<(), PiError> {
         self.request("follow_up", json!({"message": message}))
@@ -1001,7 +1032,7 @@ impl RpcClient {
     ) -> Result<RunSummary, PiError> {
         // Anything left over belongs to an earlier run.
         while self.next_event(Duration::ZERO)?.is_some() {}
-        let ack = self.request("prompt", json!({"message": message}))?;
+        let ack = self.request("prompt", self.with_images(message))?;
         let mut sum = RunSummary::default();
         if ack["disposition"] == "handled" {
             sum.handled = true;

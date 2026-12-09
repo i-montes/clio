@@ -2519,6 +2519,10 @@ impl Session for ChatSession {
         self.pi.client.steer(text)
     }
 
+    fn attach(&self, images: Vec<clio_brain::pi::rpc::Image>) {
+        self.pi.client.attach(images);
+    }
+
     fn ui_respond(&self, id: &str, value: Option<&str>) {
         // Best effort: a Pi that is gone has nobody waiting for the answer.
         let _ = self.pi.client.ui_respond(id, value);
