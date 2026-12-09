@@ -218,8 +218,9 @@ impl Watch {
 pub const SERVICE_TASKS: u32 = 256;
 
 /// The only variables a job may add (`HostJob::env`): `SSH_AUTH_SOCK`, for a line Clio's ssh
-/// agent serves. Never one of the launcher's own, never one that makes a shell run a file.
-pub const JOB_ENV_KEYS: [&str; 1] = ["SSH_AUTH_SOCK"];
+/// agent serves; `CHROME_CONFIG_HOME`, the browser profile Clio gives a command while the
+/// person's is walled. Never one of the launcher's own, never one that makes a shell run a file.
+pub const JOB_ENV_KEYS: [&str; 2] = ["SSH_AUTH_SOCK", "CHROME_CONFIG_HOME"];
 
 /// One command to run on the host.
 #[derive(Debug, Clone)]

@@ -683,7 +683,7 @@ fn runs_own(program: &str, args: &[String]) -> bool {
         [
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
             | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "bypass" | "toolhost"
-            | "pi-net" | "skills" | "pi" | "sessions" | "ssh",
+            | "pi-net" | "skills" | "pi" | "sessions" | "ssh" | "close-session",
             ..,
         ] => true,
         _ => false,

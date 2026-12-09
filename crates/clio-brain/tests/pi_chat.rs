@@ -2485,7 +2485,8 @@ fn the_model_forgets_on_its_own_and_the_memory_goes_to_quarantine() {
 
 // S-61, S-63: when the person closes a session of four messages, Clio asks the model for its
 // summary in Clio's own envelope (nothing in it is the person's words), and the summary becomes
-// the episode of the session's project, active at once.
+// the episode of the session's project, active at once. The person does not wait for it: the
+// terminal comes back at once, and a `clio close-session` of its own saves it.
 #[test]
 fn closing_a_session_of_four_messages_saves_its_summary() {
     if can_run("summary", true).is_none() {
@@ -2494,7 +2495,7 @@ fn closing_a_session_of_four_messages_saves_its_summary() {
     let mut script: Vec<Value> = (1..=4)
         .map(|i| json!({"text": format!("respuesta {i}"), "usage": [10, 2]}))
         .collect();
-    // Slow on purpose: the person leaves at once, and leaving must wait for the close.
+    // Slow on purpose: the person leaves at once, and leaving must not wait for it.
     script.push(
         json!({"delay_ms": 3000, "tool_calls": [{"name": "memory_session_summary", "arguments": {
         "reason": "Clio lo pidió", "goal": "probar el cierre", "accomplished": "cuatro pasos"}}]}),
@@ -2504,6 +2505,8 @@ fn closing_a_session_of_four_messages_saves_its_summary() {
     let v = w.pty("summary");
     ok(&v, &["opened", "answered", "back_in_selector"]);
     assert_eq!(v["code"], json!(0), "{v:#}");
+    assert!(v["exit_secs"].as_f64().unwrap() < 2.5, "{v:#}");
+    // The closer's Pi and tool host are gone once it saved the summary.
     assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
     let log = std::fs::read_to_string(&w._provider.log).unwrap();
     let told: Vec<String> = log

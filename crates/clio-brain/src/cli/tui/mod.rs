@@ -352,27 +352,23 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
     // A dead terminal leaves like a signal: no summary (nobody is there to wait for it).
     let cut = ended.load(Ordering::SeqCst) != 0 || !app.quit;
     // Leaving on purpose (not by a signal, nor a terminal that went away): the session's summary
-    // first, on the normal screen so the wait is said; a signal or a panic skips it.
-    if !cut {
-        let open = ctx.current_chat();
-        let closing: Vec<_> = ctx
+    // is saved by a `clio close-session` of its own once this one is gone, so nobody waits for
+    // it; a signal or a panic skips it. Sessions closed earlier only finish stopping.
+    let hand = if cut {
+        None
+    } else {
+        for h in ctx
             .closing
             .lock()
-            .map(|mut v| v.drain(..).filter(|h| !h.is_finished()).collect())
-            .unwrap_or_default();
-        if open.is_some() || !closing.is_empty() {
-            restore_terminal();
-            eprintln!(
-                "clio: closing the Pi session and saving its summary (about 35 s at most; Ctrl-C to not wait)…"
-            );
-            if let Some(s) = open {
-                s.summarize();
-            }
-            for h in closing {
-                let _ = h.join();
-            }
+            .map(|mut v| v.drain(..).collect::<Vec<_>>())
+            .unwrap_or_default()
+        {
+            let _ = h.join();
         }
-    }
+        ctx.current_chat()
+            .filter(|s| s.wants_summary())
+            .and_then(|s| s.reference())
+    };
     // A quick answer still at work finishes first (they take moments; 10 s at most), while its
     // session is still there; only a running command is stopped, below.
     let t = Instant::now();
@@ -381,6 +377,9 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
     }
     // Pi and its toolhost die here, before the terminal is given back (and in `Drop` on a panic).
     ctx.stop_chat_now();
+    if let Some(r) = hand {
+        hand_summary(&r);
+    }
     // An approval runs in this process, with its own host launcher: its units carry this pid and
     // outlive it (a signal can come while one runs).
     if ctx.answered.load(Ordering::SeqCst) {
@@ -702,8 +701,28 @@ impl Drop for Quick {
     }
 }
 
-/// The threads closing a session (and saving its summary).
+/// The threads closing a session (its summary is handed to `hand_summary`).
 type Closing = Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>;
+
+/// The summary of a conversation just closed, saved by a `clio close-session` with no terminal
+/// (`child::command`: a session of its own): the person never waits for it.
+fn hand_summary(reference: &str) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let child = clio_core::child::command(exe)
+        .args(["close-session", reference])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    // Reaped while this `clio` goes on (after `/new`); once it is gone, by init.
+    if let Ok(mut c) = child {
+        std::thread::spawn(move || {
+            let _ = c.wait();
+        });
+    }
+}
 
 /// The box of a waiting item, for `/pending`.
 fn pick(p: &clio_toolhost::pending::Pending, suspect: bool) -> commands::Pick {
@@ -1278,8 +1297,11 @@ impl Ctx {
     fn stop_chat_later(&self, latest: u64) {
         if let Some(s) = self.take_chat(latest) {
             let h = std::thread::spawn(move || {
-                s.summarize();
+                let hand = s.wants_summary().then(|| s.reference()).flatten();
                 s.shutdown();
+                if let Some(r) = hand {
+                    hand_summary(&r);
+                }
             });
             if let Ok(mut v) = self.closing.lock() {
                 v.retain(|h| !h.is_finished());

@@ -298,10 +298,21 @@ export default function clioGuard(pi: ExtensionAPI) {
 	/** Pi gives absolute paths; the host takes them relative to the working folder (absolute in host mode). */
 	const rel = (p: string) => (HOST ? resolve(cwd, p) : relative(cwd, p) || ".");
 
-	const readOps = (id: string, signal?: AbortSignal): ReadOperations => ({
-		readFile: async (p) => Buffer.from(skillRead(id, await host("fs_read", { path: rel(p) }, id, signal)).content),
-		access: async (p) => void (await host("fs_stat", { path: rel(p), mode: "r" }, id, signal)),
-	});
+	// An image goes to the model as one: the host checks its bytes and sends them as base64, and
+	// the read marks the session as any file's does. Pi's note beside it is filtered as text.
+	const readOps = (id: string, signal?: AbortSignal): ReadOperations => {
+		const images = new Map<string, Buffer>();
+		return {
+			readFile: async (p) => images.get(p) ?? Buffer.from(skillRead(id, await host("fs_read", { path: rel(p) }, id, signal)).content),
+			access: async (p) => void (await host("fs_stat", { path: rel(p), mode: "r" }, id, signal)),
+			detectImageMimeType: async (p) => {
+				if (!/\.(png|jpe?g|gif|webp)$/i.test(p)) return undefined;
+				const res = await host("fs_read", { path: rel(p), image: true }, id, signal);
+				images.set(p, Buffer.from(res.content, "base64"));
+				return res.data?.mime as string;
+			},
+		};
+	};
 	const writeOps = (id: string, signal?: AbortSignal): WriteOperations => ({
 		writeFile: async (p, content) => void (await host("fs_write", { path: rel(p), content }, id, signal)),
 		mkdir: async (dir) => void (await host("fs_mkdir", { path: rel(dir) }, id, signal)),

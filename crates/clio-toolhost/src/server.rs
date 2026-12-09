@@ -94,7 +94,9 @@ fn serve(host: &ToolHost, conn: UnixStream) {
     {
         return;
     }
-    let (Ok(mut out), Ok(probe)) = (conn.try_clone(), conn.try_clone()) else {
+    let (Ok(mut out), Ok(probe), Ok(early_out)) =
+        (conn.try_clone(), conn.try_clone(), conn.try_clone())
+    else {
         return;
     };
     let mut input = BufReader::new(conn);
@@ -116,7 +118,9 @@ fn serve(host: &ToolHost, conn: UnixStream) {
         }
         let reply = match String::from_utf8(line) {
             Ok(l) if l.ends_with('\n') => {
-                host.handle_line_until(l.trim_end(), &|| client_gone(&probe, &early))
+                host.handle_line_until(l.trim_end(), &|| client_gone(&probe, &early), &|l| {
+                    let _ = writeln!(&early_out, "{l}");
+                })
             }
             // Too long, cut by the end of the stream, or not text: refuse and close.
             _ => {
