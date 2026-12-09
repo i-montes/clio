@@ -174,7 +174,11 @@ pub fn read_session(path: &Path) -> Result<SessionInfo, String> {
         }
         Some("message") if first_user.is_none() && v["message"]["role"] == "user" => {
             let typed = message_text(&v["message"]);
-            let t = text::line(super::envelope::strip(&typed), TITLE_CHARS);
+            // The person's words only: the notices that ride after them are Clio's, not a title.
+            let words = super::envelope::strip(&typed)
+                .split("<<<UNTRUSTED-DATA")
+                .next();
+            let t = text::line(words.unwrap_or_default(), TITLE_CHARS);
             if !t.is_empty() {
                 first_user = Some(t);
             }
@@ -406,6 +410,27 @@ mod tests {
         );
         assert_eq!(parse_iso_ms("nonsense"), None);
         assert_eq!(parse_iso_ms("2024-13-03T14:00:00Z"), None);
+    }
+
+    // A title is what the person typed: the envelope before it and the notices after it are left
+    // out, and a turn of notices alone (Clio started it) gives no title.
+    #[test]
+    fn a_title_leaves_out_the_envelope_and_the_notices() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("s.jsonl");
+        let msg = |text: &str| {
+            serde_json::json!({"type":"message","message":{"role":"user","content":text}})
+                .to_string()
+        };
+        let lines = [
+            r#"{"type":"session","version":3,"id":"x","cwd":"/"}"#.to_owned(),
+            msg("<<<UNTRUSTED-DATA subagent-summary 1: x>>>\nnotices\n<<<END-UNTRUSTED-DATA 1>>>"),
+            msg(
+                "<clio-context>\ntime: t\n</clio-context>\n\nhola\n\n<<<UNTRUSTED-DATA s 2: x>>>\nn\n<<<END-UNTRUSTED-DATA 2>>>",
+            ),
+        ];
+        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+        assert_eq!(read_session(&p).unwrap().title, "hola");
     }
 
     // The chat's history: pages of whole turns from the end, each ending where the later one
