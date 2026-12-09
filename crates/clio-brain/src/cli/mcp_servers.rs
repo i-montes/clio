@@ -43,6 +43,11 @@ use super::{Res, io_err, mkdir_private, write_private};
 /// Why a server is off when its installed files changed.
 pub const OFF_CHANGED: &str = "off: its installed files changed after it was approved";
 /// npm's time for the facts, and for an install.
+/// What an MCP server's calls that do more than read need, as Clio says it when one is on: the
+/// whole chain, so the model does not tell the person each call will ask them when bypass or a
+/// permission window answers in their place.
+pub(crate) const OTHER_CALLS: &str = "every other call needs a yes: the person's, asked in the chat, or given in their place by their bypass or an open permission window";
+
 const VIEW_SECS: u64 = 60;
 pub(super) const INSTALL_SECS: u64 = 300;
 /// What is read of npm's answer.
@@ -546,7 +551,7 @@ impl Port {
         )?;
         m::log_event(&root, &mf.name, "install", "ok", "");
         Ok(format!(
-            "the MCP server «{}» ({}@{}, {} package{} in all) is installed and on; it offers {} tool{} ({} run without asking: they only read; every other call asks): /mcp show {} lists them",
+            "the MCP server «{}» ({}@{}, {} package{} in all) is installed and on; it offers {} tool{} ({} run without asking: they only read; {OTHER_CALLS}): /mcp show {} lists them",
             mf.name,
             mf.package,
             mf.version,
@@ -2111,7 +2116,7 @@ pub fn proposal_rows(p: &Pending) -> Option<Vec<String>> {
     } else {
         "This is someone else's code: it will hold these credentials and can send them to the hosts above.".into()
     });
-    rows.push("Its tools are not known yet: approving downloads it, starts it once without network or secrets to list them, and turns it on: tools it marks read-only then run without asking, and every other call asks you (or runs under an open permission window).".into());
+    rows.push("Its tools are not known yet: approving downloads it, starts it once without network or secrets to list them, and turns it on: tools it marks read-only then run without asking, and every other call asks you (or runs under your bypass or an open permission window).".into());
     Some(rows.into_iter().map(|r| sanitize::line(&r)).collect())
 }
 
