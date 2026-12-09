@@ -166,14 +166,14 @@ fn t274_t275_aliases_are_rejected() {
 }
 
 #[test]
-fn example_catalog_loads_with_beam_free() {
+fn example_catalog_loads_with_the_opencode_default() {
     let c = Catalog::from_json(include_str!("../catalog.example.json")).unwrap();
     let m = &c.models[0];
     assert_eq!(
         (m.provider.as_str(), m.id.as_str()),
-        ("opencode-go", "beam-free")
+        ("opencode-go", "mimo-v2.6-flash")
     );
-    assert_eq!(m.cost_micro(1_000_000, 1_000_000), 0);
+    assert_eq!(m.cost_micro(1_000_000, 1_000_000), 420_000);
     assert_eq!(m.retention, Retention::NoTraining);
 }
 

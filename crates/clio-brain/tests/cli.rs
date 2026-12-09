@@ -459,7 +459,7 @@ fn init_is_idempotent_and_private() {
     assert_eq!(mode(&cfg), 0o600);
     let c: Value = serde_json::from_str(&before).unwrap();
     assert_eq!(c["model"]["provider"], "opencode-go");
-    assert_eq!(c["model"]["model"], "beam-free");
+    assert_eq!(c["model"]["model"], "mimo-v2.6-flash");
     assert_eq!(c["model"]["prompt"], "clio-agent@2");
 }
 
@@ -1280,7 +1280,7 @@ fn every_run_keeps_its_usage_and_context_in_usage_json() {
     assert_eq!(mode(&run.join("usage.json")), 0o600);
     let u: Value =
         serde_json::from_str(&std::fs::read_to_string(run.join("usage.json")).unwrap()).unwrap();
-    assert_eq!(u["window"], 128_000);
+    assert_eq!(u["window"], 1_048_576);
     assert_eq!(u["window_known"], true);
     assert_eq!(u["limits"]["max_steps"], 40);
     let calls = u["calls"].as_array().unwrap();
@@ -1291,11 +1291,11 @@ fn every_run_keeps_its_usage_and_context_in_usage_json() {
         .map(|c| c["input_tokens"].as_u64().unwrap())
         .sum();
     assert_eq!(tin, 1_000 + 2_000 + 3_000 + 4_000);
-    assert!(
-        calls
-            .iter()
-            .all(|c| c["output_tokens"] == 50 && c["cost_micro"] == 0)
-    );
+    // At the default model's prices: 0.14 USD in and 0.28 USD out per million tokens.
+    for (i, c) in calls.iter().enumerate() {
+        assert_eq!(c["output_tokens"], 50);
+        assert_eq!(c["cost_micro"], 140 * (i as u64 + 1) + 14, "{c}");
+    }
     let ctx = &u["context"];
     assert_eq!(ctx["external"][0]["name"], "app.py");
     assert!(ctx["system"].as_u64().unwrap() > 0 && ctx["tools"].as_u64().unwrap() > 0);

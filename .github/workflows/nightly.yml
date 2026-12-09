@@ -26,14 +26,14 @@ jobs:
       - env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
-          flags="--tasks testing/bench/tasks --prices testing/bench/prices.json --provider opencode-go --model beam-free"
+          flags="--tasks testing/bench/tasks --prices testing/bench/prices.json --provider opencode-go"
           if [ -n "$OPENCODE_API_KEY" ]; then
-            cargo run --locked -q -p clio-bench -- real $flags --repeats 3 \
+            cargo run --locked -q -p clio-bench -- real $flags --model mimo-v2.6-flash --repeats 3 \
               --baseline testing/bench/baseline-real.json --thresholds testing/bench/thresholds.json \
               --cmd python3 testing/bench/llm_openai_compat.py
           else
             echo "::warning::OPENCODE_API_KEY is not set: running the replay bench only"
-            cargo run --locked -q -p clio-bench -- replay $flags --repeats 3 \
+            cargo run --locked -q -p clio-bench -- replay $flags --model beam-free --repeats 3 \
               --tape testing/bench/tapes/beam-free.jsonl \
               --baseline testing/bench/baseline.json --thresholds testing/bench/thresholds.json
           fi

@@ -786,12 +786,12 @@ impl Session for FakePi {
         self.sent.lock().unwrap().push((kind.into(), fields));
         Ok(match kind {
             "get_available_models" => json!({"models": [
-                {"provider": "opencode-go", "id": "beam-free"},
+                {"provider": "opencode-go", "id": "mimo-v2.6-flash"},
                 {"provider": "opencode-go", "id": "kimi-k3"},
                 {"provider": "anthropic", "id": "claude-opus-5-5"},
             ]}),
             "get_available_thinking_levels" => json!({"levels": ["off", "low", "medium", "high"]}),
-            "get_state" => json!({"model": {"provider": "opencode-go", "id": "beam-free"}}),
+            "get_state" => json!({"model": {"provider": "opencode-go", "id": "mimo-v2.6-flash"}}),
             _ => json!({}),
         })
     }
@@ -824,7 +824,7 @@ fn model_and_effort_go_to_pi_and_are_saved_as_the_default() {
     // Pi's list, only the active connector's models, the configured one marked.
     let (models, note) = super::choices(&d, Some(&pi), Run::Model).unwrap();
     let ids: Vec<&str> = models.iter().map(|c| c.value.as_str()).collect();
-    assert_eq!(ids, vec!["beam-free", "kimi-k3"]);
+    assert_eq!(ids, vec!["mimo-v2.6-flash", "kimi-k3"]);
     assert!(models[0].current && !models[1].current);
     assert_eq!(note, None);
 
@@ -937,9 +937,9 @@ fn a_draft_lists_what_pi_offered_last_and_other_connectors_under_their_names() {
     let opencode = clio_brain::connector::by_name("opencode").unwrap();
     let keyed = |c: &clio_brain::connector::Connector| c.name == "anthropic-api";
     // Pi never asked: the catalog, and the footer says how to see every model.
-    let (v, note) = super::model_choices(&d, None, opencode, "beam-free", &keyed).unwrap();
+    let (v, note) = super::model_choices(&d, None, opencode, "mimo-v2.6-flash", &keyed).unwrap();
     assert_eq!(note.as_deref(), Some(super::NO_PI_LIST));
-    assert!(v.iter().any(|c| c.value == "beam-free" && c.current));
+    assert!(v.iter().any(|c| c.value == "mimo-v2.6-flash" && c.current));
     // A session of opencode started: Pi's list is kept (private) and shown.
     let pi = FakePi {
         sent: Mutex::new(vec![]),
@@ -951,12 +951,16 @@ fn a_draft_lists_what_pi_offered_last_and_other_connectors_under_their_names() {
         0o600
     );
     crate::cli::usage::save_pi_models(&d, "anthropic", &["claude-opus-5-5".into()]);
-    let (v, note) = super::model_choices(&d, None, opencode, "beam-free", &keyed).unwrap();
+    let (v, note) = super::model_choices(&d, None, opencode, "mimo-v2.6-flash", &keyed).unwrap();
     assert_eq!(note, None);
     let values: Vec<&str> = v.iter().map(|c| c.value.as_str()).collect();
     assert_eq!(
         values,
-        vec!["beam-free", "kimi-k3", "anthropic-api claude-opus-5-5"]
+        vec![
+            "mimo-v2.6-flash",
+            "kimi-k3",
+            "anthropic-api claude-opus-5-5"
+        ]
     );
     assert_eq!(v[2].label, "anthropic-api · claude-opus-5-5");
     // Another connector's model must be on its list; a usable one is `/connector` + that model
@@ -980,7 +984,7 @@ fn a_connector_needs_its_key_and_the_list_marks_the_active_one() {
     let names: Vec<&str> = list.iter().map(|c| c.value.as_str()).collect();
     assert_eq!(names, vec!["opencode", "claude", "anthropic-api"]);
     assert!(list[0].current && !list[1].current);
-    assert!(list[0].label.contains("beam-free"));
+    assert!(list[0].label.contains("mimo-v2.6-flash"));
     assert!(
         super::set_connector(&d, "ninguno")
             .unwrap_err()
