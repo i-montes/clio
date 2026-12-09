@@ -126,7 +126,47 @@ fn fs_read(s: &Sandbox, a: &Value) -> Result<Value> {
     }
     let mut buf = Vec::new();
     file.take(MAX_FILE_BYTES).read_to_end(&mut buf)?;
+    // `image`: the bytes as base64 for the model to see, only when they are an image.
+    if a.get("image").and_then(Value::as_bool) == Some(true) {
+        let mime = image_mime(&buf)
+            .ok_or_else(|| Error::BadArgs("not a PNG, JPEG, GIF or WebP image".into()))?;
+        return Ok(json!({ "content": base64(&buf), "mime": mime }));
+    }
     Ok(json!({ "content": String::from_utf8_lossy(&buf) }))
+}
+
+/// The type of an image the model can see, by its first bytes (never by its name).
+fn image_mime(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if b.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = c
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &x)| n | u32::from(x) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= c.len() {
+                char::from(A[(n >> (18 - 6 * i) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    out
 }
 
 fn fs_stat(s: &Sandbox, a: &Value) -> Result<Value> {
@@ -342,7 +382,23 @@ pub fn exec_result(out: &JailOutput, secs: Option<u64>) -> Value {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{Walk, glob_match, walk};
+    use super::{Walk, base64, glob_match, image_mime, walk};
+
+    #[test]
+    fn an_image_is_known_by_its_bytes_and_sent_as_base64() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(&[0xfb, 0xff]), "+/8=");
+        assert_eq!(image_mime(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(image_mime(&[0xff, 0xd8, 0xff, 0xe0]), Some("image/jpeg"));
+        assert_eq!(image_mime(b"GIF89a.."), Some("image/gif"));
+        assert_eq!(image_mime(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        // A name says nothing: text called `.png` is not an image.
+        assert_eq!(image_mime(b"<svg xmlns="), None);
+        assert_eq!(image_mime(b"RIFF"), None);
+    }
 
     #[test]
     fn a_glob_stops_after_its_folder_budget() {

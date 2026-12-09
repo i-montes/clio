@@ -391,7 +391,11 @@ fn arg_specs(tool: &str, host: bool) -> Vec<ArgSpec> {
     };
     let path = a("path", ArgKind::Path, true);
     match tool {
-        "fs_read" => vec![path, a("raw", ArgKind::Bool, false)],
+        "fs_read" => vec![
+            path,
+            a("raw", ArgKind::Bool, false),
+            a("image", ArgKind::Bool, false),
+        ],
         "fs_stat" => vec![path, a("mode", ArgKind::Text, false)],
         "fs_glob" => vec![
             path,
@@ -1362,6 +1366,16 @@ impl ToolHost {
                 // `raw` is for `edit`: it reads the file, changes a part and writes it back, so
                 // cleaning here would damage the file. Its result is filtered at the end anyway.
                 let keep = req.args.get("raw").and_then(Value::as_bool) == Some(true);
+                // An image is base64 for the model to see: no text to clean (the scrubber would
+                // break it). The read marks the session as any file's does.
+                if let Some(mime) = result.get("mime").and_then(Value::as_str) {
+                    return (
+                        true,
+                        raw.to_owned(),
+                        json!({ "masked": 0, "mime": mime }),
+                        true,
+                    );
+                }
                 let text = if keep {
                     raw.to_owned()
                 } else {
