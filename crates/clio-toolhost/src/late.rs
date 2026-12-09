@@ -299,9 +299,10 @@ impl ToolHost {
             eprintln!("clio-toolhost: a text flagged late could not be moved: {e}");
             let _ = fs::remove_file(file);
         }
+        // The window and bypass close first: once `late` shows, nothing of either is left.
+        self.close_window_flagged();
         self.mark(session, "suspect");
         self.mark(session, LATE);
-        self.close_window_flagged();
         let what = format!(
             "{} {}",
             head["tool"].as_str().unwrap_or("?"),
