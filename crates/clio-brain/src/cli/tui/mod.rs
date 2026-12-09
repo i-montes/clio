@@ -1421,18 +1421,19 @@ impl Ctx {
                             // Still the open chat: it shows the result, and its model gets the
                             // trial's notice with the next message, judged; no other chat
                             // shows it again. Else the next chat to open does.
-                            let open = slot
-                                .lock()
-                                .ok()
-                                .and_then(|g| g.session.clone())
-                                .is_some_and(|c| Arc::ptr_eq(&c, &s));
-                            if !open {
+                            // Held while the notices are taken: the chat cannot close between
+                            // the check and the take, which would mark them seen and lose them.
+                            let Ok(g) = slot.lock() else {
+                                return;
+                            };
+                            if !g.session.as_ref().is_some_and(|c| Arc::ptr_eq(c, &s)) {
                                 return;
                             }
                             let news = super::agent_service::take_trial_notices(&dirs, name);
                             if !news.is_empty() {
                                 s.add_news(super::round::for_model(&news, "agent service"));
                             }
+                            drop(g);
                             let _ = tx.send(Input::Bg(Bg::Trial {
                                 session: sid,
                                 notes,
