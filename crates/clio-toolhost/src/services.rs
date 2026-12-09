@@ -48,6 +48,12 @@ const MAX_WRITES: usize = 10;
 /// A write path's tree is walked this deep and this far, at most; past it, it is refused.
 pub(crate) const TREE_DEPTH: usize = 4;
 pub(crate) const TREE_ENTRIES: usize = 2000;
+/// How far `dot_names` looks through a folder an agent service reads or writes: a whole notes
+/// vault, not only what a service may write (`TREE_DEPTH`, `TREE_ENTRIES`).
+const DOT_DEPTH: usize = 32;
+const DOT_ENTRIES: usize = 100_000;
+/// At most this many dot-named entries, each one a mask over the service's commands.
+const MAX_DOTS: usize = 256;
 /// Names in a write path's tree that load code or settings by themselves, besides
 /// `PROTECTED_PATHS` and the home's own (`PROTECTED_HOME`): a direnv file, Node's packages
 /// (their `.bin`), a virtualenv.
@@ -509,7 +515,7 @@ pub(crate) fn tree_refused(top: &Path, adds: usize) -> Option<String> {
             || TREE_LOADS.contains(&n)
             || PROTECTED_HOME.iter().any(|h| !h.contains('/') && *h == n)
     };
-    walk_tree(top, adds, |name, path| {
+    walk_tree(top, adds, (TREE_DEPTH, TREE_ENTRIES), |name, path| {
         if loads(name) {
             return Err(format!(
                 "it holds {} (a repository, or something that loads code by itself)",
@@ -521,13 +527,19 @@ pub(crate) fn tree_refused(top: &Path, adds: usize) -> Option<String> {
 }
 
 /// Every entry under `top` whose name starts with a dot, none looked into (each is hidden whole
-/// from an agent service's commands, S-78), within the tree's limits: `Err` when the folder holds
-/// more than can be checked, or cannot be read. Links are not followed.
+/// from an agent service's commands, S-78), within `DOT_DEPTH` levels, `DOT_ENTRIES` entries and
+/// `MAX_DOTS` such names: `Err` when the folder holds more than that, or cannot be read. Links
+/// are not followed.
 pub(crate) fn dot_names(top: &Path) -> Result<Vec<PathBuf>, String> {
     let mut dots = Vec::new();
-    let refused = walk_tree(top, 0, |name, path| {
+    let refused = walk_tree(top, 0, (DOT_DEPTH, DOT_ENTRIES), |name, path| {
         let dot = name.starts_with('.');
         if dot {
+            if dots.len() == MAX_DOTS {
+                return Err(format!(
+                    "it holds more than {MAX_DOTS} names that start with a dot"
+                ));
+            }
             dots.push(path.to_path_buf());
         }
         Ok(!dot)
@@ -535,12 +547,13 @@ pub(crate) fn dot_names(top: &Path) -> Result<Vec<PathBuf>, String> {
     refused.map_or(Ok(dots), Err)
 }
 
-/// Walks the tree under `top`, `TREE_DEPTH` levels and `TREE_ENTRIES` entries at most (`seen`
+/// Walks the tree under `top`, `max_depth` levels and `max_entries` entries at most (`seen`
 /// counted already), links not followed: `visit` gets each entry's name and path and says
 /// whether to go into it if it is a folder, or why the tree is refused.
 fn walk_tree(
     top: &Path,
     mut seen: usize,
+    (max_depth, max_entries): (usize, usize),
     mut visit: impl FnMut(&str, &Path) -> Result<bool, String>,
 ) -> Option<String> {
     let mut todo = vec![(top.to_path_buf(), 0)];
@@ -553,9 +566,9 @@ fn walk_tree(
                 return Some(format!("{} cannot be read", dir.display()));
             };
             seen += 1;
-            if depth == TREE_DEPTH || seen > TREE_ENTRIES {
+            if depth == max_depth || seen > max_entries {
                 return Some(format!(
-                    "it holds more than can be checked ({TREE_ENTRIES} entries within {TREE_DEPTH} levels)"
+                    "it holds more than can be checked ({max_entries} entries within {max_depth} levels)"
                 ));
             }
             let name = e.file_name().to_string_lossy().into_owned();
@@ -1532,6 +1545,26 @@ pub fn status_one(root: &Path, r: &Value, now: i64, offset: i64) -> String {
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
     use super::*;
+
+    // A read folder is a whole vault: its dot-names are found past the write folders' limits,
+    // and a folder with more of them than can be masked runs no command.
+    #[test]
+    fn dot_names_look_through_a_vault_larger_than_a_write_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let deep = t.path().join("a/b/c/d/e/f");
+        fs::create_dir_all(deep.join(".obsidian/plugins")).unwrap();
+        for i in 0..TREE_ENTRIES + 10 {
+            fs::write(t.path().join(format!("a/n{i}.md")), "x").unwrap();
+        }
+        assert!(tree_refused(t.path(), 0).is_some());
+        let dots = dot_names(t.path()).unwrap();
+        assert_eq!(dots, vec![deep.join(".obsidian")]);
+        for i in 0..MAX_DOTS {
+            fs::write(t.path().join(format!(".d{i}")), "x").unwrap();
+        }
+        let why = dot_names(t.path()).unwrap_err();
+        assert!(why.contains("start with a dot"), "{why}");
+    }
 
     fn m() -> Manifest {
         Manifest {

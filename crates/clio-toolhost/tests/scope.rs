@@ -644,8 +644,8 @@ fn scope_commands_never_see_a_credential_store_inside_a_read_folder() {
 }
 
 // Every dot-name in its folders is hidden from its commands, as its file tools read none, nested
-// ones too; every other note is read as it is. A folder past what can be looked through runs no
-// command, and its notes are still read by the file tools.
+// ones too; every other note is read as it is, deeper than a write folder may be. A folder past
+// what can be looked through runs no command, and its notes are still read by the file tools.
 #[test]
 fn scope_commands_see_every_note_and_no_dot_name() {
     let e = env();
@@ -681,9 +681,19 @@ fn scope_commands_see_every_note_and_no_dot_name() {
         !out.content.contains("TRASHED") && !out.content.contains("WRITE-DOTENV"),
         "{out:?}"
     );
-    // Too deep to look through: no command, the notes still read.
+    // Deeper than a write folder may be: still looked through, commands run.
     std::fs::create_dir_all(r.join("a/b/c/d")).unwrap();
     std::fs::write(r.join("a/b/c/d/hondo.md"), "HONDO").unwrap();
+    let out = call(
+        &h,
+        "exec",
+        json!({"command": "cat ~/vault/Lecturas/a/b/c/d/hondo.md"}),
+    );
+    assert!(out.ok && out.content.contains("HONDO"), "{out:?}");
+    // Too deep to look through (33 levels): no command, the notes still read.
+    let deep = vec!["n"; 33].join("/");
+    std::fs::create_dir_all(r.join(&deep)).unwrap();
+    std::fs::write(r.join(&deep).join("hondo.md"), "MUY-HONDO").unwrap();
     let out = call(&h, "exec", json!({"command": "echo RAN"}));
     assert!(
         !out.ok && out.content.contains(scope::OUTSIDE) && !out.content.contains("RAN"),
@@ -692,7 +702,7 @@ fn scope_commands_see_every_note_and_no_dot_name() {
     let read = call(
         &h,
         "fs_read",
-        json!({"path": "vault/Lecturas/a/b/c/d/hondo.md"}),
+        json!({"path": format!("vault/Lecturas/{deep}/hondo.md")}),
     );
-    assert!(read.ok && read.content.contains("HONDO"), "{read:?}");
+    assert!(read.ok && read.content.contains("MUY-HONDO"), "{read:?}");
 }
