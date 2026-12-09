@@ -97,6 +97,21 @@ def last_user(messages):
     return None
 
 
+def title_of(req):
+    """The title to answer when `req` is the guard's title request, else None."""
+    body = json.dumps(req, ensure_ascii=False)
+    if "You name conversations" not in body:
+        return None
+    for m in req.get("messages", []):
+        c = m.get("content")
+        text = c if isinstance(c, str) else " ".join(
+            b.get("text", "") for b in c or [] if isinstance(b, dict))
+        if "The person wrote:\n" in text:
+            words = text.split("The person wrote:\n", 1)[1].split("\n", 1)[0].strip()
+            return words or "untitled"
+    return "untitled"
+
+
 def make_handler(script, log_path, expect_key, log_body=False):
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -162,7 +177,10 @@ def make_handler(script, log_path, expect_key, log_body=False):
         def do_POST(self):
             n = int(self.headers.get("Content-Length") or 0)
             req = json.loads(self.rfile.read(n) or b"{}")
-            if log_path:
+            # The guard's request for a chat's title is answered apart: the person's first line,
+            # neither logged nor taken from the script (each test's script is its conversation).
+            title = title_of(req)
+            if log_path and title is None:
                 # Neither carrier of a key is ever written (Anthropic API keys travel in x-api-key).
                 headers = {k.lower(): v for k, v in self.headers.items()
                            if k.lower() not in ("authorization", "x-api-key")}
@@ -191,7 +209,7 @@ def make_handler(script, log_path, expect_key, log_body=False):
             anthropic = route.endswith("/v1/messages")
             if not anthropic and not route.endswith("/chat/completions"):
                 return self._send(404, "{}")
-            item = reply_for(script)
+            item = {"text": title} if title is not None else reply_for(script)
             if item.get("hang"):
                 time.sleep(3600)
             time.sleep(item.get("delay_ms", 0) / 1000)

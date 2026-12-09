@@ -106,7 +106,7 @@ pub const AGENT_SERVICE_PROMPT: &str =
     include_str!("../../../../prompts/system/clio-agent-service@1.md");
 /// The guard travels inside the binary so an installed `clio` needs no repository; a checkout
 /// that already has `extensions/clio-guard` next to Pi's `node_modules` uses its own.
-pub const GUARD_FILES: [(&str, &str); 4] = [
+pub const GUARD_FILES: [(&str, &str); 5] = [
     (
         "index.ts",
         include_str!("../../../../adapters/pi/extensions/clio-guard/index.ts"),
@@ -122,6 +122,10 @@ pub const GUARD_FILES: [(&str, &str); 4] = [
     (
         "prompt.ts",
         include_str!("../../../../adapters/pi/extensions/clio-guard/prompt.ts"),
+    ),
+    (
+        "title.ts",
+        include_str!("../../../../adapters/pi/extensions/clio-guard/title.ts"),
     ),
 ];
 const TOOLHOST_READY: Duration = Duration::from_secs(60);
@@ -695,6 +699,23 @@ impl Drop for Toolhost {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    // The binary carries every file of the guard: one left out loads in a checkout but not in an
+    // installed `clio`.
+    #[test]
+    fn the_binary_carries_every_file_of_the_guard() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/pi/extensions/clio-guard");
+        let mut on_disk: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".ts"))
+            .collect();
+        on_disk.sort();
+        let mut carried: Vec<String> = GUARD_FILES.iter().map(|f| f.0.to_owned()).collect();
+        carried.sort();
+        assert_eq!(carried, on_disk);
+    }
 
     #[test]
     fn the_guard_waits_for_an_mcp_call_longer_than_a_renewed_call() {
