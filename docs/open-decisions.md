@@ -11,7 +11,7 @@ The host is one machine (ADR 0006): the person's PC at first, the owner's VPS no
 - **Tailnet Lock** is not on; it is optional and yours to decide (095).
 
 ### 2. Pi as the harness (decided by you on 2026-10-31, ADR 0007)
-Pi 1.4.0 (published 2026-10-21, active) is the harness: loop, providers, sessions and compaction; Clio is the service, the guard and the interface around it. Smaller things were taken by default: the daily model (today `beam-free`, free; your Aria uses `mimo-v2.6-flash`, which does use your Go plan's quota). Pi already runs inside `bwrap`, with its own network and the provider as its only destination (ADR 0009, done on 2026-11-03).
+Pi 1.4.0 (published 2026-10-21, active) is the harness: loop, providers, sessions and compaction; Clio is the service, the guard and the interface around it. Smaller things were taken by default: the daily model of the opencode connector (`mimo-v2.6-flash` since 2026-12-09, after `beam-free` was withdrawn; it uses your Go plan's quota). Pi already runs inside `bwrap`, with its own network and the provider as its only destination (ADR 0009, done on 2026-11-03).
 
 ### 3. Spending caps in each provider's dashboard · task 281 (S-45)
 Set in the provider's web dashboard, not in code. Only the free model is used today, so the risk is nil; do it before using a paid model.
@@ -40,7 +40,7 @@ Writing what your session runs at its start is `control` (it waits for you, or f
 | — | The gateway never allows the irreversible by policy: it always asks for approval | allow it with a policy that covers everything (phase 5) |
 | — | Protected paths for the agent in copy mode (not writable): `extensions`, `skills`, `.pi`, `.claude`, `.git`, `.agents`, `.vscode`, `.husky`, `.githooks`, `.cargo`, `.devcontainer` (a task that writes in `.git` is refused) | widen it, or drop `.git` |
 | — | real-02: the README now says "round half up" (ambiguous before; the agent failed 6 of 6 because of it) | leave it ambiguous as a specification test |
-| — | Free model for tests: `opencode-go/beam-free` (not `iceman-contributor-free`, which lets them train on your prompts) | a paid model |
+| — | Model of the opencode connector and the nightly bench: `opencode-go/mimo-v2.6-flash` (decided on 2026-12-09: no training, zero retention, uses the Go plan's quota). `beam-free` was withdrawn (HTTP 410) and its successor `beam-contributor` trains on prompts | a free model of the moment (`subq-savant-1.4-free`, `muse-ember-1.1-free`: no training, but no zero retention) |
 
 ## Things left to do that are not decisions
 See the master list (`docs/lista-maestra.md`): phase 1 tasks still open, above all measurements with the whole agent, the separate process and the vault socket (233, 234), and pre-production isolation (055).

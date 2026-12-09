@@ -210,7 +210,7 @@ fn agent_mode(
         (None, false) => return Err("missing --cmd PROGRAM".into()),
     };
     let provider = one("provider").unwrap_or_else(|| "opencode-go".into());
-    let model = one("model").unwrap_or_else(|| "beam-free".into());
+    let model = one("model").unwrap_or_else(|| "mimo-v2.6-flash".into());
     // Pi runs with the prompt the guard checks (clio-agent@31); --prompt is the builtin loop's.
     let (system_prompt, version) = if pi_harness {
         (

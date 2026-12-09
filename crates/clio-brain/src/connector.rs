@@ -55,7 +55,7 @@ pub const CONNECTORS: [Connector; 3] = [
         adapter: "openai_compat.py",
         secret: "opencode",
         domain: "opencode.ai",
-        default_model: "beam-free",
+        default_model: "mimo-v2.6-flash",
     },
     Connector {
         name: "claude",

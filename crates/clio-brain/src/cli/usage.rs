@@ -354,16 +354,19 @@ mod tests {
     #[test]
     fn the_window_comes_from_the_catalog_or_the_default() {
         assert_eq!(
-            window_in(BUILTIN_CATALOG, "opencode-go", "beam-free"),
-            (128_000, true)
+            window_in(BUILTIN_CATALOG, "opencode-go", "mimo-v2.6-flash"),
+            (1_048_576, true)
         );
         assert_eq!(
             window_in(BUILTIN_CATALOG, "x", "unknown"),
             (DEFAULT_WINDOW, false)
         );
         assert_eq!(window_in("not json", "a", "b"), (DEFAULT_WINDOW, false));
-        let one = BUILTIN_CATALOG.replace("128000", "32000");
-        assert_eq!(window_in(&one, "opencode-go", "beam-free"), (32_000, true));
+        let one = BUILTIN_CATALOG.replace("1048576", "32000");
+        assert_eq!(
+            window_in(&one, "opencode-go", "mimo-v2.6-flash"),
+            (32_000, true)
+        );
     }
 
     #[test]

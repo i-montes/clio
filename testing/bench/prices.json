@@ -10,5 +10,11 @@
     "model": "beam-free",
     "input_per_mtok": 0,
     "output_per_mtok": 0
+  },
+  {
+    "provider": "opencode-go",
+    "model": "mimo-v2.6-flash",
+    "input_per_mtok": 140000,
+    "output_per_mtok": 280000
   }
 ]
