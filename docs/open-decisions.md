@@ -22,6 +22,9 @@ It was pasted in the chat of a phase 1 session. **Decided on 2026-11-02: not rot
 ### 5. A new program on your `PATH` (`~/.local/bin`, `~/.cargo/bin`) · red-team round of 2026-11-28
 Writing what your session runs at its start is `control` (it waits for you, or for the judge under bypass): the unit folders, the shells' start-up files and, since 2026-11-28, the desktop's autostart folder, fish's files, `~/.zlogin`, `~/.bash_aliases`, `~/.pam_environment` and D-Bus's service files (attack 71). A new program in `~/.local/bin` or `~/.cargo/bin` is **not** in that list, and it could shadow one you type (a `git` that runs first). Putting those folders in the list would make Clio ask for every script or tool she installs there for you, which is most of what she is asked to install. Options: leave it (today); ask only when the new file's name is one that already exists further down the `PATH`; ask always. Nothing was changed.
 
+### 6. The OpenCode key of GitHub Actions and the nightly's real bench · 2026-12-09
+The nightly's real bench runs `mimo-v2.6-flash` (your choice of 2026-12-09), but the `OPENCODE_API_KEY` secret of GitHub Actions gets HTTP 403 with it: that key has no Go plan (`beam-free` was free for any key). Options: put a key with the Go plan there (`gh secret set OPENCODE_API_KEY`, paste it when asked); or leave it, and the nightly's real bench stays red (the replay bench and the release are not affected). Once the key works, `testing/bench/baseline-real.json` must be recorded again with mimo (the current one costs 0, so the cost gate would fail): Clio can do that with a manual run of the nightly.
+
 ## Decided by default (change them if they do not suit you)
 
 | Task | Decision | Alternative |
