@@ -54,6 +54,8 @@ import {
 import { isWrapped, wrapBlocks, wrapUntrusted } from "./data.ts";
 import { callHost, type HostResponse } from "./host.ts";
 import { loadPrompt } from "./prompt.ts";
+import { completeSimple } from "@earendil-works/pi-ai/compat";
+import { cleanTitle, personWords, TITLE_SYSTEM, textOf, titleRequest } from "./title.ts";
 
 const TAINT = "clio-guard.taint";
 const TOOLS_ENTRY = "clio-guard.tools";
@@ -1302,6 +1304,41 @@ export default function clioGuard(pi: ExtensionAPI) {
 			prompt: prompt.version,
 		});
 	});
+
+	// The chat's title, once: after the first answer to the person's own words, in a session they
+	// have not named (their `/name` wins), asked of the session's model in a call of its own with no
+	// tools. Never in a review, a writer, an agent service or a session nobody watches.
+	// Pi waits for it before the turn settles, so the drawer shows the title when the first answer
+	// ends: at most 10 s more, once per chat.
+	// shortcut: the call's few tokens are not counted in Clio's budget; count them if a provider
+	// ever charges a title noticeably.
+	let titled = false;
+	if (PERSON && !REVIEW && !WRITER && !AGENT_SERVICE && !UNWATCHED) {
+		pi.on("agent_end", async (event, ctx) => {
+			if (titled || pi.getSessionName()) return;
+			const messages = event.messages as { role?: string; content?: unknown }[];
+			const person = personWords(textOf(messages.find((m) => m.role === "user")?.content));
+			// A turn Clio started (notices alone): the person's next one is titled.
+			if (!person) return;
+			titled = true;
+			const model = ctx.model;
+			if (!model) return;
+			const answer = textOf(messages.filter((m) => m.role === "assistant").at(-1)?.content);
+			try {
+				const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+				if (!auth.ok) return;
+				const reply = await completeSimple(
+					auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model,
+					{ systemPrompt: TITLE_SYSTEM, messages: [{ role: "user", content: titleRequest(person, answer), timestamp: Date.now() }] },
+					{ apiKey: auth.apiKey, headers: auth.headers, maxTokens: 400, cacheRetention: "none", signal: AbortSignal.timeout(10_000) },
+				);
+				const title = cleanTitle(textOf(reply.content));
+				if (title && !pi.getSessionName()) pi.setSessionName(title);
+			} catch {
+				// Best effort: without a title the drawer shows the person's first words.
+			}
+		});
+	}
 
 	pi.on("tool_call", (event) => {
 		// A new call that reuses an id: whatever it returns is not a skill read unless the host says so again.
