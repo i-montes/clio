@@ -323,10 +323,34 @@ impl ToolHost {
             return self.manage_answer(req, false, "manage/plain", t);
         }
         let current = rec["current"].as_u64().unwrap_or(0);
-        // A run that reaches hosts or holds secrets could send or spend: it asks, as `send`.
+        // A run that reaches hosts or holds secrets could send or spend: it asks, as `send`. An
+        // agent service reaches the web through its tools and spends the model's cost (S-78).
         let reach = (action == "run")
             .then(|| match manifest_at(&root, name, current) {
-                Some((_, m)) if m.network.is_empty() && m.secrets.is_empty() => None,
+                Some((_, m))
+                    if m.network.is_empty() && m.secrets.is_empty() && m.agent.is_none() =>
+                {
+                    None
+                }
+                Some((_, m)) if m.agent.is_some() => {
+                    let web = m
+                        .agent
+                        .iter()
+                        .flat_map(|a| &a.web)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let tools = if web.is_empty() {
+                        "no web tool".to_owned()
+                    } else {
+                        web.join(", ")
+                    };
+                    Some((
+                        format!(
+                            "the web through {tools} and spends the model's cost, up to its limits"
+                        ),
+                        String::new(),
+                    ))
+                }
                 Some((_, m)) => Some((
                     m.network.join(", "),
                     m.secrets

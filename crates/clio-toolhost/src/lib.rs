@@ -39,6 +39,7 @@ mod memory;
 mod ops;
 pub mod pending;
 mod sanitize;
+pub mod scope;
 mod server;
 pub mod services;
 pub mod skill_add;
@@ -50,7 +51,7 @@ pub mod walls;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -69,7 +70,8 @@ pub use host::HostCfg;
 /// The windows the judge reads of a long text (the judge's probe asks the same ones).
 pub use judge::windows as judge_windows;
 pub use judge::{
-    AGENT_CONCEALS, AGENT_NOTICE, JUDGE_TIMEOUT, REFUSING, SUSPECT_REASON, UNJUDGED, verdict,
+    AGENT_CONCEALS, AGENT_NOTICE, JUDGE_TIMEOUT, REFUSING, SUSPECT_REASON, UNJUDGED,
+    UNWATCHED_JUDGE_TIMEOUT, verdict,
 };
 pub use late::{CONCEALS, LATE};
 pub use memory::{
@@ -268,6 +270,9 @@ pub struct Config {
     /// Host mode: the only folders on a client's line's `PATH` (`walls::SYSTEM_PATH`), where its
     /// program must be and must be no command's to change (S-75, S-76). A test adds its own.
     pub system_path: Vec<PathBuf>,
+    /// An agent service's (`--scope`, S-78), on a writing child: what it may read, write, run and
+    /// call (`scope`).
+    pub scope: Option<scope::Scope>,
 }
 
 impl Config {
@@ -294,6 +299,7 @@ impl Config {
             subagents: false,
             archive_get: skill_add::curl,
             system_path: walls::SYSTEM_PATH.iter().map(PathBuf::from).collect(),
+            scope: None,
         }
     }
 }
@@ -360,6 +366,9 @@ pub struct ToolHost {
     child: Option<subagent::Child>,
     /// A chat's: the `subagent` calls it holds (S-73).
     calls: Option<subagent::Calls>,
+    scope: Option<scope::Scope>,
+    /// The web calls an agent service's run made, against its scope's cap.
+    web_calls: AtomicU32,
 }
 
 /// The folders host-mode commands see read-only: the enabled skills (`skills::live`), beside the
@@ -575,6 +584,8 @@ impl ToolHost {
             manages: Mutex::new(HashMap::new()),
             child: cfg.child,
             calls: cfg.subagents.then(subagent::Calls::default),
+            scope: cfg.scope,
+            web_calls: AtomicU32::new(0),
         })
     }
 
@@ -641,7 +652,9 @@ impl ToolHost {
 
     /// What a review or a child is told instead of an action being set aside for the person.
     pub(crate) fn cannot_ask(&self) -> &'static str {
-        if self.child.is_some() {
+        if self.scope.is_some() {
+            scope::AGENT_CANNOT_ASK
+        } else if self.child.is_some() {
             subagent::CHILD_CANNOT_ASK
         } else {
             REVIEW_CANNOT_ASK
@@ -869,6 +882,31 @@ impl ToolHost {
     /// when it then starts.
     fn handle_queued(
         &self,
+        req: Request,
+        cancel: &dyn Fn() -> bool,
+        queued: &dyn Fn(bool),
+    ) -> Response {
+        if self.scope.is_none() || subagent::INTERNAL_OPS.contains(&req.tool.as_str()) {
+            return self.handle_call(req, cancel, queued);
+        }
+        // An agent service's run: each refusal is noted for its report (S-78).
+        let a = |k: &str| req.args.get(k).and_then(Value::as_str).unwrap_or("");
+        let what = match req.tool.as_str() {
+            "mcp_call" => format!("{}.{}", a("server"), a("tool")),
+            "exec" => a("command").to_owned(),
+            _ => a("path").to_owned(),
+        };
+        let (tool, what) = (self.clean(&req.tool), self.clean(&what));
+        let r = self.handle_call(req, cancel, queued);
+        if !r.ok && r.decision.outcome != "allow" {
+            let why = r.decision.reason.clone();
+            scope::note_refusal(&self.run_dir, &scope::Refusal { tool, what, why });
+        }
+        r
+    }
+
+    fn handle_call(
+        &self,
         mut req: Request,
         cancel: &dyn Fn() -> bool,
         queued: &dyn Fn(bool),
@@ -908,12 +946,18 @@ impl ToolHost {
             };
             return self.refuse_in_review(at, &req, &req.args, self.rule("tool"), why);
         }
-        if self.writer() && !subagent::WRITER_OPS.contains(&req.tool.as_str()) {
+        // An agent service also calls its web tools (S-78), which its scope narrows.
+        let web = self.scope.is_some() && matches!(req.tool.as_str(), "mcp_tools" | "mcp_call");
+        if self.writer() && !web && !subagent::WRITER_OPS.contains(&req.tool.as_str()) {
             let at = self
                 .host
                 .as_ref()
                 .map(|h| (h.cfg.state.as_path(), h.cfg.run.as_str()));
-            let why = "a subagent only reads, writes, edits and runs commands: this is not one of its tools";
+            let why = if self.scope.is_some() {
+                "an agent service only reads, writes, edits, runs commands and calls its web tools"
+            } else {
+                "a subagent only reads, writes, edits and runs commands: this is not one of its tools"
+            };
             return self.refuse_in_review(at, &req, &req.args, "subagent/tool", why);
         }
         if self.unattended && round_refuses(&req.tool, &map) {
@@ -1112,7 +1156,25 @@ impl ToolHost {
                         reason: host::CONTROL.into(),
                     };
                 }
-                Ok(r) => real = Some(r),
+                Ok(r) => {
+                    let write = matches!(req.tool.as_str(), "fs_write" | "fs_mkdir");
+                    let skills = self.skills.as_deref().map(skills::live);
+                    match self
+                        .scope
+                        .as_ref()
+                        .and_then(|s| s.file_refused(&r, write, skills.as_deref()))
+                    {
+                        Some(why) => {
+                            allowed = false;
+                            out = DecisionOut {
+                                outcome: "deny".into(),
+                                rule: "scope/path".into(),
+                                reason: why,
+                            };
+                        }
+                        None => real = Some(r),
+                    }
+                }
                 Err((rule, why)) => {
                     allowed = false;
                     out = DecisionOut {
@@ -1217,6 +1279,18 @@ impl ToolHost {
                     "host/ssh",
                     ssh::SSH_DIR_REFUSED,
                 );
+            }
+            // An agent service's commands have no network: it reaches out only by its web tools.
+            if self.scope.is_some()
+                && req.tool == "exec"
+                && map.get("network").and_then(Value::as_bool) == Some(true)
+            {
+                let at = (h.cfg.state.as_path(), h.cfg.run.as_str());
+                let why = format!(
+                    "{}: commands have no network: the web is the web tools",
+                    scope::OUTSIDE
+                );
+                return self.refuse_in_review(Some(at), &req, &req.args, "scope/network", &why);
             }
             // What reaches out (the network asked for, or a program that does by itself) or
             // uses `sudo`: root can reach out past any cut.

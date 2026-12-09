@@ -23,6 +23,9 @@
 //! `--skills` it reads Clio's registered skills, never writes one. `--subagents`: a chat's
 //! service, which holds the model's `subagent` calls for the brain.
 //!
+//! `--scope F` (S-78): an agent service's writing child (host mode, `--child write`), held to
+//! the scope in `F` (`scope::Scope`); it may then have the MCP servers, for its web tools alone.
+//!
 //! `--show D` (host mode, repeatable): a folder inside Clio's masked ones that commands see
 //! read-only (a skill draft's stage, for its reviewer).
 //!
@@ -71,6 +74,10 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     )
 }
 
+/// The scope is an agent service's (S-78): a writing child in host mode, never a review or a round.
+const SCOPE_ONLY: &str =
+    "--scope is an agent service's: host mode, --child write, not a review or a round";
+
 /// Clio's ssh agent is a session's (S-75): a review, a round and a subagent never get it.
 const SSH_NOT_HERE: &str = "--host-ssh is a session's, never a review's (--review), a round's (--unattended) or a subagent's (--child)";
 
@@ -89,7 +96,7 @@ pub fn run_with(
     let mut review = false;
     let mut unattended = false;
     let (mut child, mut subagents) = (None, false);
-    let mut skills = None;
+    let (mut skills, mut scope) = (None, None);
     let mut shows = Vec::new();
     let (mut mcp_config, mut mcp_data, mut mcp_runtime, mut mcp_node) = (None, None, None, None);
     while let Some(a) = args.next() {
@@ -106,6 +113,7 @@ pub fn run_with(
                 );
             }
             "--skills" => skills = Some(PathBuf::from(value()?)),
+            "--scope" => scope = Some(PathBuf::from(value()?)),
             "--show" => shows.push(PathBuf::from(value()?)),
             "--mcp-config" => mcp_config = Some(PathBuf::from(value()?)),
             "--mcp-data" => mcp_data = Some(PathBuf::from(value()?)),
@@ -140,6 +148,14 @@ pub fn run_with(
     }
     if host_ssh.is_some() && (review || unattended || child.is_some()) {
         return Err(SSH_NOT_HERE.into());
+    }
+    if scope.is_some()
+        && (host_home.is_none()
+            || child != Some(crate::subagent::Child::Write)
+            || review
+            || unattended)
+    {
+        return Err(SCOPE_ONLY.into());
     }
     let need = |v: Option<PathBuf>, n: &str| v.ok_or_else(|| format!("{n} is required"));
     let dir = need(dir, "--socket-dir")?;
@@ -215,7 +231,12 @@ pub fn run_with(
     if review && skills.is_some() && child.is_none() {
         return Err("a review (--review) cannot write skills".into());
     }
-    if child.is_some() && (unattended || subagents || cfg.secrets.is_some() || mcp_config.is_some())
+    // An agent service's child calls its web tools, which its scope narrows (S-78).
+    if child.is_some()
+        && (unattended
+            || subagents
+            || cfg.secrets.is_some()
+            || (mcp_config.is_some() && scope.is_none()))
     {
         return Err("a subagent (--child) has no secrets, MCP servers or subagents of its own, and is not a round".into());
     }
@@ -256,6 +277,10 @@ pub fn run_with(
     cfg.child = child;
     cfg.subagents = subagents;
     cfg.skills = skills;
+    cfg.scope = scope
+        .as_deref()
+        .map(crate::scope::Scope::load)
+        .transpose()?;
     cfg.shows = shows;
     cfg.host = host;
     cfg.jail = jail;

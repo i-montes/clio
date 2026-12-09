@@ -76,6 +76,7 @@ pub(super) fn reviewed(text: &str, marked: Option<bool>) -> Input {
                 ..Usage::default()
             },
             skill: None,
+            unreviewed: false,
         })),
     })
 }
@@ -286,6 +287,37 @@ fn the_reviewers_mark_goes_with_its_findings_and_a_clean_one_marks_nothing() {
     // A pass with no findings has nothing to say to the model.
     let (_, cmds) = feed(idle(), vec![reviewed(PASSES, Some(false))]);
     assert!(reviews(&cmds).is_empty());
+}
+
+// S-78: an agent service's draft has no reviewer, marked as such (not by an empty model): only
+// what came of it is shown, never a review's line, and nothing is counted as a review.
+#[test]
+fn an_unreviewed_agent_draft_shows_only_what_came_of_it() {
+    let rejected = || crate::cli::chat::SkillOutcome::ServiceRejected {
+        name: "research".into(),
+        attempt: 1,
+        dropped: false,
+        to_model: "x".into(),
+    };
+    let Input::Bg(Bg::Reviewed { session, result }) = reviewed(PASSES, None) else {
+        unreachable!()
+    };
+    let mut rv = result.unwrap();
+    rv.skill = Some(rejected());
+    rv.unreviewed = true;
+    let (a, _) = feed(
+        idle(),
+        vec![Input::Bg(Bg::Reviewed {
+            session,
+            result: Ok(rv),
+        })],
+    );
+    assert_eq!(a.chat.review.count, 0);
+    assert!(
+        notes(&a).iter().all(|n| !n.starts_with("review: passes")),
+        "{:?}",
+        notes(&a)
+    );
 }
 
 #[test]
@@ -616,7 +648,10 @@ fn skill_reviewed(text: &str, outcome: crate::cli::chat::SkillOutcome) -> Input 
 fn a_skill_draft_is_reviewed_and_its_outcome_reaches_the_person_and_the_model() {
     use crate::cli::chat::SkillOutcome;
     let news = Input::Bg(Bg::SkillNews(
-        vec![("d1".into(), "hello".into()), ("d2".into(), "bye".into())],
+        vec![
+            ("d1".into(), "hello".into(), false),
+            ("d2".into(), "bye".into(), false),
+        ],
         vec!["the skill «x» failed 3 times in a row and was turned off".into()],
     ));
     let (a, cmds) = feed(idle(), vec![news]);
@@ -824,7 +859,7 @@ fn a_service_registered_under_bypass_is_said_so_and_the_model_gets_one_turn() {
     let mut a = idle();
     a.chat.approvals.bypass = true;
     let news = Input::Bg(Bg::SkillNews(
-        vec![("s1a2b3c4".into(), "prueba-bypass".into())],
+        vec![("s1a2b3c4".into(), "prueba-bypass".into(), false)],
         vec![],
     ));
     let (a, _) = feed(a, vec![news]);
@@ -875,7 +910,7 @@ fn a_service_registered_under_bypass_is_said_so_and_the_model_gets_one_turn() {
         m.chat.approvals.suspect = !judge_said;
         m.chat.judge_said = judge_said;
         let news = Input::Bg(Bg::SkillNews(
-            vec![("s1a2b3c4".into(), "marked".into())],
+            vec![("s1a2b3c4".into(), "marked".into(), false)],
             vec![],
         ));
         let (m, _) = feed(m, vec![news]);
@@ -890,7 +925,7 @@ fn a_service_registered_under_bypass_is_said_so_and_the_model_gets_one_turn() {
 
     // Bypass off: as before.
     let news = Input::Bg(Bg::SkillNews(
-        vec![("s1a2b3c4".into(), "prueba".into())],
+        vec![("s1a2b3c4".into(), "prueba".into(), false)],
         vec![],
     ));
     let (a, _) = feed(idle(), vec![news]);

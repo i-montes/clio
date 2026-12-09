@@ -236,6 +236,7 @@ pub(super) fn service_manifest() -> clio_toolhost::services::Manifest {
         writes: vec![],
         reads: vec![],
         limits: clio_toolhost::services::DEFAULT_LIMITS,
+        agent: None,
     }
 }
 
@@ -606,6 +607,7 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
                 n: 1,
                 notes: None,
             }),
+            unreviewed: false,
         })),
     );
     out.push(("skill registered", a));
@@ -630,6 +632,7 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
             marked: None,
             full: Some("~/.local/share/clio/runs/20261118-2210/reviews/3/answer.txt".into()),
             usage: clio_brain::pi::rpc::Usage::default(),
+            unreviewed: false,
         })),
     );
     out.push(("skill registered, the review left notes", a));

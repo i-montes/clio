@@ -94,6 +94,12 @@ impl Dirs {
         v
     }
 
+    /// The day's budget host mode keeps between sessions, which subagents and agent services
+    /// spend from too.
+    pub fn day_file(&self) -> PathBuf {
+        self.data.join("host/day.json")
+    }
+
     /// `host.json`, the person's additions to the host-mode rules, when there is one.
     pub fn host_rules(&self) -> Option<PathBuf> {
         Some(self.config.join("host.json")).filter(|p| p.is_file())

@@ -237,6 +237,8 @@ pub enum Cmd {
     Services(String),
     /// `/round`: the last rounds.
     Round,
+    /// `/usage`: the agent services' line, read from their runs.
+    AgentUsage,
     /// `/mcp [...]`: the person's (a removal or a confirmation was confirmed already).
     Mcp(String),
     /// `/mcp confirm <name>`: its tools are read, then asked about (`Action::ConfirmMcp`).
@@ -368,15 +370,23 @@ pub enum Bg {
     },
     /// Lines to show in a box with that title.
     Modal(Result<Modal, String>),
+    /// The agent services' `/usage` line: added to the usage box if it is still the one open.
+    AgentUsage(Option<String>),
     /// A question that needs a `y`, built from what was read (`/mcp confirm`).
     Confirm(Result<Box<Confirm>, String>),
     /// What the turn about to settle changed (it changed something).
     TurnWork(Box<crate::cli::chat::TurnWork>),
     /// Skills, after a turn: the drafts to review (id, name) and notes for the person.
-    SkillNews(Vec<(String, String)>, Vec<String>),
+    SkillNews(Vec<(String, String, bool)>, Vec<String>),
     /// Acts on what Clio created, done when a turn ended (free, or under the permission window):
     /// their notes; once the chat is idle, a turn tells the model what came of them.
     Acted(Vec<String>),
+    /// An agent service's trial this chat (`session`) started ended (S-78): what it did, then
+    /// its keep box comes with the approvals' check.
+    Trial {
+        session: String,
+        notes: Vec<String>,
+    },
     /// A review of `session` started (`auto`: the judge asked for it, `why` its reason).
     ReviewStarted {
         session: String,
@@ -1697,6 +1707,14 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             vec![]
         }
+        Bg::AgentUsage(line) => {
+            if let (Some(m), Some(l)) = (app.modal.as_mut(), line)
+                && m.title == "Usage"
+            {
+                m.lines.push(l);
+            }
+            vec![]
+        }
         Bg::Modal(r) => {
             match r {
                 Ok(m) => app.modal = Some(m),
@@ -1738,6 +1756,15 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 .items
                 .extend(notes.into_iter().map(super::chat::Item::Note));
             app.chat.approvals.acted = true;
+            vec![]
+        }
+        Bg::Trial { session, notes } => {
+            if session == app.chat.session_id {
+                app.chat
+                    .items
+                    .extend(notes.into_iter().map(super::chat::Item::Note));
+                app.chat.approvals.check = true;
+            }
             vec![]
         }
         Bg::SkillNews(drafts, notes) => {

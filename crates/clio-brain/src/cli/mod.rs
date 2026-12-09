@@ -3,6 +3,7 @@
 //! The rule behind all of it: the agent works on a COPY of the project, and only the person
 //! decides what goes back to the original (S-14).
 
+pub mod agent_service;
 pub mod apply;
 pub mod chat;
 pub mod connect;

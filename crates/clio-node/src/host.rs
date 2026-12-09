@@ -645,12 +645,16 @@ impl HostJail {
         // (and systemd fails the unit over a path it cannot find). A service's masks are Clio's
         // folders, the home and `/run`, with windows inside them, and stay.
         masks.retain(|m| !(job.read_only && Path::new(m).starts_with("/tmp")));
-        // A mask inside another is hidden by it already (Clio's data inside a masked home).
+        let shows = canon(&job.shows, "shown folder")?;
+        // A mask inside another is hidden by it already (Clio's data inside a masked home),
+        // unless a shown path inside the outer one holds it: it then goes after that window.
         masks.sort();
         masks.dedup();
         let all = masks.clone();
-        masks.retain(|m| !all.iter().any(|o| o != m && Path::new(m).starts_with(o)));
-        let shows = canon(&job.shows, "shown folder")?;
+        masks.retain(|m| {
+            !all.iter().any(|o| o != m && Path::new(m).starts_with(o))
+                || shows.iter().any(|s| s != m && Path::new(m).starts_with(s))
+        });
         let mut binds = Vec::new();
         for (s, d) in &job.binds {
             let one = |p: &PathBuf| canon(std::slice::from_ref(p), "bound path");

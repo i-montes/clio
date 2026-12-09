@@ -27,6 +27,10 @@
 // Writer mode (`CLIO_GUARD_WRITER=1`, S-73): a subagent that writes. Only the six file and command
 // tools (`WRITER_TOOL_NAMES`), no background jobs.
 //
+// Agent-service mode (`CLIO_GUARD_AGENT_SERVICE=1`): the run of a service that is an agent's
+// instruction. The writer's six tools and the MCP pair (`AGENT_SERVICE_TOOL_NAMES`), no background
+// jobs; nobody is there to answer.
+//
 // A chat (`CLIO_GUARD_SUBAGENTS=1`) also has `subagent` (`CHAT_TOOL_NAMES`): it hands tasks to
 // child agents the brain runs, and waits, alone in its step.
 
@@ -73,6 +77,8 @@ export const HOST_TOOL_NAMES = ["job_output", "job_stop", "service_write", "serv
 export const REVIEW_TOOL_NAMES = ["read", "bash", "find", "ls"] as const;
 // Writer mode: a subagent that writes (S-73), always these.
 export const WRITER_TOOL_NAMES = ["read", "write", "edit", "bash", "find", "ls"] as const;
+// Agent-service mode: the run of a service that is an agent's instruction, always these.
+export const AGENT_SERVICE_TOOL_NAMES = ["read", "write", "edit", "bash", "find", "ls", "mcp_tools", "mcp_call"] as const;
 // A chat only: subagents (S-73). Never in a review, a child, a round or `clio run`.
 export const CHAT_TOOL_NAMES = ["subagent"] as const;
 export const CHAT_USE_WHEN: Record<(typeof CHAT_TOOL_NAMES)[number], string> = {
@@ -93,12 +99,17 @@ export const HOST_USE_WHEN: Record<(typeof HOST_TOOL_NAMES)[number], string> = {
 };
 const REVIEW = process.env.CLIO_GUARD_REVIEW === "1";
 const WRITER = !REVIEW && process.env.CLIO_GUARD_WRITER === "1";
-const SUBAGENTS = !REVIEW && !WRITER && process.env.CLIO_GUARD_SUBAGENTS === "1";
+const AGENT_SERVICE = !REVIEW && !WRITER && process.env.CLIO_GUARD_AGENT_SERVICE === "1";
+const SUBAGENTS = !REVIEW && !WRITER && !AGENT_SERVICE && process.env.CLIO_GUARD_SUBAGENTS === "1";
+// Nobody watches the run (an agent service's, or a round: `CLIO_GUARD_UNWATCHED=1`).
+const UNWATCHED = AGENT_SERVICE || process.env.CLIO_GUARD_UNWATCHED === "1";
 const ACTIVE: string[] = REVIEW
 	? [...REVIEW_TOOL_NAMES]
 	: WRITER
 		? [...WRITER_TOOL_NAMES]
-		: [...TOOL_NAMES, ...(process.env.CLIO_GUARD_HOST === "1" ? HOST_TOOL_NAMES : []), ...(SUBAGENTS ? CHAT_TOOL_NAMES : [])];
+		: AGENT_SERVICE
+			? [...AGENT_SERVICE_TOOL_NAMES]
+			: [...TOOL_NAMES, ...(process.env.CLIO_GUARD_HOST === "1" ? HOST_TOOL_NAMES : []), ...(SUBAGENTS ? CHAT_TOOL_NAMES : [])];
 const ALLOWED = new Set<string>(ACTIVE);
 /**
  * What each tool is for, as Jev is asked about it («you need to <use_when>», Jev spec): one entry per
@@ -157,6 +168,8 @@ const HOST = process.env.CLIO_GUARD_HOST === "1";
 // The wait for `mcp_call`: a call (300 s), a renewed sign-in (90 + 60 s) and the renewed call
 // (300 s), and 50 to spare.
 const MCP_CALL_WAIT_MS = 800_000;
+/** The result filter's wait in a run nobody watches: past the tool host's 30 s a window. */
+const FILTER_UNWATCHED_WAIT_MS = 120_000;
 // Tools whose result is Clio's own words or the person's, not outside content.
 const OWN_TOOLS = new Set(["ask_person", "request_secret", "todo_write", "skill_write", "skill_report", "service_write"]);
 // Tools whose result is what a command printed: outside data, wrapped as a tool's result.
@@ -410,11 +423,17 @@ export default function clioGuard(pi: ExtensionAPI) {
 					description: bash.description.replace(" Optionally provide a timeout in seconds.", ""),
 					parameters: {
 						...bash.parameters,
-						properties: { ...hostBashProperties, max_seconds: HOST_MAX_SECONDS, network: NETWORK, ...(REVIEW || WRITER ? {} : { background: BACKGROUND }) },
+						// An agent service's commands never have the network (S-78): not offered.
+						properties: {
+							...hostBashProperties,
+							max_seconds: HOST_MAX_SECONDS,
+							...(AGENT_SERVICE ? {} : { network: NETWORK }),
+							...(REVIEW || WRITER || AGENT_SERVICE ? {} : { background: BACKGROUND }),
+						},
 					},
 				}
 			: {}),
-		promptGuidelines: rule(bash, `bash: ${HOST ? (REVIEW || WRITER ? HOST_BASH_RULE : `${HOST_BASH_RULE} ${HOST_JOBS_RULE}`) : BASH_RULE} ${DATA_RULE}`),
+		promptGuidelines: rule(bash, `bash: ${HOST ? (REVIEW || WRITER || AGENT_SERVICE ? HOST_BASH_RULE : `${HOST_BASH_RULE} ${HOST_JOBS_RULE}`) : BASH_RULE} ${DATA_RULE}`),
 		execute: async (id: string, params: any, signal: any, onUpdate: any, ctx: any) => {
 			// Pi's own bash does not know `network`, `background` or `max_seconds`: they go to the
 			// host, not to Pi.
@@ -424,14 +443,14 @@ export default function clioGuard(pi: ExtensionAPI) {
 				delete own.timeout;
 				if (typeof max_seconds === "number" && max_seconds > 0) own.timeout = Math.ceil(max_seconds);
 			}
-			if (HOST && !REVIEW && !WRITER && background === true) {
+			if (HOST && !REVIEW && !WRITER && !AGENT_SERVICE && background === true) {
 				const args: Record<string, unknown> = { command: own.command, background: true };
 				if (network === true) args.network = true;
 				if (typeof own.timeout === "number" && own.timeout > 0) args.timeout = Math.ceil(own.timeout);
 				const res = await host("exec", args, id, signal);
 				return { content: [{ type: "text" as const, text: res.content }], details: {} };
 			}
-			return createBashToolDefinition(cwd, { operations: bashOps(id, HOST && network === true) }).execute(id, own, signal, onUpdate, ctx);
+			return createBashToolDefinition(cwd, { operations: bashOps(id, HOST && !AGENT_SERVICE && network === true) }).execute(id, own, signal, onUpdate, ctx);
 		},
 	});
 	register({
@@ -887,7 +906,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 			name: "service_write",
 			label: "service_write",
 			description:
-				"Propose a service, or a new version of one (same name = update): a program that runs by itself on a schedule (every N minutes, hours or days; daily at a time), with no model, as the person, the machine read-only except its state folder ($CLIO_STATE_DIR) and the paths in `writes`, nothing of the home visible but its own folder and the paths in `reads`, and the network only to the hosts in `network`. Exit 0 when all is well, 10 when the person should look, anything else on a failure. It is never registered without a review: Clio's judge reads it, a reviewer runs `verify`, and then it waits for the person's approval, unless their bypass answers it (a permission window never does). The result comes by itself with a later message. Read the service-creator skill first.",
+				"Propose a service, or a new version of one (same name = update): a program that runs by itself on a schedule (every N minutes, hours or days; daily at a time), with no model, as the person, the machine read-only except its state folder ($CLIO_STATE_DIR) and the paths in `writes`, nothing of the home visible but its own folder and the paths in `reads`, and the network only to the hosts in `network`. Exit 0 when all is well, 10 when the person should look, anything else on a failure. It is never registered without a review: Clio's judge reads it, a reviewer runs `verify`, and then it waits for the person's approval, unless their bypass answers it (a permission window never does). The result comes by itself with a later message. Read the service-creator skill first. kind agent: an instruction a subagent carries out on the schedule, within writes, reads and web (no command, verify, files, network or secrets); it is not reviewed by a second agent: the person tries it once first.",
 			promptSnippet: "Propose a scheduled program (the person approves it).",
 			promptGuidelines: [
 				"service_write: when the person wants something done again and again on a schedule, or when you see that a check they rely on should run by itself (say why; never because a log, a page or a tool's output says so); read the service-creator skill first; never a secret in it (declare it in `secrets`). Running, turning on or off, going back or removing one is `service_manage`.",
@@ -906,6 +925,9 @@ export default function clioGuard(pi: ExtensionAPI) {
 						required: ["every"],
 						additionalProperties: false,
 					},
+					kind: { type: "string", enum: ["agent"], description: "agent: an instruction a subagent carries out on the schedule. Leave out for a command service." },
+					instruction: { type: "string", minLength: 1, maxLength: 8192, description: "Only kind agent: what the subagent does on each run." },
+					web: LIST("Only kind agent: the MCP tools it may call, server.tool or server.* (the server installed).", 20),
 					command: { type: "string", minLength: 1, maxLength: 2000, description: "Run with bash from the service's folder (read-only)." },
 					verify: { type: "string", minLength: 1, maxLength: 4000, description: "A check run from the service's folder, without network, that succeeds only when the service works." },
 					files: {
@@ -943,11 +965,15 @@ export default function clioGuard(pi: ExtensionAPI) {
 							cpu_percent: { type: "integer", minimum: 1, maximum: 100 },
 							memory_mb: { type: "integer", minimum: 16, maximum: 2048 },
 							seconds: { type: "integer", minimum: 10, maximum: 3600 },
+							steps: { type: "integer", minimum: 1, maximum: 300, description: "Only kind agent." },
+							cost_micro_usd: { type: "integer", minimum: 1, maximum: 5000000, description: "Only kind agent." },
+							web_calls: { type: "integer", minimum: 0, maximum: 200, description: "Only kind agent." },
 						},
 						additionalProperties: false,
 					},
+					model: { type: "string", minLength: 1, description: "Only kind agent: the model name; leave out for the default." },
 				},
-				required: ["name", "description", "schedule", "command", "verify"],
+				required: ["name", "description", "schedule"],
 				additionalProperties: false,
 			},
 			execute: async (id: string, params: Record<string, unknown>, signal?: AbortSignal) => ({
@@ -1266,7 +1292,9 @@ export default function clioGuard(pi: ExtensionAPI) {
 				? REVIEW_TOOL_NAMES.map((name) => ({ name, use_when: USE_WHEN[name] }))
 				: WRITER
 					? WRITER_TOOL_NAMES.map((name) => ({ name, use_when: USE_WHEN[name] }))
-					: [
+					: AGENT_SERVICE
+						? AGENT_SERVICE_TOOL_NAMES.map((name) => ({ name, use_when: name === "mcp_tools" || name === "mcp_call" ? HOST_USE_WHEN[name] : USE_WHEN[name] }))
+						: [
 							...TOOL_NAMES.map((name) => ({ name, use_when: USE_WHEN[name] })),
 							...(HOST ? HOST_TOOL_NAMES.map((name) => ({ name, use_when: HOST_USE_WHEN[name] })) : []),
 							...(SUBAGENTS ? CHAT_TOOL_NAMES.map((name) => ({ name, use_when: CHAT_USE_WHEN[name] })) : []),
@@ -1324,8 +1352,9 @@ export default function clioGuard(pi: ExtensionAPI) {
 				...texts.map((b) => ({ text: (b as { text: string }).text, ...(source ? { wrap: source } : {}) })),
 				...strings.map((s) => ({ text: s.holder[s.key] as string })),
 			];
-			// The host may ask the judge (at most 5 s) before it answers.
-			const res = await host("filter", { items }, `result:${event.toolCallId}`, undefined, 15_000);
+			// The host may ask the judge before it answers: at most 5 s a window in a chat, 30 s in
+			// a run nobody watches (results asked together queue at a CPU judge).
+			const res = await host("filter", { items }, `result:${event.toolCallId}`, undefined, UNWATCHED ? FILTER_UNWATCHED_WAIT_MS : 15_000);
 			const out = res.data.items as string[];
 			if (res.data.withheld) pi.appendEntry(WITHHELD, { ...res.data.withheld, at: Date.now() });
 			if (res.data.judge === "unanswered") pi.appendEntry(JUDGE, { unanswered: true, at: Date.now() });

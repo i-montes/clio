@@ -275,6 +275,7 @@ fn review_of(p: &Parent<'_>, what: Subject<'_>, cancel: &Cancel) -> Reviewed {
         full: None,
         usage: Usage::default(),
         skill: None,
+        unreviewed: false,
     };
     let mut req = match what {
         Subject::Work(r) => r.clone(),
@@ -487,6 +488,7 @@ pub(super) fn second_agent(
             mcp: None,
             child,
             subagents: false,
+            scope: None,
         },
     )?;
     let (guard_tools, extra_env) = match child {

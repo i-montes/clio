@@ -21,16 +21,17 @@ use std::path::{Path, PathBuf};
 use clio_toolhost::grant;
 use clio_toolhost::manage as m;
 use clio_toolhost::pending::{Pending, State};
-use clio_toolhost::services::Run;
 use serde_json::Value;
 
 use super::home::Dirs;
+use super::services::Went;
 use super::skills::{self, Kind};
 use super::tui::sanitize;
 use super::{Res, now_ms};
 
-/// How a service is run for the model (`services::run_by`, by `clio`); tests give their own.
-type RunFn<'a> = &'a dyn Fn(&str) -> Res<Option<Run>>;
+/// How a service is run for the model (`services::run_for`, by `clio`: an agent service starts in
+/// the background); tests give their own.
+type RunFn<'a> = &'a dyn Fn(&str) -> Res<Went>;
 
 /// Lines one take carries out at most.
 pub const PER_TAKE: usize = 20;
@@ -87,8 +88,9 @@ fn act(d: &Dirs, tool: &str, name: &str, action: &str, run: RunFn<'_>) -> Res<St
         (_, "remove") => skills::remove_in(&root, kind, name),
         // What it printed stays in its runs (`logs`): outside text never rides in a note.
         (_, "run") => Ok(match run(name)? {
-            None => format!("«{name}» is running already: nothing was started"),
-            Some(r) => {
+            Went::Background(said) => said,
+            Went::Ran(None) => format!("«{name}» is running already: nothing was started"),
+            Went::Ran(Some(r)) => {
                 let now = now_ms();
                 format!(
                     "«{name}»: {} (`service_manage logs` shows what it printed)",
@@ -108,7 +110,7 @@ fn act(d: &Dirs, tool: &str, name: &str, action: &str, run: RunFn<'_>) -> Res<St
 /// Request `p`, approved by the person (`window` false) or by their permission window: done only
 /// when what it acts on is still what the box showed.
 pub fn carry_out(d: &Dirs, p: &Pending, window: bool) -> Res<String> {
-    carry_out_with(d, p, window, &|n| super::services::run_by(d, n, "clio"))
+    carry_out_with(d, p, window, &|n| super::services::run_for(d, n, "clio"))
 }
 
 fn carry_out_with(d: &Dirs, p: &Pending, window: bool, run: RunFn<'_>) -> Res<String> {
@@ -241,7 +243,7 @@ pub fn take_requests(
             runs.push(r);
         } else {
             let was_on = skills::record(&root, &r.name).is_some_and(|x| x.enabled);
-            let done = act(d, &r.tool, &r.name, &r.action, &|_| Ok(None));
+            let done = act(d, &r.tool, &r.name, &r.action, &|_| Ok(Went::Ran(None)));
             // A service or a server Clio turned off: the person hears it when a chat opens too.
             if was_on && done.is_ok() && kind != Kind::Skill {
                 let why = sanitize::line(&r.why);
@@ -261,7 +263,7 @@ pub fn take_requests(
 
 /// Runs request `r` (a `run` `take_requests` returned), through the runner as the timer does.
 pub fn run_request(d: &Dirs, at: (&str, &str), r: &Request) -> (String, String) {
-    run_request_with(d, at, r, &|n| super::services::run_by(d, n, "clio"))
+    run_request_with(d, at, r, &|n| super::services::run_for(d, n, "clio"))
 }
 
 fn run_request_with(d: &Dirs, at: (&str, &str), r: &Request, run: RunFn<'_>) -> (String, String) {
@@ -612,7 +614,7 @@ mod tests {
         let t = tmp();
         let d = dirs_in(t.path());
         let r = runner(&d, &jail, t.path());
-        let run = |n: &str| r.run(n, "clio");
+        let run = |n: &str| r.run(n, "clio").map(|x| Went::Ran(x.map(Box::new)));
         let files = vec![SkillFile {
             path: "run.sh".into(),
             content: "touch \"$CLIO_STATE_DIR/ran\"\n".into(),
@@ -646,6 +648,34 @@ mod tests {
             (rec.enabled, rec.off.as_deref()),
             (false, Some(super::super::services::PAUSED_CHANGED))
         );
+    }
+
+    // S-78: Clio's `run` of an agent service, once the person said yes, starts it in the
+    // background in a scope (by `clio`), as the person's own `run` does: nothing runs in this
+    // process, and the answer says its result comes as a notice.
+    #[test]
+    fn run_of_an_agent_service_goes_to_the_background() {
+        let t = tmp();
+        let d = crate::cli::agent_service::tests::judge_off(t.path());
+        let m = crate::cli::agent_service::tests::agent_in(&d);
+        approve(&d, &m, &[]);
+        let sr = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+        let exe = Path::new("/bin/clio");
+        let run = |n: &str| super::super::services::run_for_with(&d, n, "clio", Some(&sr), exe);
+        let said = act(&d, "service_manage", "research", "run", &run).unwrap();
+        assert_eq!(
+            said,
+            "«research» started in the background; its result comes as a notice"
+        );
+        let log = fs::read_to_string(format!("{}.log", sr.display())).unwrap();
+        assert!(log.contains("-p RuntimeMaxSec=2100 --"), "{log}");
+        assert!(
+            log.trim_end()
+                .ends_with("services run-now research --by clio"),
+            "{log}"
+        );
+        let root = super::super::services::root(&d);
+        assert!(clio_toolhost::services::runs(&root, "research").is_empty());
     }
 
     /// Appends `lines` to the session's request file, as forged or old lines would be.

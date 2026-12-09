@@ -295,9 +295,17 @@ pub trait Session: Send + Sync {
     /// (`Some(suspect)`), so they mark this session the same way, and are not given when the
     /// mark cannot be made. `ask` is Clio's request that goes with them.
     fn queue_findings(&self, _findings: &str, _marked: Option<bool>, _ask: &'static str) {}
+    /// Notices of what Clio did by herself (`round::for_model`), shown in this chat now: they go
+    /// with the person's next message, once, judged, as those shown when it opened.
+    fn add_news(&self, _news: String) {}
+    /// Text of this session for the record, read by its judge strictly (`jev::judged_strictly`):
+    /// what may be kept, or why not (a flag, a judge or a host that did not answer).
+    fn judged(&self, _text: &str) -> Result<String, String> {
+        Err("this session has no judge".into())
+    }
     /// Skills (S-68), after a turn: the drafts `skill_write` stored since the last call (each
     /// once: id and name), and what the person is told of the skills' reports (one turned off).
-    fn skill_news(&self) -> (Vec<(String, String)>, Vec<String>) {
+    fn skill_news(&self) -> (Vec<(String, String, bool)>, Vec<String>) {
         (Vec::new(), Vec::new())
     }
     /// What the model asked of what it created, free (S-69), after a turn or when the chat opens:
@@ -421,6 +429,9 @@ pub struct Reviewed {
     pub usage: clio_brain::pi::rpc::Usage,
     /// A skill draft's review: what came of it.
     pub skill: Option<SkillOutcome>,
+    /// No reviewer ran: an agent service's draft, tried before it is kept (S-78). Only `skill`
+    /// says anything.
+    pub unreviewed: bool,
 }
 
 pub trait SessionSource: Send + Sync {

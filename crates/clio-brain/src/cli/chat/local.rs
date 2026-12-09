@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex};
 use clio_core::SystemClock;
 use clio_toolhost::grant;
 use clio_toolhost::pending::Pending;
+use clio_toolhost::services::AgentLimits;
+use clio_toolhost::subagent::Child;
 use clio_vault::SecretValue;
 
 use clio_brain::agent::AgentConfig;
@@ -40,8 +42,9 @@ use clio_brain::pi::preprompt::{
 };
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
-    CHAT_GUARD_TOOLS, GUARD_TOOLS, HOST_GUARD_TOOLS, HostOpts, McpOpts, SUBAGENTS_ENV, Toolhost,
-    ToolhostOpts, ensure_guard, guard_env, round_guard_env,
+    AGENT_SERVICE_GUARD_TOOLS, CHAT_GUARD_TOOLS, GUARD_TOOLS, HOST_GUARD_TOOLS, HostOpts, McpOpts,
+    SUBAGENTS_ENV, Toolhost, ToolhostOpts, agent_service_guard_env, ensure_guard, guard_env,
+    round_guard_env,
 };
 use clio_brain::pi::sessions::{SessionInfo, list_sessions};
 use clio_gateway::Source;
@@ -72,8 +75,20 @@ pub struct LocalSource {
     presentation: bool,
     /// `--host` or `--copy`, over the configuration, for a new session.
     mode: Option<Mode>,
-    /// A round (`round.rs`): its own prompt, caps, model and Pi folders.
+    /// A round (`round.rs`): its own prompt, caps, model and Pi folders. An agent service's run
+    /// is one too, with `agent` set.
     round: bool,
+    /// An agent service's run (`agent_service.rs`).
+    agent: Option<AgentRun>,
+}
+
+/// What an agent service's run is opened with: its name, the scope file its tool host is held
+/// to (`--scope`), its caps and its model (`None`: the configured one).
+pub struct AgentRun {
+    pub name: String,
+    pub scope: PathBuf,
+    pub limits: AgentLimits,
+    pub model: Option<String>,
 }
 
 impl LocalSource {
@@ -83,6 +98,7 @@ impl LocalSource {
             presentation: true,
             mode: None,
             round: false,
+            agent: None,
         }
     }
 
@@ -94,6 +110,38 @@ impl LocalSource {
         self.mode = Some(Mode::Host);
         self.round = true;
         self
+    }
+
+    /// An agent service's run: a round's session (nobody there, its own run folder and Pi
+    /// folders), with the service's prompt `clio-agent-service@1`, a writer's tool host held to
+    /// its scope, its MCP tools, its caps and model.
+    #[must_use]
+    pub fn agent_service(self, run: AgentRun) -> Self {
+        let mut s = self.round();
+        s.agent = Some(run);
+        s
+    }
+
+    /// What sets a session's tool host apart by its kind, over `o` (all it may be given): a
+    /// chat's, a `clio run`'s, a round's or an agent service's.
+    fn kind_opts<'a>(&'a self, mut o: ToolhostOpts<'a>, host: bool) -> ToolhostOpts<'a> {
+        let agent = self.agent.as_ref();
+        o.review = false;
+        // An agent service is no round's reader: its scope holds it (`--scope` refuses
+        // `--unattended`).
+        o.unattended = self.round && agent.is_none();
+        // Only with a person there to answer (not `clio run`, a round or an agent service).
+        o.secrets = o.secrets.filter(|_| self.presentation);
+        // MCP servers (S-70): a host-mode chat, with a person to approve and confirm; an agent
+        // service's run, held to its `web`.
+        o.mcp = o
+            .mcp
+            .filter(|_| host && (self.presentation || agent.is_some()));
+        o.child = agent.map(|_| Child::Write);
+        o.scope = agent.map(|a| a.scope.as_path());
+        // A conversation's model hands tasks to subagents (S-73).
+        o.subagents = self.presentation && !self.round;
+        o
     }
 
     #[must_use]
@@ -201,10 +249,16 @@ impl SessionSource for LocalSource {
     fn open(&self, target: &Target) -> Result<Opened, String> {
         let d = &*self.dirs;
         let mut cfg = Config::load(d)?;
-        if self.round
-            && let Some(m) = cfg.round.model.clone()
-        {
+        let model = match &self.agent {
+            Some(a) => a.model.clone(),
+            None => cfg.round.model.clone().filter(|_| self.round),
+        };
+        if let Some(m) = model {
             cfg.model.model = m;
+        }
+        // No memories in front of an agent service's message either.
+        if self.agent.is_some() {
+            cfg.jev.memory = false;
         }
         let paths = crate::cli::pi::paths(d);
         let node = install::find_node(&crate::cli::pi::node_path(d)).map_err(text)?;
@@ -220,10 +274,10 @@ impl SessionSource for LocalSource {
                 clean_old_runs(d);
                 let id = runs::prepare_host(
                     d,
-                    if self.round {
-                        crate::cli::round::INSTRUCTION
-                    } else {
-                        "Pi session"
+                    &match &self.agent {
+                        Some(a) => crate::cli::agent_service::instruction_of(&a.name),
+                        None if self.round => crate::cli::round::INSTRUCTION.to_owned(),
+                        None => "Pi session".to_owned(),
                     },
                 )?;
                 (id.clone(), SessionTarget::New { id: Some(id) }, true)
@@ -335,40 +389,33 @@ impl SessionSource for LocalSource {
             &run_dir,
             &work,
             &key,
-            ToolhostOpts {
-                memory,
-                // Jev, if the person turned it on (the service that handles the model's proposals
-                // asks it what to do with each; the key stays in the vault), and the project.
-                extra_env: &service_env,
-                host: host.then(|| HostOpts {
-                    home: &d.home,
-                    state: &state,
-                    control: &control,
-                    rules: rules.as_deref(),
-                    run: &id,
-                    ssh: ssh.as_deref(),
-                }),
-                // Only with a person there to answer (not `clio run`).
-                secrets: self.presentation.then_some((
-                    state.as_path(),
-                    id.as_str(),
-                    person.as_path(),
-                )),
-                review: false,
-                unattended: self.round,
-                skills: skills.as_deref(),
-                show: None,
-                // MCP servers (S-70): a host-mode chat, with a person to approve and confirm.
-                mcp: (host && self.presentation).then(|| McpOpts {
-                    config: &d.config,
-                    data: &d.data,
-                    runtime: runtime_dir,
-                    node: &node.path,
-                }),
-                child: None,
-                // A conversation's model hands tasks to subagents (S-73).
-                subagents: self.presentation && !self.round,
-            },
+            self.kind_opts(
+                ToolhostOpts {
+                    memory,
+                    // Jev, if the person turned it on (the service that handles the model's
+                    // proposals asks it what to do with each; the key stays in the vault), and
+                    // the project.
+                    extra_env: &service_env,
+                    host: host.then(|| HostOpts {
+                        home: &d.home,
+                        state: &state,
+                        control: &control,
+                        rules: rules.as_deref(),
+                        run: &id,
+                        ssh: ssh.as_deref(),
+                    }),
+                    secrets: Some((state.as_path(), id.as_str(), person.as_path())),
+                    skills: skills.as_deref(),
+                    mcp: Some(McpOpts {
+                        config: &d.config,
+                        data: &d.data,
+                        runtime: runtime_dir,
+                        node: &node.path,
+                    }),
+                    ..ToolhostOpts::default()
+                },
+                host,
+            ),
         )?;
         // Clio's identity ships with her: written once, on a memory that has none, and a text of
         // the first set renewed, before Pi starts, so the first session's prompt holds it. A
@@ -387,17 +434,23 @@ impl SessionSource for LocalSource {
         // 3. Pi
         let launch = Launch {
             guard: Some(ensure_guard(&install)?),
-            guard_tools: GUARD_TOOLS
-                .iter()
-                .chain(HOST_GUARD_TOOLS.iter().filter(|_| host))
-                .chain(
-                    CHAT_GUARD_TOOLS
-                        .iter()
-                        .filter(|_| self.presentation && !self.round),
-                )
-                .map(|t| (*t).to_owned())
-                .collect(),
-            extra_env: if self.round {
+            guard_tools: if self.agent.is_some() {
+                AGENT_SERVICE_GUARD_TOOLS.map(String::from).to_vec()
+            } else {
+                GUARD_TOOLS
+                    .iter()
+                    .chain(HOST_GUARD_TOOLS.iter().filter(|_| host))
+                    .chain(
+                        CHAT_GUARD_TOOLS
+                            .iter()
+                            .filter(|_| self.presentation && !self.round),
+                    )
+                    .map(|t| (*t).to_owned())
+                    .collect()
+            },
+            extra_env: if self.agent.is_some() {
+                agent_service_guard_env(&paths, &toolhost)?
+            } else if self.round {
                 round_guard_env(&paths, &toolhost)?
             } else {
                 let clean: Vec<String> = blocks.iter().map(|(_, c)| c.clone()).collect();
@@ -478,9 +531,16 @@ impl SessionSource for LocalSource {
             notes.extend(crate::cli::services::take_notices(d));
             // An MCP server turned off because its installed files changed (S-70).
             notes.extend(crate::cli::mcp_servers::take_notices(d));
-            // What the rounds found: shown once, and given with the person's next message.
-            round_news = crate::cli::round::take_notices(d);
-            notes.extend(round_news.iter().cloned());
+            // What the rounds and the agent services found: shown once, and given with the
+            // person's next message.
+            let rounds = crate::cli::round::take_notices(d);
+            let agents = crate::cli::agent_service::take_notices(d);
+            notes.extend(rounds.iter().chain(&agents).cloned());
+            round_news = [(rounds, "round"), (agents, "agent service")]
+                .into_iter()
+                .filter(|(l, _)| !l.is_empty())
+                .map(|(l, label)| crate::cli::round::for_model(&l, label))
+                .collect();
         }
         let session_file =
             session_file.or_else(|| pi.state.session_file.clone().map(PathBuf::from));
@@ -498,7 +558,9 @@ impl SessionSource for LocalSource {
             session_file,
             lock: Mutex::new(Some(lock)),
             down: Mutex::new(false),
-            budget: if self.round {
+            budget: if let Some(a) = &self.agent {
+                crate::cli::agent_service::budget(&cfg, &a.limits)
+            } else if self.round {
                 crate::cli::round::budget(&cfg)
             } else if host {
                 host_budget(task_budget(&cfg.limits))
@@ -509,7 +571,7 @@ impl SessionSource for LocalSource {
             // kept between sessions.
             day: Arc::new(Mutex::new(if host {
                 DayBudget::kept(
-                    &state.join("day.json"),
+                    &d.day_file(),
                     cfg.limits.day_cost_micro_usd,
                     cfg.limits.day_steps,
                 )
@@ -692,7 +754,8 @@ struct ChatSession {
     skill_notes: Mutex<std::collections::HashMap<String, i64>>,
     /// The drafts this opening of the session handed out for review.
     skill_handed: Mutex<HashSet<String>>,
-    /// The rounds' notices shown when this chat opened: they go with the person's next message.
+    /// The rounds' and agent services' notices shown when this chat opened, wrapped for the
+    /// model (`round::for_model`): they go with the person's next message.
     round_news: Mutex<Vec<String>>,
     /// A round's session (`LocalSource::round`).
     round: bool,
@@ -866,6 +929,8 @@ impl HostSide {
                 // The person's own (`/mcp add` and the key it asks for): their box in any chat.
                 && (p.run == crate::cli::mcp_servers::PERSON
                     || crate::cli::round::is_round(&self.dirs, &p.run)
+                    // An agent service's keep box, set aside by its trial (S-78): in any chat.
+                    || crate::cli::agent_service::is_keep(p)
                     // Once the look that sets them aside ended: all in one box (S-74).
                     || (p.run == crate::cli::skills::SHARED_RUN
                         && !crate::cli::skills::looking(&self.dirs))))
@@ -1353,13 +1418,22 @@ fn done_marker(th: &Path, id: &str) -> PathBuf {
 
 /// Drafts of `session` taken for review whose outcome was never decided (a quit, `/new` or a
 /// crash during their review): reviewed again, in the session that wrote them.
-fn unfinished(th: &Path, session: &str) -> Vec<(String, String)> {
+fn unfinished(th: &Path, session: &str) -> Vec<(String, String, bool)> {
     clio_toolhost::skills::drafts_in(&clio_toolhost::skills::taken_dir(th))
         .into_iter()
         .filter(|d| d.session == session && valid_draft_id(&d.id))
         .filter(|d| !done_marker(th, &d.id).exists())
-        .map(|d| (d.id, d.name))
+        .map(news_of)
         .collect()
+}
+
+/// A draft as the chat hears of it: id, name, and whether it is an agent service's (S-78: no
+/// review; its trial is the check).
+fn news_of(d: clio_toolhost::skills::Draft) -> (String, String, bool) {
+    let agent = clio_toolhost::services::is_service_draft(&d.id)
+        && serde_json::from_str::<clio_toolhost::services::Manifest>(&d.skill_md)
+            .is_ok_and(|m| clio_toolhost::services::is_agent(&m));
+    (d.id, d.name, agent)
 }
 
 /// Failed reviews of a skill's drafts, in a row, after which the draft is dropped.
@@ -1590,6 +1664,48 @@ impl ChatSession {
             ask: Box::new(crate::cli::tui::ask::BlockAsk::new(&p, suspect)),
             id: p.id,
             by,
+        })
+    }
+
+    /// An agent service's draft (S-78), with no reviewer: set aside for the person's first yes,
+    /// which tries it; when only its schedule, limits or model changed (`unchanged`), that yes
+    /// keeps it. Neither a window nor bypass answers it.
+    fn after_agent_draft(
+        &self,
+        h: &HostSide,
+        d: &clio_toolhost::skills::Draft,
+        m: &clio_toolhost::services::Manifest,
+    ) -> Result<super::SkillOutcome, String> {
+        let (_, suspect) = marks(d, self.mark_file(), None);
+        let mut args = json!({
+            "name": d.name,
+            "description": d.description,
+            "skill_md": d.skill_md,
+            "files": d.files,
+            "sha256": d.sha256,
+            "draft": d.id,
+            "update": d.update,
+            "verdict": "trial",
+        });
+        if crate::cli::agent_service::unchanged(&crate::cli::services::root(&self.dirs), m) {
+            args["trial"] = "unchanged".into();
+        }
+        let p = clio_toolhost::pending::set_aside_service(
+            &pending::state(&self.dirs),
+            &self.id,
+            &self.pi.session_id,
+            args,
+            crate::cli::agent_service::TRIAL_REASON,
+        )?;
+        locked(&h.asked).insert(p.id.clone());
+        locked(&h.notes).push(format!(
+            "your agent service «{}» waits for the person ({}): their yes tries it once, then they decide whether to keep it; do not write it again meanwhile.",
+            d.name, p.id
+        ));
+        Ok(super::SkillOutcome::Waits {
+            ask: Box::new(crate::cli::tui::ask::BlockAsk::new(&p, suspect)),
+            id: p.id,
+            by: None,
         })
     }
 }
@@ -1856,19 +1972,19 @@ impl Session for ChatSession {
             )),
             None => None,
         };
-        // The rounds' notices this chat showed when it opened go with the person's next message,
-        // once, as outside text: the session is marked first and the judge reads them; not given
-        // when the mark cannot be made.
+        // The rounds' and agent services' notices this chat showed when it opened go with the
+        // person's next message, once, as outside text: the session is marked first and the judge
+        // reads them; not given when the mark cannot be made, withheld when the host does not
+        // answer.
         let round = Some(text)
             .filter(|t| !t.is_empty())
             .map(|_| std::mem::take(&mut *locked(&self.round_news)))
             .filter(|r| !r.is_empty())
             .and_then(|r| {
-                let data = crate::cli::round::for_model(&r);
+                let data = r.join("\n\n");
                 let (socket, sid) = (&self.toolhost.socket, &self.pi.session_id);
-                jev::taint_session(socket, sid, false).then(|| {
-                    jev::judged_for_model(socket, sid, &data, "round").map_or(data, |(s, _)| s)
-                })
+                jev::taint_session(socket, sid, false)
+                    .then(|| jev::judged_or_withheld(socket, sid, &data, "notices"))
             });
         // Only what the person typed counts toward the closing summary.
         if !text.is_empty() {
@@ -2121,6 +2237,14 @@ impl Session for ChatSession {
         *locked(&self.findings) = Some((findings.to_owned(), marked, ask));
     }
 
+    fn add_news(&self, news: String) {
+        locked(&self.round_news).push(news);
+    }
+
+    fn judged(&self, text: &str) -> Result<String, String> {
+        jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, text)
+    }
+
     fn manage_news(&self) -> (Vec<String>, Vec<crate::cli::manage::Request>) {
         let Some(h) = &self.host else {
             return (vec![], vec![]);
@@ -2147,7 +2271,7 @@ impl Session for ChatSession {
         h.acted(model, chat)
     }
 
-    fn skill_news(&self) -> (Vec<(String, String)>, Vec<String>) {
+    fn skill_news(&self) -> (Vec<(String, String, bool)>, Vec<String>) {
         let th = self.run_dir.join("toolhost");
         let Some(root) = &self.skills else {
             return (vec![], vec![]);
@@ -2157,9 +2281,9 @@ impl Session for ChatSession {
         let taken = clio_toolhost::skills::taken_dir(&th);
         let mut handed = locked(&self.skill_handed);
         // Taken before and never answered: once per opening of the session.
-        let mut out: Vec<(String, String)> = unfinished(&th, &self.pi.session_id)
+        let mut out: Vec<(String, String, bool)> = unfinished(&th, &self.pi.session_id)
             .into_iter()
-            .filter(|(id, _)| handed.insert(id.clone()))
+            .filter(|(id, ..)| handed.insert(id.clone()))
             .collect();
         for d in clio_toolhost::skills::drafts(&th) {
             if d.session != self.pi.session_id || !valid_draft_id(&d.id) {
@@ -2171,7 +2295,7 @@ impl Session for ChatSession {
                 && std::fs::rename(&from, taken.join(format!("{}.json", d.id))).is_ok()
             {
                 handed.insert(d.id.clone());
-                out.push((d.id, d.name));
+                out.push(news_of(d));
             }
         }
         (out, notes)
@@ -2210,13 +2334,36 @@ impl Session for ChatSession {
         }
         // A service's draft (its id says so) must be a service's, a skill's a skill's.
         let stored = if clio_toolhost::services::is_service_draft(&d.id) {
-            clio_toolhost::services::check_stored(&d.name, &d.skill_md, &d.files).map(drop)
+            clio_toolhost::services::check_stored(&d.name, &d.skill_md, &d.files).map(Some)
         } else {
-            clio_toolhost::skills::check_stored(&d.name, &d.skill_md, &d.files)
+            clio_toolhost::skills::check_stored(&d.name, &d.skill_md, &d.files).map(|()| None)
         };
-        if let Err(e) = stored {
+        let stored = match stored {
+            Ok(m) => m,
+            Err(e) => {
+                done()?;
+                return Err(e);
+            }
+        };
+        // An agent service has no code to review: its trial is the check (S-78).
+        if let Some(m) = stored.filter(clio_toolhost::services::is_agent) {
+            let outcome = self.after_agent_draft(h, &d, &m);
             done()?;
-            return Err(e);
+            return Ok(super::Reviewed {
+                answer: clio_brain::pi::review::Answer::could_not_check(
+                    "no review: an agent service is tried before it is kept",
+                    None,
+                ),
+                model: String::new(),
+                fallback: None,
+                secs: 0,
+                commands: 0,
+                marked: None,
+                full: None,
+                usage: clio_brain::pi::rpc::Usage::default(),
+                skill: Some(outcome?),
+                unreviewed: true,
+            });
         }
         // The reviewer is marked like the session was when the draft was written, or is now.
         let (m, suspect) = marks(&d, self.mark_file(), None);
@@ -2753,10 +2900,7 @@ impl ChatSession {
                             }
                         })
                     })
-                    .or_else(|| {
-                        clio_toolhost::pending::service_of(p)
-                            .map(|s| format!("the service «{}» is not registered", s.0))
-                    })
+                    .or_else(|| pending::service_no(p))
                     .or_else(|| {
                         clio_toolhost::pending::mcp_of(p)
                             .map(|s| format!("the MCP server «{}» is not installed", s.0))
@@ -3159,6 +3303,58 @@ pub(crate) mod tests {
         assert!(LocalSource::new(d).round().round);
     }
 
+    // S-78: an agent service's tool host is a writer held to its scope (`--child write --scope`),
+    // with its MCP tools and the memory port (its judge's way in; the guard registers no memory
+    // tool), no secrets or subagents; never `--review` or `--unattended`
+    // (the tool host refuses `--scope` with either). A round's stays `--unattended`.
+    #[test]
+    fn an_agent_services_tool_host_is_a_scoped_writer_never_unattended_nor_a_review() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let scope = t.path().join("scope.json");
+        let p = Path::new("/x");
+        let models = [p.to_path_buf()];
+        let all = ToolhostOpts {
+            memory: Some((p, &models[..])),
+            secrets: Some((p, "run", p)),
+            mcp: Some(McpOpts {
+                config: p,
+                data: p,
+                runtime: p,
+                node: p,
+            }),
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, true))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let src = LocalSource::new(d.clone()).agent_service(AgentRun {
+            name: "research".into(),
+            scope: scope.clone(),
+            limits: clio_toolhost::services::AGENT_DEFAULT_LIMITS,
+            model: None,
+        });
+        let a = args(&src);
+        let has = |pair: [&str; 2]| a.windows(2).any(|w| w == pair);
+        assert!(has(["--child", "write"]), "{a:?}");
+        assert!(has(["--scope", &scope.to_string_lossy()]), "{a:?}");
+        assert!(a.iter().any(|x| x == "--mcp-config"), "{a:?}");
+        assert!(a.iter().any(|x| x == "--memory-data"), "{a:?}");
+        for no in ["--review", "--unattended", "--subagents", "--secret-state"] {
+            assert!(!a.iter().any(|x| x == no), "{no} in {a:?}");
+        }
+        assert!(!src.presentation && src.mode == Some(Mode::Host));
+        let r = args(&LocalSource::new(d).round());
+        assert!(r.iter().any(|x| x == "--unattended"), "{r:?}");
+        assert!(
+            !r.iter()
+                .any(|x| x == "--scope" || x == "--child" || x == "--mcp-config")
+        );
+    }
+
     // S-74: only a person's chat looks at the shared folder (beside it, once it is open) and gets
     // its box: a `clio run` and a round never look (`tests/pi_chat.rs` checks it end to end), its
     // items are asked in a person's chat and nowhere else, never while a look runs, and bypass
@@ -3224,6 +3420,28 @@ pub(crate) mod tests {
         // A `clio run`'s side does not ask it.
         h.rounds = false;
         assert!(!h.mine(&p, "s1"));
+    }
+
+    // S-78: an agent service's keep box is asked in any person's chat, whichever started its
+    // trial; its first box only in its own; never in a `clio run`.
+    #[test]
+    fn an_agent_keep_box_is_asked_in_any_persons_chat() {
+        use crate::cli::agent_service::tests::{agent_in, agent_item};
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        let d = h.dirs.clone();
+        h.run = "r2".into();
+        let m = agent_in(&d);
+        let first = agent_item(&d, &m, json!({}));
+        let keep = agent_item(
+            &d,
+            &m,
+            json!({"trial": "20261206-100000-ab12", "verdict": "tried", "draft": "k"}),
+        );
+        assert!(!h.mine(&first, "s9"));
+        assert!(h.mine(&keep, "s9"));
+        h.rounds = false;
+        assert!(!h.mine(&keep, "s9"));
     }
 
     /// A conversation's host side on its own folders (run `r1`), the judge on.
@@ -4731,7 +4949,10 @@ pub(crate) mod tests {
             .unwrap();
         }
         std::fs::write(done_marker(&th, "a2"), "").unwrap();
-        assert_eq!(unfinished(&th, "s"), vec![("a1".into(), "open".into())]);
+        assert_eq!(
+            unfinished(&th, "s"),
+            vec![("a1".into(), "open".into(), false)]
+        );
         assert!(unfinished(&t.path().join("none"), "s").is_empty());
     }
 

@@ -1365,7 +1365,41 @@ impl Ctx {
                 let mut opened = !yes;
                 let mut last = None;
                 for (i, id) in ids.iter().enumerate() {
+                    // An agent service's first box (S-78): a yes starts its trial, watched here.
+                    let trial = super::pending::waiting(d)
+                        .into_iter()
+                        .find(|p| {
+                            p.id == *id
+                                && clio_toolhost::pending::is_agent(p)
+                                && clio_toolhost::pending::trial_of(p).is_none()
+                        })
+                        .map(|p| p.session);
                     let r = session.answer(id, yes);
+                    if let Some(sid) = trial.filter(|_| yes && r.is_ok()) {
+                        let (tx, s, slot, dirs) =
+                            (tx.clone(), session.clone(), slot.clone(), d.clone());
+                        super::agent_service::watch_trial(d.clone(), id.clone(), move |name, notes| {
+                            // Still the open chat: it shows the result, and its model gets the
+                            // trial's notice with the next message, judged; no other chat
+                            // shows it again. Else the next chat to open does.
+                            let open = slot
+                                .lock()
+                                .ok()
+                                .and_then(|g| g.session.clone())
+                                .is_some_and(|c| Arc::ptr_eq(&c, &s));
+                            if !open {
+                                return;
+                            }
+                            let news = super::agent_service::take_trial_notices(&dirs, name);
+                            if !news.is_empty() {
+                                s.add_news(super::round::for_model(&news, "agent service"));
+                            }
+                            let _ = tx.send(Input::Bg(Bg::Trial {
+                                session: sid,
+                                notes,
+                            }));
+                        });
+                    }
                     if !opened && r.is_ok() {
                         opened = true;
                         if let Some(w) =
@@ -1886,6 +1920,10 @@ impl Ctx {
                 move |d, _| super::services::chat_command(d, &args),
                 |r| Bg::Modal(r.and_then(|x| x)),
             ),
+            Cmd::AgentUsage => self.spawn(
+                |d, _| super::agent_service::usage_line(d),
+                |r| Bg::AgentUsage(r.ok().flatten()),
+            ),
             Cmd::Round => self.spawn(move |d, _| super::round::chat_command(d), Bg::Modal),
             // The person's own `/mcp add <catalog name>` in an open chat is their yes (S-70): a
             // remote server's sign-in opens at once, as after the approvals' check (a key's box
@@ -2094,6 +2132,7 @@ impl Ctx {
                             .filter(|p| {
                                 p.session != session
                                     && !super::round::is_round(d, &p.run)
+                                    && !super::agent_service::is_keep(p)
                                     && p.run != super::skills::SHARED_RUN
                             })
                             .count();

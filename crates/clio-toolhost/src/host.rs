@@ -304,6 +304,22 @@ fn sha256(b: &[u8]) -> String {
         .collect()
 }
 
+/// Every dot-named entry in scope `s`'s folders, each hidden whole from its commands. A folder
+/// too large to look through (past the write folders' limits) is no command's: none runs.
+fn scope_dots(s: &crate::scope::Scope) -> Result<Vec<PathBuf>, String> {
+    let mut dots = Vec::new();
+    for f in s.reads.iter().chain(&s.writes).filter(|f| f.is_dir()) {
+        dots.extend(crate::services::dot_names(f).map_err(|why| {
+            format!(
+                "{}: no command runs while {} may hold a name that starts with a dot not hidden from it ({why}); the file tools still read and write its notes",
+                crate::scope::OUTSIDE,
+                f.display()
+            )
+        })?);
+    }
+    Ok(dots)
+}
+
 /// Where `p` really lands: canonical, or for a path that does not exist yet, its longest existing
 /// ancestor made canonical plus the rest. So neither a link nor `..` hides it. `None`: a dangling
 /// link or a `..` past what exists.
@@ -876,17 +892,37 @@ impl ToolHost {
             } else {
                 String::new()
             };
+            // An agent service's (S-78), in a service's jail: the home and the other roots
+            // hidden but its scope's folders, shown read-only (it writes with the file tools
+            // alone) with every dot-name in them hidden too (its file tools read none), not even
+            // the agents' settings shown, from its first write folder, and no network.
+            let (hidden, shows, cwd) = match &self.scope {
+                Some(s) => (
+                    std::iter::once(h.cfg.home.clone())
+                        .chain(crate::services::HIDDEN_ROOTS.iter().map(PathBuf::from))
+                        .chain(scope_dots(s)?)
+                        .collect(),
+                    s.reads.iter().chain(&s.writes).cloned().collect(),
+                    s.writes
+                        .iter()
+                        .find(|w| w.is_dir())
+                        .cloned()
+                        .unwrap_or_else(|| PathBuf::from("/tmp")),
+                ),
+                None => (vec![], walls.read_only, h.cfg.home.clone()),
+            };
             let job = HostJob {
                 command: format!("{}{command}", walls.prefix),
-                cwd: h.cfg.home.clone(),
+                cwd,
                 home: h.cfg.home.clone(),
-                network: args.get("network").and_then(Value::as_bool) == Some(true),
+                network: self.scope.is_none()
+                    && args.get("network").and_then(Value::as_bool) == Some(true),
                 timeout: secs.map(Duration::from_secs),
                 max_output: Limits::default().max_output,
-                masks: [h.cfg.control.clone(), walls.hidden].concat(),
-                read_only: self.review || self.unattended,
+                masks: [h.cfg.control.clone(), walls.hidden, hidden].concat(),
+                read_only: self.review || self.unattended || self.scope.is_some(),
                 sockets: self.unattended,
-                shows: [self.windows(), walls.read_only].concat(),
+                shows: [self.windows(), shows].concat(),
                 login: walls.login,
                 env: walls.env,
                 binds: walls.binds,
@@ -971,6 +1007,10 @@ impl ToolHost {
                 .map(|c| Value::from(c.to_string_lossy().into_owned()))
                 .collect();
             args.insert("skip".into(), Value::Array(skip));
+            // An agent service's names no dot-name, as its file tools read none (S-78).
+            if self.scope.is_some() {
+                args.insert("no_dots".into(), Value::Bool(true));
+            }
         }
         let action = Action {
             id: action_id,

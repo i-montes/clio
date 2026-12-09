@@ -157,6 +157,11 @@ fn ready(d: &Dirs, cfg: &Config) -> Res<()> {
     if !cfg.jev.enabled {
         return Err("the judge is off (jev.enabled): a round reads outside content with nobody watching, so it runs only with the judge on".into());
     }
+    key_ready(d, cfg)
+}
+
+/// The vault open and the model's key in it: what a session with nobody there needs to start.
+pub(crate) fn key_ready(d: &Dirs, cfg: &Config) -> Res<()> {
     super::vault::open_now(d)?;
     let c = clio_brain::connector::by_provider(&cfg.model.provider).ok_or("no connector")?;
     super::vault::model_key(d, c).map(drop)
@@ -235,7 +240,7 @@ fn start(systemd_run: Option<&Path>, max_seconds: u64, exe: &Path) -> Res<()> {
 // ---- what it is given ------------------------------------------------------------------------
 
 /// `HH:MM` local of `ms`.
-fn hhmm(ms: i64) -> String {
+pub(crate) fn hhmm(ms: i64) -> String {
     let t = (ms / 1000 + clio_toolhost::services::local_offset(ms)).rem_euclid(86_400);
     format!("{:02}:{:02}", t / 3600, t / 60 % 60)
 }
@@ -354,7 +359,7 @@ pub fn budget(cfg: &Config) -> Budget {
 
 /// A round's run, for `settle`: one whose Pi had to be ended past a cap was cut by that cap
 /// (worded with the round's own keys, not the chat's).
-fn ran_of(r: Result<RunSummary, PiError>) -> Result<RunSummary, String> {
+pub(crate) fn ran_of(r: Result<RunSummary, PiError>) -> Result<RunSummary, String> {
     match r {
         Err(PiError::Budget(stop)) => Ok(RunSummary {
             stopped: Some(stop),
@@ -414,10 +419,11 @@ pub fn take_notices(d: &Dirs) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// What the chat's model is given with the person's next message (inside the data markers).
-pub fn for_model(lines: &[String]) -> String {
+/// What the chat's model is given with the person's next message (inside the data markers):
+/// the notices of Clio's `label`s (`round`, `agent service`).
+pub fn for_model(lines: &[String], label: &str) -> String {
     format!(
-        "Notices from Clio's rounds (she looked by herself while the person was away); the person saw them when this chat opened:\n{}",
+        "Notices from Clio's {label}s (what she did by herself while the person was away); the person saw them when this chat opened:\n{}",
         lines.join("\n")
     )
 }
@@ -521,7 +527,7 @@ fn settle(
 
 /// The marks a round's tool host left in its run folder: flagged (`suspect`), and its judge did
 /// not answer (`unjudged`).
-fn marks(d: &Dirs, run: &str) -> (bool, bool) {
+pub(crate) fn marks(d: &Dirs, run: &str) -> (bool, bool) {
     let t =
         std::fs::read_to_string(d.runs.join(run).join("toolhost/tainted.json")).unwrap_or_default();
     (
@@ -533,7 +539,7 @@ fn marks(d: &Dirs, run: &str) -> (bool, bool) {
 /// A judge flag, or a judge that did not answer, ends the round at once: after each tool and
 /// message, the marks its tool host leaves in its run folder are looked at, and either cancels
 /// the run (`ended`).
-fn ender<'a>(
+pub(crate) fn ender<'a>(
     d: &'a Dirs,
     run: &'a str,
     ended: &'a AtomicBool,

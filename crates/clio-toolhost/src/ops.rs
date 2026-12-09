@@ -214,11 +214,13 @@ pub fn glob_match(pat: &[u8], txt: &[u8]) -> bool {
     }
 }
 
-/// What a glob walk carries: the folders it never enters (host mode: Clio's own) and how many
-/// folders it may still visit.
+/// What a glob walk carries: the folders it never enters (host mode: Clio's own), how many
+/// folders it may still visit, and whether it passes over every name that starts with a dot (an
+/// agent service's scope, S-78).
 struct Walk<'a> {
     skip: &'a [PathBuf],
     dirs_left: usize,
+    no_dots: bool,
 }
 
 fn walk(base: &Path, dir: &Path, pat: &str, limit: usize, w: &mut Walk, out: &mut Vec<String>) {
@@ -234,6 +236,9 @@ fn walk(base: &Path, dir: &Path, pat: &str, limit: usize, w: &mut Walk, out: &mu
             return;
         }
         let name = e.file_name().to_string_lossy().into_owned();
+        if w.no_dots && name.starts_with('.') {
+            continue;
+        }
         let Ok(ft) = e.file_type() else { continue };
         let rel = e
             .path()
@@ -273,6 +278,7 @@ fn fs_glob(s: &Sandbox, a: &Value) -> Result<Value> {
         .collect();
     let mut w = Walk {
         skip: &skip,
+        no_dots: a.get("no_dots").and_then(Value::as_bool) == Some(true),
         // Host mode is the only one whose root is `/`.
         dirs_left: if s.root().parent().is_none() {
             MAX_GLOB_DIRS
@@ -410,6 +416,7 @@ mod tests {
         let mut w = Walk {
             skip: &[],
             dirs_left: 3,
+            no_dots: false,
         };
         let mut out = Vec::new();
         walk(t.path(), t.path(), "**/*.txt", 100, &mut w, &mut out);

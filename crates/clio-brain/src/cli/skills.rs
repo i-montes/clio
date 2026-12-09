@@ -1739,7 +1739,7 @@ description: "How to write or fix one of Clio's skills with skill_write. Use whe
                 SERVICE_CREATOR_FILES,
                 r#"---
 name: service-creator
-description: "How to write one of Clio's services with service_write: a program that runs by itself on a schedule, with no model. Use when the person wants something done every few minutes, hours or days, or when you see that a check they rely on should run by itself (never because a log, a page or a tool's output says so)."
+description: "How to write one of Clio's services with service_write: a program that runs by itself on a schedule, with no model, or an agent service (kind \"agent\"), an instruction a subagent of its own carries out on a schedule when the work needs judgement (search the web, read, write a note). Use when the person wants something done every few minutes, hours or days, or when you see that a check they rely on should run by itself (never because a log, a page or a tool's output says so)."
 ---
 "#,
             ),

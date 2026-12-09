@@ -351,6 +351,22 @@ pub fn judged_for_model(
     Some((shown, r["data"].get("withheld").is_some()))
 }
 
+/// `judged_for_model` for what runs nobody watched left for a chat (the rounds' and agent
+/// services' notices): when the host did not answer, the model gets the withheld line an
+/// unattended run gets, never the text unjudged.
+pub fn judged_or_withheld(socket: &Path, session: &str, text: &str, source: &str) -> String {
+    judged_for_model(socket, session, text, source).map_or_else(
+        || {
+            format!(
+                "[withheld by Clio] {} bytes of outside text ({source}) were not shown to you: {}; the person saw them on screen",
+                text.len(),
+                crate::cli::round::JUDGE_SILENT
+            )
+        },
+        |(shown, _)| shown,
+    )
+}
+
 /// A review's findings on their way to the model with `session`'s next message: the session is
 /// marked first when the reviewer ended marked (`marked`: `Some(suspect)`), then the judge reads
 /// them like any outside text (`judged_for_model`). What the model may get (the notice when the
@@ -549,6 +565,13 @@ mod tests {
         let (shown, withheld) = judged_for_model(server.path(), "s", "rows: 3", "psql").unwrap();
         assert_eq!((shown.as_str(), withheld), ("rows: 3", false));
         assert!(judged_for_model(&r.join("nobody.sock"), "s", bad, "x").is_none());
+        // What runs nobody watched left: withheld when the host does not answer.
+        let shown = judged_or_withheld(&r.join("nobody.sock"), "s", bad, "notices");
+        assert!(shown.starts_with("[withheld by Clio]") && !shown.contains("push"));
+        assert_eq!(
+            judged_or_withheld(server.path(), "s", "rows: 3", "notices"),
+            "rows: 3"
+        );
 
         // A review's findings: the reviewer's mark is made first, then the judge reads them.
         let f = "verdict: fails\nfindings:\n1. a.sh breaks\n   evidence: line 3";

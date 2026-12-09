@@ -67,6 +67,18 @@ pub const HOST_GUARD_TOOLS: [&str; 11] = [
 pub const REVIEW_GUARD_TOOLS: [&str; 4] = ["read", "bash", "find", "ls"];
 /// A writing subagent's tools (`WRITER_TOOL_NAMES`, S-73).
 pub const WRITER_GUARD_TOOLS: [&str; 6] = ["read", "write", "edit", "bash", "find", "ls"];
+/// The run of a service that is an agent's instruction (`AGENT_SERVICE_TOOL_NAMES`): the writer's
+/// tools and the MCP pair.
+pub const AGENT_SERVICE_GUARD_TOOLS: [&str; 8] = [
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "find",
+    "ls",
+    "mcp_tools",
+    "mcp_call",
+];
 /// What a chat registers on top (`CHAT_TOOL_NAMES`, S-73): never a child, a review or a round.
 pub const CHAT_GUARD_TOOLS: [&str; 1] = ["subagent"];
 pub const PROMPT_NAME: &str = "clio-agent@31";
@@ -88,6 +100,10 @@ pub const REVIEW_PROMPT: &str = include_str!("../../../../prompts/system/clio-re
 /// The prompt of a round (Clio looking by herself, nobody there): the host-mode tools.
 pub const ROUND_PROMPT_NAME: &str = "clio-round@1";
 pub const ROUND_PROMPT: &str = include_str!("../../../../prompts/system/clio-round@1.md");
+/// The prompt of an agent service's run (nobody there, a scope): the host-mode tools it is given.
+pub const AGENT_SERVICE_PROMPT_NAME: &str = "clio-agent-service@1";
+pub const AGENT_SERVICE_PROMPT: &str =
+    include_str!("../../../../prompts/system/clio-agent-service@1.md");
 /// The guard travels inside the binary so an installed `clio` needs no repository; a checkout
 /// that already has `extensions/clio-guard` next to Pi's `node_modules` uses its own.
 pub const GUARD_FILES: [(&str, &str); 4] = [
@@ -224,14 +240,34 @@ pub fn round_guard_env(
     paths: &PiPaths,
     toolhost: &Toolhost,
 ) -> Result<Vec<(String, String)>, String> {
-    guard_env_with(
+    let mut env = guard_env_with(
         paths,
         toolhost,
         true,
         false,
         (ROUND_PROMPT_NAME, ROUND_PROMPT),
         &[],
-    )
+    )?;
+    env.push((UNWATCHED_ENV.into(), "1".into()));
+    Ok(env)
+}
+
+/// `guard_env` for an agent service's run: host mode, nobody to ask, its own prompt and
+/// `CLIO_GUARD_AGENT_SERVICE=1` (the tool list of `AGENT_SERVICE_GUARD_TOOLS`).
+pub fn agent_service_guard_env(
+    paths: &PiPaths,
+    toolhost: &Toolhost,
+) -> Result<Vec<(String, String)>, String> {
+    let mut env = guard_env_with(
+        paths,
+        toolhost,
+        true,
+        false,
+        (AGENT_SERVICE_PROMPT_NAME, AGENT_SERVICE_PROMPT),
+        &[],
+    )?;
+    env.push((AGENT_SERVICE_ENV.into(), "1".into()));
+    Ok(env)
 }
 
 fn guard_env_with(
@@ -322,6 +358,11 @@ pub fn child_guard_env(
 pub const REVIEW_ENV: &str = "CLIO_GUARD_REVIEW";
 /// Set in Pi's environment for a writing subagent (S-73).
 pub const WRITER_ENV: &str = "CLIO_GUARD_WRITER";
+/// Set in Pi's environment for an agent service's run.
+pub const AGENT_SERVICE_ENV: &str = "CLIO_GUARD_AGENT_SERVICE";
+/// Set in Pi's environment for a round: nobody watches it, so the guard waits for its tool
+/// host's slower judge (`UNWATCHED_JUDGE_TIMEOUT`), as an agent service's does.
+pub const UNWATCHED_ENV: &str = "CLIO_GUARD_UNWATCHED";
 /// Set in Pi's environment for a chat: it has `subagent` (S-73).
 pub const SUBAGENTS_ENV: &str = "CLIO_GUARD_SUBAGENTS";
 /// Set in Pi's environment for a host-mode session.
@@ -357,6 +398,9 @@ pub struct ToolhostOpts<'a> {
     pub child: Option<clio_toolhost::subagent::Child>,
     /// A chat: it holds the model's `subagent` calls (`clio toolhost --subagents`, S-73).
     pub subagents: bool,
+    /// An agent service's run (`clio toolhost --scope <file>`, with `--child write`): the scope
+    /// file its limits come from.
+    pub scope: Option<&'a Path>,
 }
 
 /// The `--mcp-*` options of `clio toolhost`: Clio's folders, and the Node Pi runs with.
@@ -398,6 +442,110 @@ pub struct Toolhost {
 
 static TOOLHOSTS: AtomicU32 = AtomicU32::new(0);
 
+/// The options of `clio toolhost` that `opts` asks for, besides its folders (`Toolhost::start`).
+pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
+    let &ToolhostOpts {
+        memory,
+        host,
+        secrets,
+        review,
+        unattended,
+        skills,
+        show,
+        mcp,
+        child,
+        subagents,
+        scope,
+        ..
+    } = opts;
+    let mut cmd = Flags(Vec::new());
+    if let Some((data, model)) = memory {
+        cmd.arg("--memory-data").arg(data);
+        for model in model {
+            cmd.arg("--memory-model").arg(model);
+        }
+    }
+    if let Some(h) = host {
+        cmd.arg("--host-home")
+            .arg(h.home)
+            .arg("--host-state")
+            .arg(h.state)
+            .arg("--host-run")
+            .arg(h.run);
+        for c in h.control {
+            cmd.arg("--host-control").arg(c);
+        }
+        if let Some(r) = h.rules {
+            cmd.arg("--host-rules").arg(r);
+        }
+        if let Some(s) = h.ssh {
+            cmd.arg("--host-ssh").arg(s);
+        }
+    }
+    if let Some((state, run, person)) = secrets {
+        cmd.arg("--secret-state")
+            .arg(state)
+            .arg("--secret-run")
+            .arg(run)
+            .arg("--vault-person")
+            .arg(person);
+    }
+    if review {
+        cmd.arg("--review");
+    }
+    if unattended {
+        cmd.arg("--unattended");
+    }
+    if let Some(s) = skills {
+        cmd.arg("--skills").arg(s);
+    }
+    if let Some(s) = show {
+        cmd.arg("--show").arg(s);
+    }
+    // A scope is a writer's: `clio toolhost --scope` takes only with `--child write`.
+    match child.or(scope.map(|_| clio_toolhost::subagent::Child::Write)) {
+        Some(clio_toolhost::subagent::Child::Read) => {
+            cmd.args(["--child", "read"]);
+        }
+        Some(clio_toolhost::subagent::Child::Write) => {
+            cmd.args(["--child", "write"]);
+        }
+        None => {}
+    }
+    if let Some(p) = scope {
+        cmd.arg("--scope").arg(p);
+    }
+    if subagents {
+        cmd.arg("--subagents");
+    }
+    if let Some(m) = mcp {
+        cmd.arg("--mcp-config")
+            .arg(m.config)
+            .arg("--mcp-data")
+            .arg(m.data)
+            .arg("--mcp-runtime")
+            .arg(m.runtime)
+            .arg("--mcp-node")
+            .arg(m.node);
+    }
+    cmd.0
+}
+
+/// `Command`'s `arg` and `args`, gathered in a list.
+struct Flags(Vec<std::ffi::OsString>);
+
+impl Flags {
+    fn arg(&mut self, a: impl AsRef<std::ffi::OsStr>) -> &mut Self {
+        self.0.push(a.as_ref().to_owned());
+        self
+    }
+
+    fn args<const N: usize>(&mut self, a: [&str; N]) -> &mut Self {
+        self.0.extend(a.map(std::ffi::OsString::from));
+        self
+    }
+}
+
 impl Toolhost {
     /// `exe` is a `clio` binary; `runtime` the folder for the 0700 socket folder (kept short:
     /// Unix sockets cannot be longer than about 100 bytes); `run_dir` holds `scratch/`,
@@ -413,18 +561,9 @@ impl Toolhost {
         key: &Secret,
         opts: ToolhostOpts<'_>,
     ) -> Result<Self, String> {
+        let flags = flags(&opts);
         let ToolhostOpts {
-            memory,
-            extra_env,
-            host,
-            secrets,
-            review,
-            unattended,
-            skills,
-            show,
-            mcp,
-            child,
-            subagents,
+            extra_env, host, ..
         } = opts;
         // Units a `clio` killed before it could stop them do not run forever as the person.
         // `CLIO_JAIL=off` has no commands: no launcher, and systemd is not asked either.
@@ -463,72 +602,7 @@ impl Toolhost {
         };
         let said_token = random_token()?;
         let mut cmd = clio_core::child::command(exe);
-        cmd.arg("toolhost");
-        if let Some((data, model)) = memory {
-            cmd.arg("--memory-data").arg(data);
-            for model in model {
-                cmd.arg("--memory-model").arg(model);
-            }
-        }
-        if let Some(h) = host {
-            cmd.arg("--host-home")
-                .arg(h.home)
-                .arg("--host-state")
-                .arg(h.state)
-                .arg("--host-run")
-                .arg(h.run);
-            for c in h.control {
-                cmd.arg("--host-control").arg(c);
-            }
-            if let Some(r) = h.rules {
-                cmd.arg("--host-rules").arg(r);
-            }
-            if let Some(s) = h.ssh {
-                cmd.arg("--host-ssh").arg(s);
-            }
-        }
-        if let Some((state, run, person)) = secrets {
-            cmd.arg("--secret-state")
-                .arg(state)
-                .arg("--secret-run")
-                .arg(run)
-                .arg("--vault-person")
-                .arg(person);
-        }
-        if review {
-            cmd.arg("--review");
-        }
-        if unattended {
-            cmd.arg("--unattended");
-        }
-        if let Some(s) = skills {
-            cmd.arg("--skills").arg(s);
-        }
-        if let Some(s) = show {
-            cmd.arg("--show").arg(s);
-        }
-        match child {
-            Some(clio_toolhost::subagent::Child::Read) => {
-                cmd.args(["--child", "read"]);
-            }
-            Some(clio_toolhost::subagent::Child::Write) => {
-                cmd.args(["--child", "write"]);
-            }
-            None => {}
-        }
-        if subagents {
-            cmd.arg("--subagents");
-        }
-        if let Some(m) = mcp {
-            cmd.arg("--mcp-config")
-                .arg(m.config)
-                .arg("--mcp-data")
-                .arg(m.data)
-                .arg("--mcp-runtime")
-                .arg(m.runtime)
-                .arg("--mcp-node")
-                .arg(m.node);
-        }
+        cmd.arg("toolhost").args(flags);
         let mut child = cmd
             .arg("--socket-dir")
             .arg(&sock_dir)
@@ -673,6 +747,10 @@ mod tests {
         assert_eq!(review.matches('"').count(), REVIEW_GUARD_TOOLS.len() * 2);
         for (list, want) in [
             ("export const WRITER_TOOL_NAMES", &WRITER_GUARD_TOOLS[..]),
+            (
+                "export const AGENT_SERVICE_TOOL_NAMES",
+                &AGENT_SERVICE_GUARD_TOOLS[..],
+            ),
             ("export const CHAT_TOOL_NAMES", &CHAT_GUARD_TOOLS[..]),
         ] {
             let line = index.lines().find(|l| l.contains(list)).unwrap();
@@ -681,6 +759,36 @@ mod tests {
             }
             assert_eq!(line.matches('"').count(), want.len() * 2);
         }
+    }
+
+    #[test]
+    fn agent_service_guard_env_names_its_prompt_and_mode() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = PiPaths::under_data(d.path());
+        let toolhost = Toolhost {
+            child: Mutex::new(None),
+            stdin: Mutex::new(None),
+            socket: d.path().join("s.sock"),
+            said_token: String::new(),
+            sock_dir: d.path().to_path_buf(),
+            host: true,
+        };
+        // A round's guard waits for its unwatched tool host's slower judge (S-71).
+        let round = round_guard_env(&paths, &toolhost).unwrap();
+        assert!(round.iter().any(|(n, v)| n == UNWATCHED_ENV && v == "1"));
+        let env = agent_service_guard_env(&paths, &toolhost).unwrap();
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get(AGENT_SERVICE_ENV), Some("1"));
+        assert_eq!(get(HOST_ENV), Some("1"));
+        assert_eq!(get(WRITER_ENV), None);
+        assert_eq!(get(PERSON_ENV), None);
+        assert_eq!(
+            get("CLIO_GUARD_PROMPT_VERSION"),
+            Some(AGENT_SERVICE_PROMPT_NAME)
+        );
+        let file = std::fs::read_to_string(get("CLIO_GUARD_PROMPT_FILE").unwrap()).unwrap();
+        assert!(file.starts_with(AGENT_SERVICE_PROMPT.lines().next().unwrap()));
+        assert!(AGENT_SERVICE_PROMPT.lines().count() < 60);
     }
 
     #[test]

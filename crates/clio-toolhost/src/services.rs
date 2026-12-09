@@ -46,13 +46,30 @@ const MAX_HOSTS: usize = 10;
 const MAX_SECRETS: usize = 8;
 const MAX_WRITES: usize = 10;
 /// A write path's tree is walked this deep and this far, at most; past it, it is refused.
-const TREE_DEPTH: usize = 4;
-const TREE_ENTRIES: usize = 2000;
+pub(crate) const TREE_DEPTH: usize = 4;
+pub(crate) const TREE_ENTRIES: usize = 2000;
 /// Names in a write path's tree that load code or settings by themselves, besides
 /// `PROTECTED_PATHS` and the home's own (`PROTECTED_HOME`): a direnv file, Node's packages
 /// (their `.bin`), a virtualenv.
 const TREE_LOADS: [&str; 3] = [".envrc", "node_modules", "pyvenv.cfg"];
 const MAX_REASON: usize = 300;
+/// An agent service's instruction, the least gap between its runs, how many `web` entries it
+/// may name, and its limits (a run past any of them is stopped).
+pub const MAX_INSTRUCTION: usize = 8192;
+pub const AGENT_MIN_EVERY_MS: i64 = 15 * 60_000;
+pub const MAX_WEB: usize = 20;
+pub const AGENT_DEFAULT_LIMITS: AgentLimits = AgentLimits {
+    steps: 100,
+    seconds: 1800,
+    cost_micro_usd: 1_000_000,
+    web_calls: 30,
+};
+pub const AGENT_MAX_LIMITS: AgentLimits = AgentLimits {
+    steps: 300,
+    seconds: 3600,
+    cost_micro_usd: 5_000_000,
+    web_calls: 200,
+};
 /// Runs kept per service, and the bytes kept of each one's output (its tail).
 pub const KEPT_RUNS: usize = 50;
 pub const TAIL_BYTES: usize = 4000;
@@ -102,6 +119,28 @@ pub struct Limits {
     pub seconds: u64,
 }
 
+/// What an agent service's run may spend: model steps, seconds, micro-dollars and web calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLimits {
+    pub steps: u32,
+    pub seconds: u64,
+    pub cost_micro_usd: u64,
+    pub web_calls: u32,
+}
+
+/// What makes a service an agent's: its run is this instruction, done by a subagent of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPart {
+    pub instruction: String,
+    /// The MCP tools it may call: `server.tool` or `server.*`.
+    pub web: Vec<String>,
+    pub limits: AgentLimits,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Schedule {
@@ -144,10 +183,14 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
     pub limits: Limits,
+    /// Set for an agent service (then `command` and `verify` are empty); left out of the text
+    /// otherwise, so a command service's manifest reads back and composes the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentPart>,
 }
 
 /// One run, as the person's `clio` records it (`<services>/runs/<name>.json`, the last 50).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub start_ms: i64,
     pub ms: u64,
@@ -169,6 +212,36 @@ pub struct Run {
     /// or `per-process` (no scope could be made: each process had them).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub limits: String,
+    /// An agent service's run: its report (capped, scrubbed and judged).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub report: String,
+    /// The files it wrote or changed, as its journal names them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// What its scope refused: `<tool> <what>: <why>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
+    /// Its run folder's id (`clio actions --run <id>`, `clio undo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+pub fn is_agent(m: &Manifest) -> bool {
+    m.agent.is_some()
+}
+
+/// `web` entry: `server.tool` or `server.*`, the server a skill-style name.
+pub fn web_entry_ok(e: &str) -> bool {
+    let Some((server, tool)) = e.split_once('.') else {
+        return false;
+    };
+    skills::valid_name(server)
+        && (tool == "*"
+            || (!tool.is_empty()
+                && tool.len() <= 64
+                && tool
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')))
 }
 
 /// A service draft's id starts with `s` (a skill's is hex digits only). The id decides how the
@@ -372,6 +445,14 @@ pub fn read_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<String>
 /// levels, `TREE_ENTRIES` entries at most, past that refused) holds no repository and nothing
 /// that loads code by itself. Checked at draft time, at approval and before each run.
 pub fn write_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<String> {
+    write_path_refused(p, home, control).or_else(|| {
+        tree_refused(Path::new(p), 0)
+            .map(|why| format!("{}: {why}; declare a narrower folder", one_line(p)))
+    })
+}
+
+/// `write_refused` but the walk of its tree: the rules on the path itself.
+fn write_path_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<String> {
     if let Some(why) = path_refused(p, home, control, &PROTECTED_HOME, false) {
         return Some(why);
     }
@@ -395,19 +476,74 @@ pub fn write_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<String
             one_line(p)
         ));
     }
-    tree_refused(path).map(|why| format!("{}: {why}; declare a narrower folder", one_line(p)))
+    None
+}
+
+/// `write_refused` for an agent service: it may also name a folder that does not exist yet, if
+/// its own name is a plain one and the one it goes in passes `write_refused`'s rules on the path
+/// (not the walk of its tree: only the new, empty folder is written, and is walked once there).
+pub fn agent_write_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<String> {
+    // A link, even a dangling one, counts as there: `write_refused` refuses it.
+    if fs::symlink_metadata(p).is_ok() {
+        return write_refused(p, home, control);
+    }
+    let (parent, name) = p.rsplit_once('/').unwrap_or(("", p));
+    let plain = !name.is_empty()
+        && p.len() <= 200
+        && !name.starts_with('.')
+        && !name.chars().any(skills::hidden)
+        && !crate::PROTECTED_PATHS.contains(&name)
+        && !TREE_LOADS.contains(&name);
+    if !plain {
+        return Some(format!("{}: a plain name for a new folder", one_line(p)));
+    }
+    write_path_refused(parent, home, control)
 }
 
 /// What in the tree under `top` makes it no service's to write: a repository or something that
-/// loads code by itself, or more than can be checked. Links are not followed.
-fn tree_refused(top: &Path) -> Option<String> {
+/// loads code by itself, or more than can be checked, with `adds` new entries counted as there
+/// already (what a write is about to make). Links are not followed.
+pub(crate) fn tree_refused(top: &Path, adds: usize) -> Option<String> {
     let loads = |n: &str| {
         crate::PROTECTED_PATHS.contains(&n)
             || TREE_LOADS.contains(&n)
             || PROTECTED_HOME.iter().any(|h| !h.contains('/') && *h == n)
     };
+    walk_tree(top, adds, |name, path| {
+        if loads(name) {
+            return Err(format!(
+                "it holds {} (a repository, or something that loads code by itself)",
+                path.display()
+            ));
+        }
+        Ok(true)
+    })
+}
+
+/// Every entry under `top` whose name starts with a dot, none looked into (each is hidden whole
+/// from an agent service's commands, S-78), within the tree's limits: `Err` when the folder holds
+/// more than can be checked, or cannot be read. Links are not followed.
+pub(crate) fn dot_names(top: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut dots = Vec::new();
+    let refused = walk_tree(top, 0, |name, path| {
+        let dot = name.starts_with('.');
+        if dot {
+            dots.push(path.to_path_buf());
+        }
+        Ok(!dot)
+    });
+    refused.map_or(Ok(dots), Err)
+}
+
+/// Walks the tree under `top`, `TREE_DEPTH` levels and `TREE_ENTRIES` entries at most (`seen`
+/// counted already), links not followed: `visit` gets each entry's name and path and says
+/// whether to go into it if it is a folder, or why the tree is refused.
+fn walk_tree(
+    top: &Path,
+    mut seen: usize,
+    mut visit: impl FnMut(&str, &Path) -> Result<bool, String>,
+) -> Option<String> {
     let mut todo = vec![(top.to_path_buf(), 0)];
-    let mut seen = 0;
     while let Some((dir, depth)) = todo.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             return Some(format!("{} cannot be read", dir.display()));
@@ -423,14 +559,12 @@ fn tree_refused(top: &Path) -> Option<String> {
                 ));
             }
             let name = e.file_name().to_string_lossy().into_owned();
-            if loads(&name) {
-                return Some(format!(
-                    "it holds {} (a repository, or something that loads code by itself)",
-                    e.path().display()
-                ));
-            }
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                todo.push((e.path(), depth + 1));
+            match visit(&name, &e.path()) {
+                Err(why) => return Some(why),
+                Ok(true) if e.file_type().is_ok_and(|t| t.is_dir()) => {
+                    todo.push((e.path(), depth + 1));
+                }
+                Ok(_) => {}
             }
         }
     }
@@ -550,6 +684,36 @@ pub fn check(m: &Manifest) -> Result<(), String> {
     {
         return Err("schedule.at: \"HH:MM\" local time, only with every \"1d\"".into());
     }
+    if let Some(a) = &m.agent {
+        check_agent(m, a)?;
+    } else {
+        check_command(m)?;
+    }
+    check_grants(
+        &m.network,
+        &m.secrets,
+        m.writes.len().max(m.reads.len()),
+        m.limits,
+        MAX_LIMITS,
+    )?;
+    let model = m.agent.as_ref().and_then(|a| a.model.as_deref());
+    let instruction = m.agent.as_ref().map(|a| a.instruction.as_str());
+    if [&m.description, &m.command, &m.verify]
+        .into_iter()
+        .map(String::as_str)
+        .chain(model)
+        .chain(instruction)
+        .any(|t| t.chars().any(skills::hidden))
+    {
+        return Err(
+            "it has a control, invisible or tab character the person would not see as written"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn check_command(m: &Manifest) -> Result<(), String> {
     let c = m.command.trim();
     if c.is_empty() || m.command.len() > MAX_COMMAND || m.command.contains(['\n', '\0']) {
         return Err(format!(
@@ -568,21 +732,66 @@ pub fn check(m: &Manifest) -> Result<(), String> {
                 .into(),
         );
     }
-    check_grants(
-        &m.network,
-        &m.secrets,
-        m.writes.len().max(m.reads.len()),
-        m.limits,
-        MAX_LIMITS,
-    )?;
-    if [&m.description, &m.command, &m.verify]
-        .iter()
-        .any(|t| t.chars().any(skills::hidden))
+    Ok(())
+}
+
+/// An agent service: the instruction is the service, so no command, check, network or secret;
+/// it runs at most every 15 minutes, with its own limits and the tools named in `web`.
+fn check_agent(m: &Manifest, a: &AgentPart) -> Result<(), String> {
+    if !m.command.is_empty()
+        || !m.verify.is_empty()
+        || !m.network.is_empty()
+        || !m.secrets.is_empty()
+        || m.limits != DEFAULT_LIMITS
     {
         return Err(
-            "it has a control, invisible or tab character the person would not see as written"
+            "kind agent: no command, verify, network, secrets or limits of a command: the instruction is the service"
                 .into(),
         );
+    }
+    if every_ms(&m.schedule.every).is_some_and(|ms| ms < AGENT_MIN_EVERY_MS) {
+        return Err("schedule.every: an agent runs at most every 15 minutes".into());
+    }
+    if a.instruction.trim().is_empty() || a.instruction.len() > MAX_INSTRUCTION {
+        return Err(format!(
+            "instruction: what the agent does, at most {MAX_INSTRUCTION} bytes (it is required)"
+        ));
+    }
+    // One write folder inside another would let a write under the inner one escape the outer
+    // one's tree cap, and the next run's check of the outer one would refuse it forever.
+    let ws: Vec<&Path> = m.writes.iter().map(|w| Path::new(w.as_str())).collect();
+    if ws.iter().enumerate().any(|(i, a)| {
+        ws.iter()
+            .enumerate()
+            .any(|(j, b)| i != j && a.starts_with(b))
+    }) {
+        return Err("writes: no write folder inside another (or twice)".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    if a.web.len() > MAX_WEB
+        || a.web.iter().any(|e| !web_entry_ok(e))
+        || a.web.iter().any(|e| !seen.insert(e))
+    {
+        return Err(format!(
+            "web: at most {MAX_WEB} entries, each \"server.tool\" or \"server.*\" (lowercase server name), none twice"
+        ));
+    }
+    let (l, max) = (a.limits, AGENT_MAX_LIMITS);
+    if !(1..=max.steps).contains(&l.steps)
+        || !(10..=max.seconds).contains(&l.seconds)
+        || !(1..=max.cost_micro_usd).contains(&l.cost_micro_usd)
+        || l.web_calls > max.web_calls
+    {
+        return Err(format!(
+            "limits: steps 1 to {}, seconds 10 to {}, cost_micro_usd 1 to {}, web_calls 0 to {}",
+            max.steps, max.seconds, max.cost_micro_usd, max.web_calls
+        ));
+    }
+    if a.model
+        .as_ref()
+        .is_some_and(|x| x.trim().is_empty() || x.len() > 100)
+    {
+        return Err("model: a model name of at most 100 characters, or left out".into());
     }
     Ok(())
 }
@@ -604,6 +813,9 @@ pub fn check_stored(name: &str, manifest: &str, files: &[SkillFile]) -> Result<M
         ));
     }
     check(&m)?;
+    if m.agent.is_some() && !files.is_empty() {
+        return Err("kind agent: no files: the instruction is the service".into());
+    }
     check_files(files)?;
     if manifest.len() + files.iter().map(|f| f.content.len()).sum::<usize>() > skills::MAX_TOTAL {
         return Err("too large".into());
@@ -740,7 +952,16 @@ pub fn manifest_of(args: &Map<String, Value>) -> Result<Manifest, String> {
     if sched.keys().any(|k| k != "every" && k != "at") {
         return Err("schedule: only every and at".into());
     }
+    let agent = match args.get("kind") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(k)) if k == "agent" => Some(agent_of(args)?),
+        Some(_) => return Err("kind: \"agent\", or leave it out for a command service".into()),
+    };
     let secrets = secrets_of(args.get("secrets"))?;
+    let (limits, agent) = match agent {
+        Some(a) => (DEFAULT_LIMITS, Some(a)),
+        None => (limits_of(args.get("limits"), DEFAULT_LIMITS)?, None),
+    };
     Ok(Manifest {
         name: s("name"),
         description: s("description").trim().to_owned(),
@@ -758,7 +979,73 @@ pub fn manifest_of(args: &Map<String, Value>) -> Result<Manifest, String> {
         secrets,
         writes: strings(args.get("writes"), "writes")?,
         reads: strings(args.get("reads"), "reads")?,
-        limits: limits_of(args.get("limits"), DEFAULT_LIMITS)?,
+        limits,
+        agent,
+    })
+}
+
+/// `kind: "agent"`: the instruction, the tools it may call (`web`), its limits over the agent
+/// defaults and its model. What is a command's is refused, whatever else is given.
+fn agent_of(args: &Map<String, Value>) -> Result<AgentPart, String> {
+    let given = |k: &str| {
+        args.get(k).is_some_and(|v| match v {
+            Value::Null => false,
+            Value::String(t) => !t.is_empty(),
+            Value::Array(a) => !a.is_empty(),
+            _ => true,
+        })
+    };
+    if ["command", "verify", "network", "secrets", "files"]
+        .iter()
+        .any(|k| given(k))
+    {
+        return Err(
+            "kind agent: no command, verify, network, secrets or files: the instruction is the service"
+                .into(),
+        );
+    }
+    let d = AGENT_DEFAULT_LIMITS;
+    let limits = match args.get("limits").filter(|v| !v.is_null()) {
+        None => d,
+        Some(v) => {
+            let o = v.as_object().ok_or("limits: an object")?;
+            if o.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "steps" | "seconds" | "cost_micro_usd" | "web_calls"
+                )
+            }) {
+                return Err("limits: only steps, seconds, cost_micro_usd and web_calls".into());
+            }
+            let n = |k: &str, d: u64| match o.get(k) {
+                None | Some(Value::Null) => Ok(d),
+                Some(x) => x.as_u64().ok_or(format!("limits.{k}: a whole number")),
+            };
+            let small =
+                |k: &str, d: u32| n(k, u64::from(d)).map(|x| u32::try_from(x).unwrap_or(u32::MAX));
+            AgentLimits {
+                steps: small("steps", d.steps)?,
+                seconds: n("seconds", d.seconds)?,
+                cost_micro_usd: n("cost_micro_usd", d.cost_micro_usd)?,
+                web_calls: small("web_calls", d.web_calls)?,
+            }
+        }
+    };
+    let model = match args.get("model") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(m)) => Some(m.trim().to_owned()),
+        Some(_) => return Err("model: a model name".into()),
+    };
+    Ok(AgentPart {
+        instruction: args
+            .get("instruction")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        web: strings(args.get("web"), "web")?,
+        limits,
+        model,
     })
 }
 
@@ -827,12 +1114,28 @@ impl ToolHost {
         if let Err(why) = check(&m).and_then(|()| check_files(&files)) {
             return fail(&why);
         }
-        if let Some(why) = m
-            .writes
-            .iter()
-            .find_map(|w| write_refused(w, &h.cfg.home, &h.cfg.control))
-        {
+        let agent = is_agent(&m);
+        if let Some(why) = m.writes.iter().find_map(|w| {
+            if agent {
+                agent_write_refused(w, &h.cfg.home, &h.cfg.control)
+            } else {
+                write_refused(w, &h.cfg.home, &h.cfg.control)
+            }
+        }) {
             return fail(&format!("writes: {why}"));
+        }
+        // A tool of a server that is not installed would only fail at every run.
+        for w in m.agent.iter().flat_map(|a| &a.web) {
+            let Some(port) = self.mcp.as_ref() else {
+                return fail("web: MCP servers are not available in this chat");
+            };
+            let server = w.split_once('.').map_or(w.as_str(), |(s, _)| s);
+            if crate::mcp::record(&port.root(), server).is_none() {
+                return fail(&format!(
+                    "web: «{}» is not an installed MCP server",
+                    one_line(server)
+                ));
+            }
         }
         if let Some(why) = m
             .reads
@@ -963,7 +1266,9 @@ impl ToolHost {
         };
         // What happens after the review, as it will: bypass registers a service by itself (a
         // window never does); else the person decides.
-        let then = if self.bypass_acts(&h.cfg.state, &req.session) {
+        let then = if agent {
+            "it is not reviewed by a second agent: it waits for the person's yes to try it once, exactly as it would run (neither a permission window nor bypass ever answers it); the person sees the trial's result and then decides whether to keep it. The result comes by itself with a later message"
+        } else if self.bypass_acts(&h.cfg.state, &req.session) {
             "if it passes, Clio registers it by herself, since the person's bypass is on, and you are told what came of it (registered, the review's findings, or a failure) in a turn she starts by herself"
         } else {
             "then it waits for the person's approval (a permission window never registers a service). The result comes by itself with a later message"
@@ -973,7 +1278,12 @@ impl ToolHost {
             true,
             "services/draft",
             format!(
-                "draft {id} of {what} «{name}» stored. It is not registered: a reviewer checks it now, in the background, and {then}. Go on with the rest; do not write it again until then."
+                "draft {id} of {what} «{name}» stored. It is not registered{}. Go on with the rest; do not write it again until then.",
+                if agent {
+                    format!(", and {then}")
+                } else {
+                    format!(": a reviewer checks it now, in the background, and {then}")
+                }
             ),
         )
     }
@@ -1117,7 +1427,13 @@ pub fn status_list(root: &Path, now: i64, offset: i64) -> String {
     for n in names {
         let Some(r) = record(root, &n) else { continue };
         let runs = runs(root, &n);
-        let sched = current_manifest(root, &r).map_or_else(String::new, |m| {
+        let manifest = current_manifest(root, &r);
+        let kind = if manifest.as_ref().is_some_and(is_agent) {
+            " · agent"
+        } else {
+            ""
+        };
+        let sched = manifest.map_or_else(String::new, |m| {
             let next = next_ms(&m.schedule, last_start(&runs), since_of(&r), now, offset)
                 .map_or_else(
                     || "due now".into(),
@@ -1129,13 +1445,48 @@ pub fn status_list(root: &Path, now: i64, offset: i64) -> String {
             || " · never ran".into(),
             |l| format!(" · last: {}", run_line(l, now, offset)),
         );
-        out.push(format!("{n} [{}]{sched}{last}", state_of(&r, runs.last())));
+        out.push(format!(
+            "{n}{kind} [{}]{sched}{last}",
+            state_of(&r, runs.last())
+        ));
     }
     if out.is_empty() {
         "no services yet".into()
     } else {
         out.join("\n")
     }
+}
+
+/// An agent service as the person approved it: its instruction whole, then what it may touch and
+/// spend.
+fn agent_lines(m: &Manifest, a: &AgentPart) -> Vec<String> {
+    let list = |v: &[String], none: &str| {
+        if v.is_empty() {
+            none.to_owned()
+        } else {
+            v.join(", ")
+        }
+    };
+    let l = &a.limits;
+    let mut out = vec!["instruction:".to_owned()];
+    out.extend(a.instruction.lines().map(|x| format!("  {x}")));
+    out.push(format!("writes: {}", list(&m.writes, "nowhere")));
+    out.push(format!(
+        "reads: {}",
+        list(&m.reads, "nothing besides its writes")
+    ));
+    out.push(format!("web tools: {}", list(&a.web, "none")));
+    out.push(format!(
+        "limits: {} steps · {} s · ${:.2} · {} web calls{}",
+        l.steps,
+        l.seconds,
+        l.cost_micro_usd as f64 / 1e6,
+        l.web_calls,
+        a.model
+            .as_ref()
+            .map_or_else(String::new, |x| format!(" · model {x}"))
+    ));
+    out
 }
 
 pub fn status_one(root: &Path, r: &Value, now: i64, offset: i64) -> String {
@@ -1154,7 +1505,11 @@ pub fn status_one(root: &Path, r: &Value, now: i64, offset: i64) -> String {
             "schedule: {} · next run: {next}",
             schedule_words(&m.schedule)
         ));
-        out.push(format!("command: {}", m.command));
+        if let Some(a) = &m.agent {
+            out.extend(agent_lines(&m, a));
+        } else {
+            out.push(format!("command: {}", m.command));
+        }
         if !m.network.is_empty() {
             out.push(format!("hosts: {}", m.network.join(", ")));
         }
@@ -1175,7 +1530,7 @@ pub fn status_one(root: &Path, r: &Value, now: i64, offset: i64) -> String {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn m() -> Manifest {
@@ -1193,7 +1548,221 @@ mod tests {
             writes: vec![],
             reads: vec![],
             limits: DEFAULT_LIMITS,
+            agent: None,
         }
+    }
+
+    pub(crate) fn agent_manifest(name: &str, every: &str, at: Option<&str>) -> Manifest {
+        Manifest {
+            name: name.into(),
+            description: "Researches the day's news and writes a note.".into(),
+            schedule: Schedule {
+                every: every.into(),
+                at: at.map(str::to_owned),
+            },
+            command: String::new(),
+            verify: String::new(),
+            network: vec![],
+            secrets: vec![],
+            writes: vec![],
+            reads: vec![],
+            limits: DEFAULT_LIMITS,
+            agent: Some(AgentPart {
+                instruction: "Search the web for the day's news and write a note.".into(),
+                web: vec!["tavily.search".into()],
+                limits: AGENT_DEFAULT_LIMITS,
+                model: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn an_agent_manifest_checks_and_reads_back_the_same() {
+        let m = agent_manifest("research", "1d", Some("10:00"));
+        check(&m).unwrap();
+        assert!(is_agent(&m) && !is_agent(&super::tests::m()));
+        assert_eq!(serde_json::from_str::<Manifest>(&compose(&m)).unwrap(), m);
+        assert_eq!(check_stored("research", &compose(&m), &[]).unwrap(), m);
+        let file = [SkillFile {
+            path: "run.sh".into(),
+            content: "true".into(),
+        }];
+        assert!(check_stored("research", &compose(&m), &file).is_err());
+    }
+
+    #[test]
+    fn a_command_manifest_composes_exactly_as_before() {
+        assert!(!compose(&m()).contains("\"agent\""));
+    }
+
+    #[test]
+    fn an_agent_manifest_refuses_what_is_a_commands() {
+        let mut m = agent_manifest("research", "1d", Some("10:00"));
+        m.command = "true".into();
+        assert!(check(&m).is_err());
+        let mut m = agent_manifest("research", "10m", None);
+        assert!(check(&m).unwrap_err().contains("15 minutes"));
+        m.schedule.every = "15m".into();
+        m.agent.as_mut().unwrap().instruction = "x".repeat(8193);
+        assert!(check(&m).unwrap_err().contains("instruction"));
+        let mut m = agent_manifest("research", "1h", None);
+        m.agent.as_mut().unwrap().limits.web_calls = 201;
+        assert!(check(&m).is_err());
+        let mut m = agent_manifest("research", "1h", None);
+        m.agent.as_mut().unwrap().web = vec!["tavily".into()];
+        assert!(check(&m).unwrap_err().contains("web"));
+        let mut m = agent_manifest("research", "1h", None);
+        m.agent.as_mut().unwrap().instruction = "a\u{202e}b".into();
+        assert!(check(&m).is_err());
+        let bad = |f: &dyn Fn(&mut Manifest)| {
+            let mut x = agent_manifest("research", "1h", None);
+            f(&mut x);
+            check(&x).is_err()
+        };
+        assert!(bad(&|x| x.verify = "false".into()));
+        assert!(bad(
+            &|x| x.writes = vec!["/h/v/I".into(), "/h/v/I/2026".into()]
+        ));
+        assert!(bad(&|x| x.writes = vec!["/h/v/I/".into(), "/h/v/I".into()]));
+        let mut ok = agent_manifest("research", "1h", None);
+        ok.writes = vec!["/h/v/I".into(), "/h/v/Ideas".into()];
+        assert!(check(&ok).is_ok(), "siblings that share a prefix are fine");
+        assert!(bad(&|x| x.network = vec!["api.example.com".into()]));
+        assert!(bad(&|x| x.limits.seconds = 60));
+        assert!(bad(&|x| x.agent.as_mut().unwrap().instruction = " ".into()));
+        assert!(bad(&|x| x.agent.as_mut().unwrap().limits.steps = 301));
+        assert!(bad(&|x| x.agent.as_mut().unwrap().limits.seconds = 3601));
+        assert!(bad(
+            &|x| x.agent.as_mut().unwrap().limits.cost_micro_usd = 5_000_001
+        ));
+        assert!(bad(
+            &|x| x.agent.as_mut().unwrap().web = vec!["a.b".into(); 2]
+        ));
+        assert!(bad(
+            &|x| x.agent.as_mut().unwrap().web = vec!["a.b".into(); 21]
+        ));
+        assert!(bad(
+            &|x| x.agent.as_mut().unwrap().model = Some(String::new())
+        ));
+    }
+
+    #[test]
+    fn the_agent_part_is_read_from_the_arguments_and_refuses_a_commands() {
+        let args = |v: Value| v.as_object().unwrap().clone();
+        let base = json!({
+            "kind": "agent", "name": "research", "description": "Researches the day's news and writes a note.",
+            "schedule": {"every": "1d", "at": "10:00"}, "instruction": " Look up the news. ",
+            "web": ["tavily.*"], "limits": {"steps": 50}, "model": "some-model"
+        });
+        let m = manifest_of(&args(base.clone())).unwrap();
+        check(&m).unwrap();
+        let a = m.agent.as_ref().unwrap();
+        assert_eq!(a.instruction, "Look up the news.");
+        assert_eq!(
+            (a.web.clone(), a.model.as_deref()),
+            (vec!["tavily.*".to_owned()], Some("some-model"))
+        );
+        assert_eq!(
+            a.limits,
+            AgentLimits {
+                steps: 50,
+                ..AGENT_DEFAULT_LIMITS
+            }
+        );
+        assert_eq!((m.limits, m.command.as_str()), (DEFAULT_LIMITS, ""));
+        for (k, v) in [
+            ("command", json!("true")),
+            ("verify", json!("true")),
+            ("network", json!(["a.example.com"])),
+            ("secrets", json!([{"name": "a", "env": "A", "host": "h"}])),
+            ("files", json!([{"path": "a", "content": "b"}])),
+        ] {
+            let mut x = base.clone();
+            x[k] = v;
+            let why = manifest_of(&args(x)).unwrap_err();
+            assert!(why.contains("the instruction is the service"), "{k}: {why}");
+        }
+        let mut x = base.clone();
+        x["limits"] = json!({"minutes": 5});
+        assert!(manifest_of(&args(x)).is_err());
+    }
+
+    #[test]
+    fn a_kind_other_than_agent_is_refused() {
+        let base = json!({
+            "name": "disk", "description": "Checks the disk every hour for the person.",
+            "schedule": {"every": "1h"}, "command": "true", "verify": "true"
+        });
+        let of = |k: Value| {
+            let mut x = base.clone();
+            x["kind"] = k;
+            manifest_of(x.as_object().unwrap())
+        };
+        assert!(manifest_of(base.as_object().unwrap()).is_ok());
+        for k in [json!("command"), json!("Agent"), json!(""), json!(1)] {
+            assert_eq!(
+                of(k).unwrap_err(),
+                "kind: \"agent\", or leave it out for a command service"
+            );
+        }
+    }
+
+    #[test]
+    fn web_entries_are_a_server_and_a_tool_or_all_its_tools() {
+        assert!(
+            web_entry_ok("tavily.search")
+                && web_entry_ok("tavily.*")
+                && web_entry_ok("notion-local.query")
+        );
+        assert!(
+            !web_entry_ok("tavily")
+                && !web_entry_ok(".search")
+                && !web_entry_ok("Tavily.search")
+                && !web_entry_ok("a.b.c")
+        );
+    }
+
+    #[test]
+    fn an_agent_may_name_a_write_folder_that_does_not_exist_yet_under_one_that_does() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        let control = [home.join(".local/share/clio")];
+        fs::create_dir_all(home.join("Documents/Obsidian-data")).unwrap();
+        let p = home.join("Documents/Obsidian-data/Investigación");
+        let p = p.to_str().unwrap();
+        assert_eq!(agent_write_refused(p, &home, &control), None);
+        let at = |r: &str| home.join(r).display().to_string();
+        for bad in [
+            at("Documents/nope/x"),
+            at("Documents/Obsidian-data/.obsidian"),
+            at("Documents/Obsidian-data/node_modules"),
+            format!("{}/", at("Documents/Obsidian-data/new")),
+            at("Documents/Obsidian-data/a/.."),
+            at(""),
+        ] {
+            assert!(
+                agent_write_refused(&bad, &home, &control).is_some(),
+                "{bad}"
+            );
+        }
+        assert!(write_refused(p, &home, &control).is_some()); // the command rule is unchanged
+        // What exists is judged as a command's write path is.
+        let there = at("Documents/Obsidian-data");
+        assert_eq!(agent_write_refused(&there, &home, &control), None);
+        fs::create_dir_all(home.join("Documents/repo/.git")).unwrap();
+        assert!(agent_write_refused(&at("Documents/repo"), &home, &control).is_some());
+        // The folder a new one goes in is held to the rules on its path, not walked: only the
+        // new, empty folder is written (and walked from then on).
+        for i in 0..=TREE_ENTRIES {
+            fs::write(home.join(format!("Documents/Obsidian-data/{i}.md")), "").unwrap();
+        }
+        assert_eq!(agent_write_refused(p, &home, &control), None);
+        assert_eq!(
+            agent_write_refused(&at("Documents/repo/Notas"), &home, &control),
+            None
+        );
+        fs::create_dir_all(home.join(".config")).unwrap();
+        assert!(agent_write_refused(&at(".config/Notas"), &home, &control).is_some());
     }
 
     // S-70, S-69: an MCP server's key and tokens (`mcp-<server>-…`) are never a service's or a

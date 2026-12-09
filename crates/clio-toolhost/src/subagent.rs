@@ -67,6 +67,8 @@ pub(crate) const WRITER_OPS: [&str; 12] = [
     "fs_read", "fs_stat", "fs_list", "fs_glob", "fs_write", "fs_mkdir", "exec", "filter", "judge",
     "jobs", "taint", "closing",
 ];
+/// The guard's and Clio's own operations among them, never a model's tool.
+pub(crate) const INTERNAL_OPS: [&str; 5] = ["filter", "judge", "jobs", "taint", "closing"];
 /// Calls of one tool host held at once (a call is alone in its step: one is the usual).
 const MAX_CALLS: usize = 16;
 /// How often a waiting call looks whether its caller left.

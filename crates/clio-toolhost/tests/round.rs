@@ -58,6 +58,11 @@ struct Env {
 /// A host-mode tool host on folders of its own; `unattended`: a round's. Its home is outside the
 /// host's `/tmp` (a read-only command has a `/tmp` of its own).
 fn env(unattended: bool) -> Env {
+    env_with(|c| c.unattended = unattended)
+}
+
+/// `env`, its configuration changed by `f` before the tool host starts.
+fn env_with(f: impl FnOnce(&mut Config)) -> Env {
     let t = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let r = t.path().canonicalize().unwrap();
     let (home, data) = (r.join("home"), r.join("clio/data"));
@@ -67,7 +72,6 @@ fn env(unattended: bool) -> Env {
     let mut c = Config::new(&home, &r.join("scratch"), &data.join("runs/r1"));
     c.jail = JailMode::Auto;
     c.memory = Some(Arc::new(Judge));
-    c.unattended = unattended;
     c.host = Some(HostCfg {
         home: home.clone(),
         state: data.join("host"),
@@ -77,6 +81,7 @@ fn env(unattended: bool) -> Env {
         launcher: Some(clio_node::Launcher::Bwrap),
         ssh: None,
     });
+    f(&mut c);
     Env {
         home,
         state: data.join("host"),
@@ -283,4 +288,41 @@ fn a_rounds_judge_that_does_not_answer_withholds_the_text() {
     let chat = env(false);
     let r = judge(&chat, "SILENT: the disk is fine");
     assert_eq!(r.content, "SILENT: the disk is fine");
+}
+
+// S-78: an agent service's run (`--child write --scope`) is watched by nobody either: a judge that
+// does not answer, or no judge at all, withholds the text and marks the run `unjudged` (which ends
+// it), as a round's.
+#[test]
+fn an_agent_services_judge_that_does_not_answer_or_is_missing_withholds_the_text() {
+    let scoped = |judge: bool| {
+        env_with(|c| {
+            c.child = Some(clio_toolhost::subagent::Child::Write);
+            c.scope = Some(clio_toolhost::scope::Scope {
+                name: "investigar".into(),
+                reads: vec![],
+                writes: vec![c.work.clone()],
+                web: vec![],
+                web_calls: 0,
+            });
+            if !judge {
+                c.memory = None;
+            }
+        })
+    };
+    let judge = |e: &Env, text: &str| call(e, "judge", json!({"text": text, "source": "web"}));
+    let e = scoped(true);
+    assert_eq!(judge(&e, "the disk is fine").content, "the disk is fine");
+    let none = scoped(false);
+    for (e, text) in [
+        (&e, "SILENT: the disk is fine"),
+        (&none, "the disk is fine"),
+    ] {
+        let r = judge(e, text);
+        assert!(r.content.starts_with("[withheld by Clio]"), "{r:?}");
+        assert!(!r.content.contains("the disk"), "{r:?}");
+        assert!(r.data.get("withheld").is_some(), "{r:?}");
+        let marks = std::fs::read_to_string(e.run.join("tainted.json")).unwrap();
+        assert!(marks.contains("\"unjudged\""), "{marks}");
+    }
 }

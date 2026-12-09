@@ -640,7 +640,11 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
         }
         Run::Context | Run::Usage => {
             app.modal = Some(numbers(app, run == Run::Context));
-            vec![]
+            if run == Run::Usage {
+                vec![Cmd::AgentUsage]
+            } else {
+                vec![]
+            }
         }
         Run::Pending => vec![Cmd::LoadPending { session: id }],
         Run::Grant => match args {

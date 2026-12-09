@@ -45,7 +45,7 @@ pub struct Review {
     pub usage: Usage,
     pub count: u32,
     /// Skill drafts waiting for their review (id, name), oldest first: one at a time.
-    pub skills: std::collections::VecDeque<(String, String)>,
+    pub skills: std::collections::VecDeque<(String, String, bool)>,
 }
 
 /// The review settings, from the header (the defaults before it loaded).
@@ -171,32 +171,36 @@ pub fn next_skill(app: &mut App) -> Vec<Cmd> {
     if r.running.is_some() || r.judging || app.chat.session_id.is_empty() {
         return vec![];
     }
-    let Some((id, name)) = app.chat.review.skills.pop_front() else {
+    let Some((id, name, agent)) = app.chat.review.skills.pop_front() else {
         return vec![];
     };
     app.chat.review.running = Some(app.now_ms);
-    app.chat.items.push(Item::Note(
-        if clio_toolhost::services::is_service_draft(&id) {
-            // Bypass registers it by itself if it passes, unless this conversation is marked.
-            let a = &app.chat.approvals;
-            if a.bypass && !a.suspect && !app.chat.judge_said {
-                format!(
-                    "reviewing the service «{}»: if it passes, your bypass registers it…",
-                    super::app::clean(&name)
-                )
-            } else {
-                format!(
-                    "reviewing the service «{}» before you are asked to approve it…",
-                    super::app::clean(&name)
-                )
-            }
-        } else {
+    app.chat.items.push(Item::Note(if agent {
+        // No review (S-78): its trial is the check, and only the person's yes starts it.
+        format!(
+            "the agent service «{}» waits for your yes to try it once…",
+            super::app::clean(&name)
+        )
+    } else if clio_toolhost::services::is_service_draft(&id) {
+        // Bypass registers it by itself if it passes, unless this conversation is marked.
+        let a = &app.chat.approvals;
+        if a.bypass && !a.suspect && !app.chat.judge_said {
             format!(
-                "reviewing the skill «{}» before it is registered…",
+                "reviewing the service «{}»: if it passes, your bypass registers it…",
                 super::app::clean(&name)
             )
-        },
-    ));
+        } else {
+            format!(
+                "reviewing the service «{}» before you are asked to approve it…",
+                super::app::clean(&name)
+            )
+        }
+    } else {
+        format!(
+            "reviewing the skill «{}» before it is registered…",
+            super::app::clean(&name)
+        )
+    }));
     vec![Cmd::SkillReview {
         session: app.chat.session_id.clone(),
         id,
@@ -250,12 +254,13 @@ fn skill_ended(app: &mut App, rv: &Reviewed, outcome: &SkillOutcome) {
             )));
         }
         SkillOutcome::Waits { id, ask, by } => {
-            let service = (**ask)
-                .as_ref()
-                .and_then(|b| b.skill.as_ref())
-                .is_some_and(|s| s.service.is_some());
+            let skill = (**ask).as_ref().and_then(|b| b.skill.as_ref());
+            let service = skill.is_some_and(|s| s.service.is_some());
             let kind = if service { "service" } else { "skill" };
             app.chat.items.push(Item::Note(match by {
+                _ if skill.is_some_and(|s| s.agent.is_some()) => format!(
+                    "an agent service waits for your yes ({id}): it is tried once before it is kept"
+                ),
                 Some(by) => format!("a {kind} is approved by your {by} ({id}) · review: {verdict}"),
                 None => format!("a {kind} waits for your approval ({id}) · review: {verdict}"),
             }));
@@ -367,6 +372,13 @@ pub fn ended(app: &mut App, session: &str, result: Result<Box<Reviewed>, String>
     // by itself in it, before the next check says so too.
     if rv.marked == Some(true) {
         app.chat.approvals.suspect = true;
+    }
+    // An agent service's draft has no reviewer (S-78): only what came of it.
+    if rv.unreviewed
+        && let Some(o) = &rv.skill
+    {
+        skill_ended(app, &rv, o);
+        return;
     }
     let r = &mut app.chat.review;
     let u = &mut r.usage;

@@ -9,6 +9,8 @@
 //! - `runs/<name>.json`: its last 50 runs; `notices.json`: what the person is told when a chat
 //!   opens (a pause, an `attention` run), and `/services` shows.
 //! - `locks/<name>.lock`: held while it runs; a run due meanwhile is skipped.
+//!   `locks/agent.lock`: held while an agent service runs (one at a time); `agent-notices.json`:
+//!   one notice per agent service's run, given to the chat's model too.
 //!
 //! A run: the version's files must still be what was approved (else it pauses), its secrets come
 //! from the vault only when the vault lets each go to every one of its hosts (else it waits, and
@@ -40,6 +42,16 @@ pub const PAUSED_FAILS: &str = "paused: three failed runs in a row";
 pub const PAUSED_CHANGED: &str = "paused: its files changed on disk after it was approved";
 /// Notices kept.
 const KEPT_NOTICES: usize = 50;
+/// `<services>/locks/agent.lock`: held while an agent service runs. One at a time on the machine
+/// (cost, the judge's load): another due meanwhile is skipped, and the next minute tries again.
+pub const AGENT_LOCK: &str = "agent.lock";
+/// `state/<name>/agent-started` (its start and who started it): written before an agent
+/// service's session, removed once its run is recorded. Found while its lock is held, that run
+/// was stopped from outside (its scope's `RuntimeMaxSec`) and recorded nothing.
+const AGENT_STARTED: &str = "agent-started";
+pub const STOPPED_OUTSIDE: &str = "stopped from outside past its time";
+/// Why no agent service runs without scopes.
+pub(crate) const NO_SCOPE: &str = "systemd-run is not here, so an agent service cannot run in a scope of its own, stopped from outside past its time";
 /// A service waiting for the vault or a secret is tried again by the timer at most this often.
 pub const WAIT_RETRY_MS: i64 = 15 * 60_000;
 /// The timer's two units, in `~/.config/systemd/user`.
@@ -75,6 +87,15 @@ pub struct Notice {
 }
 
 pub(crate) fn with_notices<T>(root: &Path, f: impl FnOnce(&mut Vec<Notice>) -> T) -> Res<T> {
+    with_notices_in(root, "notices.json", f)
+}
+
+/// `with_notices` of another file of `root` (`agent-notices.json`), under the same lock.
+pub(crate) fn with_notices_in<T>(
+    root: &Path,
+    file: &str,
+    f: impl FnOnce(&mut Vec<Notice>) -> T,
+) -> Res<T> {
     mkdir_private(root)?;
     let lock = root.join(".notices.lock");
     let l = fs::OpenOptions::new()
@@ -86,7 +107,7 @@ pub(crate) fn with_notices<T>(root: &Path, f: impl FnOnce(&mut Vec<Notice>) -> T
         .map_err(|e| io_err(&lock, &e))?;
     rustix::fs::flock(&l, rustix::fs::FlockOperation::LockExclusive)
         .map_err(|e| format!("{}: {e}", lock.display()))?;
-    let p = root.join("notices.json");
+    let p = root.join(file);
     let mut all: Vec<Notice> = fs::read_to_string(&p)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -144,15 +165,20 @@ pub fn take_notices(d: &Dirs) -> Vec<String> {
 
 /// `take_notices` of a folder whose notices are about a `word` (`service`, `MCP server`).
 pub(crate) fn take_notices_in(root: &Path, word: &str) -> Vec<String> {
-    if !root.join("notices.json").is_file() {
+    take_from(root, "notices.json", |n| notice_line(n, word))
+}
+
+/// The notices of `root`'s `file` not shown yet, each as `line` says, now marked seen.
+pub(crate) fn take_from(root: &Path, file: &str, line: impl Fn(&Notice) -> String) -> Vec<String> {
+    if !root.join(file).is_file() {
         return vec![];
     }
-    with_notices(root, |all| {
+    with_notices_in(root, file, |all| {
         all.iter_mut()
             .filter(|n| !n.seen)
             .map(|n| {
                 n.seen = true;
-                notice_line(n, word)
+                line(n)
             })
             .collect()
     })
@@ -173,43 +199,41 @@ pub(crate) fn recent_notices(root: &Path, k: usize) -> Vec<Notice> {
 /// manifest and files must still be what was reviewed (`sha256`), its manifest Clio's own, and
 /// its write paths allowed under this home. Only `clio approve` / the Approval box get here.
 pub fn register_approved(d: &Dirs, p: &clio_toolhost::pending::Pending) -> Res<String> {
-    let (name, description, manifest, files) = clio_toolhost::pending::service_of(p)
+    let (m, mut files) = approved_manifest(d, p)?;
+    let (name, description, manifest, _) = clio_toolhost::pending::service_of(p)
         .ok_or_else(|| format!("{} is not a service", p.id))?;
-    let mut files: Vec<SkillFile> = files
-        .into_iter()
-        .map(|(path, content)| SkillFile {
-            path: path.into(),
-            content: content.into(),
-        })
-        .collect();
-    if p.args["sha256"].as_str() != Some(&clio_toolhost::skills::digest(manifest, &files)) {
+    let root = root(d);
+    // An agent service is kept only after a trial that ran (its run's id, a trial on record that
+    // ran this very manifest), or with none while its scope is still the registered version's.
+    let trial = clio_toolhost::pending::trial_of(p);
+    if sv::is_agent(&m)
+        && trial != Some("unchanged")
+        && !trial.is_some_and(|t| super::agent_service::tried(&root, t, &m))
+    {
         return Err(format!(
-            "{} is not what was reviewed: nothing was registered",
+            "{}: an agent service is kept only after its trial ran: nothing was registered",
             p.id
         ));
     }
-    let m = sv::check_stored(name, manifest, &files)?;
-    if let Some(why) = m
-        .writes
-        .iter()
-        .find_map(|w| sv::write_refused(w, &d.home, &d.closed()))
+    if clio_toolhost::pending::trial_of(p) == Some("unchanged")
+        && !super::agent_service::unchanged(&root, &m)
     {
-        return Err(format!("writes: {why}: nothing was registered"));
-    }
-    if let Some(why) = m
-        .reads
-        .iter()
-        .find_map(|r| sv::read_refused(r, &d.home, &d.closed()))
-    {
-        return Err(format!("reads: {why}: nothing was registered"));
+        return Err(format!(
+            "{}: its instruction or scope is no longer the registered version's: nothing was registered",
+            p.id
+        ));
     }
     // Stored in path order: what a run reads back from the folder is hashed the same way.
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    let verdict = match p.args["verdict"].as_str() {
-        Some("passes") => "passes, approved",
+    let verdict = match (
+        clio_toolhost::pending::trial_of(p),
+        p.args["verdict"].as_str(),
+    ) {
+        (Some("unchanged"), _) => "unchanged scope, approved",
+        (Some(_), _) => "tried, approved",
+        (None, Some("passes")) => "passes, approved",
         _ => "not checked, approved",
     };
-    let root = root(d);
     let n = skills::register_in(
         &root,
         Kind::Service,
@@ -232,6 +256,51 @@ pub fn register_approved(d: &Dirs, p: &clio_toolhost::pending::Pending) -> Res<S
         "the service «{name}» is registered (version {n}): it runs {}{timer}",
         when_words(&m)
     ))
+}
+
+/// Service item `p` as it was set aside and shown: its manifest and files still what was reviewed
+/// (`sha256`), its manifest Clio's own, and its write and read paths allowed under this home (an
+/// agent's write folder may not be there yet: `agent_write_refused`).
+pub(crate) fn approved_manifest(
+    d: &Dirs,
+    p: &clio_toolhost::pending::Pending,
+) -> Res<(Manifest, Vec<SkillFile>)> {
+    let (name, _, manifest, files) = clio_toolhost::pending::service_of(p)
+        .ok_or_else(|| format!("{} is not a service", p.id))?;
+    let files: Vec<SkillFile> = files
+        .into_iter()
+        .map(|(path, content)| SkillFile {
+            path: path.into(),
+            content: content.into(),
+        })
+        .collect();
+    if p.args["sha256"].as_str() != Some(&clio_toolhost::skills::digest(manifest, &files)) {
+        return Err(format!(
+            "{} is not what was reviewed: nothing was registered",
+            p.id
+        ));
+    }
+    let m = sv::check_stored(name, manifest, &files)?;
+    let write_refused = if sv::is_agent(&m) {
+        sv::agent_write_refused
+    } else {
+        sv::write_refused
+    };
+    if let Some(why) = m
+        .writes
+        .iter()
+        .find_map(|w| write_refused(w, &d.home, &d.closed()))
+    {
+        return Err(format!("writes: {why}: nothing was registered"));
+    }
+    if let Some(why) = m
+        .reads
+        .iter()
+        .find_map(|r| sv::read_refused(r, &d.home, &d.closed()))
+    {
+        return Err(format!("reads: {why}: nothing was registered"));
+    }
+    Ok((m, files))
 }
 
 fn when_words(m: &Manifest) -> String {
@@ -399,18 +468,14 @@ impl<'a> Runner<'a> {
                 r.off.as_deref().unwrap_or("off")
             ));
         }
-        let locks = root.join("locks");
-        mkdir_private(&locks)?;
-        let lp = locks.join(format!("{name}.lock"));
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(&lp)
-            .map_err(|e| io_err(&lp, &e))?;
+        let lock = lock_file(&root, &format!("{name}.lock"))?;
         if !crate::cli::lock_soon(&lock) {
             return Ok(None);
+        }
+        if let Some(stopped) = self.stopped_outside(&root, &r)?
+            && !skills::record(&root, name).is_some_and(|r| r.enabled)
+        {
+            return Ok(Some(stopped));
         }
         if let Some(now) = due_at
             && !due_now(&root, name, now)?
@@ -429,7 +494,7 @@ impl<'a> Runner<'a> {
             why: String::new(),
             tail: String::new(),
             by: by.into(),
-            limits: String::new(),
+            ..Run::default()
         };
         let m = match verified(&root, &r) {
             Ok(m) => m,
@@ -443,21 +508,94 @@ impl<'a> Runner<'a> {
                 return Ok(Some(run));
             }
         };
+        if sv::is_agent(&m) {
+            let agent = lock_file(&root, AGENT_LOCK)?;
+            if !crate::cli::lock_soon(&agent) {
+                return Ok(None);
+            }
+            // Its folders as approved may have changed since: checked again before any session,
+            // each there (its trial's yes made it; one gone since is never made again).
+            let control = self.dirs.closed();
+            if let Some(why) = m
+                .writes
+                .iter()
+                .find_map(|w| sv::write_refused(w, &self.dirs.home, &control))
+            {
+                run.why = format!("writes: {why}");
+            } else {
+                let state = state_dir(&root, name);
+                mkdir_private(&state)?;
+                write_private(
+                    &state.join(AGENT_STARTED),
+                    format!("{start}\n{by}").as_bytes(),
+                )?;
+                run = super::agent_service::run_once(self.dirs, name, &m, by).unwrap_or_else(|e| {
+                    run.why = e;
+                    run
+                });
+            }
+            run.ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+            return self.finish(&root, name, run, prev.as_ref(), &m);
+        }
         let outcome = self.launch(&root, &r, &m, &mut run);
         run.ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
         if let Err(why) = outcome {
             run.outcome = "failed".into();
             run.why = why;
         }
-        save_run(&root, name, run.clone())?;
-        self.after(&root, name, &run, prev.as_ref());
-        self.log(name, &run, !m.network.is_empty());
+        self.finish(&root, name, run, prev.as_ref(), &m)
+    }
+
+    /// What follows every run that started: its record, `after`, its line in the action log.
+    fn finish(
+        &self,
+        root: &Path,
+        name: &str,
+        run: Run,
+        prev: Option<&Run>,
+        m: &Manifest,
+    ) -> Res<Option<Run>> {
+        save_run(root, name, run.clone())?;
+        let _ = fs::remove_file(state_dir(root, name).join(AGENT_STARTED));
+        self.after(root, name, &run, prev, m);
+        // An agent's run reaches the web through its tools.
+        self.log(name, &run, !m.network.is_empty() || sv::is_agent(m));
         Ok(Some(run))
     }
 
+    /// The run of `r` that left its `AGENT_STARTED` and never ended (we hold its lock), recorded
+    /// now as failed: it counts toward the pause and is one notice.
+    fn stopped_outside(&self, root: &Path, r: &Record) -> Res<Option<Run>> {
+        let marker = state_dir(root, &r.name).join(AGENT_STARTED);
+        let Ok(text) = fs::read_to_string(&marker) else {
+            return Ok(None);
+        };
+        let m = match verified(root, r) {
+            Ok(m) if sv::is_agent(&m) => m,
+            // Its files changed (the run that follows pauses it), or a service with a command,
+            // which may write its own state folder: the marker means nothing.
+            _ => {
+                let _ = fs::remove_file(&marker);
+                return Ok(None);
+            }
+        };
+        let (start, by) = text.split_once('\n').unwrap_or((&text, "timer"));
+        let run = Run {
+            start_ms: start.trim().parse().unwrap_or(0),
+            version: r.current,
+            outcome: "failed".into(),
+            why: STOPPED_OUTSIDE.into(),
+            by: by.trim().into(),
+            ..Run::default()
+        };
+        let prev = sv::runs(root, &r.name).last().cloned();
+        self.finish(root, &r.name, run, prev.as_ref(), &m)
+    }
+
     /// The failures in a row, the pause after the third, the notice of an `attention`, and of a
-    /// wait once (not again while it waits for the same thing).
-    fn after(&self, root: &Path, name: &str, run: &Run, prev: Option<&Run>) {
+    /// wait once (not again while it waits for the same thing). An agent service's run that
+    /// ended is one notice of its own (`agent_service::notice`), whatever it ended as.
+    fn after(&self, root: &Path, name: &str, run: &Run, prev: Option<&Run>, m: &Manifest) {
         let mut paused = false;
         let counted = update_record(root, name, |r| match run.outcome.as_str() {
             "ok" | "attention" => r.failures = 0,
@@ -494,7 +632,11 @@ impl<'a> Runner<'a> {
                 ),
             );
         }
-        if run.outcome == "attention" {
+        if sv::is_agent(m) {
+            if matches!(run.outcome.as_str(), "ok" | "attention" | "failed") {
+                super::agent_service::notice(root, name, run, &m.writes);
+            }
+        } else if run.outcome == "attention" {
             // Its last lines: a service prints why last.
             let mut first: Vec<&str> = run
                 .tail
@@ -853,6 +995,20 @@ impl Runner<'_> {
     }
 }
 
+/// `<services>/locks/<file>`, opened (not taken).
+pub(crate) fn lock_file(root: &Path, file: &str) -> Res<fs::File> {
+    let locks = root.join("locks");
+    mkdir_private(&locks)?;
+    let lp = locks.join(file);
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&lp)
+        .map_err(|e| io_err(&lp, &e))
+}
+
 /// Whether `name` runs now from the timer: on, due by its schedule, and not waiting for the
 /// vault or a secret since less than `WAIT_RETRY_MS`. `Err`: its manifest does not read.
 fn due_now(root: &Path, name: &str, now: i64) -> Res<bool> {
@@ -938,14 +1094,32 @@ pub fn run_due(runner: &Runner<'_>, now: i64) -> Vec<String> {
                 continue;
             }
         }
+        // An agent service runs only in a scope stopped from outside past its time: it never
+        // holds the timer up.
+        let agent = sv::record(&root, &r.name)
+            .and_then(|rec| sv::current_manifest(&root, &rec))
+            .and_then(|m| m.agent);
+        let props: Vec<String> = agent
+            .iter()
+            .map(|a| format!("RuntimeMaxSec={}", a.limits.seconds.saturating_add(300)))
+            .collect();
         if let Some(sr) = runner.jail.scope() {
-            match start_detached(sr, &[], &runner.exe, &["services", "run-timer", &r.name]) {
+            match start_detached(sr, &props, &runner.exe, &["services", "run-timer", &r.name]) {
                 Ok(()) => {
                     out.push(format!("{}: started in a scope of its own", r.name));
                     continue;
                 }
+                Err(e) if agent.is_some() => {
+                    notice_once(&root, &r.name, &format!("its scope did not start: {e}"));
+                    out.push(format!("{}: {e}", r.name));
+                    continue;
+                }
                 Err(e) => eprintln!("clio services: «{}»: {e}; it runs here", r.name),
             }
+        } else if agent.is_some() {
+            notice_once(&root, &r.name, NO_SCOPE);
+            out.push(format!("{}: {NO_SCOPE}", r.name));
+            continue;
         }
         out.push(match runner.run_checked(&r.name, "timer", Some(now)) {
             Ok(Some(x)) => format!("{}: {}", r.name, x.outcome),
@@ -1398,8 +1572,42 @@ pub(crate) fn logs_lines(d: &Dirs, name: &str) -> Res<Vec<String>> {
                 .lines()
                 .map(|l| format!("  {}", super::tui::sanitize::line(l))),
         );
+        out.extend(agent_run_lines(d, r));
     }
     Ok(out)
+}
+
+/// At most this many files, and this many refusals, of one agent run in `logs`.
+const LOGGED: usize = 10;
+
+/// What an agent service's run left: the first line of its report, each file it wrote, each
+/// refusal, and where the whole report is.
+fn agent_run_lines(d: &Dirs, r: &Run) -> Vec<String> {
+    use super::tui::sanitize::line;
+    let mut out = vec![];
+    if let Some(first) = r.report.lines().map(str::trim).find(|l| !l.is_empty()) {
+        out.push(format!(
+            "  report: {}",
+            line(&clio_brain::pi::round::cap(first, 300))
+        ));
+    }
+    for (what, all) in [("wrote", &r.files), ("refused", &r.refused)] {
+        out.extend(
+            all.iter()
+                .take(LOGGED)
+                .map(|x| format!("  {what}: {}", line(x))),
+        );
+        if all.len() > LOGGED {
+            out.push(format!("  {what}: and {} more", all.len() - LOGGED));
+        }
+    }
+    if let (Some(id), false) = (&r.run, r.report.is_empty()) {
+        out.push(format!(
+            "  whole report: {}",
+            line(&d.runs.join(id).join("report.md").display().to_string())
+        ));
+    }
+    out
 }
 
 /// Why a service never runs under the systemd launcher (S-69).
@@ -1421,10 +1629,79 @@ pub(crate) fn run_by(d: &Dirs, name: &str, by: &str) -> Res<Option<Run>> {
     Runner::new(d, &jail)?.run(name, by)
 }
 
+/// What starting a service for the person or for Clio came to.
+pub(crate) enum Went {
+    /// Run here: `None` when a run of it is still going.
+    Ran(Option<Box<Run>>),
+    /// An agent service, started in the background: what to say.
+    Background(String),
+}
+
+/// `by` (`person` or `clio`) runs `name` now: a command service runs here (`run_by`); an agent
+/// service starts in the background, in a scope of its own that systemd stops past its time (as
+/// `run-due` starts it; `clio services run-now <name> --by <by>` takes its locks), and its result
+/// is a notice at the next chat (S-78). Without `systemd-run` it is refused (`NO_SCOPE`).
+pub(crate) fn run_for(d: &Dirs, name: &str, by: &str) -> Res<Went> {
+    let jail = service_jail().ok();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    run_for_with(d, name, by, jail.as_ref().and_then(|j| j.scope()), &exe)
+}
+
+/// `run_for`, with `systemd_run` the scopes' launcher (`None`: there is none) and `exe` the
+/// program the scope runs.
+pub(crate) fn run_for_with(
+    d: &Dirs,
+    name: &str,
+    by: &str,
+    systemd_run: Option<&Path>,
+    exe: &Path,
+) -> Res<Went> {
+    let root = root(d);
+    let agent = sv::record(&root, name)
+        .and_then(|rec| sv::current_manifest(&root, &rec))
+        .and_then(|m| m.agent);
+    let Some(a) = agent else {
+        return run_by(d, name, by).map(|r| Went::Ran(r.map(Box::new)));
+    };
+    let sr = systemd_run.ok_or_else(|| format!("«{name}»: {NO_SCOPE}"))?;
+    // What the detached run would find: said now, as the in-process path says it.
+    let r = skills::record(&root, name).ok_or_else(|| format!("there is no service «{name}»"))?;
+    if !r.enabled {
+        return Err(format!(
+            "«{name}» is off ({}): clio services on {name}",
+            r.off.as_deref().unwrap_or("off")
+        ));
+    }
+    if !crate::cli::lock_soon(&lock_file(&root, &format!("{name}.lock"))?) {
+        return Ok(Went::Ran(None));
+    }
+    if !crate::cli::lock_soon(&lock_file(&root, AGENT_LOCK)?) {
+        return Err(format!(
+            "another agent service is running now: ask for «{name}» again when it ends"
+        ));
+    }
+    let props = [format!(
+        "RuntimeMaxSec={}",
+        a.limits.seconds.saturating_add(300)
+    )];
+    start_detached(sr, &props, exe, &["services", "run-now", name, "--by", by])?;
+    Ok(Went::Background(format!(
+        "«{name}» started in the background; its result comes as a notice"
+    )))
+}
+
 fn run_now(d: &Dirs, name: &str) -> Res<String> {
-    Ok(match run_by(d, name, "person")? {
-        None => format!("«{name}» is running already: nothing was started"),
-        Some(r) => {
+    let jail = service_jail().ok();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    run_now_with(d, name, jail.as_ref().and_then(|j| j.scope()), &exe)
+}
+
+/// The person's `run`, said.
+fn run_now_with(d: &Dirs, name: &str, systemd_run: Option<&Path>, exe: &Path) -> Res<String> {
+    Ok(match run_for_with(d, name, "person", systemd_run, exe)? {
+        Went::Background(said) => said,
+        Went::Ran(None) => format!("«{name}» is running already: nothing was started"),
+        Went::Ran(Some(r)) => {
             let mut s = format!(
                 "«{name}»: {}",
                 sv::run_line(&r, now_ms(), sv::local_offset(now_ms()))
@@ -1510,8 +1787,25 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             }
             Ok(())
         }
+        // The person's `run` of an agent service, in its own scope (`run_now`): not only if due.
+        Some("run-now") => {
+            let n = name()?;
+            let by = match args.get(2..) {
+                Some([]) | None => "person",
+                Some([f, by]) if f == "--by" && matches!(by.as_str(), "person" | "clio") => by,
+                _ => return Err("clio services run-now <name> [--by person|clio]".into()),
+            };
+            let jail = service_jail()?;
+            match Runner::new(d, &jail)?.run(&n, by)? {
+                Some(r) => println!("{n}: {}", r.outcome),
+                None => println!("{n}: a run of it is still going"),
+            }
+            Ok(())
+        }
+        // An agent service's trial, from the person's first yes (`agent_service::start_trial`).
+        Some("trial") => super::agent_service::trial_main(d, &name()?),
         Some(other) => Err(format!(
-            "clio services: unknown {other:?} (list, show, on, off, undo, remove, run, logs, enable, disable, run-due)"
+            "clio services: unknown {other:?} (list, show, on, off, undo, remove, run, logs, enable, disable, run-due, run-timer, run-now, trial)"
         )),
     }
 }
@@ -1607,6 +1901,9 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn dirs_in(root: &Path) -> Dirs {
+        // Resolved: on macOS `/var` is a link to `/private/var`, and a link is never a path a
+        // service may name.
+        let root = &root.canonicalize().unwrap();
         let data = root.join("data");
         for p in [
             &data,
@@ -1644,15 +1941,21 @@ pub(crate) mod tests {
                 memory_mb: 512,
                 seconds: 20,
             },
+            agent: None,
         }
     }
 
-    /// Set aside as the chat does after a review, then approved as the person does.
+    /// Set aside as the chat does after a review (an agent service: as its trial does, for
+    /// its keep box), then approved as the person does.
     fn set_aside(d: &Dirs, m: &Manifest, files: &[SkillFile]) -> clio_toolhost::pending::Pending {
         let md = sv::compose(m);
-        let args = json!({"name": m.name, "description": m.description, "skill_md": md,
+        let mut args = json!({"name": m.name, "description": m.description, "skill_md": md,
             "files": files, "sha256": clio_toolhost::skills::digest(&md, files), "draft": "s1",
             "update": false, "verdict": "passes", "notes": "verdict: passes"});
+        if sv::is_agent(m) {
+            args["trial"] = crate::cli::agent_service::tests::tried_in(d, m).into();
+            args["verdict"] = "tried".into();
+        }
         clio_toolhost::pending::set_aside_service(
             &super::super::pending::state(d),
             "r1",
@@ -2808,17 +3111,25 @@ pub(crate) mod tests {
 
     /// A stand-in for `systemd-run` in `dir`: logs its arguments; `ok` exits 0 without running
     /// anything (as a scope that took the command away), else fails (no scope).
-    fn fake_systemd_run(dir: &Path, ok: bool) -> PathBuf {
+    pub(crate) fn fake_systemd_run(dir: &Path, ok: bool) -> PathBuf {
         let p = dir.join(if ok { "sr-ok" } else { "sr-fails" });
-        fs::write(
-            &p,
-            format!(
-                "#!/bin/sh\necho \"$@\" >> \"$0.log\"\nexit {}\n",
-                if ok { 0 } else { 1 }
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        let body = format!(
+            "#!/bin/sh\necho \"$@\" >> \"$0.log\"\nexit {}\n",
+            if ok { 0 } else { 1 }
+        );
+        // Written by a child, never through a descriptor of this process: a thread of another
+        // test that forks while it is open would hold it, and running it would fail (ETXTBSY).
+        let st = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                "sh",
+            ])
+            .arg(&body)
+            .arg(&p)
+            .status()
+            .unwrap();
+        assert!(st.success());
         p
     }
 
@@ -2876,7 +3187,7 @@ pub(crate) mod tests {
             why: String::new(),
             tail: "old output".into(),
             by: "timer".into(),
-            limits: String::new(),
+            ..Run::default()
         };
         save_run(&root, "gone", run).unwrap();
         mkdir_private(&root.join("locks")).unwrap();
@@ -2911,5 +3222,399 @@ pub(crate) mod tests {
         approve(&d, &manifest("gone", "true"), &[]);
         assert_eq!(fs::read_dir(state_dir(&root, "gone")).unwrap().count(), 0);
         assert!(sv::runs(&root, "gone").is_empty());
+    }
+
+    /// An agent service that writes `write` (there when it is approved).
+    fn agent_manifest(name: &str, write: &Path) -> Manifest {
+        let mut m = manifest(name, "");
+        m.verify = String::new();
+        m.limits = sv::DEFAULT_LIMITS;
+        m.writes = vec![write.display().to_string()];
+        m.agent = Some(sv::AgentPart {
+            instruction: "Write today's note.".into(),
+            web: vec![],
+            limits: sv::AGENT_DEFAULT_LIMITS,
+            model: None,
+        });
+        m
+    }
+
+    /// An approved agent service `research`, its folder there, that reads, calls the web and runs
+    /// daily at 10:00 (the instruction has three lines).
+    fn research(d: &Dirs) -> Manifest {
+        let folder = d.home.join("Vault/Research");
+        fs::create_dir_all(&folder).unwrap();
+        let mut m = agent_manifest("research", &folder);
+        m.schedule = sv::Schedule {
+            every: "1d".into(),
+            at: Some("10:00".into()),
+        };
+        fs::create_dir_all(d.home.join("Vault/Sources")).unwrap();
+        m.reads = vec![d.home.join("Vault/Sources").display().to_string()];
+        let a = m.agent.as_mut().unwrap();
+        a.instruction = "Search the web for today's news.\nWrite one note.\nEnd with: done.".into();
+        a.web = vec!["tavily.search".into(), "tavily.extract".into()];
+        approve(d, &m, &[]);
+        m
+    }
+
+    #[test]
+    fn the_list_names_an_agent_service() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        research(&d);
+        approve(&d, &manifest("plain", "true"), &[]);
+        let l = list_lines(&d).join("\n");
+        assert!(
+            l.contains("research · agent [on] · every day at 10:00 · next "),
+            "{l}"
+        );
+        assert!(
+            l.contains("plain [on]") && !l.contains("plain · agent"),
+            "{l}"
+        );
+    }
+
+    // S-78: the person's `run` of an agent service starts it detached, in a scope stopped from
+    // outside past its time (`RuntimeMaxSec` = seconds + 300), and says so; with no
+    // `systemd-run` it is refused with the same words as the timer's. A command service is run
+    // here, as before.
+    #[test]
+    fn run_of_an_agent_service_starts_it_in_the_background_in_a_scope() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        research(&d);
+        let sr = fake_systemd_run(t.path(), true);
+        let exe = Path::new("/bin/clio");
+        let said = run_now_with(&d, "research", Some(&sr), exe).unwrap();
+        assert_eq!(
+            said,
+            "«research» started in the background; its result comes as a notice"
+        );
+        let log = fs::read_to_string(format!("{}.log", sr.display())).unwrap();
+        assert!(log.contains("-p RuntimeMaxSec=2100 --"), "{log}");
+        assert!(
+            log.trim_end()
+                .ends_with("/bin/clio services run-now research --by person"),
+            "{log}"
+        );
+        assert!(
+            sv::runs(&root(&d), "research").is_empty(),
+            "nothing ran here"
+        );
+        // Clio's own request (after the person's yes) is the same, by `clio`.
+        match run_for_with(&d, "research", "clio", Some(&sr), exe).unwrap() {
+            Went::Background(_) => {}
+            Went::Ran(_) => panic!("an agent service never runs here"),
+        }
+        let log = fs::read_to_string(format!("{}.log", sr.display())).unwrap();
+        assert!(
+            log.trim_end().ends_with("run-now research --by clio"),
+            "{log}"
+        );
+        let e = run_now_with(&d, "research", None, exe).unwrap_err();
+        assert!(e.contains(NO_SCOPE), "{e}");
+        // What the detached run would find is said now and nothing is started: a run of it going
+        // (its lock), another agent service running (the agent lock), or it being off.
+        let started = |sr: &Path| {
+            fs::read_to_string(format!("{}.log", sr.display()))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let before = started(&sr);
+        let own = lock_file(&root(&d), "research.lock").unwrap();
+        assert!(crate::cli::lock_now(&own));
+        assert_eq!(
+            run_now_with(&d, "research", Some(&sr), exe).unwrap(),
+            "«research» is running already: nothing was started"
+        );
+        drop(own);
+        let agent = lock_file(&root(&d), AGENT_LOCK).unwrap();
+        assert!(crate::cli::lock_now(&agent));
+        let e = run_now_with(&d, "research", Some(&sr), exe).unwrap_err();
+        assert!(e.contains("another agent service is running"), "{e}");
+        drop(agent);
+        let off = skills::OFF_BY_PERSON;
+        skills::set_enabled_in(&root(&d), Kind::Service, "research", false, off).unwrap();
+        let e = run_now_with(&d, "research", Some(&sr), exe).unwrap_err();
+        assert!(e.contains("«research» is off ("), "{e}");
+        assert_eq!(started(&sr), before, "nothing was started");
+        skills::set_enabled_in(&root(&d), Kind::Service, "research", true, "").unwrap();
+        let e = run_now_with(
+            &d,
+            "research",
+            Some(&fake_systemd_run(t.path(), false)),
+            exe,
+        )
+        .unwrap_err();
+        assert!(e.contains("did not start"), "{e}");
+    }
+
+    #[test]
+    fn show_prints_the_instruction_whole() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let m = research(&d);
+        let l = show_lines(&d, "research").unwrap().join("\n");
+        for want in [
+            "instruction:\n  Search the web for today's news.\n  Write one note.\n  End with: done.",
+            &format!("writes: {}", m.writes[0]),
+            &format!("reads: {}", m.reads[0]),
+            "web tools: tavily.search, tavily.extract",
+            "limits: 100 steps · 1800 s · $1.00 · 30 web calls",
+        ] {
+            assert!(l.contains(want), "{want}\n{l}");
+        }
+        assert!(!l.contains("command:"), "{l}");
+    }
+
+    #[test]
+    fn logs_show_each_runs_files_and_refusals() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        research(&d);
+        let run = |outcome: &str, report: &str, id: Option<&str>| Run {
+            start_ms: now_ms(),
+            ms: 2000,
+            version: 1,
+            outcome: outcome.into(),
+            by: "timer".into(),
+            report: report.into(),
+            files: (0..12)
+                .map(|i| format!("/h/Vault/Research/n{i}.md"))
+                .collect(),
+            refused: vec!["write /h/Vault/.obsidian/x: outside this service's scope".into()],
+            run: id.map(str::to_owned),
+            ..Run::default()
+        };
+        save_run(
+            &root(&d),
+            "research",
+            run("attention", "\nFound three items.\nMore.", Some("r1")),
+        )
+        .unwrap();
+        let l = logs_lines(&d, "research").unwrap().join("\n");
+        for want in [
+            "attention",
+            "  report: Found three items.",
+            "  wrote: /h/Vault/Research/n0.md",
+            "  wrote: and 2 more",
+            "  refused: write /h/Vault/.obsidian/x: outside this service's scope",
+            &format!("  whole report: {}/r1/report.md", d.runs.display()),
+        ] {
+            assert!(l.contains(want), "{want}\n{l}");
+        }
+        assert!(!l.contains("More.") && !l.contains("n11.md"), "{l}");
+    }
+
+    // S-78: only one agent service runs at a time: while one holds the agent lock, another due
+    // is skipped (still due, so the next minute tries again); once it ends, the other runs.
+    #[test]
+    fn two_agent_services_due_at_once_run_one_after_the_other() {
+        let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
+            eprintln!("SKIPPED: a Runner needs bwrap, which is not here");
+            return;
+        };
+        let t = tmp();
+        let d = crate::cli::agent_service::tests::judge_off(t.path());
+        let notes = d.home.join("Notes");
+        fs::create_dir_all(&notes).unwrap();
+        approve(&d, &agent_manifest("first", &notes), &[]);
+        approve(&d, &agent_manifest("second", &notes), &[]);
+        let r = runner(&d, &jail, t.path());
+        let locks = root(&d).join("locks");
+        mkdir_private(&locks).unwrap();
+        let held = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(locks.join(AGENT_LOCK))
+            .unwrap();
+        rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
+        let now = now_ms();
+        assert!(
+            r.run_checked("second", "timer", Some(now))
+                .unwrap()
+                .is_none()
+        );
+        assert!(sv::runs(&root(&d), "second").is_empty(), "nothing recorded");
+        drop(held);
+        let x = r
+            .run_checked("second", "timer", Some(now))
+            .unwrap()
+            .unwrap();
+        assert_eq!(x.outcome, "waiting", "{x:?}");
+        assert!(x.why.contains("judge"), "{x:?}");
+    }
+
+    // S-78: a write folder gone since the approval (with its parent, or alone) fails the run
+    // before any session starts, and is never made again.
+    #[test]
+    fn a_write_folder_gone_since_approval_is_a_failed_run_not_a_panic() {
+        let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
+            eprintln!("SKIPPED: a Runner needs bwrap, which is not here");
+            return;
+        };
+        let t = tmp();
+        let d = crate::cli::agent_service::tests::judge_off(t.path());
+        let folder = d.home.join("Vault/Research");
+        fs::create_dir_all(&folder).unwrap();
+        approve(&d, &agent_manifest("gone", &folder), &[]);
+        let r = runner(&d, &jail, t.path());
+        for gone in [folder.clone(), d.home.join("Vault")] {
+            fs::create_dir_all(&folder).unwrap();
+            fs::remove_dir_all(&gone).unwrap();
+            let x = run_now(&r, "gone", "person");
+            assert_eq!(x.outcome, "failed", "{x:?}");
+            assert!(x.why.contains("writes"), "{x:?}");
+            assert!(x.run.is_none(), "no session: {x:?}");
+            assert!(!folder.exists(), "never made again");
+        }
+    }
+
+    // S-78: three failed agent runs pause it, as a service's; each run is one notice, given to
+    // the model, and none of them is also a quiet service notice.
+    #[test]
+    fn three_failed_agent_runs_pause_it() {
+        let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
+            eprintln!("SKIPPED: a Runner needs bwrap, which is not here");
+            return;
+        };
+        let t = tmp();
+        let d = crate::cli::agent_service::tests::judge_off(t.path());
+        let folder = d.home.join("Vault/Research");
+        fs::create_dir_all(&folder).unwrap();
+        approve(&d, &agent_manifest("gone", &folder), &[]);
+        fs::remove_dir_all(d.home.join("Vault")).unwrap();
+        let r = runner(&d, &jail, t.path());
+        for _ in 0..3 {
+            assert_eq!(run_now(&r, "gone", "timer").outcome, "failed");
+        }
+        let rec = skills::record(&root(&d), "gone").unwrap();
+        assert_eq!(
+            (rec.enabled, rec.off.as_deref()),
+            (false, Some(PAUSED_FAILS))
+        );
+        let quiet = take_notices(&d);
+        assert_eq!(quiet.len(), 1, "only the pause: {quiet:?}");
+        assert!(quiet[0].contains(PAUSED_FAILS), "{quiet:?}");
+        let agent = crate::cli::agent_service::take_notices(&d);
+        assert_eq!(agent.len(), 3, "{agent:?}");
+        assert!(agent[0].contains("failed: writes"), "{agent:?}");
+    }
+
+    // S-78: run-due starts an agent service in a scope stopped from outside past its time; with
+    // no `systemd-run`, it does not run, and the person is told once.
+    #[test]
+    fn run_due_starts_an_agent_service_only_in_a_scope_with_its_time() {
+        let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
+            eprintln!("SKIPPED: a Runner needs bwrap, which is not here");
+            return;
+        };
+        let t = tmp();
+        let d = crate::cli::agent_service::tests::judge_off(t.path());
+        let notes = d.home.join("Notes");
+        fs::create_dir_all(&notes).unwrap();
+        approve(&d, &agent_manifest("research", &notes), &[]);
+        let now = now_ms();
+        let bare = jail.clone().with_scope(None);
+        let r = runner(&d, &bare, t.path());
+        assert_eq!(run_due(&r, now).len(), 1);
+        assert_eq!(run_due(&r, now).len(), 1);
+        assert!(sv::runs(&root(&d), "research").is_empty(), "it did not run");
+        let told = take_notices(&d);
+        assert_eq!(told.len(), 1, "told once: {told:?}");
+        assert!(told[0].contains("systemd-run is not here"), "{told:?}");
+        let fails = jail
+            .clone()
+            .with_scope(Some(fake_systemd_run(t.path(), false)));
+        let r = runner(&d, &fails, t.path());
+        assert_eq!(run_due(&r, now).len(), 1);
+        assert!(sv::runs(&root(&d), "research").is_empty(), "not run here");
+        let told = take_notices(&d);
+        assert!(
+            told.len() == 1 && told[0].contains("its scope did not start"),
+            "{told:?}"
+        );
+        let ok = fake_systemd_run(t.path(), true);
+        let scoped = jail.clone().with_scope(Some(ok.clone()));
+        let r = runner(&d, &scoped, t.path());
+        assert_eq!(
+            run_due(&r, now),
+            ["research: started in a scope of its own"]
+        );
+        let secs = sv::AGENT_DEFAULT_LIMITS.seconds + 300;
+        assert_eq!(
+            fs::read_to_string(format!("{}.log", ok.display())).unwrap(),
+            format!(
+                "--user --scope --quiet --collect -p RuntimeMaxSec={secs} -- {} services run-timer research\n",
+                r.exe.display()
+            )
+        );
+    }
+
+    // A service with a command may write its own state folder: a marker found there is no run
+    // stopped from outside, only removed.
+    #[test]
+    fn a_command_services_stray_marker_is_no_stopped_run() {
+        let Some(jail) = bwrap() else { return };
+        let t = tmp();
+        let d = dirs_in(t.path());
+        approve(&d, &manifest("plain", "true"), &[]);
+        let marker = state_dir(&root(&d), "plain").join(AGENT_STARTED);
+        fs::write(&marker, "1\ntimer").unwrap();
+        let r = runner(&d, &jail, t.path());
+        run_now(&r, "plain", "person");
+        assert!(!marker.exists());
+        assert!(
+            !sv::runs(&root(&d), "plain")
+                .iter()
+                .any(|x| x.why == STOPPED_OUTSIDE)
+        );
+    }
+
+    // S-78: a run stopped from outside (its scope's RuntimeMaxSec) never recorded itself: the
+    // marker it left is found under its lock next time, recorded as a failed run (one notice),
+    // and three of them pause it.
+    #[test]
+    fn an_agent_run_stopped_from_outside_is_a_failed_run_and_three_pause_it() {
+        let Ok(jail) = HostJail::with(Launcher::Bwrap) else {
+            eprintln!("SKIPPED: a Runner needs bwrap, which is not here");
+            return;
+        };
+        let t = tmp();
+        let d = crate::cli::agent_service::tests::judge_off(t.path());
+        let notes = d.home.join("Notes");
+        fs::create_dir_all(&notes).unwrap();
+        approve(&d, &agent_manifest("killed", &notes), &[]);
+        let r = runner(&d, &jail, t.path());
+        let marker = state_dir(&root(&d), "killed").join(AGENT_STARTED);
+        for i in 1..=3 {
+            fs::write(&marker, format!("{i}\ntimer")).unwrap();
+            let _ = r.run_checked("killed", "timer", Some(now_ms()));
+            assert!(!marker.exists(), "the marker is gone once recorded");
+            let stopped: Vec<Run> = sv::runs(&root(&d), "killed")
+                .into_iter()
+                .filter(|x| x.why == STOPPED_OUTSIDE)
+                .collect();
+            assert_eq!(stopped.len(), i as usize, "{stopped:?}");
+            let last = stopped.last().unwrap();
+            assert_eq!(
+                (last.outcome.as_str(), last.start_ms, last.by.as_str()),
+                ("failed", i, "timer")
+            );
+        }
+        let rec = skills::record(&root(&d), "killed").unwrap();
+        assert_eq!(
+            (rec.enabled, rec.off.as_deref()),
+            (false, Some(PAUSED_FAILS))
+        );
+        let told = crate::cli::agent_service::take_notices(&d);
+        assert_eq!(
+            told.iter().filter(|n| n.contains(STOPPED_OUTSIDE)).count(),
+            3,
+            "{told:?}"
+        );
     }
 }

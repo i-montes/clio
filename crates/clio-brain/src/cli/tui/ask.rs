@@ -257,10 +257,17 @@ pub struct SkillAsk {
     /// An MCP server (S-70): the package, npm's facts about it, hosts, secrets and every host
     /// each can reach, reads, writes, limits, and that it is someone else's code; `None` else.
     pub mcp: Option<Vec<String>>,
+    /// An agent service (S-78): its box's head and what `y` does (try it, or keep it). Never
+    /// answered by a window or bypass.
+    pub agent: Option<(String, &'static str)>,
 }
 
 /// A service's rows for its box, from the stored item: `None` if its manifest does not read.
 fn service_rows(p: &clio_toolhost::pending::Pending, manifest: &str) -> Option<Vec<String>> {
+    let m: clio_toolhost::services::Manifest = serde_json::from_str(manifest).ok()?;
+    if m.agent.is_some() {
+        return Some(agent_rows(p, &m));
+    }
     let mut rows = grant_rows(manifest)?;
     rows.push(format!(
         "review: {}",
@@ -275,6 +282,135 @@ fn service_rows(p: &clio_toolhost::pending::Pending, manifest: &str) -> Option<V
         rows.extend(notes.lines().map(str::to_owned));
     }
     Some(rows)
+}
+
+/// An agent service's rows (S-78): the whole instruction; where it writes and reads and that
+/// nothing else of the home is its; each web tool with its server's hosts and cost note (from
+/// Clio's catalog); schedule, limits and model; that it acts alone; the Obsidian warning. The
+/// keep box adds what its trial did.
+fn agent_rows(
+    p: &clio_toolhost::pending::Pending,
+    m: &clio_toolhost::services::Manifest,
+) -> Vec<String> {
+    let Some(a) = m.agent.as_ref() else {
+        return vec![];
+    };
+    let none = |v: &[String], word: &str| {
+        if v.is_empty() {
+            word.to_owned()
+        } else {
+            v.join(", ")
+        }
+    };
+    let mut rows = vec!["the instruction:".to_owned()];
+    rows.extend(a.instruction.lines().map(|l| format!("  {l}")));
+    rows.push(format!("it writes in: {}", none(&m.writes, "nothing")));
+    rows.push(format!("it also reads: {}", none(&m.reads, "nothing more")));
+    rows.push("nothing else in your home".into());
+    for w in &a.web {
+        let server = w.split_once('.').map_or(w.as_str(), |(s, _)| s);
+        rows.push(match clio_toolhost::catalog::entry(server) {
+            Some(e) => {
+                let hosts = match &e.remote {
+                    Some(r) => r.url.clone(),
+                    None => none(&e.network, "no host"),
+                };
+                // shortcut: the catalog has no cost field; its key's note says the cost after
+                // its first sentence. A `cost` field once a second entry needs one.
+                let cost = e
+                    .secrets
+                    .iter()
+                    .find_map(|s| s.where_.en.split_once(". ").map(|(_, c)| c.to_owned()))
+                    .map_or_else(String::new, |c| format!(" · {c}"));
+                format!("web: {w}, through {hosts}{cost}")
+            }
+            None => format!("web: {w} (not in Clio's catalog)"),
+        });
+    }
+    rows.push(format!(
+        "schedule: every {}{}",
+        m.schedule.every,
+        m.schedule
+            .at
+            .as_ref()
+            .map_or_else(String::new, |at| format!(" at {at} (local time)"))
+    ));
+    rows.push(format!(
+        "limits per run: {} steps, {}, {}, {} web calls",
+        a.limits.steps,
+        crate::cli::usage::duration(a.limits.seconds),
+        crate::cli::usage::usd(a.limits.cost_micro_usd),
+        a.limits.web_calls
+    ));
+    rows.push(format!(
+        "model: {}",
+        a.model.as_deref().unwrap_or("Clio's own")
+    ));
+    rows.push(
+        "it acts alone within this scope, without asking you; what is outside is refused and reported"
+            .into(),
+    );
+    rows.extend(crate::cli::agent_service::obsidian_warning(&m.writes));
+    if let Some(run) = clio_toolhost::pending::trial_of(p).filter(|t| *t != "unchanged") {
+        let list = |k: &str| -> Vec<String> {
+            p.args[k]
+                .as_array()
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let outcome = p.args["outcome"].as_str().unwrap_or("");
+        rows.push(format!("its trial ({run}): {outcome}"));
+        if outcome == "failed" {
+            rows.push(format!(
+                "its trial failed: {}",
+                p.args["why"].as_str().unwrap_or("")
+            ));
+        }
+        rows.extend(
+            p.args["report"]
+                .as_str()
+                .unwrap_or("")
+                .lines()
+                .map(|l| format!("  {l}")),
+        );
+        rows.push(format!("it wrote: {}", none(&list("wrote"), "nothing")));
+        rows.push(format!("refused: {}", none(&list("refused"), "nothing")));
+    }
+    rows
+}
+
+/// An agent service's head and `y` (S-78): the first box tries it; the keep box (after its trial,
+/// or when only its schedule, limits or model changed) keeps it.
+fn agent_head(p: &clio_toolhost::pending::Pending, md: &str) -> Option<(String, &'static str)> {
+    if !clio_toolhost::pending::is_agent(p) {
+        return None;
+    }
+    let m: clio_toolhost::services::Manifest = serde_json::from_str(md).ok()?;
+    let keep = crate::cli::agent_service::keep_question(&m);
+    Some(match clio_toolhost::pending::trial_of(p) {
+        None => (
+            format!(
+                "Clio wants to try the agent service «{}» once, now, in the background: it writes for real; then you decide whether to keep it.",
+                sanitize::line(&m.name)
+            ),
+            " yes, try it",
+        ),
+        Some("unchanged") => (
+            format!("{keep} Only its schedule, limits or model changed: no trial."),
+            " yes, keep it",
+        ),
+        Some(_) => (
+            format!(
+                "{keep} Its trial: {}.",
+                p.args["outcome"].as_str().unwrap_or("not known")
+            ),
+            " yes, keep it",
+        ),
+    })
 }
 
 /// What a service's manifest grants, one row each (schedule, command, hosts, secrets and every
@@ -702,6 +838,7 @@ impl BlockAsk {
                         ),
                         None => None,
                     },
+                    agent: agent_head(p, md),
                 }),
             });
         }
@@ -789,6 +926,8 @@ impl BlockAsk {
     pub fn yes(&self) -> &str {
         if let Some((_, yes)) = &self.plain {
             yes
+        } else if let Some((_, yes)) = self.skill.as_ref().and_then(|s| s.agent.as_ref()) {
+            yes
         } else if self.skill.as_ref().is_some_and(|s| s.mcp.is_some()) {
             " yes, install it and turn it on"
         } else if self.skill.is_some() {
@@ -808,10 +947,15 @@ impl BlockAsk {
         } else {
             "skill"
         };
+        let head = |default: String| {
+            s.agent
+                .as_ref()
+                .map_or(default, |(head, _)| sanitize::line(head))
+        };
         let mut out = vec![
             (
                 Part::Head,
-                format!(
+                head(format!(
                     "Clio wants to {} {} «{}».",
                     if s.mcp.is_some() {
                         "install"
@@ -824,7 +968,7 @@ impl BlockAsk {
                         format!("the {kind}")
                     },
                     self.name
-                ),
+                )),
             ),
             (Part::Label, format!("what it is for: {}", s.description)),
             (Part::Warn, format!("why it waits for you: {}", s.reason)),
