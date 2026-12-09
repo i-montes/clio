@@ -272,7 +272,7 @@ impl SessionSource for LocalSource {
             paths
         };
         // One `clio` per conversation: two would run two Pi on one file and share one run folder.
-        let lock = hold(&run_dir)?;
+        let lock = hold_after_closer(&run_dir)?;
         // A file Pi can write: if it is not as Clio left it, what it says is outside content.
         let session_file = match target {
             Target::Existing { reference } => Some(PathBuf::from(reference)),
@@ -2404,11 +2404,19 @@ impl Session for ChatSession {
         })
     }
 
-    fn summarize(&self) {
-        if self.summarized.swap(true, Ordering::SeqCst)
-            || self.prompts.load(Ordering::Relaxed) < SUMMARY_AFTER_PROMPTS
-            || self.down.lock().map_or(true, |d| *d)
-        {
+    fn wants_summary(&self) -> bool {
+        !self.summarized.load(Ordering::SeqCst)
+            && self.prompts.load(Ordering::Relaxed) >= SUMMARY_AFTER_PROMPTS
+            && !self.down.lock().map_or(true, |d| *d)
+            && self.busy.try_lock().is_ok()
+    }
+
+    fn reference(&self) -> Option<String> {
+        self.session_file.as_ref().map(|f| f.display().to_string())
+    }
+
+    fn summarize_anyway(&self) {
+        if self.summarized.swap(true, Ordering::SeqCst) || self.down.lock().map_or(true, |d| *d) {
             return;
         }
         // A turn still running (the person left in the middle of one): no summary.
@@ -2531,6 +2539,63 @@ fn hold(run_dir: &Path) -> Result<std::fs::File, String> {
         return Err(OPEN_ELSEWHERE.to_owned());
     }
     Ok(f)
+}
+
+/// In a conversation's run folder, while a `clio close-session` saves its summary: that
+/// process's pid.
+const CLOSER: &str = "closer.pid";
+
+/// How long opening a conversation waits for its `clio close-session`: Pi's start and the
+/// closing turn's cap (`SUMMARY_MS`), with room.
+const CLOSER_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// `hold`, but a conversation a `clio close-session` holds is waited for (`CLOSER_WAIT` at
+/// most): the person who reopens it gets it, not a new one.
+fn hold_after_closer(run_dir: &Path) -> Result<std::fs::File, String> {
+    let end = std::time::Instant::now() + CLOSER_WAIT;
+    loop {
+        match hold(run_dir) {
+            Err(e)
+                if e == OPEN_ELSEWHERE
+                    && std::time::Instant::now() < end
+                    && closer_alive(run_dir) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            r => return r,
+        }
+    }
+}
+
+fn closer_alive(run_dir: &Path) -> bool {
+    std::fs::read_to_string(run_dir.join(CLOSER))
+        .ok()
+        .and_then(|t| t.trim().parse::<i32>().ok())
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|p| rustix::process::test_kill_process(p).is_ok())
+}
+
+/// `clio close-session <reference>`: the summary of a conversation the person's chat closed,
+/// in a process of its own, so the chat gave the terminal back at once. Its pid goes in the run
+/// folder first: a `clio` that reopens the conversation meanwhile waits for it.
+pub fn close_handed(dirs: Arc<Dirs>, reference: &str) -> Res<()> {
+    let id = list_sessions(&crate::cli::pi::paths(&dirs).sessions_dir())
+        .sessions
+        .into_iter()
+        .find(|s| s.path.display().to_string() == reference)
+        .map(|s| s.id)
+        .ok_or("that session is no longer in Pi's sessions folder")?;
+    let marker = dirs.runs.join(&id).join(CLOSER);
+    crate::cli::write_private(&marker, std::process::id().to_string().as_bytes())?;
+    let opened = LocalSource::new(dirs).open(&Target::Existing {
+        reference: reference.to_owned(),
+    });
+    if let Ok(o) = &opened {
+        o.session.summarize_anyway();
+        o.session.shutdown();
+    }
+    let _ = std::fs::remove_file(&marker);
+    opened.map(|_| ())
 }
 
 /// Size and SHA-256 of `file`; a missing file is empty.
@@ -4957,6 +5022,31 @@ pub(crate) mod tests {
         assert_eq!(hold(t.path()).unwrap_err(), OPEN_ELSEWHERE);
         drop(first);
         assert!(hold(t.path()).is_ok());
+    }
+
+    // The person reopens a conversation whose summary a `clio close-session` is still saving:
+    // they wait for it and get the conversation. A holder that is no closer, or a closer that is
+    // gone, is not waited for.
+    #[test]
+    fn reopening_waits_for_the_closer_only() {
+        let t = tempfile::tempdir().unwrap();
+        let first = hold(t.path()).unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(hold_after_closer(t.path()).unwrap_err(), OPEN_ELSEWHERE);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        // A pid that is surely not running: not waited for.
+        std::fs::write(t.path().join(CLOSER), "2147483646").unwrap();
+        assert_eq!(hold_after_closer(t.path()).unwrap_err(), OPEN_ELSEWHERE);
+        // A live closer (this process stands in for it) lets go after a moment.
+        std::fs::write(t.path().join(CLOSER), std::process::id().to_string()).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            drop(first);
+        });
+        let start = std::time::Instant::now();
+        assert!(hold_after_closer(t.path()).is_ok());
+        assert!(start.elapsed() >= std::time::Duration::from_millis(500));
+        release.join().unwrap();
     }
 
     #[test]

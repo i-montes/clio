@@ -647,13 +647,15 @@ elif scenario == "subagents_esc":
     out["code"] = wait_exit(fd, pid)
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "summary":
-    # Four messages, the keys to the list, and leave at once: leaving asks for the summary of the
-    # open session and waits for it.
+    # Four messages, the keys to the list, and leave at once: the terminal comes back at once and
+    # a `clio close-session` of its own saves the summary.
     out["opened"] = open_new_chat(fd)
     out["answered"] = all(ask(fd, f"paso {i}", f"respuesta {i}") for i in range(1, 5))
     out["back_in_selector"] = open_drawer(fd)
+    t = time.time()
     send(fd, b"q")
     out["code"] = wait_exit(fd, pid, 60)
+    out["exit_secs"] = round(time.time() - t, 2)
     out["procs_at_exit"] = [c for _, c in pi_procs()]
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "present":

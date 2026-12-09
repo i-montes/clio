@@ -171,6 +171,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             | "toolhost"
             | "pi-net"
             | "ssh"
+            | "close-session"
     ) {
         eprintln!("clio: unknown command {cmd:?}\n\n{USAGE}");
         return Ok(2);
@@ -351,6 +352,15 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
         "memory" => return memory::run(&dirs, args.into_raw()),
         "pi" => return pi::run(&dirs, args.into_raw()),
         "sessions" => return cli::sessions::run(&dirs, &args.into_raw()),
+        // Internal: started by the chat that closed a conversation, to save its summary while
+        // the person has their terminal back.
+        "close-session" => {
+            let mut rest = args.rest()?;
+            if rest.len() != 1 {
+                return Err("close-session takes the session's file".into());
+            }
+            cli::chat::local::close_handed(std::sync::Arc::new(dirs), &rest.remove(0))?;
+        }
         "doctor" => {
             let json = args.flag("--json");
             args.rest()?;
@@ -402,8 +412,25 @@ mod tests {
         let commands: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
         assert!(commands.len() > 20, "{commands:?}");
         let own = [
-            "init", "setup", "update", "run", "apply", "undo", "approve", "reject", "bypass",
-            "services", "round", "mcp", "vault", "connect", "memory", "toolhost", "pi-net", "ssh",
+            "init",
+            "setup",
+            "update",
+            "run",
+            "apply",
+            "undo",
+            "approve",
+            "reject",
+            "bypass",
+            "services",
+            "round",
+            "mcp",
+            "vault",
+            "connect",
+            "memory",
+            "toolhost",
+            "pi-net",
+            "ssh",
+            "close-session",
         ];
         // Decided at the second level, below.
         let split = ["skills", "pi", "sessions"];
