@@ -462,15 +462,51 @@ fn old_key_file(o: &mut Report, dirs: &Dirs) {
     }
 }
 
+/// What the doctor says of the judge when it is off or local; `None` is a remote judge (the
+/// python3 and vault checks apply to that one only). Local counts as on only with the runtime
+/// library and Temis' files, as clio-memory's own doctor does.
+fn local_line(
+    jev: &super::home::JevCfg,
+    runtime: bool,
+    installed: bool,
+) -> Option<(Level, String)> {
+    let line = |l, m: &str| Some((l, m.to_string()));
+    if !jev.enabled {
+        return line(
+            Level::Pass,
+            "Jev: off (it is optional: everything works without it)",
+        );
+    }
+    if !jev.local {
+        return None;
+    }
+    if !runtime {
+        return line(
+            Level::Warn,
+            "no ONNX Runtime for this platform: the judge is off",
+        );
+    }
+    if !installed {
+        return line(
+            Level::Warn,
+            "the judge's model is not installed: clio update installs it",
+        );
+    }
+    Some((
+        Level::Pass,
+        format!("Jev: on, local ({})", clio_memory::setup::TEMIS_LABEL),
+    ))
+}
+
 /// Jev is optional: off, it is said and nothing else is checked; on, what it needs is: Python for
 /// the adapter and the secret `jev` in the vault, allowed for the API's host and no other.
 fn jev_report(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
-    if !jev.enabled {
-        o.say(
-            Level::Pass,
-            "Jev: off (it is optional: everything works without it)".into(),
-            None,
-        );
+    let (runtime, installed) = (
+        !clio_memory::setup::runtime_here().is_empty(),
+        clio_memory::setup::model_choice::is_installed(&dirs.home, &clio_memory::setup::TEMIS),
+    );
+    if let Some((level, msg)) = local_line(jev, runtime, installed) {
+        o.say(level, msg, None);
         return;
     }
     if clio_core::child::command("python3")
@@ -1707,6 +1743,44 @@ mod tests {
             o.checks.is_empty(),
             "{:?}",
             o.checks.iter().map(|c| &c.msg).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_judge_says_local_or_why_not() {
+        let cfg = |enabled, local| super::super::home::JevCfg {
+            enabled,
+            local,
+            ..Default::default()
+        };
+        let say = |c, runtime, installed| local_line(&c, runtime, installed);
+        assert_eq!(say(cfg(true, false), true, true), None);
+        let off = "Jev: off (it is optional: everything works without it)";
+        assert_eq!(
+            say(cfg(false, true), false, false),
+            Some((Level::Pass, off.into()))
+        );
+        assert_eq!(
+            say(cfg(true, true), false, true),
+            Some((
+                Level::Warn,
+                "no ONNX Runtime for this platform: the judge is off".into()
+            ))
+        );
+        assert_eq!(
+            say(cfg(true, true), true, false),
+            Some((
+                Level::Warn,
+                "the judge's model is not installed: clio update installs it".into()
+            ))
+        );
+        assert_eq!(
+            say(cfg(true, true), true, true),
+            Some((Level::Pass, "Jev: on, local (Temis 0.2.0)".into()))
+        );
+        assert_eq!(
+            say(cfg(false, false), true, true),
+            Some((Level::Pass, off.into()))
         );
     }
 
