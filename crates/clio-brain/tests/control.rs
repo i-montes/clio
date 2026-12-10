@@ -325,3 +325,32 @@ fn a_broken_day_file_stops_only_under_a_cap() {
     let mut c = Controller::new(clock, "t2", Level::Simple, budget());
     assert_eq!(c.check_limits(1, &mut capped), Err(Stop::DayCost));
 }
+
+// S-47: what the day has counted so far is read from the same file, for today only.
+#[test]
+fn today_reads_the_day_and_nothing_of_another_day() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("host/day.json");
+    let now = 1_000_000;
+    assert_eq!(today(&file, now), (0, 0));
+    let clock = Arc::new(FixedClock::new(now));
+    let mut day = DayBudget::kept(&file, u64::MAX, u64::MAX);
+    let mut c = Controller::new(
+        clock,
+        "t1",
+        Level::Simple,
+        Budget {
+            max_steps: 100,
+            ..budget()
+        },
+    );
+    for i in 0..37 {
+        c.begin_step(&format!("a{i}"), 0, &mut day).unwrap();
+    }
+    c.settle(0, 1_250_000, &mut day);
+    day.save();
+    assert_eq!(today(&file, now), (1_250_000, 37));
+    assert_eq!(today(&file, now + 86_400_000), (0, 0));
+    std::fs::write(&file, "{roto").unwrap();
+    assert_eq!(today(&file, now), (0, 0));
+}

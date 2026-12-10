@@ -935,11 +935,13 @@ fn has_key(dirs: &Dirs, c: &clio_brain::connector::Connector) -> bool {
 fn header(dirs: &Dirs) -> Header {
     let mut context_cap = crate::cli::home::CONTEXT_CAP;
     let mut review = crate::cli::home::ReviewCfg::default();
+    let mut day_caps = (0, 0);
     let (provider, model, thinking, config_error, limits) = match Config::load(dirs) {
         Ok(c) => {
             let l = RunLimits::of(&c);
             context_cap = c.session.context_cap_tokens;
             review = c.review.clone();
+            day_caps = (c.limits.day_cost_micro_usd, c.limits.day_steps);
             (c.model.provider, c.model.model, c.model.thinking, None, l)
         }
         Err(e) => (
@@ -980,6 +982,8 @@ fn header(dirs: &Dirs) -> Header {
         window_known,
         context_cap,
         review,
+        day: clio_brain::control::today(&dirs.day_file(), crate::cli::now_ms()),
+        day_caps,
     }
 }
 

@@ -193,6 +193,14 @@ impl DayBudget {
     }
 }
 
+/// What the day in `file` has counted at `now_ms`: micro-USD and steps. Nothing for a day with
+/// no file, another day's file, or one that cannot be read.
+pub fn today(file: &Path, now_ms: i64) -> (u64, u64) {
+    // Caps of 0: a file that cannot be read counts as nothing spent, and nothing is saved.
+    let mut d = DayBudget::kept(file, 0, 0);
+    (d.spent(now_ms), d.steps())
+}
+
 /// The state that survives a restart; plain data, so a reload is identical.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkpoint {

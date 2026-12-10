@@ -34,6 +34,8 @@ pub(super) fn pi(host: bool) -> App {
         window_known: true,
         context_cap: 200_000,
         review: crate::cli::home::ReviewCfg::default(),
+        day: (0, 0),
+        day_caps: (0, 0),
     });
     a.home.doctor = Some((36, 1, 0));
     a.sessions.set(rows());

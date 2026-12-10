@@ -901,6 +901,12 @@ fn numbers(app: &App, context: bool) -> Modal {
             format!("context       {pct}"),
         ]
         .into_iter()
+        .chain(
+            app.home
+                .header
+                .as_ref()
+                .map(|h| super::meter::day_line(h.day, h.day_caps)),
+        )
         .chain(super::review::usage_line(app))
         .chain(super::subagents::usage_line(app))
         .collect()

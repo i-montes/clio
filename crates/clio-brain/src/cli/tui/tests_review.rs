@@ -441,6 +441,17 @@ fn usage_shows_the_reviews_on_their_own_line() {
 }
 
 #[test]
+fn chat_usage_shows_the_day() {
+    let mut a = idle();
+    a.home.header.as_mut().unwrap().day = (1_250_000, 37);
+    let mut inputs: Vec<Input> = "/usage".chars().map(ch).collect();
+    inputs.push(key(KeyCode::Enter));
+    let (a, _) = feed(a, inputs);
+    let s = screen_text(&a, 100, 40);
+    assert!(s.contains("today: $1.25 · 37 steps · no limit"), "{s}");
+}
+
+#[test]
 fn a_reopened_session_shows_the_reviews_turn_as_the_reviews_not_the_persons() {
     let env = clio_brain::pi::envelope::wrap("2026-11-18 10:00 -05:00", "");
     let data =
