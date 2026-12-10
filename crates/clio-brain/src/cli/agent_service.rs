@@ -53,8 +53,8 @@ pub(crate) fn ready(d: &Dirs) -> Result<(), String> {
     // The day host mode keeps (`LocalSource::open`), which the run spends from.
     let mut day = DayBudget::kept(
         &d.day_file(),
-        cfg.limits.day_cost_micro_usd,
-        cfg.limits.day_steps,
+        super::home::cap(cfg.limits.day_cost_micro_usd),
+        super::home::cap(cfg.limits.day_steps),
     );
     if day.spent(now_ms()) >= day.max_cost_micro {
         return Err(format!("{} is spent", Stop::DayCost.name()));

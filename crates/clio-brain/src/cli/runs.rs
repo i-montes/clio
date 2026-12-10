@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::debug::{self, DebugCtl, Tee};
 use super::diff::file_diff;
-use super::home::{Config, Dirs};
+use super::home::{Config, Dirs, cap};
 use super::tui::sanitize;
 use super::ui::{self, Style, clip, pad};
 use super::usage::{self, RunLimits, RunUsage};
@@ -529,7 +529,7 @@ pub fn execute(
     acfg.budget.max_steps = p.max_steps;
     acfg.budget.max_ms =
         i64::try_from(cfg.limits.max_seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
-    acfg.budget.max_cost_micro = cfg.limits.max_cost_micro_usd;
+    acfg.budget.max_cost_micro = cap(cfg.limits.max_cost_micro_usd);
     acfg.price_in_micro_per_mtok = cfg.model.price_in_micro_per_mtok;
     acfg.price_out_micro_per_mtok = cfg.model.price_out_micro_per_mtok;
     // The person typed this instruction in this terminal; that is the approval a level-3 contract needs.

@@ -294,3 +294,34 @@ fn a_broken_day_file_starts_the_day_spent() {
     let mut c = Controller::new(clock, "t3", Level::Simple, big);
     c.begin_step("b", 0, &mut again).unwrap();
 }
+
+// S-47: a day with no cap (`u64::MAX`, what a configured 0 becomes) runs past any spend.
+#[test]
+fn a_day_with_no_cap_runs_past_any_spend() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("day.json");
+    let clock = Arc::new(FixedClock::new(1_000_000));
+    let mut seed = DayBudget::kept(&file, u64::MAX, u64::MAX);
+    let mut c = Controller::new(clock.clone(), "t0", Level::Simple, budget());
+    c.settle(0, 9_000_000, &mut seed);
+    seed.save();
+    let mut day = DayBudget::kept(&file, u64::MAX, u64::MAX);
+    assert_eq!(day.spent(1_000_000), 9_000_000);
+    let mut c = Controller::new(clock, "t1", Level::Simple, budget());
+    assert_eq!(c.check_limits(0, &mut day), Ok(()));
+}
+
+// S-47: a day file that cannot be read starts the day spent only under a cap.
+#[test]
+fn a_broken_day_file_stops_only_under_a_cap() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("day.json");
+    std::fs::write(&file, "{roto").unwrap();
+    let clock = Arc::new(FixedClock::new(1_000_000));
+    let mut free = DayBudget::kept(&file, u64::MAX, u64::MAX);
+    let mut c = Controller::new(clock.clone(), "t1", Level::Simple, budget());
+    assert_eq!(c.check_limits(0, &mut free), Ok(()));
+    let mut capped = DayBudget::kept(&file, 3_000_000, u64::MAX);
+    let mut c = Controller::new(clock, "t2", Level::Simple, budget());
+    assert_eq!(c.check_limits(1, &mut capped), Err(Stop::DayCost));
+}

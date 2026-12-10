@@ -122,7 +122,8 @@ impl DayBudget {
 
     /// The day as `file` keeps it, with these caps, saved there by `save`. No file starts the day
     /// at zero; a file that is there but cannot be read starts it spent (a broken file must not
-    /// hand out a fresh budget).
+    /// hand out a fresh budget), but only for a cap that is set: `u64::MAX` is no cap and a broken
+    /// file cannot cut it.
     /// shortcut: two sessions open at once each keep their own count and the last save wins; a
     /// lock around load-add-save if they ever run side by side for long.
     pub fn kept(file: &Path, max_cost_micro: u64, max_steps: u64) -> Self {
@@ -133,8 +134,12 @@ impl DayBudget {
                 .and_then(|t| serde_json::from_str::<Self>(&t).ok())
                 .unwrap_or(Self {
                     day: UNREADABLE,
-                    spent_micro: max_cost_micro,
-                    steps: max_steps,
+                    spent_micro: if max_cost_micro == u64::MAX {
+                        0
+                    } else {
+                        max_cost_micro
+                    },
+                    steps: if max_steps == u64::MAX { 0 } else { max_steps },
                     ..Self::new(0)
                 }),
         };

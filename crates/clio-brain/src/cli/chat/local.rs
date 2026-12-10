@@ -52,7 +52,7 @@ use serde_json::{Value, json};
 
 use super::{Opened, Refresh, Row, RowKind, Session, SessionSource, Target, Why};
 use crate::cli::Res;
-use crate::cli::home::{Config, Dirs, Limits, Mode};
+use crate::cli::home::{Config, Dirs, Limits, Mode, cap};
 use crate::cli::jev;
 use crate::cli::pending;
 use crate::cli::runs::{self, RunOpts};
@@ -572,8 +572,8 @@ impl SessionSource for LocalSource {
             day: Arc::new(Mutex::new(if host {
                 DayBudget::kept(
                     &d.day_file(),
-                    cfg.limits.day_cost_micro_usd,
-                    cfg.limits.day_steps,
+                    cap(cfg.limits.day_cost_micro_usd),
+                    cap(cfg.limits.day_steps),
                 )
             } else {
                 DayBudget::new(u64::MAX)
@@ -661,7 +661,7 @@ pub(crate) fn task_budget(limits: &Limits) -> Budget {
     let mut b = AgentConfig::new("pi", "", Path::new("")).budget;
     b.max_steps = limits.max_steps;
     b.max_ms = i64::try_from(limits.max_seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
-    b.max_cost_micro = limits.max_cost_micro_usd;
+    b.max_cost_micro = cap(limits.max_cost_micro_usd);
     b
 }
 
@@ -4976,6 +4976,20 @@ pub(crate) mod tests {
             (b.max_steps, b.max_ms, b.max_cost_micro, b.max_repeats),
             (40, 600_000, 100_000, 4)
         );
+    }
+
+    // S-47: a cost cap of 0 is no cap; a set one still cuts.
+    #[test]
+    fn a_zero_cost_cap_never_stops_a_turn() {
+        let l = |max_cost_micro_usd| Limits {
+            max_steps: 40,
+            max_seconds: 600,
+            max_cost_micro_usd,
+            day_cost_micro_usd: 0,
+            day_steps: 0,
+        };
+        assert_eq!(task_budget(&l(0)).max_cost_micro, u64::MAX);
+        assert_eq!(task_budget(&l(250_000)).max_cost_micro, 250_000);
     }
 
     // `/effort` saves `model.thinking`: a new session starts Pi with it (`medium` when unset).

@@ -28,7 +28,7 @@ use clio_toolhost::subagent::Child;
 use serde_json::{Value, json};
 
 use super::review::{Kind, Second, new_folder, second_agent, session_cfg};
-use crate::cli::home::{Config, Dirs, ModelCfg, SubagentCfg};
+use crate::cli::home::{Config, Dirs, ModelCfg, SubagentCfg, cap};
 use crate::cli::{jev, usage};
 
 /// A report goes back at most this long (bytes); the whole one is kept in the child's folder.
@@ -313,8 +313,8 @@ fn children_day(
     } else {
         Arc::new(Mutex::new(DayBudget::kept(
             file,
-            cfg.limits.day_cost_micro_usd,
-            cfg.limits.day_steps,
+            cap(cfg.limits.day_cost_micro_usd),
+            cap(cfg.limits.day_steps),
         )))
     }
 }

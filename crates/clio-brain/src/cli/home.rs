@@ -178,6 +178,7 @@ fn factory_thinking() -> String {
 pub struct Limits {
     pub max_steps: u32,
     pub max_seconds: u64,
+    /// 0 is no cap, the factory value for the money caps and the day's steps.
     pub max_cost_micro_usd: u64,
     /// Host mode: what all sessions of one UTC day may spend and do together.
     #[serde(default = "day_cost")]
@@ -187,11 +188,16 @@ pub struct Limits {
 }
 
 fn day_cost() -> u64 {
-    3_000_000
+    0
 }
 
 fn day_steps() -> u64 {
-    1000
+    0
+}
+
+/// A configured cap as the controller reads it: 0 is no cap.
+pub(crate) fn cap(v: u64) -> u64 {
+    if v == 0 { u64::MAX } else { v }
 }
 
 /// Where the tools act: on the real machine (the factory one since 2026-11-18, ADR 0012), or on
@@ -630,7 +636,7 @@ impl Config {
             limits: Limits {
                 max_steps: 40,
                 max_seconds: 600,
-                max_cost_micro_usd: 100_000,
+                max_cost_micro_usd: 0,
                 day_cost_micro_usd: day_cost(),
                 day_steps: day_steps(),
             },
@@ -1093,6 +1099,40 @@ mod tests {
         assert!(a.join("notas.txt").exists() && a.join("mine.py").exists());
     }
 
+    // S-47: the factory caps of money and of the day's steps stop nothing (0 is no cap).
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_factory_limits_stop_nothing_for_money_or_day_steps() {
+        let l = Config::default_with(vec![]).limits;
+        assert_eq!(
+            (
+                l.max_cost_micro_usd,
+                l.day_cost_micro_usd,
+                l.day_steps,
+                l.max_steps,
+                l.max_seconds
+            ),
+            (0, 0, 0, 40, 600)
+        );
+        let mut v = serde_json::to_value(Config::default_with(vec![])).unwrap();
+        v["limits"].as_object_mut().unwrap().remove("day_steps");
+        v["limits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("day_cost_micro_usd");
+        let old: Config = serde_json::from_value(v).unwrap();
+        assert_eq!(
+            (old.limits.day_cost_micro_usd, old.limits.day_steps),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn cap_reads_zero_as_no_cap() {
+        assert_eq!(cap(0), u64::MAX);
+        assert_eq!(cap(7), 7);
+    }
+
     #[test]
     #[allow(clippy::unwrap_used)]
     fn the_mode_is_host_by_default_and_the_flags_decide_over_the_file() {
@@ -1109,7 +1149,7 @@ mod tests {
         assert_eq!(old.mode, Mode::Host);
         assert_eq!(
             (old.limits.day_cost_micro_usd, old.limits.day_steps),
-            (3_000_000, 1000)
+            (0, 0)
         );
         v["mode"] = serde_json::json!("copy");
         let copy: Config = serde_json::from_value(v).unwrap();
