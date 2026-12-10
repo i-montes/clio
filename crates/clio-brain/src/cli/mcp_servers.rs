@@ -1227,7 +1227,22 @@ pub(crate) fn remove(d: &Dirs, name: &str) -> Res<String> {
     }) {
         super::mcp_login::forget_sign_in(d, &mf)?;
     }
-    skills::remove_in(&root(d), Kind::Mcp, name)
+    let family = m::current_manifest(&root(d), name)
+        .and_then(|mf| mf.remote?.family)
+        .map(|f| f.name);
+    let said = skills::remove_in(&root(d), Kind::Mcp, name)?;
+    // A family's client (Google's, from the person's console) goes with its last member.
+    if let Some(f) = family {
+        let left = m::names(&root(d)).into_iter().any(|n| {
+            m::current_manifest(&root(d), &n)
+                .and_then(|mf| mf.remote?.family)
+                .is_some_and(|g| g.name == f)
+        });
+        if !left {
+            super::vault::forget(d, &m::remote::family_client_name(&f))?;
+        }
+    }
+    Ok(said)
 }
 
 /// What a tool's mode means, in plain words (S-70): the server's own claim is the start.

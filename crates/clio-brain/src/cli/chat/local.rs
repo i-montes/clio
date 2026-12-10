@@ -1265,7 +1265,7 @@ impl HostSide {
                 .iter()
                 .map(|n| crate::cli::mcp_login::not_again_words(n)),
         );
-        open
+        crate::cli::mcp_login::one_per_profile(d, open)
     }
 
     /// `Session::signed_in`: the model's fixed words, in a turn Clio starts by herself.

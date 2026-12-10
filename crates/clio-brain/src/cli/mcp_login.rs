@@ -208,7 +208,7 @@ fn oauth(
             }
             (c, false)
         }
-        None => match super::vault::value(d, &client_name, "mcp", &token_host)? {
+        None => match kept_client(d, &client_name, r.family.as_ref(), &token_host)? {
             Some(v) => (
                 serde_json::from_str::<Value>(v.expose())
                     .ok()
@@ -239,7 +239,25 @@ fn oauth(
         vec![]
     };
     let kept = kept && !client.is_null();
-    let req = json!({"url": r.url, "redirect_url": redirect, "oauth": o, "client": client});
+    // A family's sign-in is its profile's: every member's scopes, hinted to its account.
+    let members = family_members(d, mf);
+    let mut asked = o.clone();
+    if let Some(f) = &r.family {
+        let mut scopes: Vec<&str> = members
+            .iter()
+            .filter_map(|m| m.remote.as_ref()?.family.as_ref())
+            .flat_map(|f| f.scopes.iter().map(String::as_str))
+            .collect();
+        scopes.sort_unstable();
+        scopes.dedup();
+        let mut params = json!(f.authorize_params);
+        if let Some(a) = &f.account {
+            params["login_hint"] = json!(a);
+        }
+        asked["scopes"] = json!(scopes);
+        asked["authorize_params"] = params;
+    }
+    let req = json!({"url": r.url, "redirect_url": redirect, "oauth": asked, "client": client});
     let signed = bridge(port, name, "sign-in", &req, &network, &auth_host)?;
     let state = signed["state"].as_str().unwrap_or_default().to_owned();
     let verifier = SecretValue::new(signed["code_verifier"].as_str().unwrap_or_default().into());
@@ -304,20 +322,22 @@ fn oauth(
     };
     let access = secret("access_token")
         .ok_or_else(|| format!("{token_host} gave no access token: nothing was stored"))?;
-    let keep = |what: &str, host: &str, v: &SecretValue| {
-        super::vault::replace(
-            d,
-            &remote::vault_name(name, what),
-            &format!("mcp:{host}"),
-            v,
-        )
+    let keep_for = |who: &str, what: &str, host: &str, v: &SecretValue| {
+        super::vault::replace(d, &remote::vault_name(who, what), &format!("mcp:{host}"), v)
     };
+    let keep = |what: &str, host: &str, v: &SecretValue| keep_for(name, what, host, v);
     let stored = (|| {
-        keep("access", &server_host, &access)?;
-        match secret("refresh_token") {
-            Some(t) => keep("refresh", &token_host, &t)?,
-            None => {
-                super::vault::forget(d, &remote::vault_name(name, "refresh"))?;
+        for m in &members {
+            let host = m
+                .network
+                .first()
+                .map_or(server_host.as_str(), |n| host_of(n));
+            keep_for(&m.name, "access", host, &access)?;
+            match secret("refresh_token") {
+                Some(t) => keep_for(&m.name, "refresh", &token_host, &t)?,
+                None => {
+                    super::vault::forget(d, &remote::vault_name(&m.name, "refresh"))?;
+                }
             }
         }
         if !kept {
@@ -340,14 +360,89 @@ fn oauth(
         ("person", "done"),
         &format!("{name} (hosts: {})", hosts(mf)),
     );
-    Ok(
-        match super::mcp_look::turn_on(port, mf, remote::SIGN_IN_FAILED) {
-            Some(on) => format!("signed in, and the tokens are in the vault: {on}"),
+    // The rest of the profile signed in with it: each turns on with its own copy of the tokens.
+    let mut others = String::new();
+    for m in members.iter().filter(|m| m.name != name) {
+        let _ =
+            super::mcp_look::credential_changed(&root(d), &m.name, tokens["expires_in"].as_u64());
+        others += &match super::mcp_look::turn_on(port, m, remote::SIGN_IN_FAILED) {
+            Some(on) => format!("\n«{}», signed in with it: {on}", m.name),
             None => format!(
-                "signed in, and the tokens are in the vault, but Clio's bridge could not list the tools of «{name}» with them (/mcp logs {name} says why): it stays off"
+                "\n«{}» signed in with it, but Clio's bridge could not list its tools (/mcp logs {} says why): it stays off",
+                m.name, m.name
             ),
+        };
+    }
+    let said = match super::mcp_look::turn_on(port, mf, remote::SIGN_IN_FAILED) {
+        Some(on) => format!("signed in, and the tokens are in the vault: {on}"),
+        None => format!(
+            "signed in, and the tokens are in the vault, but Clio's bridge could not list the tools of «{name}» with them (/mcp logs {name} says why): it stays off"
+        ),
+    };
+    Ok(said + &others)
+}
+
+/// The client server `name` signs in with: its own kept registration, else its family's (the one
+/// the person's console downloaded, kept once for every member).
+fn kept_client(
+    d: &Dirs,
+    client_name: &str,
+    family: Option<&remote::Family>,
+    token_host: &str,
+) -> Res<Option<SecretValue>> {
+    match super::vault::value(d, client_name, "mcp", token_host)? {
+        Some(v) => Ok(Some(v)),
+        None => match family {
+            Some(f) => {
+                super::vault::value(d, &remote::family_client_name(&f.name), "mcp", token_host)
+            }
+            None => Ok(None),
         },
-    )
+    }
+}
+
+/// `due`, with one server of each family profile: one sign-in turns on the rest of it.
+pub fn one_per_profile(d: &Dirs, due: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    due.into_iter()
+        .filter(|n| {
+            m::current_manifest(&root(d), n)
+                .and_then(|mf| mf.remote?.family)
+                .is_none_or(|f| seen.insert((f.name, f.profile)))
+        })
+        .collect()
+}
+
+/// The servers that sign in with `mf`: itself, and with a family the other members of its
+/// profile (same family, same profile, same token endpoint), each as installed.
+pub(super) fn family_members(d: &Dirs, mf: &Manifest) -> Vec<Manifest> {
+    let Some((f, o)) = mf
+        .remote
+        .as_ref()
+        .and_then(|r| Some((r.family.as_ref()?, r.oauth.as_ref()?)))
+    else {
+        return vec![mf.clone()];
+    };
+    let same = |m: &Manifest| {
+        m.remote.as_ref().is_some_and(|r| {
+            r.auth == RemoteAuth::Oauth
+                && r.family
+                    .as_ref()
+                    .is_some_and(|g| g.name == f.name && g.profile == f.profile)
+                && r.oauth
+                    .as_ref()
+                    .is_some_and(|p| p["token_endpoint"] == o["token_endpoint"])
+        })
+    };
+    let mut v = vec![mf.clone()];
+    v.extend(
+        m::names(&root(d))
+            .into_iter()
+            .filter(|n| *n != mf.name)
+            .filter_map(|n| m::current_manifest(&root(d), &n))
+            .filter(same),
+    );
+    v
 }
 
 /// The hosts of remote server `mf`'s sign-in, for the action log: its own, and its authorization
@@ -697,7 +792,9 @@ fn renew(port: &Port, mf: &Manifest) -> Res<()> {
     let Some(refresh) = kept("refresh")? else {
         return signed_out("no refresh token is kept");
     };
-    let Some(client) = kept("client")?
+    let client_name = remote::vault_name(name, "client");
+    let Some(client) = kept_client(d, &client_name, r.family.as_ref(), &token_host)
+        .map_err(|e| not_now(&root, name, &e))?
         .and_then(|v| serde_json::from_str::<Value>(v.expose()).ok())
         .filter(|c| c["id"].is_string())
     else {
@@ -3512,5 +3609,122 @@ mod tests {
             shown.iter().any(|n| n.contains("paste in the box")),
             "{shown:?}"
         );
+    }
+
+    /// `mf` as a member of family `fam` for `profile`, asking `scopes`.
+    fn in_family(mut mf: Manifest, profile: &str, account: &str, scopes: &[&str]) -> Manifest {
+        mf.remote.as_mut().unwrap().family = Some(remote::Family {
+            name: "fam".into(),
+            profile: Some(profile.into()),
+            account: Some(account.into()),
+            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            authorize_params: [("access_type".to_owned(), "offline".to_owned())].into(),
+        });
+        mf
+    }
+
+    // A family (Google's): the client is kept once for it, and one sign-in of a profile asks the
+    // scopes of every member of that profile, hints its account, and turns them all on with
+    // their own tokens; another profile's server is not touched.
+    #[test]
+    fn one_sign_in_turns_on_every_member_of_the_profile() {
+        let Some(e) = bridge_env() else { return };
+        let Some(dir) = repo_bridge(&e) else { return };
+        vault_up(&e);
+        let srv = fixture(&e.port.node, &dir, "oauth-by-hand");
+        let id = srv.info["client"]["id"].as_str().unwrap().to_owned();
+        let secret = srv.info["client"]["secret"].as_str().unwrap().to_owned();
+        let base = oauth_manifest(&e, &dir, "x", &srv.info);
+        let o = base.remote.as_ref().unwrap().oauth.clone().unwrap();
+        let token_host = remote::network_of(o["token_endpoint"].as_str().unwrap()).unwrap();
+        for (name, profile, scopes) in [
+            ("mail-trabajo", "trabajo", ["s1"].as_slice()),
+            ("drive-trabajo", "trabajo", ["s2", "s1"].as_slice()),
+            ("mail-personal", "personal", ["s1"].as_slice()),
+        ] {
+            let mut mf = base.clone();
+            mf.name = name.into();
+            let account = format!("{profile}@example.com");
+            add_remote(&e, &in_family(mf, profile, &account, scopes)).unwrap();
+        }
+        vault::replace(
+            e.d(),
+            &remote::family_client_name("fam"),
+            &format!("mcp:{}", host_of(&token_host)),
+            &SecretValue::new(json!({"id": id, "secret": secret}).to_string()),
+        )
+        .unwrap();
+        // One sign-in opens for each profile, however many of its servers wait.
+        let due = ["mail-trabajo", "drive-trabajo", "mail-personal", "other"].map(String::from);
+        assert_eq!(
+            one_per_profile(e.d(), due.to_vec()),
+            ["mail-trabajo", "mail-personal", "other"]
+        );
+        let starts = launch(e.port.node.clone(), &dir, &srv.info["proxy"]);
+        let address = RefCell::new(String::new());
+        let mut show = |_: &str, a: &str| *address.borrow_mut() = a.to_owned();
+        let mut ask = |a: Asked| {
+            assert!(
+                !a.0.starts_with("client"),
+                "the family's client is not asked: {a:?}"
+            );
+            Some(SecretValue::new(get(&address.borrow()).1.unwrap()))
+        };
+        let mut person = Person {
+            show: &mut show,
+            ask: &mut ask,
+        };
+        let said = login_at(
+            &e.port,
+            "mail-trabajo",
+            None,
+            None,
+            Way::Pasted,
+            &mut person,
+            (1, Duration::from_secs(5)),
+        )
+        .unwrap();
+        assert!(said.contains("drive-trabajo"), "{said}");
+        let sign = starts
+            .borrow()
+            .iter()
+            .find(|s| s.mode == "sign-in")
+            .map(first_line)
+            .unwrap();
+        assert_eq!(sign["oauth"]["scopes"], json!(["s1", "s2"]));
+        assert_eq!(sign["oauth"]["authorize_params"]["access_type"], "offline");
+        assert_eq!(
+            sign["oauth"]["authorize_params"]["login_hint"],
+            "trabajo@example.com"
+        );
+        assert_eq!(sign["client"], json!({"id": id, "secret": secret}));
+        let server = host_of(&base.network[0]).to_owned();
+        for (name, on) in [
+            ("mail-trabajo", true),
+            ("drive-trabajo", true),
+            ("mail-personal", false),
+        ] {
+            let access = remote::vault_name(name, "access");
+            assert_eq!(
+                vault::lets(e.d(), &access, "mcp", &server),
+                Ok(on),
+                "{name}"
+            );
+            assert_eq!(off(&e, name).is_none(), on, "{name}");
+        }
+        // A member renews with the family's client: it has none of its own.
+        let since = mcp_look::mark(&e.root(), "drive-trabajo");
+        refresh(&e.port, "drive-trabajo", since).unwrap();
+        // The family's client goes with its last member, whatever the profile.
+        let client = remote::family_client_name("fam");
+        let kept = || vault::value(e.d(), &client, "mcp", host_of(&token_host)).unwrap();
+        for (gone, left) in [
+            ("mail-trabajo", true),
+            ("drive-trabajo", true),
+            ("mail-personal", false),
+        ] {
+            super::super::mcp_servers::remove(e.d(), gone).unwrap();
+            assert_eq!(kept().is_some(), left, "{gone}");
+        }
     }
 }
