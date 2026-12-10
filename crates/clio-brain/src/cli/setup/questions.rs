@@ -72,7 +72,18 @@ pub const QUESTIONS: [Question; 4] = [
             cfg!(target_os = "linux") && offered(d).iter().any(|n| !seen.contains(n))
         },
         ask: |r| {
-            let seen = offered(&r.dirs);
+            // What was seen before, and every package server of the catalog: the ones offered
+            // now and the ones installed (which `offered` leaves out), so a server installed and
+            // later removed is not asked about again.
+            let mut seen = load(&r.dirs)
+                .remove("mcp")
+                .map(|r| r.seen)
+                .unwrap_or_default();
+            for e in clio_toolhost::catalog::catalog().servers {
+                if e.remote.is_none() && !seen.contains(&e.name) {
+                    seen.push(e.name);
+                }
+            }
             r.ask_mcp().map(|a| Record {
                 seen,
                 ..Record::new(a)
@@ -109,16 +120,20 @@ pub fn load(dirs: &Dirs) -> BTreeMap<String, Record> {
         .unwrap_or_default()
 }
 
-/// Notes `said` over what was answered. A write that fails is ignored: that question is asked
-/// again.
+/// Notes `said` over what was answered, replacing the file at once (never half written). A write
+/// that fails is ignored: that question is asked again.
 pub fn note(dirs: &Dirs, said: Vec<(&'static str, Record)>) {
     if said.is_empty() || !dirs.data.is_dir() {
         return;
     }
     let mut all = load(dirs);
     all.extend(said.into_iter().map(|(id, r)| (id.to_owned(), r)));
-    if let Ok(json) = serde_json::to_vec_pretty(&all) {
-        let _ = crate::cli::write_private(&path(dirs), &json);
+    let tmp = dirs.data.join("answers.json.tmp");
+    if let Ok(json) = serde_json::to_vec_pretty(&all)
+        && crate::cli::write_private(&tmp, &json).is_ok()
+        && std::fs::rename(&tmp, path(dirs)).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

@@ -330,6 +330,8 @@ fn setup_installs_everything_and_a_second_run_changes_nothing() {
     let o = f.setup(&extra);
     assert!(o.status.success(), "{}", all(&o));
     let out = all(&o);
+    // `--yes` answers nothing at a screen: nothing is noted as answered.
+    assert!(!f.data().join("answers.json").exists(), "{out}");
     let home = f.home();
     // Node, clio-memory and its model, the vault, the model's key, the judge, the timer.
     assert!(f.data().join("node/bin/node").is_file(), "{out}");

@@ -1596,3 +1596,77 @@ fn a_question_is_pending_only_while_it_could_be_asked() {
     assert!(questions::load(&d).is_empty());
     assert_eq!(questions::pending(&d), fresh);
 }
+
+// A server seen once stays seen: installed (so no longer offered) and answered again, it is still
+// in `seen`, and removing it later does not ask about it again.
+#[test]
+fn a_catalog_server_once_seen_stays_seen_after_it_is_installed() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let names = offered_names(&d);
+    let ask = |ticks: usize| {
+        let mut ui = FakeUi {
+            answers: [Answer::Checks(vec![false; ticks])].into(),
+            ..FakeUi::default()
+        };
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Mcp]);
+        r.all(&[]);
+    };
+    ask(names.len());
+    // Web search installed as the catalog has it: no longer offered.
+    let root = crate::cli::mcp_servers::root(&d);
+    let e = clio_toolhost::catalog::entry("tavily").unwrap();
+    let mf = clio_toolhost::catalog::manifest(&e, &root);
+    write(
+        &root
+            .join("versions/tavily/1")
+            .join(clio_toolhost::mcp::MANIFEST),
+        clio_toolhost::mcp::compose(&mf).as_bytes(),
+    );
+    write(
+        &root.join("records/tavily.json"),
+        serde_json::json!({"name": "tavily", "description": mf.description, "enabled": true,
+            "current": 1, "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person",
+            "verdict": "approved"}]})
+        .to_string()
+        .as_bytes(),
+    );
+    assert!(!offered_names(&d).contains(&"tavily".to_owned()));
+    ask(names.len() - 1);
+    let seen = &questions::load(&d)["mcp"].seen;
+    assert!(seen.contains(&"tavily".to_owned()), "{seen:?}");
+    assert!(names.iter().all(|n| seen.contains(n)), "{seen:?}");
+}
+
+// An answer whose step then failed is not noted (it is asked again); the others are.
+#[test]
+fn an_answer_whose_step_failed_is_not_noted() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    // The runtime folder is a file: the new vault cannot start.
+    write(d.runtime.as_ref().unwrap(), b"");
+    let mut ui = FakeUi {
+        answers: [
+            Answer::Secret(SecretValue::new(PASS.into())),
+            Answer::Choice(0),
+        ]
+        .into(),
+        ..FakeUi::default()
+    };
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Judge]);
+        r.all(&[Step::Vault, Step::Judge]);
+        assert!(r.failed);
+    }
+    assert!(matches!(ui.rows[&0], St::Failed(..)), "{:?}", ui.rows);
+    let a = questions::load(&d);
+    assert!(!a.contains_key("vault"), "{a:?}");
+    assert_eq!(a["judge"].answer, "later");
+    assert!(questions::pending(&d).contains(&"vault"));
+}

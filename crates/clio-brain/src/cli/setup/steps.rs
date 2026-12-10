@@ -231,6 +231,7 @@ impl Run<'_> {
 
     /// Runs `steps`, each row updated as it goes; a failed one does not stop the others.
     pub fn all(&mut self, steps: &[Step]) {
+        let mut failed = Vec::new();
         for (i, step) in steps.iter().enumerate() {
             self.ui.set(i, St::Working(None));
             let st = match self.one(*step, i) {
@@ -239,6 +240,7 @@ impl Run<'_> {
                 Ok(Out::Skip(n)) => St::Skip(n),
                 Err(e) => {
                     self.failed = true;
+                    failed.push(*step);
                     let (why, fix) = self.said(&e);
                     St::Failed(why, fix)
                 }
@@ -248,7 +250,14 @@ impl Run<'_> {
                 break;
             }
         }
-        questions::note(&self.dirs, std::mem::take(&mut self.answers.said));
+        // An answer whose step failed is not noted: it is asked again next time.
+        let mut said = std::mem::take(&mut self.answers.said);
+        said.retain(|(id, _)| {
+            !questions::QUESTIONS
+                .iter()
+                .any(|q| q.id == *id && failed.contains(&q.step))
+        });
+        questions::note(&self.dirs, said);
     }
 
     fn said(&self, e: &Fail) -> (String, String) {
