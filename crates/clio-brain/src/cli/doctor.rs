@@ -467,7 +467,8 @@ fn old_key_file(o: &mut Report, dirs: &Dirs) {
 /// library and Temis' files, as clio-memory's own doctor does.
 fn local_line(
     jev: &super::home::JevCfg,
-    runtime: bool,
+    platform: bool,
+    library: bool,
     installed: bool,
 ) -> Option<(Level, String)> {
     let line = |l, m: &str| Some((l, m.to_string()));
@@ -480,10 +481,16 @@ fn local_line(
     if !jev.local {
         return None;
     }
-    if !runtime {
+    if !platform {
         return line(
             Level::Warn,
             "no ONNX Runtime for this platform: the judge is off",
+        );
+    }
+    if !library {
+        return line(
+            Level::Warn,
+            "the ONNX Runtime is not installed: clio update installs it",
         );
     }
     if !installed {
@@ -498,14 +505,19 @@ fn local_line(
     ))
 }
 
+/// `local_line` for what `home` holds.
+fn judge_line(jev: &super::home::JevCfg, home: &Path) -> Option<(Level, String)> {
+    let platform = !clio_memory::setup::runtime_here().is_empty();
+    let installed =
+        clio_memory::setup::model_choice::is_installed(home, &clio_memory::setup::TEMIS);
+    let library = clio_memory::setup::runtime_library(home).is_file();
+    local_line(jev, platform, library, installed)
+}
+
 /// Jev is optional: off, it is said and nothing else is checked; on, what it needs is: Python for
 /// the adapter and the secret `jev` in the vault, allowed for the API's host and no other.
 fn jev_report(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
-    let (runtime, installed) = (
-        !clio_memory::setup::runtime_here().is_empty(),
-        clio_memory::setup::model_choice::is_installed(&dirs.home, &clio_memory::setup::TEMIS),
-    );
-    if let Some((level, msg)) = local_line(jev, runtime, installed) {
+    if let Some((level, msg)) = judge_line(jev, &dirs.home) {
         o.say(level, msg, None);
         return;
     }
@@ -1753,7 +1765,7 @@ mod tests {
             local,
             ..Default::default()
         };
-        let say = |c, runtime, installed| local_line(&c, runtime, installed);
+        let say = |c, platform, installed| local_line(&c, platform, platform, installed);
         assert_eq!(say(cfg(true, false), true, true), None);
         let off = "Jev: off (it is optional: everything works without it)";
         assert_eq!(
@@ -1781,6 +1793,50 @@ mod tests {
         assert_eq!(
             say(cfg(false, false), true, true),
             Some((Level::Pass, off.into()))
+        );
+    }
+
+    // The files, not the platform's table: a runtime that was never downloaded is not a judge.
+    #[test]
+    fn a_local_judge_needs_the_runtime_library_on_disk() {
+        use clio_memory::setup::{TEMIS, runtime_here, runtime_library};
+        let cfg = super::super::home::JevCfg {
+            enabled: true,
+            local: true,
+            ..Default::default()
+        };
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let dir = home.join(TEMIS.dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in TEMIS.files {
+            std::fs::write(dir.join(f.local), "x").unwrap();
+        }
+        let msg = |h: &Path| judge_line(&cfg, h).unwrap();
+        if runtime_here().is_empty() {
+            assert_eq!(
+                msg(home).1,
+                "no ONNX Runtime for this platform: the judge is off"
+            );
+            return;
+        }
+        let (level, text) = msg(home);
+        assert_eq!(level, Level::Warn);
+        assert_eq!(
+            text,
+            "the ONNX Runtime is not installed: clio update installs it"
+        );
+        let lib = runtime_library(home);
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(&lib, "x").unwrap();
+        assert_eq!(
+            msg(home),
+            (Level::Pass, "Jev: on, local (Temis 0.2.0)".into())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            msg(home).1,
+            "the judge's model is not installed: clio update installs it"
         );
     }
 

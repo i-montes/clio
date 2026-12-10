@@ -18,7 +18,7 @@ use clio_core::SystemClock;
 use clio_jev::{Config as JevConfig, Jev, Local, Process, ToolHint, parse_catalog};
 use clio_memory::Origin;
 use clio_memory::setup::model_choice::is_installed;
-use clio_memory::setup::{TEMIS, runtime_here};
+use clio_memory::setup::{TEMIS, runtime_library};
 use clio_vault::VaultClient;
 use serde_json::{Value, json};
 
@@ -101,9 +101,10 @@ fn build_client(script: PathBuf, socket: &Path, base_url: Option<String>) -> Arc
 /// is one per process, and a test's would start a real one).
 const LAUNCH: bool = !cfg!(test);
 
-/// Temis' folder under `home`, when its files are there and this platform has its runtime.
+/// Temis' folder under `home`, when its files and the runtime's library are there (as the
+/// memory's doctor asks). Without it the judge is off: `client` is `None`, never TypeSafe.
 fn local_model(home: &Path) -> Option<PathBuf> {
-    (is_installed(home, &TEMIS) && !runtime_here().is_empty()).then(|| home.join(TEMIS.dir))
+    (is_installed(home, &TEMIS) && runtime_library(home).is_file()).then(|| home.join(TEMIS.dir))
 }
 
 /// The client over the local judge: no key, no network, and no budget (it costs nothing), with
@@ -758,18 +759,22 @@ mod tests {
         }
     }
 
-    /// Temis' files under `home`, as many bytes as `is_installed` looks at (none).
+    /// Temis' files under `home`, as many bytes as `is_installed` looks at (none), and the
+    /// runtime's library file.
     fn fake_temis(home: &Path) -> PathBuf {
         let dir = home.join(TEMIS.dir);
         std::fs::create_dir_all(&dir).unwrap();
         for f in TEMIS.files {
             std::fs::write(dir.join(f.local), "x").unwrap();
         }
+        let lib = runtime_library(home);
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(lib, "x").unwrap();
         dir
     }
 
     fn no_runtime() -> bool {
-        let none = runtime_here().is_empty();
+        let none = clio_memory::setup::runtime_here().is_empty();
         if none {
             eprintln!("skipped: no ONNX Runtime for this platform");
         }
@@ -780,6 +785,18 @@ mod tests {
     fn a_local_judge_needs_its_model() {
         let t = tempfile::tempdir().unwrap();
         let d = crate::cli::services::tests::dirs_in(t.path());
+        assert!(client(&d, &local_cfg()).is_none());
+        assert!(toolhost_env(&d, &local_cfg()).is_empty());
+    }
+
+    // The model without the runtime's library file: no judge, and still not TypeSafe's.
+    #[test]
+    fn a_local_judge_needs_the_runtime_library_file() {
+        let t = tempfile::tempdir().unwrap();
+        let d = crate::cli::services::tests::dirs_in(t.path());
+        let dir = fake_temis(&d.home);
+        std::fs::remove_file(runtime_library(&d.home)).unwrap();
+        assert!(dir.is_dir());
         assert!(client(&d, &local_cfg()).is_none());
         assert!(toolhost_env(&d, &local_cfg()).is_empty());
     }
