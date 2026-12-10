@@ -97,6 +97,10 @@ fn build_client(script: PathBuf, socket: &Path, base_url: Option<String>) -> Arc
     ))
 }
 
+/// The chat may start the memory's daemon for the judge; this crate's tests never do (the judge
+/// is one per process, and a test's would start a real one).
+const LAUNCH: bool = !cfg!(test);
+
 /// Temis' folder under `home`, when its files are there and this platform has its runtime.
 fn local_model(home: &Path) -> Option<PathBuf> {
     (is_installed(home, &TEMIS) && !runtime_here().is_empty()).then(|| home.join(TEMIS.dir))
@@ -127,7 +131,7 @@ pub fn client(dirs: &Dirs, cfg: &JevCfg) -> Option<Arc<Jev>> {
     }
     if cfg.local {
         let dir = local_model(&dirs.home)?;
-        return Some(build_local(local_judge(&dirs.data, &dir, true)));
+        return Some(build_local(local_judge(&dirs.data, &dir, LAUNCH)));
     }
     let script = adapter_path(dirs)
         .inspect_err(|e| eprintln!("clio: Jev apagado: {e}"))

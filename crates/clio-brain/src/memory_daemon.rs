@@ -12,6 +12,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use clio_memory::Embedder;
 use clio_memory::agent::EmbedModel;
@@ -76,14 +77,33 @@ impl LocalJudge {
     }
 }
 
-/// `ask`, unless the daemon's `status` (asked once) says it is older than this library: that one
-/// is never sent a request (it would leave, and the agents would lose it).
-fn gated(status: impl Fn() -> Result<Value, String> + Send + Sync + 'static, ask: Ask) -> Ask {
+/// How long the daemon's `status` is waited for (clio-memory's own limit is 120 s, and its knob is
+/// an environment variable of the whole process): one that does not answer by then is no daemon.
+const STATUS_WAIT: Duration = Duration::from_secs(2);
+
+/// `ask`, unless the daemon's `status` (asked once, waited for `wait`) says it is older than this
+/// library, or does not come in time: that one is never sent a request (an older one would leave,
+/// and the agents would lose it).
+fn gated(
+    status: impl Fn() -> Result<Value, String> + Send + Sync + 'static,
+    ask: Ask,
+    wait: Duration,
+) -> Ask {
+    let status = Arc::new(status);
     let ok = OnceLock::new();
     Box::new(move |body| {
-        if !*ok.get_or_init(|| may_connect(&status())) {
+        let ok = *ok.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let status = status.clone();
+            // Past the wait the worker is left to finish and its answer is dropped.
+            std::thread::spawn(move || {
+                let _ = tx.send(status());
+            });
+            rx.recv_timeout(wait).is_ok_and(|s| may_connect(&s))
+        });
+        if !ok {
             return Err(format!(
-                "{NO_DAEMON}: the daemon is from an earlier version"
+                "{NO_DAEMON}: the daemon is from an earlier version or did not answer"
             ));
         }
         ask(body)
@@ -123,6 +143,7 @@ fn daemon_judge(data: &Path, launch: bool) -> Option<Ask> {
     Some(gated(
         move || request(&asked, None, &serde_json::json!({"op": "status"})),
         Box::new(move |body| decide(&data, launch.as_ref(), body)),
+        STATUS_WAIT,
     ))
 }
 
@@ -443,6 +464,7 @@ mod tests {
                 Ok(serde_json::json!({"bin": "0.16.0"}))
             },
             ask,
+            STATUS_WAIT,
         );
         let e = old(&Value::Null).unwrap_err();
         assert!(e.starts_with(NO_DAEMON), "{e}");
@@ -463,10 +485,29 @@ mod tests {
             Err("no daemon".into()),
         ] {
             let (ask, asked) = counting(answer("daemon"));
-            let g = gated(move || status.clone(), ask);
+            let g = gated(move || status.clone(), ask, STATUS_WAIT);
             assert_eq!(g(&Value::Null).unwrap()["by"], "daemon");
             assert_eq!(asked.load(Ordering::SeqCst), 1);
         }
+    }
+
+    /// A daemon that does not say its version in time is not waited for: this process judges.
+    #[test]
+    fn a_daemon_that_does_not_answer_its_status_in_time_is_no_daemon() {
+        let (ask, asked) = counting(answer("daemon"));
+        let slow = gated(
+            || {
+                std::thread::sleep(Duration::from_millis(500));
+                Ok(serde_json::json!({"bin": "0.17.0"}))
+            },
+            ask,
+            Duration::from_millis(20),
+        );
+        let t = std::time::Instant::now();
+        let e = slow(&Value::Null).unwrap_err();
+        assert!(e.starts_with(NO_DAEMON), "{e}");
+        assert!(t.elapsed() < Duration::from_millis(400));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
     #[test]
