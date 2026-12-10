@@ -10,8 +10,8 @@ cliente OAuth, el secreto del cliente lo escribe la persona en un recuadro, y ca
 servidores MCP de Google (Gmail, Drive, Calendar, Docs, Sheets, Slides, Chat) pide su propio
 inicio de sesión: siete recuadros y siete «Permitir».
 
-**Lo único que hace la persona:** un clic en «Permitir» en la página de Google, una vez, para los
-siete. Todo lo demás lo hace Clio.
+**Lo único que hace la persona:** un clic en «Permitir» en la página de Google, una vez por cuenta
+(perfil), para los siete servicios. Todo lo demás lo hace Clio.
 
 **Clio es pública** (decidido con Iván el 2026-12-10): cualquiera la instala. Cada persona tiene su
 propio proyecto y cliente en su propia cuenta de Google, que crea su Clio; no hay un cliente de Clio
@@ -127,6 +127,27 @@ Antes de construir, un login real contra Google con un cliente creado a mano por
 Riesgo que queda: el diálogo de creación muestra el secreto; si el modelo toma una captura antes de
 descargar, el secreto entra a su contexto. Lo mitiga la instrucción de la skill y que el scrubber
 aprenda el secreto en cuanto el host lo guarda.
+
+## Varias cuentas: perfiles (pedido de Iván, 2026-12-10)
+
+Iván quiere que Clio maneje su correo personal y el del trabajo. Cada cuenta de Google es un
+**perfil** (`trabajo`, `personal`): los servidores se instalan con el perfil en el nombre
+(`gmail-trabajo`, `drive-personal`…), y la familia es (Google, perfil): un login por perfil, con
+sus propios tokens. Un solo cliente OAuth sirve para todos los perfiles, así que la app es
+**External** y publicada («In production»); con Internal solo entran cuentas de la organización.
+Lo que la persona hace: un «Permitir» por cuenta. Al abrir el login, Clio pide la cuenta con
+`login_hint` (el correo del perfil) para que no se cruce.
+
+## Resultado de la prueba (2026-12-10, cuenta de Workspace de Iván)
+
+- El login por el puente de Clio funciona con un cliente «Desktop app»: Google acepta
+  `http://127.0.0.1:47823/callback` sin registrarla, acepta el parámetro `resource` del SDK, da
+  refresh token con `access_type=offline&prompt=consent` y la renovación funciona.
+- Un token con scopes de Gmail y Drive juntos es válido (la API REST de Gmail responde 200).
+- **Los MCP respondieron 401 a todo token** hasta que el cliente tenga marcada «Use this client for
+  an AI-powered agent» (Google Auth Platform → Clientes; existe también en clientes de escritorio).
+  Google avisa que el cambio tarda de 5 minutos a horas. Clio debe marcarla al crear el cliente.
+  Pendiente: repetir la llamada con la opción ya aplicada.
 
 ## Respuestas a la revisión
 
