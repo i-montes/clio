@@ -70,6 +70,11 @@ impl Dirs {
         self.config.join("config.json")
     }
 
+    /// The vault's passphrase sealed to this machine (`vault_seal`).
+    pub fn vault_sealed(&self) -> PathBuf {
+        self.data.join("vault.sealed")
+    }
+
     /// Clio's own folders (canonical when they exist): in host mode the file tools refuse them and
     /// commands see them empty. clio-memory's folder is Clio's too when it lives elsewhere.
     pub fn control(&self) -> Vec<PathBuf> {
