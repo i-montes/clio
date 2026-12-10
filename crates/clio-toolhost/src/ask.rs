@@ -190,7 +190,23 @@ fn only_readers(text: &str) -> bool {
         .all(|raw| raw.is_empty() || only_reads_or_stores(raw, lifted))
 }
 
+/// The line names `systemd-creds` and `decrypt` anywhere (any argument of any program, any
+/// quoting, a `$(…)`, `xargs`, `sh -c`, a launcher's command): the one way to read back the
+/// passphrase sealed to this machine (S-80), so the person's alone. It fails closed on the two
+/// words, with no exemption for readers: a spelling it does not see (a glob in the tool's name)
+/// is the limit.
+fn opens_the_seal(text: &str) -> bool {
+    let text = squash(&joined(text));
+    [text.as_str(), bare(&text).as_str()].iter().any(|t| {
+        let t = t.to_lowercase();
+        t.contains("systemd-creds") && t.contains("decrypt")
+    })
+}
+
 fn own_in_text(text: &str) -> bool {
+    if opens_the_seal(text) {
+        return true;
+    }
     let text = squash(&joined(text));
     let lifted = runs_what_it_prints(&text);
     let text = without_data_heredocs(&text, lifted);
@@ -1024,7 +1040,8 @@ const FACTORY: &[(Class, &str)] = &[
     // The person's service manager (and the system's) reached over D-Bus runs things outside
     // the launcher, unmasked: `systemd-run --user clio approve …`.
     (Control, r"^(systemd-run|gdbus|dbus-send|busctl)\b"),
-    // Reading back the passphrase sealed to this machine (`<data>/vault.sealed`) is the person's.
+    // Reading back the passphrase sealed to this machine (`<data>/vault.sealed`) is the person's:
+    // `opens_the_seal` gives it its reason wherever the words stand; this row keeps its class.
     (Control, r"^systemd-creds\b.*\bdecrypt\b"),
     // A scheduler runs a job later, outside the launcher and outside any permission window.
     (Control, r"^(crontab|at|batch)( |$)"),
