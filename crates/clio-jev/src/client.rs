@@ -138,7 +138,12 @@ impl Transport for Process {
             return Err("timed out".into());
         };
         if !status.success() {
-            let msg = String::from_utf8_lossy(&err).replace(key, "***");
+            let msg = String::from_utf8_lossy(&err);
+            let msg = if key.is_empty() {
+                msg.into_owned()
+            } else {
+                msg.replace(key, "***")
+            };
             return Err(clean_line(&msg));
         }
         if out.len() as u64 > MAX_REPLY_BYTES {
@@ -159,9 +164,11 @@ impl Transport for Local {
         let (tx, rx) = std::sync::mpsc::channel();
         let (decide, body) = (self.decide.clone(), body.clone());
         // Past the limit the worker is left to finish and its result is dropped.
-        std::thread::spawn(move || {
-            let _ = tx.send(decide(&body));
-        });
+        std::thread::Builder::new()
+            .spawn(move || {
+                let _ = tx.send(decide(&body));
+            })
+            .map_err(|_| "the local judge stopped".to_owned())?;
         match rx.recv_timeout(timeout) {
             Ok(r) => r,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err("timed out".into()),
