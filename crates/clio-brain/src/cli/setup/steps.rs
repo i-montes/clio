@@ -1217,8 +1217,9 @@ impl Run<'_> {
     /// Otherwise it goes local once its model is here, after the memory step brought it; a judge
     /// already local (on or off), or one the person pointed elsewhere, is left as it is.
     fn judge(&mut self) -> FRes<Out> {
-        let Ok(jev) = Config::load(&self.dirs).map(|c| c.jev) else {
-            return Ok(Out::Skip(self.t(M::NoteSkipped)));
+        let jev = match Config::load(&self.dirs) {
+            Ok(c) => c.jev,
+            Err(e) => return Ok(Out::Skip(sanitize::line(&e))),
         };
         if let (Some(url), Some(file)) = (&self.opts.temis_url, &self.opts.temis_key_file) {
             let (url, file) = (url.trim().trim_end_matches('/').to_owned(), file.clone());
@@ -1231,6 +1232,10 @@ impl Run<'_> {
             } else {
                 Out::Skip(self.t(M::NoteJudgeOff))
             });
+        }
+        // Off with an address: turned off on purpose (never set up has none).
+        if !jev.enabled && jev.base_url.is_some() {
+            return Ok(Out::Skip(self.t(M::NoteJudgeOff)));
         }
         // Iván's public Temis is a choice only when the flags noted it.
         let remote = !crate::cli::jev::is_temis(jev.base_url.as_deref())

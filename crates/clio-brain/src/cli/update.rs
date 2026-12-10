@@ -2,9 +2,9 @@
 //! steps as the installer's Update (`setup::steps`), without the screens. It never touches config,
 //! vault, memory, conversations, skills, services or servers on its own, but for one thing: the
 //! Judge step turns the local judge on once its model is here (`steps::Run::judge`), unless the
-//! person turned it off or chose another. Then, at a terminal, it
-//! asks only the setup's questions never answered, Clio's and each piece's, once
-//! (`setup::questions::after_update`); without one it says how many are left.
+//! person turned it off or chose another. Then, at a terminal, it asks only the setup's questions
+//! never answered, Clio's and each piece's, once (`setup::questions::after_update`); without one
+//! it says how many are left.
 
 use super::home::Dirs;
 use super::setup::fetch::{Pins, Release};

@@ -159,7 +159,7 @@ table! {
     NoteJudgeLater: "el juez: se completará más tarde", "the judge: finishes later";
     NoteJudgeLocal: "local: {}", "local: {}";
     NoteJudgeOff: "apagado, como lo dejaste", "off, as you left it";
-    NoteJudgeNoRuntime: "sin ONNX Runtime para este sistema: el juez queda apagado", "no ONNX Runtime for this platform: the judge is off";
+    NoteJudgeNoRuntime: "sin ONNX Runtime para este sistema: el juez local no puede funcionar aquí", "no ONNX Runtime for this platform: the local judge can't run here";
     JudgeNowLocal: "El juez ahora es local: {}", "The judge is now local: {}";
     NoteTimerLater: "más tarde: no hay sesión de systemd para tu usuario", "later: there is no systemd session for your user";
     NoteNone: "ninguno", "none";

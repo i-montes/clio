@@ -895,8 +895,37 @@ fn the_judge_step_turns_local_on_only_where_it_should() {
         St::Done(en(M::NoteThere)),
     );
     same(Some(ivan), Some(true), true, St::Done(en(M::NoteThere)));
+    // Turned off on purpose, whatever the address: it stays off.
+    for url in [TEMIS_URL, "https://api.typesafe.ai"] {
+        same(
+            Some(json!({"enabled": false, "base_url": url})),
+            Some(true),
+            false,
+            St::Skip(en(M::NoteJudgeOff)),
+        );
+    }
     same(None, None, false, St::Skip(en(M::NoteJudgeNoRuntime)));
     same(None, Some(false), false, St::Warn(en(M::NoteJudgeLater)));
+}
+
+// A config that does not load is left alone, and the row says why.
+#[test]
+fn a_config_that_does_not_load_leaves_the_judge_and_says_why() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    write(&d.config_file(), b"{not json");
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.all(&[Step::Judge]);
+        assert!(!r.failed && r.changes.is_empty());
+    }
+    assert!(
+        matches!(&ui.rows[&0], St::Skip(n) if n.contains("config.json")),
+        "{:?}",
+        ui.rows
+    );
+    assert_eq!(std::fs::read(d.config_file()).unwrap(), b"{not json");
 }
 
 // The judge has no question: nothing to answer, nothing pending.
