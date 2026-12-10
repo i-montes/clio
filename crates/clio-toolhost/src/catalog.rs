@@ -67,6 +67,9 @@ pub struct RemoteEntry {
     /// A key's entry: where the person gets it.
     #[serde(default, rename = "where")]
     pub where_: Option<Text>,
+    /// `Oauth`: the family it signs in with (Google's), its scopes pinned.
+    #[serde(default)]
+    pub family: Option<remote::Family>,
 }
 
 fn default_limits() -> Limits {
@@ -213,6 +216,20 @@ pub fn under(name: &str) -> Vec<Entry> {
         .collect()
 }
 
+/// The entries of family `name` (Google's servers), in the catalog's order.
+pub fn family(name: &str) -> Vec<Entry> {
+    catalog()
+        .servers
+        .into_iter()
+        .filter(|e| {
+            e.remote
+                .as_ref()
+                .and_then(|r| r.family.as_ref())
+                .is_some_and(|f| f.name == name)
+        })
+        .collect()
+}
+
 /// An entry's own shape: a package pinned by hash, or a vendor's address with its sign-in (or
 /// where its key is) pinned; never both.
 pub fn check_entry(e: &Entry) -> Result<(), String> {
@@ -247,6 +264,18 @@ pub fn check_entry(e: &Entry) -> Result<(), String> {
         return Err("source: the vendor's https page it was checked against".into());
     }
     let net = remote::check_url(&r.url, false)?;
+    if let Some(f) = &r.family
+        && (r.auth != RemoteAuth::Oauth
+            || f.name.is_empty()
+            || f.scopes.is_empty()
+            || f.scopes
+                .iter()
+                .any(|s| s.is_empty() || s.contains(char::is_whitespace))
+            || f.profile.is_some()
+            || f.account.is_some())
+    {
+        return Err("family: an oauth entry's, with its scopes, and no profile or account".into());
+    }
     match &r.auth {
         RemoteAuth::Oauth
             if !r.sign_in_hosts.is_empty()
@@ -344,6 +373,7 @@ pub fn manifest(e: &Entry, root: &Path) -> Manifest {
             oauth: None,
             client_id: None,
             callback_port: None,
+            family: r.family.clone(),
         });
     }
     m
@@ -375,12 +405,16 @@ pub fn of_in(c: &Catalog, m: &Manifest, root: &Path) -> Option<Entry> {
         if let Some(r) = &mut m.remote {
             r.auth = RemoteAuth::None;
             r.oauth = None;
+            if let Some(f) = &mut r.family {
+                (f.profile, f.account) = (None, None);
+            }
         }
         m
     };
+    let base = base_name(m).to_owned();
     c.servers
         .iter()
-        .filter(|e| e.name == m.name || e.was.contains(&m.name))
+        .filter(|e| e.name == base || e.was.contains(&base))
         .map(|e| Entry {
             name: m.name.clone(),
             ..e.clone()
@@ -408,7 +442,19 @@ pub fn proposed(p: &crate::pending::Pending, root: &Path) -> Option<Entry> {
     let (_, _, m, _) = crate::pending::mcp_of(p)?;
     let m: Manifest = serde_json::from_str(m).ok()?;
     let of = of(&m, root)?;
-    (manifest(&of, root) == manifest(&e, root)).then_some(e)
+    let mut listed = manifest(&of, root);
+    listed.name.clone_from(&e.name);
+    (base_name(&m) == e.name && listed == manifest(&e, root)).then_some(e)
+}
+
+/// The catalog entry's own name of server `m`: without its profile (`gmail-trabajo` is `gmail`).
+pub fn base_name(m: &Manifest) -> &str {
+    m.remote
+        .as_ref()
+        .and_then(|r| r.family.as_ref())
+        .and_then(|f| f.profile.as_deref())
+        .and_then(|p| m.name.strip_suffix(p)?.strip_suffix('-'))
+        .unwrap_or(&m.name)
 }
 
 /// The entry of `c` that installed server `m` belongs to, named as installed: the one it is
@@ -1099,5 +1145,106 @@ mod tests {
             Path::new("/home/someone/.local/share/clio/browsers")
                 .join(format!("chromium-{}", c.browser.revision))
         );
+    }
+
+    // Google's servers sign in together (one client, one sign-in per profile), with the scopes
+    // their tools need pinned here, never full mail access.
+    #[test]
+    fn google_family_has_seven_members_with_pinned_scopes() {
+        let g = family("google");
+        let mut names: Vec<_> = g.iter().map(|e| e.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "gmail",
+                "google-calendar",
+                "google-chat",
+                "google-docs",
+                "google-drive",
+                "google-sheets",
+                "google-slides"
+            ]
+        );
+        for e in &g {
+            let r = e.remote.as_ref().unwrap();
+            let f = r.family.as_ref().unwrap();
+            assert_eq!(
+                r.url,
+                format!(
+                    "https://{}mcp.googleapis.com/mcp/v1",
+                    e.name.trim_start_matches("google-")
+                )
+            );
+            assert_eq!(
+                r.sign_in_hosts,
+                ["accounts.google.com", "oauth2.googleapis.com"]
+            );
+            assert!(!f.scopes.is_empty(), "{}", e.name);
+            assert!(
+                !f.scopes.iter().any(|s| s == "https://mail.google.com/"),
+                "{}",
+                e.name
+            );
+            assert_eq!(f.authorize_params["access_type"], "offline", "{}", e.name);
+            assert_eq!(f.authorize_params["prompt"], "consent", "{}", e.name);
+            assert!(f.profile.is_none() && f.account.is_none(), "{}", e.name);
+        }
+    }
+
+    #[test]
+    fn a_family_entry_manifest_carries_its_family() {
+        let e = family("google")
+            .into_iter()
+            .find(|e| e.name == "gmail")
+            .unwrap();
+        let m = manifest(&e, Path::new("/home/someone/.local/share/clio/mcp"));
+        let f = m.remote.unwrap().family.unwrap();
+        assert_eq!(f.name, "google");
+        assert!(
+            f.scopes
+                .contains(&"https://www.googleapis.com/auth/gmail.modify".to_owned())
+        );
+    }
+
+    #[test]
+    fn check_entry_refuses_a_family_without_oauth_or_scopes() {
+        let mut e = family("google").into_iter().next().unwrap();
+        e.remote
+            .as_mut()
+            .unwrap()
+            .family
+            .as_mut()
+            .unwrap()
+            .scopes
+            .clear();
+        assert!(check_entry(&e).is_err());
+        let mut e = family("google").into_iter().next().unwrap();
+        e.remote.as_mut().unwrap().family.as_mut().unwrap().profile = Some("trabajo".into());
+        assert!(check_entry(&e).is_err());
+        let c: Catalog = serde_json::from_str(TEST).unwrap();
+        let mut keyed = c
+            .servers
+            .into_iter()
+            .find(|e| {
+                e.remote
+                    .as_ref()
+                    .is_some_and(|r| r.auth != RemoteAuth::Oauth)
+            })
+            .unwrap();
+        keyed.remote.as_mut().unwrap().family = Some(remote::Family {
+            name: "x".into(),
+            scopes: vec!["s".into()],
+            ..Default::default()
+        });
+        assert!(check_entry(&keyed).is_err());
+    }
+
+    #[test]
+    fn a_remote_without_family_reads_and_writes_unchanged() {
+        let old = r#"{"url":"https://mcp.example.com/mcp","auth":{"kind":"oauth"}}"#;
+        let r: remote::Remote = serde_json::from_str(old).unwrap();
+        assert!(r.family.is_none());
+        assert_eq!(serde_json::to_string(&r).unwrap(), old);
     }
 }

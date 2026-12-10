@@ -384,6 +384,14 @@ impl Port {
             ));
         }
         let mf = m::check_stored(name, manifest, &[])?;
+        // A family's client file (Google's): read here, kept once for the family, then removed.
+        if let (Some(f), Some(fam)) = (
+            p.args["client_file"].as_str(),
+            mf.remote.as_ref().and_then(|r| r.family.as_ref()),
+        ) {
+            let path = m::remote::client_file_path(f, &self.dirs.home)?;
+            super::mcp_client_file::keep(&self.dirs, &path, &fam.name)?;
+        }
         if mf.remote.is_some() {
             return super::mcp_look::install(self, &mf, manifest);
         }
@@ -4614,6 +4622,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 oauth,
                 client_id: None,
                 callback_port: None,
+                family: None,
             }),
         }
     }

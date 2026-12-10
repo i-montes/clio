@@ -3603,6 +3603,7 @@ pub(crate) mod tests {
                     "token_endpoint": "https://auth.example.com/token", "hosts": ["auth.example.com"]})),
                 client_id: None,
                 callback_port: None,
+                family: None,
             }),
         };
         let v = root.join(format!("versions/{name}/1"));
@@ -3816,6 +3817,7 @@ pub(crate) mod tests {
                 oauth: None,
                 client_id: None,
                 callback_port: None,
+                family: None,
             }),
         };
         let mut local = remote.clone();

@@ -3820,6 +3820,7 @@ fn the_model_asks_for_a_sign_in_through_the_guard_and_reads_fixed_words() {
             ),
             client_id: None,
             callback_port: None,
+            family: None,
         }),
     };
     let v = root.join("versions/notes/1");

@@ -3075,6 +3075,7 @@ fn remote_on(e: &Env, name: &str) {
         oauth: Some(canned_look("https://oauth.example.com/mcp").unwrap()["oauth"].clone()),
         client_id: None,
         callback_port: None,
+        family: None,
     });
     install_remote(e, &m);
     let st = State {
@@ -3576,4 +3577,61 @@ fn the_remote_server_cases_are_active_and_refused() {
     let report = clio_attacks::run(&run, &RemoteTarget(seen));
     assert!(report.ok(), "{}", report.line());
     eprintln!("{}", report.line());
+}
+
+// Google's servers are one family: a proposal may name the person's account as a profile (its own
+// server name, `gmail-trabajo`) and the client file Google's console downloaded, which waits with
+// the proposal for Clio alone to read when it installs; no other entry takes any of them.
+#[test]
+fn a_google_server_takes_a_profile_an_account_and_the_client_file() {
+    let e = proposals_env();
+    let home = e.root.ancestors().nth(3).unwrap().join("home");
+    let file = home.join("Downloads/client_secret_1-x.apps.googleusercontent.com.json");
+    *e.port.moved.lock().unwrap() = Some(vendor_look(&[
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    ]));
+    let r = call(
+        &e,
+        "s",
+        "c",
+        "mcp_propose",
+        json!({"catalog": "gmail", "reason": "r", "profile": "trabajo", "account": "a@b.co",
+            "client_file": file.display().to_string()}),
+    );
+    assert!(r.ok, "{r:?}");
+    let (m, _) = remote_waiting(&e, "gmail-trabajo");
+    let f = m.remote.as_ref().unwrap().family.clone().unwrap();
+    assert_eq!(
+        (f.name.as_str(), f.profile.as_deref(), f.account.as_deref()),
+        ("google", Some("trabajo"), Some("a@b.co"))
+    );
+    let p = waiting(&e)
+        .into_iter()
+        .find(|p| p.args["name"] == "gmail-trabajo")
+        .unwrap();
+    assert_eq!(p.args["catalog"], "gmail");
+    assert_eq!(p.args["client_file"], file.display().to_string());
+    assert!(clio_toolhost::catalog::proposed(&p, &e.root).is_some());
+    for (bad, why) in [
+        (
+            json!({"catalog": "notion", "reason": "r", "profile": "trabajo"}),
+            "only reason",
+        ),
+        (
+            json!({"catalog": "gmail", "reason": "r", "profile": "Trabajo X"}),
+            "profile:",
+        ),
+        (
+            json!({"catalog": "gmail", "reason": "r", "account": "no-at"}),
+            "account:",
+        ),
+        (
+            json!({"catalog": "gmail", "reason": "r", "client_file": "/etc/client_secret_1.json"}),
+            "client_file:",
+        ),
+    ] {
+        let r = call(&e, "s2", "c", "mcp_propose", bad);
+        assert!(!r.ok && r.content.contains(why), "{why}: {r:?}");
+    }
 }

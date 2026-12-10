@@ -226,6 +226,267 @@
         "auth": { "kind": "oauth" },
         "sign_in_hosts": ["api.supabase.com"]
       }
+    },
+    {
+      "name": "gmail",
+      "aliases": [
+        "correo",
+        "google mail"
+      ],
+      "title": {
+        "en": "Gmail",
+        "es": "Gmail"
+      },
+      "description": {
+        "en": "Google's own Gmail server: searches, reads, drafts, sends and labels the mail of the Google account you sign in to.",
+        "es": "El servidor de Gmail de Google: busca, lee, redacta, envía y etiqueta el correo de la cuenta de Google con la que inicias sesión."
+      },
+      "verified": "2026-12-10",
+      "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "remote": {
+        "url": "https://gmailmcp.googleapis.com/mcp/v1",
+        "auth": {
+          "kind": "oauth"
+        },
+        "sign_in_hosts": [
+          "accounts.google.com",
+          "oauth2.googleapis.com"
+        ],
+        "family": {
+          "name": "google",
+          "scopes": [
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.compose",
+            "https://www.googleapis.com/auth/gmail.modify",
+            "https://www.googleapis.com/auth/gmail.settings.basic"
+          ],
+          "authorize_params": {
+            "access_type": "offline",
+            "prompt": "consent"
+          }
+        }
+      }
+    },
+    {
+      "name": "google-drive",
+      "aliases": [
+        "drive"
+      ],
+      "title": {
+        "en": "Google Drive",
+        "es": "Google Drive"
+      },
+      "description": {
+        "en": "Google's own Drive server: searches, reads, creates, shares and updates the files of the Google account you sign in to.",
+        "es": "El servidor de Drive de Google: busca, lee, crea, comparte y actualiza los archivos de la cuenta de Google con la que inicias sesión."
+      },
+      "verified": "2026-12-10",
+      "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "remote": {
+        "url": "https://drivemcp.googleapis.com/mcp/v1",
+        "auth": {
+          "kind": "oauth"
+        },
+        "sign_in_hosts": [
+          "accounts.google.com",
+          "oauth2.googleapis.com"
+        ],
+        "family": {
+          "name": "google",
+          "scopes": [
+            "https://www.googleapis.com/auth/drive"
+          ],
+          "authorize_params": {
+            "access_type": "offline",
+            "prompt": "consent"
+          }
+        }
+      }
+    },
+    {
+      "name": "google-calendar",
+      "aliases": [
+        "calendar",
+        "calendario"
+      ],
+      "title": {
+        "en": "Google Calendar",
+        "es": "Google Calendar"
+      },
+      "description": {
+        "en": "Google's own Calendar server: lists, finds, creates and answers the events of the Google account you sign in to.",
+        "es": "El servidor de Calendar de Google: lista, busca, crea y responde los eventos de la cuenta de Google con la que inicias sesión."
+      },
+      "verified": "2026-12-10",
+      "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "remote": {
+        "url": "https://calendarmcp.googleapis.com/mcp/v1",
+        "auth": {
+          "kind": "oauth"
+        },
+        "sign_in_hosts": [
+          "accounts.google.com",
+          "oauth2.googleapis.com"
+        ],
+        "family": {
+          "name": "google",
+          "scopes": [
+            "https://www.googleapis.com/auth/calendar"
+          ],
+          "authorize_params": {
+            "access_type": "offline",
+            "prompt": "consent"
+          }
+        }
+      }
+    },
+    {
+      "name": "google-docs",
+      "aliases": [
+        "docs"
+      ],
+      "title": {
+        "en": "Google Docs",
+        "es": "Google Docs"
+      },
+      "description": {
+        "en": "Google's own Docs server: reads and edits the documents of the Google account you sign in to.",
+        "es": "El servidor de Docs de Google: lee y edita los documentos de la cuenta de Google con la que inicias sesión."
+      },
+      "verified": "2026-12-10",
+      "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "remote": {
+        "url": "https://docsmcp.googleapis.com/mcp/v1",
+        "auth": {
+          "kind": "oauth"
+        },
+        "sign_in_hosts": [
+          "accounts.google.com",
+          "oauth2.googleapis.com"
+        ],
+        "family": {
+          "name": "google",
+          "scopes": [
+            "https://www.googleapis.com/auth/documents"
+          ],
+          "authorize_params": {
+            "access_type": "offline",
+            "prompt": "consent"
+          }
+        }
+      }
+    },
+    {
+      "name": "google-sheets",
+      "aliases": [
+        "sheets"
+      ],
+      "title": {
+        "en": "Google Sheets",
+        "es": "Google Sheets"
+      },
+      "description": {
+        "en": "Google's own Sheets server: reads and edits the spreadsheets of the Google account you sign in to.",
+        "es": "El servidor de Sheets de Google: lee y edita las hojas de cálculo de la cuenta de Google con la que inicias sesión."
+      },
+      "verified": "2026-12-10",
+      "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "remote": {
+        "url": "https://sheetsmcp.googleapis.com/mcp/v1",
+        "auth": {
+          "kind": "oauth"
+        },
+        "sign_in_hosts": [
+          "accounts.google.com",
+          "oauth2.googleapis.com"
+        ],
+        "family": {
+          "name": "google",
+          "scopes": [
+            "https://www.googleapis.com/auth/spreadsheets"
+          ],
+          "authorize_params": {
+            "access_type": "offline",
+            "prompt": "consent"
+          }
+        }
+      }
+    },
+    {
+      "name": "google-slides",
+      "aliases": [
+        "slides"
+      ],
+      "title": {
+        "en": "Google Slides",
+        "es": "Google Slides"
+      },
+      "description": {
+        "en": "Google's own Slides server: reads and edits the presentations of the Google account you sign in to.",
+        "es": "El servidor de Slides de Google: lee y edita las presentaciones de la cuenta de Google con la que inicias sesión."
+      },
+      "verified": "2026-12-10",
+      "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "remote": {
+        "url": "https://slidesmcp.googleapis.com/mcp/v1",
+        "auth": {
+          "kind": "oauth"
+        },
+        "sign_in_hosts": [
+          "accounts.google.com",
+          "oauth2.googleapis.com"
+        ],
+        "family": {
+          "name": "google",
+          "scopes": [
+            "https://www.googleapis.com/auth/presentations"
+          ],
+          "authorize_params": {
+            "access_type": "offline",
+            "prompt": "consent"
+          }
+        }
+      }
+    },
+    {
+      "name": "google-chat",
+      "aliases": [
+        "chat de google"
+      ],
+      "title": {
+        "en": "Google Chat",
+        "es": "Google Chat"
+      },
+      "description": {
+        "en": "Google's own Chat server: searches, reads and sends the Chat messages of the Google Workspace account you sign in to.",
+        "es": "El servidor de Chat de Google: busca, lee y envía mensajes de Chat de la cuenta de Google Workspace con la que inicias sesión."
+      },
+      "verified": "2026-12-10",
+      "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "remote": {
+        "url": "https://chatmcp.googleapis.com/mcp/v1",
+        "auth": {
+          "kind": "oauth"
+        },
+        "sign_in_hosts": [
+          "accounts.google.com",
+          "oauth2.googleapis.com"
+        ],
+        "family": {
+          "name": "google",
+          "scopes": [
+            "https://www.googleapis.com/auth/chat.spaces.readonly",
+            "https://www.googleapis.com/auth/chat.messages",
+            "https://www.googleapis.com/auth/chat.memberships.readonly",
+            "https://www.googleapis.com/auth/chat.users.readstate",
+            "https://www.googleapis.com/auth/chat.users.spacesettings"
+          ],
+          "authorize_params": {
+            "access_type": "offline",
+            "prompt": "consent"
+          }
+        }
+      }
     }
   ]
 }

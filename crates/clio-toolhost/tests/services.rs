@@ -846,6 +846,7 @@ fn remote(e: &Env, name: &str, auth: clio_toolhost::mcp::RemoteAuth, off: Option
             auth,
             client_id: None,
             callback_port: None,
+            family: None,
         }),
     };
     let v = root.join(format!("versions/{name}/1"));
@@ -992,6 +993,7 @@ fn the_model_asks_clio_to_open_a_sign_in_and_never_sees_it() {
             oauth: None,
             client_id: None,
             callback_port: None,
+            family: None,
         }),
     };
     let mut said = vec![

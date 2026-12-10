@@ -1832,13 +1832,21 @@ impl ToolHost {
         }
         // A catalog server: Clio fills the rest from its catalog, exactly as verified.
         let catalog = args.get("catalog").map(|c| c.as_str().unwrap_or("").trim());
+        // A family's server (Google's) also takes the account it is for and the client file.
+        let family = catalog
+            .and_then(crate::catalog::asked)
+            .and_then(|e| e.remote)
+            .is_some_and(|r| r.family.is_some());
         // A remote server: its address, and how a fixed key goes, if it has one.
         let remote = catalog.is_none()
             && args.contains_key("url")
             && !args.contains_key("package")
             && !args.contains_key("version");
         if let Some(k) = args.keys().find(|k| match catalog {
-            Some(_) => !matches!(k.as_str(), "catalog" | "reason"),
+            Some(_) => {
+                !(matches!(k.as_str(), "catalog" | "reason")
+                    || family && matches!(k.as_str(), "client_file" | "profile" | "account"))
+            }
             None if remote => !matches!(
                 k.as_str(),
                 "name"
@@ -1885,7 +1893,14 @@ impl ToolHost {
         }
         let m = match catalog {
             Some(c) => match crate::catalog::asked(c) {
-                Some(e) => Ok(crate::catalog::manifest(&e, &port.root())),
+                Some(e) => {
+                    let mut m = crate::catalog::manifest(&e, &port.root());
+                    let text = |k: &str| args.get(k).map(|v| v.as_str().unwrap_or("").trim());
+                    match (text("profile"), text("account")) {
+                        (None, None) => Ok(m),
+                        (p, a) => remote::apply_profile(&mut m, p, a).map(|()| m),
+                    }
+                }
                 None => Err(format!(
                     "catalog: {:?} is not in Clio's catalog ({})",
                     one_line(c),
@@ -1912,7 +1927,14 @@ impl ToolHost {
                 ))
             }
         };
-        let pending_args = match proposal(
+        let client_file = match args.get("client_file") {
+            Some(v) => match remote::client_file_path(v.as_str().unwrap_or(""), &h.cfg.home) {
+                Ok(f) => Some(f),
+                Err(why) => return fail(&why),
+            },
+            None => None,
+        };
+        let mut pending_args = match proposal(
             port.as_ref(),
             &m,
             (&h.cfg.home, &h.cfg.control),
@@ -1922,6 +1944,10 @@ impl ToolHost {
             Ok(a) => a,
             Err(why) => return fail(&why),
         };
+        // Only its path waits with the proposal: Clio reads it when it installs, never the model.
+        if let Some(f) = client_file {
+            pending_args["client_file"] = json!(f.display().to_string());
+        }
         let p = match crate::pending::set_aside_mcp(
             &h.cfg.state,
             &h.cfg.run,
@@ -2815,6 +2841,7 @@ mod tests {
             oauth: None,
             client_id: None,
             callback_port: None,
+            family: None,
         });
         assert_eq!(call_seconds(&m), 300);
     }

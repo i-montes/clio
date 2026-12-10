@@ -17,6 +17,7 @@ pub mod manage;
 pub mod mcp;
 pub mod mcp_args;
 pub mod mcp_bridge;
+pub mod mcp_client_file;
 pub mod mcp_login;
 pub mod mcp_look;
 pub mod mcp_servers;

@@ -32,6 +32,29 @@ pub struct Remote {
     pub client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callback_port: Option<u16>,
+    /// A catalog family's server (Google's): one client for the family, one sign-in per profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<Family>,
+}
+
+/// Servers of one vendor that sign in together: the client is kept once for the family, and one
+/// sign-in asks the scopes of every member of the same profile (an account of the person's).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Family {
+    pub name: String,
+    /// The account's own name (`trabajo`): lowercase letters, digits and hyphens. None in the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// The account's address, sent as `login_hint` so the sign-in does not cross accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Exactly the scopes this server's tools need (the catalog's, not what the server announces).
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// The authorization server's own parameters (Google's `access_type=offline`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub authorize_params: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +194,70 @@ pub fn sign_in_aside(id: &str, server: &str, later: bool) -> String {
 /// host>`).
 pub fn vault_name(name: &str, what: &str) -> String {
     format!("mcp-{name}-{what}")
+}
+
+/// A family server for one of the person's accounts (`mcp_propose`'s `profile` and `account`): its
+/// own server name (`gmail-trabajo`) and the address its sign-in is hinted to.
+pub fn apply_profile(
+    m: &mut Manifest,
+    profile: Option<&str>,
+    account: Option<&str>,
+) -> Result<(), String> {
+    let Some(f) = m.remote.as_mut().and_then(|r| r.family.as_mut()) else {
+        return Err("profile and account are only for a family's server (Google's)".into());
+    };
+    if let Some(p) = profile {
+        let ok = (1..=20).contains(&p.len())
+            && p.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !p.starts_with('-')
+            && !p.ends_with('-')
+            && !p.contains("--");
+        if !ok {
+            return Err("profile: the account's short name, like trabajo or personal (lowercase letters, digits, single hyphens, at most 20)".into());
+        }
+        f.profile = Some(p.to_owned());
+        m.name = format!("{}-{p}", m.name);
+    }
+    if let Some(a) = account {
+        let ok = a.len() <= 254
+            && a.split('@').count() == 2
+            && a.split('@').all(|x| !x.is_empty())
+            && !a.chars().any(|c| c.is_whitespace() || c.is_control());
+        if !ok {
+            return Err("account: the account's address, like name@example.com".into());
+        }
+        f.account = Some(a.to_owned());
+    }
+    Ok(())
+}
+
+/// The vault's name of a family's client (Google's): kept once, used by every member.
+pub fn family_client_name(family: &str) -> String {
+    format!("mcp-family-{family}-client")
+}
+
+/// Where the OAuth client the person's console downloaded is (`mcp_propose`'s `client_file`): a
+/// `client_secret_*.json` in their home, absolute or `~/…`, nothing climbing out of it. Only Clio
+/// reads it, when it installs the server; the model never does.
+pub fn client_file_path(raw: &str, home: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    use std::path::{Component, Path};
+    const WHAT: &str = "client_file: the client_secret_*.json Google's console downloaded, in the person's home (absolute or ~/…)";
+    let p = match raw.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None if raw.starts_with('/') => Path::new(raw).to_path_buf(),
+        None => return Err(WHAT.into()),
+    };
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if !p.starts_with(home)
+        || p.components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        || !name.starts_with("client_secret_")
+        || !name.ends_with(".json")
+    {
+        return Err(WHAT.into());
+    }
+    Ok(p)
 }
 
 /// What remote server `m` sends its host, from the vault: its fixed key (`mcp-<name>-key`) or its
@@ -392,6 +479,7 @@ pub fn manifest_of(args: &Map<String, Value>) -> Result<Manifest, String> {
             oauth: None,
             client_id,
             callback_port,
+            family: None,
         }),
     })
 }
@@ -543,6 +631,7 @@ pub(super) fn proposal(
         RemoteAuth::Oauth => (r.client_id.clone(), r.callback_port),
         _ => (None, None),
     };
+    let family = r.family.clone().filter(|_| auth == RemoteAuth::Oauth);
     let mut m = m.clone();
     m.remote = Some(Remote {
         url: r.url.clone(),
@@ -550,6 +639,7 @@ pub(super) fn proposal(
         oauth,
         client_id,
         callback_port,
+        family,
     });
     if now == Some(&m) {
         return Err(format!(
@@ -560,7 +650,7 @@ pub(super) fn proposal(
     let manifest = compose(&m);
     Ok(json!({
         // The catalog's entry, with the sign-in it pins (bypass and the person's word add it).
-        "catalog": catalog::of(&m, &port.root()).map(|e| e.name),
+        "catalog": catalog::of(&m, &port.root()).map(|_| catalog::base_name(&m).to_owned()),
         "name": m.name,
         "description": m.description,
         "skill_md": manifest,
@@ -670,4 +760,36 @@ pub fn rows(m: &Manifest, look: &Value) -> Vec<String> {
     rows.push(SEES.into());
     rows.push(APPROVING.into());
     rows
+}
+
+#[cfg(test)]
+mod family_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn a_client_file_is_a_client_secret_json_in_the_home() {
+        let home = Path::new("/home/someone");
+        let ok = "/home/someone/Downloads/client_secret_1-x.apps.googleusercontent.com.json";
+        assert_eq!(client_file_path(ok, home).unwrap(), Path::new(ok));
+        assert_eq!(
+            client_file_path("~/Downloads/client_secret_1.json", home).unwrap(),
+            Path::new("/home/someone/Downloads/client_secret_1.json")
+        );
+        for bad in [
+            "/etc/client_secret_1.json",
+            "/home/someone/Downloads/other.json",
+            "/home/someone/Downloads/client_secret_1.txt",
+            "/home/someone/../other/client_secret_1.json",
+            "Downloads/client_secret_1.json",
+            "",
+        ] {
+            assert!(client_file_path(bad, home).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_family_client_has_its_own_vault_name() {
+        assert_eq!(family_client_name("google"), "mcp-family-google-client");
+    }
 }
