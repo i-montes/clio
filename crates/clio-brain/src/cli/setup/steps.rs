@@ -957,14 +957,22 @@ impl Run<'_> {
         let replaced = fetch::install_memory(&bin, &m, &mut |n| Self::progress(ui, i, n, 0))?;
         // Without its model the memory searches by text: a failure here is said and left for the
         // next update, which tries again (what was verified stays).
-        let model_ok = self.pins.model.clone().is_none_or(|model| {
+        let mut later = Vec::new();
+        // The judge after the model: it runs on the runtime the model brought.
+        for (pin, note) in [
+            (self.pins.model.clone(), M::NoteModelLater),
+            (self.pins.judge.clone(), M::NoteJudgeLater),
+        ] {
+            let Some(model) = pin else { continue };
             let total = fetch::model_size(&model);
             let ui = &mut *self.ui;
-            fetch::install_model(&self.dirs.home, &model, &mut |n| {
+            let res = fetch::install_model(&self.dirs.home, &model, &mut |n| {
                 Self::progress(ui, i, n, total.max(n));
-            })
-            .is_ok()
-        });
+            });
+            if res.is_err() {
+                later.push(self.t(note));
+            }
+        }
         let have = fetch::memory_installed(&bin).unwrap_or_else(|| m.version.clone());
         let note = match replaced {
             Some(old) => self.changed("clio-memory", &old, &m.version),
@@ -973,10 +981,10 @@ impl Run<'_> {
             }
             None => have,
         };
-        Ok(if model_ok {
+        Ok(if later.is_empty() {
             Out::Done(note)
         } else {
-            Out::Warn(self.t(M::NoteModelLater))
+            Out::Warn(later.join("; "))
         })
     }
 

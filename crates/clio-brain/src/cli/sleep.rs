@@ -70,7 +70,7 @@ pub fn run(dirs: &Dirs, now: bool, dry_run: bool, report: bool, json: bool) -> R
     // Temis, its key from the vault or else what `clio-memory setup temis` kept (clio-memory picks);
     // a dry run never asks it.
     let temis = (!dry_run)
-        .then(|| clio_memory::temis::from_data(&dirs.data))
+        .then(|| clio_memory::temis::from_data(&dirs.data, &dirs.home))
         .flatten();
     let out = run_judged(
         &dirs.data,

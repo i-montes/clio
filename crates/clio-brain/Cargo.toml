@@ -20,11 +20,11 @@ granite = ["clio-memory/granite"]
 telemetry = ["clio-memory/telemetry"]
 
 [dependencies]
-# clio-memory v0.16.0, pinned by its commit (a tag can move): to move up, put the new tag's commit here
+# clio-memory v0.17.0, pinned by its commit (a tag can move): to move up, put the new tag's commit here
 # and its version in LIBRARY (src/memory_daemon.rs). Install the clio-memory binary of the new tag
 # first (`clio memory update`): Clio leaves an older daemon alone and loads the model itself.
 # Without `cli` (default): that is the setup screen of its binary, nothing the library needs.
-clio-memory = { git = "https://github.com/i-montes/clio-memory", rev = "886e11fc58cba7501de69430bcfbae5763ae1eac", default-features = false }
+clio-memory = { git = "https://github.com/i-montes/clio-memory", rev = "e24092046ba4dfa39962558c9b2fc46c3a5a7822", default-features = false }
 clio-contract = { path = "../clio-contract" }
 clio-core = { path = "../clio-core" }
 clio-gateway = { path = "../clio-gateway" }

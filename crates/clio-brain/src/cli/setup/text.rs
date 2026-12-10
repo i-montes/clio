@@ -156,6 +156,7 @@ table! {
     NoteNoVault: "sin baúl", "no vault";
     NoteTemis: "Temis activado", "Temis on";
     NoteModelLater: "búsqueda por significado: se completará más tarde", "search by meaning: finishes later";
+    NoteJudgeLater: "el juez: se completará más tarde", "the judge: finishes later";
     NoteTimerLater: "más tarde: no hay sesión de systemd para tu usuario", "later: there is no systemd session for your user";
     NoteNone: "ninguno", "none";
     NoteBridgeNoNode: "omitido: no hay Node 22.21 o más nuevo", "skipped: there is no Node 22.21 or newer";

@@ -704,6 +704,82 @@ fn a_missing_runtime_leaves_no_model_folder_and_only_warns() {
     assert!(!home.join(".cache/clio-models/granite").exists());
 }
 
+/// A model pin with one local file (`None`: its source is missing) and no runtime.
+fn local_model(t: &Path, dir: &str, body: Option<&[u8]>) -> fetch::ModelPin {
+    let src = t.join("src").join(dir).join("model.onnx");
+    if let Some(b) = body {
+        write(&src, b);
+    }
+    fetch::ModelPin {
+        dir: format!(".cache/clio-models/{dir}"),
+        files: vec![fetch::ModelFile {
+            url: src.display().to_string(),
+            name: "model.onnx".into(),
+            sha256: sha(body.unwrap_or(b"gone")),
+            size: 7,
+        }],
+        runtime_dir: ".cache/clio-models/onnxruntime".into(),
+        runtime: Vec::new(),
+    }
+}
+
+/// The memory step with these model and judge pins: the row it leaves, and the home.
+fn memory_row(t: &Path, model: fetch::ModelPin, judge: fetch::ModelPin) -> Option<St> {
+    let home = t.join("home");
+    let pin = memory_release(&t.join("mem"), "0.17.0");
+    let mut ui = FakeUi::default();
+    let mut r = run_on(&home, fake_sys(&t.join("sys")), &mut ui);
+    r.pins.memory = Some(pin);
+    r.pins.model = Some(model);
+    r.pins.judge = Some(judge);
+    r.all(&[Step::Memory]);
+    assert!(!r.failed);
+    drop(r);
+    ui.rows.get(&0).cloned()
+}
+
+// The judge comes with the memory's model, in the same step.
+#[test]
+fn the_memory_step_brings_the_judge() {
+    let t = tempfile::tempdir().unwrap();
+    let model = local_model(t.path(), "granite", Some(b"weights"));
+    let judge = local_model(t.path(), "temis", Some(b"verdict"));
+    assert!(matches!(
+        memory_row(t.path(), model, judge),
+        Some(St::Done(_))
+    ));
+    let home = t.path().join("home");
+    assert!(home.join(".cache/clio-models/granite/model.onnx").exists());
+    assert!(home.join(".cache/clio-models/temis/model.onnx").exists());
+}
+
+// A judge that cannot be downloaded is said and left for the next update; nothing failed.
+#[test]
+fn a_judge_that_cannot_download_only_warns() {
+    let t = tempfile::tempdir().unwrap();
+    let model = local_model(t.path(), "granite", Some(b"weights"));
+    let judge = local_model(t.path(), "temis", None);
+    assert_eq!(
+        memory_row(t.path(), model, judge),
+        Some(St::Warn(M::NoteJudgeLater.get(Lang::En).into()))
+    );
+    assert!(!t.path().join("home/.cache/clio-models/temis").exists());
+}
+
+// When neither comes, both are said.
+#[test]
+fn both_later_are_said() {
+    let t = tempfile::tempdir().unwrap();
+    let model = local_model(t.path(), "granite", None);
+    let judge = local_model(t.path(), "temis", None);
+    let want = format!(
+        "{}; {}",
+        M::NoteModelLater.get(Lang::En),
+        M::NoteJudgeLater.get(Lang::En)
+    );
+    assert_eq!(memory_row(t.path(), model, judge), Some(St::Warn(want)));
+}
+
 // No systemd user session: the timer is a warning, and its unit files do not stay behind.
 #[test]
 fn a_timer_that_cannot_start_only_warns_and_leaves_no_units() {
@@ -854,6 +930,7 @@ fn remove(
             node: None,
             memory: None,
             model: None,
+            judge: None,
             browser: None,
         },
         opts,
@@ -963,6 +1040,7 @@ fn run_on<'a>(home: &Path, sys: Sys, ui: &'a mut FakeUi) -> super::steps::Run<'a
         node: None,
         memory: None,
         model: None,
+        judge: None,
         browser: None,
     };
     super::run_with(&dirs(home), Lang::En, sys, pins, opts, ui)
@@ -1482,6 +1560,7 @@ fn web_search_comes_ticked_and_its_token_is_asked_only_when_the_vault_lacks_it()
             node: None,
             memory: None,
             model: None,
+            judge: None,
             browser: None,
         };
         let mut r = super::run_with(&dirs(t.path()), Lang::En, sys, pins, opts, &mut ui);
