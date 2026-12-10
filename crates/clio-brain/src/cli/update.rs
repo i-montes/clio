@@ -92,11 +92,12 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
         super::setup::mark_version(dirs);
         save(dirs, here);
     }
-    // The person's yes, at this terminal, for what is new; a question left is never a failure.
+    // The person's yes, at this terminal, for what is new. A question left is never a failure;
+    // a step that fails applying an answer is, as any other step.
     use std::io::IsTerminal;
     let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    super::setup::questions::after_update(dirs, lang, terminal);
-    Ok(i32::from(failed))
+    let asked_failed = super::setup::questions::after_update(dirs, lang, terminal);
+    Ok(i32::from(failed || asked_failed))
 }
 
 // ---- what the round tells -----------------------------------------------------------------------

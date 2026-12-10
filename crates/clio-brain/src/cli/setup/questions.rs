@@ -245,8 +245,10 @@ pub fn ask_pieces(dirs: &Dirs) {
 
 /// After `clio update`'s steps: at a terminal, Clio's pending questions, applied with the setup's
 /// steps (an update's own work, the catalog's newer versions and the timer, is not done again),
-/// then each piece's. Always last: how many are left, when any are.
-pub fn after_update(dirs: &Dirs, lang: Lang, terminal: bool) {
+/// then each piece's, and the one thing left, as `clio setup --yes` says it. Always last: how many
+/// are left, when any are. Whether a step that applied an answer failed.
+pub fn after_update(dirs: &Dirs, lang: Lang, terminal: bool) -> bool {
+    let mut failed = false;
     if terminal && let Ok(opts) = Opts::here() {
         let mut ui = Plain::new(lang, vec![]);
         ui.asks = true;
@@ -270,10 +272,16 @@ pub fn after_update(dirs: &Dirs, lang: Lang, terminal: bool) {
         r.answers = answers;
         r.all(&steps);
         r.sign_in(&steps);
+        failed = r.failed;
+        // What keeps the chat from starting first.
+        if let Some(m) = r.blocked.or(r.left) {
+            println!("{}", say(&M::DoneLeft.fill(lang, &[m.get(lang)])));
+        }
         ask_pieces(dirs);
     }
     let n = pending(dirs).len() + count_pieces(dirs);
     if n > 0 {
         println!("{}", say(&M::QuestionsLeft.fill(lang, &[&n.to_string()])));
     }
+    failed
 }

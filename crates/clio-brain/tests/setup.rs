@@ -656,6 +656,11 @@ fn update_in_a_terminal_asks_each_new_question_once() {
     assert_eq!(v["left"], json!([]), "{v}");
     let out = v["out"].as_str().unwrap();
     assert!(!out.contains("new questions"), "{out}");
+    // The model left for later is the one thing left, said as `clio setup` says it.
+    assert!(
+        out.contains("One thing left: connect a model (clio connect claude"),
+        "{out}"
+    );
     let a: Value =
         serde_json::from_slice(&std::fs::read(f.data().join("answers.json")).unwrap()).unwrap();
     assert_eq!(a["model"]["answer"], "later", "{a}");
