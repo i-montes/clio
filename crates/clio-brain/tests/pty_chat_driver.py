@@ -341,6 +341,59 @@ elif scenario == "reopen":
     send(fd, CTRL_C)  # idle: Ctrl-C leaves
     out["code2"] = wait_exit(fd, pid)
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "rewind":
+    # Two turns; Esc twice lists the person's messages; Enter on the newest takes the
+    # conversation back to before it, its text in the composer; a new message goes from there;
+    # reopened, the history is that branch.
+    out["opened"] = open_new_chat(fd)
+    out["first"] = ask(fd, "primera pregunta", "first answer")
+    out["second"] = ask(fd, "segunda pregunta", "second answer")
+    send(fd, ESC)
+    out["hint"] = wait_screen(fd, "Esc again", 10)
+    send(fd, ESC)
+    out["listed"] = wait_screen(fd, "Enter: back to before it", 20)
+    send(fd, ENTER)
+    out["went_back"] = wait_screen(fd, "back to before that message", 30, absent="second answer")
+    s = screen()
+    out["first_kept"] = "first answer" in s
+    out["text_in_composer"] = "segunda pregunta" in s
+    if not out["went_back"]:
+        out["screen"] = s
+    send(fd, b"\x15")  # Ctrl-U: the composer is empty again
+    out["third"] = ask(fd, "otra pregunta", "third answer")
+    time.sleep(0.5)
+    send(fd, CTRL_C)  # idle: Ctrl-C leaves
+    out["code1"] = wait_exit(fd, pid)
+    pid, fd = spawn(())
+    out["reopened"] = wait_screen(fd, "third answer", 60) and idle(fd, 60)
+    s = screen()
+    out["branch_history"] = "first answer" in s and "second answer" not in s
+    if not out["branch_history"]:
+        out["screen"] = s
+    send(fd, CTRL_C)
+    out["code2"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "rewind_files":
+    # Host mode, each turn writes a file: Esc twice, the newest message says a file changed since
+    # it, and going back with the files restores it as it was before that message.
+    out["opened"] = open_new_chat(fd)
+    out["first"] = ask(fd, "primera pregunta", "first answer")
+    out["second"] = ask(fd, "segunda pregunta", "second answer")
+    send(fd, ESC)
+    send(fd, ESC)
+    out["counted"] = wait_screen(fd, "Enter: back to before it", 20) and "1 file" in screen()
+    send(fd, ENTER)
+    out["asked"] = wait_screen(fd, "go back and restore 1 file", 10)
+    send(fd, ENTER)
+    out["went_back"] = wait_screen(fd, "back to before that message", 30)
+    out["restored_said"] = wait_screen(fd, "restored", 10)
+    if not (out["went_back"] and out["restored_said"]):
+        out["screen"] = screen()
+    send(fd, ESC)  # the box of what was undone
+    time.sleep(0.5)
+    send(fd, CTRL_C)
+    out["code"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "drawer_reopen":
     # The same session, opened from the drawer: `clio --new`, Ctrl-S, its row, Enter.
     out["opened"] = open_new_chat(fd)

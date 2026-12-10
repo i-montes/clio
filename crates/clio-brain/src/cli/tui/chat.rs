@@ -169,10 +169,16 @@ pub struct Chat {
     pub raw: VecDeque<String>,
     /// Bytes of text taken from Pi's events so far (see `MAX_HELD`).
     held: usize,
-    /// Lines scrolled up from the newest.
-    pub scroll: usize,
+    /// Lines scrolled up from the newest (a draw moves it up by what came under the window).
+    pub scroll: Cell<usize>,
     /// How far up the last draw let it go.
     pub scroll_max: Cell<usize>,
+    /// At the last draw: the newest item (by `dropped` + index), its rows to the end, the width.
+    bottom: Cell<Option<(usize, usize, usize)>>,
+    /// Items (`dropped` + count) drawn at the newest: the answers after them are new.
+    seen: Cell<usize>,
+    /// When Esc was pressed with nothing typed: a second one soon after opens `/rewind`.
+    esc_ms: Option<u64>,
     pub view_h: Cell<u16>,
     pub view_w: Cell<u16>,
     /// The columns of the composer's text, at the last draw (for ↑ and ↓ in it).
@@ -256,8 +262,11 @@ impl Chat {
             judge_said: false,
             raw: VecDeque::new(),
             held: 0,
-            scroll: 0,
+            scroll: Cell::new(0),
             scroll_max: Cell::new(0),
+            bottom: Cell::new(None),
+            seen: Cell::new(0),
+            esc_ms: None,
             view_h: Cell::new(0),
             view_w: Cell::new(0),
             input_w: Cell::new(0),
@@ -327,10 +336,12 @@ impl Chat {
 
     /// Scrolls the conversation `n` lines up (negative: down), within what the last draw allowed.
     pub fn scroll_by(&mut self, n: isize) {
-        self.scroll = self
-            .scroll
-            .saturating_add_signed(n)
-            .min(self.scroll_max.get());
+        self.scroll.set(
+            self.scroll
+                .get()
+                .saturating_add_signed(n)
+                .min(self.scroll_max.get()),
+        );
     }
 
     pub fn is_draft(&self) -> bool {
@@ -385,6 +396,8 @@ impl Chat {
         self.from_file = true;
         // The items moved: what the last draw rendered is by place.
         self.rendered.take();
+        self.bottom.set(None);
+        self.seen.set(self.dropped + self.items.len());
     }
 
     fn add_history(&mut self, m: &Value) {
@@ -713,7 +726,9 @@ pub const SUMMARISED: &str = "earlier messages were summarised here";
 pub fn earlier(app: &mut App) -> Vec<Cmd> {
     let c = &mut app.chat;
     match (&c.file, c.earlier) {
-        (Some(file), Some(before)) if !c.loading_earlier && c.scroll >= c.scroll_max.get() => {
+        (Some(file), Some(before))
+            if !c.loading_earlier && c.scroll.get() >= c.scroll_max.get() =>
+        {
             c.loading_earlier = true;
             vec![Cmd::LoadHistory {
                 seq: c.seq,
@@ -828,10 +843,84 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
     if let Some(cmds) = super::commands::key(app, k) {
         return cmds;
     }
+    if let Some(cmds) = double_esc(app, k) {
+        return cmds;
+    }
     let before = app.chat.input.clone();
     let cmds = key_composer(app, k);
     super::commands::sync(app, &before);
     cmds
+}
+
+/// The most time between the two Esc of a rewind.
+const DOUBLE_ESC_MS: u64 = 1_000;
+
+/// Esc twice, idle and with nothing typed: `/rewind`'s list of the person's messages. The first
+/// one says so and goes on as any Esc.
+fn double_esc(app: &mut App, k: &KeyEvent) -> Option<Vec<Cmd>> {
+    let c = &mut app.chat;
+    if k.code != KeyCode::Esc || !k.modifiers.is_empty() {
+        c.esc_ms = None;
+        return None;
+    }
+    if c.running || c.compacting || c.opening || !c.input.is_empty() || c.is_draft() {
+        return None;
+    }
+    let now = app.now_ms;
+    if c.esc_ms
+        .take()
+        .is_none_or(|t| now.saturating_sub(t) > DOUBLE_ESC_MS)
+    {
+        c.esc_ms = Some(now);
+        app.flash = Some("Esc again: go back to one of your messages".into());
+        return None;
+    }
+    c.set_input("/rewind".into());
+    Some(super::commands::start(
+        app,
+        super::commands::Target::Builtin(super::commands::Run::Rewind),
+        "",
+    ))
+}
+
+/// The person's messages on the branch Pi stands on (`get_entries`: from `leafId` back through
+/// each parent), oldest first: the entry's id, what they typed, as the history shows it, and when
+/// it was sent (`i64::MAX` when Pi did not say: nothing is after it). Turns with no words of theirs
+/// (Clio's, a review's) are left out.
+pub fn branch_messages(v: &Value) -> Vec<(String, String, i64)> {
+    let all = v["entries"].as_array().map_or(&[][..], Vec::as_slice);
+    let by_id: HashMap<&str, &Value> = all
+        .iter()
+        .filter_map(|e| Some((e["id"].as_str()?, e)))
+        .collect();
+    let mut out = vec![];
+    let mut at = v["leafId"].as_str();
+    // A parent that loops back ends the walk.
+    for _ in 0..=all.len() {
+        let Some(e) = at.and_then(|id| by_id.get(id)) else {
+            break;
+        };
+        if e["type"] == "message" && e["message"]["role"] == "user" {
+            let text = content_text(&e["message"]["content"]);
+            let typed = clio_brain::pi::envelope::strip(&text);
+            let (typed, _) = super::approvals::outcomes(typed);
+            let typed = typed.trim();
+            if !typed.is_empty() && !typed.starts_with(super::review::FINDINGS_MARK) {
+                let at = e["timestamp"]
+                    .as_str()
+                    .and_then(clio_brain::pi::sessions::parse_iso_ms)
+                    .unwrap_or(i64::MAX);
+                out.push((
+                    e["id"].as_str().unwrap_or("").to_owned(),
+                    typed.to_owned(),
+                    at,
+                ));
+            }
+        }
+        at = e["parentId"].as_str();
+    }
+    out.reverse();
+    out
 }
 
 fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
@@ -902,8 +991,8 @@ fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
         },
         Act::PageUp => c.scroll_by(page),
         Act::PageDown => c.scroll_by(-page),
-        Act::Top => c.scroll = c.scroll_max.get(),
-        Act::Bottom => c.scroll = 0,
+        Act::Top => c.scroll.set(c.scroll_max.get()),
+        Act::Bottom => c.scroll.set(0),
         _ => {}
     }
     if matches!(act, Act::Up | Act::PageUp | Act::Top) {
@@ -948,7 +1037,7 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
     }
     // The session is starting or compacting: the message goes out once it can (one at a time).
     if (c.opening || c.compacting) && c.queued.is_none() && c.failed.is_none() {
-        c.scroll = 0;
+        c.scroll.set(0);
         c.items.push(Item::User(text.clone()));
         c.queued = Some(text);
         return vec![];
@@ -965,7 +1054,7 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
         }
         return vec![];
     }
-    c.scroll = 0;
+    c.scroll.set(0);
     c.items.push(Item::User(text.clone()));
     // The person spoke: Clio may go on by herself again (`approvals::MAX_AUTO_TURNS`).
     c.approvals.auto_turns = 0;
@@ -1219,8 +1308,28 @@ fn conversation(
         sizes.push((gap, rows));
     }
     let total = sizes.iter().map(|(g, r)| g + r).sum::<usize>() + tail.len();
+    // Scrolled up, the window stays on what it shows: what came under it moves it up as much.
+    let below = |abs: usize| {
+        let i = abs.checked_sub(c.dropped).filter(|i| *i < sizes.len())?;
+        Some(total - sizes[..i].iter().map(|(g, r)| g + r).sum::<usize>())
+    };
+    if let Some((abs, rows, at_w)) = c.bottom.get()
+        && at_w == w
+        && c.scroll.get() > 0
+        && let Some(now) = below(abs)
+    {
+        c.scroll.set((c.scroll.get() + now).saturating_sub(rows));
+    }
+    c.bottom.set(c.items.len().checked_sub(1).and_then(|i| {
+        let abs = c.dropped + i;
+        Some((abs, below(abs)?, w))
+    }));
     let max = total.saturating_sub(h);
-    let start = max - c.scroll.min(max);
+    c.scroll.set(c.scroll.get().min(max));
+    if c.scroll.get() == 0 {
+        c.seen.set(c.dropped + c.items.len());
+    }
+    let start = max - c.scroll.get();
     let end = (start + h).min(total);
     let mut lines = Vec::with_capacity(end - start);
     let mut y = 0;
@@ -1441,8 +1550,18 @@ fn status_line(app: &App, w: usize) -> Line<'static> {
         }
         spans.push(Span::styled(clean(msg), t.accent_line()));
     }
-    let more = if c.scroll > 0 && c.scroll_max.get() > 0 {
-        format!("{} more below", t.down())
+    let more = if c.scroll.get() > 0 && c.scroll_max.get() > 0 {
+        let new = c
+            .items
+            .iter()
+            .skip(c.seen.get().saturating_sub(c.dropped))
+            .filter(|i| matches!(i, Item::Assistant { .. }))
+            .count();
+        match new {
+            0 => format!("{} more below {} Ctrl-End", t.down(), t.dot()),
+            1 => format!("{} 1 new message {} Ctrl-End", t.down(), t.dot()),
+            n => format!("{} {n} new messages {} Ctrl-End", t.down(), t.dot()),
+        }
     } else {
         String::new()
     };
@@ -2188,6 +2307,155 @@ mod tests {
         app
     }
 
+    // `/rewind` lists the person's messages of the branch Pi stands on: not the abandoned one, not
+    // the envelope, not a turn with no words of theirs.
+    #[test]
+    fn rewind_lists_what_the_person_typed_on_the_branch_pi_is_on() {
+        let user = |id: &str, parent: Option<&str>, text: &str| {
+            serde_json::json!({"type":"message","id":id,"parentId":parent,
+                "message":{"role":"user","content":text}})
+        };
+        let wrapped = clio_brain::pi::envelope::wrap("2026-12-10 10:00 -05:00", "hola");
+        let clio_only = clio_brain::pi::envelope::wrap("2026-12-10 10:00 -05:00", "");
+        let entries = serde_json::json!({
+            "leafId": "u3",
+            "entries": [
+                user("u1", None, &wrapped),
+                {"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","content":"hi"}},
+                user("u2", Some("a1"), "abandoned"),
+                {"type":"custom","id":"r","parentId":"a1","customType":"clio-guard.rewind"},
+                user("c", Some("r"), &clio_only),
+                {"type":"message","id":"u3","parentId":"c","timestamp":"2023-11-14T22:13:20.000Z",
+                    "message":{"role":"user","content":"segunda"}},
+            ],
+        });
+        assert_eq!(
+            branch_messages(&entries),
+            [
+                ("u1".into(), "hola".into(), i64::MAX),
+                ("u3".into(), "segunda".into(), 1_700_000_000_000)
+            ]
+        );
+        assert!(branch_messages(&serde_json::json!({})).is_empty());
+    }
+
+    // Esc twice, idle with nothing typed, opens `/rewind`'s list; Esc closes it and leaves nothing
+    // behind; the choice goes to the worker, and what comes back is the conversation as the file
+    // has it now, the message's text in the composer.
+    #[test]
+    fn esc_twice_goes_back_to_one_of_the_persons_messages() {
+        use super::super::app::{Bg, Input, update};
+        use super::super::commands::{Choice, Run};
+        let none = KeyModifiers::NONE;
+        let mut app = open_chat();
+        app.chat.items.push(Item::User("hola".into()));
+        app.now_ms = 10_000;
+        let (mut app, cmds) = press(app, KeyCode::Esc, none);
+        assert!(cmds.is_empty() && app.chat.input.is_empty());
+        assert!(
+            app.flash
+                .as_deref()
+                .is_some_and(|f| f.contains("Esc again"))
+        );
+        // Too late: it is a first Esc again.
+        app.now_ms = 12_000;
+        let (mut app, cmds) = press(app, KeyCode::Esc, none);
+        assert!(cmds.is_empty());
+        app.now_ms = 12_400;
+        let (app, cmds) = press(app, KeyCode::Esc, none);
+        assert_eq!(cmds, vec![Cmd::Choices(Run::Rewind)]);
+        assert_eq!(app.chat.input, "/rewind");
+        let (app, _) = press(app, KeyCode::Esc, none);
+        assert!(app.chat.menu.is_none() && app.chat.input.is_empty());
+        // Something typed: Esc Esc leaves it alone.
+        let mut app = typed(app, "x");
+        app.now_ms = 20_000;
+        let (mut app, _) = press(app, KeyCode::Esc, none);
+        app.now_ms = 20_100;
+        let (mut app, cmds) = press(app, KeyCode::Esc, none);
+        assert!(cmds.is_empty() && app.chat.input == "x");
+        app.chat.set_input(String::new());
+        let (mut app, _) = press(app, KeyCode::Esc, none);
+        app.now_ms = 20_200;
+        let (app, _) = press(app, KeyCode::Esc, none);
+        let choice = |v: &str| Choice {
+            value: v.into(),
+            label: format!("arregla el login y prueba {}", &v[..2]),
+            blocked: None,
+            current: false,
+        };
+        let (app, _) = update(
+            app,
+            Input::Bg(Bg::Choices(
+                Run::Rewind,
+                Ok((vec![choice("u2 3 0"), choice("u1 0 0")], None)),
+            )),
+        );
+        // In columns: when it was sent, the message, the files changed since.
+        let shown = super::super::tests::screen_text(&app, 100, 24);
+        assert!(
+            shown.contains("d ago") && shown.contains("3 files │"),
+            "{shown}"
+        );
+        // Files changed after `u2`: what to restore is asked, the files and the conversation first.
+        let (app, cmds) = press(app, KeyCode::Enter, none);
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert!(
+            super::super::tests::screen_text(&app, 100, 24)
+                .contains("go back and restore the files")
+        );
+        let (app, cmds) = press(app, KeyCode::Enter, none);
+        let rewind = |entry: &str, chat, files| Cmd::Rewind {
+            session: "sid".into(),
+            entry: entry.into(),
+            chat,
+            files,
+        };
+        assert_eq!(cmds, vec![rewind("u2", true, true)]);
+        assert!(app.chat.menu.is_none() && app.chat.input.is_empty());
+        // Nothing changed after `u1`: the conversation goes back at once.
+        let mut app = app;
+        app.now_ms = 30_000;
+        let (mut app, _) = press(app, KeyCode::Esc, none);
+        app.now_ms = 30_100;
+        let (app, _) = press(app, KeyCode::Esc, none);
+        let (app, _) = update(
+            app,
+            Input::Bg(Bg::Choices(
+                Run::Rewind,
+                Ok((vec![choice("u2 3 0"), choice("u1 0 0")], None)),
+            )),
+        );
+        let (app, cmds) = press(app, KeyCode::Down, none);
+        assert!(cmds.is_empty());
+        let (app, cmds) = press(app, KeyCode::Enter, none);
+        assert_eq!(cmds, vec![rewind("u1", true, false)]);
+        assert!(app.chat.menu.is_none() && app.chat.input.is_empty());
+        let page = clio_brain::pi::sessions::History {
+            entries: vec![
+                serde_json::json!({"type":"message","message":{"role":"user","content":"antes"}}),
+            ],
+            first: 1,
+            more: false,
+        };
+        let (app, _) = update(
+            app,
+            Input::Bg(Bg::Rewound(Ok((
+                Some(("hola".into(), Ok(page))),
+                vec!["  restored /p/a.txt".into()],
+                None,
+            )))),
+        );
+        assert_eq!(app.chat.items[0], Item::User("antes".into()));
+        assert!(
+            matches!(&app.chat.items[1], Item::Note(n) if n.contains("1")),
+            "{:?}",
+            app.chat.items
+        );
+        assert!(app.modal.is_some());
+        assert_eq!(app.chat.input, "hola");
+    }
+
     // The first time, Clio speaks first: the chat starts a turn with no words of the person, and
     // nothing of the person's shows for it, now or when the session is opened again.
     #[test]
@@ -2789,7 +3057,7 @@ mod tests {
         assert_eq!((start, max), (0, 0));
         for h in [1, 7, 20] {
             for scroll in 0..all.len() {
-                a.chat.scroll = scroll;
+                a.chat.scroll.set(scroll);
                 let (rows, start, max) = conversation(&a, t, 60, tail(), h);
                 assert_eq!(max, all.len().saturating_sub(h));
                 let end = (start + h).min(all.len());
@@ -3002,10 +3270,35 @@ mod tests {
         }
         let _ = super::super::tests::screen_text(&app, 100, 24);
         let (app, _) = mouse(app, crossterm::event::MouseEventKind::ScrollUp, 50, 8);
-        assert_eq!(app.chat.scroll, 3);
+        assert_eq!(app.chat.scroll.get(), 3);
         assert!(super::super::tests::screen_text(&app, 100, 24).contains("more below"));
-        let (app, _) = mouse(app, crossterm::event::MouseEventKind::ScrollDown, 50, 8);
-        assert_eq!(app.chat.scroll, 0);
+        let (mut app, _) = mouse(app, crossterm::event::MouseEventKind::ScrollDown, 50, 8);
+        assert_eq!(app.chat.scroll.get(), 0);
+        // Scrolled up, what comes under the window does not move it, and the footer counts it.
+        app.chat.scroll_by(10);
+        let rows = |a: &App| {
+            let s = super::super::tests::screen_text(a, 100, 24);
+            // The scrollbar's thumb shrinks as the conversation grows: only the text counts.
+            s.lines()
+                .filter(|l| l.contains("nota "))
+                .map(|l| l.trim_end_matches([' ', '│', '┃']))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let before = rows(&app);
+        app.chat.items.push(Item::Assistant {
+            text: "uno\n\ndos\n\ntres".into(),
+            live: true,
+        });
+        assert_eq!(rows(&app), before);
+        app.chat.items.push(Item::Assistant {
+            text: "otra".into(),
+            live: false,
+        });
+        assert_eq!(rows(&app), before);
+        assert!(super::super::tests::screen_text(&app, 100, 24).contains("2 new messages"));
+        app.chat.scroll.set(0);
+        assert!(super::super::tests::screen_text(&app, 100, 24).contains("otra"));
         // While a turn runs, a click on another session does not leave it (as Esc never did).
         let mut app = drawer_app(false, 100);
         app.chat = Chat::opening(1, 0);
@@ -3150,11 +3443,11 @@ mod tests {
         }
         let _ = super::super::tests::screen_text(&app, 100, 24);
         let app = press(app, KeyCode::Up, none).0;
-        assert_eq!(app.chat.scroll, 1);
+        assert_eq!(app.chat.scroll.get(), 1);
         let app = press(app, KeyCode::Home, ctrl).0;
-        assert_eq!(app.chat.scroll, app.chat.scroll_max.get());
+        assert_eq!(app.chat.scroll.get(), app.chat.scroll_max.get());
         let app = press(app, KeyCode::End, ctrl).0;
-        assert_eq!(app.chat.scroll, 0);
+        assert_eq!(app.chat.scroll.get(), 0);
     }
 
     // What the model says is drawn as markdown, and an escape sequence in it, in a link, a

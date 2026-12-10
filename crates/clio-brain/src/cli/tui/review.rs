@@ -329,7 +329,7 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
     }
     app.chat.items.push(Item::Note(REVIEW_TURN.into()));
     app.chat.review.answering = true;
-    app.chat.scroll = 0;
+    app.chat.scroll.set(0);
     app.chat.start_turn(app.now_ms);
     vec![Cmd::ReviewTurn {
         findings,

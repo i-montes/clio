@@ -24,6 +24,7 @@ pub enum Run {
     Model,
     Connector,
     Effort,
+    Rewind,
     New,
     Sessions,
     Name,
@@ -102,6 +103,14 @@ pub const COMMANDS: &[Command] = &[
         "how hard the model thinks",
         true,
         Run::Effort,
+    ),
+    c(
+        "rewind",
+        &[],
+        "",
+        "go back to before one of your messages, and restore the files changed since (Esc Esc)",
+        true,
+        Run::Rewind,
     ),
     c("new", &["clear"], "", "start a new session", true, Run::New),
     c(
@@ -464,7 +473,13 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Option<Vec<Cmd>> {
     let n = len(app);
     let m = app.chat.menu.as_mut()?;
     match k.code {
-        KeyCode::Esc => app.chat.menu = None,
+        KeyCode::Esc => {
+            // Esc Esc wrote `/rewind` itself: closing its list leaves nothing behind.
+            if matches!(m.pick, Some((Run::Rewind, _))) && app.chat.input == "/rewind" {
+                app.chat.set_input(String::new());
+            }
+            app.chat.menu = None;
+        }
         KeyCode::Up => m.sel = m.sel.checked_sub(1).unwrap_or(n.saturating_sub(1)),
         KeyCode::Down => m.sel = if m.sel + 1 >= n { 0 } else { m.sel + 1 },
         KeyCode::Tab if m.pick.is_none() => {
@@ -552,6 +567,56 @@ fn command(run: Run) -> &'static Command {
         .unwrap_or(&COMMANDS[0])
 }
 
+/// `/rewind` after its list: `<entry> <n>` is the message chosen and how many files changed after
+/// it. With none the conversation goes back at once; with some, what to restore is asked
+/// (`both`, `chat`, `files` and the entry), as Claude Code does.
+fn rewind_step(app: &mut App, args: &str) -> Vec<Cmd> {
+    let words: Vec<&str> = args.split_whitespace().collect();
+    let (entry, chat, files) = match words.as_slice() {
+        ["both", e] => (*e, true, true),
+        ["chat", e] => (*e, true, false),
+        ["files", e] => (*e, false, true),
+        [e, n, ..] if n.parse::<usize>().is_ok_and(|n| n > 0) => {
+            let n: usize = n.parse().unwrap_or(0);
+            let files = if n == 1 { "1 file" } else { "the files" };
+            let ask = |what: &str, label: String| Choice {
+                value: format!("{what} {e}"),
+                label,
+                blocked: None,
+                current: false,
+            };
+            let m = app.chat.menu.get_or_insert_with(Menu::default);
+            m.pick = Some((
+                Run::Rewind,
+                Some(vec![
+                    ask("both", format!("go back and restore {files}")),
+                    ask("chat", "go back, keep the files as they are".into()),
+                    ask(
+                        "files",
+                        format!("restore {files} only, keep the conversation"),
+                    ),
+                ]),
+            ));
+            m.sel = 0;
+            m.note = Some(format!(
+                "{n} file{} changed after that message",
+                if n == 1 { "" } else { "s" }
+            ));
+            return vec![];
+        }
+        [e, ..] => (*e, true, false),
+        [] => return vec![],
+    };
+    app.chat.menu = None;
+    app.chat.set_input(String::new());
+    vec![Cmd::Rewind {
+        session: app.chat.session_id.clone(),
+        entry: entry.to_owned(),
+        chat,
+        files,
+    }]
+}
+
 /// Runs a command with what was typed after it. One that changes the session waits for the
 /// chat to be idle (`App::busy` says why); the text then stays where it was.
 pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
@@ -590,7 +655,14 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
         vec![Cmd::Choices(run)]
     };
     match run {
-        Run::Model | Run::Connector | Run::Effort if args.is_empty() => return pick(app, run),
+        Run::Rewind if draft => {
+            app.flash = Some("nothing to go back to yet".into());
+            return vec![];
+        }
+        Run::Model | Run::Connector | Run::Effort | Run::Rewind if args.is_empty() => {
+            return pick(app, run);
+        }
+        Run::Rewind => return rewind_step(app, args),
         Run::Model => {
             done(app);
             return vec![Cmd::SetModel(args.to_owned())];
@@ -631,6 +703,8 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
             vec![]
         }
         Run::Name => vec![Cmd::SessionName(args.to_owned())],
+        // Taken by `rewind_step` before.
+        Run::Rewind => vec![],
         Run::Compact => {
             app.chat.compacting = true;
             app.chat
@@ -943,7 +1017,18 @@ pub fn draw(f: &mut Frame, input: Rect, top: u16, app: &App) {
     if let Some(e) = empty {
         lines.push(Line::from(Span::styled(format!(" {e}"), t.dim())));
     }
-    for (i, (head, what, current, blocked)) in rows.iter().enumerate().skip(first).take(shown) {
+    // `/rewind`'s list has columns of its own.
+    let rewind = match &m.pick {
+        Some((Run::Rewind, Some(items))) if items.iter().all(|c| rewind_row(c).is_some()) => {
+            Some(items)
+        }
+        _ => None,
+    };
+    if let Some(items) = rewind {
+        lines.extend(rewind_lines(app, items, m.sel, first, shown, w));
+    }
+    let generic = if rewind.is_some() { 0 } else { shown };
+    for (i, (head, what, current, blocked)) in rows.iter().enumerate().skip(first).take(generic) {
         let mark = if *current { t.open_mark() } else { " " };
         let head = text::fit(&clean(head), head_w - 2, t.ellipsis());
         let pad = " ".repeat(head_w - text::width(&head));
@@ -989,6 +1074,77 @@ pub fn draw(f: &mut Frame, input: Rect, top: u16, app: &App) {
         block = block.title(Span::styled(title, t.bold()));
     }
     f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// A row of `/rewind`'s list: how many files changed after the message and when it was sent
+/// (its value is `<entry> <files> <sent ms>`); `None` for the question that follows it.
+fn rewind_row(c: &Choice) -> Option<(usize, i64)> {
+    let mut words = c.value.split(' ').skip(1);
+    Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+}
+
+/// `/rewind`'s list in three columns: how long ago each message was sent (quiet), the message
+/// with all the width left, and the files changed since, on the right in the accent color.
+fn rewind_lines(
+    app: &App,
+    items: &[Choice],
+    sel: usize,
+    first: usize,
+    shown: usize,
+    w: usize,
+) -> Vec<Line<'static>> {
+    let t = app.theme;
+    let now = crate::cli::now_ms();
+    let cols: Vec<(String, String)> = items
+        .iter()
+        .map(|c| {
+            let (n, at) = rewind_row(c).unwrap_or((0, i64::MAX));
+            let age = if at == i64::MAX {
+                String::new()
+            } else {
+                super::sessions::ago(now, at)
+            };
+            let files = match n {
+                0 => String::new(),
+                1 => "1 file".to_owned(),
+                n => format!("{n} files"),
+            };
+            (age, files)
+        })
+        .collect();
+    let age_w = cols.iter().map(|(a, _)| text::width(a)).max().unwrap_or(0);
+    let files_w = cols.iter().map(|(_, f)| text::width(f)).max().unwrap_or(0);
+    // The mark, the age, two spaces, the message, two spaces, the files and one space.
+    let msg_w = w.saturating_sub(3 + age_w + 2 + 2 + files_w + 1);
+    items
+        .iter()
+        .zip(cols)
+        .enumerate()
+        .skip(first)
+        .take(shown)
+        .map(|(i, (c, (age, files)))| {
+            let age = format!("{age:<age_w$}");
+            let msg = text::fit(&clean(&c.label), msg_w, t.ellipsis());
+            let files = format!("{files:>files_w$}");
+            let fill = " ".repeat(msg_w.saturating_sub(text::width(&msg)) + 2);
+            if i == sel {
+                Line::from(Span::styled(
+                    format!(" {} {age}  {msg}{fill}{files} ", t.open_mark()),
+                    t.selection(),
+                ))
+            } else {
+                Line::from(vec![
+                    Span::raw("   "),
+                    Span::styled(age, t.dim()),
+                    Span::raw("  "),
+                    Span::raw(msg),
+                    Span::raw(fill),
+                    Span::styled(files, t.accent()),
+                    Span::raw(" "),
+                ])
+            }
+        })
+        .collect()
 }
 
 /// A click on a row of the menu runs it, as Enter would; only when the rows are still the ones

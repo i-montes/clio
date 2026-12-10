@@ -583,6 +583,13 @@ fn record_change(run_dir: &Path, path: &Path, content: Option<&[u8]>) -> std::io
 /// and what was not; empty when there is nothing (left) to undo. The journal is then set aside
 /// as `changes.undone.jsonl`, so a second undo does not go over it again.
 pub fn undo(run_dir: &Path) -> Result<Vec<String>, String> {
+    undo_since(run_dir, i64::MIN)
+}
+
+/// `undo`, only of the changes recorded at `since_ms` or later (the chat's rewind to before one
+/// of the person's messages): those go to `changes.undone.jsonl`, the earlier ones stay in the
+/// journal for a later `undo`.
+pub fn undo_since(run_dir: &Path, since_ms: i64) -> Result<Vec<String>, String> {
     let journal = run_dir.join("changes.jsonl");
     if !journal.exists() {
         return Ok(vec![]);
@@ -593,11 +600,20 @@ pub fn undo(run_dir: &Path) -> Result<Vec<String>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(format!("changes.jsonl: {e}")),
     };
-    let mut said = Vec::new();
-    for line in text.lines().rev() {
+    let mut lines = Vec::new();
+    for line in text.lines() {
         let c: Change = serde_json::from_str(line).map_err(|e| format!("changes.jsonl: {e}"))?;
+        lines.push((line, c));
+    }
+    let (undone, kept): (Vec<_>, Vec<_>) =
+        lines.into_iter().partition(|(_, c)| c.at_ms >= since_ms);
+    if undone.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut said = Vec::new();
+    for (_, c) in undone.iter().rev() {
         let p = c.path.display();
-        let Some(written) = c.sha256 else {
+        let Some(written) = &c.sha256 else {
             if c.path.is_dir() {
                 said.push(match fs::remove_dir(&c.path) {
                     Ok(()) => format!("deleted the folder {p}"),
@@ -609,7 +625,7 @@ pub fn undo(run_dir: &Path) -> Result<Vec<String>, String> {
         let Ok(now) = fs::read(&c.path) else {
             continue; // already gone: nothing to give back over
         };
-        if sha256(&now) != written {
+        if sha256(&now) != *written {
             said.push(format!("left {p} alone: it changed afterwards"));
             continue;
         }
@@ -624,9 +640,52 @@ pub fn undo(run_dir: &Path) -> Result<Vec<String>, String> {
         };
         said.push(done.unwrap_or_else(|e| format!("could not undo {p}: {e}")));
     }
-    fs::rename(&journal, run_dir.join("changes.undone.jsonl"))
+    let set_aside = run_dir.join("changes.undone.jsonl");
+    if kept.is_empty() {
+        fs::rename(&journal, &set_aside).map_err(|e| format!("changes.jsonl: {e}"))?;
+        return Ok(said);
+    }
+    let join = |v: &[(&str, Change)]| v.iter().map(|(l, _)| format!("{l}\n")).collect::<String>();
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&set_aside)
+        .and_then(|mut f| f.write_all(join(&undone).as_bytes()))
+        .map_err(|e| format!("changes.undone.jsonl: {e}"))?;
+    // The journal is replaced whole: a reader never sees half of it.
+    let tmp = run_dir.join("changes.jsonl.tmp");
+    fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(join(&kept).as_bytes()))
+        .and_then(|()| fs::rename(&tmp, &journal))
         .map_err(|e| format!("changes.jsonl: {e}"))?;
     Ok(said)
+}
+
+/// For each time in `since_ms`, how many files the journal changed at that time or later (what
+/// `undo_since` would take back), counted once each.
+pub fn files_since(run_dir: &Path, since_ms: &[i64]) -> Vec<usize> {
+    let changes: Vec<Change> = fs::read_to_string(run_dir.join("changes.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    since_ms
+        .iter()
+        .map(|t| {
+            changes
+                .iter()
+                .filter(|c| c.at_ms >= *t && c.sha256.is_some())
+                .map(|c| &c.path)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+        })
+        .collect()
 }
 
 /// A writing subagent's changes become its parent's (S-73): the child's journal (`from`, its

@@ -337,12 +337,37 @@ struct Kind {
     kind: String,
     #[serde(default)]
     message: Option<Role>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default, rename = "parentId")]
+    parent: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
 struct Role {
     #[serde(default)]
     role: String,
+}
+
+/// The lines of the branch Pi is on: from the last entry (where Pi stands when it opens the file)
+/// back through each `parentId`. `None` when the file has no tree (entries without ids).
+fn branch_of(parsed: &[(usize, Kind)]) -> Option<std::collections::HashSet<usize>> {
+    // The header's `id` is the session's, not an entry's.
+    let entries = || parsed.iter().filter(|(_, k)| k.kind != "session");
+    let by_id: std::collections::HashMap<&str, (usize, Option<&str>)> = entries()
+        .filter_map(|(i, k)| Some((k.id.as_deref()?, (*i, k.parent.as_deref()))))
+        .collect();
+    let mut at = entries().next_back().and_then(|(_, k)| k.id.as_deref())?;
+    let mut lines = std::collections::HashSet::new();
+    // A parent that loops back ends the walk.
+    while let Some((i, parent)) = by_id.get(at).copied() {
+        if !lines.insert(i) {
+            break;
+        }
+        let Some(p) = parent else { break };
+        at = p;
+    }
+    Some(lines)
 }
 
 /// The last `turns` turns of the session file at `path` that end before line `before` (`None`: the
@@ -360,13 +385,18 @@ pub fn read_history(path: &Path, before: Option<usize>, turns: usize) -> Result<
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.split('\n').collect();
     let end = before.unwrap_or(lines.len()).min(lines.len());
-    // The lines the chat draws, and whether each is a message of the person.
-    let kinds: Vec<(usize, bool)> = lines[..end]
+    let parsed: Vec<(usize, Kind)> = lines
         .iter()
         .enumerate()
         .filter(|(_, l)| l.len() as u64 <= MAX_RECORD)
-        .filter_map(|(i, l)| {
-            let k: Kind = serde_json::from_str(l).ok()?;
+        .filter_map(|(i, l)| Some((i, serde_json::from_str::<Kind>(l).ok()?)))
+        .collect();
+    let branch = branch_of(&parsed);
+    // The lines the chat draws, and whether each is a message of the person.
+    let kinds: Vec<(usize, bool)> = parsed
+        .into_iter()
+        .filter(|(i, _)| *i < end && branch.as_ref().is_none_or(|b| b.contains(i)))
+        .filter_map(|(i, k)| {
             let role = k.message.map(|m| m.role).unwrap_or_default();
             match k.kind.as_str() {
                 "message" if role != "system" => Some((i, role == "user")),
@@ -474,6 +504,36 @@ mod tests {
         assert_eq!(said(&first), ["q0", "a0"]);
         assert!(!first.more);
         assert!(read_history(&t.path().join("gone.jsonl"), None, 2).is_err());
+    }
+
+    // A rewind leaves the old branch in the file: the history is the branch Pi stands on, from the
+    // last entry back through each parent.
+    #[test]
+    fn the_history_follows_the_branch_pi_is_on() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("s.jsonl");
+        let msg = |id: &str, parent: Option<&str>, role: &str, text: &str| {
+            serde_json::json!({"type":"message","id":id,"parentId":parent,
+                "message":{"role":role,"content":text}})
+            .to_string()
+        };
+        let lines = [
+            r#"{"type":"session","version":3,"id":"sid","cwd":"/"}"#.to_owned(),
+            msg("u1", None, "user", "q1"),
+            msg("a1", Some("u1"), "assistant", "a1"),
+            msg("u2", Some("a1"), "user", "abandoned"),
+            msg("a2", Some("u2"), "assistant", "abandoned too"),
+            r#"{"type":"custom","customType":"clio-guard.rewind","id":"r","parentId":"a1","data":{"to":"u2"}}"#.to_owned(),
+            msg("u3", Some("r"), "user", "q2"),
+        ];
+        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+        let h = read_history(&p, None, 10).unwrap();
+        let texts: Vec<&str> = h
+            .entries
+            .iter()
+            .filter_map(|e| e["message"]["content"].as_str())
+            .collect();
+        assert_eq!(texts, ["q1", "a1", "q2"]);
     }
 
     // The file is Pi's to write: a huge one is not read (the chat falls back to Pi's copy), a line

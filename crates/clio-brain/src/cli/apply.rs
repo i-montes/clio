@@ -513,6 +513,35 @@ pub fn undo_lines(dirs: &Dirs, id: &str, force: bool) -> Res<(bool, Vec<String>)
     ))
 }
 
+/// The chat's rewind: what host session `id` changed at `since_ms` or later goes back, as `undo`
+/// does it, one line each (already clean to show). A copy's files are not the person's yet: no
+/// host session, no files to restore.
+pub fn undo_since_lines(dirs: &Dirs, id: &str, since_ms: i64) -> Res<Vec<String>> {
+    let run = runs::resolve(dirs, id)?;
+    if !run.meta().is_ok_and(|m| m.host) {
+        return Err("only a host session's files can be restored".into());
+    }
+    let unjoined = clio_toolhost::host::fold_children(&run.path);
+    let mut said = clio_toolhost::host::undo_since(&run.path.join("toolhost"), since_ms)?;
+    said.extend(unjoined);
+    Ok(said
+        .iter()
+        .map(|l| format!("  {}", sanitize::line(l)))
+        .collect())
+}
+
+/// For each time in `since_ms`, how many files host session `id` changed then or later (all zero
+/// for a copy).
+pub fn files_since(dirs: &Dirs, id: &str, since_ms: &[i64]) -> Vec<usize> {
+    match runs::resolve(dirs, id) {
+        Ok(run) if run.meta().is_ok_and(|m| m.host) => {
+            let _ = clio_toolhost::host::fold_children(&run.path);
+            clio_toolhost::host::files_since(&run.path.join("toolhost"), since_ms)
+        }
+        _ => vec![0; since_ms.len()],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

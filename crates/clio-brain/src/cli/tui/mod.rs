@@ -1041,9 +1041,58 @@ fn choices(
                 ch
             })
             .collect(),
+        Run::Rewind => {
+            let s = session.ok_or("no session is open")?;
+            let entries = s.command("get_entries", serde_json::json!({}))?;
+            let mut msgs = chat::branch_messages(&entries);
+            if msgs.is_empty() {
+                return Err("you have sent nothing to go back to".into());
+            }
+            msgs.reverse();
+            msgs.truncate(REWIND_CHOICES);
+            // Pi's session id is the run's: its journal says what changed in files after each.
+            let state = s.command("get_state", serde_json::json!({}))?;
+            let times: Vec<i64> = msgs.iter().map(|(_, _, at)| *at).collect();
+            let files = apply::files_since(d, state["sessionId"].as_str().unwrap_or(""), &times);
+            note = Some("Enter: back to before it, its text in the composer".into());
+            // The value: the entry, the files changed since and when it was sent (`commands::
+            // rewind_row` draws the last two; `rewind_step` reads the first two).
+            msgs.into_iter()
+                .zip(files)
+                .map(|((id, typed, at), n)| {
+                    choice(
+                        &format!("{id} {n} {at}"),
+                        typed.lines().next().unwrap_or("").to_owned(),
+                        false,
+                    )
+                })
+                .collect()
+        }
         _ => Vec::new(),
     };
     Ok((items, note))
+}
+
+/// The most of the person's messages `/rewind` lists, newest first.
+const REWIND_CHOICES: usize = 50;
+
+/// `/rewind`: Pi goes back to before the person's message `entry`, in the same session (the
+/// guard's `clio-rewind`), checked in its entries afterwards.
+fn go_back(s: &dyn Session, entry: &str) -> Result<(), String> {
+    s.command(
+        "prompt",
+        serde_json::json!({ "message": format!("/clio-rewind {entry}") }),
+    )?;
+    let after = s.command("get_entries", serde_json::json!({}))?;
+    let leaf = after["leafId"].as_str();
+    let moved = after["entries"]
+        .as_array()
+        .and_then(|a| a.iter().rev().find(|e| e["id"].as_str() == leaf))
+        .is_some_and(|e| e["customType"] == "clio-guard.rewind" && e["data"]["to"] == entry);
+    if !moved {
+        return Err("Pi did not go back".into());
+    }
+    Ok(())
 }
 
 /// `/model`'s choices: this session's connector first (the configured one before the first
@@ -2133,6 +2182,39 @@ impl Ctx {
                         Ok::<_, String>(name)
                     },
                     |r| Bg::Named(r.and_then(|x| x)),
+                );
+            }
+            Cmd::Rewind {
+                session: id,
+                entry,
+                chat,
+                files,
+            } => {
+                let session = self.current_chat();
+                self.spawn(
+                    move |d, _| {
+                        let s = session.ok_or("no session is open")?;
+                        let entries = s.command("get_entries", serde_json::json!({}))?;
+                        let (_, typed, since) = chat::branch_messages(&entries)
+                            .into_iter()
+                            .find(|(e, _, _)| *e == entry)
+                            .ok_or("that message is no longer in the conversation")?;
+                        // The files first: if they cannot come back, the conversation stays.
+                        let said = if files {
+                            apply::undo_since_lines(d, &id, since)?
+                        } else {
+                            vec![]
+                        };
+                        let back = if chat {
+                            go_back(s.as_ref(), &entry)?;
+                            let file = s.reference().ok_or("the session has no file")?;
+                            Some((typed, read_history(Path::new(&file), None, HISTORY_TURNS)))
+                        } else {
+                            None
+                        };
+                        Ok::<_, String>((back, said, s.refresh().ok()))
+                    },
+                    |r| Bg::Rewound(r.and_then(|x| x)),
                 );
             }
             Cmd::Compact(instructions) => {
