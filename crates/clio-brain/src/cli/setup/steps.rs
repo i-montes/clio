@@ -9,6 +9,7 @@ use clio_brain::connector::{Connector, by_name, by_provider};
 use clio_vault::SecretValue;
 
 use super::fetch::{self, FRes, Fail, Pins, Release};
+use super::questions;
 use super::text::{Lang, M};
 use super::{Answer, Ask, Opts, St, Sys, Ui};
 use crate::cli::home::{Config, Dirs};
@@ -117,6 +118,14 @@ impl Action {
     }
 }
 
+/// The connector of the config, when the vault already has its key.
+pub(super) fn connected(dirs: &Dirs) -> Option<&'static Connector> {
+    let c = Config::load(dirs)
+        .ok()
+        .and_then(|c| by_provider(&c.model.provider))?;
+    vault::has_model_key(dirs, c).then_some(c)
+}
+
 /// One step's ending, before it becomes a row.
 enum Out {
     Done(String),
@@ -147,6 +156,10 @@ pub struct Answers {
     mcp_left: Option<String>,
     /// System packages a ticked server needs (Chromium's libraries, `unzip`): the sudo moment's.
     pub(super) packages: Vec<String>,
+    /// What the person answered at the screen, by question id: noted when the steps end.
+    pub(super) said: Vec<(&'static str, questions::Record)>,
+    /// `clio update`'s questions (`Run::ask_pending`): the catalog's servers start unticked there.
+    unticked: bool,
 }
 
 /// A run of the installer's steps.
@@ -203,19 +216,14 @@ impl Run<'_> {
         {
             return;
         }
-        if steps.contains(&Step::Vault) {
-            self.ask_vault();
-        }
-        if steps.contains(&Step::Model) {
-            self.ask_model();
-        }
-        if steps.contains(&Step::Judge) {
-            self.ask_judge();
-        }
-        // An update the person started (`clio setup`) offers the catalog too; `clio update`
-        // never asks (it does not come here), nor does `--yes`.
-        if steps.contains(&Step::Mcp) {
-            self.ask_mcp();
+        // The registry's order: the vault, the model, the judge, the catalog. An update the
+        // person started (`clio setup`) offers the catalog too; `--yes` asks none of them.
+        for q in &questions::QUESTIONS {
+            if steps.contains(&q.step)
+                && let Some(rec) = (q.ask)(self)
+            {
+                self.answers.said.push((q.id, rec));
+            }
         }
         if steps.contains(&Step::System) {
             let out = self.sudo_moment();
@@ -223,25 +231,62 @@ impl Run<'_> {
         }
     }
 
+    /// `clio update`'s questions: only the pending ones, each judged just before it is asked.
+    /// Gives the steps that apply what was answered, the sudo moment's first when a ticked server
+    /// needs system packages (its commands run right then, while the person is at the terminal).
+    pub fn ask_pending(&mut self) -> Vec<Step> {
+        self.answers.unticked = true;
+        let mut steps = Vec::new();
+        for q in &questions::QUESTIONS {
+            if (q.pending)(&self.dirs)
+                && let Some(rec) = (q.ask)(self)
+            {
+                self.answers.said.push((q.id, rec));
+                steps.push(q.step);
+            }
+        }
+        if !self.answers.packages.is_empty() {
+            let out = self.sudo_moment();
+            self.answers.system = Some(out);
+            steps.insert(0, Step::System);
+        }
+        steps
+    }
+
     /// Runs `steps`, each row updated as it goes; a failed one does not stop the others.
     pub fn all(&mut self, steps: &[Step]) {
+        let (mut failed, mut skipped) = (Vec::new(), Vec::new());
         for (i, step) in steps.iter().enumerate() {
             self.ui.set(i, St::Working(None));
             let st = match self.one(*step, i) {
                 Ok(Out::Done(n)) => St::Done(n),
                 Ok(Out::Warn(n)) => St::Warn(n),
-                Ok(Out::Skip(n)) => St::Skip(n),
+                Ok(Out::Skip(n)) => {
+                    skipped.push(*step);
+                    St::Skip(n)
+                }
                 Err(e) => {
                     self.failed = true;
+                    failed.push(*step);
                     let (why, fix) = self.said(&e);
                     St::Failed(why, fix)
                 }
             };
             self.ui.set(i, st);
             if self.replaced {
-                return;
+                break;
             }
         }
+        // An answer whose step failed, or skipped what it asked for, is not noted: it is asked
+        // again next time. `later` and `no` ask for nothing, so a skip keeps them.
+        let mut said = std::mem::take(&mut self.answers.said);
+        said.retain(|(id, rec)| {
+            let nothing = matches!(rec.answer.as_str(), "later" | "no");
+            !questions::QUESTIONS.iter().any(|q| {
+                q.id == *id && (failed.contains(&q.step) || (!nothing && skipped.contains(&q.step)))
+            })
+        });
+        questions::note(&self.dirs, said);
     }
 
     fn said(&self, e: &Fail) -> (String, String) {
@@ -328,17 +373,18 @@ impl Run<'_> {
     // ---- Clio's MCP catalog -------------------------------------------------------------------
 
     /// The catalog as a checklist (what is installed as the catalog has it is not offered again):
-    /// web search ticked when it is not installed at all, the others not; then each ticked server's
-    /// token the vault lacks, masked, or Esc for later. Playwright adds what Chromium needs to the
-    /// sudo moment, or is left out where that cannot be done.
-    fn ask_mcp(&mut self) {
+    /// web search ticked when it is not installed at all (not in `clio update`), the others not;
+    /// then each ticked server's token the vault lacks, masked, or Esc for later. Playwright adds
+    /// what Chromium needs to the sudo moment, or is left out where that cannot be done. Says the
+    /// names ticked (`no`: none).
+    pub(super) fn ask_mcp(&mut self) -> Option<String> {
         use crate::cli::mcp_servers;
         if self.opts.yes || !self.sys.linux {
-            return;
+            return None;
         }
         let offer = mcp_servers::offered(&self.dirs);
         if offer.is_empty() {
-            return;
+            return None;
         }
         let es = self.lang == Lang::Es;
         let say = |t: &clio_toolhost::catalog::Text| if es { t.es.clone() } else { t.en.clone() };
@@ -356,13 +402,25 @@ impl Run<'_> {
             checked: offer
                 .iter()
                 .map(|e| {
-                    TICKED.contains(&e.name.as_str())
+                    !self.answers.unticked
+                        && TICKED.contains(&e.name.as_str())
                         && clio_toolhost::mcp::load_state(&root, &e.name).is_none()
                 })
                 .collect(),
         };
         let Some(Answer::Checks(ticked)) = self.ui.ask(q) else {
-            return;
+            return None;
+        };
+        let names: Vec<&str> = offer
+            .iter()
+            .zip(&ticked)
+            .filter(|(_, t)| **t)
+            .map(|(e, _)| e.name.as_str())
+            .collect();
+        let said = if names.is_empty() {
+            "no".to_owned()
+        } else {
+            names.join(",")
         };
         for (e, _) in offer.iter().zip(ticked).filter(|(_, t)| *t) {
             if e.browser {
@@ -390,6 +448,7 @@ impl Run<'_> {
             };
             self.answers.mcp.push((e.name.clone(), token));
         }
+        Some(said)
     }
 
     /// What this system must install for Chromium to start: the packages of its missing libraries
@@ -943,13 +1002,14 @@ impl Run<'_> {
     }
 
     /// A new vault's passphrase (kept for the vault step), or the existing one's, opened right
-    /// away: a mistyped one is asked again.
-    fn ask_vault(&mut self) {
+    /// away: a mistyped one is asked again. Says `yes` or `later` for a new vault the person
+    /// answered at the screen; an existing vault is already set up, so nothing.
+    pub(super) fn ask_vault(&mut self) -> Option<String> {
         if self.opts.no_vault || self.dirs.runtime.is_none() {
-            return;
+            return None;
         }
         let new = match vault::state(&self.dirs) {
-            vault::State::Open => return,
+            vault::State::Open => return None,
             vault::State::Missing => true,
             _ => false,
         };
@@ -971,26 +1031,35 @@ impl Run<'_> {
                 },
                 error: error.take(),
             };
-            let Some(pass) = self.secret(file.as_ref(), q) else {
-                return;
-            };
+            if new && file.is_none() {
+                // Esc says nothing; an empty passphrase is "later".
+                let pass = match self.ui.ask(q)? {
+                    Answer::Secret(v) if !v.is_empty() => Some(v),
+                    _ => None,
+                };
+                let said = if pass.is_some() { "yes" } else { "later" };
+                self.answers.pass = pass;
+                return (!self.opts.yes).then(|| said.into());
+            }
+            let pass = self.secret(file.as_ref(), q)?;
             if new {
                 self.answers.pass = Some(pass);
-                return;
+                return None;
             }
             match vault::start_with(&self.dirs, &pass) {
-                Ok(_) => return,
+                Ok(_) => return None,
                 Err(e) if e.contains("wrong passphrase") && file.is_none() => {
                     error = Some(self.t(M::ErrWrongPass));
                 }
                 Err(e) if e.contains("wrong passphrase") => break,
                 Err(e) => {
                     self.answers.vault = Some(Fail::Other(e));
-                    return;
+                    return None;
                 }
             }
         }
         self.answers.vault = Some(Fail::Said(M::FailPass, M::FixPass));
+        None
     }
 
     fn vault(&mut self) -> FRes<Out> {
@@ -1016,17 +1085,14 @@ impl Run<'_> {
         Ok(Out::Done(self.t(M::NoteNewVault)))
     }
 
-    /// The connector of the config, when the vault already has its key.
     fn connected(&self) -> Option<&'static Connector> {
-        let c = Config::load(&self.dirs)
-            .ok()
-            .and_then(|c| by_provider(&c.model.provider))?;
-        vault::has_model_key(&self.dirs, c).then_some(c)
+        connected(&self.dirs)
     }
 
-    fn ask_model(&mut self) {
+    /// Says the connector chosen at the screen (also with its key or sign-in left), or `later`.
+    pub(super) fn ask_model(&mut self) -> Option<String> {
         if self.opts.no_model || !self.vault_coming() || self.connected().is_some() {
-            return;
+            return None;
         }
         let c = if self.opts.yes {
             self.opts.connector.as_deref().and_then(by_name)
@@ -1042,16 +1108,15 @@ impl Run<'_> {
                 ],
                 default: 0,
             };
-            match self.ui.ask(q) {
-                Some(Answer::Choice(0)) => by_name("claude"),
-                Some(Answer::Choice(1)) => by_name("anthropic-api"),
-                Some(Answer::Choice(2)) => by_name("opencode"),
-                _ => None,
+            match self.ui.ask(q)? {
+                Answer::Choice(0) => by_name("claude"),
+                Answer::Choice(1) => by_name("anthropic-api"),
+                Answer::Choice(2) => by_name("opencode"),
+                _ => return Some("later".into()),
             }
         };
-        let Some(c) = c else {
-            return;
-        };
+        let c = c?;
+        let said = (!self.opts.yes).then(|| c.name.to_owned());
         // A Claude subscription: paste a token now, or sign in when the install finishes.
         if c.name == "claude" && !self.opts.yes {
             let q = Ask::Choice {
@@ -1064,13 +1129,13 @@ impl Run<'_> {
                 Some(Answer::Choice(0)) => {
                     self.answers.sign_in = true;
                     self.answers.model = Some((c, None));
-                    return;
+                    return said;
                 }
                 Some(Answer::Choice(_)) => {}
                 // Esc: later, said on the last screen.
                 _ => {
                     self.answers.model = Some((c, None));
-                    return;
+                    return said;
                 }
             }
         }
@@ -1098,6 +1163,7 @@ impl Run<'_> {
             error = Some(self.f(M::ErrPrefix, &[c.key_prefix]));
         };
         self.answers.model = Some((c, key));
+        said
     }
 
     fn model(&mut self) -> FRes<Out> {
@@ -1142,9 +1208,11 @@ impl Run<'_> {
         Ok(Out::Done(c.name.into()))
     }
 
-    fn ask_judge(&mut self) {
+    /// Says `later`, or `yes` once an address and its key are given at the screen (an empty key
+    /// says nothing: the judge stays off and is asked again).
+    pub(super) fn ask_judge(&mut self) -> Option<String> {
         if Config::load(&self.dirs).is_ok_and(|c| c.jev.enabled) || !self.vault_coming() {
-            return;
+            return None;
         }
         let url = if self.opts.yes {
             match (&self.opts.temis_url, &self.opts.temis_key_file) {
@@ -1158,29 +1226,26 @@ impl Run<'_> {
                 options: vec![self.t(M::JudgeSkip), self.t(M::JudgeTemis)],
                 default: 0,
             };
-            if matches!(self.ui.ask(q), Some(Answer::Choice(1))) {
-                let mut error = None;
-                loop {
-                    let q = Ask::Text {
-                        title: self.t(M::TemisUrlTitle),
-                        lines: vec![self.f(M::TemisUrlHint, &[crate::cli::jev::TEMIS_URL])],
-                        label: self.t(M::FieldUrl),
-                        value: crate::cli::jev::TEMIS_URL.into(),
-                        error: error.take(),
-                    };
-                    match self.ui.ask(q) {
-                        Some(Answer::Text(u)) if temis_ok(&u) => break Some(u),
-                        Some(Answer::Text(_)) => error = Some(self.t(M::ErrUrl)),
-                        _ => break None,
-                    }
+            if !matches!(self.ui.ask(q)?, Answer::Choice(1)) {
+                return Some("later".into());
+            }
+            let mut error = None;
+            loop {
+                let q = Ask::Text {
+                    title: self.t(M::TemisUrlTitle),
+                    lines: vec![self.f(M::TemisUrlHint, &[crate::cli::jev::TEMIS_URL])],
+                    label: self.t(M::FieldUrl),
+                    value: crate::cli::jev::TEMIS_URL.into(),
+                    error: error.take(),
+                };
+                match self.ui.ask(q) {
+                    Some(Answer::Text(u)) if temis_ok(&u) => break Some(u),
+                    Some(Answer::Text(_)) => error = Some(self.t(M::ErrUrl)),
+                    _ => break None,
                 }
-            } else {
-                None
             }
         };
-        let Some(url) = url else {
-            return;
-        };
+        let url = url?;
         let key = if temis_ok(&url) {
             let q = Ask::Secret {
                 title: self.t(M::TemisKeyTitle),
@@ -1193,7 +1258,9 @@ impl Run<'_> {
         } else {
             None
         };
+        let said = (!self.opts.yes && key.is_some()).then(|| "yes".into());
         self.answers.temis = Some((url, key));
+        said
     }
 
     fn judge(&mut self) -> FRes<Out> {

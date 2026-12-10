@@ -1,6 +1,8 @@
-//! `clio update [--check]`: everything that is Clio's brought up to date in one step, with no
-//! questions: the same steps as the installer's Update (`setup::steps`), without the screens. It
-//! never touches config, vault, memory, conversations, skills, services or servers.
+//! `clio update [--check]`: everything that is Clio's brought up to date in one step: the same
+//! steps as the installer's Update (`setup::steps`), without the screens. It never touches config,
+//! vault, memory, conversations, skills, services or servers on its own. Then, at a terminal, it
+//! asks only the setup's questions never answered, Clio's and each piece's, once
+//! (`setup::questions::after_update`); without one it says how many are left.
 
 use super::home::Dirs;
 use super::setup::fetch::{Pins, Release};
@@ -55,8 +57,8 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     opts.update = true;
     opts.reexec = reexec;
     opts.release_required = true;
-    // No questions here: the vault and the model are the wizard's (`clio setup`). The new binary
-    // an update started does not show the binaries again: the old one did.
+    // No questions in the steps: the pending ones come after them (`after_update`). The new
+    // binary an update started does not show the binaries again: the old one did.
     let steps: Vec<_> = Action::Update
         .steps()
         .into_iter()
@@ -90,7 +92,12 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
         super::setup::mark_version(dirs);
         save(dirs, here);
     }
-    Ok(i32::from(failed))
+    // The person's yes, at this terminal, for what is new. A question left is never a failure;
+    // a step that fails applying an answer is, as any other step.
+    use std::io::IsTerminal;
+    let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let asked_failed = super::setup::questions::after_update(dirs, lang, terminal);
+    Ok(i32::from(failed || asked_failed))
 }
 
 // ---- what the round tells -----------------------------------------------------------------------

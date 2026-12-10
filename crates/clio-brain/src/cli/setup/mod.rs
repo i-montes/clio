@@ -8,6 +8,7 @@
 //! terminal; the installer never reads it.
 
 pub mod fetch;
+pub mod questions;
 mod screen;
 pub mod steps;
 #[cfg(test)]
@@ -320,6 +321,8 @@ impl Found {
 pub struct Plain {
     pub lang: Lang,
     pub rows: Vec<String>,
+    /// Whether a choice, a text or a checklist is asked line by line (at a terminal); `new` says no.
+    pub asks: bool,
     /// The line a terminal shows while a step works, which its end replaces.
     shown: String,
     /// The row whose start was said and whose end was not yet.
@@ -331,9 +334,121 @@ impl Plain {
         Self {
             lang,
             rows,
+            asks: false,
             shown: String::new(),
             started: None,
         }
+    }
+}
+
+impl Plain {
+    /// A choice, a text or a checklist, shown on stderr and answered with one line of stdin until
+    /// it is one (`None`: asks are off, there is no terminal, or the input ended).
+    fn ask_line(&self, q: &Ask) -> Option<Answer> {
+        use std::io::{BufRead, Write};
+        let (title, lines, options, ticks) = match q {
+            Ask::Choice {
+                title,
+                lines,
+                options,
+                ..
+            } => (title, lines, options.as_slice(), None),
+            Ask::Checks {
+                title,
+                lines,
+                options,
+                checked,
+            } => (title, lines, options.as_slice(), Some(checked)),
+            Ask::Text { title, lines, .. } => (title, lines, &[][..], None),
+            Ask::Secret { .. } => return None,
+        };
+        if !(self.asks && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+            return None;
+        }
+        let mut err = std::io::stderr();
+        let prompt = match q {
+            Ask::Choice { default, .. } => {
+                M::AskNumber.fill(self.lang, &[&(default + 1).to_string()])
+            }
+            Ask::Checks { .. } => M::AskTicks.get(self.lang).to_owned(),
+            Ask::Text { label, value, .. } => format!("{label} [{value}]: "),
+            Ask::Secret { .. } => return None,
+        };
+        let say = |s: &str| text::say(&super::tui::sanitize::line(s));
+        loop {
+            // The whole question each time: an answer that is not one shows it again.
+            let _ = writeln!(err, "\n{}", say(title));
+            for l in lines {
+                let _ = writeln!(err, "{}", say(l));
+            }
+            for (i, o) in options.iter().enumerate() {
+                let mark = match ticks {
+                    Some(c) if c.get(i) == Some(&true) => "[x] ",
+                    Some(_) => "[ ] ",
+                    None => "",
+                };
+                let _ = writeln!(err, "  {}) {mark}{}", i + 1, say(o));
+            }
+            if let Ask::Text {
+                error: Some(why), ..
+            } = q
+            {
+                let _ = writeln!(err, "{}", say(why));
+            }
+            let _ = write!(err, "{}", say(&prompt));
+            let _ = err.flush();
+            let mut line = String::new();
+            if std::io::stdin().lock().read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            if let Some(a) = line_answer(q, &line) {
+                return Some(a);
+            }
+        }
+    }
+}
+
+/// What a secret asked line by line shows before its prompt: its title, its lines, and that an
+/// empty Enter leaves it for later.
+pub(super) fn secret_head(lang: Lang, title: &str, lines: &[String]) -> String {
+    let say = |s: &str| text::say(&super::tui::sanitize::line(s));
+    let mut out = format!("\n{}\n", say(title));
+    for l in lines {
+        out.push_str(&say(l));
+        out.push('\n');
+    }
+    out.push_str(&say(M::AskEmptyLater.get(lang)));
+    out.push('\n');
+    out
+}
+
+/// What one line answers; `None`: it is not an answer, the question is shown again.
+pub(super) fn line_answer(q: &Ask, line: &str) -> Option<Answer> {
+    let line = line.trim();
+    match q {
+        Ask::Choice { default, .. } if line.is_empty() => Some(Answer::Choice(*default)),
+        Ask::Choice { options, .. } => match line.parse::<usize>() {
+            Ok(n) if (1..=options.len()).contains(&n) => Some(Answer::Choice(n - 1)),
+            _ => None,
+        },
+        Ask::Text { value, .. } if line.is_empty() => Some(Answer::Text(value.clone())),
+        Ask::Text { .. } => Some(Answer::Text(line.to_owned())),
+        Ask::Checks { checked, .. } if line.is_empty() => Some(Answer::Checks(checked.clone())),
+        Ask::Checks { options, .. } => {
+            let mut out = vec![false; options.len()];
+            let mut any = false;
+            for w in line.split([' ', ',']).filter(|w| !w.is_empty()) {
+                match w.parse::<usize>() {
+                    Ok(0) if line == "0" => {}
+                    Ok(n) if (1..=options.len()).contains(&n) => out[n - 1] = true,
+                    _ => return None,
+                }
+                any = true;
+            }
+            // Only separators: not an answer, not "untick everything" (that is `0`).
+            any.then_some(Answer::Checks(out))
+        }
+        Ask::Secret { .. } => None,
     }
 }
 
@@ -401,11 +516,21 @@ impl Ui for Plain {
     }
 
     fn ask(&mut self, q: Ask) -> Option<Answer> {
-        let Ask::Secret { labels, .. } = q else {
-            return None;
+        let Ask::Secret {
+            title,
+            lines,
+            labels,
+            ..
+        } = q
+        else {
+            return self.ask_line(&q);
         };
         if !std::io::stdin().is_terminal() {
             return None;
+        }
+        // Line by line (`clio update`): what is asked, and how to leave it.
+        if self.asks {
+            eprint!("{}", secret_head(self.lang, &title, &lines));
         }
         let mut first = None;
         for label in labels {
@@ -414,7 +539,7 @@ impl Ui for Plain {
                 None => first = Some(v),
                 Some(f) if f.expose() == v.expose() => {}
                 Some(_) => {
-                    println!("{}", text::say(M::ErrMismatch.get(self.lang)));
+                    eprintln!("{}", text::say(M::ErrMismatch.get(self.lang)));
                     return None;
                 }
             }

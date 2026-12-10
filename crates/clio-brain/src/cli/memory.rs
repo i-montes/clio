@@ -15,7 +15,8 @@ use super::home::Dirs;
 use super::tui::sanitize;
 use super::ui::{self, Style, clip};
 
-pub const USAGE: &str = "clio memory: what Clio remembers (all local, ~/.local/share/clio/memory.db)
+pub const USAGE: &str = "clio memory: what Clio remembers (local, ~/.local/share/clio/memory.db; once you connect
+the cloud with `clio-memory setup cloud`, the night sleep also uploads it)
 
   clio memory search <query> [--json]         search the active ones (quarantine does not show here)
   clio memory list [--pending] [--json]       recent ones; --pending: quarantine and procedures awaiting approval

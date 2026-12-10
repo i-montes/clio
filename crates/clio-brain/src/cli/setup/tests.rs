@@ -1499,3 +1499,437 @@ fn web_search_comes_ticked_and_its_token_is_asked_only_when_the_vault_lacks_it()
         ui.rows
     );
 }
+
+// ---- the questions' registry and answers.json ------------------------------------------------
+
+fn offered_names(d: &Dirs) -> Vec<String> {
+    crate::cli::mcp_servers::offered(d)
+        .into_iter()
+        .map(|e| e.name)
+        .collect()
+}
+
+// What the person answers is noted once, with the version that asked, in a 0600 file; a question
+// the person left (Esc, or never asked) is not noted at all.
+#[test]
+fn what_the_person_answers_is_noted_once_and_a_left_question_is_not() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let names = offered_names(&d);
+    let mut ui = FakeUi {
+        answers: [
+            Answer::Secret(SecretValue::new(PASS.into())),
+            Answer::Choice(3),
+            Answer::Choice(0),
+            Answer::Checks(vec![false; names.len()]),
+        ]
+        .into(),
+        ..FakeUi::default()
+    };
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Model, Step::Judge, Step::Mcp]);
+        r.all(&[]);
+    }
+    let a = questions::load(&d);
+    assert_eq!(a["vault"].answer, "yes");
+    assert_eq!(a["model"].answer, "later");
+    assert_eq!(a["judge"].answer, "later");
+    assert_eq!(a["mcp"].answer, "no");
+    assert_eq!(a["mcp"].seen, names);
+    assert_eq!(a["vault"].version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(crate::cli::mode(&d.data.join("answers.json")), Some(0o600));
+    // The vault is still missing (no step ran), but it was answered: nothing is pending.
+    assert!(questions::pending(&d).is_empty());
+    // Every question left: nothing is noted, not even an empty file.
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Model, Step::Judge, Step::Mcp]);
+        r.all(&[]);
+    }
+    assert!(!d.data.join("answers.json").exists());
+}
+
+// A question is pending while it was never answered and what it sets up is not done already.
+#[test]
+fn a_question_is_pending_only_while_it_could_be_asked() {
+    use super::questions::{self, Record};
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let fresh: Vec<&str> = if cfg!(target_os = "linux") {
+        vec!["vault", "model", "judge", "mcp"]
+    } else {
+        vec!["vault", "model", "judge"]
+    };
+    assert_eq!(questions::pending(&d), fresh);
+    // The vault left for later: the model and the judge have no vault to keep a key in.
+    questions::note(&d, vec![("vault", Record::new("later"))]);
+    assert_eq!(questions::pending(&d), &fresh[3..]);
+    // A vault already made (not running): nothing to ask for it, nor for what needs it open.
+    let t2 = tempfile::tempdir().unwrap();
+    let d2 = dirs(t2.path());
+    write(&d2.data.join("vault.bin"), b"x");
+    assert_eq!(questions::pending(&d2), &fresh[3..]);
+    // The catalog: pending while it offers a server the person never saw.
+    let names = offered_names(&d);
+    assert!(names.len() > 1);
+    let seen = |n: usize| Record {
+        seen: names[..n].to_vec(),
+        ..Record::new("no")
+    };
+    questions::note(&d, vec![("mcp", seen(names.len() - 1))]);
+    assert_eq!(
+        questions::pending(&d).contains(&"mcp"),
+        cfg!(target_os = "linux")
+    );
+    questions::note(&d, vec![("mcp", seen(names.len()))]);
+    assert!(questions::pending(&d).is_empty());
+    // An answers.json it cannot read counts as none.
+    write(&d.data.join("answers.json"), b"{not json");
+    assert!(questions::load(&d).is_empty());
+    assert_eq!(questions::pending(&d), fresh);
+}
+
+// A server seen once stays seen: installed (so no longer offered) and answered again, it is still
+// in `seen`, and removing it later does not ask about it again.
+#[test]
+fn a_catalog_server_once_seen_stays_seen_after_it_is_installed() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let names = offered_names(&d);
+    let ask = |ticks: usize| {
+        let mut ui = FakeUi {
+            answers: [Answer::Checks(vec![false; ticks])].into(),
+            ..FakeUi::default()
+        };
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Mcp]);
+        r.all(&[]);
+    };
+    ask(names.len());
+    // Web search installed as the catalog has it: no longer offered.
+    let root = crate::cli::mcp_servers::root(&d);
+    let e = clio_toolhost::catalog::entry("tavily").unwrap();
+    let mf = clio_toolhost::catalog::manifest(&e, &root);
+    write(
+        &root
+            .join("versions/tavily/1")
+            .join(clio_toolhost::mcp::MANIFEST),
+        clio_toolhost::mcp::compose(&mf).as_bytes(),
+    );
+    write(
+        &root.join("records/tavily.json"),
+        serde_json::json!({"name": "tavily", "description": mf.description, "enabled": true,
+            "current": 1, "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person",
+            "verdict": "approved"}]})
+        .to_string()
+        .as_bytes(),
+    );
+    assert!(!offered_names(&d).contains(&"tavily".to_owned()));
+    ask(names.len() - 1);
+    let seen = &questions::load(&d)["mcp"].seen;
+    assert!(seen.contains(&"tavily".to_owned()), "{seen:?}");
+    assert!(names.iter().all(|n| seen.contains(n)), "{seen:?}");
+}
+
+// An answer whose step then failed is not noted (it is asked again); the others are.
+#[test]
+fn an_answer_whose_step_failed_is_not_noted() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    // The runtime folder is a file: the new vault cannot start.
+    write(d.runtime.as_ref().unwrap(), b"");
+    let mut ui = FakeUi {
+        answers: [
+            Answer::Secret(SecretValue::new(PASS.into())),
+            Answer::Choice(0),
+        ]
+        .into(),
+        ..FakeUi::default()
+    };
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Judge]);
+        r.all(&[Step::Vault, Step::Judge]);
+        assert!(r.failed);
+    }
+    assert!(matches!(ui.rows[&0], St::Failed(..)), "{:?}", ui.rows);
+    let a = questions::load(&d);
+    assert!(!a.contains_key("vault"), "{a:?}");
+    assert_eq!(a["judge"].answer, "later");
+    assert!(questions::pending(&d).contains(&"vault"));
+}
+
+#[test]
+fn a_line_answers_a_choice_a_text_or_a_checklist() {
+    let choice = Ask::Choice {
+        title: "t".into(),
+        lines: vec![],
+        options: vec!["a".into(), "b".into(), "c".into()],
+        default: 1,
+    };
+    assert!(matches!(
+        super::line_answer(&choice, ""),
+        Some(Answer::Choice(1))
+    ));
+    assert!(matches!(
+        super::line_answer(&choice, " 3 "),
+        Some(Answer::Choice(2))
+    ));
+    assert!(
+        super::line_answer(&choice, "4").is_none() && super::line_answer(&choice, "x").is_none()
+    );
+    let checks = Ask::Checks {
+        title: "t".into(),
+        lines: vec![],
+        options: vec!["a".into(), "b".into(), "c".into()],
+        checked: vec![true, false, false],
+    };
+    assert!(
+        matches!(super::line_answer(&checks, ""), Some(Answer::Checks(v)) if v == [true, false, false])
+    );
+    assert!(
+        matches!(super::line_answer(&checks, "0"), Some(Answer::Checks(v)) if v == [false, false, false])
+    );
+    assert!(
+        matches!(super::line_answer(&checks, "2, 3"), Some(Answer::Checks(v)) if v == [false, true, true])
+    );
+    assert!(super::line_answer(&checks, "9").is_none());
+    assert!(
+        super::line_answer(&checks, "0 1").is_none() && super::line_answer(&checks, ",").is_none()
+    );
+    assert!(super::line_answer(&checks, " , ").is_none());
+    assert!(super::line_answer(&choice, "0").is_none());
+    let text = Ask::Text {
+        title: "t".into(),
+        lines: vec![],
+        label: "URL".into(),
+        value: "https://x".into(),
+        error: None,
+    };
+    assert!(matches!(super::line_answer(&text, ""), Some(Answer::Text(u)) if u == "https://x"));
+    assert!(
+        matches!(super::line_answer(&text, " https://y "), Some(Answer::Text(u)) if u == "https://y")
+    );
+}
+
+#[test]
+fn a_piece_is_counted_by_its_ids_and_asked_as_the_person() {
+    use super::questions::{ask_pieces, count_pieces};
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    // no binary: nothing counted, nothing run
+    assert_eq!(count_pieces(&d), 0);
+    ask_pieces(&d);
+    let bin = home.path().join(".local/bin");
+    let log = bin.join("calls.log");
+    assert!(!log.exists());
+
+    script(
+        &bin.join("clio-memory"),
+        r#"echo "$* $CLIO_MEMORY_DATA ${CLIO_MEMORY_AS_PERSON:-}" >> "$(dirname "$0")/calls.log"
+[ -f "$(dirname "$0")/fail" ] && exit 2
+case "$2" in --pending) printf 'memory.cloud\nnot an id!\n\nother.one\n';; esac"#,
+    );
+    let data = d.data.display().to_string();
+    assert_eq!(count_pieces(&d), 2);
+    ask_pieces(&d);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(calls.contains(&format!("setup --ask {data} 1")), "{calls}");
+    assert!(
+        calls
+            .lines()
+            .filter(|l| l.starts_with("setup --pending"))
+            .all(|l| l == format!("setup --pending {data} ")),
+        "{calls}"
+    );
+
+    // a failing piece counts 0 and is not asked
+    write(&bin.join("fail"), b"");
+    std::fs::remove_file(&log).unwrap();
+    assert_eq!(count_pieces(&d), 0);
+    ask_pieces(&d);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(!calls.contains("setup --ask"), "{calls}");
+}
+
+// A broken piece never holds `clio update` or `clio doctor`: one that hangs is stopped within
+// seconds, and one that never stops printing is read only so far; each counts 0.
+#[test]
+fn a_piece_that_hangs_or_floods_counts_0_at_once() {
+    use super::questions::count_pieces;
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    let bin = home.path().join(".local/bin/clio-memory");
+    // Its `sleep` holds the output too, after the shell is stopped.
+    script(&bin, "echo memory.cloud\nsleep 30\necho other.one");
+    let t = std::time::Instant::now();
+    assert_eq!(count_pieces(&d), 0);
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t.elapsed()
+    );
+    script(&bin, "yes memory.cloud");
+    let t = std::time::Instant::now();
+    assert_eq!(count_pieces(&d), 0);
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+// `clio update` asks the catalog with every server unticked (an empty Enter there means "as they
+// are", so it installs none); the setup's own checklist keeps web search ticked. The catalog is
+// offered only on Linux.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_updates_catalog_question_starts_unticked() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let names = offered_names(&d);
+    assert!(names.contains(&"tavily".to_owned()));
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        assert!(r.ask_pending().is_empty());
+    }
+    assert_eq!(ui.checks, [vec![false; names.len()]]);
+}
+
+// An answer is noted only when its step did not fail or skip: the model chosen while the vault
+// could not start is asked again. The judge is noted as yes only with its key; an empty key notes
+// nothing (asked again), while "later" is noted even though its step skips.
+#[test]
+fn an_answer_whose_step_was_skipped_is_not_noted_and_the_judge_needs_its_key() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    // The runtime folder is a file: the new vault cannot start, so the model step skips.
+    write(d.runtime.as_ref().unwrap(), b"");
+    let mut ui = FakeUi {
+        answers: [
+            Answer::Secret(SecretValue::new(PASS.into())),
+            Answer::Choice(1),
+            Answer::Secret(SecretValue::new("sk-ant-api-made-up".into())),
+        ]
+        .into(),
+        ..FakeUi::default()
+    };
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Model]);
+        r.all(&[Step::Vault, Step::Model]);
+    }
+    assert!(matches!(ui.rows[&1], St::Skip(..)), "{:?}", ui.rows);
+    let a = questions::load(&d);
+    assert!(!a.contains_key("model"), "{a:?}");
+    // The judge: an address and an empty key note nothing; with its key, yes.
+    let judge = |key: &str| {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs(t.path());
+        std::fs::create_dir_all(&d.data).unwrap();
+        let mut ui = FakeUi {
+            answers: [
+                Answer::Secret(SecretValue::new(PASS.into())),
+                Answer::Choice(1),
+                Answer::Text(crate::cli::jev::TEMIS_URL.into()),
+                Answer::Secret(SecretValue::new(key.into())),
+            ]
+            .into(),
+            ..FakeUi::default()
+        };
+        {
+            let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+            r.ask_all(&[Step::Vault, Step::Judge]);
+            r.all(&[]);
+        }
+        questions::load(&d).remove("judge").map(|r| r.answer)
+    };
+    assert_eq!(judge(""), None);
+    assert_eq!(judge("temis-made-up-key").as_deref(), Some("yes"));
+}
+
+// After `clio update`'s questions: each piece's first, then the one thing left, then how many are
+// left; without a terminal no piece is asked, and both lines are still said.
+#[test]
+fn the_one_thing_left_comes_after_the_pieces_questions() {
+    use super::questions::tell_rest;
+    use super::text::say;
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    let bin = home.path().join(".local/bin");
+    script(
+        &bin.join("clio-memory"),
+        r#"case "$2" in --pending) echo memory.cloud;; --ask) echo asked >> "$(dirname "$0")/out";; esac"#,
+    );
+    let out_path = bin.join("out");
+    let said = |terminal: bool| {
+        let _ = std::fs::remove_file(&out_path);
+        let mut out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&out_path)
+            .unwrap();
+        tell_rest(&d, Lang::En, terminal, Some(M::LeftVault), &mut out);
+        std::fs::read_to_string(&out_path).unwrap()
+    };
+    let left = say(&M::DoneLeft.fill(Lang::En, &[M::LeftVault.get(Lang::En)]));
+    let n = super::questions::pending(&d).len() + 1;
+    let questions = say(&M::QuestionsLeft.fill(Lang::En, &[&n.to_string()]));
+    assert_eq!(said(true), format!("asked\n{left}\n{questions}\n"));
+    assert_eq!(said(false), format!("{left}\n{questions}\n"));
+}
+
+// The interactive setup asks each piece's pending questions at its end: only at a terminal, and
+// not after a removal.
+#[test]
+fn the_wizard_asks_the_pieces_questions_at_its_end() {
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    let bin = home.path().join(".local/bin");
+    script(
+        &bin.join("clio-memory"),
+        r#"echo "$*" >> "$(dirname "$0")/calls.log"; case "$2" in --pending) echo memory.cloud;; esac"#,
+    );
+    let log = bin.join("calls.log");
+    let asked = |action: Action, terminal: bool| {
+        let _ = std::fs::remove_file(&log);
+        screen::pieces_at_end(&d, action, terminal);
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("setup --ask")
+    };
+    assert!(asked(Action::Install, true));
+    assert!(asked(Action::Update, true));
+    assert!(!asked(Action::Install, false));
+    assert!(!asked(Action::RemoveKeep, true));
+    assert!(!asked(Action::RemoveAll, true));
+}
+
+// A secret asked line by line shows its title and lines, and how to leave it, in each language.
+#[test]
+fn a_secret_asked_line_by_line_says_how_to_leave_it() {
+    for lang in [Lang::Es, Lang::En] {
+        let head = super::secret_head(lang, "Title\x1b[31m", &["A line".to_owned()]);
+        assert!(head.contains("Title") && head.contains("A line"), "{head}");
+        assert!(!head.contains('\x1b'), "{head:?}");
+        assert!(head.contains(M::AskEmptyLater.get(lang)), "{head}");
+    }
+    assert_eq!(M::AskEmptyLater.get(Lang::Es), "Enter vacío: después");
+    assert_eq!(M::AskEmptyLater.get(Lang::En), "Empty Enter: later");
+}

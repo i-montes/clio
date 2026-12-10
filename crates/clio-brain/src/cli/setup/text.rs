@@ -186,6 +186,9 @@ table! {
     FieldPass: "Contraseña", "Passphrase";
     FieldAgain: "Otra vez", "Again";
     ErrMismatch: "No coinciden: escríbela otra vez.", "They do not match: type it again.";
+    AskNumber: "Número [{}]: ", "Number [{}]: ";
+    AskTicks: "Números a marcar, separados por espacios (Enter: como están; 0: ninguno): ", "Numbers to tick, separated by spaces (Enter: as they are; 0: none): ";
+    AskEmptyLater: "Enter vacío: después", "Empty Enter: later";
     ErrEmpty: "Está vacía.", "It is empty.";
     ErrWrongPass: "No abre el baúl: ¿la escribiste bien?", "It does not open the vault: did you type it right?";
 
@@ -261,6 +264,7 @@ table! {
     UpdateNone: "Clio ya está al día ({}).", "Clio is already up to date ({}).";
     UpdateAvailable: "Hay una versión nueva: {} → {}. Ejecuta «clio update».", "A newer version exists: {} → {}. Run `clio update`.";
     UpdateChatOpen: "Hay un chat de Clio abierto: ciérralo y ejecuta «clio update» otra vez.", "A Clio chat is open: close it and run `clio update` again.";
+    QuestionsLeft: "Hay preguntas nuevas ({}): corre «clio update» en una terminal.", "There are new questions ({}): run `clio update` in a terminal.";
 }
 
 /// The locale says UTF-8 (the first of `LC_ALL`, `LC_CTYPE`, `LANG` that is set, as the chat
