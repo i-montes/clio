@@ -6,7 +6,10 @@
 use std::collections::BTreeMap;
 use std::process::Stdio;
 
+use super::fetch::Pins;
 use super::steps::{Run, Step, connected};
+use super::text::{Lang, M, say};
+use super::{Opts, Plain, Sys, run_with};
 use crate::cli::home::{Config, Dirs};
 use crate::cli::{mcp_servers, vault};
 
@@ -139,13 +142,6 @@ pub fn note(dirs: &Dirs, said: Vec<(&'static str, Record)>) {
 }
 
 /// Clio's own pending ids, in the registry's order.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`clio update` and `clio doctor` count them (next tasks)"
-    )
-)]
 pub fn pending(dirs: &Dirs) -> Vec<&'static str> {
     QUESTIONS
         .iter()
@@ -169,14 +165,7 @@ fn is_id(l: &str) -> bool {
 }
 
 /// How many questions the pieces have pending: the ids `<piece> setup --pending` prints. A piece
-/// that does not start, or does not exit 0 (clio-memory 0.15 exits 2), counts 0.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`clio update` and `clio doctor` call it (next tasks)"
-    )
-)]
+/// that does not start, does not exit 0 (clio-memory 0.15 exits 2) or takes over 5 s counts 0.
 pub fn count_pieces(dirs: &Dirs) -> usize {
     PIECES
         .iter()
@@ -185,16 +174,53 @@ pub fn count_pieces(dirs: &Dirs) -> usize {
 }
 
 fn count_piece(dirs: &Dirs, bin: &std::path::Path) -> usize {
-    clio_core::child::command(bin)
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    let Ok(mut child) = clio_core::child::command(bin)
         .args(["setup", "--pending"])
         .env("CLIO_MEMORY_DATA", &dirs.data)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map_or(0, |o| {
-            String::from_utf8_lossy(&o.stdout)
+        .spawn()
+    else {
+        return 0;
+    };
+    // Read aside, and only so far: what the piece left running may hold its output open.
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = out.take(64 * 1024).read_to_end(&mut b);
+            let _ = tx.send(b);
+        });
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    let exited = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st.success()),
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                // Not reaped yet, so its pid is still its group's (`child::command`): what it
+                // started goes with it.
+                if let Some(pid) = i32::try_from(child.id())
+                    .ok()
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    if exited != Some(true) {
+        return 0;
+    }
+    rx.recv_timeout(end.saturating_duration_since(Instant::now()))
+        .map_or(0, |b| {
+            String::from_utf8_lossy(&b)
                 .lines()
                 .filter(|l| is_id(l))
                 .count()
@@ -203,13 +229,6 @@ fn count_piece(dirs: &Dirs, bin: &std::path::Path) -> usize {
 
 /// Lets each piece with pending questions ask them (`<piece> setup --ask`) at this terminal, as
 /// the person: clio-memory takes `clio` for an agent. The caller checks there is a terminal.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`clio update` and `clio doctor` call it (next tasks)"
-    )
-)]
 pub fn ask_pieces(dirs: &Dirs) {
     for name in PIECES {
         let bin = piece_bin(dirs, name);
@@ -221,5 +240,40 @@ pub fn ask_pieces(dirs: &Dirs) {
                 .stdin(Stdio::inherit())
                 .status();
         }
+    }
+}
+
+/// After `clio update`'s steps: at a terminal, Clio's pending questions, applied with the setup's
+/// steps (an update's own work, the catalog's newer versions and the timer, is not done again),
+/// then each piece's. Always last: how many are left, when any are.
+pub fn after_update(dirs: &Dirs, lang: Lang, terminal: bool) {
+    if terminal && let Ok(opts) = Opts::here() {
+        let mut ui = Plain::new(lang, vec![]);
+        ui.asks = true;
+        let (steps, answers) = {
+            let mut r = run_with(
+                dirs,
+                lang,
+                Sys::from_env(),
+                Pins::from_env(),
+                opts.clone(),
+                &mut ui,
+            );
+            let steps = r.ask_pending();
+            (steps, std::mem::take(&mut r.answers))
+        };
+        ui.rows = steps
+            .iter()
+            .map(|s| s.label().get(lang).to_owned())
+            .collect();
+        let mut r = run_with(dirs, lang, Sys::from_env(), Pins::from_env(), opts, &mut ui);
+        r.answers = answers;
+        r.all(&steps);
+        r.sign_in(&steps);
+        ask_pieces(dirs);
+    }
+    let n = pending(dirs).len() + count_pieces(dirs);
+    if n > 0 {
+        println!("{}", say(&M::QuestionsLeft.fill(lang, &[&n.to_string()])));
     }
 }

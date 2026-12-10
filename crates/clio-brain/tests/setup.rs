@@ -194,7 +194,16 @@ impl Fx {
         tar(&src, &top, &tgz);
         let mem = src.join("memory");
         let asset = format!("clio-memory-{}", target());
-        let body = "#!/bin/sh\necho clio-memory 0.14.0\n";
+        // Its questions (`setup --pending`, `setup --ask`) logged outside HOME: the tree tests
+        // compare HOME.
+        let body = r#"#!/bin/sh
+L="$(dirname "$0")/../../../memory-calls.log"
+case "$1 $2" in
+  "--version "*) echo clio-memory 0.14.0 ;;
+  "setup --pending") echo "pending $CLIO_MEMORY_DATA" >> "$L"; [ -f "$L.asked" ] || echo memory.cloud ;;
+  "setup --ask") echo "ask $CLIO_MEMORY_DATA ${CLIO_MEMORY_AS_PERSON:-}" >> "$L"; touch "$L.asked" ;;
+esac
+"#;
         write(&mem.join(&asset), body.as_bytes());
         let sums = format!("{}  {asset}\n", sha(body.as_bytes()));
         write(&mem.join("SHA256SUMS"), sums.as_bytes());
@@ -544,6 +553,129 @@ fn update_keeps_the_persons_data_byte_for_byte_and_says_what_changed() {
     assert_eq!(o.status.code(), Some(1), "{}", all(&o));
     assert!(all(&o).contains("A Clio chat is open"), "{}", all(&o));
     assert!(!f.home().join("reexec.log").exists());
+}
+
+#[test]
+fn update_without_a_terminal_asks_nothing_and_says_how_many_are_left() {
+    let f = Fx::new();
+    assert!(f.setup(&["--no-model"]).status.success());
+    let o = f.clio(&["update"]); // stdin is null
+    let out = all(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(
+        out.contains("There are new questions (")
+            && out.contains("run `clio update` in a terminal."),
+        "{out}"
+    );
+    assert!(!f.data().join("answers.json").exists());
+    let calls = std::fs::read_to_string(f.p("memory-calls.log")).unwrap();
+    assert!(
+        calls.contains(&format!("pending {}", f.data().display())),
+        "{calls}"
+    );
+    assert!(!calls.contains("ask "), "{calls}");
+}
+
+/// `clio <args>` in a pseudo-terminal that is also its standard input: each `[expect, send]` of
+/// `say` is sent once `expect` shows after the last one; prints the exit code and all it showed.
+const PTY_ANSWERS: &str = r#"
+import json, os, pty, select, sys, time
+cfg = json.loads(sys.argv[1])
+pid, fd = pty.fork()
+if pid == 0:
+    import fcntl, struct, termios
+    fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    os.execve(cfg["clio"], [cfg["clio"]] + cfg["args"], cfg["env"])
+seen, at, say, eof, t = b"", 0, cfg["say"], False, time.time()
+while time.time() - t < 60:
+    r, _, _ = ([], 0, 0) if eof else select.select([fd], [], [], 0.2)
+    if r:
+        try:
+            seen += os.read(fd, 65536)
+        except OSError:
+            eof = True
+    if eof:
+        time.sleep(0.05)
+    if say:
+        i = seen.find(say[0][0].encode(), at)
+        if i >= 0:
+            at = i + len(say[0][0])
+            os.write(fd, say.pop(0)[1].encode())
+    p, st = os.waitpid(pid, os.WNOHANG)
+    if p:
+        while not eof:
+            try:
+                b = os.read(fd, 65536)
+                seen += b
+                eof = not b
+            except OSError:
+                eof = True
+        print(json.dumps({"code": os.waitstatus_to_exitcode(st), "left": say, "out": seen.decode("utf-8", "replace")}))
+        sys.exit(0)
+os.kill(pid, 9)
+print(json.dumps({"code": None, "left": say, "out": seen.decode("utf-8", "replace")}))
+"#;
+
+impl Fx {
+    /// `clio <args>` in a pseudo-terminal, answering `say`.
+    fn in_pty(&self, args: &[&str], say: Value) -> Value {
+        let c = self.cmd(&[]);
+        let env: serde_json::Map<String, Value> = c
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    json!(v?.to_string_lossy()),
+                ))
+            })
+            .chain([("TERM".into(), json!("xterm-256color"))])
+            .collect();
+        let cfg = json!({"clio": self.bin().join("clio"), "env": env, "args": args, "say": say});
+        let o = Command::new("python3")
+            .args(["-I", "-c", PTY_ANSWERS])
+            .arg(cfg.to_string())
+            .output()
+            .unwrap();
+        serde_json::from_str(text(&o.stdout).trim()).unwrap_or(json!({"raw": all(&o)}))
+    }
+}
+
+#[test]
+fn update_in_a_terminal_asks_each_new_question_once() {
+    let f = Fx::new();
+    assert!(f.setup(&["--no-model"]).status.success());
+    let v = f.in_pty(
+        &["update"],
+        json!([
+            ["Which model will Clio use?", "4\n"],
+            ["The judge reads outside text before the model does.", "1\n"],
+            ["Which MCP servers do you want?", "0\n"],
+        ]),
+    );
+    assert_eq!(v["code"], 0, "{v}");
+    assert_eq!(v["left"], json!([]), "{v}");
+    let out = v["out"].as_str().unwrap();
+    assert!(!out.contains("new questions"), "{out}");
+    let a: Value =
+        serde_json::from_slice(&std::fs::read(f.data().join("answers.json")).unwrap()).unwrap();
+    assert_eq!(a["model"]["answer"], "later", "{a}");
+    assert_eq!(a["judge"]["answer"], "later", "{a}");
+    assert_eq!(a["mcp"]["answer"], "no", "{a}");
+    assert!(!a["mcp"]["seen"].as_array().unwrap().is_empty(), "{a}");
+    let calls = std::fs::read_to_string(f.p("memory-calls.log")).unwrap();
+    let asked = format!("ask {} 1", f.data().display());
+    assert_eq!(calls.matches(&asked).count(), 1, "{calls}");
+
+    // Each was asked once: a second update asks nothing.
+    let v = f.in_pty(&["update"], json!([]));
+    assert_eq!(v["code"], 0, "{v}");
+    let out = v["out"].as_str().unwrap();
+    assert!(
+        !out.contains("Which model") && !out.contains("new questions"),
+        "{out}"
+    );
+    let calls = std::fs::read_to_string(f.p("memory-calls.log")).unwrap();
+    assert_eq!(calls.matches(&asked).count(), 1, "{calls}");
 }
 
 #[test]

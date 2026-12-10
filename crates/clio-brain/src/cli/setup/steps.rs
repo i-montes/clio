@@ -229,6 +229,27 @@ impl Run<'_> {
         }
     }
 
+    /// `clio update`'s questions: only the pending ones, each judged just before it is asked.
+    /// Gives the steps that apply what was answered, the sudo moment's first when a ticked server
+    /// needs system packages (its commands run right then, while the person is at the terminal).
+    pub fn ask_pending(&mut self) -> Vec<Step> {
+        let mut steps = Vec::new();
+        for q in &questions::QUESTIONS {
+            if (q.pending)(&self.dirs)
+                && let Some(rec) = (q.ask)(self)
+            {
+                self.answers.said.push((q.id, rec));
+                steps.push(q.step);
+            }
+        }
+        if !self.answers.packages.is_empty() {
+            let out = self.sudo_moment();
+            self.answers.system = Some(out);
+            steps.insert(0, Step::System);
+        }
+        steps
+    }
+
     /// Runs `steps`, each row updated as it goes; a failed one does not stop the others.
     pub fn all(&mut self, steps: &[Step]) {
         let mut failed = Vec::new();

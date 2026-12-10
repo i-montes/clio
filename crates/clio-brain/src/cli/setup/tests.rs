@@ -1763,3 +1763,30 @@ case "$2" in --pending) printf 'memory.cloud\nnot an id!\n\nother.one\n';; esac"
     let calls = std::fs::read_to_string(&log).unwrap();
     assert!(!calls.contains("setup --ask"), "{calls}");
 }
+
+// A broken piece never holds `clio update` or `clio doctor`: one that hangs is stopped within
+// seconds, and one that never stops printing is read only so far; each counts 0.
+#[test]
+fn a_piece_that_hangs_or_floods_counts_0_at_once() {
+    use super::questions::count_pieces;
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    let bin = home.path().join(".local/bin/clio-memory");
+    // Its `sleep` holds the output too, after the shell is stopped.
+    script(&bin, "echo memory.cloud\nsleep 30\necho other.one");
+    let t = std::time::Instant::now();
+    assert_eq!(count_pieces(&d), 0);
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t.elapsed()
+    );
+    script(&bin, "yes memory.cloud");
+    let t = std::time::Instant::now();
+    assert_eq!(count_pieces(&d), 0);
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t.elapsed()
+    );
+}
