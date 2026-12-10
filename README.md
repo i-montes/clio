@@ -10,7 +10,7 @@ The guard is at the door ([ADR 0006](docs/decisions/0006-local-first-vps-optiona
 
 1. Pi, the agent harness, and the model stay in a `bwrap` jail ([ADR 0009](docs/decisions/0009-pi-runs-inside-a-jail.md)). They never see the vault, your files or Clio's data. The only credential inside is the model key, and it reaches only the model provider.
 2. Every effect goes through the tool host (`clio-toolhost`), which decides each operation in code.
-3. A judge (Temis, a small model that runs on your machine, so the text it reads goes nowhere) reads text that comes from outside before the model does, and withholds what tries to give the agent orders.
+3. A judge (Temis, a small model that runs on your machine, so by default the text it reads goes nowhere) reads text that comes from outside before the model does, and withholds what tries to give the agent orders.
 4. Four classes of action wait for your approval: delete, spend, send and control.
 5. Secrets live in the vault. The model sees names, never values.
 6. Everything is logged, and file changes can be undone.
