@@ -1723,3 +1723,43 @@ fn a_line_answers_a_choice_a_text_or_a_checklist() {
         matches!(super::line_answer(&text, " https://y "), Some(Answer::Text(u)) if u == "https://y")
     );
 }
+
+#[test]
+fn a_piece_is_counted_by_its_ids_and_asked_as_the_person() {
+    use super::questions::{ask_pieces, count_pieces};
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    // no binary: nothing counted, nothing run
+    assert_eq!(count_pieces(&d), 0);
+    ask_pieces(&d);
+    let bin = home.path().join(".local/bin");
+    let log = bin.join("calls.log");
+    assert!(!log.exists());
+
+    script(
+        &bin.join("clio-memory"),
+        r#"echo "$* $CLIO_MEMORY_DATA ${CLIO_MEMORY_AS_PERSON:-}" >> "$(dirname "$0")/calls.log"
+[ -f "$(dirname "$0")/fail" ] && exit 2
+case "$2" in --pending) printf 'memory.cloud\nnot an id!\n\nother.one\n';; esac"#,
+    );
+    let data = d.data.display().to_string();
+    assert_eq!(count_pieces(&d), 2);
+    ask_pieces(&d);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(calls.contains(&format!("setup --ask {data} 1")), "{calls}");
+    assert!(
+        calls
+            .lines()
+            .filter(|l| l.starts_with("setup --pending"))
+            .all(|l| l == format!("setup --pending {data} ")),
+        "{calls}"
+    );
+
+    // a failing piece counts 0 and is not asked
+    write(&bin.join("fail"), b"");
+    std::fs::remove_file(&log).unwrap();
+    assert_eq!(count_pieces(&d), 0);
+    ask_pieces(&d);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(!calls.contains("setup --ask"), "{calls}");
+}

@@ -4,6 +4,7 @@
 //! the decision is noted, never a secret.
 
 use std::collections::BTreeMap;
+use std::process::Stdio;
 
 use super::steps::{Run, Step, connected};
 use crate::cli::home::{Config, Dirs};
@@ -151,4 +152,74 @@ pub fn pending(dirs: &Dirs) -> Vec<&'static str> {
         .filter(|q| (q.pending)(dirs))
         .map(|q| q.id)
         .collect()
+}
+
+/// The pieces Clio installs, each at `~/.local/bin/<name>`; each has its own pending questions.
+// shortcut: every piece gets clio-memory's variables; a second piece brings its own
+const PIECES: [&str; 1] = ["clio-memory"];
+
+fn piece_bin(dirs: &Dirs, name: &str) -> std::path::PathBuf {
+    dirs.home.join(".local/bin").join(name)
+}
+
+fn is_id(l: &str) -> bool {
+    (1..=64).contains(&l.len())
+        && l.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+}
+
+/// How many questions the pieces have pending: the ids `<piece> setup --pending` prints. A piece
+/// that does not start, or does not exit 0 (clio-memory 0.15 exits 2), counts 0.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "`clio update` and `clio doctor` call it (next tasks)"
+    )
+)]
+pub fn count_pieces(dirs: &Dirs) -> usize {
+    PIECES
+        .iter()
+        .map(|name| count_piece(dirs, &piece_bin(dirs, name)))
+        .sum()
+}
+
+fn count_piece(dirs: &Dirs, bin: &std::path::Path) -> usize {
+    clio_core::child::command(bin)
+        .args(["setup", "--pending"])
+        .env("CLIO_MEMORY_DATA", &dirs.data)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map_or(0, |o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| is_id(l))
+                .count()
+        })
+}
+
+/// Lets each piece with pending questions ask them (`<piece> setup --ask`) at this terminal, as
+/// the person: clio-memory takes `clio` for an agent. The caller checks there is a terminal.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "`clio update` and `clio doctor` call it (next tasks)"
+    )
+)]
+pub fn ask_pieces(dirs: &Dirs) {
+    for name in PIECES {
+        let bin = piece_bin(dirs, name);
+        if count_piece(dirs, &bin) > 0 {
+            let _ = clio_core::child::command_foreground(&bin)
+                .args(["setup", "--ask"])
+                .env("CLIO_MEMORY_DATA", &dirs.data)
+                .env("CLIO_MEMORY_AS_PERSON", "1")
+                .stdin(Stdio::inherit())
+                .status();
+        }
+    }
 }
