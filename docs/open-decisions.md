@@ -36,7 +36,7 @@ The nightly's real bench runs `mimo-v2.6-flash` (your choice of 2026-12-09), but
 | 270 | Vault: own implementation in Rust (XChaCha20-Poly1305 and Argon2id) | OpenBao or Infisical |
 | 303 | Memory not encrypted by the engine: the host's encrypted disk and restic for the copies protect it ([ADR 0011](decisions/0011-memory-encryption-at-rest.md)); valid only where the disk is encrypted | SQLCipher, with the key in the vault |
 | 304, 310, 314–316 | The memory daemon (and its remote API) moves to phase 4: Clio uses the library and the other agents MCP over stdio | do it in phase 2 |
-| 271 | Unlocking the vault: a passphrase at the terminal | passkey (phase 4), or a key on another device |
+| 271 | Unlocking the vault: a passphrase at the terminal, or sealed to this machine and this user with `systemd-creds` so it opens by itself after a restart (S-80; the person's choice, Yes by default in the setup) | passkey (phase 4), or a key on another device |
 | 205 | Approvals at the terminal (and in the chat) | passkey with the PWA (phase 4) |
 | — | `/rápido` forces level 1 and wins over "possibly irreversible" | that the irreversible always goes up to 2 |
 | — | Triage "short question" = 12 words or fewer; short verb lists, not tuned with real cases | tune with the bench |
