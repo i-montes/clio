@@ -1706,6 +1706,11 @@ fn a_line_answers_a_choice_a_text_or_a_checklist() {
         matches!(super::line_answer(&checks, "2, 3"), Some(Answer::Checks(v)) if v == [false, true, true])
     );
     assert!(super::line_answer(&checks, "9").is_none());
+    assert!(
+        super::line_answer(&checks, "0 1").is_none() && super::line_answer(&checks, ",").is_none()
+    );
+    assert!(super::line_answer(&checks, " , ").is_none());
+    assert!(super::line_answer(&choice, "0").is_none());
     let text = Ask::Text {
         title: "t".into(),
         lines: vec![],

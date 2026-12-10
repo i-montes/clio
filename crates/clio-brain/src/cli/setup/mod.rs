@@ -366,18 +366,6 @@ impl Plain {
             return None;
         }
         let mut err = std::io::stderr();
-        let _ = writeln!(err, "\n{}", text::say(title));
-        for l in lines {
-            let _ = writeln!(err, "{}", text::say(l));
-        }
-        for (i, o) in options.iter().enumerate() {
-            let mark = match ticks {
-                Some(c) if c.get(i) == Some(&true) => "[x] ",
-                Some(_) => "[ ] ",
-                None => "",
-            };
-            let _ = writeln!(err, "  {}) {mark}{}", i + 1, text::say(o));
-        }
         let prompt = match q {
             Ask::Choice { default, .. } => {
                 M::AskNumber.fill(self.lang, &[&(default + 1).to_string()])
@@ -386,8 +374,28 @@ impl Plain {
             Ask::Text { label, value, .. } => format!("{label} [{value}]: "),
             Ask::Secret { .. } => return None,
         };
+        let say = |s: &str| text::say(&super::tui::sanitize::line(s));
         loop {
-            let _ = write!(err, "{}", text::say(&prompt));
+            // The whole question each time: an answer that is not one shows it again.
+            let _ = writeln!(err, "\n{}", say(title));
+            for l in lines {
+                let _ = writeln!(err, "{}", say(l));
+            }
+            for (i, o) in options.iter().enumerate() {
+                let mark = match ticks {
+                    Some(c) if c.get(i) == Some(&true) => "[x] ",
+                    Some(_) => "[ ] ",
+                    None => "",
+                };
+                let _ = writeln!(err, "  {}) {mark}{}", i + 1, say(o));
+            }
+            if let Ask::Text {
+                error: Some(why), ..
+            } = q
+            {
+                let _ = writeln!(err, "{}", say(why));
+            }
+            let _ = write!(err, "{}", say(&prompt));
             let _ = err.flush();
             let mut line = String::new();
             if std::io::stdin().lock().read_line(&mut line).ok()? == 0 {
@@ -414,14 +422,17 @@ pub(super) fn line_answer(q: &Ask, line: &str) -> Option<Answer> {
         Ask::Checks { checked, .. } if line.is_empty() => Some(Answer::Checks(checked.clone())),
         Ask::Checks { options, .. } => {
             let mut out = vec![false; options.len()];
+            let mut any = false;
             for w in line.split([' ', ',']).filter(|w| !w.is_empty()) {
                 match w.parse::<usize>() {
                     Ok(0) if line == "0" => {}
                     Ok(n) if (1..=options.len()).contains(&n) => out[n - 1] = true,
                     _ => return None,
                 }
+                any = true;
             }
-            Some(Answer::Checks(out))
+            // Only separators: not an answer, not "untick everything" (that is `0`).
+            any.then_some(Answer::Checks(out))
         }
         Ask::Secret { .. } => None,
     }
