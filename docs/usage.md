@@ -774,6 +774,7 @@ A `/` as the first letter of an empty message opens, over the box you type in, t
 - **Remote MCP servers** (S-70). A server published at an `https` address is added by that address. Clio takes the words of Claude Code and Codex, so a line copied from a server's own instructions works, as `clio mcp …` at a terminal or `/mcp …` in the chat. One example of each kind:
   - no sign-in: `clio mcp add docs https://mcp.example.com/mcp` (Codex's `clio mcp add docs --url https://mcp.example.com/mcp`, and the address before the name, are the same);
   - OAuth: `clio mcp add sentry https://mcp.sentry.dev/mcp`, then, once you approved it, `clio mcp login sentry` (in the chat, when Clio proposed it, she opens the sign-in herself);
+  - Google (Gmail, Drive, Calendar, Docs, Sheets, Slides, Chat): say "conecta mi Google" in the chat. Google gives Clio no client, so Clio makes yours in your own Google Cloud project, in your Chrome with Clio Browser, and you only click «Allow». Each account is a profile (`gmail-trabajo`, `gmail-personal`): one sign-in per account turns on all its servers (S-79).
   - a key in a header: `clio mcp add search https://search.example.com/mcp -H X-Api-Key` (the header's name only);
   - a bearer token: `clio mcp add notes https://notes.example.com/mcp --bearer` (sent as `Authorization: Bearer <token>`; Codex's `--bearer-token-env-var <VAR>` is the same, and the variable is not read).
 

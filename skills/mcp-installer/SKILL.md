@@ -82,6 +82,48 @@ logout`, or `clio vault put` or `revoke` of an `mcp-…` name: Clio keeps these 
 under their bypass, and `clio mcp login` works only at their own terminal. While a server waits,
 go on with what does not need it. Clio renews an expired sign-in by herself.
 
+## Google (Gmail, Drive, Calendar, Docs, Sheets, Slides, Chat)
+
+Google's servers are in the catalog as one family: `gmail`, `google-drive`, `google-calendar`,
+`google-docs`, `google-sheets`, `google-slides`, `google-chat`. Google registers no client for
+Clio: each person has their own, in their own Google Cloud project, and you make it for them in
+their browser with Clio Browser, so that all they do is click «Allow» in Google. Do it in this order,
+saying in one line what you are doing in their browser before each step:
+
+1. A project of theirs in console.cloud.google.com (a new one named `clio`, or one they name).
+2. Enable, for each service they want, its API and its MCP service (Gmail: `gmail.googleapis.com`
+   and `gmailmcp.googleapis.com`; Drive: `drive.googleapis.com` and `drivemcp.googleapis.com`; the
+   same for calendar, docs, sheets, slides and chat).
+3. The consent screen (Google Auth Platform): audience External and published («In production»),
+   so a personal Gmail and a work account both sign in and the sign-in does not expire in 7 days;
+   Internal only when every account is in the same Workspace. The person's address as the support
+   and contact address. Add the scopes the catalog pins, nothing more.
+4. A client of type «Desktop app», with «Use this client for an AI-powered agent» checked: without
+   it Google's MCP servers answer 401 to every token. It can take a few minutes to apply.
+5. Its JSON: click «Download JSON» in the dialog that shows the client, by `evaluate`, never by
+   reading the dialog or a snapshot of it (it shows the client's secret), and never open the file.
+   It lands in `~/Downloads/client_secret_<id>.json`; find its name with `downloads`, not by
+   reading it.
+
+Then propose each server with `catalog`, `profile` (the account's short name: `trabajo`,
+`personal`), `account` (its address, so Google offers that account) and, on the first one only,
+`client_file` (the JSON's path, absolute or `~/…`): `mcp_propose {"catalog": "gmail", "reason":
+"...", "profile": "trabajo", "account": "ana@empresa.com", "client_file":
+"~/Downloads/client_secret_….json"}`. Clio reads the file when the person approves, keeps the client
+in the vault for the whole family and removes the file; the other servers need no `client_file`. A
+profile installs as `<entry>-<profile>` (`gmail-trabajo`), and one sign-in of a profile turns on
+every server of that profile. Each account is its own profile; never two accounts in one.
+
+The person may need to do one thing you cannot, and you say so in one line and go on:
+
+- Google's terms of service the first time they open the console: ask before you accept them for
+  them.
+- A phone check or a new sign-in Google asks for: only they can.
+- A Workspace whose admin blocks unverified apps or the API: their admin must allow the client.
+- «Google hasn't verified this app» at sign-in: it is their own client; «Advanced», then «Go to
+  clio».
+- No Clio Browser in their Chrome: tell them how to install it, and wait.
+
 ## Choosing the package
 
 - Prefer the vendor's official package (the service's own organisation on npm, or the

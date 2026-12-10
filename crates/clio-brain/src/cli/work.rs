@@ -15,8 +15,9 @@ pub const SKIP_DIRS: [&str; 5] = [".git", "node_modules", "target", ".venv", "__
 /// Names of files and folders that exist to hold a credential: the copy leaves them out whole,
 /// because what the agent reads goes to the model's provider. A token inside any other file is
 /// not left out: the filter masks it when the agent reads it (`clio_vault::has_mask`).
-const SECRET_PREFIXES: [&str; 6] = [
+const SECRET_PREFIXES: [&str; 7] = [
     ".env",
+    "client_secret", // Google's console names an OAuth client's file so
     "id_rsa",
     "id_ed25519",
     "id_ecdsa",
@@ -323,6 +324,7 @@ mod tests {
             ".ssh",
             ".aws",
             "credentials.json",
+            "client_secret_1-x.apps.googleusercontent.com.json",
         ] {
             assert!(is_secret_name(n), "{n}");
         }
