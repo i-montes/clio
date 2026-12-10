@@ -3,8 +3,6 @@
 //! restart. The passphrase travels only through the child's standard input (sealing) and
 //! standard output (unsealing): never an argument, a variable, a log or a message.
 
-#![allow(dead_code)] // its callers (start_sealed, run-due, setup) come in the next tasks
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -49,6 +47,7 @@ fn available_at(bin: &Path) -> bool {
             .is_some_and(|v| v >= MIN_SYSTEMD)
 }
 
+#[allow(dead_code)] // its caller (doctor and setup) comes in a later task
 pub fn sealed(dirs: &Dirs) -> bool {
     dirs.vault_sealed().is_file()
 }
@@ -118,6 +117,7 @@ pub fn forget(dirs: &Dirs) -> Res<bool> {
 }
 
 /// 32 bytes from the system, in base64 URL-safe without padding (43 characters).
+#[allow(dead_code)] // its caller (setup) comes in a later task
 pub fn generated() -> Res<SecretValue> {
     use std::io::Read;
     let mut raw = [0u8; 32];
@@ -129,6 +129,7 @@ pub fn generated() -> Res<SecretValue> {
     Ok(SecretValue::new(s))
 }
 
+#[allow(dead_code)] // its caller (setup) comes in a later task
 fn base64url(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);

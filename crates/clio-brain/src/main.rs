@@ -351,7 +351,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             return cli::setup::run(&dirs, args.into_raw());
         }
         "update" => return cli::update::run(&dirs, args.into_raw()),
-        "vault" => vault::run(&dirs, args.into_raw())?,
+        "vault" => return vault::run(&dirs, args.into_raw()),
         "ssh" => cli::ssh::run(&dirs, args.into_raw())?,
         "connect" => return connect::run(&dirs, args.into_raw()),
         "memory" => return memory::run(&dirs, args.into_raw()),

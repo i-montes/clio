@@ -11,6 +11,7 @@ use clio_vault::proto::Request;
 use clio_vault::{Dest, Kind, SecretValue, VaultClient, VaultError};
 
 use super::home::Dirs;
+use super::vault_seal;
 use super::{Res, io_err, mkdir_private, write_private};
 use clio_brain::connector::Connector;
 use clio_brain::pi::launch::Secret;
@@ -231,11 +232,29 @@ pub fn start_before_chat(dirs: &Dirs) {
     ask_to_start(dirs, || read_secret("vault passphrase (Enter to skip)"));
 }
 
-fn ask_to_start(dirs: &Dirs, mut read: impl FnMut() -> Res<String>) {
+fn ask_to_start(dirs: &Dirs, read: impl FnMut() -> Res<String>) {
+    ask_to_start_with(dirs, read, start_sealed);
+}
+
+/// `sealed` opens the vault with the passphrase sealed to this machine: tried once, before the
+/// first question. A seal that fails says why once, and the chat asks as it always did.
+fn ask_to_start_with(
+    dirs: &Dirs,
+    mut read: impl FnMut() -> Res<String>,
+    mut sealed: impl FnMut(&Dirs) -> Res<bool>,
+) {
+    let mut tried = false;
     for _ in 0..3 {
         // A vault that answers unlocked on its socket is open, with or without its pid file.
         if !matches!(state(dirs), State::Stopped | State::Locked) || open_now(dirs).is_ok() {
             return;
+        }
+        if !std::mem::replace(&mut tried, true) {
+            match sealed(dirs) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(e) => eprintln!("{e}"),
+            }
         }
         let Ok(pass) = read() else { return };
         if pass.is_empty() {
@@ -245,6 +264,127 @@ fn ask_to_start(dirs: &Dirs, mut read: impl FnMut() -> Res<String>) {
             eprintln!("{e}");
         }
     }
+}
+
+/// Opens the vault with the passphrase sealed to this machine (S-80): `Ok(false)` when nothing is
+/// sealed, `Ok(true)` when it is open (an open vault is left as it is, nothing decrypted). A seal
+/// that does not open on this machine, or a passphrase the vault refuses, is the error, and the
+/// vault is not touched by the first.
+pub fn start_sealed(dirs: &Dirs) -> Res<bool> {
+    if open_now(dirs).is_ok() {
+        return Ok(true);
+    }
+    let Some(pass) = vault_seal::unseal(dirs)? else {
+        return Ok(false);
+    };
+    // `start_with` would make a new vault with the old passphrase of a vault that is gone.
+    if state(dirs) == State::Missing {
+        return Err(
+            "there is a sealed passphrase but no vault to open: clio vault seal --remove".into(),
+        );
+    }
+    start_with(dirs, &pass)?;
+    Ok(true)
+}
+
+fn start_sealed_cmd(dirs: &Dirs) -> Res<i32> {
+    if start_sealed(dirs)? {
+        println!("vault open");
+        return Ok(0);
+    }
+    eprintln!("no passphrase is sealed on this machine: clio vault seal");
+    Ok(3)
+}
+
+const NOT_A_TERMINAL: &str = "this is the person's own command: it works only at a terminal (stdin and stdout), and nothing was changed";
+
+fn at_terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// `clio vault seal [--remove]`.
+fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
+    let remove = match args {
+        [] => false,
+        [a] if a == "--remove" => true,
+        _ => return Err("usage: clio vault seal [--remove]".into()),
+    };
+    if !at_terminal() {
+        return Err(NOT_A_TERMINAL.into());
+    }
+    if remove {
+        println!(
+            "{}",
+            if vault_seal::forget(dirs)? {
+                "the sealed passphrase is deleted: the vault asks for it again after a restart"
+            } else {
+                "no passphrase was sealed"
+            }
+        );
+        return Ok(());
+    }
+    if !vault_seal::available() {
+        return Err(
+            "sealing needs systemd-creds from systemd 256 or newer, and this machine has none"
+                .into(),
+        );
+    }
+    let pass = SecretValue::new(read_secret("vault passphrase")?);
+    seal_checked(dirs, &pass, vault_seal::seal)?;
+    println!(
+        "sealed to this machine and this user: {} (the vault opens by itself; `clio vault recovery` shows the passphrase)",
+        dirs.vault_sealed().display()
+    );
+    Ok(())
+}
+
+/// Seals `pass` only after the vault opens with it: a wrong one is never sealed.
+fn seal_checked(
+    dirs: &Dirs,
+    pass: &SecretValue,
+    seal: impl FnOnce(&Dirs, &SecretValue) -> Res<()>,
+) -> Res<()> {
+    if state(dirs) == State::Missing {
+        return Err("there is no vault yet: clio vault start makes one".into());
+    }
+    start_with(dirs, pass)?;
+    seal(dirs, pass)
+}
+
+/// `clio vault recovery`: shows the sealed passphrase, to take the vault to another machine.
+fn recovery_cmd(dirs: &Dirs) -> Res<()> {
+    if !at_terminal() {
+        return Err(NOT_A_TERMINAL.into());
+    }
+    let Some(pass) = vault_seal::unseal(dirs)? else {
+        return Err("no passphrase is sealed on this machine: clio vault seal".into());
+    };
+    show_recovery(dirs, &pass, &mut |l| println!("{l}"), || {
+        eprint!("Press Enter to show it. ");
+        let _ = std::io::stdin().lock().read_line(&mut String::new());
+    });
+    Ok(())
+}
+
+/// Says what it is, waits for Enter, shows `pass`, and notes that the person has seen it.
+fn show_recovery(
+    dirs: &Dirs,
+    pass: &SecretValue,
+    say: &mut impl FnMut(&str),
+    enter: impl FnOnce(),
+) {
+    say(
+        "This is your vault's passphrase: whoever has it and your vault file can open the vault. Keep it somewhere safe, away from this machine.",
+    );
+    enter();
+    say(pass.expose());
+    super::setup::questions::note(
+        dirs,
+        vec![(
+            "vault.recovery",
+            super::setup::questions::Record::new("seen"),
+        )],
+    );
 }
 
 /// Creates the vault if there is none, starts its server if it is not running and unlocks it,
@@ -580,26 +720,36 @@ pub fn replace(dirs: &Dirs, name: &str, dest: &str, value: &SecretValue) -> Res<
         })
 }
 
-pub fn run(dirs: &Dirs, mut args: Vec<String>) -> Res<()> {
+/// The exit code: 0, or 3 for `start --sealed` when nothing is sealed.
+pub fn run(dirs: &Dirs, mut args: Vec<String>) -> Res<i32> {
     if args.is_empty() {
         return Err(
-            "usage: clio vault start|stop|status|put NAME --dest TOOL:DOMAIN|list|revoke NAME|upgrade-kdf"
+            "usage: clio vault start [--sealed]|stop|status|put NAME --dest TOOL:DOMAIN|list|revoke NAME|upgrade-kdf|seal [--remove]|recovery"
                 .into(),
         );
     }
     let sub = args.remove(0);
-    match sub.as_str() {
+    if sub == "start" && args.as_slice() == ["--sealed"] {
+        return start_sealed_cmd(dirs);
+    }
+    run_sub(dirs, &sub, args).map(|()| 0)
+}
+
+fn run_sub(dirs: &Dirs, sub: &str, args: Vec<String>) -> Res<()> {
+    match sub {
         "start" => start(dirs),
         "stop" => stop(dirs),
+        "seal" => seal_cmd(dirs, &args),
+        "recovery" => recovery_cmd(dirs),
         "status" | "list" | "revoke" | "put" | "upgrade-kdf" => {
             running_paths(dirs)?; // before asking for a value that would go nowhere
             // For `put` the value is read here (echo off) so the child never touches the terminal.
-            let value = match sub.as_str() {
+            let value = match sub {
                 "put" => Some(read_secret("value")?),
                 "upgrade-kdf" => Some(read_secret("vault passphrase")?),
                 _ => None,
             };
-            person_call(dirs, &sub, args, value.as_deref())
+            person_call(dirs, sub, args, value.as_deref())
         }
         other => Err(format!("unknown vault command {other:?}")),
     }
@@ -732,6 +882,105 @@ mod tests {
             Ok("wrong".into())
         });
         assert_eq!(asked, 3);
+    }
+
+    /// A vault that is there and stopped (not a real one: nothing here starts a server).
+    fn stopped_vault(dirs: &Dirs) {
+        std::fs::create_dir_all(&dirs.data).unwrap();
+        std::fs::write(dirs.data.join("vault.bin"), b"not a vault").unwrap();
+    }
+
+    #[test] // S-80
+    fn the_chat_opens_a_sealed_vault_without_asking() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_in(d.path());
+        stopped_vault(&dirs);
+        let mut tried = 0;
+        ask_to_start_with(
+            &dirs,
+            || panic!("asked for the passphrase of a vault the seal opens"),
+            |_| {
+                tried += 1;
+                Ok(true)
+            },
+        );
+        assert_eq!(tried, 1);
+    }
+
+    #[test]
+    fn a_seal_that_fails_falls_back_to_asking_once() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_in(d.path());
+        stopped_vault(&dirs);
+        let (mut tried, mut asked) = (0, 0);
+        ask_to_start_with(
+            &dirs,
+            || {
+                asked += 1;
+                Ok(String::new()) // "not now": the chat goes on
+            },
+            |_| {
+                tried += 1;
+                Err("the sealed passphrase does not open on this machine".into())
+            },
+        );
+        assert_eq!((tried, asked), (1, 1));
+        // No seal at all is no error: it asks, and the seal is not tried again on a second round.
+        let (mut tried, mut asked) = (0, 0);
+        ask_to_start_with(
+            &dirs,
+            || {
+                asked += 1;
+                Ok("wrong".into())
+            },
+            |_| {
+                tried += 1;
+                Ok(false)
+            },
+        );
+        assert_eq!((tried, asked), (1, 3));
+    }
+
+    #[test] // S-80
+    fn seal_refuses_a_wrong_passphrase_and_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_in(d.path());
+        stopped_vault(&dirs);
+        let mut sealed = false;
+        let e = seal_checked(&dirs, &SecretValue::new("wrong".into()), |dirs, _| {
+            sealed = true;
+            std::fs::write(dirs.vault_sealed(), b"x").unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(!sealed && !dirs.vault_sealed().exists(), "{e}");
+        // With no vault there is nothing to check the passphrase against: start_with would make one.
+        let none = dirs_in(&d.path().join("none"));
+        let e = seal_checked(&none, &SecretValue::new("x".into()), |_, _| Ok(())).unwrap_err();
+        assert!(e.contains("no vault"), "{e}");
+    }
+
+    #[test]
+    fn recovery_shows_the_passphrase_only_after_enter_and_notes_it() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_in(d.path());
+        std::fs::create_dir_all(&dirs.data).unwrap();
+        let events = std::cell::RefCell::new(Vec::<String>::new());
+        show_recovery(
+            &dirs,
+            &SecretValue::new("the-phrase".into()),
+            &mut |line| events.borrow_mut().push(line.to_owned()),
+            || events.borrow_mut().push("<enter>".into()),
+        );
+        let events = events.into_inner();
+        let at = |w: &str| events.iter().position(|e| e.contains(w)).unwrap();
+        assert!(at("<enter>") < at("the-phrase"), "{events:?}");
+        assert!(
+            events.iter().filter(|e| e.contains("the-phrase")).count() == 1,
+            "{events:?}"
+        );
+        let said = super::super::setup::questions::load(&dirs);
+        assert_eq!(said["vault.recovery"].answer, "seen");
     }
 
     #[test]

@@ -1500,6 +1500,110 @@ fn all_text(o: &Output) -> String {
 }
 
 impl Env {
+    /// A `systemd-creds` whose "sealed" file is the passphrase itself, and a `vault.sealed` that
+    /// holds `phrase`. Returns the double's path, for `CLIO_SYSTEMD_CREDS`.
+    fn seal_with_double(&self, phrase: &str) -> String {
+        let bin = self.tmp.path().join("script/systemd-creds");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\n[ \"$1\" = decrypt ] && exec cat \"$2\"\nexit 4\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = self.home().join(".local/share/clio");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("vault.sealed"), phrase).unwrap();
+        bin.display().to_string()
+    }
+}
+
+#[test]
+fn vault_start_sealed_exits_3_without_a_seal() {
+    let e = Env::new();
+    let o = e.with_stdin(&["vault", "start", "--sealed"], "", &[]);
+    assert_eq!(o.status.code(), Some(3), "{}", all_text(&o));
+    assert!(all_text(&o).contains("clio vault seal"), "{}", all_text(&o));
+}
+
+// S-80: the seal opens the vault with no one at a terminal; a seal that does not open it leaves it
+// as it was, with an error.
+#[test]
+fn vault_start_sealed_opens_the_vault_and_a_bad_seal_does_not() {
+    let e = Env::new();
+    drop(e.vault()); // made and stopped
+    let creds = e.seal_with_double("not the passphrase");
+    let env = [("CLIO_SYSTEMD_CREDS", creds.as_str())];
+    let o = e.with_stdin(&["vault", "start", "--sealed"], "", &env);
+    assert_eq!(o.status.code(), Some(1), "{}", all_text(&o));
+    assert!(
+        all_text(&o).contains("wrong passphrase"),
+        "{}",
+        all_text(&o)
+    );
+    assert!(!all_text(&e.with_stdin(&["vault", "status"], "", &[])).contains(r#""locked":false"#));
+    e.seal_with_double(PASS);
+    let o = e.with_stdin(&["vault", "start", "--sealed"], "", &env);
+    assert_eq!(o.status.code(), Some(0), "{}", all_text(&o));
+    let _stop = VaultGuard(&e);
+    let o = e.with_stdin(&["vault", "status"], "", &[]);
+    assert!(
+        text(&o.stdout).contains(r#""locked":false"#),
+        "{}",
+        all_text(&o)
+    );
+    // Already open: nothing is decrypted (a broken tool is not run).
+    let o = e.with_stdin(
+        &["vault", "start", "--sealed"],
+        "",
+        &[("CLIO_SYSTEMD_CREDS", "/nonexistent")],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", all_text(&o));
+}
+
+// S-80: a seal with no vault behind it makes no vault (`start_with` would create one).
+#[test]
+fn vault_start_sealed_makes_no_vault() {
+    let e = Env::new();
+    let creds = e.seal_with_double(PASS);
+    let o = e.with_stdin(
+        &["vault", "start", "--sealed"],
+        "",
+        &[("CLIO_SYSTEMD_CREDS", &creds)],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", all_text(&o));
+    assert!(
+        all_text(&o).contains("no vault to open"),
+        "{}",
+        all_text(&o)
+    );
+    assert!(!e.home().join(".local/share/clio/vault.bin").exists());
+}
+
+// S-80: the sealed passphrase is shown, and sealed or unsealed, only to a person at a terminal.
+#[test]
+fn recovery_and_seal_need_a_terminal() {
+    let e = Env::new();
+    let creds = e.seal_with_double("the-sealed-phrase");
+    for args in [
+        &["vault", "recovery"][..],
+        &["vault", "seal"],
+        &["vault", "seal", "--remove"],
+    ] {
+        let o = e.with_stdin(
+            args,
+            &format!("{PASS}\n\n"),
+            &[("CLIO_SYSTEMD_CREDS", &creds)],
+        );
+        let said = all_text(&o);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {said}");
+        assert!(said.contains("only at a terminal"), "{args:?}: {said}");
+        assert!(!said.contains("the-sealed-phrase"), "{args:?}: {said}");
+    }
+    // Nothing changed: the seal is still there.
+    assert!(e.home().join(".local/share/clio/vault.sealed").exists());
+}
+
+impl Env {
     /// A Pi install in this Env's data folder with the Claude bridge and a fake Claude Code that
     /// writes its environment and stdin to `script/claude-seen.json` and answers `ok`. Nothing
     /// in it runs Pi.
