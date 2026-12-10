@@ -9,13 +9,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use clio_brain::memory_daemon::{LocalJudge, local_judge};
 use clio_brain::memory_judge::MemoryJudge;
 use clio_brain::memory_link::{EmbedModel, MemoryLink};
 use clio_brain::pi::preprompt::{Candidate, Hooks, PrePrompt, Prepared, Recall, Scrub, Settings};
 use clio_brain::pi::session::Toolhost;
 use clio_core::SystemClock;
-use clio_jev::{Config as JevConfig, Jev, Process, ToolHint, parse_catalog};
+use clio_jev::{Config as JevConfig, Jev, Local, Process, ToolHint, parse_catalog};
 use clio_memory::Origin;
+use clio_memory::setup::model_choice::is_installed;
+use clio_memory::setup::{TEMIS, runtime_here};
 use clio_vault::VaultClient;
 use serde_json::{Value, json};
 
@@ -94,10 +97,37 @@ fn build_client(script: PathBuf, socket: &Path, base_url: Option<String>) -> Arc
     ))
 }
 
-/// The client, or `None` when Jev is off (the default) or cannot be set up.
+/// Temis' folder under `home`, when its files are there and this platform has its runtime.
+fn local_model(home: &Path) -> Option<PathBuf> {
+    (is_installed(home, &TEMIS) && !runtime_here().is_empty()).then(|| home.join(TEMIS.dir))
+}
+
+/// The client over the local judge: no key, no network, and no budget (it costs nothing), with
+/// the same time limit and breaker as the remote one.
+fn build_local(judge: Arc<LocalJudge>) -> Arc<Jev> {
+    Arc::new(Jev::new(
+        JevConfig {
+            model: clio_memory::temis::DEFAULT_MODEL.into(),
+            daily_tokens: u64::MAX,
+            ..JevConfig::default()
+        },
+        Box::new(Local {
+            decide: Arc::new(move |body| judge.decide(body)),
+        }),
+        Box::new(|| Ok(String::new())),
+        Arc::new(SystemClock),
+    ))
+}
+
+/// The client, or `None` when Jev is off (the default) or cannot be set up. A local judge needs
+/// only its model: it never takes the adapter's path, nor asks the vault for a key.
 pub fn client(dirs: &Dirs, cfg: &JevCfg) -> Option<Arc<Jev>> {
     if !cfg.enabled {
         return None;
+    }
+    if cfg.local {
+        let dir = local_model(&dirs.home)?;
+        return Some(build_local(local_judge(&dirs.data, &dir, true)));
     }
     let script = adapter_path(dirs)
         .inspect_err(|e| eprintln!("clio: Jev apagado: {e}"))
@@ -109,12 +139,25 @@ pub fn client(dirs: &Dirs, cfg: &JevCfg) -> Option<Arc<Jev>> {
 const ENV_ADAPTER: &str = "CLIO_JEV_ADAPTER";
 const ENV_BASE: &str = "CLIO_JEV_BASE_URL";
 const ENV_VAULT: &str = "CLIO_JEV_VAULT_SOCKET";
+const ENV_LOCAL: &str = "CLIO_JEV_LOCAL";
+const ENV_DATA: &str = "CLIO_JEV_DATA";
 
 /// What the tool host process needs to judge proposals with Jev, to be set in its environment when
 /// `clio` starts it: nothing at all when Jev is off, so the service never judges.
 pub fn toolhost_env(dirs: &Dirs, cfg: &JevCfg) -> Vec<(String, String)> {
     if !cfg.enabled {
         return Vec::new();
+    }
+    // Local: Temis' folder and the memory's (its daemon), and the vault to scrub what is asked.
+    if cfg.local {
+        let (Some(dir), Ok(socket)) = (local_model(&dirs.home), gateway_socket(dirs)) else {
+            return Vec::new();
+        };
+        return vec![
+            (ENV_LOCAL.to_owned(), dir.display().to_string()),
+            (ENV_DATA.to_owned(), dirs.data.display().to_string()),
+            (ENV_VAULT.to_owned(), socket.display().to_string()),
+        ];
     }
     let (Ok(script), Ok(socket)) = (adapter_path(dirs), gateway_socket(dirs)) else {
         return Vec::new();
@@ -132,9 +175,18 @@ pub fn toolhost_env(dirs: &Dirs, cfg: &JevCfg) -> Vec<(String, String)> {
 /// In the tool host process: the judge of proposals, if `clio` said Jev is on. The text it asks
 /// about goes through the vault's scrubber, and without the vault there is no question.
 pub fn judge_from_env() -> Option<Arc<MemoryJudge>> {
-    let script = PathBuf::from(std::env::var_os(ENV_ADAPTER)?);
     let socket = PathBuf::from(std::env::var_os(ENV_VAULT)?);
-    let jev = build_client(script, &socket, std::env::var(ENV_BASE).ok());
+    let jev = match std::env::var_os(ENV_LOCAL) {
+        // The daemon is asked if it runs, never started: this environment holds a secret.
+        Some(dir) => {
+            let data = PathBuf::from(std::env::var_os(ENV_DATA)?);
+            build_local(local_judge(&data, Path::new(&dir), false))
+        }
+        None => {
+            let script = PathBuf::from(std::env::var_os(ENV_ADAPTER)?);
+            build_client(script, &socket, std::env::var(ENV_BASE).ok())
+        }
+    };
     let vault = VaultClient::new(&socket).with_timeout(Duration::from_secs(2));
     Some(Arc::new(MemoryJudge::new(
         jev,
@@ -692,6 +744,110 @@ mod tests {
             !fixed[1].person && fixed[1].block.is_none() && fixed[1].id == agent.0,
             "{fixed:?}"
         );
+    }
+
+    fn local_cfg() -> JevCfg {
+        JevCfg {
+            enabled: true,
+            local: true,
+            ..JevCfg::default()
+        }
+    }
+
+    /// Temis' files under `home`, as many bytes as `is_installed` looks at (none).
+    fn fake_temis(home: &Path) -> PathBuf {
+        let dir = home.join(TEMIS.dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in TEMIS.files {
+            std::fs::write(dir.join(f.local), "x").unwrap();
+        }
+        dir
+    }
+
+    fn no_runtime() -> bool {
+        let none = runtime_here().is_empty();
+        if none {
+            eprintln!("skipped: no ONNX Runtime for this platform");
+        }
+        none
+    }
+
+    #[test]
+    fn a_local_judge_needs_its_model() {
+        let t = tempfile::tempdir().unwrap();
+        let d = crate::cli::services::tests::dirs_in(t.path());
+        assert!(client(&d, &local_cfg()).is_none());
+        assert!(toolhost_env(&d, &local_cfg()).is_empty());
+    }
+
+    // A local config never takes TypeSafe's path: no adapter, no vault to give it a key.
+    #[test]
+    fn a_local_judge_is_built_without_the_adapter_or_the_vault() {
+        if no_runtime() {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let mut d = crate::cli::services::tests::dirs_in(t.path());
+        d.runtime = None;
+        fake_temis(&d.home);
+        assert!(client(&d, &local_cfg()).is_some());
+        assert!(!d.data.join("adapters").exists());
+        // The same folders with the remote judge: it needs the vault.
+        let remote = JevCfg {
+            local: false,
+            ..local_cfg()
+        };
+        assert!(client(&d, &remote).is_none());
+    }
+
+    // What it asks goes to the local judge with Temis' model and an empty key, and spends no budget.
+    #[test]
+    fn a_local_judge_spends_no_budget() {
+        use clio_brain::memory_daemon::{Ask, LocalJudge};
+        use clio_jev::{Clean, Questions};
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let own: Ask = Box::new(move |b| {
+            s.lock().unwrap().push(b.clone());
+            Ok(
+                json!({"model": "temis-0.2.0", "answers": {"x": {"type": "noul", "noul": 0.1}},
+                "usage": {"input_tokens": 1_000_000, "output_tokens": 0}}),
+            )
+        });
+        let jev = build_local(Arc::new(LocalJudge::new(None, own)));
+        let state = Clean::new(json!({"text": "hola"}), &|t| t.to_owned());
+        let qs = Questions::new().noul("x", "Yes?").unwrap();
+        for _ in 0..10 {
+            jev.ask(&state, &qs).unwrap();
+        }
+        assert!(!jev.refusing());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 10);
+        assert_eq!(seen[0]["model"], clio_memory::temis::DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn the_tool_host_gets_the_local_judge_by_its_folders() {
+        if no_runtime() {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let d = crate::cli::services::tests::dirs_in(t.path());
+        let dir = fake_temis(&d.home);
+        let env: std::collections::HashMap<_, _> =
+            toolhost_env(&d, &local_cfg()).into_iter().collect();
+        assert_eq!(env[ENV_LOCAL], dir.display().to_string());
+        assert_eq!(env[ENV_DATA], d.data.display().to_string());
+        assert_eq!(
+            env[ENV_VAULT],
+            gateway_socket(&d).unwrap().display().to_string()
+        );
+        assert!(!env.contains_key(ENV_ADAPTER) && !env.contains_key(ENV_BASE));
+        assert!(!d.data.join("adapters").exists());
+        // Without a vault there is no judge in the tool host: what it asks is scrubbed first.
+        let mut d = d;
+        d.runtime = None;
+        assert!(toolhost_env(&d, &local_cfg()).is_empty());
     }
 
     #[test]
