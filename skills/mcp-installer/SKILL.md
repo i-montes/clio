@@ -97,7 +97,10 @@ saying in one line what you are doing in their browser before each step:
 3. The consent screen (Google Auth Platform): audience External and published («In production»),
    so a personal Gmail and a work account both sign in and the sign-in does not expire in 7 days;
    Internal only when every account is in the same Workspace. The person's address as the support
-   and contact address. Add the scopes the catalog pins, nothing more.
+   and contact address. Add the scopes the catalog pins, nothing more. «Publish app» stays off
+   until the branding has a home page, a privacy policy link and their authorized domain: Clio's
+   public repository serves (`https://github.com/i-montes/clio`, its `docs/security.md`, domain
+   `github.com`). External starts in «Testing»; publish it then.
 4. A client of type «Desktop app», with «Use this client for an AI-powered agent» checked: without
    it Google's MCP servers answer 401 to every token. It can take a few minutes to apply.
 5. Its JSON: click «Download JSON» in the dialog that shows the client, by `evaluate`, never by
