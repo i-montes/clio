@@ -185,7 +185,7 @@ pub struct Answers {
     /// A new vault's passphrase.
     pass: Option<SecretValue>,
     /// Opening the existing vault failed.
-    vault: Option<Fail>,
+    pub(super) vault: Option<Fail>,
     /// The passphrase of the existing vault, just typed and checked: the sealing question reuses it.
     pub(super) known: Option<SecretValue>,
     /// The passphrase to seal to this machine (the vault step seals it, once the vault opens).
@@ -1127,12 +1127,15 @@ impl Run<'_> {
     /// the vault step to seal. It is the one just given for a new vault or typed for the existing
     /// one; only an update of a vault whose passphrase was not asked this run asks it, once.
     pub(super) fn ask_sealed(&mut self) -> Option<String> {
+        // Only this question uses it: what it does not seal is dropped (zeroed) here.
+        let known = self.answers.known.take();
         let (new, exists) = (
             self.answers.pass.is_some(),
             vault::state(&self.dirs) != vault::State::Missing,
         );
         if self.opts.yes
             || self.opts.no_vault
+            || self.answers.vault.is_some()
             || self.dirs.runtime.is_none()
             || !(new || exists)
             || !vault_seal::available()
@@ -1152,7 +1155,7 @@ impl Run<'_> {
             _ => return None,
         }
         let again = |p: &SecretValue| SecretValue::new(p.expose().to_owned());
-        let pass = match self.answers.pass.as_ref().or(self.answers.known.as_ref()) {
+        let pass = match self.answers.pass.as_ref().or(known.as_ref()) {
             Some(p) => again(p),
             None => self.ask_open_pass()?,
         };
@@ -1186,11 +1189,21 @@ impl Run<'_> {
 
     fn vault(&mut self) -> FRes<Out> {
         let out = self.open_vault()?;
-        // The vault is open: seal the passphrase only if it opens it (`seal_checked`).
-        if let Some(pass) = self.answers.seal.take() {
-            vault::seal_checked(&self.dirs, &pass, vault_seal::seal).map_err(Fail::Other)?;
-        }
-        Ok(out)
+        // The vault is open: seal the passphrase only if it opens it (`seal_checked`). A seal that
+        // fails is a warning, not a failed install: the vault works, and the question is asked
+        // again next time (not noted as answered).
+        let Some(pass) = self.answers.seal.take() else {
+            return Ok(out);
+        };
+        let Err(e) = vault::seal_checked(&self.dirs, &pass, vault_seal::seal) else {
+            return Ok(out);
+        };
+        self.answers
+            .said
+            .retain(|(id, _)| *id != "vault.unattended");
+        let (Out::Done(n) | Out::Warn(n) | Out::Skip(n)) = out;
+        let why = self.f(M::NoteSealFailed, &[e.lines().next().unwrap_or("")]);
+        Ok(Out::Warn(format!("{n}; {why}")))
     }
 
     fn open_vault(&mut self) -> FRes<Out> {

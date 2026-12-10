@@ -1993,6 +1993,30 @@ fn a_passphrase_just_checked_is_not_asked_again() {
     assert_eq!(ui.asked, [M::UnattendedTitle.get(Lang::En)]);
 }
 
+// S-80: a vault that will fail anyway is not asked to open itself, and a passphrase the question
+// does not use (No) is not kept.
+#[test]
+fn a_failed_vault_is_not_asked_and_an_unused_passphrase_is_dropped() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    existing_vault(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(1)].into(),
+        ..FakeUi::default()
+    };
+    let mut r = sealing_run(t.path(), &mut ui, |_| {});
+    r.answers.vault = Some(Fail::Other("it failed".into()));
+    r.answers.known = Some(SecretValue::new(PASS.into()));
+    assert_eq!(r.ask_sealed(), None);
+    assert!(r.answers.known.is_none());
+    r.answers.vault = None;
+    r.answers.known = Some(SecretValue::new(PASS.into()));
+    assert_eq!(r.ask_sealed().as_deref(), Some("no"));
+    assert!(r.answers.known.is_none() && r.answers.seal.is_none());
+    drop(r);
+    assert_eq!(ui.asked, [M::UnattendedTitle.get(Lang::En)]);
+}
+
 // S-80: No is an answer: noted, nothing sealed, no passphrase asked, never asked again.
 #[test]
 fn no_is_remembered_and_never_asked_again() {

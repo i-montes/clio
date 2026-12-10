@@ -198,6 +198,7 @@ table! {
     ErrWrongPass: "No abre el baúl: ¿la escribiste bien?", "It does not open the vault: did you type it right?";
     UnattendedTitle: "¿Debe abrirse el baúl solo cuando esta máquina arranque?", "Should the vault open by itself when this machine starts?";
     UnattendedHint: "Su contraseña se guarda sellada a esta máquina, así el trabajo programado sigue tras un reinicio. «clio vault seal --remove» lo deshace.", "Its passphrase is kept sealed to this machine, so scheduled work goes on after a restart. clio vault seal --remove undoes it.";
+    NoteSealFailed: "la contraseña no se selló ({})", "the passphrase was not sealed ({})";
     UnattendedYes: "Sí", "Yes";
     UnattendedNo: "No", "No";
 

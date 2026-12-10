@@ -747,6 +747,45 @@ fn update_seals_the_vault_when_the_person_says_yes() {
     );
 }
 
+// S-80: a seal that fails (the tool errors) is a warning: the vault is fine, the run succeeds,
+// nothing is sealed and the question is asked again next time.
+#[test]
+fn a_seal_that_fails_warns_and_does_not_fail_the_update() {
+    let f = Fx::new();
+    assert!(f.setup(&["--no-model"]).status.success());
+    script(
+        &f.p("systemd-creds"),
+        "while [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\necho 'no tpm here' >&2; exit 5",
+    );
+    let v = f.in_pty(
+        &["update"],
+        json!([
+            ["Should the vault open by itself", "\n"],
+            ["Passphrase: ", format!("{PASS}\n")],
+            ["Which model will Clio use?", "4\n"],
+            ["Which MCP servers do you want?", "0\n"],
+        ]),
+    );
+    assert_eq!(v["code"], 0, "{v}");
+    assert!(
+        v["out"]
+            .as_str()
+            .unwrap()
+            .contains("the passphrase was not sealed (systemd-creds"),
+        "{v}"
+    );
+    assert!(!f.data().join("vault.sealed").exists());
+    let a: Value =
+        serde_json::from_slice(&std::fs::read(f.data().join("answers.json")).unwrap()).unwrap();
+    assert!(a.get("vault.unattended").is_none(), "{a}");
+    // Still pending: the next update asks again.
+    let v = f.in_pty(
+        &["update"],
+        json!([["Should the vault open by itself", "2\n"]]),
+    );
+    assert_eq!(v["left"], json!([]), "{v}");
+}
+
 // Temis by the flags is the person's choice: noted as `remote`, and neither a setup without the
 // flags nor an update turns the local judge on over it, though its files are here.
 #[test]
