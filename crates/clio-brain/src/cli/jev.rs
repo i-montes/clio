@@ -31,7 +31,7 @@ const DOMAIN: &str = "api.typesafe.ai";
 /// Temis speaks Jev's protocol (`/v1/systemone`) here, with a key of its own.
 pub const TEMIS_URL: &str = "https://api.imontes.dev/temis";
 
-fn is_temis(base_url: Option<&str>) -> bool {
+pub(crate) fn is_temis(base_url: Option<&str>) -> bool {
     base_url.is_some_and(|b| b.trim_end_matches('/') == TEMIS_URL)
 }
 

@@ -866,7 +866,6 @@ pub fn install_model(home: &Path, m: &ModelPin, on: &mut dyn FnMut(u64)) -> FRes
 }
 
 /// Whether every file of `m` is in its folder under `home` (not checked against its SHA-256).
-#[allow(dead_code)] // Task 12 uses it
 pub fn model_present(home: &Path, m: &ModelPin) -> bool {
     let dir = home.join(&m.dir);
     m.files.iter().all(|f| dir.join(&f.name).exists())

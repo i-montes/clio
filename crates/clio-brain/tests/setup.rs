@@ -339,8 +339,15 @@ fn setup_installs_everything_and_a_second_run_changes_nothing() {
     let o = f.setup(&extra);
     assert!(o.status.success(), "{}", all(&o));
     let out = all(&o);
-    // `--yes` answers nothing at a screen: nothing is noted as answered.
-    assert!(!f.data().join("answers.json").exists(), "{out}");
+    // `--yes` answers nothing at a screen: only the flags' remote judge is noted.
+    let a: Value =
+        serde_json::from_slice(&std::fs::read(f.data().join("answers.json")).unwrap()).unwrap();
+    assert_eq!(
+        a.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["judge"],
+        "{a}"
+    );
+    assert_eq!(a["judge"]["answer"], "remote", "{a}");
     let home = f.home();
     // Node, clio-memory and its model, the vault, the model's key, the judge, the timer.
     assert!(f.data().join("node/bin/node").is_file(), "{out}");
@@ -648,7 +655,6 @@ fn update_in_a_terminal_asks_each_new_question_once() {
         &["update"],
         json!([
             ["Which model will Clio use?", "4\n"],
-            ["The judge reads outside text before the model does.", "1\n"],
             ["Which MCP servers do you want?", "0\n"],
         ]),
     );
@@ -664,7 +670,7 @@ fn update_in_a_terminal_asks_each_new_question_once() {
     let a: Value =
         serde_json::from_slice(&std::fs::read(f.data().join("answers.json")).unwrap()).unwrap();
     assert_eq!(a["model"]["answer"], "later", "{a}");
-    assert_eq!(a["judge"]["answer"], "later", "{a}");
+    assert!(a.get("judge").is_none(), "{a}");
     assert_eq!(a["mcp"]["answer"], "no", "{a}");
     assert!(!a["mcp"]["seen"].as_array().unwrap().is_empty(), "{a}");
     let calls = std::fs::read_to_string(f.p("memory-calls.log")).unwrap();
@@ -681,6 +687,53 @@ fn update_in_a_terminal_asks_each_new_question_once() {
     );
     let calls = std::fs::read_to_string(f.p("memory-calls.log")).unwrap();
     assert_eq!(calls.matches(&asked).count(), 1, "{calls}");
+}
+
+// Temis by the flags is the person's choice: noted as `remote`, and neither a setup without the
+// flags nor an update turns the local judge on over it, though its files are here.
+#[test]
+fn the_temis_flags_set_a_remote_judge_that_stays() {
+    let f = Fx::new();
+    let mut pins: Value =
+        serde_json::from_slice(&std::fs::read(f.p("pins.json")).unwrap()).unwrap();
+    pins["judge"] = pins["model"].clone();
+    pins["judge"]["dir"] = json!(".cache/clio-models/temis-0.2.0");
+    write(&f.p("pins.json"), pins.to_string().as_bytes());
+    let temis = f.p("secrets/temis").display().to_string();
+    let o = f.setup(&[
+        "--no-model",
+        "--temis-url",
+        TEMIS_URL,
+        "--temis-key-file",
+        &temis,
+    ]);
+    assert!(o.status.success(), "{}", all(&o));
+    assert!(
+        f.home()
+            .join(".cache/clio-models/temis-0.2.0/model.onnx")
+            .is_file(),
+        "{}",
+        all(&o)
+    );
+    let cfg = || -> Value {
+        serde_json::from_slice(&std::fs::read(f.home().join(".config/clio/config.json")).unwrap())
+            .unwrap()
+    };
+    let jev = cfg()["jev"].clone();
+    assert_eq!(jev["enabled"], true, "{jev}");
+    assert_eq!(jev["local"], false, "{jev}");
+    assert_eq!(jev["base_url"], TEMIS_URL, "{jev}");
+    let a: Value =
+        serde_json::from_slice(&std::fs::read(f.data().join("answers.json")).unwrap()).unwrap();
+    assert_eq!(a["judge"]["answer"], "remote", "{a}");
+    for run in [
+        &["setup", "--yes", "--lang", "en", "--no-model"][..],
+        &["update"],
+    ] {
+        let o = f.clio(run);
+        assert!(!all(&o).contains("now local"), "{run:?}: {}", all(&o));
+        assert_eq!(cfg()["jev"], jev, "{run:?}: {}", all(&o));
+    }
 }
 
 #[test]

@@ -57,13 +57,6 @@ pub enum Ask {
         labels: Vec<String>,
         error: Option<String>,
     },
-    Text {
-        title: String,
-        lines: Vec<String>,
-        label: String,
-        value: String,
-        error: Option<String>,
-    },
     /// A checklist: `checked` ticked at first, one per option; each the person's to take or leave.
     Checks {
         title: String,
@@ -76,7 +69,6 @@ pub enum Ask {
 pub enum Answer {
     Choice(usize),
     Secret(SecretValue),
-    Text(String),
     /// What was ticked, one per option.
     Checks(Vec<bool>),
 }
@@ -321,7 +313,7 @@ impl Found {
 pub struct Plain {
     pub lang: Lang,
     pub rows: Vec<String>,
-    /// Whether a choice, a text or a checklist is asked line by line (at a terminal); `new` says no.
+    /// Whether a choice or a checklist is asked line by line (at a terminal); `new` says no.
     pub asks: bool,
     /// The line a terminal shows while a step works, which its end replaces.
     shown: String,
@@ -359,7 +351,6 @@ impl Plain {
                 options,
                 checked,
             } => (title, lines, options.as_slice(), Some(checked)),
-            Ask::Text { title, lines, .. } => (title, lines, &[][..], None),
             Ask::Secret { .. } => return None,
         };
         if !(self.asks && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
@@ -371,7 +362,6 @@ impl Plain {
                 M::AskNumber.fill(self.lang, &[&(default + 1).to_string()])
             }
             Ask::Checks { .. } => M::AskTicks.get(self.lang).to_owned(),
-            Ask::Text { label, value, .. } => format!("{label} [{value}]: "),
             Ask::Secret { .. } => return None,
         };
         let say = |s: &str| text::say(&super::tui::sanitize::line(s));
@@ -388,12 +378,6 @@ impl Plain {
                     None => "",
                 };
                 let _ = writeln!(err, "  {}) {mark}{}", i + 1, say(o));
-            }
-            if let Ask::Text {
-                error: Some(why), ..
-            } = q
-            {
-                let _ = writeln!(err, "{}", say(why));
             }
             let _ = write!(err, "{}", say(&prompt));
             let _ = err.flush();
@@ -431,8 +415,6 @@ pub(super) fn line_answer(q: &Ask, line: &str) -> Option<Answer> {
             Ok(n) if (1..=options.len()).contains(&n) => Some(Answer::Choice(n - 1)),
             _ => None,
         },
-        Ask::Text { value, .. } if line.is_empty() => Some(Answer::Text(value.clone())),
-        Ask::Text { .. } => Some(Answer::Text(line.to_owned())),
         Ask::Checks { checked, .. } if line.is_empty() => Some(Answer::Checks(checked.clone())),
         Ask::Checks { options, .. } => {
             let mut out = vec![false; options.len()];

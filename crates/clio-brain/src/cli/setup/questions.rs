@@ -10,7 +10,7 @@ use super::fetch::Pins;
 use super::steps::{Run, Step, connected};
 use super::text::{Lang, M, say};
 use super::{Opts, Plain, Sys, run_with};
-use crate::cli::home::{Config, Dirs};
+use crate::cli::home::Dirs;
 use crate::cli::{mcp_servers, vault};
 
 /// What the person answered, and the version of Clio that asked.
@@ -41,7 +41,7 @@ pub struct Question {
     pub ask: fn(&mut Run<'_>) -> Option<Record>,
 }
 
-pub const QUESTIONS: [Question; 4] = [
+pub const QUESTIONS: [Question; 3] = [
     Question {
         id: "vault",
         step: Step::Vault,
@@ -57,16 +57,6 @@ pub const QUESTIONS: [Question; 4] = [
         step: Step::Model,
         pending: |d| unanswered(d, "model") && connected(d).is_none() && vault_coming(d),
         ask: |r| r.ask_model().map(Record::new),
-    },
-    Question {
-        id: "judge",
-        step: Step::Judge,
-        pending: |d| {
-            unanswered(d, "judge")
-                && !Config::load(d).is_ok_and(|c| c.jev.enabled)
-                && vault_coming(d)
-        },
-        ask: |r| r.ask_judge().map(Record::new),
     },
     Question {
         id: "mcp",

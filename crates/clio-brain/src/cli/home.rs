@@ -239,6 +239,9 @@ pub struct JevCfg {
     /// for tests a loopback URL, in place of `https://api.typesafe.ai`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Temis judges in Clio's own process, on the model the setup installed.
+    #[serde(default)]
+    pub local: bool,
 }
 
 fn yes() -> bool {
@@ -252,6 +255,7 @@ impl Default for JevCfg {
             memory: true,
             tool_hints: true,
             base_url: None,
+            local: false,
         }
     }
 }
