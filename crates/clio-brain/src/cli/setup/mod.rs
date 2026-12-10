@@ -8,6 +8,7 @@
 //! terminal; the installer never reads it.
 
 pub mod fetch;
+pub mod questions;
 mod screen;
 pub mod steps;
 #[cfg(test)]

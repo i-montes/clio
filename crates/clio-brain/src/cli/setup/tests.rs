@@ -1499,3 +1499,100 @@ fn web_search_comes_ticked_and_its_token_is_asked_only_when_the_vault_lacks_it()
         ui.rows
     );
 }
+
+// ---- the questions' registry and answers.json ------------------------------------------------
+
+fn offered_names(d: &Dirs) -> Vec<String> {
+    crate::cli::mcp_servers::offered(d)
+        .into_iter()
+        .map(|e| e.name)
+        .collect()
+}
+
+// What the person answers is noted once, with the version that asked, in a 0600 file; a question
+// the person left (Esc, or never asked) is not noted at all.
+#[test]
+fn what_the_person_answers_is_noted_once_and_a_left_question_is_not() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let names = offered_names(&d);
+    let mut ui = FakeUi {
+        answers: [
+            Answer::Secret(SecretValue::new(PASS.into())),
+            Answer::Choice(3),
+            Answer::Choice(0),
+            Answer::Checks(vec![false; names.len()]),
+        ]
+        .into(),
+        ..FakeUi::default()
+    };
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Model, Step::Judge, Step::Mcp]);
+        r.all(&[]);
+    }
+    let a = questions::load(&d);
+    assert_eq!(a["vault"].answer, "yes");
+    assert_eq!(a["model"].answer, "later");
+    assert_eq!(a["judge"].answer, "later");
+    assert_eq!(a["mcp"].answer, "no");
+    assert_eq!(a["mcp"].seen, names);
+    assert_eq!(a["vault"].version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(crate::cli::mode(&d.data.join("answers.json")), Some(0o600));
+    // The vault is still missing (no step ran), but it was answered: nothing is pending.
+    assert!(questions::pending(&d).is_empty());
+    // Every question left: nothing is noted, not even an empty file.
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Model, Step::Judge, Step::Mcp]);
+        r.all(&[]);
+    }
+    assert!(!d.data.join("answers.json").exists());
+}
+
+// A question is pending while it was never answered and what it sets up is not done already.
+#[test]
+fn a_question_is_pending_only_while_it_could_be_asked() {
+    use super::questions::{self, Record};
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let fresh: Vec<&str> = if cfg!(target_os = "linux") {
+        vec!["vault", "model", "judge", "mcp"]
+    } else {
+        vec!["vault", "model", "judge"]
+    };
+    assert_eq!(questions::pending(&d), fresh);
+    // The vault left for later: the model and the judge have no vault to keep a key in.
+    questions::note(&d, vec![("vault", Record::new("later"))]);
+    assert_eq!(questions::pending(&d), &fresh[3..]);
+    // A vault already made (not running): nothing to ask for it, nor for what needs it open.
+    let t2 = tempfile::tempdir().unwrap();
+    let d2 = dirs(t2.path());
+    write(&d2.data.join("vault.bin"), b"x");
+    assert_eq!(questions::pending(&d2), &fresh[3..]);
+    // The catalog: pending while it offers a server the person never saw.
+    let names = offered_names(&d);
+    assert!(names.len() > 1);
+    let seen = |n: usize| Record {
+        seen: names[..n].to_vec(),
+        ..Record::new("no")
+    };
+    questions::note(&d, vec![("mcp", seen(names.len() - 1))]);
+    assert_eq!(
+        questions::pending(&d).contains(&"mcp"),
+        cfg!(target_os = "linux")
+    );
+    questions::note(&d, vec![("mcp", seen(names.len()))]);
+    assert!(questions::pending(&d).is_empty());
+    // An answers.json it cannot read counts as none.
+    write(&d.data.join("answers.json"), b"{not json");
+    assert!(questions::load(&d).is_empty());
+    assert_eq!(questions::pending(&d), fresh);
+}
