@@ -158,6 +158,8 @@ pub struct Answers {
     pub(super) packages: Vec<String>,
     /// What the person answered at the screen, by question id: noted when the steps end.
     pub(super) said: Vec<(&'static str, questions::Record)>,
+    /// `clio update`'s questions (`Run::ask_pending`): the catalog's servers start unticked there.
+    unticked: bool,
 }
 
 /// A run of the installer's steps.
@@ -233,6 +235,7 @@ impl Run<'_> {
     /// Gives the steps that apply what was answered, the sudo moment's first when a ticked server
     /// needs system packages (its commands run right then, while the person is at the terminal).
     pub fn ask_pending(&mut self) -> Vec<Step> {
+        self.answers.unticked = true;
         let mut steps = Vec::new();
         for q in &questions::QUESTIONS {
             if (q.pending)(&self.dirs)
@@ -252,13 +255,16 @@ impl Run<'_> {
 
     /// Runs `steps`, each row updated as it goes; a failed one does not stop the others.
     pub fn all(&mut self, steps: &[Step]) {
-        let mut failed = Vec::new();
+        let (mut failed, mut skipped) = (Vec::new(), Vec::new());
         for (i, step) in steps.iter().enumerate() {
             self.ui.set(i, St::Working(None));
             let st = match self.one(*step, i) {
                 Ok(Out::Done(n)) => St::Done(n),
                 Ok(Out::Warn(n)) => St::Warn(n),
-                Ok(Out::Skip(n)) => St::Skip(n),
+                Ok(Out::Skip(n)) => {
+                    skipped.push(*step);
+                    St::Skip(n)
+                }
                 Err(e) => {
                     self.failed = true;
                     failed.push(*step);
@@ -271,12 +277,14 @@ impl Run<'_> {
                 break;
             }
         }
-        // An answer whose step failed is not noted: it is asked again next time.
+        // An answer whose step failed, or skipped what it asked for, is not noted: it is asked
+        // again next time. `later` and `no` ask for nothing, so a skip keeps them.
         let mut said = std::mem::take(&mut self.answers.said);
-        said.retain(|(id, _)| {
-            !questions::QUESTIONS
-                .iter()
-                .any(|q| q.id == *id && failed.contains(&q.step))
+        said.retain(|(id, rec)| {
+            let nothing = matches!(rec.answer.as_str(), "later" | "no");
+            !questions::QUESTIONS.iter().any(|q| {
+                q.id == *id && (failed.contains(&q.step) || (!nothing && skipped.contains(&q.step)))
+            })
         });
         questions::note(&self.dirs, said);
     }
@@ -365,9 +373,10 @@ impl Run<'_> {
     // ---- Clio's MCP catalog -------------------------------------------------------------------
 
     /// The catalog as a checklist (what is installed as the catalog has it is not offered again):
-    /// web search ticked when it is not installed at all, the others not; then each ticked server's
-    /// token the vault lacks, masked, or Esc for later. Playwright adds what Chromium needs to the
-    /// sudo moment, or is left out where that cannot be done. Says the names ticked (`no`: none).
+    /// web search ticked when it is not installed at all (not in `clio update`), the others not;
+    /// then each ticked server's token the vault lacks, masked, or Esc for later. Playwright adds
+    /// what Chromium needs to the sudo moment, or is left out where that cannot be done. Says the
+    /// names ticked (`no`: none).
     pub(super) fn ask_mcp(&mut self) -> Option<String> {
         use crate::cli::mcp_servers;
         if self.opts.yes || !self.sys.linux {
@@ -393,7 +402,8 @@ impl Run<'_> {
             checked: offer
                 .iter()
                 .map(|e| {
-                    TICKED.contains(&e.name.as_str())
+                    !self.answers.unticked
+                        && TICKED.contains(&e.name.as_str())
                         && clio_toolhost::mcp::load_state(&root, &e.name).is_none()
                 })
                 .collect(),
@@ -1198,7 +1208,8 @@ impl Run<'_> {
         Ok(Out::Done(c.name.into()))
     }
 
-    /// Says `later`, or `yes` once an address is given at the screen.
+    /// Says `later`, or `yes` once an address and its key are given at the screen (an empty key
+    /// says nothing: the judge stays off and is asked again).
     pub(super) fn ask_judge(&mut self) -> Option<String> {
         if Config::load(&self.dirs).is_ok_and(|c| c.jev.enabled) || !self.vault_coming() {
             return None;
@@ -1247,8 +1258,9 @@ impl Run<'_> {
         } else {
             None
         };
+        let said = (!self.opts.yes && key.is_some()).then(|| "yes".into());
         self.answers.temis = Some((url, key));
-        (!self.opts.yes).then(|| "yes".into())
+        said
     }
 
     fn judge(&mut self) -> FRes<Out> {

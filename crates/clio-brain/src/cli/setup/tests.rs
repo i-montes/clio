@@ -1790,3 +1790,144 @@ fn a_piece_that_hangs_or_floods_counts_0_at_once() {
         t.elapsed()
     );
 }
+
+// `clio update` asks the catalog with every server unticked (an empty Enter there means "as they
+// are", so it installs none); the setup's own checklist keeps web search ticked.
+#[test]
+fn the_updates_catalog_question_starts_unticked() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let names = offered_names(&d);
+    assert!(names.contains(&"tavily".to_owned()));
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        assert!(r.ask_pending().is_empty());
+    }
+    assert_eq!(ui.checks, [vec![false; names.len()]]);
+}
+
+// An answer is noted only when its step did not fail or skip: the model chosen while the vault
+// could not start is asked again. The judge is noted as yes only with its key; an empty key notes
+// nothing (asked again), while "later" is noted even though its step skips.
+#[test]
+fn an_answer_whose_step_was_skipped_is_not_noted_and_the_judge_needs_its_key() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    // The runtime folder is a file: the new vault cannot start, so the model step skips.
+    write(d.runtime.as_ref().unwrap(), b"");
+    let mut ui = FakeUi {
+        answers: [
+            Answer::Secret(SecretValue::new(PASS.into())),
+            Answer::Choice(1),
+            Answer::Secret(SecretValue::new("sk-ant-api-made-up".into())),
+        ]
+        .into(),
+        ..FakeUi::default()
+    };
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Model]);
+        r.all(&[Step::Vault, Step::Model]);
+    }
+    assert!(matches!(ui.rows[&1], St::Skip(..)), "{:?}", ui.rows);
+    let a = questions::load(&d);
+    assert!(!a.contains_key("model"), "{a:?}");
+    // The judge: an address and an empty key note nothing; with its key, yes.
+    let judge = |key: &str| {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs(t.path());
+        std::fs::create_dir_all(&d.data).unwrap();
+        let mut ui = FakeUi {
+            answers: [
+                Answer::Secret(SecretValue::new(PASS.into())),
+                Answer::Choice(1),
+                Answer::Text(crate::cli::jev::TEMIS_URL.into()),
+                Answer::Secret(SecretValue::new(key.into())),
+            ]
+            .into(),
+            ..FakeUi::default()
+        };
+        {
+            let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+            r.ask_all(&[Step::Vault, Step::Judge]);
+            r.all(&[]);
+        }
+        questions::load(&d).remove("judge").map(|r| r.answer)
+    };
+    assert_eq!(judge(""), None);
+    assert_eq!(judge("temis-made-up-key").as_deref(), Some("yes"));
+}
+
+// After `clio update`'s questions: each piece's first, then the one thing left, then how many are
+// left; without a terminal no piece is asked, and both lines are still said.
+#[test]
+fn the_one_thing_left_comes_after_the_pieces_questions() {
+    use super::questions::tell_rest;
+    use super::text::say;
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    let bin = home.path().join(".local/bin");
+    script(
+        &bin.join("clio-memory"),
+        r#"case "$2" in --pending) echo memory.cloud;; --ask) echo asked >> "$(dirname "$0")/out";; esac"#,
+    );
+    let out_path = bin.join("out");
+    let said = |terminal: bool| {
+        let _ = std::fs::remove_file(&out_path);
+        let mut out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&out_path)
+            .unwrap();
+        tell_rest(&d, Lang::En, terminal, Some(M::LeftVault), &mut out);
+        std::fs::read_to_string(&out_path).unwrap()
+    };
+    let left = say(&M::DoneLeft.fill(Lang::En, &[M::LeftVault.get(Lang::En)]));
+    let n = super::questions::pending(&d).len() + 1;
+    let questions = say(&M::QuestionsLeft.fill(Lang::En, &[&n.to_string()]));
+    assert_eq!(said(true), format!("asked\n{left}\n{questions}\n"));
+    assert_eq!(said(false), format!("{left}\n{questions}\n"));
+}
+
+// The interactive setup asks each piece's pending questions at its end: only at a terminal, and
+// not after a removal.
+#[test]
+fn the_wizard_asks_the_pieces_questions_at_its_end() {
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    let bin = home.path().join(".local/bin");
+    script(
+        &bin.join("clio-memory"),
+        r#"echo "$*" >> "$(dirname "$0")/calls.log"; case "$2" in --pending) echo memory.cloud;; esac"#,
+    );
+    let log = bin.join("calls.log");
+    let asked = |action: Action, terminal: bool| {
+        let _ = std::fs::remove_file(&log);
+        screen::pieces_at_end(&d, action, terminal);
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("setup --ask")
+    };
+    assert!(asked(Action::Install, true));
+    assert!(asked(Action::Update, true));
+    assert!(!asked(Action::Install, false));
+    assert!(!asked(Action::RemoveKeep, true));
+    assert!(!asked(Action::RemoveAll, true));
+}
+
+// A secret asked line by line shows its title and lines, and how to leave it, in each language.
+#[test]
+fn a_secret_asked_line_by_line_says_how_to_leave_it() {
+    for lang in [Lang::Es, Lang::En] {
+        let head = super::secret_head(lang, "Title\x1b[31m", &["A line".to_owned()]);
+        assert!(head.contains("Title") && head.contains("A line"), "{head}");
+        assert!(!head.contains('\x1b'), "{head:?}");
+        assert!(head.contains(M::AskEmptyLater.get(lang)), "{head}");
+    }
+    assert_eq!(M::AskEmptyLater.get(Lang::Es), "Enter vacío: después");
+    assert_eq!(M::AskEmptyLater.get(Lang::En), "Empty Enter: later");
+}

@@ -408,6 +408,20 @@ impl Plain {
     }
 }
 
+/// What a secret asked line by line shows before its prompt: its title, its lines, and that an
+/// empty Enter leaves it for later.
+pub(super) fn secret_head(lang: Lang, title: &str, lines: &[String]) -> String {
+    let say = |s: &str| text::say(&super::tui::sanitize::line(s));
+    let mut out = format!("\n{}\n", say(title));
+    for l in lines {
+        out.push_str(&say(l));
+        out.push('\n');
+    }
+    out.push_str(&say(M::AskEmptyLater.get(lang)));
+    out.push('\n');
+    out
+}
+
 /// What one line answers; `None`: it is not an answer, the question is shown again.
 pub(super) fn line_answer(q: &Ask, line: &str) -> Option<Answer> {
     let line = line.trim();
@@ -502,11 +516,21 @@ impl Ui for Plain {
     }
 
     fn ask(&mut self, q: Ask) -> Option<Answer> {
-        let Ask::Secret { labels, .. } = q else {
+        let Ask::Secret {
+            title,
+            lines,
+            labels,
+            ..
+        } = q
+        else {
             return self.ask_line(&q);
         };
         if !std::io::stdin().is_terminal() {
             return None;
+        }
+        // Line by line (`clio update`): what is asked, and how to leave it.
+        if self.asks {
+            eprint!("{}", secret_head(self.lang, &title, &lines));
         }
         let mut first = None;
         for label in labels {
@@ -515,7 +539,7 @@ impl Ui for Plain {
                 None => first = Some(v),
                 Some(f) if f.expose() == v.expose() => {}
                 Some(_) => {
-                    println!("{}", text::say(M::ErrMismatch.get(self.lang)));
+                    eprintln!("{}", text::say(M::ErrMismatch.get(self.lang)));
                     return None;
                 }
             }

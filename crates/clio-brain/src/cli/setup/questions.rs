@@ -102,7 +102,7 @@ fn unanswered(d: &Dirs, id: &str) -> bool {
 
 /// An open vault, or one the vault question would make.
 fn vault_coming(d: &Dirs) -> bool {
-    vault::unlocked(d).is_ok() || (QUESTIONS[0].pending)(d)
+    vault::unlocked(d).is_ok() || QUESTIONS.iter().any(|q| q.id == "vault" && (q.pending)(d))
 }
 
 fn offered(d: &Dirs) -> Vec<String> {
@@ -245,10 +245,10 @@ pub fn ask_pieces(dirs: &Dirs) {
 
 /// After `clio update`'s steps: at a terminal, Clio's pending questions, applied with the setup's
 /// steps (an update's own work, the catalog's newer versions and the timer, is not done again),
-/// then each piece's, and the one thing left, as `clio setup --yes` says it. Always last: how many
-/// are left, when any are. Whether a step that applied an answer failed.
+/// then the rest (`tell_rest`). Whether a step that applied an answer failed.
 pub fn after_update(dirs: &Dirs, lang: Lang, terminal: bool) -> bool {
     let mut failed = false;
+    let mut left = None;
     if terminal && let Ok(opts) = Opts::here() {
         let mut ui = Plain::new(lang, vec![]);
         ui.asks = true;
@@ -274,14 +274,33 @@ pub fn after_update(dirs: &Dirs, lang: Lang, terminal: bool) -> bool {
         r.sign_in(&steps);
         failed = r.failed;
         // What keeps the chat from starting first.
-        if let Some(m) = r.blocked.or(r.left) {
-            println!("{}", say(&M::DoneLeft.fill(lang, &[m.get(lang)])));
-        }
+        left = r.blocked.or(r.left);
+    }
+    tell_rest(dirs, lang, terminal, left, &mut std::io::stdout());
+    failed
+}
+
+/// At a terminal each piece's questions, then the one thing left, as `clio setup --yes` says it.
+/// Always last: how many questions are left, when any are.
+pub(super) fn tell_rest(
+    dirs: &Dirs,
+    lang: Lang,
+    terminal: bool,
+    left: Option<M>,
+    out: &mut dyn std::io::Write,
+) {
+    if terminal {
         ask_pieces(dirs);
+    }
+    if let Some(m) = left {
+        let _ = writeln!(out, "{}", say(&M::DoneLeft.fill(lang, &[m.get(lang)])));
     }
     let n = pending(dirs).len() + count_pieces(dirs);
     if n > 0 {
-        println!("{}", say(&M::QuestionsLeft.fill(lang, &[&n.to_string()])));
+        let _ = writeln!(
+            out,
+            "{}",
+            say(&M::QuestionsLeft.fill(lang, &[&n.to_string()]))
+        );
     }
-    failed
 }

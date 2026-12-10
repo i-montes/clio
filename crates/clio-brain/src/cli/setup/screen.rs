@@ -797,6 +797,9 @@ pub fn wizard(
     let chat = !failed && !removed && blocked.is_none();
     let go = ui.show(page).is_some();
     ui.close();
+    use std::io::IsTerminal;
+    let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    pieces_at_end(dirs, action, terminal);
     if failed || blocked.is_some() {
         return Ok(1);
     }
@@ -806,6 +809,14 @@ pub fn wizard(
         return tui::run(dirs.clone(), false, h, None, false);
     }
     Ok(0)
+}
+
+/// Each piece's pending questions (`questions::ask_pieces`), once the screens are closed: only at a
+/// terminal, and not after a removal (the pieces are gone).
+pub(super) fn pieces_at_end(dirs: &Dirs, action: Action, terminal: bool) {
+    if terminal && !matches!(action, Action::RemoveKeep | Action::RemoveAll) {
+        super::questions::ask_pieces(dirs);
+    }
 }
 
 /// What is on this machine: nothing (Enter goes on), or an installation and what to do with it.
