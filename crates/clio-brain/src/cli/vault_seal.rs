@@ -15,14 +15,36 @@ use super::{Res, io_err, mkdir_private, set_mode};
 pub const UNSEAL_FAILED: &str = "the sealed passphrase does not open on this machine";
 
 /// Never searched in the `PATH`: whatever came first there would get the passphrase.
+#[cfg(not(test))]
 const SYSTEMD_CREDS: &str = "/usr/bin/systemd-creds";
 const CREDENTIAL: &str = "clio-vault";
 /// `--user` credentials arrived in systemd 256.
 const MIN_SYSTEMD: u32 = 256;
 
 /// The tool: `/usr/bin/systemd-creds`, or the absolute path in `CLIO_SYSTEMD_CREDS` (tests).
+#[cfg(not(test))]
 fn tool() -> PathBuf {
     std::env::var_os("CLIO_SYSTEMD_CREDS").map_or_else(|| SYSTEMD_CREDS.into(), PathBuf::from)
+}
+
+#[cfg(test)]
+thread_local! {
+    static DOUBLE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// In this crate's unit tests the machine's own tool is never used (a test must not depend on
+/// it, nor touch it): there is none, unless the test names a double for its thread.
+#[cfg(test)]
+fn tool() -> PathBuf {
+    DOUBLE
+        .with(|d| d.borrow().clone())
+        .unwrap_or_else(|| "/nonexistent/systemd-creds".into())
+}
+
+/// This thread's tests use the double at `bin` as `systemd-creds`.
+#[cfg(test)]
+pub fn use_double(bin: &Path) {
+    DOUBLE.with(|d| *d.borrow_mut() = Some(bin.into()));
 }
 
 /// Whether the tool is there and is systemd 256 or newer.
@@ -47,7 +69,6 @@ fn available_at(bin: &Path) -> bool {
             .is_some_and(|v| v >= MIN_SYSTEMD)
 }
 
-#[allow(dead_code)] // its caller (doctor and setup) comes in a later task
 pub fn sealed(dirs: &Dirs) -> bool {
     dirs.vault_sealed().is_file()
 }

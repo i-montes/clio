@@ -14,7 +14,7 @@ use super::text::{Lang, M};
 use super::{Answer, Ask, Opts, St, Sys, Ui};
 use crate::cli::home::{Config, Dirs};
 use crate::cli::tui::sanitize;
-use crate::cli::{Res, mkdir_private, vault};
+use crate::cli::{Res, mkdir_private, vault, vault_seal};
 
 /// What `clio update` says when it turns the old factory caps off.
 pub const CAPS_OFF_LINE: &str = "spending caps are off now: what is spent is counted (/usage); set limits.* in config.json to bring one back";
@@ -186,6 +186,10 @@ pub struct Answers {
     pass: Option<SecretValue>,
     /// Opening the existing vault failed.
     vault: Option<Fail>,
+    /// The passphrase of the existing vault, just typed and checked: the sealing question reuses it.
+    pub(super) known: Option<SecretValue>,
+    /// The passphrase to seal to this machine (the vault step seals it, once the vault opens).
+    pub(super) seal: Option<SecretValue>,
     /// The connector chosen, and its key (`None`: later).
     model: Option<(&'static Connector, Option<SecretValue>)>,
     /// How the sudo moment ended: the system step's row.
@@ -1101,7 +1105,10 @@ impl Run<'_> {
                 return None;
             }
             match vault::start_with(&self.dirs, &pass) {
-                Ok(_) => return None,
+                Ok(_) => {
+                    self.answers.known = Some(pass);
+                    return None;
+                }
                 Err(e) if e.contains("wrong passphrase") && file.is_none() => {
                     error = Some(self.t(M::ErrWrongPass));
                 }
@@ -1116,7 +1123,77 @@ impl Run<'_> {
         None
     }
 
+    /// Whether the vault should open by itself (`vault.unattended`): `yes` keeps the passphrase for
+    /// the vault step to seal. It is the one just given for a new vault or typed for the existing
+    /// one; only an update of a vault whose passphrase was not asked this run asks it, once.
+    pub(super) fn ask_sealed(&mut self) -> Option<String> {
+        let (new, exists) = (
+            self.answers.pass.is_some(),
+            vault::state(&self.dirs) != vault::State::Missing,
+        );
+        if self.opts.yes
+            || self.opts.no_vault
+            || self.dirs.runtime.is_none()
+            || !(new || exists)
+            || !vault_seal::available()
+            || vault_seal::sealed(&self.dirs)
+        {
+            return None;
+        }
+        let q = Ask::Choice {
+            title: self.t(M::UnattendedTitle),
+            lines: vec![self.t(M::UnattendedHint)],
+            options: vec![self.t(M::UnattendedYes), self.t(M::UnattendedNo)],
+            default: 0,
+        };
+        match self.ui.ask(q)? {
+            Answer::Choice(0) => {}
+            Answer::Choice(1) => return Some("no".into()),
+            _ => return None,
+        }
+        let again = |p: &SecretValue| SecretValue::new(p.expose().to_owned());
+        let pass = match self.answers.pass.as_ref().or(self.answers.known.as_ref()) {
+            Some(p) => again(p),
+            None => self.ask_open_pass()?,
+        };
+        self.answers.seal = Some(pass);
+        Some("yes".into())
+    }
+
+    /// The existing vault's passphrase, checked by opening the vault: a mistyped one is asked
+    /// again.
+    fn ask_open_pass(&mut self) -> Option<SecretValue> {
+        let file = self.opts.passphrase_file.clone();
+        let mut error = None;
+        for _ in 0..3 {
+            let q = Ask::Secret {
+                title: self.t(M::VaultOpenTitle),
+                lines: vec![self.t(M::VaultOpenHint)],
+                labels: vec![self.t(M::FieldPass)],
+                error: error.take(),
+            };
+            let pass = self.secret(file.as_ref(), q)?;
+            match vault::start_with(&self.dirs, &pass) {
+                Ok(_) => return Some(pass),
+                Err(e) if e.contains("wrong passphrase") && file.is_none() => {
+                    error = Some(self.t(M::ErrWrongPass));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
     fn vault(&mut self) -> FRes<Out> {
+        let out = self.open_vault()?;
+        // The vault is open: seal the passphrase only if it opens it (`seal_checked`).
+        if let Some(pass) = self.answers.seal.take() {
+            vault::seal_checked(&self.dirs, &pass, vault_seal::seal).map_err(Fail::Other)?;
+        }
+        Ok(out)
+    }
+
+    fn open_vault(&mut self) -> FRes<Out> {
         if self.opts.no_vault {
             self.leave(M::LeftVault);
             return Ok(Out::Skip(self.t(M::NoteSkipped)));

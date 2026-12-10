@@ -944,7 +944,7 @@ fn a_config_that_does_not_load_leaves_the_judge_and_says_why() {
 #[test]
 fn the_judge_is_no_longer_a_question() {
     let ids: Vec<&str> = super::questions::QUESTIONS.iter().map(|q| q.id).collect();
-    assert_eq!(ids, ["vault", "model", "mcp"]);
+    assert_eq!(ids, ["vault", "vault.unattended", "model", "mcp"]);
 }
 
 // No systemd user session: the timer is a warning, and its unit files do not stay behind.
@@ -1843,6 +1843,217 @@ fn a_question_is_pending_only_while_it_could_be_asked() {
     write(&d.data.join("answers.json"), b"{not json");
     assert!(questions::load(&d).is_empty());
     assert_eq!(questions::pending(&d), fresh);
+}
+
+// ---- the vault that opens by itself ------------------------------------------------------------
+
+/// A `systemd-creds` that "seals" by keeping its input as it is, for this thread's tests.
+fn creds_double(dir: &Path) {
+    let bin = dir.join("systemd-creds");
+    script(
+        &bin,
+        "while [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\ncase \"$1\" in encrypt) cat > \"$3\";; decrypt) cat \"$2\";; *) exit 4;; esac",
+    );
+    crate::cli::vault_seal::use_double(&bin);
+}
+
+const UNATTENDED: &str = "vault.unattended";
+
+/// An existing vault, and the catalog already seen: the sealing question is the only one pending.
+fn existing_vault(t: &Path) -> Dirs {
+    let d = dirs(t);
+    write(&d.data.join("vault.bin"), b"not a vault");
+    let seen = clio_toolhost::catalog::catalog()
+        .servers
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    super::questions::note(
+        &d,
+        vec![(
+            "mcp",
+            super::questions::Record {
+                seen,
+                ..super::questions::Record::new("no")
+            },
+        )],
+    );
+    d
+}
+
+// S-80: asked only when it can be answered: a vault, a machine that can seal, nothing sealed yet
+// and the question never answered.
+#[test]
+fn the_unattended_question_is_pending_only_when_it_can_be_answered() {
+    use super::questions::{self, Record};
+    let pending = |d: &Dirs| questions::pending(d).contains(&UNATTENDED);
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    creds_double(t.path());
+    // No vault.
+    assert!(!pending(&d));
+    write(&d.data.join("vault.bin"), b"x");
+    assert!(pending(&d));
+    // Already sealed.
+    write(&d.vault_sealed(), b"x");
+    assert!(!pending(&d));
+    std::fs::remove_file(d.vault_sealed()).unwrap();
+    assert!(pending(&d));
+    // Already answered.
+    questions::note(&d, vec![(UNATTENDED, Record::new("no"))]);
+    assert!(!pending(&d));
+    // A machine that cannot seal (here: no tool at all).
+    let t2 = tempfile::tempdir().unwrap();
+    let d2 = dirs(t2.path());
+    write(&d2.data.join("vault.bin"), b"x");
+    crate::cli::vault_seal::use_double(Path::new("/nonexistent/systemd-creds"));
+    assert!(!pending(&d2));
+}
+
+fn sealing_run<'a>(
+    t: &Path,
+    ui: &'a mut FakeUi,
+    with: impl Fn(&mut Opts),
+) -> super::steps::Run<'a> {
+    let mut r = run_on(t, fake_sys(&t.join("sys")), ui);
+    with(&mut r.opts);
+    r
+}
+
+// S-80: a new vault's passphrase, just given, is the one sealed: nothing asks for it again.
+#[test]
+fn yes_seals_with_the_passphrase_just_given() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let mut ui = FakeUi {
+        answers: [
+            Answer::Secret(SecretValue::new(PASS.into())),
+            Answer::Choice(0),
+        ]
+        .into(),
+        ..FakeUi::default()
+    };
+    let mut r = sealing_run(t.path(), &mut ui, |_| {});
+    r.ask_all(&[Step::Vault]);
+    let sealed = r.answers.seal.take().map(|p| p.expose().to_owned());
+    let said: Vec<_> = r
+        .answers
+        .said
+        .iter()
+        .map(|(id, a)| (*id, a.answer.clone()))
+        .collect();
+    drop(r);
+    assert_eq!(sealed.as_deref(), Some(PASS));
+    assert_eq!(said, [("vault", "yes".into()), (UNATTENDED, "yes".into())]);
+    let en = |m: M| m.get(Lang::En).to_owned();
+    assert_eq!(ui.asked, [en(M::VaultNewTitle), en(M::UnattendedTitle)]);
+}
+
+// S-80: on `clio update` of an existing vault the passphrase is asked once, with the existing
+// vault's words; the vault step then seals only a passphrase that opens the vault.
+#[test]
+fn an_update_asks_an_existing_vaults_passphrase_once_and_seals_only_what_opens_it() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let d = existing_vault(t.path());
+    let mut ui = FakeUi {
+        answers: [
+            Answer::Choice(0),
+            Answer::Secret(SecretValue::new(PASS.into())),
+        ]
+        .into(),
+        ..FakeUi::default()
+    };
+    let mut r = sealing_run(t.path(), &mut ui, |_| {});
+    // Here nothing can start a vault: the passphrase cannot be checked, so nothing is kept to seal.
+    assert!(r.ask_pending().iter().all(|s| *s == Step::Vault) && r.answers.seal.is_none());
+    drop(r);
+    let en = |m: M| m.get(Lang::En).to_owned();
+    assert_eq!(ui.asked, [en(M::UnattendedTitle), en(M::VaultOpenTitle)]);
+    assert!(!d.vault_sealed().exists());
+}
+
+// S-80: the existing vault's passphrase `ask_vault` just checked (`clio setup` again) is the one
+// sealed: it is not asked a second time.
+#[test]
+fn a_passphrase_just_checked_is_not_asked_again() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    existing_vault(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(0)].into(),
+        ..FakeUi::default()
+    };
+    let mut r = sealing_run(t.path(), &mut ui, |_| {});
+    r.answers.known = Some(SecretValue::new(PASS.into()));
+    assert_eq!(r.ask_sealed().as_deref(), Some("yes"));
+    assert_eq!(r.answers.seal.take().unwrap().expose(), PASS);
+    drop(r);
+    assert_eq!(ui.asked, [M::UnattendedTitle.get(Lang::En)]);
+}
+
+// S-80: No is an answer: noted, nothing sealed, no passphrase asked, never asked again.
+#[test]
+fn no_is_remembered_and_never_asked_again() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let d = existing_vault(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(1)].into(),
+        ..FakeUi::default()
+    };
+    {
+        let mut r = sealing_run(t.path(), &mut ui, |_| {});
+        assert_eq!(r.ask_pending(), [Step::Vault]);
+        r.all(&[Step::Vault]);
+    }
+    let en = |m: M| m.get(Lang::En).to_owned();
+    assert_eq!(ui.asked, [en(M::UnattendedTitle)]);
+    assert_eq!(questions::load(&d)[UNATTENDED].answer, "no");
+    assert!(!d.vault_sealed().exists());
+    assert!(!questions::pending(&d).contains(&UNATTENDED));
+}
+
+// S-80: without a terminal nothing is asked and nothing is sealed: the question only counts.
+#[test]
+fn without_a_terminal_nothing_is_asked_or_sealed() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let d = existing_vault(t.path());
+    let mut out = Vec::new();
+    super::questions::tell_rest(&d, Lang::En, false, None, &mut out);
+    let said = String::from_utf8(out).unwrap();
+    assert!(said.contains("There are new questions (1)"), "{said}");
+    assert!(!d.vault_sealed().exists());
+    assert!(!super::questions::load(&d).contains_key(UNATTENDED));
+    // Nor does `--yes` (what the installer is told, not asked): the answer stays pending.
+    let mut ui = FakeUi::default();
+    let mut r = sealing_run(t.path(), &mut ui, |o| o.yes = true);
+    r.ask_all(&[Step::Vault]);
+    assert!(r.answers.seal.is_none() && r.answers.said.is_empty());
+    drop(r);
+    assert!(
+        !ui.asked
+            .contains(&M::UnattendedTitle.get(Lang::En).to_owned())
+    );
+}
+
+// S-80: a vault left for later has no passphrase to seal: the question is not asked.
+#[test]
+fn a_vault_left_for_later_is_not_asked_to_open_itself() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Secret(SecretValue::new(String::new()))].into(),
+        ..FakeUi::default()
+    };
+    let mut r = sealing_run(t.path(), &mut ui, |_| {});
+    r.ask_all(&[Step::Vault]);
+    assert!(r.answers.seal.is_none());
+    drop(r);
+    assert_eq!(ui.asked, [M::VaultNewTitle.get(Lang::En)]);
 }
 
 // A server seen once stays seen: installed (so no longer offered) and answered again, it is still

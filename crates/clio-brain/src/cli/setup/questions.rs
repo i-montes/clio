@@ -11,7 +11,7 @@ use super::steps::{Run, Step, connected};
 use super::text::{Lang, M, say};
 use super::{Opts, Plain, Sys, run_with};
 use crate::cli::home::Dirs;
-use crate::cli::{mcp_servers, vault};
+use crate::cli::{mcp_servers, vault, vault_seal};
 
 /// What the person answered, and the version of Clio that asked.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -41,7 +41,7 @@ pub struct Question {
     pub ask: fn(&mut Run<'_>) -> Option<Record>,
 }
 
-pub const QUESTIONS: [Question; 3] = [
+pub const QUESTIONS: [Question; 4] = [
     Question {
         id: "vault",
         step: Step::Vault,
@@ -51,6 +51,17 @@ pub const QUESTIONS: [Question; 3] = [
                 && vault::state(d) == vault::State::Missing
         },
         ask: |r| r.ask_vault().map(Record::new),
+    },
+    Question {
+        id: "vault.unattended",
+        step: Step::Vault,
+        pending: |d| {
+            unanswered(d, "vault.unattended")
+                && vault::state(d) != vault::State::Missing
+                && vault_seal::available()
+                && !vault_seal::sealed(d)
+        },
+        ask: |r| r.ask_sealed().map(Record::new),
     },
     Question {
         id: "model",

@@ -572,6 +572,29 @@ fn questions_line(o: &mut Report, dirs: &Dirs) {
     }
 }
 
+/// How the vault opens after a restart: by itself when its passphrase is sealed to this machine
+/// (S-80), and then only once the person's services run, which needs lingering when nobody logs in.
+fn vault_opens_line(o: &mut Report, dirs: &Dirs, linger_off: bool, user: Option<&str>) {
+    if !super::vault_seal::sealed(dirs) {
+        return;
+    }
+    o.say(
+        Level::Pass,
+        "vault: opens by itself (sealed to this machine)".into(),
+        None,
+    );
+    if linger_off {
+        let cmd = format!("loginctl enable-linger {}", user.unwrap_or("$USER"));
+        o.say(
+            Level::Warn,
+            format!(
+                "the vault is sealed but lingering is off: nothing runs until you log in ({cmd})"
+            ),
+            Some(cmd),
+        );
+    }
+}
+
 /// A vault made before the cost of the passphrase was raised still opens, but its passphrase is
 /// cheaper to guess for whoever gets the file.
 /// The memory as the person sees it: whether it opens (an old file is upgraded on first open),
@@ -1119,6 +1142,8 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     t.next(&o, Some("the memory"));
     memory_report(&mut o, dirs);
     questions_line(&mut o, dirs);
+    let sys = super::setup::Sys::from_env();
+    vault_opens_line(&mut o, dirs, sys.linger_off(), sys.user.as_deref());
     t.next(&o, Some("the vault's values in what Clio wrote"));
     vault_audit(&mut o, dirs);
     t.next(&o, Some("the configuration and the model's key"));
@@ -1367,6 +1392,40 @@ mod tests {
         let mut o = Report::default();
         questions_line(&mut o, &dirs);
         assert!(o.checks.is_empty(), "{:?}", o.checks);
+    }
+
+    #[test] // S-80
+    #[allow(clippy::unwrap_used)]
+    fn doctor_says_how_the_vault_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: Some(t.path().join("no-runtime")),
+            home: t.path().to_path_buf(),
+        };
+        let line = |linger_off| {
+            let mut o = Report::default();
+            vault_opens_line(&mut o, &dirs, linger_off, Some("ana"));
+            o.checks
+        };
+        // Nothing sealed: nothing to say, whatever lingering is.
+        assert!(line(true).is_empty());
+        std::fs::write(dirs.vault_sealed(), b"sealed").unwrap();
+        let ok = line(false);
+        assert_eq!(ok.len(), 1, "{ok:?}");
+        assert_eq!(ok[0].level, Level::Pass);
+        assert_eq!(ok[0].msg, "vault: opens by itself (sealed to this machine)");
+        let off = line(true);
+        assert_eq!(off.len(), 2, "{off:?}");
+        assert_eq!(off[1].level, Level::Warn);
+        assert_eq!(
+            off[1].msg,
+            "the vault is sealed but lingering is off: nothing runs until you log in (loginctl enable-linger ana)"
+        );
     }
 
     // Host mode's self-test runs in a fresh folder of its own inside Clio's folder: what is

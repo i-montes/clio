@@ -416,7 +416,7 @@ fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
 }
 
 /// Seals `pass` only after the vault opens with it: a wrong one is never sealed.
-fn seal_checked(
+pub(crate) fn seal_checked(
     dirs: &Dirs,
     pass: &SecretValue,
     seal: impl FnOnce(&Dirs, &SecretValue) -> Res<()>,

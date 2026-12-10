@@ -269,6 +269,8 @@ esac
             .env("CLIO_TEST_SYSTEM", self.p("sys"))
             .env("CLIO_RELEASE_BASE", self.p("release"))
             .env("CLIO_SKIP_PI_INSTALL", "1")
+            // The machine's own `systemd-creds` is never used: none, unless a test makes this one.
+            .env("CLIO_SYSTEMD_CREDS", self.p("systemd-creds"))
             .env("CLIO_HOST_CHECK", self.p("host-check.sh"))
             .current_dir(self.root.path())
             .stdin(Stdio::null());
@@ -687,6 +689,62 @@ fn update_in_a_terminal_asks_each_new_question_once() {
     );
     let calls = std::fs::read_to_string(f.p("memory-calls.log")).unwrap();
     assert_eq!(calls.matches(&asked).count(), 1, "{calls}");
+}
+
+// S-80: `clio update` asks once whether the vault should open by itself; yes asks the passphrase
+// (once, the vault being there already), seals only what opens it, and is never asked again.
+#[test]
+fn update_seals_the_vault_when_the_person_says_yes() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fx::new();
+    assert!(f.setup(&["--no-model"]).status.success());
+    // A `systemd-creds` that "seals" by keeping its input as it is.
+    script(
+        &f.p("systemd-creds"),
+        "while [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\ncase \"$1\" in encrypt) cat > \"$3\";; decrypt) cat \"$2\";; *) exit 4;; esac",
+    );
+    let sealed = f.data().join("vault.sealed");
+    let ask = |pass: &str| {
+        f.in_pty(
+            &["update"],
+            json!([
+                ["Should the vault open by itself", "\n"],
+                ["Passphrase: ", format!("{pass}\n")],
+                ["Which model will Clio use?", "4\n"],
+                ["Which MCP servers do you want?", "0\n"],
+            ]),
+        )
+    };
+    // A wrong passphrase three times seals nothing, and the question stays pending.
+    let v = f.in_pty(
+        &["update"],
+        json!([
+            ["Should the vault open by itself", "\n"],
+            ["Passphrase: ", "wrong-one\n"],
+            ["Passphrase: ", "wrong-two\n"],
+            ["Passphrase: ", "wrong-three\n"],
+            ["Which model will Clio use?", "4\n"],
+            ["Which MCP servers do you want?", "0\n"],
+        ]),
+    );
+    assert_eq!(v["code"], 0, "{v}");
+    assert!(!sealed.exists(), "{v}");
+    let v = ask(PASS);
+    assert_eq!(v["code"], 0, "{v}");
+    assert_eq!(std::fs::read_to_string(&sealed).unwrap(), PASS);
+    assert_eq!(
+        std::fs::metadata(&sealed).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let a: Value =
+        serde_json::from_slice(&std::fs::read(f.data().join("answers.json")).unwrap()).unwrap();
+    assert_eq!(a["vault.unattended"]["answer"], "yes", "{a}");
+    // Asked and answered: a second update asks nothing about it.
+    let v = f.in_pty(&["update"], json!([]));
+    assert!(
+        !v["out"].as_str().unwrap().contains("open by itself"),
+        "{v}"
+    );
 }
 
 // Temis by the flags is the person's choice: noted as `remote`, and neither a setup without the
