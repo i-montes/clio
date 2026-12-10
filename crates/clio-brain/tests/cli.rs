@@ -1499,6 +1499,65 @@ fn all_text(o: &Output) -> String {
     format!("{}{}", text(&o.stdout), text(&o.stderr))
 }
 
+// S-80: two `clio vault start` at once (two `run-due` after a boot, one and the chat) leave one
+// server, not two with one out of reach. The server is the real one behind a gate: it announces
+// itself and waits for a file before it starts, so for as long as the gate is shut the first
+// start has not finished and the second has every chance to spawn its own. What is asserted holds
+// however the two interleave; only a missing lock fails.
+#[test]
+fn two_vault_starts_at_once_leave_one_server() {
+    use std::io::Write;
+    let e = Env::new();
+    let (started, go) = (e.path("started"), e.path("go"));
+    let gate = e.path("gate-vault");
+    std::fs::write(
+        &gate,
+        format!(
+            "#!/bin/sh\necho $$ >> '{started}'\nwhile [ ! -e '{go}' ]; do sleep 0.05; done\nexec '{}' \"$@\"\n",
+            vault_bin().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gate, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let _stop = VaultGuard(&e);
+    let launches = || std::fs::read_to_string(&started).map_or(0, |t| t.lines().count());
+    let start = || {
+        let mut child = e
+            .cmd(&["vault", "start"])
+            .env("CLIO_VAULT_BIN", &gate)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{PASS}\n").as_bytes())
+            .unwrap();
+        child
+    };
+    let first = start();
+    let t = std::time::Instant::now();
+    while launches() == 0 {
+        assert!(t.elapsed().as_secs() < 30, "the first start never spawned");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let second = start();
+    // A second server, if one is going to be spawned, is spawned at once: give it a moment.
+    let t = std::time::Instant::now();
+    while launches() < 2 && t.elapsed().as_millis() < 500 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::fs::write(&go, "").unwrap();
+    for child in [first, second] {
+        let o = child.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", all_text(&o));
+    }
+    assert_eq!(launches(), 1, "a second server was spawned");
+}
+
 impl Env {
     /// A `systemd-creds` whose "sealed" file is the passphrase itself, and a `vault.sealed` that
     /// holds `phrase`. Returns the double's path, for `CLIO_SYSTEMD_CREDS`.

@@ -343,7 +343,7 @@ fn open_unattended_with(
                 }
                 (io.pause)();
             }
-            Err("it did not open in 20 s".to_owned())
+            Err("it did not open in 20 s: run clio vault start --sealed to see why".to_owned())
         })(),
         State::Missing | State::Open => return None,
     };
@@ -464,12 +464,34 @@ fn show_recovery(
     );
 }
 
+fn start_lock(dir: &std::path::Path) -> Res<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = dir.join("vault-start.lock");
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| io_err(&path, &e))?;
+    // A start takes up to 10 s to come up and 30 s to unlock: well past that is a lock gone wrong.
+    if clio_toolhost::locks::try_lock(&f, false, Duration::from_secs(60)) {
+        Ok(f)
+    } else {
+        Err("another clio vault start is still going: try again".into())
+    }
+}
+
 /// Creates the vault if there is none, starts its server if it is not running and unlocks it,
 /// all with `pass`, which goes from this process to the vault's file or its socket and nowhere
 /// else (no argument, no other process's input). Returns the server's pid.
 pub fn start_with(dirs: &Dirs, pass: &SecretValue) -> Res<u32> {
     let p = paths(dirs)?;
     mkdir_private(&p.dir)?;
+    // Two starts at once (two `run-due` after a boot, `run-due` and the chat) would each find no
+    // server and spawn one, and `clio-vault` rebinds its sockets without asking: one stays alive
+    // out of reach. Held from the check below to the pid file; the second then finds the first.
+    let _one_start = start_lock(&p.dir)?;
     let wrong = || "could not unlock the vault (wrong passphrase?): clio vault start".to_owned();
     if let Some(pid) = running(&p) {
         // Running but locked (a mistyped passphrase, a `lock`): unlock it here, so every "the vault
@@ -1096,7 +1118,11 @@ mod tests {
         assert!(wait(3).unwrap().starts_with("vault: open"));
         assert_eq!(waited.get(), 3);
         waited.set(0);
-        assert!(wait(u32::MAX).unwrap().contains("did not open in 20 s"));
+        assert!(
+            wait(u32::MAX)
+                .unwrap()
+                .contains("did not open in 20 s: run clio vault start --sealed to see why")
+        );
         assert_eq!(waited.get(), 80);
         assert!(
             dirs.runtime
