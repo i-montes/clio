@@ -1770,7 +1770,13 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         Some("enable") => print(enable(d, &exe()?, systemctl().as_deref())?),
         Some("disable") => print(disable(d, systemctl().as_deref())?),
         Some("run-due") => {
-            // A round first: it needs no service jail, and it is started, never waited for.
+            // The sealed vault first (S-80): the round and the services may need its keys.
+            if let Some(line) =
+                super::vault::open_unattended(d, clio_node::host::systemd_run().as_deref(), &exe()?)
+            {
+                println!("{line}");
+            }
+            // A round next: it needs no service jail, and it is started, never waited for.
             print(super::round::run_due(d, now_ms()))?;
             let jail = service_jail()?;
             let runner = Runner::new(d, &jail)?;
