@@ -1,7 +1,7 @@
 # Temis local: the judge runs on the machine
 
 Date: 2026-12-09. Status: approved (Iván, 2026-12-09: «lo quiero dentro de Rust»; «continúa ya que sabes cómo quiero que esto termine»).
-Facts this design rests on: `/home/imontes/.claude/jobs/af64a53d/tmp/temis-local-recon.md` (summarized where used).
+Facts this design rests on: `docs/superpowers/specs/2026-12-09-temis-local-recon.md` (summarized where used).
 
 ## Intent
 
