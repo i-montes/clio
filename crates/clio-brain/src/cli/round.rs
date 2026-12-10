@@ -18,7 +18,7 @@
 //!   message, as outside text.
 //! - **Limits**: no round without the judge on, the vault open and the model's key (one notice
 //!   says why, once); a judge flag or a judge that does not answer ends it at once; its own caps
-//!   (`round.*`) and the day's budget. It never answers a box, and no window covers it.
+//!   (`round.*`) and any cap the person set on the day. It never answers a box, and no window covers it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -348,7 +348,7 @@ fn request(d: &Dirs, st: &St, now: i64) -> String {
 
 // ---- running one -----------------------------------------------------------------------------
 
-/// A round's caps: `round.*`, with the task's anti-loop and retries; the day's budget is shared.
+/// A round's caps: `round.*`, with the task's anti-loop and retries; the day is shared (it holds only under a cap the person set).
 pub fn budget(cfg: &Config) -> Budget {
     let mut b = super::chat::local::task_budget(&cfg.limits);
     b.max_steps = cfg.round.max_steps;

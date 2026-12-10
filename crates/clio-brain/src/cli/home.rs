@@ -94,8 +94,8 @@ impl Dirs {
         v
     }
 
-    /// The day's budget host mode keeps between sessions, which subagents and agent services
-    /// spend from too.
+    /// The day host mode keeps between sessions (always counted; it stops anything only under a
+    /// `limits.day_*` cap the person set), which subagents and agent services spend from too.
     pub fn day_file(&self) -> PathBuf {
         self.data.join("host/day.json")
     }

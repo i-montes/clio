@@ -319,7 +319,8 @@ fn limit_lines(t: Theme, s: &Snapshot) -> Vec<Line<'static>> {
 }
 
 /// What the day has counted, against its caps (0 is no cap):
-/// `today: $1.25 · 37 steps · no limit`, or `today: $1.25 of $3.00 · 37 of 100 steps`.
+/// `today (host mode): $1.25 · 37 steps · no limit`, or
+/// `today (host mode): $1.25 of $3.00 · 37 of 100 steps`.
 pub fn day_line(day: (u64, u64), caps: (u64, u64)) -> String {
     let some = |n: u64| (n > 0).then_some(n);
     let of =
@@ -330,7 +331,7 @@ pub fn day_line(day: (u64, u64), caps: (u64, u64)) -> String {
         None => format!("{} steps", day.1),
     };
     let tail = if caps == (0, 0) { " · no limit" } else { "" };
-    format!("today: {money} · {steps}{tail}")
+    format!("today (host mode): {money} · {steps}{tail}")
 }
 
 pub fn usage_lines(

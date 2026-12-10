@@ -665,8 +665,8 @@ pub(crate) fn task_budget(limits: &Limits) -> Budget {
     b
 }
 
-/// Host mode: no cap of steps or time per prompt (the day's budget holds instead); the cost per
-/// prompt and the anti-loop stay.
+/// Host mode: no cap of steps or time per prompt: only the anti-loop and a cap of money the person
+/// set (`limits.*`) hold.
 fn host_budget(mut b: Budget) -> Budget {
     b.max_steps = u32::MAX;
     b.max_ms = i64::MAX;

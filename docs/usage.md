@@ -143,7 +143,7 @@ With 100 columns or more the timeline is on the left, with the context (by layer
  U see the usage · ? help            ↑12.4k ↓3.1k $0 8/40st 21s/10m ctx 31% ext
 ```
 
-**Usage** (`U`): a compact table per step (model call): input and output tokens, cost, model time and the running totals; below, the total against the run's step, time and cost limits (a limit of 0 reads `no limit`, as the cost's does by default), and a line with what the day has counted (`today: $1.25 · 37 steps · no limit`).
+**Usage** (`U`): a compact table per step (model call): input and output tokens, cost, model time and the running totals; below, the total against the run's step, time and cost limits (a limit of 0 reads `no limit`, as the cost's does by default), and a line with what the day has counted (`today (host mode): $1.25 · 37 steps · no limit`).
 
 ```
  clio · usage                                                         beam-free
@@ -682,7 +682,7 @@ When it opens, `clio` is the chat alone, no lists beside it, **reopened where yo
 
 **The chat** shows the agent's text as it arrives, quiet lines for compaction and retries, notes when Pi's jail refuses a connection or the filter strikes values out of what Pi read, a note when the judge withheld outside text from the model (how many bytes, from which tool and source, and the file to read it with `less`), a note once per session when the judge is on but did not answer, a note when a turn ends with background commands still running, and a marker when the session read outside content (in the help, `F1`, which also sums up the session: tokens, cost, steps, time and context). `Enter` sends; with the agent working, `Enter` steers it and `Esc` stops the turn. `Ctrl-D` shows Pi's events below as they arrive. To reach the other screens: `Ctrl-S` opens the sessions and there `m` goes to the memory and `D` to the doctor.
 
-**Spending is counted and stops nothing by default** (S-47): `limits.max_cost_micro_usd`, `limits.day_cost_micro_usd` and `limits.day_steps` are 0 in the factory, and 0 is no cap. `/usage` shows what the day has counted (`today: $1.25 · 37 steps · no limit`, or `today: $1.25 of $3.00 · 37 of 100 steps` when you set a cap), read when it opens. A cap you set in `config.json` (`limits.*`, in micro-USD for money) is hard: it stops the turn as below. `clio update` turns the old factory values stored in your `config.json` (100,000, 3,000,000 and 1,000) to 0, once, and says `spending caps are off now`; a value you chose is left as it is. The round's, the reviewer's, the subagents' and the agent services' own caps do not change.
+**Spending is counted and stops nothing by default** (S-47): `limits.max_cost_micro_usd`, `limits.day_cost_micro_usd` and `limits.day_steps` are 0 in the factory, and 0 is no cap. `/usage` shows what the day has counted (`today (host mode): $1.25 · 37 steps · no limit`, or `today (host mode): $1.25 of $3.00 · 37 of 100 steps` when you set a cap), read when it opens; only host mode keeps the day, so a copy-mode chat adds nothing to it. A cap you set in `config.json` (`limits.*`, in micro-USD for money) is hard: it stops the turn as below. `clio update` turns the old factory values stored in your `config.json` (100,000, 3,000,000 and 1,000) to 0, once, and says `spending caps are off now`; a value you chose is left as it is. The round's, the reviewer's, the subagents' and the agent services' own caps do not change.
 
 **When a cap stops a turn** (S-47), the chat says `the task was stopped:` and which cap, with what you can say:
 

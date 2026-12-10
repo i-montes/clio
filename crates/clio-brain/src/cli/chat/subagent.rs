@@ -890,6 +890,21 @@ mod tests {
         assert_eq!(parent.lock().unwrap().spent(now()), 0);
     }
 
+    // S-47: in copy mode with the factory limits (0: no day cap) a child's steps and spend are
+    // counted in the kept day and stop nothing.
+    #[test]
+    fn a_copy_mode_child_runs_under_the_factory_day() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("host/day.json");
+        let cfg = Config::default_with(vec![]);
+        let parent = Arc::new(Mutex::new(DayBudget::new(u64::MAX)));
+        let day = children_day(false, &parent, &file, &cfg);
+        let mut g = RunGuard::new(Arc::new(SystemClock), "a", budget(&cfg), day);
+        assert_eq!(g.observe(&step(1)), None);
+        assert_eq!(g.observe(&step(2)), None);
+        assert_eq!(g.observe(&spend(0.1)), None);
+    }
+
     #[test]
     fn the_hour_counts_the_children_in_the_run_folder() {
         let d = tempfile::tempdir().unwrap();

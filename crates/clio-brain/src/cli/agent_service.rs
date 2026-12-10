@@ -2,12 +2,13 @@
 //! unattended session of its own, as a round's (`round.rs`): its run folder (`meta.instruction`
 //! `instruction_of`) with Pi inside, never in the sessions drawer; the prompt
 //! `clio-agent-service@1`; a writer's tool host held to the service's scope (`--child write
-//! --scope <run>/scope.json`); the manifest's caps and the day's budget. Its only message is built
-//! here, as data the judge must clear first (`request`). What it leaves (its report, the files it
-//! changed, what its scope refused) makes the run's record, and `outcome` says what it ended as.
+//! --scope <run>/scope.json`); the manifest's caps and the day's (counted, and a cap only if the
+//! person set one). Its only message is built here, as data the judge must clear first
+//! (`request`). What it leaves (its report, the files it changed, what its scope refused) makes
+//! the run's record, and `outcome` says what it ended as.
 //!
 //! - **Not ready** (the judge off, the vault locked or without the model's key, the day's budget
-//!   spent): a `waiting` run, and no session.
+//!   spent under a cap the person set): a `waiting` run, and no session.
 //! - **A judge flag or a judge that does not answer** ends it at once (`round::ender`), and the
 //!   run failed.
 
@@ -43,20 +44,25 @@ pub fn instruction_of(name: &str) -> String {
 }
 
 /// What a run needs before it may start: the judge on, the vault open with the model's key, and
-/// the day's budget not spent. Why not.
+/// the day's budget not spent (it can be only under a cap the person set). Why not.
 pub(crate) fn ready(d: &Dirs) -> Result<(), String> {
     let cfg = Config::load(d)?;
     if !cfg.jev.enabled {
         return Err("the judge is off (jev.enabled): an agent service reads outside content with nobody watching, so it runs only with the judge on".into());
     }
     round::key_ready(d, &cfg)?;
-    // The day host mode keeps (`LocalSource::open`), which the run spends from.
+    day_open(&cfg.limits, &d.day_file(), now_ms())
+}
+
+/// The day host mode keeps (`LocalSource::open`), which the run spends from: why it is spent, if it
+/// is. A cap of 0 (the factory's) is no cap, so it is never spent.
+pub(crate) fn day_open(l: &super::home::Limits, file: &Path, now: i64) -> Result<(), String> {
     let mut day = DayBudget::kept(
-        &d.day_file(),
-        super::home::cap(cfg.limits.day_cost_micro_usd),
-        super::home::cap(cfg.limits.day_steps),
+        file,
+        super::home::cap(l.day_cost_micro_usd),
+        super::home::cap(l.day_steps),
     );
-    if day.spent(now_ms()) >= day.max_cost_micro {
+    if day.spent(now) >= day.max_cost_micro {
         return Err(format!("{} is spent", Stop::DayCost.name()));
     }
     if day.steps() >= day.max_steps {
@@ -66,7 +72,7 @@ pub(crate) fn ready(d: &Dirs) -> Result<(), String> {
 }
 
 /// A run's caps: the manifest's `limits`, with the task's anti-loop and retries, as
-/// `round::budget` sets a round's; the day's budget is shared.
+/// `round::budget` sets a round's; the day is shared (it holds only under a cap the person set).
 pub(crate) fn budget(cfg: &Config, l: &AgentLimits) -> Budget {
     let mut b = super::chat::local::task_budget(&cfg.limits);
     b.max_steps = l.steps;
@@ -971,6 +977,32 @@ pub(crate) mod tests {
             what: "/home/ana/x".into(),
             why: why.into(),
         }
+    }
+
+    // S-47: the factory's day (0: no cap) is never spent for an agent service's run, however much
+    // the day file counts; a cap the person set that the day reached refuses it, in fixed words.
+    #[test]
+    fn a_run_waits_for_a_spent_day_only_under_a_cap() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("host/day.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let now = 10 * 86_400_000 + 5;
+        // Today's file, far past any cap the person might set.
+        std::fs::write(
+            &file,
+            r#"{"max_cost_micro":0,"max_steps":0,"day":10,"spent_micro":9000000,"steps":5000}"#,
+        )
+        .unwrap();
+        let mut l = Config::default_with(vec![]).limits;
+        assert_eq!((l.day_cost_micro_usd, l.day_steps), (0, 0));
+        assert_eq!(day_open(&l, &file, now), Ok(()));
+        l.day_cost_micro_usd = 3_000_000;
+        assert!(day_open(&l, &file, now).unwrap_err().contains("is spent"));
+        l.day_cost_micro_usd = 0;
+        l.day_steps = 1000;
+        assert!(day_open(&l, &file, now).unwrap_err().contains("is spent"));
+        l.day_steps = 9000;
+        assert_eq!(day_open(&l, &file, now), Ok(()));
     }
 
     // What a run ended as: a limit, a flag or the web-call cap fail it; a refusal or a report that

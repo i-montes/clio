@@ -1212,7 +1212,7 @@ fn usage_reads_the_day_when_it_opens() {
     cfg.limits.day_cost_micro_usd = 3_000_000;
     std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
     let line = super::day_usage(&d);
-    assert_eq!(line, "today: $1.25 of $3.00 · 37 steps");
+    assert_eq!(line, "today (host mode): $1.25 of $3.00 · 37 steps");
     let (a, _) = feed(a, vec![Input::Bg(Bg::DayUsage(Some(line.clone())))]);
     assert_eq!(a.modal.as_ref().unwrap().lines.last().unwrap(), &line);
 }

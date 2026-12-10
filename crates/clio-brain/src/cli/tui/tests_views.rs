@@ -548,11 +548,17 @@ fn usage_shows_the_day_and_says_when_there_is_no_cap() {
     h.day_caps = (0, 0);
     let (a, _) = feed(a, vec![ch('U')]);
     let t = screen_text(&a, 100, 30);
-    assert!(t.contains("today: $1.25 · 37 steps · no limit"), "{t}");
+    assert!(
+        t.contains("today (host mode): $1.25 · 37 steps · no limit"),
+        "{t}"
+    );
     let mut a = a;
     a.home.header.as_mut().unwrap().day_caps = (3_000_000, 100);
     let t = screen_text(&a, 100, 30);
-    assert!(t.contains("today: $1.25 of $3.00 · 37 of 100 steps"), "{t}");
+    assert!(
+        t.contains("today (host mode): $1.25 of $3.00 · 37 of 100 steps"),
+        "{t}"
+    );
 }
 
 #[test]
