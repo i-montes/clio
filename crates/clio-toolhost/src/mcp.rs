@@ -1594,12 +1594,15 @@ pub(crate) struct Entry {
 /// calls the server, so a slow server keeps no other waiting.
 type Slot = Arc<Mutex<Option<Entry>>>;
 
+/// When a session proposed a server, and the family profile it was for, if any.
+type Proposed = (Instant, Option<String>);
+
 /// The servers a session started, each once, until it closes, they sit idle, or what they were
 /// started as changes; and when each session proposed a server (the brake on `mcp_propose`).
 #[derive(Default)]
 pub(crate) struct Pool {
     servers: Arc<Mutex<HashMap<String, Slot>>>,
-    proposals: Mutex<HashMap<String, Vec<Instant>>>,
+    proposals: Mutex<HashMap<String, Vec<Proposed>>>,
 }
 
 /// What `name` would start as now: its record's version, what it is (a server removed and added
@@ -1689,15 +1692,19 @@ impl Pool {
         }
     }
 
-    /// A proposal of `session` now, if it is under `PROPOSALS_PER_HOUR` in the last hour.
-    fn may_propose(&self, session: &str) -> bool {
+    /// A proposal of `session` now, if it is under `PROPOSALS_PER_HOUR` in the last hour; one of
+    /// a family's profile (`profile`) already counted this hour is not counted again.
+    fn may_propose(&self, session: &str, profile: Option<String>) -> bool {
         let mut all = lock(&self.proposals);
         let times = all.entry(session.to_owned()).or_default();
-        times.retain(|t| t.elapsed() < Duration::from_secs(3600));
+        times.retain(|(t, _)| t.elapsed() < Duration::from_secs(3600));
+        if profile.is_some() && times.iter().any(|(_, p)| *p == profile) {
+            return true;
+        }
         if times.len() >= PROPOSALS_PER_HOUR {
             return false;
         }
-        times.push(Instant::now());
+        times.push((Instant::now(), profile));
         true
     }
 }
@@ -1919,7 +1926,10 @@ impl ToolHost {
         }
         // The brake, counted before npm runs.
         let brake = || {
-            if self.mcp_pool.may_propose(&req.session) {
+            let profile = m.remote.as_ref().and_then(|r| r.family.as_ref());
+            let profile =
+                profile.map(|f| format!("{}/{}", f.name, f.profile.as_deref().unwrap_or("")));
+            if self.mcp_pool.may_propose(&req.session, profile) {
                 Ok(())
             } else {
                 Err(format!(

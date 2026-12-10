@@ -3635,3 +3635,40 @@ fn a_google_server_takes_a_profile_an_account_and_the_client_file() {
         assert!(!r.ok && r.content.contains(why), "{why}: {r:?}");
     }
 }
+
+// The brake counts a family's profile once: one Google account is one proposal however many of
+// its servers are proposed, and each other profile is one more.
+#[test]
+fn a_family_profile_counts_once_against_the_brake() {
+    let e = proposals_env();
+    *e.port.moved.lock().unwrap() = Some(vendor_look(&[
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    ]));
+    let google = |entry: &str, profile: &str| {
+        call(
+            &e,
+            "s",
+            "c",
+            "mcp_propose",
+            json!({"catalog": entry, "reason": "r", "profile": profile}),
+        )
+    };
+    let entries: Vec<String> = clio_toolhost::catalog::family("google")
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(entries.len(), 7);
+    for profile in ["trabajo", "personal"] {
+        for entry in &entries {
+            let r = google(entry, profile);
+            assert!(r.ok, "{entry}-{profile}: {r:?}");
+        }
+    }
+    for i in 3..=mcp::PROPOSALS_PER_HOUR {
+        let r = google("gmail", &format!("p{i}"));
+        assert!(r.ok, "p{i}: {r:?}");
+    }
+    let r = google("gmail", "one-more");
+    assert!(!r.ok && r.content.contains("proposals an hour"), "{r:?}");
+}
