@@ -2145,3 +2145,100 @@ fn a_secret_asked_line_by_line_says_how_to_leave_it() {
     assert_eq!(M::AskEmptyLater.get(Lang::Es), "Enter vacío: después");
     assert_eq!(M::AskEmptyLater.get(Lang::En), "Empty Enter: later");
 }
+
+// ---- the old factory spending caps, turned off once ---------------------------------------------
+
+fn caps_setup(config: &str) -> (tempfile::TempDir, Dirs) {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    write(&d.config_file(), config.as_bytes());
+    std::fs::create_dir_all(&d.data).unwrap();
+    (t, d)
+}
+
+fn config_of(d: &Dirs) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(d.config_file()).unwrap()).unwrap()
+}
+
+#[test]
+fn caps_off_moves_only_the_old_factory_values() {
+    let (_t, d) =
+        caps_setup(r#"{"limits":{"max_steps":40,"max_seconds":600,"max_cost_micro_usd":100000}}"#);
+    assert_eq!(
+        super::steps::caps_off(&d).unwrap(),
+        Some(super::steps::CAPS_OFF_LINE)
+    );
+    assert_eq!(
+        config_of(&d)["limits"],
+        serde_json::json!({"max_steps":40,"max_seconds":600,"max_cost_micro_usd":0})
+    );
+    assert_eq!(super::questions::load(&d)["limits.caps"].answer, "off");
+}
+
+#[test]
+fn caps_off_leaves_a_value_the_person_chose() {
+    let (_t, d) = caps_setup(
+        r#"{"limits":{"max_cost_micro_usd":250000,"day_cost_micro_usd":3000000,"day_steps":1000}}"#,
+    );
+    assert!(super::steps::caps_off(&d).unwrap().is_some());
+    let l = &config_of(&d)["limits"];
+    assert_eq!(l["max_cost_micro_usd"], 250_000);
+    assert_eq!(l["day_cost_micro_usd"], 0);
+    assert_eq!(l["day_steps"], 0);
+}
+
+#[test]
+fn caps_off_runs_once() {
+    let (_t, d) = caps_setup(r#"{"limits":{"max_cost_micro_usd":100000}}"#);
+    assert!(super::steps::caps_off(&d).unwrap().is_some());
+    // The person puts the old value back on purpose: it stays.
+    write(
+        &d.config_file(),
+        br#"{"limits":{"max_cost_micro_usd":100000}}"#,
+    );
+    assert_eq!(super::steps::caps_off(&d).unwrap(), None);
+    assert_eq!(config_of(&d)["limits"]["max_cost_micro_usd"], 100_000);
+}
+
+#[test]
+fn caps_off_writes_nothing_without_limits() {
+    for body in [&br#"{"model":{"model":"m"}}"#[..], b"{not json"] {
+        let (_t, d) = caps_setup("");
+        write(&d.config_file(), body);
+        assert_eq!(super::steps::caps_off(&d).unwrap(), None);
+        assert_eq!(std::fs::read(d.config_file()).unwrap(), body);
+        assert!(!d.data.join("answers.json").exists());
+    }
+}
+
+#[test]
+fn caps_off_keeps_the_other_keys() {
+    let (_t, d) = caps_setup(
+        r#"{"jev":{"a":1},"model":{"model":"m"},"workspace":"/w","limits":{"day_steps":1000}}"#,
+    );
+    let before = config_of(&d);
+    assert!(super::steps::caps_off(&d).unwrap().is_some());
+    let mut after = config_of(&d);
+    assert_eq!(after["limits"]["day_steps"], 0);
+    after["limits"] = before["limits"].clone();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn an_update_turns_the_caps_off_before_the_doctor_and_says_so() {
+    let (t, d) = caps_setup(r#"{"limits":{"day_cost_micro_usd":3000000}}"#);
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.all(&[Step::Doctor]);
+        assert!(r.changes.contains(&super::steps::CAPS_OFF_LINE.to_owned()));
+    }
+    assert_eq!(config_of(&d)["limits"]["day_cost_micro_usd"], 0);
+}
+
+#[test]
+fn caps_off_says_nothing_when_no_old_value_is_there() {
+    let (_t, d) = caps_setup(r#"{"limits":{"max_steps":40,"max_cost_micro_usd":0}}"#);
+    assert_eq!(super::steps::caps_off(&d).unwrap(), None);
+    assert!(!d.data.join("answers.json").exists());
+}

@@ -16,6 +16,50 @@ use crate::cli::home::{Config, Dirs};
 use crate::cli::tui::sanitize;
 use crate::cli::{Res, mkdir_private, vault};
 
+/// What `clio update` says when it turns the old factory caps off.
+pub const CAPS_OFF_LINE: &str = "spending caps are off now: what is spent is counted (/usage); set limits.* in config.json to bring one back";
+
+/// The old factory spending caps, by their `limits` key; any other value is the person's.
+const OLD_CAPS: [(&str, u64); 3] = [
+    ("max_cost_micro_usd", 100_000),
+    ("day_cost_micro_usd", 3_000_000),
+    ("day_steps", 1000),
+];
+
+/// Turns the old factory caps stored in `config.json` to 0 (no cap), once: `limits.caps` in the
+/// answers says it was done. Nothing old, no `limits` (or a file that is not JSON) is left as it is.
+pub(crate) fn caps_off(dirs: &Dirs) -> Res<Option<&'static str>> {
+    if questions::load(dirs).contains_key("limits.caps") {
+        return Ok(None);
+    }
+    let Ok(text) = std::fs::read_to_string(dirs.config_file()) else {
+        return Ok(None);
+    };
+    let Some(limits) = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("limits")?.as_object().cloned())
+    else {
+        return Ok(None);
+    };
+    let old = |m: &serde_json::Map<String, serde_json::Value>, k: &str, v: u64| {
+        m.get(k).and_then(serde_json::Value::as_u64) == Some(v)
+    };
+    let moved = OLD_CAPS.iter().any(|&(k, v)| old(&limits, k, v));
+    if moved {
+        crate::cli::connect::edit_section(dirs, "limits", false, |m| {
+            for &(k, v) in &OLD_CAPS {
+                if old(m, k, v) {
+                    m.insert(k.into(), 0.into());
+                }
+            }
+        })?;
+        // Noted only when something moved: a new install, with nothing old, leaves the answers as
+        // they are.
+        questions::note(dirs, vec![("limits.caps", questions::Record::new("off"))]);
+    }
+    Ok(moved.then_some(CAPS_OFF_LINE))
+}
+
 /// The catalog servers the setup's checklist ticks when they are not installed (the owner,
 /// 2026-11-22: web search comes ticked; the others stay the person's to tick).
 const TICKED: &[&str] = &["tavily"];
@@ -314,7 +358,12 @@ impl Run<'_> {
                 .map_err(Fail::Other),
             Step::Mcp => Ok(self.mcp(i)),
             Step::Bridge => Ok(self.bridge()),
-            Step::Doctor => Ok(self.doctor()),
+            Step::Doctor => {
+                if let Some(line) = caps_off(&self.dirs).map_err(Fail::Other)? {
+                    self.changes.push(line.into());
+                }
+                Ok(self.doctor())
+            }
             Step::StopVault => {
                 // Without a runtime folder no vault of this home can be running.
                 if self.dirs.runtime.is_some() {
