@@ -117,7 +117,7 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
     };
     let auto = app.chat.approvals.auto_turns + u8::from(note == MANAGE_TURN);
     app.chat.items.push(Item::Note(note.into()));
-    app.chat.scroll = 0;
+    app.chat.scroll.set(0);
     app.chat.start_turn(app.now_ms);
     app.chat.approvals.auto_turns = auto;
     vec![Cmd::ChatSend {

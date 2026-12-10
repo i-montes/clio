@@ -115,10 +115,11 @@ class SseTransport {
  * and redirects (307) the address to it; `bigList` adds a tool whose description is 2 MiB.
  * `hits` counts the requests it got. `refuse.all = true` answers every request after it 401 (the
  * key, or every token, expired); `shape.readOnly = true` makes every tool say it only reads.
- * `streamRefused` answers every GET (a stream beside the calls) 401, and `dropCalls` drops a
+ * `listOpen` (with `oauth`) answers everything but a `tools/call` with no token, as Google's
+ * Gmail server does. `streamRefused` answers every GET (a stream beside the calls) 401, and `dropCalls` drops a
  * `tools/call`'s connection without answering; `gets` counts the GETs.
  */
-export async function startMcp({ era, gate = 'open', as, moved = false, bigList = false, streamRefused = false, dropCalls = false }) {
+export async function startMcp({ era, gate = 'open', as, moved = false, bigList = false, streamRefused = false, dropCalls = false, listOpen = false }) {
   const refuse = { all: false };
   const shape = { readOnly: false };
   const factory = () => tools({ bigList, refuse, shape });
@@ -131,6 +132,7 @@ export async function startMcp({ era, gate = 'open', as, moved = false, bigList 
   const allowed = (req, url) => {
     if (refuse.all) return false;
     if (gate === 'open') return true;
+    if (listOpen && !String(req.clioBody ?? '').includes('"tools/call"')) return true;
     const bearer = (req.headers.authorization ?? '').replace(/^Bearer /, '');
     if (gate === 'key') return [bearer, req.headers['x-api-key'], url.searchParams.get('key')].includes(KEY);
     return as.tokens.has(bearer);
@@ -144,6 +146,7 @@ export async function startMcp({ era, gate = 'open', as, moved = false, bigList 
       req.clioBody = await body(req);
       if (req.clioBody.includes('"tools/call"')) return req.socket.destroy();
     }
+    if (listOpen && req.method === 'POST') req.clioBody ??= await body(req);
     if (moved && url.pathname === path) {
       res.writeHead(307, { location: `${path}/${url.search}` }).end();
       return;

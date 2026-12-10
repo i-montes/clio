@@ -901,6 +901,51 @@ fn a_second_undo_says_there_is_nothing_left() {
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "the person's");
 }
 
+// The chat's rewind: only what changed from a time on comes back, the file as it was then; the
+// earlier changes stay for a later undo.
+#[test]
+fn undo_since_takes_back_only_what_changed_from_then_on() {
+    let e = env();
+    let (a, b) = (e.r.join("outside/a.txt"), e.r.join("outside/b.txt"));
+    std::fs::write(&a, "a0").unwrap();
+    let write = |f: &std::path::Path, content: &str| {
+        assert!(
+            call(
+                &e,
+                "s",
+                "fs_write",
+                json!({"path": p(f), "content": content})
+            )
+            .ok
+        );
+    };
+    write(&a, "a1");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let then = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    write(&a, "a2");
+    write(&b, "b1");
+    assert_eq!(host::files_since(&e.run, &[then, i64::MIN]), [2, 2]);
+    let said = host::undo_since(&e.run, then).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a1", "{said:?}");
+    assert!(!b.exists(), "{said:?}");
+    assert_eq!(host::files_since(&e.run, &[then]), [0]);
+    // Nothing more from then on; the whole undo takes back the rest.
+    assert!(host::undo_since(&e.run, then).unwrap().is_empty());
+    host::undo(&e.run).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a0");
+    // A change after the partial undo is recorded and undone as any other.
+    write(&a, "a3");
+    host::undo(&e.run).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a0");
+}
+
 // Undo writes the old content into the file in place and sets its mode only when it changed: on
 // a file of another owner (group-writable) a `chmod` fails, and `fs::copy` did it after emptying
 // the file. Without root no file of another owner can be made here, so the warning path is not

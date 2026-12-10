@@ -458,6 +458,93 @@ fn clio_reopens_the_last_session_with_its_history() {
     w.assert_key_nowhere();
 }
 
+// Esc twice goes back to before the person's last message, in the same session: the model's next
+// request no longer carries it, and the history shown, reopened too, is the branch it is on.
+#[test]
+fn esc_twice_takes_the_conversation_back_to_before_a_message() {
+    if can_run("rewind", true).is_none() {
+        return;
+    }
+    let w = World::new_with(
+        r#"[{"text":"first answer","usage":[100,5]},{"text":"second answer","usage":[200,7]},{"text":"third answer","usage":[150,6]}]"#,
+        &["--log-body"],
+    );
+    let v = w.pty("rewind");
+    ok(
+        &v,
+        &[
+            "opened",
+            "first",
+            "second",
+            "hint",
+            "listed",
+            "went_back",
+            "first_kept",
+            "text_in_composer",
+            "third",
+            "reopened",
+            "branch_history",
+        ],
+    );
+    assert_eq!(
+        (v["code1"].as_i64(), v["code2"].as_i64()),
+        (Some(0), Some(0)),
+        "{v:#}"
+    );
+    assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
+    let body = body_with(&w._provider, "otra pregunta");
+    let sent = body.to_string();
+    assert!(sent.contains("primera pregunta"), "{sent}");
+    assert!(!sent.contains("segunda pregunta"), "{sent}");
+    assert!(!sent.contains("second answer"), "{sent}");
+    // Still ONE session: it went back in place.
+    let list =
+        clio_brain::pi::sessions::list_sessions(&w.home().join(".local/share/clio/pi/sessions"));
+    assert_eq!(list.sessions.len(), 1);
+}
+
+// Host mode: going back to before a message can give back what the session wrote after it, as
+// it was then; what it wrote before stays.
+#[test]
+fn going_back_with_the_files_restores_what_changed_after_the_message() {
+    if can_run("rewind_files", true).is_none() {
+        return;
+    }
+    let write = |content: &str| json!({"tool_calls":[{"name":"write","arguments":{"reason":"probar","path":"nota.txt","content":content}}]});
+    let w = World::new(
+        &json!([
+            write("uno\n"),
+            {"text":"first answer","usage":[100,5]},
+            write("dos\n"),
+            {"text":"second answer","usage":[200,7]}
+        ])
+        .to_string(),
+    );
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let nota = w.home().join("nota.txt");
+    std::fs::write(&nota, "original\n").unwrap();
+    let v = w.pty_with("rewind_files", json!({}), &[("CLIO_JAIL", "off")], &decoy());
+    ok(
+        &v,
+        &[
+            "opened",
+            "first",
+            "second",
+            "counted",
+            "asked",
+            "went_back",
+            "restored_said",
+        ],
+    );
+    assert_eq!(v["code"], json!(0), "{v:#}");
+    assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
+    assert_eq!(std::fs::read_to_string(&nota).unwrap(), "uno\n");
+}
+
 // The same, opened from the drawer (Ctrl-S, its row, Enter) by a `clio --new`.
 #[test]
 fn the_selector_lists_a_session_and_reopens_it_with_its_history() {

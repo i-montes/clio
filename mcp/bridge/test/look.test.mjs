@@ -70,6 +70,30 @@ test('look: a server behind OAuth names its authorization server and its hosts',
   assert.equal(typeof a.oauth.discovery, 'object');
 });
 
+// Google's Gmail server lists its tools to anyone and answers 401 only to a call: its protected-
+// resource metadata is what says it signs in.
+test('look: a server that lists openly but signs in for calls is `oauth`', T, async (t) => {
+  const as = await startAs();
+  t.after(as.close);
+  const a = await look(t, { era: 'modern', gate: 'oauth', as, listOpen: true });
+  assert.equal(a.auth, 'oauth');
+  assert.equal(a.tools, null);
+  assert.equal(a.oauth.issuer, as.issuer);
+  assert.deepEqual(a.oauth.hosts, ['127.0.0.1']);
+});
+
+test('look: one that lists openly, with its authorization server on another host, names that host', T, async (t) => {
+  const as = await startAs({ host: 'localhost' });
+  t.after(as.close);
+  const s = await startMcp({ era: 'modern', gate: 'oauth', as, listOpen: true });
+  t.after(s.close);
+  const r = await runBridge('look', { url: s.url });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.answer.auth, 'oauth');
+  assert.equal(r.answer.issuer_host, 'localhost');
+  assert.deepEqual(as.hits, []);
+});
+
 // Ruling F: a start's hosts are fixed before it starts, so an authorization server on another
 // host is only named in a first pass, and read in a second one that may reach it.
 async function elsewhere(t) {

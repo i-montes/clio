@@ -193,6 +193,14 @@ pub enum Cmd {
     /// `/mouse on|off`: the terminal at once, `ui.mouse` in `config.json`.
     SetMouse(bool),
     SessionName(String),
+    /// `/rewind`: back to before the person's message with this entry id, in the same session
+    /// (`chat`), and what the session changed in files from then on given back (`files`).
+    Rewind {
+        session: String,
+        entry: String,
+        chat: bool,
+        files: bool,
+    },
     /// Pi's compaction, with the person's instructions (may be empty).
     Compact(String),
     /// `/compact N`: the context cap, in tokens, saved in `config.json`.
@@ -279,6 +287,14 @@ pub enum Cmd {
 /// began and never finished; and how many of other sessions wait.
 pub type Waiting = (Vec<(String, super::commands::Pick)>, Vec<String>, usize);
 
+/// A rewind: when the conversation went back, what the message said (back in the composer) and
+/// the history as the file has it now; what was done to the files, one line each; Pi's totals.
+pub type Rewound = (
+    Option<(String, Result<clio_brain::pi::sessions::History, String>)>,
+    Vec<String>,
+    Option<Refresh>,
+);
+
 /// What a worker thread reports back.
 pub enum Bg {
     /// The clipboard's image (Ctrl-V), or why there is none.
@@ -343,6 +359,7 @@ pub enum Bg {
     Choices(Run, Result<(Vec<Choice>, Option<String>), String>),
     /// The session's new title.
     Named(Result<String, String>),
+    Rewound(Result<Rewound, String>),
     /// What a compaction did, about how many tokens it left, and Pi's totals after it.
     Compacted(Result<String, String>, Option<u64>, Option<Refresh>),
     /// The context cap `/compact N` saved.
@@ -1579,6 +1596,39 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     m.pick = None;
                     app.flash = Some(e);
                 }
+            }
+            vec![]
+        }
+        Bg::Rewound(r) => {
+            let c = &mut app.chat;
+            match r {
+                Ok((back, said, refresh)) => {
+                    if let Some((text, page)) = back {
+                        c.items.clear();
+                        c.rendered.take();
+                        c.scroll.set(0);
+                        c.earlier = None;
+                        match page {
+                            Ok(h) => c.add_page(&h.entries, h.more.then_some(h.first)),
+                            Err(e) => c.items.push(super::chat::Item::Note(format!(
+                                "the session file could not be read ({e})"
+                            ))),
+                        }
+                        c.set_input(text);
+                        app.flash = Some(
+                            "back to before that message: edit it and press Enter, or clear it"
+                                .into(),
+                        );
+                    }
+                    if let Some(r) = refresh {
+                        c.refresh(&r);
+                    }
+                    if !said.is_empty() {
+                        c.items.push(super::chat::Item::Note(undo_note(&said)));
+                        app.modal = Some(Modal::text("Undo", said));
+                    }
+                }
+                Err(e) => app.notice = Some(format!("could not go back: {e}")),
             }
             vec![]
         }

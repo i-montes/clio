@@ -190,6 +190,12 @@ async function look({ url, issuer_host: issuerHost }) {
       await client.connect(new T(new URL(url), { fetch: seen.fetch }));
       const { tools } = await client.listTools();
       const list = tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+      // A server may list its tools to anyone and sign in only for calls (Google's Gmail): its
+      // protected-resource metadata, when it names an authorization server, is what says so.
+      const rm = await discoverOAuthProtectedResourceMetadata(url).catch((e) => {
+        if (e instanceof TypeError) throw e;
+      });
+      if (rm?.authorization_servers?.length) return { transport, protocol: null, ...(await discover(url, null, issuerHost, rm)) };
       return { transport, protocol: client.getNegotiatedProtocolVersion(), auth: 'none', tools: list, oauth: null };
     } catch (e) {
       // shortcut: with no credential the revision cannot be negotiated, so `protocol` is null.
@@ -204,13 +210,16 @@ async function look({ url, issuer_host: issuerHost }) {
 
 // The SDK's discoverOAuthServerInfo, with the authorization server's host checked before it is
 // reached: this start's hosts were fixed before it started.
-async function discover(url, challenge, issuerHost) {
-  const { resourceMetadataUrl } = extractWWWAuthenticateParams(challenge);
-  let resourceMetadata;
-  try {
-    resourceMetadata = await discoverOAuthProtectedResourceMetadata(url, { resourceMetadataUrl });
-  } catch (e) {
-    if (e instanceof TypeError) throw e;
+// `known`: the resource metadata already read, with no challenge (a server that lists openly).
+async function discover(url, challenge, issuerHost, known) {
+  const { resourceMetadataUrl } = challenge ? extractWWWAuthenticateParams(challenge) : {};
+  let resourceMetadata = known;
+  if (!known) {
+    try {
+      resourceMetadata = await discoverOAuthProtectedResourceMetadata(url, { resourceMetadataUrl });
+    } catch (e) {
+      if (e instanceof TypeError) throw e;
+    }
   }
   const authorizationServerUrl = resourceMetadata?.authorization_servers?.[0] ?? String(new URL('/', url));
   const host = new URL(authorizationServerUrl).hostname;

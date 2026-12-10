@@ -257,7 +257,7 @@ pub fn started(app: &mut App, why: Why, started: bool) {
         Why::Checklist => note(n),
         Why::Repeats => note_repeats(n),
     }));
-    c.scroll = 0;
+    c.scroll.set(0);
 }
 
 #[cfg(test)]

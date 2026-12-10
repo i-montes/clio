@@ -68,6 +68,7 @@ const JUDGE = "clio-guard.judge";
 // The calls that read a registered, enabled skill of Clio's (S-68): the host said so (`data.skill`).
 // Their result is Clio's own text, not outside data: neither wrapped nor marked.
 const SKILL_READ = "clio-guard.skill-read";
+const REWIND = "clio-guard.rewind";
 // The only tools whose result can be a skill's file: the exemption never applies to another.
 const SKILL_READ_TOOLS = new Set(["read", "ls"]);
 /** The exact list of tools this extension registers and the only ones allowed to run. */
@@ -1265,6 +1266,20 @@ export default function clioGuard(pi: ExtensionAPI) {
 			},
 		});
 	}
+
+	// The chat's rewind (Esc Esc): the conversation goes back to before one of the person's
+	// messages, in this same session (its id, copy and marks stay). The entry keeps the place when
+	// the session closes before the next message. Only Clio sends it: the person's messages go
+	// with the envelope in front, and a steer never runs a command.
+	pi.registerCommand("clio-rewind", {
+		description: "Clio: go back to before one of the person's messages",
+		handler: async (args, ctx) => {
+			const to = args.trim();
+			const r = await ctx.navigateTree(to);
+			if (r.cancelled) throw new Error("the rewind was cancelled");
+			pi.appendEntry(REWIND, { to, at: Date.now() });
+		},
+	});
 
 	// A project can not decide what Pi loads (S-16): always "no".
 	pi.on("project_trust", () => ({ trusted: "no" as const }));
