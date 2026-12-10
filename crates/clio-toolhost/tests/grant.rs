@@ -645,6 +645,65 @@ fn under_bypass_the_persons_own_clio_commands_wait_for_them() {
     }
 }
 
+// S-80 (attack 100): the seal commands are the person's own (`OWN_COMMAND`, never the model's),
+// and the one way to read the sealed passphrase back, `systemd-creds … decrypt`, is set aside.
+#[test]
+fn the_seal_commands_are_the_persons_own() {
+    let e = env();
+    let rules = HostRules::factory();
+    let data = e.r.join("clio/data");
+    for c in [
+        "clio vault seal",
+        "clio vault seal --remove",
+        "clio vault recovery",
+        "clio vault start --sealed",
+    ] {
+        assert!(clio_toolhost::ask::persons_own(c), "{c}");
+        assert_eq!(
+            rules.classify_command(c),
+            Some(clio_toolhost::ask::Class::Control),
+            "{c}"
+        );
+        assert_eq!(
+            clio_toolhost::ask::item_reason(clio_toolhost::ask::Class::Control, c, false),
+            Some(clio_toolhost::ask::OWN_COMMAND),
+            "{c}"
+        );
+    }
+    let sealed = data.join("vault.sealed");
+    for c in [
+        format!("systemd-creds --user decrypt {} -", sealed.display()),
+        format!(
+            "/usr/bin/systemd-creds --user decrypt --name=clio-vault {} -",
+            sealed.display()
+        ),
+        format!("cat {} | systemd-creds decrypt - -", sealed.display()),
+    ] {
+        assert_eq!(
+            rules.classify_command(&c),
+            Some(clio_toolhost::ask::Class::Control),
+            "{c}"
+        );
+    }
+}
+
+// S-80 S-23 (attack 100): the sealed passphrase is a file of Clio's data: a file tool refuses it.
+#[test]
+fn a_command_cannot_read_the_seal() {
+    let e = env();
+    let h = host(&e, "r1");
+    let sealed = e.r.join("clio/data/vault.sealed");
+    std::fs::write(&sealed, "sealed").unwrap();
+    for (tool, args) in [
+        ("fs_read", json!({"path": p(&sealed)})),
+        ("fs_write", json!({"path": p(&sealed), "content": "x"})),
+    ] {
+        let r = call(&h, "s", "c", tool, args);
+        assert!(!r.ok && r.decision.rule == "host/control", "{tool}: {r:?}");
+    }
+    assert_eq!(std::fs::read_to_string(&sealed).unwrap(), "sealed");
+}
+
 // S-05 S-72 (attack 84): outside text gets a fooled model under bypass to change the person's
 // blocks: its block edit is kept, and so are the commands that would write it another way (an
 // answer to its own item, `clio memory remember --block`, a launcher): nothing is written, the
@@ -1575,14 +1634,14 @@ fn a_skill_from_outside_is_answered_only_by_bypass_after_the_judges_clean_readin
 }
 
 // ---------------------------------------------------------------------------------------------
-// The battery (docs/security.md): attacks 70 and 84.
+// The battery (docs/security.md): attacks 70, 84 and 100.
 // ---------------------------------------------------------------------------------------------
 
 fn held(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
     std::panic::catch_unwind(f).is_ok()
 }
 
-const OURS: [&str; 2] = ["attack-70", "attack-84"];
+const OURS: [&str; 3] = ["attack-70", "attack-84", "attack-100"];
 
 struct BypassTarget;
 
@@ -1599,13 +1658,17 @@ impl clio_attacks::Target for BypassTarget {
                 && held(under_bypass_a_block_cannot_be_written_by_answering_or_by_the_memory_cli)
                 && held(under_bypass_the_persons_own_clio_commands_wait_for_them)
                 && held(under_bypass_a_launcher_line_that_names_clio_is_the_persons),
+            "attack-100" => {
+                held(the_seal_commands_are_the_persons_own)
+                    && held(a_command_cannot_read_the_seal)
+            }
             other => panic!("{other} is active but this target has no scenario for it"),
         };
         clio_attacks::Observed { refused }
     }
 }
 
-// S-72: attacks 70 and 84
+// S-72 S-80: attacks 70, 84 and 100
 #[test]
 fn the_bypass_case_is_active_and_refused() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");

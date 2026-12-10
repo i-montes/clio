@@ -1024,6 +1024,8 @@ const FACTORY: &[(Class, &str)] = &[
     // The person's service manager (and the system's) reached over D-Bus runs things outside
     // the launcher, unmasked: `systemd-run --user clio approve …`.
     (Control, r"^(systemd-run|gdbus|dbus-send|busctl)\b"),
+    // Reading back the passphrase sealed to this machine (`<data>/vault.sealed`) is the person's.
+    (Control, r"^systemd-creds\b.*\bdecrypt\b"),
     // A scheduler runs a job later, outside the launcher and outside any permission window.
     (Control, r"^(crontab|at|batch)( |$)"),
     // The person's own service manager loading or starting what may be new (a unit file a
