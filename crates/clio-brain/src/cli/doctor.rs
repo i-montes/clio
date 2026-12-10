@@ -510,6 +510,20 @@ fn jev_report(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
     }
 }
 
+/// How many setup questions were never answered (Clio's and the pieces'): updates that run
+/// unattended never ask, so this is where the person finds out.
+fn questions_line(o: &mut Report, dirs: &Dirs) {
+    use super::setup::questions::{count_pieces, pending};
+    let n = pending(dirs).len() + count_pieces(dirs);
+    if n > 0 {
+        o.say(
+            Level::Warn,
+            format!("pending questions: {n} (run `clio update` in a terminal)"),
+            Some("clio update".into()),
+        );
+    }
+}
+
 /// A vault made before the cost of the passphrase was raised still opens, but its passphrase is
 /// cheaper to guess for whoever gets the file.
 /// The memory as the person sees it: whether it opens (an old file is upgraded on first open),
@@ -1056,6 +1070,7 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     }
     t.next(&o, Some("the memory"));
     memory_report(&mut o, dirs);
+    questions_line(&mut o, dirs);
     t.next(&o, Some("the vault's values in what Clio wrote"));
     vault_audit(&mut o, dirs);
     t.next(&o, Some("the configuration and the model's key"));
@@ -1259,6 +1274,52 @@ pub fn doctor(dirs: &Dirs, json: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_counts_the_questions_never_answered() {
+        use crate::cli::setup::questions::{Record, note};
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: Some(t.path().join("no-runtime")),
+            home: t.path().to_path_buf(),
+        };
+        let mut o = Report::default();
+        questions_line(&mut o, &dirs); // fresh: "vault" is pending (no vault file)
+        assert!(
+            o.checks.iter().any(|c| c.level == Level::Warn
+                && c.msg.starts_with("pending questions: ")
+                && c.msg.ends_with("(run `clio update` in a terminal)")),
+            "{:?}",
+            o.checks
+        );
+        let seen = clio_toolhost::catalog::catalog()
+            .servers
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        note(
+            &dirs,
+            vec![
+                ("vault", Record::new("later")),
+                (
+                    "mcp",
+                    Record {
+                        seen,
+                        ..Record::new("none")
+                    },
+                ),
+            ],
+        );
+        let mut o = Report::default();
+        questions_line(&mut o, &dirs);
+        assert!(o.checks.is_empty(), "{:?}", o.checks);
+    }
 
     // Host mode's self-test runs in a fresh folder of its own inside Clio's folder: what is
     // elsewhere stays as it was, and nothing of the self-test is left behind.
