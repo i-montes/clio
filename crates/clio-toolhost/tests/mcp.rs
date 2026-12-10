@@ -3582,6 +3582,7 @@ fn the_remote_server_cases_are_active_and_refused() {
 // Google's servers are one family: a proposal may name the person's account as a profile (its own
 // server name, `gmail-trabajo`) and the client file Google's console downloaded, which waits with
 // the proposal for Clio alone to read when it installs; no other entry takes any of them.
+// S-79
 #[test]
 fn a_google_server_takes_a_profile_an_account_and_the_client_file() {
     let e = proposals_env();
