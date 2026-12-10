@@ -321,6 +321,8 @@ impl Found {
 pub struct Plain {
     pub lang: Lang,
     pub rows: Vec<String>,
+    /// Whether a choice, a text or a checklist is asked line by line (at a terminal); `new` says no.
+    pub asks: bool,
     /// The line a terminal shows while a step works, which its end replaces.
     shown: String,
     /// The row whose start was said and whose end was not yet.
@@ -332,9 +334,96 @@ impl Plain {
         Self {
             lang,
             rows,
+            asks: false,
             shown: String::new(),
             started: None,
         }
+    }
+}
+
+impl Plain {
+    /// A choice, a text or a checklist, shown on stderr and answered with one line of stdin until
+    /// it is one (`None`: asks are off, there is no terminal, or the input ended).
+    fn ask_line(&self, q: &Ask) -> Option<Answer> {
+        use std::io::{BufRead, Write};
+        let (title, lines, options, ticks) = match q {
+            Ask::Choice {
+                title,
+                lines,
+                options,
+                ..
+            } => (title, lines, options.as_slice(), None),
+            Ask::Checks {
+                title,
+                lines,
+                options,
+                checked,
+            } => (title, lines, options.as_slice(), Some(checked)),
+            Ask::Text { title, lines, .. } => (title, lines, &[][..], None),
+            Ask::Secret { .. } => return None,
+        };
+        if !(self.asks && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+            return None;
+        }
+        let mut err = std::io::stderr();
+        let _ = writeln!(err, "\n{}", text::say(title));
+        for l in lines {
+            let _ = writeln!(err, "{}", text::say(l));
+        }
+        for (i, o) in options.iter().enumerate() {
+            let mark = match ticks {
+                Some(c) if c.get(i) == Some(&true) => "[x] ",
+                Some(_) => "[ ] ",
+                None => "",
+            };
+            let _ = writeln!(err, "  {}) {mark}{}", i + 1, text::say(o));
+        }
+        let prompt = match q {
+            Ask::Choice { default, .. } => {
+                M::AskNumber.fill(self.lang, &[&(default + 1).to_string()])
+            }
+            Ask::Checks { .. } => M::AskTicks.get(self.lang).to_owned(),
+            Ask::Text { label, value, .. } => format!("{label} [{value}]: "),
+            Ask::Secret { .. } => return None,
+        };
+        loop {
+            let _ = write!(err, "{}", text::say(&prompt));
+            let _ = err.flush();
+            let mut line = String::new();
+            if std::io::stdin().lock().read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            if let Some(a) = line_answer(q, &line) {
+                return Some(a);
+            }
+        }
+    }
+}
+
+/// What one line answers; `None`: it is not an answer, the question is shown again.
+pub(super) fn line_answer(q: &Ask, line: &str) -> Option<Answer> {
+    let line = line.trim();
+    match q {
+        Ask::Choice { default, .. } if line.is_empty() => Some(Answer::Choice(*default)),
+        Ask::Choice { options, .. } => match line.parse::<usize>() {
+            Ok(n) if (1..=options.len()).contains(&n) => Some(Answer::Choice(n - 1)),
+            _ => None,
+        },
+        Ask::Text { value, .. } if line.is_empty() => Some(Answer::Text(value.clone())),
+        Ask::Text { .. } => Some(Answer::Text(line.to_owned())),
+        Ask::Checks { checked, .. } if line.is_empty() => Some(Answer::Checks(checked.clone())),
+        Ask::Checks { options, .. } => {
+            let mut out = vec![false; options.len()];
+            for w in line.split([' ', ',']).filter(|w| !w.is_empty()) {
+                match w.parse::<usize>() {
+                    Ok(0) if line == "0" => {}
+                    Ok(n) if (1..=options.len()).contains(&n) => out[n - 1] = true,
+                    _ => return None,
+                }
+            }
+            Some(Answer::Checks(out))
+        }
+        Ask::Secret { .. } => None,
     }
 }
 
@@ -403,7 +492,7 @@ impl Ui for Plain {
 
     fn ask(&mut self, q: Ask) -> Option<Answer> {
         let Ask::Secret { labels, .. } = q else {
-            return None;
+            return self.ask_line(&q);
         };
         if !std::io::stdin().is_terminal() {
             return None;

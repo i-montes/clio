@@ -186,6 +186,8 @@ table! {
     FieldPass: "Contraseña", "Passphrase";
     FieldAgain: "Otra vez", "Again";
     ErrMismatch: "No coinciden: escríbela otra vez.", "They do not match: type it again.";
+    AskNumber: "Número [{}]: ", "Number [{}]: ";
+    AskTicks: "Números a marcar, separados por espacios (Enter: como están; 0: ninguno): ", "Numbers to tick, separated by spaces (Enter: as they are; 0: none): ";
     ErrEmpty: "Está vacía.", "It is empty.";
     ErrWrongPass: "No abre el baúl: ¿la escribiste bien?", "It does not open the vault: did you type it right?";
 

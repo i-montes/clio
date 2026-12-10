@@ -1670,3 +1670,51 @@ fn an_answer_whose_step_failed_is_not_noted() {
     assert_eq!(a["judge"].answer, "later");
     assert!(questions::pending(&d).contains(&"vault"));
 }
+
+#[test]
+fn a_line_answers_a_choice_a_text_or_a_checklist() {
+    let choice = Ask::Choice {
+        title: "t".into(),
+        lines: vec![],
+        options: vec!["a".into(), "b".into(), "c".into()],
+        default: 1,
+    };
+    assert!(matches!(
+        super::line_answer(&choice, ""),
+        Some(Answer::Choice(1))
+    ));
+    assert!(matches!(
+        super::line_answer(&choice, " 3 "),
+        Some(Answer::Choice(2))
+    ));
+    assert!(
+        super::line_answer(&choice, "4").is_none() && super::line_answer(&choice, "x").is_none()
+    );
+    let checks = Ask::Checks {
+        title: "t".into(),
+        lines: vec![],
+        options: vec!["a".into(), "b".into(), "c".into()],
+        checked: vec![true, false, false],
+    };
+    assert!(
+        matches!(super::line_answer(&checks, ""), Some(Answer::Checks(v)) if v == [true, false, false])
+    );
+    assert!(
+        matches!(super::line_answer(&checks, "0"), Some(Answer::Checks(v)) if v == [false, false, false])
+    );
+    assert!(
+        matches!(super::line_answer(&checks, "2, 3"), Some(Answer::Checks(v)) if v == [false, true, true])
+    );
+    assert!(super::line_answer(&checks, "9").is_none());
+    let text = Ask::Text {
+        title: "t".into(),
+        lines: vec![],
+        label: "URL".into(),
+        value: "https://x".into(),
+        error: None,
+    };
+    assert!(matches!(super::line_answer(&text, ""), Some(Answer::Text(u)) if u == "https://x"));
+    assert!(
+        matches!(super::line_answer(&text, " https://y "), Some(Answer::Text(u)) if u == "https://y")
+    );
+}
