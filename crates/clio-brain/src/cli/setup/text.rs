@@ -156,6 +156,11 @@ table! {
     NoteNoVault: "sin baúl", "no vault";
     NoteTemis: "Temis activado", "Temis on";
     NoteModelLater: "búsqueda por significado: se completará más tarde", "search by meaning: finishes later";
+    NoteJudgeLater: "el juez: se completará más tarde", "the judge: finishes later";
+    NoteJudgeLocal: "local: {}", "local: {}";
+    NoteJudgeOff: "apagado, como lo dejaste", "off, as you left it";
+    NoteJudgeNoRuntime: "sin ONNX Runtime para este sistema: el juez local no puede funcionar aquí", "no ONNX Runtime for this platform: the local judge can't run here";
+    JudgeNowLocal: "El juez ahora es local: {}", "The judge is now local: {}";
     NoteTimerLater: "más tarde: no hay sesión de systemd para tu usuario", "later: there is no systemd session for your user";
     NoteNone: "ninguno", "none";
     NoteBridgeNoNode: "omitido: no hay Node 22.21 o más nuevo", "skipped: there is no Node 22.21 or newer";
@@ -211,16 +216,7 @@ table! {
     FieldKey: "Clave", "Key";
     ErrPrefix: "No empieza por {}: escríbela otra vez.", "It does not start with {}: type it again.";
 
-    JudgeTitle: "El juez lee el texto de fuera antes que el modelo.", "The judge reads outside text before the model does.";
-    JudgeHint: "Es opcional: Clio funciona sin él.", "It is optional: Clio works without it.";
-    JudgeSkip: "Omitir por ahora", "Skip for now";
-    JudgeTemis: "Tengo mi propio Temis", "I have my own Temis";
-    TemisUrlTitle: "La dirección de tu Temis", "Your Temis's address";
-    TemisUrlHint: "Clio solo habla con {}.", "Clio only talks to {}.";
-    FieldUrl: "Dirección", "Address";
     ErrUrl: "Esa dirección no la acepta el juez de Clio.", "Clio's judge does not accept that address.";
-    TemisKeyTitle: "La clave de tu Temis", "Your Temis's key";
-    TemisKeyHint: "Va directamente al baúl.", "It goes straight into the vault.";
 
     SudoTitle: "Hace falta tu contraseña del sistema, una vez.", "Your system password is needed, once.";
     SudoBwrap: "Instalar bubblewrap ({}): la jaula donde se ejecutan los comandos.", "Install bubblewrap ({}): the jail the commands run in.";

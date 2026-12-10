@@ -1,17 +1,24 @@
-//! Vectors from the clio-memory daemon: one process per data folder holds the only copy of the
-//! model, and Clio asks it instead of loading its own. Without the `clio-memory` binary on the
-//! `PATH`, with `CLIO_MEMORY_NO_DAEMON=1`, or when the daemon does not answer with the model Clio
-//! would load itself, Clio loads it as before.
+//! The clio-memory daemon: one process per data folder holds the only copy of each model, and
+//! Clio asks it instead of loading its own.
+//!
+//! - Vectors ([`shared`]): without the `clio-memory` binary on the `PATH`, with
+//!   `CLIO_MEMORY_NO_DAEMON=1`, or when the daemon does not answer with the model Clio would load
+//!   itself, Clio loads it as before.
+//! - Decisions ([`local_judge`]): the local Temis. The daemon judges when it can; when there is
+//!   none, it is older than this library, it has no judge, or the request is too long for it, this
+//!   process loads Temis and judges. Nothing leaves the machine either way.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use clio_memory::Embedder;
 use clio_memory::agent::EmbedModel;
 use clio_memory::daemon::proto::newer;
-use clio_memory::daemon::{Launch, RemoteEmbedder, request};
+use clio_memory::daemon::{Launch, NO_DAEMON, NO_JUDGE, RemoteEmbedder, TOO_LONG, decide, request};
+use serde_json::Value;
 
 type Connect = Box<dyn Fn() -> Result<Arc<dyn Embedder>, String> + Send + Sync>;
 
@@ -40,14 +47,129 @@ pub fn shared(data: &Path, local: Arc<EmbedModel>) -> Arc<EmbedModel> {
     )
 }
 
+/// A judge's question (the remote API's body) and its answer.
+pub type Ask = Box<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
+
+/// Temis on this machine: the daemon's when it can answer, else this process' own.
+pub struct LocalJudge {
+    daemon: Option<Ask>,
+    own: Ask,
+}
+
+impl LocalJudge {
+    pub fn new(daemon: Option<Ask>, own: Ask) -> Self {
+        Self { daemon, own }
+    }
+
+    /// The daemon's answer; this process' when the daemon is not there, has no judge, or cannot
+    /// take a request this long. Any other error of the daemon is the answer (no answer).
+    pub fn decide(&self, body: &Value) -> Result<Value, String> {
+        if let Some(daemon) = &self.daemon {
+            match daemon(body) {
+                Err(e)
+                    if [NO_DAEMON, NO_JUDGE, TOO_LONG]
+                        .iter()
+                        .any(|p| e.starts_with(p)) => {}
+                other => return other,
+            }
+        }
+        (self.own)(body)
+    }
+}
+
+/// How long the daemon's `status` is waited for (clio-memory's own limit is 120 s, and its knob is
+/// an environment variable of the whole process): one that does not answer by then is no daemon.
+const STATUS_WAIT: Duration = Duration::from_secs(2);
+
+/// `ask`, unless the daemon's `status` (asked once, waited for `wait`) says it is older than this
+/// library, or does not come in time: that one is never sent a request (an older one would leave,
+/// and the agents would lose it).
+fn gated(
+    status: impl Fn() -> Result<Value, String> + Send + Sync + 'static,
+    ask: Ask,
+    wait: Duration,
+) -> Ask {
+    let status = Arc::new(status);
+    let ok = OnceLock::new();
+    Box::new(move |body| {
+        let ok = *ok.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let status = status.clone();
+            // Past the wait the worker is left to finish and its answer is dropped.
+            std::thread::spawn(move || {
+                let _ = tx.send(status());
+            });
+            rx.recv_timeout(wait).is_ok_and(|s| may_connect(&s))
+        });
+        if !ok {
+            return Err(format!(
+                "{NO_DAEMON}: the daemon is from an earlier version or did not answer"
+            ));
+        }
+        ask(body)
+    })
+}
+
+/// The process' one local judge, on Temis in `model_dir`, asking the daemon of `data` first. With
+/// `launch` a daemon is started when none runs; never from a process whose environment holds a
+/// secret (the tool host), as the daemon would keep it.
+pub fn local_judge(data: &Path, model_dir: &Path, launch: bool) -> Arc<LocalJudge> {
+    static ONE: OnceLock<Arc<LocalJudge>> = OnceLock::new();
+    ONE.get_or_init(|| {
+        Arc::new(LocalJudge::new(
+            daemon_judge(data, launch),
+            own_judge(model_dir),
+        ))
+    })
+    .clone()
+}
+
+fn daemon_judge(data: &Path, launch: bool) -> Option<Ask> {
+    let no_daemon = std::env::var_os("CLIO_MEMORY_NO_DAEMON");
+    if no_daemon.as_deref() == Some(OsStr::new("1")) {
+        return None;
+    }
+    // Launching needs the binary: without it there is no daemon.
+    let launch = if launch {
+        let path = std::env::var("PATH").unwrap_or_default();
+        Some(Launch {
+            exe: daemon_exe(&path, no_daemon.as_deref())?,
+            env: vec![],
+        })
+    } else {
+        None
+    };
+    let (asked, data) = (data.to_path_buf(), data.to_path_buf());
+    Some(gated(
+        move || request(&asked, None, &serde_json::json!({"op": "status"})),
+        Box::new(move |body| decide(&data, launch.as_ref(), body)),
+        STATUS_WAIT,
+    ))
+}
+
+#[cfg(feature = "granite")]
+fn own_judge(model_dir: &Path) -> Ask {
+    let dir = model_dir.to_path_buf();
+    Box::new(move |body| {
+        clio_memory::temis_local::shared(&dir)?
+            .decide(body)
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[cfg(not(feature = "granite"))]
+fn own_judge(_: &Path) -> Ask {
+    Box::new(|_| Err("clio was built without granite".into()))
+}
+
 /// The version of the clio-memory library Clio is built with (the pin in Cargo.toml).
-const LIBRARY: &str = "0.16.0";
+const LIBRARY: &str = "0.17.0";
 
 /// Whether to connect, from the `status` of the daemon of the folder (asked without launching
 /// one; `status` never makes it leave). A daemon older than [`LIBRARY`] would leave on the first
 /// request ("stale") and the agents would lose it: it is left alone. None running: connect, and
 /// the installed binary is the one launched.
-fn may_connect(status: &Result<serde_json::Value, String>) -> bool {
+fn may_connect(status: &Result<Value, String>) -> bool {
     match status.as_ref().ok().and_then(|s| s["bin"].as_str()) {
         Some(bin) => !newer(LIBRARY, bin),
         None => true,
@@ -269,6 +391,122 @@ mod tests {
             }),
         );
         assert!(m.get().unwrap().is_none());
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// An `Ask` that answers `r`, and how many times it was called.
+    fn counting(r: Result<Value, String>) -> (Ask, Arc<AtomicUsize>) {
+        let n = Arc::new(AtomicUsize::new(0));
+        let c = n.clone();
+        let ask: Ask = Box::new(move |_| {
+            c.fetch_add(1, Ordering::SeqCst);
+            r.clone()
+        });
+        (ask, n)
+    }
+
+    fn answer(who: &str) -> Result<Value, String> {
+        Ok(serde_json::json!({"model": "temis-0.2.0", "by": who}))
+    }
+
+    #[test]
+    fn the_daemon_answers_when_it_can() {
+        let (daemon, _) = counting(answer("daemon"));
+        let (own, mine) = counting(answer("own"));
+        let j = LocalJudge::new(Some(daemon), own);
+        assert_eq!(j.decide(&Value::Null).unwrap()["by"], "daemon");
+        assert_eq!(mine.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn no_daemon_or_no_judge_there_means_this_process_judges() {
+        for e in [
+            format!("{NO_DAEMON} en /x/daemon.sock (No such file)"),
+            format!("{NO_JUDGE}: Temis no está instalado"),
+            format!("{TOO_LONG} (2000000 bytes; el máximo es 1048576)"),
+        ] {
+            let (daemon, asked) = counting(Err(e.clone()));
+            let (own, mine) = counting(answer("own"));
+            let j = LocalJudge::new(Some(daemon), own);
+            assert_eq!(j.decide(&Value::Null).unwrap()["by"], "own", "{e}");
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(mine.load(Ordering::SeqCst), 1, "{e}");
+        }
+        let (own, _) = counting(answer("own"));
+        assert_eq!(
+            LocalJudge::new(None, own).decide(&Value::Null).unwrap()["by"],
+            "own"
+        );
+    }
+
+    #[test]
+    fn a_daemon_refusal_is_no_answer() {
+        let (daemon, _) = counting(Err("judge failed: bad question".into()));
+        let (own, mine) = counting(answer("own"));
+        let j = LocalJudge::new(Some(daemon), own);
+        assert_eq!(
+            j.decide(&Value::Null).unwrap_err(),
+            "judge failed: bad question"
+        );
+        assert_eq!(mine.load(Ordering::SeqCst), 0);
+    }
+
+    /// Review Focus 2: a daemon older than 0.17.0 still running after `clio update` is never sent
+    /// a request (it would leave and the agents would lose it); this process judges instead.
+    #[test]
+    fn an_older_daemon_is_left_alone_and_this_process_judges() {
+        let statuses = Arc::new(AtomicUsize::new(0));
+        let n = statuses.clone();
+        let (ask, asked) = counting(answer("daemon"));
+        let old = gated(
+            move || {
+                n.fetch_add(1, Ordering::SeqCst);
+                Ok(serde_json::json!({"bin": "0.16.0"}))
+            },
+            ask,
+            STATUS_WAIT,
+        );
+        let e = old(&Value::Null).unwrap_err();
+        assert!(e.starts_with(NO_DAEMON), "{e}");
+        let _ = old(&Value::Null);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            statuses.load(Ordering::SeqCst),
+            1,
+            "the status is asked once"
+        );
+        let (own, mine) = counting(answer("own"));
+        let j = LocalJudge::new(Some(old), own);
+        assert_eq!(j.decide(&Value::Null).unwrap()["by"], "own");
+        assert_eq!(mine.load(Ordering::SeqCst), 1);
+        // As new, or none running (no status): asked.
+        for status in [
+            Ok(serde_json::json!({"bin": "0.17.0"})),
+            Err("no daemon".into()),
+        ] {
+            let (ask, asked) = counting(answer("daemon"));
+            let g = gated(move || status.clone(), ask, STATUS_WAIT);
+            assert_eq!(g(&Value::Null).unwrap()["by"], "daemon");
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// A daemon that does not say its version in time is not waited for: this process judges.
+    #[test]
+    fn a_daemon_that_does_not_answer_its_status_in_time_is_no_daemon() {
+        let (ask, asked) = counting(answer("daemon"));
+        let slow = gated(
+            || {
+                std::thread::sleep(Duration::from_millis(500));
+                Ok(serde_json::json!({"bin": "0.17.0"}))
+            },
+            ask,
+            Duration::from_millis(20),
+        );
+        let t = std::time::Instant::now();
+        let e = slow(&Value::Null).unwrap_err();
+        assert!(e.starts_with(NO_DAEMON), "{e}");
+        assert!(t.elapsed() < Duration::from_millis(400));
         assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 

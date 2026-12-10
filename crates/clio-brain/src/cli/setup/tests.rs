@@ -88,10 +88,7 @@ impl Ui for FakeUi {
         if let Ask::Checks { checked, .. } = &q {
             self.checks.push(checked.clone());
         }
-        let (Ask::Choice { title, .. }
-        | Ask::Secret { title, .. }
-        | Ask::Text { title, .. }
-        | Ask::Checks { title, .. }) = q;
+        let (Ask::Choice { title, .. } | Ask::Secret { title, .. } | Ask::Checks { title, .. }) = q;
         self.asked.push(title);
         self.answers.pop_front()
     }
@@ -704,6 +701,252 @@ fn a_missing_runtime_leaves_no_model_folder_and_only_warns() {
     assert!(!home.join(".cache/clio-models/granite").exists());
 }
 
+/// A model pin with one local file (`None`: its source is missing) and no runtime.
+fn local_model(t: &Path, dir: &str, body: Option<&[u8]>) -> fetch::ModelPin {
+    let src = t.join("src").join(dir).join("model.onnx");
+    if let Some(b) = body {
+        write(&src, b);
+    }
+    fetch::ModelPin {
+        dir: format!(".cache/clio-models/{dir}"),
+        files: vec![fetch::ModelFile {
+            url: src.display().to_string(),
+            name: "model.onnx".into(),
+            sha256: sha(body.unwrap_or(b"gone")),
+            size: 7,
+        }],
+        runtime_dir: ".cache/clio-models/onnxruntime".into(),
+        runtime: Vec::new(),
+    }
+}
+
+/// The memory step with these model and judge pins: the row it leaves, and the home.
+fn memory_row(t: &Path, model: fetch::ModelPin, judge: fetch::ModelPin) -> Option<St> {
+    let home = t.join("home");
+    let pin = memory_release(&t.join("mem"), "0.17.0");
+    let mut ui = FakeUi::default();
+    let mut r = run_on(&home, fake_sys(&t.join("sys")), &mut ui);
+    r.pins.memory = Some(pin);
+    r.pins.model = Some(model);
+    r.pins.judge = Some(judge);
+    r.all(&[Step::Memory]);
+    assert!(!r.failed);
+    drop(r);
+    ui.rows.get(&0).cloned()
+}
+
+// The judge comes with the memory's model, in the same step.
+#[test]
+fn the_memory_step_brings_the_judge() {
+    let t = tempfile::tempdir().unwrap();
+    let model = local_model(t.path(), "granite", Some(b"weights"));
+    let judge = local_model(t.path(), "temis", Some(b"verdict"));
+    assert!(matches!(
+        memory_row(t.path(), model, judge),
+        Some(St::Done(_))
+    ));
+    let home = t.path().join("home");
+    assert!(home.join(".cache/clio-models/granite/model.onnx").exists());
+    assert!(home.join(".cache/clio-models/temis/model.onnx").exists());
+}
+
+// A judge that cannot be downloaded is said and left for the next update; nothing failed.
+#[test]
+fn a_judge_that_cannot_download_only_warns() {
+    let t = tempfile::tempdir().unwrap();
+    let model = local_model(t.path(), "granite", Some(b"weights"));
+    let judge = local_model(t.path(), "temis", None);
+    assert_eq!(
+        memory_row(t.path(), model, judge),
+        Some(St::Warn(M::NoteJudgeLater.get(Lang::En).into()))
+    );
+    assert!(!t.path().join("home/.cache/clio-models/temis").exists());
+}
+
+// When neither comes, both are said.
+#[test]
+fn both_later_are_said() {
+    let t = tempfile::tempdir().unwrap();
+    let model = local_model(t.path(), "granite", None);
+    let judge = local_model(t.path(), "temis", None);
+    let want = format!(
+        "{}; {}",
+        M::NoteModelLater.get(Lang::En),
+        M::NoteJudgeLater.get(Lang::En)
+    );
+    assert_eq!(memory_row(t.path(), model, judge), Some(St::Warn(want)));
+}
+
+/// The judge step, run twice, on a home whose config has `jev` (`None`: no such section), with
+/// the judge's files all there (`Some(true)`), one missing (`Some(false)`) or no pin at all, the
+/// runtime's library there when `library`; and `judge: remote` noted when `remote`. Gives the row
+/// (the same both times), the config before and after, and what changed.
+fn judge_step(
+    jev: Option<serde_json::Value>,
+    files: Option<bool>,
+    library: bool,
+    remote: bool,
+) -> (St, serde_json::Value, serde_json::Value, Vec<String>) {
+    use super::questions::{self, Record};
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    std::fs::create_dir_all(&d.config).unwrap();
+    crate::cli::home::write_default_config(&d).unwrap();
+    if let Some(j) = jev {
+        crate::cli::connect::edit_section(&d, "jev", true, |m| {
+            *m = j.as_object().unwrap().clone();
+        })
+        .unwrap();
+    }
+    if remote {
+        questions::note(&d, vec![("judge", Record::new("remote"))]);
+    }
+    let pin = fetch::ModelPin {
+        dir: ".cache/clio-models/temis-0.2.0".into(),
+        files: ["decisor.int8.onnx", "tokenizer.json"]
+            .iter()
+            .map(|n| fetch::ModelFile {
+                url: String::new(),
+                name: (*n).into(),
+                sha256: String::new(),
+                size: 1,
+            })
+            .collect(),
+        runtime_dir: ".cache/clio-models/onnxruntime".into(),
+        runtime: Vec::new(),
+    };
+    let dir = t.path().join(&pin.dir);
+    write(&dir.join("decisor.int8.onnx"), b"x");
+    if files == Some(true) {
+        write(&dir.join("tokenizer.json"), b"x");
+    }
+    if library {
+        write(&clio_memory::setup::runtime_library(t.path()), b"x");
+    }
+    let cfg = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(d.config_file()).unwrap()).unwrap()
+    };
+    let before = cfg();
+    let mut rows = Vec::new();
+    let mut changes = Vec::new();
+    for _ in 0..2 {
+        let mut ui = FakeUi::default();
+        {
+            let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+            r.pins.judge = files.map(|_| pin.clone());
+            r.all(&[Step::Judge]);
+            assert!(!r.failed);
+            changes.append(&mut r.changes);
+        }
+        rows.push(ui.rows[&0].clone());
+    }
+    assert_eq!(rows[0], rows[1], "a second run said something else");
+    (rows.remove(0), before, cfg(), changes)
+}
+
+// The judge is local after setup and every update, with no question: where its model is here
+// and the person chose nothing else (Iván's public Temis is not a choice unless the flags noted
+// it); a judge turned off, TypeSafe, or Temis by the flags stays as it is.
+#[test]
+fn the_judge_step_turns_local_on_only_where_it_should() {
+    use crate::cli::jev::TEMIS_URL;
+    use serde_json::json;
+    let label = clio_memory::setup::TEMIS_LABEL;
+    let en = |m: M| m.get(Lang::En).to_owned();
+    let local = M::NoteJudgeLocal.fill(Lang::En, &[label]);
+    let now = vec![format!("The judge is now local: {label}")];
+    let ivan =
+        json!({"enabled": true, "base_url": TEMIS_URL, "memory": false, "tool_hints": false});
+
+    // Fresh: turned on, local.
+    let (row, _, after, changes) = judge_step(None, Some(true), true, false);
+    assert_eq!(row, St::Done(local.clone()));
+    assert_eq!(after["jev"]["enabled"], true, "{after}");
+    assert_eq!(after["jev"]["local"], true, "{after}");
+    assert_eq!(changes, now);
+    // Iván's Temis: local, the rest kept, its address too (a Clio 0.12 still running reads
+    // `enabled` with no address as TypeSafe; 0.13 ignores it under `local`); said once over two runs.
+    let (row, _, after, changes) = judge_step(Some(ivan.clone()), Some(true), true, false);
+    assert_eq!(row, St::Done(local.clone()));
+    assert_eq!(
+        after["jev"],
+        json!({"enabled": true, "local": true, "base_url": TEMIS_URL, "memory": false, "tool_hints": false})
+    );
+    assert_eq!(changes, now);
+    // Temis' files without the runtime's library: not a judge yet, nothing switched.
+    for jev in [None, Some(ivan.clone())] {
+        let (row, before, after, changes) = judge_step(jev.clone(), Some(true), false, false);
+        assert_eq!(row, St::Warn(en(M::NoteJudgeLater)), "{jev:?}");
+        assert_eq!(before, after, "{jev:?}");
+        assert!(changes.is_empty(), "{jev:?}: {changes:?}");
+    }
+    // Each of these is left exactly as it was, and nothing is said.
+    let same = |jev: Option<serde_json::Value>, files: Option<bool>, remote: bool, want: St| {
+        let (row, before, after, changes) = judge_step(jev.clone(), files, true, remote);
+        assert_eq!(row, want, "{jev:?}");
+        assert_eq!(before, after, "{jev:?}");
+        assert!(changes.is_empty(), "{jev:?}: {changes:?}");
+    };
+    same(
+        Some(json!({"enabled": true, "local": true})),
+        Some(true),
+        false,
+        St::Done(local),
+    );
+    same(
+        Some(json!({"enabled": false, "local": true})),
+        Some(true),
+        false,
+        St::Skip(en(M::NoteJudgeOff)),
+    );
+    same(
+        Some(json!({"enabled": true})),
+        Some(true),
+        false,
+        St::Done(en(M::NoteThere)),
+    );
+    same(Some(ivan), Some(true), true, St::Done(en(M::NoteThere)));
+    // Turned off on purpose, whatever the address: it stays off.
+    for url in [TEMIS_URL, "https://api.typesafe.ai"] {
+        same(
+            Some(json!({"enabled": false, "base_url": url})),
+            Some(true),
+            false,
+            St::Skip(en(M::NoteJudgeOff)),
+        );
+    }
+    same(None, None, false, St::Skip(en(M::NoteJudgeNoRuntime)));
+    same(None, Some(false), false, St::Warn(en(M::NoteJudgeLater)));
+}
+
+// A config that does not load is left alone, and the row says why.
+#[test]
+fn a_config_that_does_not_load_leaves_the_judge_and_says_why() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    write(&d.config_file(), b"{not json");
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.all(&[Step::Judge]);
+        assert!(!r.failed && r.changes.is_empty());
+    }
+    assert!(
+        matches!(&ui.rows[&0], St::Skip(n) if n.contains("config.json")),
+        "{:?}",
+        ui.rows
+    );
+    assert_eq!(std::fs::read(d.config_file()).unwrap(), b"{not json");
+}
+
+// The judge has no question: nothing to answer, nothing pending.
+#[test]
+fn the_judge_is_no_longer_a_question() {
+    let ids: Vec<&str> = super::questions::QUESTIONS.iter().map(|q| q.id).collect();
+    assert_eq!(ids, ["vault", "model", "mcp"]);
+}
+
 // No systemd user session: the timer is a warning, and its unit files do not stay behind.
 #[test]
 fn a_timer_that_cannot_start_only_warns_and_leaves_no_units() {
@@ -854,6 +1097,7 @@ fn remove(
             node: None,
             memory: None,
             model: None,
+            judge: None,
             browser: None,
         },
         opts,
@@ -919,18 +1163,24 @@ fn the_steps_of_each_choice() {
     for a in [Action::Update, Action::RemoveKeep] {
         assert!(!a.steps().contains(&Step::RemoveData), "{a:?}");
     }
-    // An update replaces Clio first; it finishes a half-done install (the vault, the model) but
-    // never asks for the judge or the system.
+    // An update replaces Clio first; it finishes a half-done install (the vault, the model, the
+    // judge) but never asks for the system.
     let u = Action::Update.steps();
     assert_eq!(u[0], Step::Binaries);
-    for s in [Step::Vault, Step::Model] {
+    for s in [Step::Vault, Step::Model, Step::Judge] {
         assert!(
             u.contains(&s) && Action::Repair.steps().contains(&s),
             "{s:?}"
         );
     }
-    for s in [Step::Judge, Step::Folders, Step::System] {
+    for s in [Step::Folders, Step::System] {
         assert!(!u.contains(&s), "{s:?}");
+    }
+    // The judge right after the model, whose runtime it uses.
+    for a in [Action::Install, Action::Update, Action::Repair] {
+        let s = a.steps();
+        let at = |x: Step| s.iter().position(|y| *y == x).unwrap();
+        assert_eq!(at(Step::Judge), at(Step::Model) + 1, "{a:?}");
     }
     assert_eq!(Action::RemoveAll.steps().last(), Some(&Step::RemoveModel));
     assert!(!Action::RemoveKeep.steps().contains(&Step::RemoveModel));
@@ -963,6 +1213,7 @@ fn run_on<'a>(home: &Path, sys: Sys, ui: &'a mut FakeUi) -> super::steps::Run<'a
         node: None,
         memory: None,
         model: None,
+        judge: None,
         browser: None,
     };
     super::run_with(&dirs(home), Lang::En, sys, pins, opts, ui)
@@ -1009,7 +1260,6 @@ fn every_question_comes_before_the_work() {
         answers: [
             Answer::Secret(SecretValue::new(PASS.into())),
             Answer::Choice(3),
-            Answer::Choice(0),
             // Nothing ticked: Enter installs no server.
             Answer::Checks(vec![false, false]),
             Answer::Choice(0),
@@ -1030,7 +1280,6 @@ fn every_question_comes_before_the_work() {
         [
             en(M::VaultNewTitle),
             en(M::ModelTitle),
-            en(M::JudgeTitle),
             en(M::McpTitle),
             en(M::SudoTitle)
         ]
@@ -1482,6 +1731,7 @@ fn web_search_comes_ticked_and_its_token_is_asked_only_when_the_vault_lacks_it()
             node: None,
             memory: None,
             model: None,
+            judge: None,
             browser: None,
         };
         let mut r = super::run_with(&dirs(t.path()), Lang::En, sys, pins, opts, &mut ui);
@@ -1522,7 +1772,6 @@ fn what_the_person_answers_is_noted_once_and_a_left_question_is_not() {
         answers: [
             Answer::Secret(SecretValue::new(PASS.into())),
             Answer::Choice(3),
-            Answer::Choice(0),
             Answer::Checks(vec![false; names.len()]),
         ]
         .into(),
@@ -1530,13 +1779,12 @@ fn what_the_person_answers_is_noted_once_and_a_left_question_is_not() {
     };
     {
         let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
-        r.ask_all(&[Step::Vault, Step::Model, Step::Judge, Step::Mcp]);
+        r.ask_all(&[Step::Vault, Step::Model, Step::Mcp]);
         r.all(&[]);
     }
     let a = questions::load(&d);
     assert_eq!(a["vault"].answer, "yes");
     assert_eq!(a["model"].answer, "later");
-    assert_eq!(a["judge"].answer, "later");
     assert_eq!(a["mcp"].answer, "no");
     assert_eq!(a["mcp"].seen, names);
     assert_eq!(a["vault"].version, env!("CARGO_PKG_VERSION"));
@@ -1550,7 +1798,7 @@ fn what_the_person_answers_is_noted_once_and_a_left_question_is_not() {
     let mut ui = FakeUi::default();
     {
         let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
-        r.ask_all(&[Step::Vault, Step::Model, Step::Judge, Step::Mcp]);
+        r.ask_all(&[Step::Vault, Step::Model, Step::Mcp]);
         r.all(&[]);
     }
     assert!(!d.data.join("answers.json").exists());
@@ -1564,19 +1812,19 @@ fn a_question_is_pending_only_while_it_could_be_asked() {
     let d = dirs(t.path());
     std::fs::create_dir_all(&d.data).unwrap();
     let fresh: Vec<&str> = if cfg!(target_os = "linux") {
-        vec!["vault", "model", "judge", "mcp"]
+        vec!["vault", "model", "mcp"]
     } else {
-        vec!["vault", "model", "judge"]
+        vec!["vault", "model"]
     };
     assert_eq!(questions::pending(&d), fresh);
-    // The vault left for later: the model and the judge have no vault to keep a key in.
+    // The vault left for later: the model has no vault to keep a key in.
     questions::note(&d, vec![("vault", Record::new("later"))]);
-    assert_eq!(questions::pending(&d), &fresh[3..]);
+    assert_eq!(questions::pending(&d), &fresh[2..]);
     // A vault already made (not running): nothing to ask for it, nor for what needs it open.
     let t2 = tempfile::tempdir().unwrap();
     let d2 = dirs(t2.path());
     write(&d2.data.join("vault.bin"), b"x");
-    assert_eq!(questions::pending(&d2), &fresh[3..]);
+    assert_eq!(questions::pending(&d2), &fresh[2..]);
     // The catalog: pending while it offers a server the person never saw.
     let names = offered_names(&d);
     assert!(names.len() > 1);
@@ -1653,26 +1901,26 @@ fn an_answer_whose_step_failed_is_not_noted() {
     let mut ui = FakeUi {
         answers: [
             Answer::Secret(SecretValue::new(PASS.into())),
-            Answer::Choice(0),
+            Answer::Choice(3),
         ]
         .into(),
         ..FakeUi::default()
     };
     {
         let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
-        r.ask_all(&[Step::Vault, Step::Judge]);
-        r.all(&[Step::Vault, Step::Judge]);
+        r.ask_all(&[Step::Vault, Step::Model]);
+        r.all(&[Step::Vault, Step::Model]);
         assert!(r.failed);
     }
     assert!(matches!(ui.rows[&0], St::Failed(..)), "{:?}", ui.rows);
     let a = questions::load(&d);
     assert!(!a.contains_key("vault"), "{a:?}");
-    assert_eq!(a["judge"].answer, "later");
+    assert_eq!(a["model"].answer, "later");
     assert!(questions::pending(&d).contains(&"vault"));
 }
 
 #[test]
-fn a_line_answers_a_choice_a_text_or_a_checklist() {
+fn a_line_answers_a_choice_or_a_checklist() {
     let choice = Ask::Choice {
         title: "t".into(),
         lines: vec![],
@@ -1711,17 +1959,6 @@ fn a_line_answers_a_choice_a_text_or_a_checklist() {
     );
     assert!(super::line_answer(&checks, " , ").is_none());
     assert!(super::line_answer(&choice, "0").is_none());
-    let text = Ask::Text {
-        title: "t".into(),
-        lines: vec![],
-        label: "URL".into(),
-        value: "https://x".into(),
-        error: None,
-    };
-    assert!(matches!(super::line_answer(&text, ""), Some(Answer::Text(u)) if u == "https://x"));
-    assert!(
-        matches!(super::line_answer(&text, " https://y "), Some(Answer::Text(u)) if u == "https://y")
-    );
 }
 
 #[test]
@@ -1811,10 +2048,9 @@ fn the_updates_catalog_question_starts_unticked() {
 }
 
 // An answer is noted only when its step did not fail or skip: the model chosen while the vault
-// could not start is asked again. The judge is noted as yes only with its key; an empty key notes
-// nothing (asked again), while "later" is noted even though its step skips.
+// could not start is asked again.
 #[test]
-fn an_answer_whose_step_was_skipped_is_not_noted_and_the_judge_needs_its_key() {
+fn an_answer_whose_step_was_skipped_is_not_noted() {
     use super::questions;
     let t = tempfile::tempdir().unwrap();
     let d = dirs(t.path());
@@ -1838,30 +2074,6 @@ fn an_answer_whose_step_was_skipped_is_not_noted_and_the_judge_needs_its_key() {
     assert!(matches!(ui.rows[&1], St::Skip(..)), "{:?}", ui.rows);
     let a = questions::load(&d);
     assert!(!a.contains_key("model"), "{a:?}");
-    // The judge: an address and an empty key note nothing; with its key, yes.
-    let judge = |key: &str| {
-        let t = tempfile::tempdir().unwrap();
-        let d = dirs(t.path());
-        std::fs::create_dir_all(&d.data).unwrap();
-        let mut ui = FakeUi {
-            answers: [
-                Answer::Secret(SecretValue::new(PASS.into())),
-                Answer::Choice(1),
-                Answer::Text(crate::cli::jev::TEMIS_URL.into()),
-                Answer::Secret(SecretValue::new(key.into())),
-            ]
-            .into(),
-            ..FakeUi::default()
-        };
-        {
-            let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
-            r.ask_all(&[Step::Vault, Step::Judge]);
-            r.all(&[]);
-        }
-        questions::load(&d).remove("judge").map(|r| r.answer)
-    };
-    assert_eq!(judge(""), None);
-    assert_eq!(judge("temis-made-up-key").as_deref(), Some("yes"));
 }
 
 // After `clio update`'s questions: each piece's first, then the one thing left, then how many are

@@ -7,6 +7,8 @@
 //! - clio-memory: its release [`MEMORY_VERSION`], whose `SHA256SUMS` is pinned here by its own
 //!   SHA-256; the binary is checked against it.
 //! - The memory's model: the files and the ONNX runtime clio-memory pins (`clio_memory::setup`).
+//! - The judge (Temis): its files as clio-memory pins them (`TEMIS`), on that same runtime, where
+//!   one is published.
 //! - Clio's Chromium (for the catalog's Playwright server): Playwright's archive of the revision
 //!   `mcp/catalog.json` names, its SHA-256 pinned there for each platform.
 //!
@@ -45,9 +47,9 @@ const NODE_SUMS: [(&str, &str); 4] = [
     ),
 ];
 /// The clio-memory release Clio installs: the one its library is built with (Cargo.toml).
-pub const MEMORY_VERSION: &str = "0.16.0";
+pub const MEMORY_VERSION: &str = "0.17.0";
 /// The SHA-256 of that release's `SHA256SUMS`, which lists each binary's.
-const MEMORY_SUMS_SHA256: &str = "cf1c62b1fd10dbc3293b0b7ec3ff7f4ab6f582e93aa7ecc8cd7f4b5a41ef8086";
+const MEMORY_SUMS_SHA256: &str = "99ca1c88288a8da2c275d081f8fee2fcd2f83300a76043e54506b621cfaba8b8";
 
 /// What went wrong, in a form the installer says in the person's language.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +132,9 @@ pub struct Pins {
     pub node: Option<Archive>,
     pub memory: Option<MemoryPin>,
     pub model: Option<ModelPin>,
+    /// Temis, the judge: on the model's runtime.
+    #[serde(default)]
+    pub judge: Option<ModelPin>,
     /// Chromium: `version` is its revision.
     #[serde(default)]
     pub browser: Option<Archive>,
@@ -176,6 +181,7 @@ impl Pins {
             node,
             memory,
             model: Some(model_pin()),
+            judge: judge_pin(),
             browser,
         }
     }
@@ -198,10 +204,21 @@ impl Pins {
 /// one is published, the static model elsewhere (`clio_memory::setup::model_choice`).
 fn model_pin() -> ModelPin {
     use clio_memory::setup::model_choice::{ModelChoice, default_choice};
-    use clio_memory::setup::{GRANITE, POTION, RUNTIME_DIR, runtime_here};
+    use clio_memory::setup::{GRANITE, POTION};
     let granite =
         default_choice(std::env::consts::OS, std::env::consts::ARCH) == ModelChoice::Granite;
-    let spec = if granite { &GRANITE } else { &POTION };
+    pin_of(if granite { &GRANITE } else { &POTION }, granite)
+}
+
+/// Temis on this system's runtime; `None` where no runtime is published.
+pub fn judge_pin() -> Option<ModelPin> {
+    use clio_memory::setup::{TEMIS, runtime_here};
+    (!runtime_here().is_empty()).then(|| pin_of(&TEMIS, true))
+}
+
+/// A model clio-memory pins, with this system's runtime when it needs one.
+fn pin_of(spec: &clio_memory::setup::ModelSpec, runtime: bool) -> ModelPin {
+    use clio_memory::setup::{RUNTIME_DIR, runtime_here};
     ModelPin {
         dir: spec.dir.into(),
         files: spec
@@ -215,7 +232,7 @@ fn model_pin() -> ModelPin {
             })
             .collect(),
         runtime_dir: RUNTIME_DIR.into(),
-        runtime: if granite {
+        runtime: if runtime {
             runtime_here()
                 .into_iter()
                 .map(|a| Runtime {
@@ -846,6 +863,12 @@ pub fn install_model(home: &Path, m: &ModelPin, on: &mut dyn FnMut(u64)) -> FRes
     }
     swap_dir(&partial, &dir)?;
     Ok(true)
+}
+
+/// Whether every file of `m` is in its folder under `home` (not checked against its SHA-256).
+pub fn model_present(home: &Path, m: &ModelPin) -> bool {
+    let dir = home.join(&m.dir);
+    m.files.iter().all(|f| dir.join(&f.name).exists())
 }
 
 /// What the model's files weigh (the runtime is not counted: its size is not pinned).

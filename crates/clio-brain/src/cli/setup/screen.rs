@@ -57,13 +57,6 @@ pub enum Page {
         focus: usize,
         error: Option<String>,
     },
-    Text {
-        title: String,
-        lines: Vec<String>,
-        label: String,
-        value: String,
-        error: Option<String>,
-    },
     Done {
         title: String,
         ok: bool,
@@ -330,34 +323,6 @@ pub fn lines(v: &View, t: Theme, w: usize) -> Vec<Line<'static>> {
                 text(&mut out, std::slice::from_ref(e), t.fail());
             }
         }
-        Page::Text {
-            title: tt,
-            lines,
-            label,
-            value,
-            error,
-        } => {
-            out.push(title(tt, t.bold()));
-            text(&mut out, lines, t.dim());
-            out.push(Line::default());
-            let room = inner.saturating_sub(width(label) + 3);
-            // The end of a long value stays in view, where the cursor is.
-            let shown: String = {
-                let chars: Vec<char> = value.chars().collect();
-                let skip = chars.len().saturating_sub(room);
-                chars[skip..].iter().collect()
-            };
-            out.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(format!("{label}  "), t.accent()),
-                Span::raw(crate::cli::tui::sanitize::line(&shown)),
-                Span::styled(t.cursor().to_owned(), t.accent()),
-            ]));
-            if let Some(e) = error {
-                out.push(Line::default());
-                text(&mut out, std::slice::from_ref(e), t.fail());
-            }
-        }
         Page::Done {
             title: tt,
             ok,
@@ -390,7 +355,7 @@ pub fn keys(v: &View) -> &'static str {
         Page::Checks { .. } => v.t(M::KeysChecks),
         Page::Plan { .. } => v.t(M::PlanKeys),
         Page::Doing => v.t(M::KeysWait),
-        Page::Secret { .. } | Page::Text { .. } => v.t(M::KeysField),
+        Page::Secret { .. } => v.t(M::KeysField),
         Page::Done { chat: true, .. } => v.t(M::KeysDone),
         Page::Done { .. } => v.t(M::KeysExit),
     }
@@ -504,16 +469,10 @@ impl Tui {
                             continue;
                         }
                         KeyCode::Backspace => {
-                            match &mut self.view.page {
-                                Page::Secret { values, focus, .. } => {
-                                    if let Some(v) = values.get_mut(*focus) {
-                                        v.pop();
-                                    }
-                                }
-                                Page::Text { value, .. } => {
-                                    value.pop();
-                                }
-                                _ => {}
+                            if let Page::Secret { values, focus, .. } = &mut self.view.page
+                                && let Some(v) = values.get_mut(*focus)
+                            {
+                                v.pop();
                             }
                             continue;
                         }
@@ -542,7 +501,6 @@ impl Tui {
                         *c = !*c;
                     }
                 }
-                Page::Text { value, .. } => value.extend(typed),
                 _ => {}
             }
         }
@@ -630,19 +588,6 @@ impl Ui for Tui {
                 focus: 0,
                 error,
             },
-            Ask::Text {
-                title,
-                lines,
-                label,
-                value,
-                error,
-            } => Page::Text {
-                title,
-                lines,
-                label,
-                value,
-                error,
-            },
             Ask::Checks {
                 title,
                 lines,
@@ -659,7 +604,6 @@ impl Ui for Tui {
         let answer = match self.show(page)? {
             Page::Choice { sel, .. } => Answer::Choice(sel),
             Page::Secret { mut values, .. } => Answer::Secret(values.swap_remove(0)),
-            Page::Text { value, .. } => Answer::Text(value.trim().to_owned()),
             Page::Checks { checked, .. } => Answer::Checks(checked),
             _ => return None,
         };

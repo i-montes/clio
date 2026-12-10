@@ -138,13 +138,44 @@ impl Transport for Process {
             return Err("timed out".into());
         };
         if !status.success() {
-            let msg = String::from_utf8_lossy(&err).replace(key, "***");
+            let msg = String::from_utf8_lossy(&err);
+            let msg = if key.is_empty() {
+                msg.into_owned()
+            } else {
+                msg.replace(key, "***")
+            };
             return Err(clean_line(&msg));
         }
         if out.len() as u64 > MAX_REPLY_BYTES {
             return Err("answer too large".into());
         }
         serde_json::from_slice(&out).map_err(|_| "the answer is not JSON".to_owned())
+    }
+}
+
+/// A Temis that runs in this process: the same limit and breaker as the remote one, no key.
+#[allow(clippy::type_complexity)] // the field type is the interface
+pub struct Local {
+    pub decide: Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>,
+}
+
+impl Transport for Local {
+    fn call(&self, _key: &str, body: &Value, timeout: Duration) -> Result<Value, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (decide, body) = (self.decide.clone(), body.clone());
+        // Past the limit the worker is left to finish and its result is dropped.
+        std::thread::Builder::new()
+            .spawn(move || {
+                let _ = tx.send(decide(&body));
+            })
+            .map_err(|_| "the local judge stopped".to_owned())?;
+        match rx.recv_timeout(timeout) {
+            Ok(r) => r,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err("timed out".into()),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err("the local judge stopped".into())
+            }
+        }
     }
 }
 
@@ -296,10 +327,15 @@ impl Jev {
             "state": state,
             "questions": questions.to_json(),
         });
-        let reply = self
-            .transport
-            .call(&key, &body, timeout)
-            .map_err(|e| JevError::Call(clean_line(&e.replace(&key, "***"))))?;
+        let reply = self.transport.call(&key, &body, timeout).map_err(|e| {
+            // An empty key would make `replace` put `***` between every character.
+            let e = if key.is_empty() {
+                e
+            } else {
+                e.replace(&key, "***")
+            };
+            JevError::Call(clean_line(&e))
+        })?;
         Answers::parse(questions, &reply).map_err(JevError::Bad)
     }
 
@@ -612,6 +648,90 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 4, "nobody else got through");
         g.wait();
         assert!(trying.join().unwrap().is_err());
+    }
+
+    fn local(
+        timeout: Duration,
+        f: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> Jev {
+        Jev::new(
+            Config {
+                model: "temis-latest".into(),
+                timeout,
+                ..Config::default()
+            },
+            Box::new(Local {
+                decide: Arc::new(f),
+            }),
+            Box::new(|| Ok(String::new())),
+            Arc::new(FixedClock::new(1_000)),
+        )
+    }
+
+    fn reply() -> Result<Value, String> {
+        Ok(
+            json!({"model": "temis-0.2.0", "answers": {"x": {"type":"noul","noul":0.7}},
+            "usage": {"input_tokens": 9, "output_tokens": 0}}),
+        )
+    }
+
+    fn ask_local(j: &Jev) -> Result<Answers, JevError> {
+        j.ask(&clean(json!({"person_message": "hola"})), &q())
+    }
+
+    #[test]
+    fn a_local_answer_comes_back_as_it_is() {
+        let j = local(Duration::from_secs(3), |_| reply());
+        assert_eq!(ask_local(&j).unwrap().noul("x"), Some(0.7));
+        assert_eq!(j.model().as_deref(), Some("temis-0.2.0"));
+        let bad = local(Duration::from_secs(3), |_| Err("no model here".into()));
+        assert_eq!(
+            ask_local(&bad),
+            Err(JevError::Call("no model here".into())),
+            "an empty key does not garble the message"
+        );
+    }
+
+    #[test]
+    fn a_slow_local_call_is_dropped_at_its_limit_and_the_next_one_answers() {
+        let n = Arc::new(AtomicU32::new(0));
+        let j = local(Duration::from_millis(100), move |_| {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            reply()
+        });
+        let t = Instant::now();
+        assert_eq!(ask_local(&j), Err(JevError::Call("timed out".into())));
+        assert!(
+            t.elapsed() < Duration::from_millis(300),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(ask_local(&j).is_ok());
+        assert!(!j.refusing());
+    }
+
+    #[test]
+    fn three_local_timeouts_open_the_breaker() {
+        let j = local(Duration::from_millis(20), |_| {
+            std::thread::sleep(Duration::from_millis(200));
+            reply()
+        });
+        for _ in 0..3 {
+            assert_eq!(ask_local(&j), Err(JevError::Call("timed out".into())));
+        }
+        assert!(j.refusing());
+        assert_eq!(ask_local(&j), Err(JevError::Open));
+    }
+
+    #[test]
+    fn a_local_panic_is_an_error_not_a_crash() {
+        let j = local(Duration::from_secs(3), |_| panic!("boom"));
+        assert_eq!(
+            ask_local(&j),
+            Err(JevError::Call("the local judge stopped".into()))
+        );
     }
 
     #[test]

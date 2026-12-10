@@ -92,13 +92,15 @@ impl Action {
                 Folders, System, Node, Pi, Memory, Vault, Model, Judge, Timer, Skills, Mcp, Bridge,
                 Doctor,
             ],
-            // The vault and the model too: an install left half done (a skipped passphrase, a
-            // failed run, a reboot that stopped the vault) is finished by running it again.
+            // The vault, the model and the judge too: an install left half done (a skipped
+            // passphrase, a failed run, a reboot that stopped the vault) is finished by running it
+            // again.
             Self::Update => vec![
-                Binaries, Node, Pi, Memory, Vault, Model, Skills, Mcp, Bridge, Timer, Doctor,
+                Binaries, Node, Pi, Memory, Vault, Model, Judge, Skills, Mcp, Bridge, Timer, Doctor,
             ],
             Self::Repair => vec![
-                Folders, System, Node, Pi, Memory, Vault, Model, Timer, Skills, Mcp, Bridge, Doctor,
+                Folders, System, Node, Pi, Memory, Vault, Model, Judge, Timer, Skills, Mcp, Bridge,
+                Doctor,
             ],
             Self::RemoveKeep => vec![StopVault, RemoveTimer, RemoveNodePi, RemoveBinaries],
             Self::RemoveAll => vec![
@@ -142,8 +144,6 @@ pub struct Answers {
     vault: Option<Fail>,
     /// The connector chosen, and its key (`None`: later).
     model: Option<(&'static Connector, Option<SecretValue>)>,
-    /// Temis's address, and its key.
-    temis: Option<(String, Option<SecretValue>)>,
     /// How the sudo moment ended: the system step's row.
     system: Option<Out>,
     /// The person chose to sign in to Claude when the install finishes (`Run::sign_in`).
@@ -205,7 +205,7 @@ impl Run<'_> {
     }
 
     /// Every question of `steps`, before any of them runs: the vault's passphrase, the model,
-    /// the judge, and last the sudo moment (which runs its commands right then, while the person
+    /// the catalog, and last the sudo moment (which runs its commands right then, while the person
     /// is at the terminal). An update that will replace this binary asks nothing: the new one
     /// asks, after it took over.
     pub fn ask_all(&mut self, steps: &[Step]) {
@@ -216,7 +216,7 @@ impl Run<'_> {
         {
             return;
         }
-        // The registry's order: the vault, the model, the judge, the catalog. An update the
+        // The registry's order: the vault, the model, the catalog. An update the
         // person started (`clio setup`) offers the catalog too; `--yes` asks none of them.
         for q in &questions::QUESTIONS {
             if steps.contains(&q.step)
@@ -957,14 +957,22 @@ impl Run<'_> {
         let replaced = fetch::install_memory(&bin, &m, &mut |n| Self::progress(ui, i, n, 0))?;
         // Without its model the memory searches by text: a failure here is said and left for the
         // next update, which tries again (what was verified stays).
-        let model_ok = self.pins.model.clone().is_none_or(|model| {
+        let mut later = Vec::new();
+        // The judge after the model: it runs on the runtime the model brought.
+        for (pin, note) in [
+            (self.pins.model.clone(), M::NoteModelLater),
+            (self.pins.judge.clone(), M::NoteJudgeLater),
+        ] {
+            let Some(model) = pin else { continue };
             let total = fetch::model_size(&model);
             let ui = &mut *self.ui;
-            fetch::install_model(&self.dirs.home, &model, &mut |n| {
+            let res = fetch::install_model(&self.dirs.home, &model, &mut |n| {
                 Self::progress(ui, i, n, total.max(n));
-            })
-            .is_ok()
-        });
+            });
+            if res.is_err() {
+                later.push(self.t(note));
+            }
+        }
         let have = fetch::memory_installed(&bin).unwrap_or_else(|| m.version.clone());
         let note = match replaced {
             Some(old) => self.changed("clio-memory", &old, &m.version),
@@ -973,10 +981,10 @@ impl Run<'_> {
             }
             None => have,
         };
-        Ok(if model_ok {
+        Ok(if later.is_empty() {
             Out::Done(note)
         } else {
-            Out::Warn(self.t(M::NoteModelLater))
+            Out::Warn(later.join("; "))
         })
     }
 
@@ -985,10 +993,7 @@ impl Run<'_> {
     /// A secret from the file the flags named, else from the person (`None`: later).
     fn secret(&mut self, file: Option<&PathBuf>, q: Ask) -> Option<SecretValue> {
         if let Some(f) = file {
-            let mut text = std::fs::read_to_string(f).ok()?;
-            let v = SecretValue::new(text.trim_end_matches(['\n', '\r']).to_owned());
-            clio_vault::wipe(&mut text);
-            return (!v.is_empty()).then_some(v);
+            return secret_file(f);
         }
         match self.ui.ask(q) {
             Some(Answer::Secret(v)) if !v.is_empty() => Some(v),
@@ -1208,83 +1213,89 @@ impl Run<'_> {
         Ok(Out::Done(c.name.into()))
     }
 
-    /// Says `later`, or `yes` once an address and its key are given at the screen (an empty key
-    /// says nothing: the judge stays off and is asked again).
-    pub(super) fn ask_judge(&mut self) -> Option<String> {
-        if Config::load(&self.dirs).is_ok_and(|c| c.jev.enabled) || !self.vault_coming() {
-            return None;
-        }
-        let url = if self.opts.yes {
-            match (&self.opts.temis_url, &self.opts.temis_key_file) {
-                (Some(u), Some(_)) => Some(u.clone()),
-                _ => None,
-            }
-        } else {
-            let q = Ask::Choice {
-                title: self.t(M::JudgeTitle),
-                lines: vec![self.t(M::JudgeHint)],
-                options: vec![self.t(M::JudgeSkip), self.t(M::JudgeTemis)],
-                default: 0,
-            };
-            if !matches!(self.ui.ask(q)?, Answer::Choice(1)) {
-                return Some("later".into());
-            }
-            let mut error = None;
-            loop {
-                let q = Ask::Text {
-                    title: self.t(M::TemisUrlTitle),
-                    lines: vec![self.f(M::TemisUrlHint, &[crate::cli::jev::TEMIS_URL])],
-                    label: self.t(M::FieldUrl),
-                    value: crate::cli::jev::TEMIS_URL.into(),
-                    error: error.take(),
-                };
-                match self.ui.ask(q) {
-                    Some(Answer::Text(u)) if temis_ok(&u) => break Some(u),
-                    Some(Answer::Text(_)) => error = Some(self.t(M::ErrUrl)),
-                    _ => break None,
-                }
-            }
-        };
-        let url = url?;
-        let key = if temis_ok(&url) {
-            let q = Ask::Secret {
-                title: self.t(M::TemisKeyTitle),
-                lines: vec![self.t(M::TemisKeyHint)],
-                labels: vec![self.t(M::FieldKey)],
-                error: None,
-            };
-            let file = self.opts.temis_key_file.clone();
-            self.secret(file.as_ref(), q)
-        } else {
-            None
-        };
-        let said = (!self.opts.yes && key.is_some()).then(|| "yes".into());
-        self.answers.temis = Some((url, key));
-        said
-    }
-
+    /// The judge, with no question. Temis by the flags is the person's choice (noted `remote`).
+    /// Otherwise it goes local once its model is here, after the memory step brought it; a judge
+    /// already local (on or off), or one the person pointed elsewhere, is left as it is.
     fn judge(&mut self) -> FRes<Out> {
-        if Config::load(&self.dirs).is_ok_and(|c| c.jev.enabled) {
+        let jev = match Config::load(&self.dirs) {
+            Ok(c) => c.jev,
+            Err(e) => return Ok(Out::Skip(sanitize::line(&e))),
+        };
+        if let (Some(url), Some(file)) = (&self.opts.temis_url, &self.opts.temis_key_file) {
+            let (url, file) = (url.trim().trim_end_matches('/').to_owned(), file.clone());
+            return self.remote_judge(&jev, &url, &file);
+        }
+        let label = clio_memory::setup::TEMIS_LABEL;
+        if jev.local {
+            return Ok(if jev.enabled {
+                Out::Done(self.f(M::NoteJudgeLocal, &[label]))
+            } else {
+                Out::Skip(self.t(M::NoteJudgeOff))
+            });
+        }
+        // Off with an address: turned off on purpose (never set up has none).
+        if !jev.enabled && jev.base_url.is_some() {
+            return Ok(Out::Skip(self.t(M::NoteJudgeOff)));
+        }
+        // Iván's public Temis is a choice only when the flags noted it.
+        let remote = !crate::cli::jev::is_temis(jev.base_url.as_deref())
+            || questions::load(&self.dirs)
+                .get("judge")
+                .is_some_and(|r| r.answer == "remote");
+        if jev.enabled && remote {
             return Ok(Out::Done(self.t(M::NoteThere)));
         }
-        let Some((url, key)) = self.answers.temis.take() else {
-            return Ok(Out::Skip(self.t(M::NoteSkipped)));
+        let Some(pin) = &self.pins.judge else {
+            return Ok(Out::Skip(self.t(M::NoteJudgeNoRuntime)));
         };
-        if !temis_ok(&url) {
+        // Its files and the runtime's library, as the judge and the doctor ask.
+        if !fetch::model_present(&self.dirs.home, pin)
+            || !clio_memory::setup::runtime_library(&self.dirs.home).is_file()
+        {
+            return Ok(Out::Warn(self.t(M::NoteJudgeLater)));
+        }
+        // `base_url` stays: a Clio 0.12 still running ignores `local` and would read `enabled`
+        // with no address as TypeSafe; this version ignores it under `local`.
+        crate::cli::connect::edit_section(&self.dirs, "jev", true, |m| {
+            m.insert("enabled".into(), true.into());
+            m.insert("local".into(), true.into());
+        })?;
+        self.changes.push(self.f(M::JudgeNowLocal, &[label]));
+        Ok(Out::Done(self.f(M::NoteJudgeLocal, &[label])))
+    }
+
+    /// Temis at `url`, its key from `file`, into the vault: the judge stays remote.
+    fn remote_judge(
+        &mut self,
+        jev: &crate::cli::home::JevCfg,
+        url: &str,
+        file: &Path,
+    ) -> FRes<Out> {
+        if !temis_ok(url) {
             return Err(Fail::Other(self.t(M::ErrUrl)));
+        }
+        let said = ("judge", questions::Record::new("remote"));
+        if jev.enabled
+            && !jev.local
+            && jev.base_url.as_deref().map(|b| b.trim_end_matches('/')) == Some(url)
+        {
+            self.answers.said.push(said);
+            return Ok(Out::Done(self.t(M::NoteThere)));
         }
         if vault::unlocked(&self.dirs).is_err() {
             return Ok(Out::Skip(self.t(M::NoteNoVault)));
         }
-        let Some(key) = key else {
+        let Some(key) = secret_file(file) else {
             return Ok(Out::Skip(self.t(M::NoteSkipped)));
         };
-        let (secret, domain) = crate::cli::jev::key_for(Some(&url));
+        let (secret, domain) = crate::cli::jev::key_for(Some(url));
         vault::put(&self.dirs, secret, &format!("jev:{domain}"), &key)?;
         crate::cli::connect::edit_section(&self.dirs, "jev", true, |m| {
             m.insert("enabled".into(), true.into());
-            m.insert("base_url".into(), url.trim_end_matches('/').into());
+            m.insert("local".into(), false.into());
+            m.insert("base_url".into(), url.into());
         })?;
+        self.answers.said.push(said);
         Ok(Out::Done(self.t(M::NoteTemis)))
     }
 
@@ -1474,6 +1485,14 @@ fn rm(p: &Path) -> FRes<()> {
         Ok(_) => std::fs::remove_file(p),
     };
     r.map_err(|e| Fail::Other(crate::cli::io_err(p, &e)))
+}
+
+/// A secret from a file the flags named, without its line end (`None`: unreadable or empty).
+fn secret_file(f: &Path) -> Option<SecretValue> {
+    let mut text = std::fs::read_to_string(f).ok()?;
+    let v = SecretValue::new(text.trim_end_matches(['\n', '\r']).to_owned());
+    clio_vault::wipe(&mut text);
+    (!v.is_empty()).then_some(v)
 }
 
 /// Only an address Clio's judge sends the Temis key to.
