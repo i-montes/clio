@@ -222,8 +222,10 @@ pub struct WorkspaceLimits {
     pub max_bytes: u64,
 }
 
-/// Jev (TypeSafe System One), optional: off until the person turns it on, and everything works
-/// without it (spec `docs/specs/2026-11-03-jev-design.md`). It needs the secret `jev` in the vault.
+/// The judge (Jev), optional, and everything works without it (spec
+/// `docs/specs/2026-11-03-jev-design.md`). `clio setup` and `clio update` turn on the local Temis
+/// (`local`), which needs no key; `enabled: false` keeps it off. A remote one (TypeSafe, or Temis
+/// by `base_url`) needs its secret in the vault and stays as the person set it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JevCfg {
     #[serde(default)]
@@ -235,11 +237,12 @@ pub struct JevCfg {
     /// Suggest tools (only with Jev).
     #[serde(default = "yes")]
     pub tool_hints: bool,
-    /// `https://api.imontes.dev/temis` to ask Temis instead (its key is the vault's `temis`), or
-    /// for tests a loopback URL, in place of `https://api.typesafe.ai`.
+    /// A remote judge: `https://api.imontes.dev/temis` for Temis (its key is the vault's `temis`),
+    /// or for tests a loopback URL, in place of `https://api.typesafe.ai`. Not with `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// Temis judges in Clio's own process, on the model the setup installed.
+    /// Temis 0.2.0 judges on this machine (clio-memory's daemon, else this process), on the model
+    /// the setup installed: no key, no budget, nothing leaves.
     #[serde(default)]
     pub local: bool,
 }
