@@ -1790,6 +1790,15 @@ mod tests {
             say(cfg(true, true), true, true),
             Some((Level::Pass, "Jev: on, local (Temis 0.2.0)".into()))
         );
+        // Local with the address the setup leaves behind: still local, no vault check.
+        let kept = super::super::home::JevCfg {
+            base_url: Some(super::super::jev::TEMIS_URL.into()),
+            ..cfg(true, true)
+        };
+        assert_eq!(
+            say(kept, true, true),
+            Some((Level::Pass, "Jev: on, local (Temis 0.2.0)".into()))
+        );
         assert_eq!(
             say(cfg(false, false), true, true),
             Some((Level::Pass, off.into()))

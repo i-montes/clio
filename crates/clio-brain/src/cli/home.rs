@@ -238,7 +238,8 @@ pub struct JevCfg {
     #[serde(default = "yes")]
     pub tool_hints: bool,
     /// A remote judge: `https://api.imontes.dev/temis` for Temis (its key is the vault's `temis`),
-    /// or for tests a loopback URL, in place of `https://api.typesafe.ai`. Not with `local`.
+    /// or for tests a loopback URL, in place of `https://api.typesafe.ai`. Ignored under `local`;
+    /// the setup leaves it there when it turns `local` on (a Clio 0.12 still running reads it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// Temis 0.2.0 judges on this machine (clio-memory's daemon, else this process), on the model

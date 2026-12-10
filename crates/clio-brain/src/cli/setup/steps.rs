@@ -1248,13 +1248,17 @@ impl Run<'_> {
         let Some(pin) = &self.pins.judge else {
             return Ok(Out::Skip(self.t(M::NoteJudgeNoRuntime)));
         };
-        if !fetch::model_present(&self.dirs.home, pin) {
+        // Its files and the runtime's library, as the judge and the doctor ask.
+        if !fetch::model_present(&self.dirs.home, pin)
+            || !clio_memory::setup::runtime_library(&self.dirs.home).is_file()
+        {
             return Ok(Out::Warn(self.t(M::NoteJudgeLater)));
         }
+        // `base_url` stays: a Clio 0.12 still running ignores `local` and would read `enabled`
+        // with no address as TypeSafe; this version ignores it under `local`.
         crate::cli::connect::edit_section(&self.dirs, "jev", true, |m| {
             m.insert("enabled".into(), true.into());
             m.insert("local".into(), true.into());
-            m.remove("base_url");
         })?;
         self.changes.push(self.f(M::JudgeNowLocal, &[label]));
         Ok(Out::Done(self.f(M::NoteJudgeLocal, &[label])))

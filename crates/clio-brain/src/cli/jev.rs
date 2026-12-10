@@ -871,6 +871,28 @@ mod tests {
         assert!(toolhost_env(&d, &local_cfg()).is_empty());
     }
 
+    // The setup keeps Iván's address when it turns local on (for a Clio 0.12 still running):
+    // under `local` it is ignored, judged here, with no adapter and no key from the vault.
+    #[test]
+    fn a_local_judge_ignores_the_address_left_behind() {
+        if no_runtime() {
+            return;
+        }
+        let cfg = JevCfg {
+            base_url: Some(TEMIS_URL.into()),
+            ..local_cfg()
+        };
+        let t = tempfile::tempdir().unwrap();
+        let mut d = crate::cli::services::tests::dirs_in(t.path());
+        let dir = fake_temis(&d.home);
+        let env: std::collections::HashMap<_, _> = toolhost_env(&d, &cfg).into_iter().collect();
+        assert_eq!(env[ENV_LOCAL], dir.display().to_string());
+        assert!(!env.contains_key(ENV_ADAPTER) && !env.contains_key(ENV_BASE));
+        d.runtime = None;
+        assert!(client(&d, &cfg).is_some());
+        assert!(!d.data.join("adapters").exists());
+    }
+
     #[test]
     fn temis_gets_its_own_key_and_everything_else_jevs() {
         let temis = ("temis", "api.imontes.dev");

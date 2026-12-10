@@ -778,12 +778,13 @@ fn both_later_are_said() {
 }
 
 /// The judge step, run twice, on a home whose config has `jev` (`None`: no such section), with
-/// the judge's files all there (`Some(true)`), one missing (`Some(false)`) or no pin at all; and
-/// `judge: remote` noted when `remote`. Gives the row (the same both times), the config before
-/// and after, and what changed.
+/// the judge's files all there (`Some(true)`), one missing (`Some(false)`) or no pin at all, the
+/// runtime's library there when `library`; and `judge: remote` noted when `remote`. Gives the row
+/// (the same both times), the config before and after, and what changed.
 fn judge_step(
     jev: Option<serde_json::Value>,
     files: Option<bool>,
+    library: bool,
     remote: bool,
 ) -> (St, serde_json::Value, serde_json::Value, Vec<String>) {
     use super::questions::{self, Record};
@@ -819,6 +820,9 @@ fn judge_step(
     write(&dir.join("decisor.int8.onnx"), b"x");
     if files == Some(true) {
         write(&dir.join("tokenizer.json"), b"x");
+    }
+    if library {
+        write(&clio_memory::setup::runtime_library(t.path()), b"x");
     }
     let cfg = || -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(d.config_file()).unwrap()).unwrap()
@@ -856,22 +860,30 @@ fn the_judge_step_turns_local_on_only_where_it_should() {
         json!({"enabled": true, "base_url": TEMIS_URL, "memory": false, "tool_hints": false});
 
     // Fresh: turned on, local.
-    let (row, _, after, changes) = judge_step(None, Some(true), false);
+    let (row, _, after, changes) = judge_step(None, Some(true), true, false);
     assert_eq!(row, St::Done(local.clone()));
     assert_eq!(after["jev"]["enabled"], true, "{after}");
     assert_eq!(after["jev"]["local"], true, "{after}");
     assert_eq!(changes, now);
-    // Iván's Temis: local, its address gone, the rest kept; said once over two runs.
-    let (row, _, after, changes) = judge_step(Some(ivan.clone()), Some(true), false);
+    // Iván's Temis: local, the rest kept, its address too (a Clio 0.12 still running reads
+    // `enabled` with no address as TypeSafe; 0.13 ignores it under `local`); said once over two runs.
+    let (row, _, after, changes) = judge_step(Some(ivan.clone()), Some(true), true, false);
     assert_eq!(row, St::Done(local.clone()));
     assert_eq!(
         after["jev"],
-        json!({"enabled": true, "local": true, "memory": false, "tool_hints": false})
+        json!({"enabled": true, "local": true, "base_url": TEMIS_URL, "memory": false, "tool_hints": false})
     );
     assert_eq!(changes, now);
+    // Temis' files without the runtime's library: not a judge yet, nothing switched.
+    for jev in [None, Some(ivan.clone())] {
+        let (row, before, after, changes) = judge_step(jev.clone(), Some(true), false, false);
+        assert_eq!(row, St::Warn(en(M::NoteJudgeLater)), "{jev:?}");
+        assert_eq!(before, after, "{jev:?}");
+        assert!(changes.is_empty(), "{jev:?}: {changes:?}");
+    }
     // Each of these is left exactly as it was, and nothing is said.
     let same = |jev: Option<serde_json::Value>, files: Option<bool>, remote: bool, want: St| {
-        let (row, before, after, changes) = judge_step(jev.clone(), files, remote);
+        let (row, before, after, changes) = judge_step(jev.clone(), files, true, remote);
         assert_eq!(row, want, "{jev:?}");
         assert_eq!(before, after, "{jev:?}");
         assert!(changes.is_empty(), "{jev:?}: {changes:?}");
