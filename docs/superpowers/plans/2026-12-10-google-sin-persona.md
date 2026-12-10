@@ -132,7 +132,7 @@ miembro pide la unión de scopes de la familia y deja los tokens a todos los mie
 
 - [ ] **Step 1: Pruebas que fallan:** `read` de `~/Downloads/client_secret_1.json` → rechazado con texto que dice que Clio lo lee sola con `client_file`; `bash` `cat ~/Downloads/client_secret_1.json` → rechazado; `mcp_propose` admite `client_file` (string).
 - [ ] **Step 2:** Correr las pruebas del guard → FAIL.
-- [ ] **Step 3:** Implementar. La descripción de `mcp_propose` dice la dirección de retorno; la skill lista los pasos de Google del spec (proyecto, APIs y sus MCP, consentimiento Internal/External publicada, cliente Desktop, descargar sin capturar el diálogo, `mcp_propose {catalog, reason, client_file}` para el primero y `{catalog, reason}` para los demás). Límite documentado en `security.md`: un comodín en `bash` (`cat ~/Downloads/*`) no se detecta.
+- [ ] **Step 3:** Implementar. La descripción de `mcp_propose` dice la dirección de retorno; la skill lista los pasos de Google del spec (proyecto, APIs y sus MCP, consentimiento Internal/External publicada, cliente Desktop, descargar sin capturar el diálogo, `mcp_propose {catalog, reason, client_file}` para el primero y `{catalog, reason}` para los demás), y qué decirle a la persona en cada caso que Clio no puede resolver (términos de Google Cloud, teléfono, administrador de Workspace que lo prohíbe, aviso de app no verificada, sin extensión). Límite documentado en `security.md`: un comodín en `bash` (`cat ~/Downloads/*`) no se detecta.
 - [ ] **Step 4:** Pruebas del guard y `cargo test -p clio-brain --test pi_chat` → PASS.
 - [ ] **Step 5:** Commit `feat(guard): Clio conecta Google sola — skill, client_file y el JSON protegido`.
 

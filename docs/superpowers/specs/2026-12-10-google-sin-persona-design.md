@@ -13,6 +13,13 @@ inicio de sesión: siete recuadros y siete «Permitir».
 **Lo único que hace la persona:** un clic en «Permitir» en la página de Google, una vez, para los
 siete. Todo lo demás lo hace Clio.
 
+**Clio es pública** (decidido con Iván el 2026-12-10): cualquiera la instala. Cada persona tiene su
+propio proyecto y cliente en su propia cuenta de Google, que crea su Clio; no hay un cliente de Clio
+compartido. Lo que Clio no puede hacer por nadie y debe detectar y explicar en una línea:
+aceptar los términos de Google Cloud (y la verificación por teléfono si Google la pide), una cuenta
+de Workspace cuyo administrador prohíbe crear proyectos o apps no verificadas, el aviso «app no
+verificada» de una cuenta personal, y no tener la extensión de Clio en el navegador.
+
 ## Metas
 
 - Clio, sola y con el navegador de la persona (Clio Browser), crea el proyecto de Google Cloud,
