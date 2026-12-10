@@ -1792,7 +1792,9 @@ fn a_piece_that_hangs_or_floods_counts_0_at_once() {
 }
 
 // `clio update` asks the catalog with every server unticked (an empty Enter there means "as they
-// are", so it installs none); the setup's own checklist keeps web search ticked.
+// are", so it installs none); the setup's own checklist keeps web search ticked. The catalog is
+// offered only on Linux.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_updates_catalog_question_starts_unticked() {
     let t = tempfile::tempdir().unwrap();
