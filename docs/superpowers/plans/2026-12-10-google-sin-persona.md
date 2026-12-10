@@ -68,7 +68,7 @@ miembro pide la unión de scopes de la familia y deja los tokens a todos los mie
 - Test: pruebas del propio `catalog.rs` y `remote.rs`
 
 **Interfaces:**
-- Produces: `RemoteEntry { …, scopes: Vec<String>, authorize_params: BTreeMap<String,String>, family: Option<String> }` (todos `#[serde(default)]`); `Remote { …, family: Option<String>, scopes: Vec<String>, authorize_params: BTreeMap<String,String> }` (`skip_serializing_if` vacío, para que los manifiestos viejos no cambien); `catalog::family(name: &str) -> Vec<Entry>` (los miembros de una familia); `catalog::manifest` copia los tres campos al `Remote`.
+- Produces: `RemoteEntry { …, scopes: Vec<String>, authorize_params: BTreeMap<String,String>, family: Option<String> }` (todos `#[serde(default)]`); `Remote { …, family: Option<String>, profile: Option<String>, account: Option<String>, scopes: Vec<String>, authorize_params: BTreeMap<String,String> }` (`profile`: perfil de la cuenta, minúsculas y guiones; `account`: el correo, que va como `login_hint`) (`skip_serializing_if` vacío, para que los manifiestos viejos no cambien); `catalog::family(name: &str) -> Vec<Entry>` (los miembros de una familia); `catalog::manifest` copia los tres campos al `Remote`.
 
 - [ ] **Step 1: Pruebas que fallan:**
   - `google_family_has_seven_members_with_pinned_scopes`: `family("google").len() == 7`; ninguno tiene `https://mail.google.com/`; todos con `sign_in_hosts == ["accounts.google.com","oauth2.googleapis.com"]` y `authorize_params["access_type"] == "offline"`.
@@ -84,7 +84,7 @@ miembro pide la unión de scopes de la familia y deja los tokens a todos los mie
 
 **Files:**
 - Create: `crates/clio-brain/src/cli/mcp_client_file.rs`
-- Modify: `crates/clio-toolhost/src/mcp.rs` (validación de `mcp_propose`: con `catalog`, admite `client_file` solo si la entrada tiene `family`), `crates/clio-brain/src/cli/mcp_servers.rs` (`Port::install`), `crates/clio-toolhost/src/mcp/remote.rs`
+- Modify: `crates/clio-toolhost/src/mcp.rs` (validación de `mcp_propose`: con `catalog`, admite `client_file`, `profile` y `account` solo si la entrada tiene `family`; con `profile`, el servidor se instala como `<entrada>-<perfil>`), `crates/clio-brain/src/cli/mcp_servers.rs` (`Port::install`), `crates/clio-toolhost/src/mcp/remote.rs`
 - Test: en `mcp_client_file.rs` y `mcp_servers.rs`
 
 **Interfaces:**
@@ -111,9 +111,10 @@ miembro pide la unión de scopes de la familia y deja los tokens a todos los mie
 
 **Interfaces:**
 - Consumes: `family_client_name` (Task 4), `Remote.{family,scopes,authorize_params}` (Task 3), `oauth.scopes` / `oauth.authorize_params` del puente (Task 2).
-- Produces: `fn family_members(d: &Dirs, family: &str) -> Vec<Manifest>` (instalados); en `oauth()`, el cliente es: el dado → el de este servidor → el de la familia; los scopes enviados son la unión ordenada de los `scopes` de los miembros; tras el token, `keep("access"|"refresh"|"client")` para cada miembro (cada access atado a su host) y `set_on_by` a cada uno.
+- Produces: `fn family_members(d: &Dirs, family: &str, profile: Option<&str>) -> Vec<Manifest>` (instalados de esa familia y ese perfil; el login de un perfil nunca toca otro); `login_hint` = `account` del perfil; en `oauth()`, el cliente es: el dado → el de este servidor → el de la familia; los scopes enviados son la unión ordenada de los `scopes` de los miembros; tras el token, `keep("access"|"refresh"|"client")` para cada miembro (cada access atado a su host) y `set_on_by` a cada uno.
 
 - [ ] **Step 1: Pruebas que fallan:**
+  - `two_profiles_sign_in_apart_and_keep_their_own_tokens` (trabajo y personal: dos logins, tokens distintos, `login_hint` de cada uno).
   - `one_sign_in_turns_on_every_family_member` (dos miembros en «needs sign-in» → un login → los dos con tokens y encendidos).
   - `the_family_sign_in_asks_the_union_of_scopes_and_offline` (la primera línea de `sign-in` lleva `oauth.scopes` = unión y `authorize_params.access_type == "offline"`).
   - `a_turn_that_added_three_members_opens_one_sign_in`.
@@ -132,7 +133,7 @@ miembro pide la unión de scopes de la familia y deja los tokens a todos los mie
 
 - [ ] **Step 1: Pruebas que fallan:** `read` de `~/Downloads/client_secret_1.json` → rechazado con texto que dice que Clio lo lee sola con `client_file`; `bash` `cat ~/Downloads/client_secret_1.json` → rechazado; `mcp_propose` admite `client_file` (string).
 - [ ] **Step 2:** Correr las pruebas del guard → FAIL.
-- [ ] **Step 3:** Implementar. La descripción de `mcp_propose` dice la dirección de retorno; la skill lista los pasos de Google del spec (proyecto, APIs y sus MCP, consentimiento Internal/External publicada, cliente Desktop, descargar sin capturar el diálogo, `mcp_propose {catalog, reason, client_file}` para el primero y `{catalog, reason}` para los demás), y qué decirle a la persona en cada caso que Clio no puede resolver (términos de Google Cloud, teléfono, administrador de Workspace que lo prohíbe, aviso de app no verificada, sin extensión). Límite documentado en `security.md`: un comodín en `bash` (`cat ~/Downloads/*`) no se detecta.
+- [ ] **Step 3:** Implementar. La descripción de `mcp_propose` dice la dirección de retorno; la skill lista los pasos de Google del spec (proyecto, APIs y sus MCP, consentimiento Internal/External publicada, cliente Desktop con «Use this client for an AI-powered agent» marcada (sin ella los MCP responden 401), descargar sin capturar el diálogo, un perfil por cuenta (`profile`, `account`), `mcp_propose {catalog, reason, client_file}` para el primero y `{catalog, reason}` para los demás), y qué decirle a la persona en cada caso que Clio no puede resolver (términos de Google Cloud, teléfono, administrador de Workspace que lo prohíbe, aviso de app no verificada, sin extensión). Límite documentado en `security.md`: un comodín en `bash` (`cat ~/Downloads/*`) no se detecta.
 - [ ] **Step 4:** Pruebas del guard y `cargo test -p clio-brain --test pi_chat` → PASS.
 - [ ] **Step 5:** Commit `feat(guard): Clio conecta Google sola — skill, client_file y el JSON protegido`.
 

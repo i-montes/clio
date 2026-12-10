@@ -147,7 +147,8 @@ Lo que la persona hace: un «Permitir» por cuenta. Al abrir el login, Clio pide
 - **Los MCP respondieron 401 a todo token** hasta que el cliente tenga marcada «Use this client for
   an AI-powered agent» (Google Auth Platform → Clientes; existe también en clientes de escritorio).
   Google avisa que el cambio tarda de 5 minutos a horas. Clio debe marcarla al crear el cliente.
-  Pendiente: repetir la llamada con la opción ya aplicada.
+  Con la opción aplicada (minutos después), el mismo token respondió 200 en los MCP de Gmail y de
+  Drive: un login sirve para varios servidores de la familia.
 
 ## Respuestas a la revisión
 
