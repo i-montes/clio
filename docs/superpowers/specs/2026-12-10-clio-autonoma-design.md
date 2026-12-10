@@ -466,3 +466,15 @@ Cada plan termina con sus documentos vivos al día (`docs/usage.md`, `docs/secur
 - Ningún plan se compiló ni se corrió: las anclas son de lectura.
 - Qué hace `read_history` con un JSONL de Pi cortado a mitad de una entrada.
 - Si un juez que calla sigue siendo frecuente con Temis local.
+
+## Resultado de la prueba del sellado
+
+Probado el 2026-12-10 en la máquina de Iván, con una frase de prueba (no la del baúl).
+
+- systemd 262 (262.2-1-arch); `systemd-analyze has-tpm2` → `yes`.
+- `systemd-creds --user --with-key=auto --name=clio-vault encrypt` y `decrypt` en la terminal: funciona.
+- Desde el contexto de `clio-services.service` (`systemd-run --user --wait --pipe -p NoNewPrivileges=yes -p UMask=0077`): funciona.
+- Dentro de `systemd-run --user --scope`: funciona.
+- Con `--name=otro`: falla («Name in credential doesn't match expectations»). Con un byte cambiado: falla.
+- `systemd-creds encrypt` deja el archivo en 0644: `vault_seal::seal` debe escribirlo 0600 él mismo (temporal 0600 y `rename`), como ya dice el plan.
+- No probado: descifrar desde el temporizador tras un reinicio **sin sesión abierta**. Con `Linger=no` (el estado de esta máquina) el gestor de usuario no arranca hasta que la persona entra, y nada programado corre antes; `clio doctor` lo avisa (plan 2, tarea 6). La prueba real del reinicio queda para Iván (tarea 7).
