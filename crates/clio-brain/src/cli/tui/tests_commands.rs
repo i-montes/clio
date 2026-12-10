@@ -168,8 +168,8 @@ fn each_command_asks_for_its_own_work() {
         ("/compact 300 words", vec![Cmd::Compact("300 words".into())]),
         ("/resume", vec![]),
         ("/context", vec![]),
-        ("/usage", vec![Cmd::AgentUsage]),
-        ("/cost", vec![Cmd::AgentUsage]),
+        ("/usage", vec![Cmd::AgentUsage, Cmd::DayUsage]),
+        ("/cost", vec![Cmd::AgentUsage, Cmd::DayUsage]),
         (
             "/pending",
             vec![Cmd::LoadPending {
@@ -1107,7 +1107,7 @@ fn usage_shows_the_cache_hit_rate_or_that_there_is_none() {
 #[test]
 fn usage_gets_the_agent_services_line() {
     let (a, cmds) = run(open(), "/usage");
-    assert_eq!(cmds, vec![Cmd::AgentUsage]);
+    assert_eq!(cmds, vec![Cmd::AgentUsage, Cmd::DayUsage]);
     let line = "agent services: 2 runs · 4 steps · $0.30";
     let (a, _) = feed(a, vec![Input::Bg(Bg::AgentUsage(Some(line.into())))]);
     assert_eq!(a.modal.as_ref().unwrap().lines.last().unwrap(), line);
@@ -1182,4 +1182,37 @@ fn a_mcp_add_line_with_a_value_goes_to_mcp_only() {
         a.chat.items
     );
     assert!(a.chat.queued.is_none());
+}
+
+// `/usage` reads the day when it opens (the header's copy is from the last home load): the
+// command is asked for, what it reads is the day's file against the configured caps, and its
+// line lands in the box still open.
+#[test]
+fn usage_reads_the_day_when_it_opens() {
+    let (a, cmds) = run(open(), "/usage");
+    assert!(cmds.contains(&Cmd::DayUsage), "{cmds:?}");
+    let t = tempfile::tempdir().unwrap();
+    let data = t.path().join("data");
+    let d = Dirs {
+        config: t.path().join("config"),
+        runs: data.join("runs"),
+        data,
+        runtime: None,
+        home: t.path().to_path_buf(),
+    };
+    std::fs::create_dir_all(&d.config).unwrap();
+    std::fs::create_dir_all(d.day_file().parent().unwrap()).unwrap();
+    let day = crate::cli::now_ms().div_euclid(86_400_000);
+    std::fs::write(
+        d.day_file(),
+        format!(r#"{{"max_cost_micro":0,"day":{day},"spent_micro":1250000,"steps":37}}"#),
+    )
+    .unwrap();
+    let mut cfg = Config::default_with(vec!["pi".into()]);
+    cfg.limits.day_cost_micro_usd = 3_000_000;
+    std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+    let line = super::day_usage(&d);
+    assert_eq!(line, "today: $1.25 of $3.00 · 37 steps");
+    let (a, _) = feed(a, vec![Input::Bg(Bg::DayUsage(Some(line.clone())))]);
+    assert_eq!(a.modal.as_ref().unwrap().lines.last().unwrap(), &line);
 }

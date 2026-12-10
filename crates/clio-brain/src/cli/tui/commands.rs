@@ -715,7 +715,7 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
         Run::Context | Run::Usage => {
             app.modal = Some(numbers(app, run == Run::Context));
             if run == Run::Usage {
-                vec![Cmd::AgentUsage]
+                vec![Cmd::AgentUsage, Cmd::DayUsage]
             } else {
                 vec![]
             }
@@ -901,12 +901,6 @@ fn numbers(app: &App, context: bool) -> Modal {
             format!("context       {pct}"),
         ]
         .into_iter()
-        .chain(
-            app.home
-                .header
-                .as_ref()
-                .map(|h| super::meter::day_line(h.day, h.day_caps)),
-        )
         .chain(super::review::usage_line(app))
         .chain(super::subagents::usage_line(app))
         .collect()

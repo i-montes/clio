@@ -987,6 +987,17 @@ fn header(dirs: &Dirs) -> Header {
     }
 }
 
+/// `/usage`: the day's count against its caps, read now.
+fn day_usage(dirs: &Dirs) -> String {
+    let caps = Config::load(dirs).map_or((0, 0), |c| {
+        (c.limits.day_cost_micro_usd, c.limits.day_steps)
+    });
+    meter::day_line(
+        clio_brain::control::today(&dirs.day_file(), crate::cli::now_ms()),
+        caps,
+    )
+}
+
 /// The picker's footer when a list is the catalog's: Pi was never asked for it.
 const NO_PI_LIST: &str = "open a session once to see every model";
 
@@ -2028,6 +2039,7 @@ impl Ctx {
                 |d, _| super::agent_service::usage_line(d),
                 |r| Bg::AgentUsage(r.ok().flatten()),
             ),
+            Cmd::DayUsage => self.spawn(|d, _| day_usage(d), |r| Bg::DayUsage(r.ok())),
             Cmd::Round => self.spawn(move |d, _| super::round::chat_command(d), Bg::Modal),
             // The person's own `/mcp add <catalog name>` in an open chat is their yes (S-70): a
             // remote server's sign-in opens at once, as after the approvals' check (a key's box
