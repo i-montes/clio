@@ -1996,6 +1996,7 @@ impl Ctx {
                     |r| Bg::GrantSaid(r.and_then(|x| x)),
                 );
             }
+            Cmd::BypassOffered => super::pending::offer_shown(&self.dirs),
             Cmd::BypassOffer => {
                 let Some(session) = self.current_chat() else {
                     return;

@@ -151,6 +151,35 @@ pub fn first_day_pending(dirs: &Dirs) -> bool {
         .is_some_and(|r| r.answer == "pending")
 }
 
+/// Most openings a pending first day is presented at (S-72): past them it is over, with no offer.
+pub const FIRST_DAY_OPENS: u32 = 5;
+
+/// answers.json's note that the first day's offer was shown (`yes`), or will not come (`skipped`).
+pub const BYPASS_OFFERED: &str = "bypass.offered";
+
+/// An opening about to present the pending first day: counted, and whether it may. Past
+/// `FIRST_DAY_OPENS` the first day is over with no offer (the person still has `/bypass on`);
+/// a count that cannot be noted does not present.
+pub fn first_day_open(dirs: &Dirs) -> bool {
+    const OPENS: &str = "first_day.opens";
+    let n = load(dirs)
+        .get(OPENS)
+        .and_then(|r| r.answer.parse::<u32>().ok())
+        .unwrap_or(0)
+        + 1;
+    if n > FIRST_DAY_OPENS {
+        note(
+            dirs,
+            vec![
+                ("first_day", Record::new("done")),
+                (BYPASS_OFFERED, Record::new("skipped")),
+            ],
+        );
+        return false;
+    }
+    try_note(dirs, vec![(OPENS, Record::new(n.to_string()))]).is_ok()
+}
+
 /// Notes `said` over what was answered, replacing the file at once (never half written). A write
 /// that fails is ignored: that question is asked again.
 pub fn note(dirs: &Dirs, said: Vec<(&'static str, Record)>) {

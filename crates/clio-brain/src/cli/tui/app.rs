@@ -209,6 +209,8 @@ pub enum Cmd {
     /// A turn ended in a chat whose first day may end: the runtime opens the `/bypass on` box
     /// if the first day is over (`pending::bypass_offer`, S-72).
     BypassOffer,
+    /// The first day's `/bypass on` box came on screen: the offer is noted made (S-72).
+    BypassOffered,
     /// The person's answer to one of Pi's dialogs (a question of `ask_person`); `None` skips it.
     ChatUi {
         id: String,
@@ -974,6 +976,16 @@ pub fn update(mut app: App, input: Input) -> (App, Vec<Cmd>) {
         cmds.extend(super::onward::news(&mut app));
         super::approvals::release_box(&mut app);
         cmds.extend(super::approvals::check(&mut app));
+        // The first day's box is on screen: only now is the offer made (S-72).
+        if app.chat.offer_queued
+            && app
+                .confirm
+                .as_ref()
+                .is_some_and(|c| c.action == Action::Bypass)
+        {
+            app.chat.offer_queued = false;
+            cmds.push(Cmd::BypassOffered);
+        }
     }
     let cmds = super::chat::with_images(&app, cmds);
     (app, cmds)
@@ -1922,6 +1934,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         // The first day ended: its line, then the `/bypass on` box itself, as `/bypass on` gives.
         Bg::BypassOffer(Some(c)) => {
             app.chat.first_day = false;
+            app.chat.offer_queued = true;
             app.chat.items.push(super::chat::Item::Note(
                 crate::cli::pending::BYPASS_OFFER.into(),
             ));

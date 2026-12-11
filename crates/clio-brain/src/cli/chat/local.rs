@@ -754,7 +754,6 @@ impl SessionSource for LocalSource {
             }),
         };
         let refresh = s.refresh().ok();
-        let presentation = s.pre.presenting();
         let capped = !s.round && cap_kept(*locked(&s.last_stop));
         let (opening, resume, news) = if self.person_chat() {
             on_open(d, &run_dir, yielded.as_deref(), || s.go_on(Why::Resume))
@@ -762,6 +761,12 @@ impl SessionSource for LocalSource {
             (Vec::new(), false, Vec::new())
         };
         notes.extend(opening);
+        let presentation = presents(s.pre.presenting(), resume, first_day, || {
+            crate::cli::setup::questions::first_day_open(d)
+        });
+        if !presentation {
+            s.pre.no_presentation();
+        }
         Ok(Opened {
             host,
             presentation,
@@ -3105,6 +3110,13 @@ fn hold_yielding(
 /// only a restart's, only when the runtime lets it, `go_on`; a closed window or a mark already
 /// left only says so, and what away stopped is the person's to go on from), then away's notices and, once, that she goes on working with nobody there.
 /// A mark said here is cleared; one resumed is overwritten by the turn's own.
+/// Whether this opening presents (S-72), given `presenting` (`PrePrompt::presenting`): never over
+/// a cut turn that goes on now (`resume`: the next opening presents), and a pending first day only
+/// while `count` (`questions::first_day_open`) allows it.
+fn presents(presenting: bool, resume: bool, first_day: bool, count: impl FnOnce() -> bool) -> bool {
+    presenting && !resume && (!first_day || count())
+}
+
 fn on_open(
     d: &Dirs,
     run_dir: &Path,
@@ -3470,6 +3482,19 @@ impl ChatSession {
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
     use super::*;
+
+    // S-72: an opening whose cut turn goes on now does not present, so the resume runs as it
+    // always does (its own turn, its request); the next opening presents. Nor does it count
+    // against the first day's openings. A pending first day presents only within its count.
+    #[test]
+    fn a_cut_turn_goes_on_before_the_first_day() {
+        assert!(!presents(true, true, true, || panic!("counted")));
+        assert!(!presents(true, true, false, || panic!("counted")));
+        assert!(presents(true, false, true, || true));
+        assert!(!presents(true, false, true, || false), "past its openings");
+        assert!(presents(true, false, false, || panic!("counted")));
+        assert!(!presents(false, false, true, || panic!("counted")));
+    }
 
     // S-55: under bypass items waiting do not hold the next turn (what bypass set aside or keeps
     // is asked at the end); a secret, a sign-in, a flag or a round still do.

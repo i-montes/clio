@@ -336,8 +336,14 @@ pub fn offer_due(dirs: &Dirs, host: bool) -> bool {
     host && said.contains_key("first_day") && !said.contains_key(OFFERED)
 }
 
-/// answers.json's note that the first day's offer was made (whatever the person answered).
-const OFFERED: &str = "bypass.offered";
+use super::setup::questions::BYPASS_OFFERED as OFFERED;
+
+/// The first day's box came on screen (`Cmd::BypassOffered`): the offer is made, whatever the
+/// person answers.
+pub fn offer_shown(dirs: &Dirs) {
+    use super::setup::questions::{Record, note};
+    note(dirs, vec![(OFFERED, Record::new("yes"))]);
+}
 
 /// At the end of a turn of the person's chat (S-72): once the first day is over (`over`: the
 /// memory holds its last entry, asked only while it is pending), it is noted done, and the
@@ -360,9 +366,8 @@ pub fn bypass_offer(
         Some("done") => {}
         _ => return None,
     }
-    let c = bypass_ask(dirs, marks, marks_line).ok()?;
-    note(dirs, vec![(OFFERED, Record::new("yes"))]);
-    Some(c)
+    // Noted made only once it is on screen (`offer_shown`): one never shown comes again.
+    bypass_ask(dirs, marks, marks_line).ok()
 }
 
 /// The person said yes in the `/bypass on` box: bypass turns on, with the judge on. Its only

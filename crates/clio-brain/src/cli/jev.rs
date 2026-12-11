@@ -260,13 +260,12 @@ impl Recall for MemoryRecall {
     }
 
     /// Whoever wrote it: an early one only brings the person's `/bypass on` box early.
-    fn first_day_over(&self) -> bool {
+    fn first_day_over(&self) -> Option<bool> {
         let done = clio_brain::pi::preprompt::FIRST_DAY_DONE.trim_end_matches('.');
         self.with_link(|link| {
             let rows = link.block_rows("preferencias").ok()?;
             Some(rows.iter().any(|r| r.content.contains(done)))
         })
-        .unwrap_or(false)
     }
 
     fn candidates(&self, query: &str, limit: usize) -> Vec<Candidate> {
@@ -801,19 +800,20 @@ mod tests {
     }
 
     // S-72: the first day is over when «preferencias» holds the skill's last entry, said with or
-    // without its full stop; the same words in another block, or no memory, are not it.
+    // without its full stop; the same words in another block are not it, and a memory that cannot
+    // be read says nothing (`None`).
     #[test]
     fn the_first_day_is_over_once_preferencias_holds_its_last_entry() {
         let tmp = tempfile::tempdir().unwrap();
         let recall = MemoryRecall::new(tmp.path(), &[], None);
-        assert!(!recall.first_day_over(), "no memory");
+        assert_eq!(recall.first_day_over(), None, "no memory: not read");
         let link = MemoryLink::open_write(tmp.path(), &EmbedModel::none()).unwrap();
         link.block_add("preferencias", "se llama Marta").unwrap();
         link.block_add("vigilancia", "First day: done.").unwrap();
-        assert!(!recall.first_day_over());
+        assert_eq!(recall.first_day_over(), Some(false));
         link.block_add("preferencias", "First day: done").unwrap();
         drop(link);
-        assert!(recall.first_day_over());
+        assert_eq!(recall.first_day_over(), Some(true));
     }
 
     // Engine 0.13.0 refuses the rewrite, so the entry stays the person's and is sent as hers.

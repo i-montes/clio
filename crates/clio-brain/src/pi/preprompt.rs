@@ -56,9 +56,10 @@ pub trait Recall: Send + Sync {
     fn presented(&self) -> bool {
         true
     }
-    /// Whether «preferencias» holds the first day's last entry (`FIRST_DAY_DONE`).
-    fn first_day_over(&self) -> bool {
-        false
+    /// Whether «preferencias» holds the first day's last entry (`FIRST_DAY_DONE`); `None` when the
+    /// memory cannot be read.
+    fn first_day_over(&self) -> Option<bool> {
+        Some(false)
     }
 }
 
@@ -382,7 +383,8 @@ impl PrePrompt {
             // A first day not over goes on even once the memory knows the person.
             && self.0.recall.as_ref().is_some_and(|r| {
                 if self.0.settings.first_day {
-                    !r.first_day_over()
+                    // A memory that cannot be read does not present, as `presented` says.
+                    r.first_day_over() == Some(false)
                 } else {
                     !r.presented()
                 }
@@ -391,7 +393,15 @@ impl PrePrompt {
 
     /// The memory holds the first day's last entry (`FIRST_DAY_DONE`).
     pub fn first_day_over(&self) -> bool {
-        self.0.recall.as_ref().is_some_and(|r| r.first_day_over())
+        self.0
+            .recall
+            .as_ref()
+            .is_some_and(|r| r.first_day_over() == Some(true))
+    }
+
+    /// This opening does not present: what the session's first message asks is left out.
+    pub fn no_presentation(&self) {
+        self.0.opening.store(false, Ordering::SeqCst);
     }
 
     fn take_ask(&self) -> Option<String> {
@@ -731,6 +741,15 @@ mod tests {
         o.presentation = presentation;
         o.presented = presented;
         rig(o)
+    }
+
+    // S-72: an opening that does not present (a cut turn goes on first) sends no presentation.
+    #[test]
+    fn a_presentation_left_out_is_not_asked() {
+        let r = presenting(true, false);
+        r.pp.no_presentation();
+        assert!(!r.pp.presenting());
+        assert!(!r.pp.prepare("", STAMP).text.contains("Clio's request"));
     }
 
     #[test]

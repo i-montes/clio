@@ -1869,7 +1869,7 @@ description: "The first conversation with a new person: who they are, connecting
             "{flat}"
         );
         assert!(flat.contains("Do the same at any step when they do not want to go on."));
-        assert!(flat.contains("offers them bypass now, in the same box as /bypass on"));
+        assert!(flat.contains("Clio may offer them bypass now, in the same box as /bypass on"));
         assert!(!flat.contains("offered it now"));
         assert!(
             clio_brain::pi::preprompt::PRESENTATION_ASK.contains(&format!("the entry `{done}`"))
