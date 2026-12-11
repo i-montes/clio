@@ -262,6 +262,9 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
         signal_hook::flag::register_usize(sig, ended.clone(), sig as usize)
             .map_err(|e| format!("signals: {e}"))?;
+        // The turn's mark must survive: set here, not when the loop notices `ended`.
+        signal_hook::flag::register(sig, crate::cli::turn_mark::LEAVING_BY_SIGNAL.clone())
+            .map_err(|e| format!("signals: {e}"))?;
     }
     // The chat takes the mouse only when the person asked (`ui.mouse`): the terminal's own
     // selection works otherwise.

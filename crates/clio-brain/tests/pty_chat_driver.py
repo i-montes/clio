@@ -724,7 +724,7 @@ elif scenario == "present":
     send(fd, CTRL_C)
     out["code"] = wait_exit(fd, pid)
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
-elif scenario in ("mark_sigterm", "mark_esc"):
+elif scenario in ("mark_sigterm", "mark_esc", "mark_group_term"):
     # A turn that hangs: its mark (`turn.json` in the run's folder) is there while it runs. A
     # SIGTERM in the middle leaves it (a later start can resume the turn); Esc, which the person
     # does, takes it away.
@@ -753,7 +753,17 @@ elif scenario in ("mark_sigterm", "mark_esc"):
         send(fd, CTRL_C)
         out["code"] = wait_exit(fd, pid)
     else:
-        os.kill(pid, signal.SIGTERM)
+        if scenario == "mark_group_term":
+            # A shutdown that signals every process at once (reboot, logout): Pi and the tool
+            # host die first, then the SIGTERM reaches `clio`. It is stopped meanwhile so the
+            # turn's thread cannot see Pi gone before the signal is there.
+            os.kill(pid, signal.SIGSTOP)
+            for p, _ in pi_procs():
+                os.kill(p, signal.SIGKILL)
+            os.kill(pid, signal.SIGTERM)
+            os.kill(pid, signal.SIGCONT)
+        else:
+            os.kill(pid, signal.SIGTERM)
         out["code"] = wait_exit(fd, pid, 15)
         out["mark_after"] = bool(marks())
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())

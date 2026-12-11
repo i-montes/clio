@@ -735,7 +735,13 @@ fn a_chat_killed_mid_turn_leaves_its_mark_and_esc_does_not() {
     if can_run("turn_mark", true).is_none() {
         return;
     }
-    for (scenario, kept) in [("mark_sigterm", true), ("mark_esc", false)] {
+    // `mark_group_term`: Pi dies together with the SIGTERM (a reboot signals every process): the
+    // turn that ends because Pi is gone must not take the mark with it.
+    for (scenario, kept) in [
+        ("mark_sigterm", true),
+        ("mark_group_term", true),
+        ("mark_esc", false),
+    ] {
         let w = World::new(r#"[{"hang":true,"text":"never shown"}]"#);
         let v = w.pty(scenario);
         ok(&v, &["opened", "working", "mark_while_running"]);

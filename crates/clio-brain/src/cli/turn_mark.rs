@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,8 +12,11 @@ use super::{Res, io_err, now_ms, write_private};
 
 const FILE: &str = "turn.json";
 
-/// Set when this process leaves by a signal (or a dead terminal): the turn's mark must stay.
-pub static LEAVING_BY_SIGNAL: AtomicBool = AtomicBool::new(false);
+/// Set when this process leaves by a signal (or a dead terminal): the turn's mark must stay. The
+/// SIGTERM/SIGHUP handlers set it themselves (`tui::run`): a shutdown that signals the whole
+/// group kills Pi at the same moment, and the turn's thread must already see the flag when it
+/// returns.
+pub static LEAVING_BY_SIGNAL: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnMark {
@@ -66,7 +70,10 @@ pub fn write(run_dir: &Path, by: &str) -> Res<()> {
             pid,
             pid_start: pid_start(pid).unwrap_or(0),
             by: by.to_owned(),
-            resumes: read(run_dir).map_or(0, |m| m.resumes),
+            // A turn of the person's is a new start; Clio's own turns keep counting.
+            resumes: read(run_dir)
+                .filter(|_| by != "person")
+                .map_or(0, |m| m.resumes),
             left: false,
         },
     )
@@ -120,12 +127,12 @@ pub fn cut(m: &TurnMark) -> Cut {
     }
 }
 
-/// Clears the mark when dropped, unless this process is leaving by a signal.
+/// Clears the mark when dropped, unless this process is leaving by a signal or panicking.
 pub struct Marked<'a>(pub &'a Path);
 
 impl Drop for Marked<'_> {
     fn drop(&mut self) {
-        if !LEAVING_BY_SIGNAL.load(Ordering::SeqCst) {
+        if !LEAVING_BY_SIGNAL.load(Ordering::SeqCst) && !std::thread::panicking() {
             clear(self.0);
         }
     }
@@ -203,9 +210,12 @@ mod tests {
         assert_eq!(bump(d.path()).unwrap(), 2);
         set_left(d.path()).unwrap();
         assert!(read(d.path()).unwrap().left);
-        write(d.path(), "person").unwrap();
+        write(d.path(), "clio").unwrap();
         let m = read(d.path()).unwrap();
         assert_eq!((m.resumes, m.left), (2, false));
+        // The person's own message starts over.
+        write(d.path(), "person").unwrap();
+        assert_eq!(read(d.path()).unwrap().resumes, 0);
     }
 
     #[test]
@@ -230,6 +240,20 @@ mod tests {
         LEAVING_BY_SIGNAL.store(true, Ordering::SeqCst);
         drop(Marked(d.path()));
         LEAVING_BY_SIGNAL.store(false, Ordering::SeqCst);
+        assert!(read(d.path()).is_some());
+    }
+
+    #[test]
+    fn a_panicking_turn_keeps_its_mark() {
+        let d = dir();
+        write(d.path(), "clio").unwrap();
+        let p = d.path().to_owned();
+        let r = std::thread::spawn(move || {
+            let _m = Marked(&p);
+            panic!("a turn that panics");
+        })
+        .join();
+        assert!(r.is_err());
         assert!(read(d.path()).is_some());
     }
 }
