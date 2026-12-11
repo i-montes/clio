@@ -209,6 +209,15 @@ fn tidy_cuts_cleans_and_drops_links() {
         t.starts_with("pay &lt;b&gt;now&lt;/b&gt; &amp; see [link]"),
         "{t}"
     );
+    // A bare domain with a path is a link too; a file path or a number is not.
+    assert_eq!(
+        h.tidy_notice("sign in at evil.example/login now, or Evil.Example.com/a?b=c"),
+        "sign in at [link] now, or [link]"
+    );
+    assert_eq!(
+        h.tidy_notice("see src/main.rs and notes.txt, 1.5/2 done"),
+        "see src/main.rs and notes.txt, 1.5/2 done"
+    );
     // Whitespace is one space, never a newline: the notification is one line.
     assert_eq!(h.tidy_notice("a   b\n\n\tc  "), "a b c");
     // The cut never leaves half of an escape.

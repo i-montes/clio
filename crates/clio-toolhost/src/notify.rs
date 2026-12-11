@@ -119,14 +119,18 @@ pub fn show(program: &Path, env: &[(String, String)], text: &str) -> Result<(), 
     }
 }
 
-/// What the vault's cleaner left of a text, as a notification: one line, links replaced by
-/// `[link]`, `&`, `<` and `>` escaped, and no more than `MAX_NOTIFY` characters, never cut inside
+/// What the vault's cleaner left of a text, as a notification: one line, links (a bare domain
+/// with a path too) replaced by `[link]`, `&`, `<` and `>` escaped, and no more than `MAX_NOTIFY` characters, never cut inside
 /// an escape.
 fn shape(clean: &str) -> String {
     static MARK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\[secret(?:o)?:[^\]]*\]").expect("a fixed pattern"));
     static LINK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)\S+").expect("a fixed pattern")
+        // A scheme, `www.`, `mailto:`, or a bare domain with a path (`evil.example/login`).
+        Regex::new(
+            r"(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/\S*",
+        )
+        .expect("a fixed pattern")
     });
     let line = MARK
         .replace_all(clean, "[secret]")
