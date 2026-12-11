@@ -221,9 +221,19 @@ where
     Ok(out)
 }
 
+/// The file whose presence says the person turned away off (`clio away off`).
+pub fn off_file(d: &Dirs) -> PathBuf {
+    root(d).join(OFF)
+}
+
 /// Whether the person turned away off (`clio away off`).
 pub fn is_off(d: &Dirs) -> bool {
-    root(d).join(OFF).exists()
+    off_file(d).exists()
+}
+
+/// Where the wakes are kept (`clio toolhost --wakes`).
+pub fn wakes_dir(d: &Dirs) -> PathBuf {
+    d.data.join("wakes")
 }
 
 /// Whether Clio may go on by herself in conversation `run` now, or why not.

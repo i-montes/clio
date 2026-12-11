@@ -46,6 +46,7 @@ pub mod skill_add;
 pub mod skills;
 pub mod ssh;
 pub mod subagent;
+mod wake_tools;
 pub mod wakes;
 pub mod walls;
 
@@ -82,6 +83,7 @@ pub use memory::{
 };
 pub use sanitize::{is_deceptive, sanitize};
 pub use server::Server;
+pub use wake_tools::WakesCfg;
 
 /// The operations the host knows (`filter` is handled apart: it has no effect). Anything else is
 /// denied by the gateway (S-02). `exec` is declared only when the jail is proven.
@@ -182,7 +184,7 @@ pub(crate) const ROUND_REACHES: &str = "a round reaches nothing outside by itsel
 /// Why a round's change to a unit waits for the person.
 const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
-const ROUND_REFUSED: [&str; 14] = [
+const ROUND_REFUSED: [&str; 17] = [
     "fs_write",
     "fs_mkdir",
     "skill_write",
@@ -199,6 +201,10 @@ const ROUND_REFUSED: [&str; 14] = [
     "memory_pin",
     "memory_revert",
     "request_secret",
+    // Wakes are the person's conversation's: a round has none to set, list or cancel.
+    "wake_set",
+    "wake_list",
+    "wake_cancel",
 ];
 
 /// Whether a round's call (`tool`, `args`) changes something: a refused tool, a manage act but
@@ -280,6 +286,10 @@ pub struct Config {
     /// What a turn nobody is at, or one Clio started by herself (`own_turn`), keeps for the
     /// person (`--away-keeps`; send and spend by default).
     pub away_keeps: Vec<ask::Class>,
+    /// The person's conversation (`--wakes`, S-82): where its wakes are kept, and the file whose
+    /// presence says the person turned going on by herself off (`--away-off`). `None`: a wake is
+    /// set only from the person's conversation, and this is not one.
+    pub wakes: Option<WakesCfg>,
 }
 
 impl Config {
@@ -309,6 +319,7 @@ impl Config {
             scope: None,
             away: false,
             away_keeps: vec![ask::Class::Send, ask::Class::Spend],
+            wakes: None,
         }
     }
 }
@@ -322,6 +333,11 @@ struct Taint {
     judge_silent: bool,
     /// The brain said this turn is one Clio started by herself (`own_turn`, S-81).
     own_turn: bool,
+    /// The wakes in a row since the person last wrote: the chain of the wake that started this
+    /// own turn. Only the end of an own turn (`own_turn` off) puts it back to 0.
+    chain: u8,
+    /// The wakes set in this own turn (`wake_set`); also back to 0 when it ends.
+    set: u8,
 }
 
 /// An approval for exactly the action the gateway just allowed.
@@ -382,6 +398,7 @@ pub struct ToolHost {
     web_calls: AtomicU32,
     away: bool,
     away_keeps: Vec<ask::Class>,
+    wakes: Option<WakesCfg>,
 }
 
 /// The folders host-mode commands see read-only: the enabled skills (`skills::live`), beside the
@@ -601,6 +618,7 @@ impl ToolHost {
             web_calls: AtomicU32::new(0),
             away: cfg.away,
             away_keeps: cfg.away_keeps,
+            wakes: cfg.wakes,
         })
     }
 
@@ -617,8 +635,11 @@ impl ToolHost {
             .is_some_and(|t| t.own_turn)
     }
 
-    /// The brain says a turn of `session` is Clio's own, or that it ended (`own_turn {token, on}`):
-    /// only with its token, which the model never has, so the model cannot take the rule off.
+    /// The brain says a turn of `session` is Clio's own, or that it ended (`own_turn {token, on,
+    /// chain?}`): only with its token, which the model never has, so the model cannot take the rule
+    /// off. `chain` is how many wakes in a row led to this turn (a wake's own turn says it); an
+    /// own turn without one (a restart's resume, a reviewer's findings) keeps what was there.
+    /// Only the end of an own turn puts the chain and the wakes it set back to 0 (S-82).
     fn own_turn_op(&self, req: &Request, args: &Map<String, Value>) -> Response {
         let tainted = self.is_tainted(&req.session);
         let known = self.said_token.as_deref();
@@ -633,10 +654,20 @@ impl ToolHost {
                 tainted,
             );
         };
-        lock(&self.sessions)
-            .entry(req.session.clone())
-            .or_default()
-            .own_turn = on;
+        let chain = args
+            .get("chain")
+            .and_then(Value::as_u64)
+            .map(|c| u8::try_from(c).unwrap_or(u8::MAX));
+        {
+            let mut s = lock(&self.sessions);
+            let t = s.entry(req.session.clone()).or_default();
+            t.own_turn = on;
+            if !on {
+                (t.chain, t.set) = (0, 0);
+            } else if let Some(c) = chain {
+                t.chain = c;
+            }
+        }
         Response {
             id: req.id.clone(),
             ok: true,
@@ -1043,6 +1074,10 @@ impl ToolHost {
             "clear_marks" => return self.clear_marks(&req, &map),
             "own_turn" => return self.own_turn_op(&req, &map),
             "judge" => return self.judge_op(&req, &map),
+            // `wake_set` waits for the judge when the conversation read outside text: no lock held.
+            "wake_set" | "wake_list" | "wake_cancel" if !closing() => {
+                return self.wake_op(&req, &map);
+            }
             "jobs" => return self.job_op(&req, &map),
             "job_output" | "job_stop" if !closing() => return self.job_op(&req, &map),
             // An MCP server holds only its own place in the pool: a slow one keeps no other tool

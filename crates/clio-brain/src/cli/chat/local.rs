@@ -163,6 +163,8 @@ impl LocalSource {
         // `--unattended`).
         o.unattended = self.round && agent.is_none();
         o.away = self.away;
+        // Wakes are the person's conversation's: a chat, or the turn a wake starts for it.
+        o.wakes = o.wakes.filter(|_| host && (self.presentation || self.away));
         // `away.keeps` holds in a chat's own turns too (`own_turn`), never in a run or a round.
         o.away_keeps = if self.presentation || self.away {
             o.away_keeps
@@ -452,6 +454,10 @@ impl SessionSource for LocalSource {
         let models = MemoryLink::model_dirs(&d.home);
         let memory = Some((d.data.as_path(), models.as_slice()));
         let runtime_dir = d.need_runtime()?;
+        let (wakes, away_off) = (
+            crate::cli::away::wakes_dir(d),
+            crate::cli::away::off_file(d),
+        );
         let toolhost = Toolhost::start(
             &exe,
             runtime_dir,
@@ -476,6 +482,7 @@ impl SessionSource for LocalSource {
                     }),
                     secrets: Some((state.as_path(), id.as_str(), person.as_path())),
                     away_keeps: &cfg.away.keeps,
+                    wakes: Some((wakes.as_path(), away_off.as_path())),
                     skills: skills.as_deref(),
                     mcp: Some(McpOpts {
                         config: &d.config,
@@ -2704,6 +2711,15 @@ impl Session for ChatSession {
         )
     }
 
+    fn own_turn_chain(&self, chain: u8) -> bool {
+        jev::own_turn_chain(
+            &self.toolhost.socket,
+            &self.pi.session_id,
+            &self.toolhost.said_token,
+            chain,
+        )
+    }
+
     fn queue_summary(&self, w: &grant::Window, acts: &[grant::Act]) -> bool {
         self.host.as_ref().is_some_and(|h| h.queue_summary(w, acts))
     }
@@ -3815,6 +3831,58 @@ pub(crate) mod tests {
         assert_eq!(away.budget(&cfg, true).max_ms, 1_800_000);
         // The chat's own host mode has no such cap.
         assert_eq!(LocalSource::new(d).budget(&cfg, true).max_ms, i64::MAX);
+    }
+
+    // S-82: the wakes' folder and the away switch reach the tool host of the person's
+    // conversation (a chat's, and the turn a wake starts for it), in host mode; never a `clio
+    // run`'s, a round's or an agent service's.
+    #[test]
+    fn only_the_persons_conversations_tool_host_gets_wakes() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let (w, off) = (Path::new("/w/wakes"), Path::new("/w/away/off"));
+        let all = ToolhostOpts {
+            wakes: Some((w, off)),
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource, host: bool| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, host))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let has = |a: &[String]| {
+            a.windows(2).any(|p| p == ["--wakes", "/w/wakes"])
+                && a.windows(2).any(|p| p == ["--away-off", "/w/away/off"])
+        };
+        assert!(has(&args(&LocalSource::new(d.clone()), true)), "a chat");
+        assert!(
+            has(&args(&LocalSource::new(d.clone()).away(), true)),
+            "a wake's turn"
+        );
+        assert!(
+            !has(&args(&LocalSource::new(d.clone()), false)),
+            "not in host mode"
+        );
+        let run = LocalSource::new(d.clone())
+            .one_shot()
+            .with_mode(Some(Mode::Host));
+        assert!(!args(&run, true).iter().any(|x| x == "--wakes"), "clio run");
+        assert!(
+            !args(&LocalSource::new(d.clone()).round(), true)
+                .iter()
+                .any(|x| x == "--wakes")
+        );
+        let agent = LocalSource::new(d).agent_service(AgentRun {
+            name: "research".into(),
+            scope: t.path().join("scope.json"),
+            limits: clio_toolhost::services::AGENT_DEFAULT_LIMITS,
+            model: None,
+        });
+        assert!(
+            !args(&agent, true).iter().any(|x| x == "--wakes"),
+            "an agent service"
+        );
     }
 
     // A turn a restart cut goes on only when no cap cut it: that one is the person's to continue.

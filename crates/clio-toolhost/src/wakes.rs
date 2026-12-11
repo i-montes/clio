@@ -24,6 +24,11 @@ pub const MIN_LEAD_MS: i64 = 60_000;
 pub const MAX_HORIZON_MS: i64 = 30 * DAY_MS;
 /// The note's length, in characters.
 pub const MAX_NOTE: usize = 2048;
+/// Wakes in a row since the person last wrote: a wake set in a turn a wake of chain 4 started
+/// is refused.
+pub const MAX_CHAIN: u8 = 4;
+/// Wakes one turn Clio started by herself may set.
+pub const MAX_SET_PER_OWN_TURN: u8 = 2;
 /// A settled wake stays this long before `purge` takes it.
 const KEEP_MS: i64 = 7 * DAY_MS;
 const DAY_MS: i64 = 86_400_000;
@@ -246,6 +251,9 @@ pub fn set(root: &Path, mut w: Wake, now_ms: i64) -> Result<Wake, String> {
     }
     if w.until_ms.is_some_and(|u| u <= w.at_ms) {
         return Err("`until` must be later than `at`".into());
+    }
+    if w.until_ms.is_some_and(|u| u > w.at_ms + MAX_HORIZON_MS) {
+        return Err("`until` is at most thirty days after `at`".into());
     }
     let _guard = lock(root)?;
     let all = list(root);
@@ -636,6 +644,17 @@ mod tests {
         assert!(set(&root, w.clone(), NOW).is_err());
         w.until_ms = Some(NOW + H + 1);
         assert_eq!(set(&root, w, NOW).unwrap().until_ms, Some(NOW + H + 1));
+    }
+
+    // S-82: `until` is no farther than thirty days after `at`.
+    #[test]
+    fn until_is_at_most_thirty_days_after_at() {
+        let (_t, root) = store();
+        let mut w = wake("r", NOW + H);
+        w.until_ms = Some(NOW + H + MAX_HORIZON_MS + 1);
+        assert!(set(&root, w.clone(), NOW).is_err());
+        w.until_ms = Some(NOW + H + MAX_HORIZON_MS);
+        assert!(set(&root, w, NOW).is_ok());
     }
 
     fn est(_: i64) -> i64 {

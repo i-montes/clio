@@ -1411,13 +1411,16 @@ impl ToolHost {
 
 /// The local time's seconds from UTC at `now` (0 when it cannot be read).
 pub fn local_offset(now: i64) -> i64 {
-    crate::pending::local(now, "%z")
-        .and_then(|z| {
-            let n = |r: std::ops::Range<usize>| z.get(r)?.parse::<i64>().ok();
-            let s = n(1..3)? * 3600 + n(3..5)? * 60;
-            Some(if z.starts_with('-') { -s } else { s })
-        })
-        .unwrap_or(0)
+    local_offset_opt(now).unwrap_or(0)
+}
+
+/// `local_offset`, `None` when `date` does not say: a time written in local time must not be
+/// read as UTC then.
+pub fn local_offset_opt(now: i64) -> Option<i64> {
+    let z = crate::pending::local(now, "%z")?;
+    let n = |r: std::ops::Range<usize>| z.get(r)?.parse::<i64>().ok();
+    let s = n(1..3)? * 3600 + n(3..5)? * 60;
+    Some(if z.starts_with('-') { -s } else { s })
 }
 
 /// `HH:MM` local of `ms`, with the day when it is not today.

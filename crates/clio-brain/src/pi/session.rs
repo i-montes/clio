@@ -49,7 +49,7 @@ pub const GUARD_TOOLS: [&str; 24] = [
 ];
 /// What it registers on top in host mode (`HOST_TOOL_NAMES`): the background commands' tools,
 /// the services' (S-69), the MCP servers' (S-70) and adding the skills the person wants (S-68).
-pub const HOST_GUARD_TOOLS: [&str; 11] = [
+pub const HOST_GUARD_TOOLS: [&str; 14] = [
     "job_output",
     "job_stop",
     "service_write",
@@ -61,6 +61,9 @@ pub const HOST_GUARD_TOOLS: [&str; 11] = [
     "skill_manage",
     "mcp_manage",
     "skill_add",
+    "wake_set",
+    "wake_list",
+    "wake_cancel",
 ];
 /// A review's tools (`REVIEW_TOOL_NAMES`): the reading tools and `bash`, whatever the mode. A
 /// reading subagent's too (S-73).
@@ -423,6 +426,9 @@ pub struct ToolhostOpts<'a> {
     /// The classes `--away-keeps` names, for a chat's own turns too; none: the tool host's own
     /// (`send`, `spend`).
     pub away_keeps: &'a [String],
+    /// The person's conversation (`clio toolhost --wakes <dir> --away-off <file>`, S-82): where
+    /// its wakes are kept, and the file that says the person turned away off.
+    pub wakes: Option<(&'a Path, &'a Path)>,
     /// A chat: it holds the model's `subagent` calls (`clio toolhost --subagents`, S-73).
     pub subagents: bool,
     /// An agent service's run (`clio toolhost --scope <file>`, with `--child write`): the scope
@@ -485,6 +491,7 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
         child,
         subagents,
         scope,
+        wakes,
         ..
     } = opts;
     let mut cmd = Flags(Vec::new());
@@ -530,6 +537,9 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
     }
     if !away_keeps.is_empty() {
         cmd.arg("--away-keeps").arg(away_keeps.join(","));
+    }
+    if let Some((dir, off)) = wakes {
+        cmd.arg("--wakes").arg(dir).arg("--away-off").arg(off);
     }
     if let Some(s) = skills {
         cmd.arg("--skills").arg(s);

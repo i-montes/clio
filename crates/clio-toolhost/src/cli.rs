@@ -32,6 +32,10 @@
 //! herself in an open chat keeps (`own_turn`). Never with `--review`, `--unattended`, `--child`
 //! or `--scope`.
 //!
+//! `--wakes D --away-off F` (S-82, host mode): the person's conversation: `wake_set`, `wake_list` and
+//! `wake_cancel` keep the wakes in `D`, and `F` (`<data>/away/off`) there means the person turned
+//! going on by herself off. Never with `--review`, `--unattended`, `--child` or `--scope`.
+//!
 //! `--show D` (host mode, repeatable): a folder inside Clio's masked ones that commands see
 //! read-only (a skill draft's stage, for its reviewer).
 //!
@@ -103,6 +107,10 @@ fn away_class(name: &str) -> Result<crate::ask::Class, String> {
     })
 }
 
+/// Wakes are the person's conversation's (S-82).
+const WAKES_ALONE: &str =
+    "--wakes is the person's conversation's: never with --review, --unattended, --child or --scope";
+
 /// Clio's ssh agent is a session's (S-75): a review, a round and a subagent never get it.
 const SSH_NOT_HERE: &str = "--host-ssh is a session's, never a review's (--review), a round's (--unattended) or a subagent's (--child)";
 
@@ -121,6 +129,7 @@ pub fn run_with(
     let mut review = false;
     let mut unattended = false;
     let (mut away, mut away_keeps) = (false, None);
+    let (mut wakes_dir, mut away_off) = (None, None);
     let (mut child, mut subagents) = (None, false);
     let (mut skills, mut scope) = (None, None);
     let mut shows = Vec::new();
@@ -139,6 +148,8 @@ pub fn run_with(
                         .collect::<Result<Vec<_>, _>>()?,
                 );
             }
+            "--wakes" => wakes_dir = Some(PathBuf::from(value()?)),
+            "--away-off" => away_off = Some(PathBuf::from(value()?)),
             "--subagents" => subagents = true,
             "--child" => {
                 let v = value()?;
@@ -186,6 +197,12 @@ pub fn run_with(
         && (review || unattended || child == Some(crate::subagent::Child::Read) || scope.is_some())
     {
         return Err(AWAY_ALONE.into());
+    }
+    if wakes_dir.is_some() != away_off.is_some() {
+        return Err("--wakes and --away-off go together".into());
+    }
+    if wakes_dir.is_some() && (review || unattended || child.is_some() || scope.is_some()) {
+        return Err(WAKES_ALONE.into());
     }
     if host_ssh.is_some() && (review || unattended || child.is_some()) {
         return Err(SSH_NOT_HERE.into());
@@ -319,6 +336,13 @@ pub fn run_with(
     if let Some(keeps) = away_keeps {
         cfg.away_keeps = keeps;
     }
+    cfg.wakes = match (wakes_dir, away_off) {
+        (Some(root), Some(away_off)) if host.is_some() => {
+            Some(crate::wake_tools::WakesCfg { root, away_off })
+        }
+        (None, _) => None,
+        _ => return Err("--wakes needs host mode (--host-home)".into()),
+    };
     cfg.child = child;
     cfg.subagents = subagents;
     cfg.skills = skills;
@@ -412,5 +436,44 @@ mod tests {
             args.retain(|a| a != "--host-ssh" && a != "/nowhere/ssh");
             assert_ne!(run(args).unwrap_err(), SSH_NOT_HERE, "{extra:?}");
         }
+    }
+
+    // S-82: wakes are the person's conversation's, in host mode, with the away switch; a tool
+    // host asked for them any other way does not start.
+    #[test]
+    fn wakes_are_the_persons_conversations_alone() {
+        let run = |extra: &[&str]| {
+            let args = [
+                "--socket-dir",
+                "/nowhere",
+                "--work",
+                "/nowhere",
+                "--scratch",
+                "/nowhere",
+            ]
+            .iter()
+            .chain(["--run-dir", "/nowhere"].iter())
+            .chain(extra)
+            .map(|s| (*s).to_owned())
+            .collect();
+            run(args).unwrap_err()
+        };
+        assert_eq!(
+            run(&["--wakes", "/w"]),
+            "--wakes and --away-off go together"
+        );
+        assert_eq!(
+            run(&["--away-off", "/o"]),
+            "--wakes and --away-off go together"
+        );
+        for extra in [&["--review"][..], &["--unattended"], &["--child", "write"]] {
+            let mut a = vec!["--wakes", "/w", "--away-off", "/o"];
+            a.extend(extra);
+            assert_eq!(run(&a), WAKES_ALONE, "{extra:?}");
+        }
+        assert_eq!(
+            run(&["--wakes", "/w", "--away-off", "/o"]),
+            "--wakes needs host mode (--host-home)"
+        );
     }
 }

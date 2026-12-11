@@ -377,6 +377,17 @@ pub fn own_turn(socket: &Path, session: &str, token: &str, on: bool) -> bool {
     ask_host(socket, &req).is_some_and(|r| r["ok"] == true)
 }
 
+/// `own_turn` on, for a turn a wake started: `chain` wakes in a row led to it (S-82). Whether the
+/// tool host took it.
+#[allow(
+    dead_code,
+    reason = "a wake starts an own turn in the next tasks of plan 5"
+)]
+pub fn own_turn_chain(socket: &Path, session: &str, token: &str, chain: u8) -> bool {
+    let req = json!({"id": "own", "tool": "own_turn", "args": {"token": token, "on": true, "chain": chain}, "session": session, "call_id": "own"});
+    ask_host(socket, &req).is_some_and(|r| r["ok"] == true)
+}
+
 /// A reviewer of `session` ended `suspect`: the session is marked so now, and the permission
 /// window closes for every conversation.
 pub fn flag_session(socket: &Path, session: &str) -> bool {
@@ -970,5 +981,17 @@ mod tests {
         assert!(!own_turn(&sock, "s1", "tok", true));
         h.join().unwrap();
         assert!(!own_turn(&t2.path().join("none.sock"), "s1", "tok", true));
+    }
+
+    // S-82: a wake's own turn says its chain to the tool host, which keeps it for the wakes that
+    // turn sets.
+    #[test]
+    fn own_turn_chain_says_the_chain_to_the_tool_host() {
+        let t = tempfile::tempdir().unwrap();
+        let (sock, h) = host_answering(t.path(), r#"{"id":"own","ok":true}"#);
+        assert!(own_turn_chain(&sock, "s1", "tok", 3));
+        let req: Value = serde_json::from_str(&h.join().unwrap()).unwrap();
+        assert_eq!(req["tool"], "own_turn");
+        assert_eq!(req["args"], json!({"token": "tok", "on": true, "chain": 3}));
     }
 }

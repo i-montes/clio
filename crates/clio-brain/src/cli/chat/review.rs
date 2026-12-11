@@ -506,6 +506,7 @@ pub(super) fn second_agent(
             child,
             subagents: false,
             scope: None,
+            wakes: None,
         },
     )?;
     let (guard_tools, extra_env) = match child {

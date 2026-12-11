@@ -1294,29 +1294,38 @@ impl ToolHost {
         match self.verdict_of(&self.clean(&judged_text(draft)), &source) {
             crate::TextVerdict::Clean => Ok(true),
             crate::TextVerdict::Injection => {
-                self.mark(&req.session, "suspect");
-                // An act of Clio's own was flagged: she acted on orders she read. No text was
-                // withheld, so the person's yes does not end this; only `/new` (`late`).
-                self.mark(&req.session, crate::late::LATE);
-                self.close_window_flagged();
-                if let Err(e) = log_line(
+                self.flagged(
                     state,
-                    &draft.run,
-                    &req.session,
-                    &req.tool,
-                    &draft.what,
-                    false,
-                    "flagged",
+                    (&draft.run, &req.session),
+                    (&req.tool, &draft.what),
                     "bypass/flagged",
-                    None,
-                ) {
-                    eprintln!("clio-toolhost: the action log lost a line: {e}");
-                }
+                );
                 Err(Held::Refuse(crate::grant::REFUSED_FLAGGED))
             }
             crate::TextVerdict::NoJudge | crate::TextVerdict::NoAnswer => {
                 Err(Held::Aside(crate::grant::HELD_SILENT))
             }
+        }
+    }
+
+    /// The judge flagged an act of Clio's own (`(tool, what)` of conversation `(run, session)`):
+    /// she acted on orders she read. The conversation is `suspect` and `late` (no text was
+    /// withheld, so the person's yes does not end this; only `/new`), the permission window and
+    /// bypass close for every conversation, and the action log says so under `rule`.
+    pub(crate) fn flagged(
+        &self,
+        state: &Path,
+        (run, session): (&str, &str),
+        (tool, what): (&str, &str),
+        rule: &str,
+    ) {
+        self.mark(session, "suspect");
+        self.mark(session, crate::late::LATE);
+        self.close_window_flagged();
+        if let Err(e) = log_line(
+            state, run, session, tool, what, false, "flagged", rule, None,
+        ) {
+            eprintln!("clio-toolhost: the action log lost a line: {e}");
         }
     }
 
