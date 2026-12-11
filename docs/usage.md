@@ -755,6 +755,9 @@ A `/` as the first letter of an empty message opens, over the box you type in, t
 | `/mcp [list \| get \| on \| off \| confirm \| remove \| logs \| login \| logout <name> \| allow \| ask <name> <tool> \| add \| add-json …]` |  | MCP servers: list them, add one, sign in to a remote one, look at their tools (confirm is optional), turn one on or off, choose which tools ask |
 | `/round` |  | Clio's rounds: when she last looked by herself, and what she told you |
 | `/wakes [cancel <id>]` |  | the wakes Clio set herself, in every conversation: list them, cancel one |
+| `/suggestions` |  | the ideas Clio left you: /start N puts one in your message line, /hide N hides it |
+| `/start <N>` |  | put suggestion N in your message line, to read, change and send |
+| `/hide <N>` |  | hide suggestion N: Clio does not suggest it again for 30 days |
 | `/copy` |  | copy the last answer (OSC 52) |
 | `/mouse [on \| off]` |  | let the chat take the mouse, or leave it to the terminal to select text |
 | `/memory` |  | open the memory |

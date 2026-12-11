@@ -231,6 +231,9 @@ pub struct Chat {
     pub onward: super::onward::Onward,
     /// This conversation's due wakes, which the chat fires when it is idle (S-82).
     pub wakes: super::onward::Wakes,
+    /// The suggestion `/start N` put in the composer (S-85): started when the person sends it;
+    /// Esc or an emptied composer let go of it.
+    pub suggestion: Option<u32>,
 }
 
 impl Default for Chat {
@@ -295,6 +298,7 @@ impl Chat {
             approvals: super::approvals::Approvals::default(),
             onward: super::onward::Onward::default(),
             wakes: super::onward::Wakes::default(),
+            suggestion: None,
         }
     }
 
@@ -849,9 +853,15 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
     if let Some(cmds) = double_esc(app, k) {
         return cmds;
     }
+    if k.code == KeyCode::Esc {
+        app.chat.suggestion = None;
+    }
     let before = app.chat.input.clone();
     let cmds = key_composer(app, k);
     super::commands::sync(app, &before);
+    if app.chat.input.is_empty() {
+        app.chat.suggestion = None;
+    }
     cmds
 }
 
@@ -1014,7 +1024,10 @@ fn send(app: &mut App) -> Vec<Cmd> {
         return vec![];
     }
     app.chat.set_input(String::new());
-    send_text(app, text)
+    let started = app.chat.suggestion.take();
+    let mut cmds = send_text(app, text);
+    cmds.extend(started.map(Cmd::SuggestionStarted));
+    cmds
 }
 
 /// Sends `text` as the person's message: it opens a new session, steers the turn running, or

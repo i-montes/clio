@@ -158,6 +158,12 @@ pub enum Cmd {
     },
     /// `/wakes [cancel <id>]`: the person's.
     Wakes(String),
+    /// `/suggestions` or `/hide N` (S-85): the person's.
+    Suggestions(String),
+    /// `/start N`: suggestion N's prompt, for the composer (`Bg::SuggestionStart`).
+    SuggestionStart(String),
+    /// The person sent the composer `/start N` filled: suggestion N is started.
+    SuggestionStarted(u32),
     /// Away's notices an abandoned open took and never showed: kept for the next chat.
     GiveBack {
         news: Vec<String>,
@@ -475,6 +481,8 @@ pub enum Bg {
     },
     /// The due wakes `Cmd::CheckWakes` found: those the chat may fire, and those dropped there.
     WakesDue(Vec<clio_toolhost::wakes::Wake>),
+    /// What `Cmd::SuggestionStart` found: the number and the prompt, cleaned, or why not.
+    SuggestionStart(Result<(u32, String), String>),
     /// How many of the rounds' findings wait for a news turn (S-84), as `Cmd::CheckWakes` found:
     /// none when the conversation may not go on by itself (`away::ready`).
     NewsDue {
@@ -1862,6 +1870,23 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 && m.title == "Usage"
             {
                 m.lines.push(l);
+            }
+            vec![]
+        }
+        Bg::SuggestionStart(r) => {
+            match r {
+                // Never over what the person is typing: nothing of theirs is thrown away.
+                Ok(_) if !app.chat.input.is_empty() => {
+                    app.flash = Some("empty your message line first, then /start again".into());
+                }
+                Ok((n, prompt)) => {
+                    app.chat.set_input(prompt);
+                    app.chat.suggestion = Some(n);
+                    app.chat.items.push(super::chat::Item::Note(format!(
+                        "suggestion {n} is in your message line: read it, change it, and send it"
+                    )));
+                }
+                Err(e) => app.notice = Some(e),
             }
             vec![]
         }

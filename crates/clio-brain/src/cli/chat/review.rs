@@ -509,6 +509,7 @@ pub(super) fn second_agent(
             scope: None,
             wakes: None,
             notify: None,
+            suggestions: None,
         },
     )?;
     let (guard_tools, extra_env) = match child {

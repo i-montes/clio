@@ -45,6 +45,10 @@
 //! `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`). Never with `--review`, `--unattended`, `--child`
 //! or `--scope`.
 //!
+//! `--suggestions F` (S-85, host mode): the person's conversation: `suggest` keeps the ideas it
+//! leaves them in `F` (`<data>/suggestions.json`). Never with `--review`, `--unattended`, `--child`
+//! or `--scope`.
+//!
 //! `--show D` (host mode, repeatable): a folder inside Clio's masked ones that commands see
 //! read-only (a skill draft's stage, for its reviewer).
 //!
@@ -123,6 +127,9 @@ const WAKES_ALONE: &str =
 /// Notifications are the person's conversation's (S-83).
 const NOTIFY_ALONE: &str = "--notify is the person's conversation's: never with --review, --unattended, --child or --scope";
 
+/// Suggestions are the person's conversation's (S-85).
+const SUGGESTIONS_ALONE: &str = "--suggestions is the person's conversation's: never with --review, --unattended, --child or --scope";
+
 /// The cap on calls to connectors is a round's (S-71).
 const MCP_CALLS_ROUND: &str = "--mcp-calls is a round's: it goes with --unattended";
 
@@ -146,6 +153,7 @@ pub fn run_with(
     let (mut away, mut away_keeps) = (false, None);
     let (mut wakes_dir, mut away_off) = (None, None);
     let (mut notify, mut notify_env) = (None, Vec::new());
+    let mut suggestions = None;
     let (mut child, mut subagents) = (None, false);
     let (mut skills, mut scope) = (None, None);
     let mut shows = Vec::new();
@@ -187,6 +195,7 @@ pub fn run_with(
                     })?;
                 notify_env.push((k.to_owned(), val.to_owned()));
             }
+            "--suggestions" => suggestions = Some(PathBuf::from(value()?)),
             "--subagents" => subagents = true,
             "--child" => {
                 let v = value()?;
@@ -249,6 +258,9 @@ pub fn run_with(
     }
     if notify.is_some() && (review || unattended || child.is_some() || scope.is_some()) {
         return Err(NOTIFY_ALONE.into());
+    }
+    if suggestions.is_some() && (review || unattended || child.is_some() || scope.is_some()) {
+        return Err(SUGGESTIONS_ALONE.into());
     }
     if host_ssh.is_some() && (review || unattended || child.is_some()) {
         return Err(SSH_NOT_HERE.into());
@@ -398,6 +410,10 @@ pub fn run_with(
         None => None,
         Some(_) => return Err("--notify needs host mode (--host-home)".into()),
     };
+    if suggestions.is_some() && host.is_none() {
+        return Err("--suggestions needs host mode (--host-home)".into());
+    }
+    cfg.suggestions = suggestions;
     cfg.child = child;
     cfg.subagents = subagents;
     cfg.skills = skills;
@@ -529,6 +545,38 @@ mod tests {
         assert_eq!(
             run(&["--wakes", "/w", "--away-off", "/o"]),
             "--wakes needs host mode (--host-home)"
+        );
+    }
+
+    // S-85: suggestions are the person's conversation's, in host mode; a tool host asked for them
+    // any other way does not start.
+    #[test]
+    fn suggestions_are_the_persons_conversations_alone() {
+        let run = |extra: &[&str]| {
+            let args = [
+                "--socket-dir",
+                "/nowhere",
+                "--work",
+                "/nowhere",
+                "--scratch",
+                "/nowhere",
+                "--run-dir",
+                "/nowhere",
+            ]
+            .iter()
+            .chain(extra)
+            .map(|s| (*s).to_owned())
+            .collect();
+            run(args).unwrap_err()
+        };
+        for extra in [&["--review"][..], &["--unattended"], &["--child", "write"]] {
+            let mut a = vec!["--suggestions", "/s.json"];
+            a.extend(extra);
+            assert_eq!(run(&a), SUGGESTIONS_ALONE, "{extra:?}");
+        }
+        assert_eq!(
+            run(&["--suggestions", "/s.json"]),
+            "--suggestions needs host mode (--host-home)"
         );
     }
 

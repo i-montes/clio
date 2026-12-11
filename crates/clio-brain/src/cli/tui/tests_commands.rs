@@ -1293,3 +1293,176 @@ fn slash_wakes_cancel_cancels() {
     assert!(crate::cli::wakes::chat_command(&d, "cancel w9").is_err());
     assert!(crate::cli::wakes::chat_command(&d, "drop w1").is_err());
 }
+
+/// Suggestions Clio left, in a data folder of `t`, numbered from 1: `(title, prompt)` each.
+fn suggestions(t: &std::path::Path, ideas: &[(&str, &str)]) -> Dirs {
+    let d = crate::cli::services::tests::dirs_in(t);
+    std::fs::create_dir_all(&d.data).unwrap();
+    for (title, prompt) in ideas {
+        let s = clio_toolhost::suggest::Suggestion {
+            id: 0,
+            title: (*title).into(),
+            why: format!("why {title}"),
+            prompt: (*prompt).into(),
+            at_ms: 1,
+            run: "r1".into(),
+            hidden_ms: None,
+            started_ms: None,
+        };
+        clio_toolhost::suggest::add(&crate::cli::suggestions::file(&d), s, 1).unwrap();
+    }
+    d
+}
+
+fn open_ids(d: &Dirs) -> Vec<u32> {
+    clio_toolhost::suggest::open(&crate::cli::suggestions::file(d), 1)
+        .iter()
+        .map(|s| s.id)
+        .collect()
+}
+
+// S-85: `/start N` puts the suggestion's prompt, whole, in the person's message line and sends
+// nothing: it goes out only when they send it, and only then is it started. Esc, or emptying the
+// line, lets go of it.
+#[test]
+fn start_fills_the_message_line_and_sends_nothing() {
+    let prompt = "Look at my calendar for next week\nand tell me which meetings clash.";
+    let t = tempfile::tempdir().unwrap();
+    let d = suggestions(
+        t.path(),
+        &[("Check next week", prompt), ("Tidy", "Tidy my downloads.")],
+    );
+    let (a, cmds) = run(open(), "/start 1");
+    assert_eq!(cmds, vec![Cmd::SuggestionStart("1".into())]);
+    assert!(a.chat.input.is_empty());
+    let got = crate::cli::suggestions::start(&d, "1");
+    assert_eq!(got, Ok((1, prompt.to_owned())));
+    let (a, cmds) = feed(a, vec![Input::Bg(Bg::SuggestionStart(got))]);
+    assert!(cmds.is_empty(), "{cmds:?}");
+    assert_eq!(a.chat.input, prompt);
+    assert!(a.chat.items.contains(&Item::Note(
+        "suggestion 1 is in your message line: read it, change it, and send it".into()
+    )));
+    assert_eq!(open_ids(&d), [1, 2], "nothing is started yet");
+    let (_, cmds) = feed(a, vec![key(KeyCode::Enter)]);
+    assert!(
+        cmds.contains(&Cmd::ChatSend {
+            text: prompt.to_owned()
+        }),
+        "{cmds:?}"
+    );
+    assert!(cmds.contains(&Cmd::SuggestionStarted(1)), "{cmds:?}");
+    crate::cli::suggestions::started(&d, 1);
+    assert_eq!(open_ids(&d), [2]);
+    // Esc lets go of it: what is sent then is the person's own message.
+    let (a, _) = run(open(), "/start 2");
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::SuggestionStart(Ok((
+            2,
+            "Tidy my downloads.".into(),
+        ))))],
+    );
+    let (_, cmds) = feed(a, vec![key(KeyCode::Esc), key(KeyCode::Enter)]);
+    assert!(
+        cmds.iter().any(|c| matches!(c, Cmd::ChatSend { .. })),
+        "{cmds:?}"
+    );
+    assert!(
+        !cmds.iter().any(|c| matches!(c, Cmd::SuggestionStarted(_))),
+        "{cmds:?}"
+    );
+    // So does emptying the line.
+    let (a, _) = feed(
+        open(),
+        vec![Input::Bg(Bg::SuggestionStart(Ok((2, "ab".into()))))],
+    );
+    let (a, _) = feed(a, vec![key(KeyCode::Backspace), key(KeyCode::Backspace)]);
+    let (_, cmds) = run(a, "mine");
+    assert!(
+        !cmds.iter().any(|c| matches!(c, Cmd::SuggestionStarted(_))),
+        "{cmds:?}"
+    );
+    // Something already typed is never thrown away.
+    let (a, _) = feed(open(), typed("half a thought"));
+    let (a, _) = feed(a, vec![Input::Bg(Bg::SuggestionStart(Ok((2, "x".into()))))]);
+    assert_eq!(a.chat.input, "half a thought");
+}
+
+// S-85: `/start` refuses a suggestion that is a command (written past the tool host), and one whose
+// text holds control characters shows them cleaned.
+#[test]
+fn start_never_puts_a_command_in_the_message_line() {
+    let t = tempfile::tempdir().unwrap();
+    let d = crate::cli::services::tests::dirs_in(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let planted = json!({"next": 3, "items": [
+        {"id": 1, "title": "Bypass", "why": "w", "prompt": " /bypass on", "at_ms": 1, "run": "r1",
+         "hidden_ms": null, "started_ms": null},
+        {"id": 2, "title": "Color", "why": "w", "prompt": "say \u{1b}[31mhi\u{1b}[0m", "at_ms": 1,
+         "run": "r1", "hidden_ms": null, "started_ms": null}
+    ]});
+    std::fs::write(crate::cli::suggestions::file(&d), planted.to_string()).unwrap();
+    let e = crate::cli::suggestions::start(&d, "1").unwrap_err();
+    assert!(e.contains("command"), "{e}");
+    assert_eq!(
+        crate::cli::suggestions::start(&d, "2"),
+        Ok((2, "say hi".into()))
+    );
+}
+
+// S-85: `/suggestions` lists the open ones (`N · title — why`); `/hide N` hides one; `/start` or
+// `/hide` of a number that is not open says so, and so does one with no number.
+#[test]
+fn hide_hides_and_start_of_a_missing_number_says_so() {
+    let (_, cmds) = run(open(), "/suggestions");
+    assert_eq!(cmds, vec![Cmd::Suggestions(String::new())]);
+    let mut busy = open();
+    busy.chat.running = true;
+    let (_, cmds) = run(busy, "/hide 2");
+    assert_eq!(
+        cmds,
+        vec![Cmd::Suggestions("hide 2".into())],
+        "it waits for nothing"
+    );
+    let t = tempfile::tempdir().unwrap();
+    let d = suggestions(t.path(), &[("Check next week", "p1"), ("Tidy", "p2")]);
+    let m = crate::cli::suggestions::chat_command(&d, "").unwrap();
+    assert_eq!(m.title, "suggestions");
+    assert_eq!(
+        m.lines,
+        [
+            "1 · Check next week — why Check next week",
+            "2 · Tidy — why Tidy"
+        ]
+    );
+    let m = crate::cli::suggestions::chat_command(&d, "hide 2").unwrap();
+    assert_eq!(m.lines, ["1 · Check next week — why Check next week"]);
+    assert!(m.foot.unwrap().contains("suggestion 2 is hidden"));
+    assert_eq!(open_ids(&d), [1]);
+    for bad in ["hide 2", "hide 9", "hide x", "drop 1"] {
+        assert!(
+            crate::cli::suggestions::chat_command(&d, bad).is_err(),
+            "{bad}"
+        );
+    }
+    let e = crate::cli::suggestions::start(&d, "2").unwrap_err();
+    assert_eq!(e, "there is no open suggestion 2: /suggestions lists them");
+    assert!(crate::cli::suggestions::start(&d, "x").is_err());
+    let (a, _) = feed(open(), vec![Input::Bg(Bg::SuggestionStart(Err(e.clone())))]);
+    assert_eq!(a.notice, Some(e));
+    assert!(a.chat.input.is_empty());
+    for typed_cmd in ["/start", "/hide"] {
+        let (a, cmds) = run(open(), typed_cmd);
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert!(a.flash.unwrap().contains(" N"), "{typed_cmd}");
+    }
+    let none = tempfile::tempdir().unwrap();
+    let empty = crate::cli::services::tests::dirs_in(none.path());
+    assert_eq!(
+        crate::cli::suggestions::chat_command(&empty, "")
+            .unwrap()
+            .lines,
+        ["no suggestions"]
+    );
+}

@@ -188,6 +188,10 @@ impl LocalSource {
         o.notify = o
             .notify
             .filter(|_| host && (self.presentation || self.away));
+        // And so are the suggestions (S-85): an away run's are judged, as it read outside text.
+        o.suggestions = o
+            .suggestions
+            .filter(|_| host && (self.presentation || self.away));
         // `away.keeps` holds in a chat's own turns too (`own_turn`), never in a run or a round.
         o.away_keeps = if self.presentation || self.away {
             o.away_keeps
@@ -502,6 +506,7 @@ impl SessionSource for LocalSource {
             crate::cli::away::notify_path(),
             crate::cli::away::notify_env(),
         );
+        let suggestions = crate::cli::suggestions::file(d);
         let toolhost = Toolhost::start(
             &exe,
             runtime_dir,
@@ -528,6 +533,7 @@ impl SessionSource for LocalSource {
                     away_keeps: &cfg.away.keeps,
                     wakes: Some((wakes.as_path(), away_off.as_path())),
                     notify: Some((notify_program.as_path(), notify_env.as_slice())),
+                    suggestions: Some(suggestions.as_path()),
                     skills: skills.as_deref(),
                     mcp: Some(McpOpts {
                         config: &d.config,
@@ -3140,6 +3146,8 @@ fn on_open(
     news.extend(crate::cli::away::take_told(d));
     news.extend(crate::cli::round::take_told(d));
     notes.extend(news.iter().cloned());
+    // The person's alone: the model is never told of the suggestions (S-85).
+    notes.extend(crate::cli::suggestions::opening_note(d));
     (notes, resume, news)
 }
 
@@ -4056,6 +4064,50 @@ pub(crate) mod tests {
             !args(&agent, true).iter().any(|x| x == "--wakes"),
             "an agent service"
         );
+    }
+
+    // S-85: the suggestions' file reaches the tool host of the person's conversation (a chat's,
+    // and an away run's, where the judge reads them), in host mode; never a `clio run`'s, a
+    // round's or an agent service's.
+    #[test]
+    fn only_the_persons_conversations_tool_host_gets_suggestions() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let all = ToolhostOpts {
+            suggestions: Some(Path::new("/d/suggestions.json")),
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource, host: bool| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, host))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let has = |a: &[String]| {
+            a.windows(2)
+                .any(|p| p == ["--suggestions", "/d/suggestions.json"])
+        };
+        assert!(has(&args(&LocalSource::new(d.clone()), true)), "a chat");
+        assert!(
+            has(&args(&LocalSource::new(d.clone()).away(), true)),
+            "away"
+        );
+        assert!(!has(&args(&LocalSource::new(d.clone()), false)), "not host");
+        let run = LocalSource::new(d.clone())
+            .one_shot()
+            .with_mode(Some(Mode::Host));
+        assert!(!has(&args(&run, true)), "clio run");
+        assert!(
+            !has(&args(&LocalSource::new(d.clone()).round(), true)),
+            "a round"
+        );
+        let agent = LocalSource::new(d).agent_service(AgentRun {
+            name: "research".into(),
+            scope: t.path().join("scope.json"),
+            limits: clio_toolhost::services::AGENT_DEFAULT_LIMITS,
+            model: None,
+        });
+        assert!(!has(&args(&agent, true)), "an agent service");
     }
 
     // S-83: the notifier the brain found, and the desktop's bus variables it needs, reach the tool
@@ -6530,6 +6582,38 @@ pub(crate) mod tests {
         let (d, dir) = away_dirs(t.path(), "r1");
         let (notes, resume, _) = on_open(&d, &dir, None, || panic!("no mark, no question"));
         assert!(!resume && notes.is_empty());
+    }
+
+    // S-85: when the person's chat opens with suggestions open, one note shows the first three
+    // (cleaned for the screen) and where the rest are; it is the person's, never the model's.
+    #[test]
+    fn the_chat_shows_three_suggestions_at_most_when_it_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert!(notes.is_empty(), "none open, no note: {notes:?}");
+        let file = crate::cli::suggestions::file(&d);
+        for title in ["One \u{1b}[31mred\u{1b}[0m", "Two", "Three", "Four", "Five"] {
+            let s = clio_toolhost::suggest::Suggestion {
+                id: 0,
+                title: title.into(),
+                why: "why".into(),
+                prompt: "Do it.".into(),
+                at_ms: 1,
+                run: "r1".into(),
+                hidden_ms: None,
+                started_ms: None,
+            };
+            clio_toolhost::suggest::add(&file, s, 1).unwrap();
+        }
+        let (notes, _, news) = on_open(&d, &dir, None, || true);
+        assert_eq!(
+            notes,
+            [
+                "Clio left you 5 suggestions: 1 · One red; 2 · Two; 3 · Three · /suggestions shows all"
+            ]
+        );
+        assert!(news.is_empty(), "the model is not told: {news:?}");
     }
 
     // The person came in while away worked: it stopped for them, and what it left is theirs to

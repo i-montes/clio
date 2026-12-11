@@ -47,6 +47,7 @@ pub mod skill_add;
 pub mod skills;
 pub mod ssh;
 pub mod subagent;
+pub mod suggest;
 mod wake_tools;
 pub mod wakes;
 pub mod walls;
@@ -195,7 +196,7 @@ pub(crate) const ROUND_REACHES: &str = "a round reaches nothing outside by itsel
 /// Why a round's change to a unit waits for the person.
 const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
-const ROUND_REFUSED: [&str; 18] = [
+const ROUND_REFUSED: [&str; 19] = [
     "fs_write",
     "fs_mkdir",
     "skill_write",
@@ -218,6 +219,8 @@ const ROUND_REFUSED: [&str; 18] = [
     "wake_cancel",
     // A round tells the person in its notice: nothing a person is shown at once.
     "notify",
+    // Suggestions are the person's conversation's (S-85): a round leaves what it found in its notice.
+    "suggest",
 ];
 
 /// Whether a round's call (`tool`, `args`) changes something: a refused tool, a manage act but
@@ -309,6 +312,9 @@ pub struct Config {
     /// The person's conversation (`--notify`, S-83): the desktop notifier the brain found and what
     /// it needs to reach the desktop. `None`: nothing here notifies the person.
     pub notify: Option<NotifyCfg>,
+    /// The person's conversation (`--suggestions`, S-85): `<data>/suggestions.json`, where `suggest`
+    /// keeps the ideas it leaves them. `None`: nothing here suggests.
+    pub suggestions: Option<PathBuf>,
 }
 
 impl Config {
@@ -341,6 +347,7 @@ impl Config {
             away_keeps: vec![ask::Class::Send, ask::Class::Spend],
             wakes: None,
             notify: None,
+            suggestions: None,
         }
     }
 }
@@ -423,6 +430,7 @@ pub struct ToolHost {
     away_keeps: Vec<ask::Class>,
     wakes: Option<WakesCfg>,
     notify: Option<NotifyCfg>,
+    suggestions: Option<PathBuf>,
 }
 
 /// The folders host-mode commands see read-only: the enabled skills (`skills::live`), beside the
@@ -645,6 +653,7 @@ impl ToolHost {
             away_keeps: cfg.away_keeps,
             wakes: cfg.wakes,
             notify: cfg.notify,
+            suggestions: cfg.suggestions,
         })
     }
 
@@ -1106,6 +1115,8 @@ impl ToolHost {
             }
             // The judge may be asked for the text of a notification: no lock held.
             "notify" if !closing() => return self.notify_op(&req, &map),
+            // The judge may be asked for a suggestion's texts: no lock held.
+            "suggest" if !closing() => return self.suggest_op(&req, &map),
             "jobs" => return self.job_op(&req, &map),
             "job_output" | "job_stop" if !closing() => return self.job_op(&req, &map),
             // An MCP server holds only its own place in the pool: a slow one keeps no other tool

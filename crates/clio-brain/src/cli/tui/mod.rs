@@ -1923,6 +1923,16 @@ impl Ctx {
                 move |d, _| super::wakes::chat_command(d, &args),
                 |r| Bg::Modal(r.and_then(|x| x)),
             ),
+            Cmd::Suggestions(args) => self.spawn(
+                move |d, _| super::suggestions::chat_command(d, &args),
+                |r| Bg::Modal(r.and_then(|x| x)),
+            ),
+            Cmd::SuggestionStart(args) => self.spawn(
+                move |d, _| super::suggestions::start(d, &args),
+                |r| Bg::SuggestionStart(r.and_then(|x| x)),
+            ),
+            // A short write under the suggestions' lock, which no writer holds while it waits.
+            Cmd::SuggestionStarted(n) => super::suggestions::started(&self.dirs, n),
             Cmd::ChatSteer { text } => {
                 if let Some(session) = self.current_chat() {
                     self.spawn(
