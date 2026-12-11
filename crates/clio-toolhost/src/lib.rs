@@ -189,8 +189,7 @@ pub const ROUND_MCP_ARGS: &str = "a round's call takes short arguments";
 /// The largest arguments of a round's call to a connector, in bytes (as JSON).
 pub const ROUND_MCP_MAX_ARGS: usize = 2048;
 /// What a round given no connected apps is told by the MCP tools.
-pub const ROUND_NO_MCP: &str =
-    "this round reads no connected app (the person turned it off): leave them out of your report";
+pub const ROUND_NO_MCP: &str = "this round reads no connected app: leave them out of your report";
 /// Why what a round would send out waits for the person.
 pub(crate) const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
 /// Why a round's change to a unit waits for the person.

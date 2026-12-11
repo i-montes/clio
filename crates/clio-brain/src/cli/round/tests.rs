@@ -297,8 +297,8 @@ fn the_rounds_request_is_built_from_clios_records_only() {
     );
 }
 
-// S-71: the round is told, first, when the last one started: what arrived in the person's mail
-// after it is new to it. With no round before, the last day.
+// S-71: the round is told, first, when the last one started (local time with its UTC offset):
+// what arrived after it is new. With no round before, it is told so, and the last day is new.
 #[test]
 fn the_rounds_request_says_when_the_last_round_started() {
     let t = tempfile::tempdir().unwrap();
@@ -311,18 +311,34 @@ fn the_rounds_request_says_when_the_last_round_started() {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let head = |ms: i64| {
+    let stamp = |ms: i64| {
+        let o = clio_toolhost::services::local_offset(ms);
         format!(
-            "Your last round started at (what arrived after it is new):\n- {}",
-            super::super::away::local_stamp(ms)
+            "{} {}{:02}:{:02}",
+            super::super::away::local_stamp(ms),
+            if o < 0 { '-' } else { '+' },
+            o.abs() / 3600,
+            o.abs() / 60 % 60
         )
     };
     let st = St {
         last_start_ms: Some(now - 8 * H),
         ..St::default()
     };
-    assert_eq!(first(&st), head(now - 8 * H));
-    assert_eq!(first(&St::default()), head(now - 24 * H));
+    assert_eq!(
+        first(&st),
+        format!(
+            "Your last round started at (what arrived after it is new):\n- {}",
+            stamp(now - 8 * H)
+        )
+    );
+    assert_eq!(
+        first(&St::default()),
+        format!(
+            "There was no round before this one (what arrived after this is new):\n- {}",
+            stamp(now - 24 * H)
+        )
+    );
 }
 
 // What a round is given is since the last round's START: a service's notice raised after it

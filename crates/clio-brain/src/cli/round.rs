@@ -245,6 +245,19 @@ pub(crate) fn hhmm(ms: i64) -> String {
     format!("{:02}:{:02}", t / 3600, t / 60 % 60)
 }
 
+/// `YYYY-MM-DD HH:MM ±HH:MM` of `ms`: local, with its offset from UTC (as the envelope says now).
+fn stamp(ms: i64) -> String {
+    let o = clio_toolhost::services::local_offset(ms);
+    let sign = if o < 0 { '-' } else { '+' };
+    let o = o.abs();
+    format!(
+        "{} {sign}{:02}:{:02}",
+        super::away::local_stamp(ms),
+        o / 3600,
+        o / 60 % 60
+    )
+}
+
 /// The person's `vigilancia` block, each entry as it is now.
 fn watch_list(d: &Dirs) -> Vec<String> {
     let model = clio_brain::memory_link::EmbedModel::none();
@@ -328,8 +341,12 @@ fn request(d: &Dirs, st: &St, now: i64) -> String {
     let clio = super::update::notice(d).map(|n| section("About Clio herself:", vec![n]));
     [
         section(
-            "Your last round started at (what arrived after it is new):",
-            vec![super::away::local_stamp(since)],
+            if st.last_start_ms.is_some_and(|l| l <= now) {
+                "Your last round started at (what arrived after it is new):"
+            } else {
+                "There was no round before this one (what arrived after this is new):"
+            },
+            vec![stamp(since)],
         ),
         section(
             "What the person asked you to watch (their block «vigilancia»):",

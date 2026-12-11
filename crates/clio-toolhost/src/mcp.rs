@@ -2409,6 +2409,19 @@ impl ToolHost {
         let asks = t.flagged || (t.mode == Mode::Ask && self.scope.is_none());
         let why = if self.unattended {
             if let Some(no) = self.round_refuses_call(&root, server, t, &arguments, &req.session) {
+                // `clio actions --run` shows what a round tried.
+                let what = format!("{server} {tool}");
+                if let Err(e) = h.log(
+                    &req.session,
+                    "mcp_call",
+                    &what,
+                    false,
+                    "deny",
+                    "round/read-only",
+                    None,
+                ) {
+                    eprintln!("clio-toolhost: the action log lost a line: {e}");
+                }
                 return self.refuse_in_review(None, req, &req.args, "round/read-only", &no);
             }
             None
@@ -2464,9 +2477,9 @@ impl ToolHost {
     /// Why a round's (`--unattended`, S-71) call of `t` (its rules applied, `ruled_now`) of
     /// `server` with `arguments` does not run; `None`: it runs, and spends one of the round's
     /// calls (a refused one spends none). A round reads only through a tool that reads (`reads`:
-    /// free, unchanged), is not the person's, has no rule on its arguments and, on a server Clio's
-    /// catalog gives rules, is one the catalog names as reading; with short arguments, from a
-    /// session the judge cleared, within its calls.
+    /// free, unchanged), is not the person's, has no rule on its arguments, of a catalog entry with
+    /// rules that names it as reading; with short arguments, from a session the judge cleared,
+    /// within its calls.
     fn round_refuses_call(
         &self,
         root: &Path,
@@ -2482,10 +2495,12 @@ impl ToolHost {
         if self.is_marked(session) {
             return Some(SUSPECT_REASON.into());
         }
+        // Only the connectors Clio's catalog rules (mail, calendar): a server the person added, or
+        // an entry with no rules (a web fetch), could carry what the round read anywhere.
         let only_reads = current_manifest(root, server).is_some_and(|m| {
             reads(root, &m, t)
                 && crate::catalog::of(&m, root)
-                    .is_none_or(|e| e.rules.is_empty() || e.modes.contains(&t.name))
+                    .is_some_and(|e| !e.rules.is_empty() && e.modes.contains(&t.name))
         });
         if !only_reads || t.person || !t.forbid_args.is_empty() || !t.require_args.is_empty() {
             return Some(crate::ROUND_MCP_READS.into());

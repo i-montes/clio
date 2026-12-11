@@ -858,6 +858,14 @@ fn a_round_cannot_write_through_a_connector() {
         let r = call(&e, "s", server, tool, args);
         round_refused(&e, &r, clio_toolhost::ROUND_MCP_READS);
     }
+    // `clio actions --run` shows what the round tried.
+    let log = std::fs::read_to_string(e.state.join("actions.jsonl")).unwrap();
+    assert!(
+        log.lines().any(|l| l.contains("gmail send_message")
+            && l.contains("\"deny\"")
+            && l.contains("round/read-only")),
+        "{log}"
+    );
     // What reads still runs.
     let r = call(&e, "s", "gmail", "get_message", json!({"messageId": "m1"}));
     ran(&e, &r, "gmail");
