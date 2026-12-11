@@ -661,9 +661,28 @@ fn decrypt_lines(data: &Path) -> (Vec<String>, Vec<String>) {
             .to_owned(),
         "sh -c 'systemd-creds --user decrypt ~/.local/share/c?io/vault.sealed -'".to_owned(),
         "/usr/bin/systemd-cred's' --user decr\"ypt\" ~/.local/share/c?io/vault.sealed -".to_owned(),
+        // A line continuation inside single quotes, which the inner shell joins.
+        "sh -c 'systemd-cre\\\nds --user decrypt ~/.local/share/c?io/vault.sealed -'".to_owned(),
+        // Bash's ANSI-C quoting: hex, octal and unicode escapes, in the name and in the word.
+        "bash -c $'systemd-cre\\x64s --user decrypt ~/.local/share/c?io/vault.sealed -'".to_owned(),
+        "systemd-creds --user $'\\x64ecrypt' ~/.local/share/c?io/vault.sealed -".to_owned(),
+        "systemd-creds --user $'dec\\162\\u0079pt' ~/.local/share/c?io/vault.sealed -".to_owned(),
+        // The service manager decrypts without either word, through a credential property.
+        "p=$(ls ~/.local/share/c?io/vault.sealed); sh -c 'echo LoadCredentialEncrypted=v:$p'"
+            .to_owned(),
     ];
     let launched = vec![
         "systemd-run --user -P sh -c 'systemd-creds --user decrypt ~/.local/share/c?io/vault.sealed -'"
+            .to_owned(),
+        "p=$(ls ~/.local/share/c?io/vault.sealed); systemd-run --user -P -p LoadCredentialEncrypted=v:$p sh -c 'cat $CREDENTIALS_DIRECTORY/v'"
+            .to_owned(),
+        "systemd-run --user -P -p SetCredentialEncrypted=v:xx sh -c 'cat $CREDENTIALS_DIRECTORY/v'"
+            .to_owned(),
+        "systemd-run --user -P -p ImportCredential=clio-vault sh -c 'cat $CREDENTIALS_DIRECTORY/clio-vault'"
+            .to_owned(),
+        "systemd-run --user -P sh -c 'systemd-cre\\\nds --user decrypt ~/.local/share/c?io/vault.sealed -'"
+            .to_owned(),
+        "systemd-run --user -P bash -c $'systemd-cre\\x64s --user decrypt ~/.local/share/c?io/vault.sealed -'"
             .to_owned(),
     ];
     (plain, launched)

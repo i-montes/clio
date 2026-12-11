@@ -190,17 +190,86 @@ fn only_readers(text: &str) -> bool {
         .all(|raw| raw.is_empty() || only_reads_or_stores(raw, lifted))
 }
 
-/// The line names `systemd-creds` and `decrypt` anywhere (any argument of any program, any
-/// quoting, a `$(…)`, `xargs`, `sh -c`, a launcher's command): the one way to read back the
-/// passphrase sealed to this machine (S-80), so the person's alone. It fails closed on the two
-/// words, with no exemption for readers: a spelling it does not see (a glob in the tool's name)
-/// is the limit.
+/// The line reads back the passphrase sealed to this machine (S-80), so it is the person's alone:
+/// it names `systemd-creds` and `decrypt` anywhere (any argument of any program, a `$(…)`, `xargs`,
+/// `sh -c`, a launcher's command), or the service manager's own way of decrypting a credential
+/// (`LoadCredentialEncrypted`, `SetCredentialEncrypted`, `ImportCredential`). The words are looked
+/// for as written, without quotes and backslashes, without a `\`-new line (an inner shell joins
+/// it inside single quotes), with bash's `$'…'` decoded, and without any white space. It fails
+/// closed, with no exemption for readers. Not seen: a name or option built at run time (a
+/// variable, a substitution, a glob in the tool's name).
 fn opens_the_seal(text: &str) -> bool {
-    let text = squash(&joined(text));
-    [text.as_str(), bare(&text).as_str()].iter().any(|t| {
-        let t = t.to_lowercase();
-        t.contains("systemd-creds") && t.contains("decrypt")
+    let written = squash(&joined(text));
+    let unwrapped = text.replace("\\\n", "");
+    let forms = [written, squash(&unwrapped), squash(&ansi_c(&unwrapped))];
+    forms.iter().any(|f| {
+        [f.clone(), bare(f)].iter().any(|t| {
+            let spaced = t.to_lowercase();
+            let packed: String = spaced.chars().filter(|c| !c.is_whitespace()).collect();
+            [spaced, packed].iter().any(|t| {
+                (t.contains("systemd-creds") && t.contains("decrypt"))
+                    || [
+                        "loadcredentialencrypted",
+                        "setcredentialencrypted",
+                        "importcredential",
+                    ]
+                    .iter()
+                    .any(|k| t.contains(k))
+            })
+        })
     })
+}
+
+/// `text` with each bash `$'…'` span decoded (`\xHH`, `\NNN`, `\uHHHH`, `\UHHHHHHHH`, `\e`, `\n`,
+/// `\t`, `\\`, `\'`, `\"`; any other escape is its character) and its quotes taken out.
+fn ansi_c(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.find("$'") {
+        out.push_str(&rest[..i]);
+        let mut chars = rest[i + 2..].chars().peekable();
+        let mut used = i + 2;
+        while let Some(c) = chars.next() {
+            used += c.len_utf8();
+            if c == '\'' {
+                break;
+            }
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            let Some(e) = chars.next() else { break };
+            used += e.len_utf8();
+            // How a number escape reads: its base, how many more digits it takes, its first.
+            let (radix, more, mut n) = match e {
+                'x' => (16, 2, None),
+                'u' => (16, 4, None),
+                'U' => (16, 8, None),
+                '0'..='7' => (8, 2, e.to_digit(8)),
+                _ => (0, 0, None),
+            };
+            if radix != 0 {
+                for _ in 0..more {
+                    let Some(d) = chars.peek().and_then(|c| c.to_digit(radix)) else {
+                        break;
+                    };
+                    n = Some(n.unwrap_or(0) * radix + d);
+                    used += 1;
+                    chars.next();
+                }
+                out.extend(n.and_then(char::from_u32));
+                continue;
+            }
+            out.push(match e {
+                'e' | 'E' => '\u{1b}',
+                'n' => '\n',
+                't' => '\t',
+                other => other,
+            });
+        }
+        rest = &rest[used.min(rest.len())..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn own_in_text(text: &str) -> bool {
@@ -2617,6 +2686,17 @@ mod tests {
                 PathBuf::from("/home/u/.local/share/clio"),
             ],
         )
+    }
+
+    // S-80: bash's `$'…'` is read as bash reads it (it hides a name from a match on the text).
+    #[test]
+    fn ansi_c_spans_are_decoded() {
+        assert_eq!(ansi_c(r"a $'\x64e\143\162\u0079p\164' b"), "a decrypt b");
+        assert_eq!(ansi_c(r"$'it\'s\\ \e\n' $'x'y"), "it's\\ \u{1b}\n xy");
+        // No closing quote, a bad number, a lone `$'`: nothing panics, the text goes on.
+        assert_eq!(ansi_c("$'abc"), "abc");
+        assert_eq!(ansi_c(r"$'\xzz'"), "zz");
+        assert_eq!(ansi_c("plain $ 'x'"), "plain $ 'x'");
     }
 
     // S-72: of what is `control`, the list marks as the machine's alone (which bypass may answer)
