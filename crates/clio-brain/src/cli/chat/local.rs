@@ -797,8 +797,11 @@ pub(crate) fn may_go_on(
     waiting: usize,
     secrets: usize,
     sign_ins: bool,
+    bypass: bool,
 ) -> bool {
-    !round && !suspect && waiting == 0 && secrets == 0 && !sign_ins
+    // Under bypass, items waiting do not hold her (what it set aside or keeps is the person's,
+    // asked at the end of the run): the turns are bounded by `MAX_ONWARD_BYPASS`.
+    !round && !suspect && secrets == 0 && !sign_ins && (waiting == 0 || bypass)
 }
 
 /// `Session::go_on` from the conversation's own side: what of `session` waits for the person
@@ -821,7 +824,8 @@ fn go_on_now(
             .count();
         (w.len() - secrets, secrets, h.sign_in_waits())
     });
-    onward_fits(why, kept) && may_go_on(round, suspect, waiting, secrets, sign_ins)
+    let bypass = host.is_some_and(|h| pending::bypass_now(&h.dirs).is_some());
+    onward_fits(why, kept) && may_go_on(round, suspect, waiting, secrets, sign_ins, bypass)
 }
 
 /// Whether the stop kept from the last turn lets an onward turn for `why` run. A cap kept from
@@ -2985,12 +2989,24 @@ impl ChatSession {
 pub(crate) mod tests {
     use super::*;
 
+    // S-55: under bypass items waiting do not hold the next turn (what bypass set aside or keeps
+    // is asked at the end); a secret, a sign-in, a flag or a round still do.
+    #[test]
+    fn under_bypass_set_aside_items_do_not_hold_the_next_turn() {
+        assert!(may_go_on(false, false, 3, 0, false, true));
+        assert!(!may_go_on(false, false, 3, 0, false, false));
+        assert!(!may_go_on(false, false, 3, 1, false, true), "a secret");
+        assert!(!may_go_on(false, false, 3, 0, true, true), "a sign-in");
+        assert!(!may_go_on(false, true, 0, 0, false, true), "flagged");
+        assert!(!may_go_on(true, false, 0, 0, false, true), "a round");
+    }
+
     // S-05, S-55 (attack-83): the runtime starts an onward turn only when nothing of this
     // conversation waits for the person and it is a person's chat the judge did not flag: not a
     // round, not suspect, no item, no secret, no sign-in.
     #[test]
     fn may_go_on_only_when_nothing_waits() {
-        assert!(may_go_on(false, false, 0, 0, false));
+        assert!(may_go_on(false, false, 0, 0, false, false));
         for (round, suspect, waiting, secrets, sign_ins) in [
             (true, false, 0, 0, false),
             (false, true, 0, 0, false),
@@ -3000,7 +3016,7 @@ pub(crate) mod tests {
             (true, true, 3, 2, true),
         ] {
             assert!(
-                !may_go_on(round, suspect, waiting, secrets, sign_ins),
+                !may_go_on(round, suspect, waiting, secrets, sign_ins, false),
                 "{round} {suspect} {waiting} {secrets} {sign_ins}"
             );
         }
@@ -3076,6 +3092,40 @@ pub(crate) mod tests {
         *locked(&chat.kept) = Some(Stop::Repeats);
         assert!(chat.go_on(Why::Repeats));
         assert!(!chat.go_on(Why::Checklist));
+    }
+
+    // S-55, S-05 (attack-83): under bypass an item waiting does not hold the next turn, but a flag
+    // or text the judge has not answered for still does, and a secret too; the judge off closes
+    // bypass, so the item holds again.
+    #[test]
+    fn a_flagged_or_unjudged_conversation_never_goes_on_even_under_bypass() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, chat) = chat_waiting(t.path());
+        let st = pending::state(&d);
+        let now = crate::cli::now_ms();
+        let v = json!({"id": "item1", "class": "delete", "tool": "exec",
+            "args": {"command": "rm -r /srv/x.bak"}, "hash": "", "what": "", "run": "r1",
+            "session": "s1", "created_ms": now, "expires_ms": now + 3_600_000,
+            "state": "waiting"});
+        std::fs::write(st.join("pending/item1.json"), v.to_string()).unwrap();
+        assert!(!chat.go_on(Why::Checklist), "an item waits, no bypass");
+        grant::bypass_on(&st).unwrap();
+        assert!(chat.go_on(Why::Checklist), "bypass: the item does not hold");
+        chat.marked.store(true, Ordering::SeqCst);
+        assert!(!chat.go_on(Why::Checklist), "flagged");
+        chat.marked.store(false, Ordering::SeqCst);
+        let marks = d.runs.join("r1/toolhost");
+        std::fs::create_dir_all(&marks).unwrap();
+        let unjudged = format!("{{\"source\": \"{}\"}}", clio_toolhost::UNJUDGED);
+        std::fs::write(marks.join("tainted.json"), unjudged).unwrap();
+        assert!(!chat.go_on(Why::Checklist), "unjudged");
+        std::fs::remove_file(marks.join("tainted.json")).unwrap();
+        assert!(chat.go_on(Why::Checklist));
+        // The judge off closes bypass at the next look: the item holds again.
+        let mut cfg = crate::cli::home::Config::load(&d).unwrap();
+        cfg.jev.enabled = false;
+        std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(!chat.go_on(Why::Checklist), "the judge is off");
     }
 
     // S-47: a cap's stop kept holds every turn Clio would start by herself; the anti-loop's stop
