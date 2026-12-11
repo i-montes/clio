@@ -398,7 +398,12 @@ mod tests {
         let offered = (0..waiting)
             .map(|i| (format!("p{i}"), "«delete» rm -r /srv/old".to_owned(), None))
             .collect();
-        let (a, _) = feed(a, vec![Input::Bg(Bg::ChatAsks(offered))]);
+        // The runtime offers nothing when nothing waits.
+        let a = if waiting == 0 {
+            a
+        } else {
+            feed(a, vec![Input::Bg(Bg::ChatAsks(offered))]).0
+        };
         let (mut a, more) = feed(a, vec![found(waiting)]);
         cmds.extend(more);
         for w in onward(&cmds) {
@@ -1175,6 +1180,52 @@ mod tests {
         a.chat.set_input("go on".into());
         let (a, _) = feed(a, vec![key(KeyCode::Enter)]);
         assert!(a.confirm.is_some(), "their message releases the box");
+    }
+
+    // S-55: the box is held only while Clio really goes on: a flag of the judge or a failure that
+    // stops her releases what was kept at the next look.
+    #[test]
+    fn the_box_is_not_held_when_clio_does_not_go_on() {
+        for flag in [
+            |a: &mut App| a.chat.approvals.suspect = true,
+            |a: &mut App| {
+                a.chat.failed = Some("no model".into());
+            },
+        ] {
+            let (mut a, _) = turn_ends_waiting(bypassing(), "working", 2);
+            assert!(a.confirm.is_none(), "held while she goes on");
+            flag(&mut a);
+            let (a, cmds) = feed(a, vec![tick()]);
+            assert!(onward(&cmds).is_empty(), "{cmds:?}");
+            assert!(a.confirm.is_some(), "the box opens: she does not go on");
+        }
+    }
+
+    // S-55: an onward turn that fails (`Err`) goes on no more: what was kept is offered.
+    #[test]
+    fn a_failed_onward_turn_releases_the_box() {
+        let (a, _) = turn_ends_waiting(bypassing(), "working", 2);
+        assert!(a.confirm.is_none());
+        let (a, _) = feed(
+            a,
+            vec![Input::Bg(Bg::ChatSettled {
+                result: Err("provider down".into()),
+                refresh: None,
+            })],
+        );
+        assert!(a.confirm.is_some(), "the box opens after the failure");
+    }
+
+    // S-55: items that stopped waiting during the run are not asked: the check that finds none
+    // drops what was kept (the runtime offers nothing then).
+    #[test]
+    fn what_stopped_waiting_is_not_offered_when_going_on_ends() {
+        let (a, _) = turn_ends_waiting(bypassing(), "working", 2);
+        let (mut a, cmds) = turn_ends_waiting(a, "working", 0);
+        assert_eq!(onward(&cmds), vec![Why::Checklist], "{cmds:?}");
+        a.chat.todo = vec![(Status::Done, "a".into())];
+        let (a, _) = turn_ends_waiting(a, "done", 0);
+        assert!(a.confirm.is_none() && a.asks.is_empty(), "nothing waits");
     }
 
     // S-47: once the stop was said nothing goes on, also if bypass is turned on afterwards.

@@ -1868,7 +1868,10 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             // Before `aborting` is cleared: an Esc arms nothing.
             match &result {
                 Ok(s) => super::onward::arm(app, s),
-                Err(_) => app.chat.onward.armed = None,
+                Err(_) => {
+                    app.chat.onward.armed = None;
+                    app.chat.onward.live = false;
+                }
             }
             app.chat.aborting = false;
             app.chat.stop_tools();

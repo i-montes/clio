@@ -160,6 +160,10 @@ pub fn checked(app: &mut App, session: &str, waiting: usize, n: u64) {
     if session == app.chat.session_id && n == app.chat.approvals.asked {
         app.chat.approvals.waiting = waiting;
         app.chat.approvals.checking = false;
+        if waiting == 0 {
+            // The runtime offers nothing then: what bypass kept no longer waits.
+            app.chat.approvals.held.clear();
+        }
     }
 }
 
@@ -188,8 +192,10 @@ pub fn grant_state(
 /// Bypass is on and Clio goes on by herself (an onward turn is armed or runs): the box for what
 /// waits does not open yet, or her next turn would never start (`chat_waits`). It opens when this
 /// ends: the list closes, the cap is reached or the person writes. Secrets and sign-ins ask at once.
+/// Not while a flag or a failure keeps her from going on (`onward::deliver` refuses for them).
 pub fn holds_box(app: &App) -> bool {
-    app.chat.approvals.bypass && (app.chat.onward.armed.is_some() || app.chat.onward.live)
+    let (c, a) = (&app.chat, &app.chat.approvals);
+    a.bypass && !a.suspect && c.failed.is_none() && (c.onward.armed.is_some() || c.onward.live)
 }
 
 /// What a check offered (`Bg::ChatAsks`): ONE box, or kept (`held`) while `holds_box`.
