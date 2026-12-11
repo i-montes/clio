@@ -390,6 +390,9 @@ pub(crate) fn is_keep(p: &Pending) -> bool {
 
 /// Most agent services bypass tries in a day (S-78): the next waits for the person.
 pub const BYPASS_SERVICES_PER_DAY: usize = 3;
+/// `<services>/locks/<this>`: held while bypass checks its daily count of agent services and
+/// records the act it answers, so two Clios cannot both see room for one more.
+pub const BYPASS_LOCK: &str = "bypass-agent.lock";
 
 /// Bypass, on now, answers agent service `p` (S-78) only when it reads: never a window; its draft
 /// was written in a turn the person started (`by_turn`, the brain's); its conversation is neither
@@ -1248,12 +1251,12 @@ pub(crate) mod tests {
             .to_string(),
         )
         .unwrap();
-        let tool = |name: &str| Tool {
+        let tool = |name: &str, mode: Mode| Tool {
             name: name.into(),
             description: String::new(),
             schema: serde_json::json!({}),
             read_only: false,
-            mode: Mode::Ask,
+            mode,
             flagged: false,
         };
         let st = State {
@@ -1266,7 +1269,10 @@ pub(crate) mod tests {
             packages: 1,
             lock: String::new(),
             confirmed: true,
-            tools: vec![tool("tavily_search"), tool("tavily_crawl")],
+            tools: vec![
+                tool("tavily_search", Mode::Free),
+                tool("tavily_crawl", Mode::Ask),
+            ],
             credential: 0,
             expires_ms: 0,
         };

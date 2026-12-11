@@ -2398,8 +2398,9 @@ mod tests {
         assert_eq!(callers, ["cli/pending.rs", "cli/tui/mod.rs"], "{yes:?}");
     }
 
-    // S-78: an agent service is the person's alone: neither a window nor bypass answers its
-    // first box or its keep box, where bypass answers a service with a command.
+    // S-78: an agent service asked in no turn of the person's own (no `by_turn`) is the person's
+    // alone: neither a window nor bypass answers its first box or its keep box, where bypass
+    // answers a service with a command.
     #[test]
     fn an_agent_item_is_never_answered_by_a_window_or_bypass() {
         use crate::cli::agent_service::tests::{agent_in, agent_item};

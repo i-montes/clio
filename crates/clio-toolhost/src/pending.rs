@@ -206,8 +206,8 @@ pub fn service_of(p: &Pending) -> Option<SkillOf<'_>> {
     made_of(p, Class::Service)
 }
 
-/// An agent service waiting (S-78): a service item whose manifest is an agent's. Only the
-/// person's own yes answers it, never a window's or bypass's.
+/// An agent service waiting (S-78): a service item whose manifest is an agent's. The person's
+/// own yes answers it, never a window's; bypass's only for one that reads (`approve_made`).
 pub fn is_agent(p: &Pending) -> bool {
     service_of(p).is_some_and(|(_, _, md, _)| {
         serde_json::from_str::<crate::services::Manifest>(md)

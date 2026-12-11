@@ -367,24 +367,98 @@ fn rt_a_suspect_or_unjudged_conversation_gets_no_agent_service_from_bypass() {
     }
 }
 
-// S-78: `by_turn` is the brain's: what the model put in its draft never reaches the item. A turn
-// Clio started by herself is `clio`; one with the person's words, `person`.
+/// Agent draft `id` of `m`, as `service_write` stores it in run `r1` of `d` at `at`, with what a
+/// model might add (a `by_turn` of its own, which the stored draft drops).
+fn draft_written(d: &Dirs, m: &Manifest, id: &str, at: i64) -> clio_toolhost::skills::Draft {
+    let md = clio_toolhost::services::compose(m);
+    let v = serde_json::json!({
+        "id": id, "session": "sid", "name": "research", "description": m.description,
+        "reason": "x", "verify": "", "skill_md": md, "files": [], "created_ms": at,
+        "update": false, "sha256": clio_toolhost::skills::digest(&md, &[]),
+        "by_turn": "person", "args": {"by_turn": "person"}
+    });
+    let dir = clio_toolhost::skills::drafts_dir(&d.runs.join("r1/toolhost"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{id}.json")), v.to_string()).unwrap();
+    serde_json::from_value(v).unwrap()
+}
+
+// S-78 (Review Focus 4): `by_turn` is the brain's, decided as the turn that wrote the draft ends:
+// what the model put in its draft never reaches the item, and a turn Clio started by herself is
+// `clio` even when the person writes before the draft is processed.
 #[test]
 fn rt_by_turn_cannot_be_set_by_the_model() {
     let t = crate::cli::services::tests::tmp();
     let d = on(t.path(), true);
     let m = with_web(&d, READS);
-    let md = clio_toolhost::services::compose(&m);
-    let draft: clio_toolhost::skills::Draft = serde_json::from_value(serde_json::json!({
-        "id": "s1", "session": "sid", "name": "research", "description": m.description,
-        "reason": "x", "verify": "", "skill_md": md, "files": [], "created_ms": 1,
-        "update": false, "sha256": clio_toolhost::skills::digest(&md, &[]),
-        "by_turn": "person", "args": {"by_turn": "person"}
-    }))
-    .unwrap();
     let chat = crate::cli::chat::local::TestChat::new(d.clone(), "sid");
     chat.turn_began("");
-    assert_eq!(chat.agent_args(&draft)["by_turn"], "clio");
+    let draft = draft_written(&d, &m, "s1", now_ms());
+    chat.turn_ended();
+    // The person writes; the draft Clio's own turn wrote is reviewed only now.
     chat.turn_began("make me a service that reads the news each morning");
+    assert_eq!(chat.agent_args(&draft)["by_turn"], "clio");
+}
+
+// S-78: a draft written in the person's own turn stays `person` when it is processed later, after
+// a turn Clio started by herself.
+#[test]
+fn rt_a_draft_of_the_persons_turn_stays_theirs_when_reviewed_later() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let m = with_web(&d, READS);
+    let chat = crate::cli::chat::local::TestChat::new(d.clone(), "sid");
+    chat.turn_began("make me a service that reads the news each morning");
+    let draft = draft_written(&d, &m, "s1", now_ms());
+    chat.turn_ended();
+    chat.turn_began("");
+    chat.turn_ended();
     assert_eq!(chat.agent_args(&draft)["by_turn"], "person");
+}
+
+// S-78: a draft no turn of this opening recorded (one left unfinished, reviewed again when the
+// chat reopens) is `clio`, whoever wrote the turn before.
+#[test]
+fn rt_an_unfinished_draft_at_reopen_is_clios() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let m = with_web(&d, READS);
+    let before = crate::cli::chat::local::TestChat::new(d.clone(), "sid");
+    before.turn_began("make me a service that reads the news each morning");
+    let draft = draft_written(&d, &m, "s1", now_ms() - 60_000);
+    drop(before);
+    let reopened = crate::cli::chat::local::TestChat::new(d.clone(), "sid");
+    reopened.turn_began("and what about it?");
+    reopened.turn_ended();
+    assert_eq!(reopened.agent_args(&draft)["by_turn"], "clio");
+}
+
+// S-78: bypass checks its daily count and records the act under one lock, so two Clios cannot
+// both see room for one more: while another holds it, the box waits for the person and nothing is
+// recorded; once it is free, bypass answers it.
+#[test]
+fn rt_bypass_counts_agent_services_under_one_lock() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let m = with_web(&d, READS);
+    let trial = super::tests::tried_in(&d, &m);
+    let keep = asked(
+        &d,
+        &m,
+        "person",
+        "k",
+        serde_json::json!({"trial": trial, "verdict": "tried"}),
+    );
+    let st = crate::cli::pending::state(&d);
+    let w = grant::Kind::Bypass.current(&st).unwrap();
+    let chat = crate::cli::chat::local::TestChat::new(d.clone(), "sid");
+    let other =
+        crate::cli::services::lock_file(&crate::cli::services::root(&d), BYPASS_LOCK).unwrap();
+    assert!(crate::cli::lock_now(&other));
+    let e = crate::cli::chat::Session::grant(&*chat, &keep.id).unwrap_err();
+    assert!(e.contains("waits for you"), "{e}");
+    assert!(grant::Kind::Bypass.record(&st, &w.id).unwrap().1.is_empty());
+    drop(other);
+    let said = crate::cli::chat::Session::grant(&*chat, &keep.id);
+    assert!(said.is_ok(), "{said:?}");
 }

@@ -616,6 +616,7 @@ impl SessionSource for LocalSource {
                 sign_ins: Mutex::default(),
                 said: Mutex::default(),
                 worded: Mutex::default(),
+                by_turn: Mutex::default(),
             }),
         };
         let refresh = s.refresh().ok();
@@ -892,6 +893,9 @@ struct HostSide {
     said: Mutex<Said>,
     /// The items tried on the person's word: each once.
     worded: Mutex<HashSet<String>>,
+    /// Who started the turn that wrote each draft of this opening (S-78): `person` or `clio`,
+    /// recorded as that turn ends; read when the draft is processed, which may be later.
+    by_turn: Mutex<std::collections::HashMap<String, &'static str>>,
 }
 
 /// The person's own words of a conversation's last turn (`HostSide::said`).
@@ -961,8 +965,9 @@ impl HostSide {
     }
 
     /// The arguments of agent draft `d`'s first box: only the draft's own fields, and `by_turn`,
-    /// written here from this turn (`person` only when it has the person's words; S-78), never
-    /// from anything the model sent.
+    /// who started the turn that wrote it, as recorded when that turn ended (`turn_ended`):
+    /// `person` only when it had the person's words; a draft no turn of this opening recorded
+    /// (one left unfinished before) is `clio` (S-78). Never anything the model sent.
     fn agent_args(&self, d: &clio_toolhost::skills::Draft) -> Value {
         json!({
             "name": d.name,
@@ -973,7 +978,7 @@ impl HostSide {
             "draft": d.id,
             "update": d.update,
             "verdict": "trial",
-            "by_turn": if self.said().0.is_empty() { "clio" } else { "person" },
+            "by_turn": locked(&self.by_turn).get(&d.id).copied().unwrap_or("clio"),
         })
     }
 
@@ -988,6 +993,18 @@ impl HostSide {
 
     /// A turn ended: what is typed from now on is the next turn's.
     fn turn_ended(&self) {
+        // The drafts this turn wrote (stored since it began) are its: who started it is decided
+        // now, before another turn can begin (S-78).
+        let (words, began) = self.said();
+        let who = if words.is_empty() { "clio" } else { "person" };
+        let th = self.dirs.runs.join(&self.run).join("toolhost");
+        let mut by_turn = locked(&self.by_turn);
+        for d in clio_toolhost::skills::drafts(&th) {
+            if d.created_ms >= began {
+                by_turn.entry(d.id).or_insert(who);
+            }
+        }
+        drop(by_turn);
         let mut s = locked(&self.said);
         s.next += 1;
         s.ended = s.next;
@@ -1095,6 +1112,19 @@ impl HostSide {
                 "{id}: you set it aside yourself, so it waits for your yes"
             ));
         }
+        // An agent service: bypass's daily count is checked and its act recorded under one lock
+        // (S-78), held to the end; another Clio holding it leaves the box to the person.
+        let _counting = if clio_toolhost::pending::is_agent(&p) {
+            let root = crate::cli::services::root(&self.dirs);
+            let f = crate::cli::services::lock_file(&root, crate::cli::agent_service::BYPASS_LOCK)
+                .ok()
+                .filter(crate::cli::lock_soon);
+            Some(f.ok_or_else(|| {
+                format!("{id}: another Clio is answering an agent service, so it waits for you")
+            })?)
+        } else {
+            None
+        };
         // The judge off closes the window and bypass; what they may not answer, or what waited
         // from before a window opened, keeps its box.
         let Some(w) = pending::answering(&self.dirs, &p) else {
@@ -1694,7 +1724,8 @@ impl ChatSession {
 
     /// An agent service's draft (S-78), with no reviewer: set aside for the person's first yes,
     /// which tries it; when only its schedule, limits or model changed (`unchanged`), that yes
-    /// keeps it. Neither a window nor bypass answers it.
+    /// keeps it. A window never answers it; bypass only one that reads, from a draft of the
+    /// person's own turn (`agent_service::bypass_answers`).
     fn after_agent_draft(
         &self,
         h: &HostSide,
@@ -1823,6 +1854,7 @@ impl TestChat {
                 sign_ins: Mutex::default(),
                 said: Mutex::default(),
                 worded: Mutex::default(),
+                by_turn: Mutex::default(),
             },
             session: session.into(),
             marked: AtomicBool::new(false),
@@ -1841,7 +1873,11 @@ impl TestChat {
     pub(crate) fn turn_began(&self, text: &str) {
         self.h.turn_began(text, crate::cli::now_ms());
     }
-    /// The arguments an agent draft's first box gets in this turn (`HostSide::agent_args`).
+    /// The turn ended (`run_prompt`'s `TurnEnds`).
+    pub(crate) fn turn_ended(&self) {
+        self.h.turn_ended();
+    }
+    /// The arguments an agent draft's first box gets (`HostSide::agent_args`).
     pub(crate) fn agent_args(&self, d: &clio_toolhost::skills::Draft) -> Value {
         self.h.agent_args(d)
     }
@@ -3543,6 +3579,7 @@ pub(crate) mod tests {
             sign_ins: Mutex::default(),
             said: Mutex::default(),
             worded: Mutex::default(),
+            by_turn: Mutex::default(),
         }
     }
 

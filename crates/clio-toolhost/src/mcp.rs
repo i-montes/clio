@@ -809,10 +809,12 @@ pub fn is_on(root: &Path, name: &str) -> bool {
 }
 
 /// Tool `tool` of server `m` (installed under `root`) only reads: not changed since the person
-/// confirmed it, and the server says so (`read_only`) or Clio's catalog does (`modes`, for a
-/// server that is exactly its entry, `catalog::of`).
+/// confirmed it, not set to ask by the person (`Mode::Free`), and the server says so
+/// (`read_only`) or Clio's catalog does (`modes`, for a server that is exactly its entry,
+/// `catalog::of`).
 pub fn reads(root: &Path, m: &Manifest, tool: &Tool) -> bool {
     !tool.flagged
+        && tool.mode == Mode::Free
         && (tool.read_only
             || crate::catalog::of(m, root).is_some_and(|e| e.modes.contains(&tool.name)))
 }

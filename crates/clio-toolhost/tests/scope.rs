@@ -742,8 +742,8 @@ fn agent_box(state: &Path, web: &[&str], by_turn: &str, draft: &str) -> pending:
 }
 
 // S-78: a tool reads when the server says so (`readOnlyHint`) or Clio's catalog does (`modes`, for
-// a server installed exactly as its entry); a tool changed since the person confirmed it never
-// does. `web_reads_only`: each entry one tool (never `server.*`) of a server that is on, that reads.
+// a server installed exactly as its entry); a tool changed since the person confirmed it, or one
+// the person set to ask, never does. `web_reads_only`: each entry one tool (never `server.*`) of a server that is on, that reads.
 #[test]
 fn reads_is_true_for_a_read_only_hint_or_a_catalog_mode_and_false_when_flagged() {
     let e = env();
@@ -757,10 +757,14 @@ fn reads_is_true_for_a_read_only_hint_or_a_catalog_mode_and_false_when_flagged()
     let mut changed = hinted.clone();
     changed.flagged = true;
     assert!(!mcp::reads(&root, &fake, &changed));
+    // The person set it to ask (`/mcp ask`): their word, whatever the server says.
+    let mut asks = hinted.clone();
+    asks.mode = Mode::Ask;
+    assert!(!mcp::reads(&root, &fake, &asks));
     let entry = clio_toolhost::catalog::entry("tavily").unwrap();
     let tavily = clio_toolhost::catalog::manifest(&entry, &root);
-    let search = tool("tavily_search", "Searches.", Mode::Ask);
-    assert!(!search.read_only);
+    let mut search = tool("tavily_search", "Searches.", Mode::Free);
+    search.read_only = false;
     assert!(mcp::reads(&root, &tavily, &search));
     assert!(!mcp::reads(
         &root,
