@@ -747,6 +747,33 @@ fn update_seals_the_vault_when_the_person_says_yes() {
     );
 }
 
+// S-80: a stopped vault whose passphrase is sealed here opens with the seal: the setup does not ask
+// for a passphrase the person may never have seen (a new install's is generated).
+#[test]
+fn a_stopped_vault_with_a_sealed_passphrase_opens_without_asking() {
+    let f = Fx::new();
+    assert!(f.setup(&["--no-model"]).status.success());
+    // A `systemd-creds` that "seals" by keeping its input as it is.
+    script(
+        &f.p("systemd-creds"),
+        "while [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\ncase \"$1\" in encrypt) cat > \"$3\";; decrypt) cat \"$2\";; *) exit 4;; esac",
+    );
+    write(&f.data().join("vault.sealed"), PASS.as_bytes());
+    assert!(f.clio(&["vault", "stop"]).status.success());
+    let v = f.in_pty(
+        &["setup", "--yes", "--lang", "en", "--no-model"],
+        json!([["Passphrase: ", "\n"]]),
+    );
+    assert_eq!(v["code"], 0, "{v}");
+    assert_eq!(v["left"], json!([["Passphrase: ", "\n"]]), "{v}");
+    let status = f.clio(&["vault", "status"]);
+    assert!(
+        all(&status).contains(r#""locked":false"#),
+        "{}",
+        all(&status)
+    );
+}
+
 // S-80: a seal that fails (the tool errors) is a warning: the vault is fine, the run succeeds,
 // nothing is sealed and the question is asked again next time.
 #[test]

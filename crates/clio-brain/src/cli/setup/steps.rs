@@ -1162,6 +1162,11 @@ impl Run<'_> {
             vault::State::Missing => true,
             _ => false,
         };
+        // A vault whose passphrase is sealed here opens with it: nothing to ask (a new install's
+        // passphrase was never shown). A seal that does not open it asks as always.
+        if vault_seal::sealed(&self.dirs) && vault::start_sealed(&self.dirs) == Ok(true) {
+            return None;
+        }
         let file = self.opts.passphrase_file.clone();
         if new
             && self.opts.new_install
