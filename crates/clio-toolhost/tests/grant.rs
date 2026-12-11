@@ -667,6 +667,10 @@ fn decrypt_lines(data: &Path) -> (Vec<String>, Vec<String>) {
         "bash -c $'systemd-cre\\x64s --user decrypt ~/.local/share/c?io/vault.sealed -'".to_owned(),
         "systemd-creds --user $'\\x64ecrypt' ~/.local/share/c?io/vault.sealed -".to_owned(),
         "systemd-creds --user $'dec\\162\\u0079pt' ~/.local/share/c?io/vault.sealed -".to_owned(),
+        // Bash keeps a byte of an octal escape: `\544` is `d`, `\514` is `L`.
+        "systemd-creds --user $'\\544'ecrypt ~/.local/share/c?io/vault.sealed -".to_owned(),
+        "systemd-cre$'\\544's --user decrypt ~/.local/share/c?io/vault.sealed -".to_owned(),
+        "echo $'\\514'oadCredentialEncrypted=v:~/.local/share/c?io/vault.sealed".to_owned(),
         // The service manager decrypts without either word, through a credential property.
         "p=$(ls ~/.local/share/c?io/vault.sealed); sh -c 'echo LoadCredentialEncrypted=v:$p'"
             .to_owned(),
@@ -675,6 +679,8 @@ fn decrypt_lines(data: &Path) -> (Vec<String>, Vec<String>) {
         "systemd-run --user -P sh -c 'systemd-creds --user decrypt ~/.local/share/c?io/vault.sealed -'"
             .to_owned(),
         "p=$(ls ~/.local/share/c?io/vault.sealed); systemd-run --user -P -p LoadCredentialEncrypted=v:$p sh -c 'cat $CREDENTIALS_DIRECTORY/v'"
+            .to_owned(),
+        "systemd-run --user -P -p $'\\514'oadCredentialEncrypted=v:~/.local/share/c?io/vault.sealed sh -c 'cat $CREDENTIALS_DIRECTORY/v'"
             .to_owned(),
         "systemd-run --user -P -p SetCredentialEncrypted=v:xx sh -c 'cat $CREDENTIALS_DIRECTORY/v'"
             .to_owned(),
@@ -726,6 +732,26 @@ fn the_seal_commands_are_the_persons_own() {
                 "{c}"
             );
         }
+    }
+}
+
+// S-80: ordinary lines that only read like a credential property (`import credentials` in a
+// program or a message) are not the person's own on account of the seal: under bypass they are
+// not stalled. The properties' names count as written, not with the white space taken out.
+#[test]
+fn ordinary_lines_about_credentials_are_not_the_seal() {
+    for c in [
+        "python3 -c 'from google.auth import credentials'",
+        "grep -rn \"import credentials\" src/",
+        "cat > a.py <<'EOF'\nfrom botocore import credentials\nEOF",
+        "git commit -m 'Import credential store on start'",
+    ] {
+        assert!(!clio_toolhost::ask::persons_own(c), "{c}");
+        assert_ne!(
+            clio_toolhost::ask::item_reason(clio_toolhost::ask::Class::Control, c, false),
+            Some(clio_toolhost::ask::OWN_COMMAND),
+            "{c}"
+        );
     }
 }
 

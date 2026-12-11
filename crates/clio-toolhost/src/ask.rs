@@ -205,17 +205,19 @@ fn opens_the_seal(text: &str) -> bool {
     forms.iter().any(|f| {
         [f.clone(), bare(f)].iter().any(|t| {
             let spaced = t.to_lowercase();
+            // Without white space only the pair of words (a continuation or a new line inside a
+            // word): the properties' names read as words of a sentence (`import credentials`).
             let packed: String = spaced.chars().filter(|c| !c.is_whitespace()).collect();
-            [spaced, packed].iter().any(|t| {
-                (t.contains("systemd-creds") && t.contains("decrypt"))
-                    || [
-                        "loadcredentialencrypted",
-                        "setcredentialencrypted",
-                        "importcredential",
-                    ]
-                    .iter()
-                    .any(|k| t.contains(k))
-            })
+            [spaced.as_str(), packed.as_str()]
+                .iter()
+                .any(|t| t.contains("systemd-creds") && t.contains("decrypt"))
+                || [
+                    "loadcredentialencrypted",
+                    "setcredentialencrypted",
+                    "importcredential",
+                ]
+                .iter()
+                .any(|k| spaced.contains(k))
         })
     })
 }
@@ -256,7 +258,11 @@ fn ansi_c(text: &str) -> String {
                     used += 1;
                     chars.next();
                 }
-                out.extend(n.and_then(char::from_u32));
+                // Bash keeps a byte of an octal escape: `\544` is `\144`.
+                out.extend(
+                    n.map(|n| if radix == 8 { n & 0xFF } else { n })
+                        .and_then(char::from_u32),
+                );
                 continue;
             }
             out.push(match e {
@@ -2696,6 +2702,8 @@ mod tests {
         // No closing quote, a bad number, a lone `$'`: nothing panics, the text goes on.
         assert_eq!(ansi_c("$'abc"), "abc");
         assert_eq!(ansi_c(r"$'\xzz'"), "zz");
+        // An octal escape is one byte, as in bash: `\544` is `d`.
+        assert_eq!(ansi_c(r"$'\544'"), "d");
         assert_eq!(ansi_c("plain $ 'x'"), "plain $ 'x'");
     }
 
