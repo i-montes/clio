@@ -327,6 +327,8 @@ pub fn give_back(d: &Dirs, lines: &[String]) {
     for l in lines {
         if l == TOLD_LINE {
             let _ = fs::remove_file(root(d).join(TOLD));
+        } else if l == super::round::TOLD_LINE {
+            super::round::untold(d);
         } else {
             push(d, l);
         }

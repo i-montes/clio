@@ -3103,6 +3103,7 @@ fn on_open(
         })
         .collect();
     news.extend(crate::cli::away::take_told(d));
+    news.extend(crate::cli::round::take_told(d));
     notes.extend(news.iter().cloned());
     (notes, resume, news)
 }
@@ -6435,6 +6436,27 @@ pub(crate) mod tests {
         assert!(!LocalSource::new(dirs.clone()).away().person_chat());
         assert!(!LocalSource::new(dirs).closing().person_chat());
     }
+    // The connectors line comes with the notices of the first person's chat, once, and an
+    // abandoned open gives it back.
+    #[test]
+    fn the_connectors_line_shows_once_when_a_chat_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        std::fs::create_dir_all(crate::cli::round::root(&d)).unwrap();
+        std::fs::write(
+            crate::cli::round::root(&d).join(crate::cli::round::MIGRATED),
+            "free",
+        )
+        .unwrap();
+        let (notes, _, news) = on_open(&d, &dir, None, || true);
+        assert_eq!(notes, [crate::cli::round::TOLD_LINE]);
+        crate::cli::away::give_back(&d, &news);
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert_eq!(notes, [crate::cli::round::TOLD_LINE], "given back");
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
     // S-81: away takes `running.json` away before it lets go of the lock (it still stops Pi and
     // seals the session): once the chat asked, a lock still held with nothing working is waited
     // for, not an error. The person always gets in.

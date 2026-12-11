@@ -336,10 +336,20 @@ pub struct RoundCfg {
     /// Its model; unset: the session's default (`model.model`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// She reads the person's connected apps on her round; `false` is the person's off switch (as
+    /// `clio away off` is for away).
+    #[serde(default = "yes")]
+    pub connectors: bool,
+    /// Calls to connected apps in one round (0: none); at most 200.
+    #[serde(default = "round_mcp_calls")]
+    pub max_mcp_calls: u32,
 }
 
 fn round_every() -> u64 {
-    8
+    2
+}
+fn round_mcp_calls() -> u32 {
+    40
 }
 fn round_quiet() -> String {
     "23:00-07:00".into()
@@ -355,6 +365,7 @@ impl RoundCfg {
         self.every_hours = self.every_hours.min(24 * 7);
         self.max_seconds = self.max_seconds.clamp(30, 3600);
         self.max_steps = self.max_steps.clamp(1, 200);
+        self.max_mcp_calls = self.max_mcp_calls.min(200);
         if !self.quiet.trim().is_empty() && super::round::quiet_hours(&self.quiet).is_none() {
             self.quiet = round_quiet();
         }
@@ -370,8 +381,16 @@ impl Default for RoundCfg {
             max_seconds: review_seconds(),
             max_cost_micro_usd: round_cost(),
             model: None,
+            connectors: true,
+            max_mcp_calls: round_mcp_calls(),
         }
     }
+}
+
+/// Whether the round reads the person's connected apps (`round.connectors`, on unless the person
+/// turned it off). No config to read: no.
+pub fn connectors_read(d: &Dirs) -> bool {
+    Config::load(d).is_ok_and(|c| c.round.connectors)
 }
 
 /// A conversation Clio carries on while nobody is at the chat (`away`, S-81).
@@ -1416,5 +1435,55 @@ mod tests {
         assert!(names_builtin_adapter(&got));
         let x64 = put("@anthropic-ai/claude-agent-sdk-linux-x64/claude", "", 0o700);
         assert_eq!(c.model_command(&dirs).unwrap(), want(&x64));
+    }
+
+    /// A config whose `round` is `round`, loaded the way every command loads it.
+    fn with_round(round: serde_json::Value) -> (tempfile::TempDir, Dirs, Config) {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: t.path().join("data/runs"),
+            data: t.path().join("data"),
+            runtime: None,
+            home: t.path().into(),
+        };
+        let mut v = serde_json::to_value(Config::default_with(vec!["pi".into()])).unwrap();
+        v["round"] = round;
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        std::fs::write(dirs.config_file(), v.to_string()).unwrap();
+        let cfg = Config::load(&dirs).unwrap();
+        (t, dirs, cfg)
+    }
+
+    // S-84: the round reads connectors unless the person says no (`round.connectors`), the way
+    // `clio away off` stops away: a config written before the key has it on.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_round_reads_connectors_until_the_person_turns_it_off() {
+        let (_t, d, cfg) = with_round(serde_json::json!({}));
+        assert!(cfg.round.connectors && connectors_read(&d));
+        let (_t, d, cfg) = with_round(serde_json::json!({"connectors": false}));
+        assert!(!cfg.round.connectors && !connectors_read(&d));
+        // No config to read: nothing is read.
+        let t = tempfile::tempdir().unwrap();
+        let none = Dirs {
+            config: t.path().join("none"),
+            ..d.clone()
+        };
+        assert!(!connectors_read(&none));
+    }
+
+    // The round's factory settings: a round every 2 hours (a config without the key follows), 40
+    // connector calls, and a person's value held to 200.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_round_settings_keep_forty_mcp_calls_and_clamp() {
+        let (_t, _, cfg) = with_round(serde_json::json!({}));
+        assert_eq!((cfg.round.every_hours, cfg.round.max_mcp_calls), (2, 40));
+        assert_eq!(RoundCfg::default().max_mcp_calls, 40);
+        for (said, kept) in [(0, 0), (7, 7), (200, 200), (201, 200), (9999, 200)] {
+            let (_t, _, cfg) = with_round(serde_json::json!({"max_mcp_calls": said}));
+            assert_eq!(cfg.round.max_mcp_calls, kept, "{said}");
+        }
     }
 }

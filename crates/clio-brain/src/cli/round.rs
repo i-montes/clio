@@ -419,6 +419,38 @@ pub fn take_notices(d: &Dirs) -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// What a person's chat tells once after the update that made the round read the connected apps.
+pub const TOLD_LINE: &str = "Clio now reads what your connected apps show, such as mail and calendar, on her round, to tell you what needs you. She never sends, writes or deletes without your yes. round.connectors false turns it off.";
+/// In `<data>/round/`: the update that made the round read the connected apps ran; says `free` when
+/// it found a catalog server to read (`setup::steps::connectors_free`).
+pub const MIGRATED: &str = "connectors-read";
+/// In `<data>/round/`: `TOLD_LINE` was shown.
+const TOLD: &str = "connectors-told";
+
+/// `TOLD_LINE` the first time it is asked for, then nothing, as `away::take_told`: only when the
+/// update found a catalog server the round reads (`MIGRATED`), and not (nor
+/// used up) while the person has `round.connectors` off, for it would be untrue.
+pub fn take_told(d: &Dirs) -> Option<String> {
+    let found = fs::read_to_string(root(d).join(MIGRATED)).is_ok_and(|t| t == "free");
+    if !found || !super::home::connectors_read(d) {
+        return None;
+    }
+    let root = root(d);
+    mkdir_private(&root).ok()?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(TOLD))
+        .ok()
+        .map(|_| TOLD_LINE.to_owned())
+}
+
+/// A chat took `TOLD_LINE` and did not show it: the next one tells it.
+pub fn untold(d: &Dirs) {
+    let _ = fs::remove_file(root(d).join(TOLD));
+}
+
 /// What the chat's model is given with the person's next message (inside the data markers):
 /// the notices of Clio's `label`s (`round`, `agent service`).
 pub fn for_model(lines: &[String], label: &str) -> String {

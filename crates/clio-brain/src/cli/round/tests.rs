@@ -13,6 +13,7 @@ fn world(t: &Path) -> Dirs {
     let d = dirs_in(t);
     let mut cfg = Config::default_with(vec!["pi".into()]);
     cfg.jev.enabled = true;
+    cfg.round.every_hours = 8;
     cfg.round.quiet = String::new();
     std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
     d
@@ -560,4 +561,42 @@ fn judge_silence_ends_a_round() {
     watch(&Event::TurnEnd);
     assert!(cancel.is_cancelled() && ended.load(Ordering::SeqCst));
     assert_eq!(marks(&d, &run), (false, true));
+}
+
+/// The migration's word that it found a server of the catalog that the round now reads.
+fn migrated(d: &Dirs, said: &str) {
+    std::fs::create_dir_all(root(d)).unwrap();
+    std::fs::write(root(d).join(MIGRATED), said).unwrap();
+}
+
+// S-84: the person who had Clio before is told once, when a chat opens, that she reads the
+// connectors on her round; not when the migration found none, not while the person has it off
+// (and then it is not used up), and a chat that took it and did not show it gives it back.
+#[test]
+fn the_connectors_line_is_told_once_and_only_while_it_is_true() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    assert_eq!(take_told(&d), None, "nothing migrated");
+    migrated(&d, "none");
+    assert_eq!(take_told(&d), None, "no server read");
+    migrated(&d, "free");
+    set_round(&d, |r| r.connectors = false);
+    assert_eq!(take_told(&d), None, "off: not told and not used up");
+    set_round(&d, |r| r.connectors = true);
+    assert_eq!(take_told(&d).as_deref(), Some(TOLD_LINE));
+    assert_eq!(take_told(&d), None, "once");
+    crate::cli::away::give_back(&d, &[TOLD_LINE.to_owned()]);
+    assert_eq!(take_told(&d).as_deref(), Some(TOLD_LINE), "given back");
+    assert!(
+        TOLD_LINE.ends_with("round.connectors false turns it off."),
+        "{TOLD_LINE}"
+    );
+    assert!(!TOLD_LINE.contains('\n'));
+    let mode = std::fs::metadata(root(&d).join("connectors-told"))
+        .unwrap()
+        .permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o600
+    );
 }

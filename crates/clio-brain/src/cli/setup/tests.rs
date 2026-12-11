@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use clio_toolhost::mcp::Mode;
 use clio_vault::SecretValue;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -2498,4 +2499,255 @@ fn caps_off_says_nothing_when_no_old_value_is_there() {
     let (_t, d) = caps_setup(r#"{"limits":{"max_steps":40,"max_cost_micro_usd":0}}"#);
     assert_eq!(super::steps::caps_off(&d).unwrap(), None);
     assert!(!d.data.join("answers.json").exists());
+}
+
+// ---- the round reads connectors (S-84) -----------------------------------------------------
+
+/// Server `name` installed as catalog entry `entry` (a profile's name is `<entry>-<profile>`),
+/// with these tools and modes as the person left them (`true`: changed since confirmed).
+fn installed_server(d: &Dirs, entry: &str, name: &str, tools: &[(&str, Mode, bool)]) {
+    use clio_toolhost::mcp as m;
+    let root = crate::cli::mcp_servers::root(d);
+    let e = clio_toolhost::catalog::entry(entry).unwrap();
+    let mut mf = clio_toolhost::catalog::manifest(&e, &root);
+    mf.name = name.into();
+    if let Some(r) = mf.remote.as_mut() {
+        r.auth = m::RemoteAuth::Oauth;
+        r.oauth = Some(serde_json::json!({
+            "issuer": "https://accounts.google.com",
+            "authorization_endpoint": "https://accounts.google.com/authorize",
+            "token_endpoint": "https://oauth2.googleapis.com/token",
+            "registration_endpoint": "https://accounts.google.com/register",
+            "scopes": ["tools"],
+            "hosts": ["accounts.google.com", "oauth2.googleapis.com"],
+            "discovery": {"authorizationServerUrl": "https://accounts.google.com"},
+        }));
+        if let Some(f) = r.family.as_mut() {
+            f.profile = name
+                .strip_prefix(entry)
+                .and_then(|p| p.strip_prefix('-'))
+                .map(Into::into);
+        }
+    }
+    let text = m::compose(&mf);
+    write(
+        &root.join(format!("versions/{name}/1/mcp.json")),
+        text.as_bytes(),
+    );
+    write(
+        &root.join(format!("records/{name}.json")),
+        serde_json::json!({"name": name, "description": "d", "enabled": true, "current": 1,
+            "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
+        .to_string()
+        .as_bytes(),
+    );
+    let st = m::State {
+        name: name.into(),
+        package: String::new(),
+        version: String::new(),
+        entry: String::new(),
+        tree: String::new(),
+        integrity: String::new(),
+        packages: 0,
+        lock: String::new(),
+        confirmed: true,
+        tools: tools
+            .iter()
+            .map(|(n, mode, flagged)| m::Tool {
+                name: (*n).into(),
+                mode: *mode,
+                flagged: *flagged,
+                ..Default::default()
+            })
+            .collect(),
+        credential: 0,
+        expires_ms: 0,
+    };
+    let _l = m::lock_root(&root).unwrap();
+    m::save_state(&root, &st).unwrap();
+}
+
+fn migrated(d: &Dirs) -> String {
+    std::fs::read_to_string(d.data.join("round/connectors-read")).unwrap()
+}
+
+fn modes_of(d: &Dirs, name: &str) -> Vec<(String, Mode)> {
+    let root = crate::cli::mcp_servers::root(d);
+    let st = clio_toolhost::mcp::load_state(&root, name).unwrap();
+    st.tools.into_iter().map(|t| (t.name, t.mode)).collect()
+}
+
+fn mode_in(d: &Dirs, name: &str, tool: &str) -> Mode {
+    modes_of(d, name)
+        .into_iter()
+        .find(|(n, _)| n == tool)
+        .unwrap()
+        .1
+}
+
+// S-84: what the catalog says reads goes free for every installed catalog server, a profile's too,
+// and nothing else moves: what sends or writes, what changed since the person confirmed, and a
+// server the catalog does not know stay as they were.
+#[test]
+fn the_migration_frees_what_reads_and_nothing_else() {
+    let (_t, d) = caps_setup(r#"{"round":{"every_hours":8}}"#);
+    installed_server(
+        &d,
+        "gmail",
+        "gmail-trabajo",
+        &[
+            ("search_threads", Mode::Ask, false),
+            ("get_thread", Mode::Ask, true),
+            ("create_draft", Mode::Ask, false),
+            ("send_message", Mode::Ask, false),
+            ("not_in_the_catalog", Mode::Ask, false),
+        ],
+    );
+    installed_server(
+        &d,
+        "tavily",
+        "tavily",
+        &[("tavily_search", Mode::Ask, false)],
+    );
+    super::steps::connectors_free(&d).unwrap();
+    let work: Vec<_> = modes_of(&d, "gmail-trabajo");
+    let free: Vec<_> = work
+        .iter()
+        .filter(|(_, m)| *m == Mode::Free)
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(free, ["search_threads"], "{work:?}");
+    assert_eq!(mode_in(&d, "tavily", "tavily_search"), Mode::Free);
+    let st = clio_toolhost::mcp::load_state(&crate::cli::mcp_servers::root(&d), "gmail-trabajo")
+        .unwrap();
+    assert!(
+        st.tools
+            .iter()
+            .find(|t| t.name == "get_thread")
+            .unwrap()
+            .flagged,
+        "still flagged"
+    );
+    assert_eq!(migrated(&d), "free");
+    assert!(!d.data.join("answers.json").exists(), "no answer is left");
+}
+
+// S-84: with no catalog server that reads, the migration says so (the chat tells nothing) and is
+// done all the same.
+#[test]
+fn the_migration_with_no_server_that_reads_says_none() {
+    let (_t, d) = caps_setup("{}");
+    installed_server(
+        &d,
+        "google-docs",
+        "google-docs",
+        &[("get_doc", Mode::Ask, false)],
+    );
+    super::steps::connectors_free(&d).unwrap();
+    assert_eq!(mode_in(&d, "google-docs", "get_doc"), Mode::Ask);
+    assert_eq!(migrated(&d), "none");
+}
+
+// S-84: a tool marked for the person is never freed, whatever the catalog's modes say of it.
+#[test]
+fn the_migration_never_frees_a_person_tool() {
+    let (_t, d) = caps_setup("{}");
+    installed_server(
+        &d,
+        "gmail",
+        "gmail",
+        &[
+            ("search_threads", Mode::Ask, false),
+            ("get_thread", Mode::Ask, false),
+        ],
+    );
+    let root = crate::cli::mcp_servers::root(&d);
+    let mut st = clio_toolhost::mcp::load_state(&root, "gmail").unwrap();
+    st.tools[0].person = true;
+    clio_toolhost::mcp::save_state(&root, &st).unwrap();
+    super::steps::connectors_free(&d).unwrap();
+    assert_eq!(mode_in(&d, "gmail", "search_threads"), Mode::Ask);
+    assert_eq!(mode_in(&d, "gmail", "get_thread"), Mode::Free);
+}
+
+// S-84: it runs once: a tool the person sets back to ask afterwards stays so.
+#[test]
+fn the_migration_runs_once() {
+    let (_t, d) = caps_setup("{}");
+    installed_server(
+        &d,
+        "gmail",
+        "gmail",
+        &[("search_threads", Mode::Ask, false)],
+    );
+    super::steps::connectors_free(&d).unwrap();
+    assert_eq!(mode_in(&d, "gmail", "search_threads"), Mode::Free);
+    crate::cli::mcp_servers::set_mode(&d, "gmail", "search_threads", Mode::Ask).unwrap();
+    super::steps::connectors_free(&d).unwrap();
+    assert_eq!(mode_in(&d, "gmail", "search_threads"), Mode::Ask);
+}
+
+// S-84: a stored 8 hours becomes 2, and only an 8: another value is the person's, 0 stays off,
+// and a config without the key follows the new default.
+#[test]
+fn the_round_goes_from_eight_to_two_hours_only_from_eight() {
+    for (before, after) in [
+        (Some(8), Some(2)),
+        (Some(4), Some(4)),
+        (Some(0), Some(0)),
+        (Some(12), Some(12)),
+        (None, None),
+    ] {
+        let body = match before {
+            Some(h) => format!(r#"{{"round":{{"every_hours":{h},"quiet":"01:00-02:00"}}}}"#),
+            None => r#"{"round":{"quiet":"01:00-02:00"}}"#.into(),
+        };
+        let (_t, d) = caps_setup(&body);
+        super::steps::connectors_free(&d).unwrap();
+        let round = &config_of(&d)["round"];
+        assert_eq!(
+            round.get("every_hours").and_then(|v| v.as_u64()),
+            after,
+            "{before:?}"
+        );
+        assert_eq!(round["quiet"], "01:00-02:00", "the rest stays");
+    }
+    // Once: an 8 the person puts back stays.
+    let (_t, d) = caps_setup(r#"{"round":{"every_hours":8}}"#);
+    super::steps::connectors_free(&d).unwrap();
+    write(&d.config_file(), br#"{"round":{"every_hours":8}}"#);
+    super::steps::connectors_free(&d).unwrap();
+    assert_eq!(config_of(&d)["round"]["every_hours"], 8);
+}
+
+// A config that is not there, or has no round, is left as it is.
+#[test]
+fn the_migration_leaves_a_config_without_a_round_as_it_is() {
+    for body in [&br#"{"model":{"model":"m"}}"#[..], b"{not json"] {
+        let (_t, d) = caps_setup("");
+        write(&d.config_file(), body);
+        super::steps::connectors_free(&d).unwrap();
+        assert_eq!(std::fs::read(d.config_file()).unwrap(), body);
+    }
+}
+
+// S-84: `clio update` runs it, on its own, with no question.
+#[test]
+fn an_update_frees_what_reads_with_no_question() {
+    let (t, d) = caps_setup(r#"{"round":{"every_hours":8}}"#);
+    installed_server(
+        &d,
+        "gmail",
+        "gmail",
+        &[("search_threads", Mode::Ask, false)],
+    );
+    let waiting = super::questions::pending(&d);
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.all(&[Step::Doctor]);
+    }
+    assert_eq!(mode_in(&d, "gmail", "search_threads"), Mode::Free);
+    assert_eq!(config_of(&d)["round"]["every_hours"], 2);
+    assert_eq!(super::questions::pending(&d), waiting, "it asks nothing");
 }

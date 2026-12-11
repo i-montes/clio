@@ -48,6 +48,29 @@ fn doctor_says_what_keeps_away_from_going_on() {
     );
 }
 
+// S-84: the doctor says whether the round reads the connected apps, as information, and what the
+// person's off switch (`round.connectors`) turns it into.
+#[test]
+fn doctor_says_whether_the_round_reads_connectors() {
+    let e = Env::new();
+    let (_, out) = doctor(&e);
+    assert!(out.contains("the round reads your connected apps"), "{out}");
+    let path = e.tmp.path().join("home/.config/clio/config.json");
+    let mut cfg: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    cfg["round"] = serde_json::json!({"connectors": false});
+    std::fs::write(&path, cfg.to_string()).unwrap();
+    let (_, out) = doctor(&e);
+    assert!(
+        out.contains("the round does not read your connected apps"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("the round reads your connected apps"),
+        "{out}"
+    );
+}
+
 // S-83: a machine with no desktop notifier is told, as a warning that fails nothing.
 #[test]
 fn doctor_says_when_clio_cannot_alert_the_desktop() {

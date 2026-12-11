@@ -602,6 +602,20 @@ fn notify_line(o: &mut Report, found: Option<&Path>) {
     }
 }
 
+/// Whether the round reads the connected apps: information either way, for off is the person's choice
+/// (`round.connectors`).
+fn round_connectors_line(o: &mut Report, dirs: &Dirs) {
+    let Ok(cfg) = Config::load(dirs) else {
+        return;
+    };
+    let msg = if cfg.round.connectors {
+        "the round reads your connected apps (mail, calendar) to tell you what needs you; it never sends, writes or deletes (round.connectors)"
+    } else {
+        "the round does not read your connected apps: you turned it off (round.connectors: true turns it back on)"
+    };
+    o.say(Level::Pass, msg.into(), None);
+}
+
 /// How the vault opens after a restart: by itself when its passphrase is sealed to this machine
 /// (S-80), and then only once the person's services run, which needs lingering when nobody logs in.
 fn vault_opens_line(o: &mut Report, dirs: &Dirs, linger_off: bool, user: Option<&str>) {
@@ -1173,6 +1187,7 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     memory_report(&mut o, dirs);
     questions_line(&mut o, dirs);
     away_line(&mut o, dirs);
+    round_connectors_line(&mut o, dirs);
     notify_line(&mut o, super::away::notifier().as_deref());
     let sys = super::setup::Sys::from_env();
     vault_opens_line(&mut o, dirs, sys.linger_off(), sys.user.as_deref());
@@ -1507,6 +1522,46 @@ mod tests {
             "notify-send: not found: Clio cannot alert you on this desktop"
         );
         assert!(o.checks[0].hint.is_some());
+    }
+
+    // The round's reading of the connectors is said either way, as information: a warning would
+    // make a choice of the person's look like a fault.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_says_whether_the_round_reads_connectors() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: t.path().join("data/runs"),
+            data: t.path().join("data"),
+            runtime: None,
+            home: t.path().into(),
+        };
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        let put = |round: serde_json::Value| {
+            let mut v = serde_json::to_value(Config::default_with(vec!["pi".into()])).unwrap();
+            v["round"] = round;
+            std::fs::write(dirs.config_file(), v.to_string()).unwrap();
+        };
+        for (round, text) in [
+            (
+                serde_json::json!({}),
+                "the round reads your connected apps (mail, calendar) to tell you what needs you; it never sends, writes or deletes (round.connectors)",
+            ),
+            (
+                serde_json::json!({"connectors": false}),
+                "the round does not read your connected apps: you turned it off (round.connectors: true turns it back on)",
+            ),
+        ] {
+            put(round);
+            let mut o = Report::default();
+            round_connectors_line(&mut o, &dirs);
+            assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
+            assert_eq!(
+                (o.checks[0].level, o.checks[0].msg.as_str()),
+                (Level::Pass, text)
+            );
+        }
     }
 
     #[test] // S-80

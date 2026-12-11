@@ -60,6 +60,57 @@ pub(crate) fn caps_off(dirs: &Dirs) -> Res<Option<&'static str>> {
     Ok(moved.then_some(CAPS_OFF_LINE))
 }
 
+/// Once (the file `<data>/round/connectors-read` says it was done; no question, and no answer
+/// is left in `answers.json`): the round reads
+/// the person's connected apps. Every tool the catalog names as reading (`modes`) of each
+/// installed catalog server, a profile's too, goes `free` unless it changed since the person
+/// confirmed it or is for the person; nothing else moves. A stored `round.every_hours` of exactly
+/// 8 (the old factory value) becomes 2. The file says `free` when such a server was found (what a
+/// chat then tells once, `round::take_told`), else `none`.
+pub(crate) fn connectors_free(dirs: &Dirs) -> Res<()> {
+    use clio_toolhost::mcp as m;
+    let done = crate::cli::round::root(dirs).join(crate::cli::round::MIGRATED);
+    if done.exists() {
+        return Ok(());
+    }
+    let root = crate::cli::mcp_servers::root(dirs);
+    let mut found = false;
+    for name in m::names(&root) {
+        let Some(entry) = m::current_manifest(&root, &name)
+            .and_then(|mf| clio_toolhost::catalog::of(&mf, &root))
+            .filter(|e| !e.modes.is_empty())
+        else {
+            continue;
+        };
+        found = true;
+        let _l = m::lock_root(&root)?;
+        let Some(mut st) = m::load_state(&root, &name) else {
+            continue;
+        };
+        let mut moved = false;
+        for t in st.tools.iter_mut().filter(|t| {
+            entry.modes.contains(&t.name) && !t.flagged && !t.person && t.mode == m::Mode::Ask
+        }) {
+            t.mode = m::Mode::Free;
+            moved = true;
+        }
+        if moved {
+            m::save_state(&root, &st)?;
+        }
+    }
+    let every = std::fs::read_to_string(dirs.config_file())
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("round")?.get("every_hours")?.as_u64());
+    if every == Some(8) {
+        crate::cli::connect::edit_section(dirs, "round", false, |r| {
+            r.insert("every_hours".into(), 2.into());
+        })?;
+    }
+    mkdir_private(&crate::cli::round::root(dirs))?;
+    crate::cli::write_private(&done, if found { b"free" } else { b"none" })
+}
+
 /// The catalog servers the setup's checklist ticks when they are not installed (the owner,
 /// 2026-11-22: web search comes ticked; the others stay the person's to tick).
 const TICKED: &[&str] = &["tavily"];
@@ -366,6 +417,7 @@ impl Run<'_> {
                 if let Some(line) = caps_off(&self.dirs).map_err(Fail::Other)? {
                     self.changes.push(line.into());
                 }
+                connectors_free(&self.dirs).map_err(Fail::Other)?;
                 Ok(self.doctor())
             }
             Step::StopVault => {
