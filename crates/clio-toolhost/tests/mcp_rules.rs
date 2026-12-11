@@ -199,7 +199,7 @@ fn put(e: &Env, mut m: mcp::Manifest, tools: Vec<Tool>) {
     )
     .unwrap();
     let st = State {
-        name: name.into(),
+        name,
         package: String::new(),
         version: String::new(),
         entry: String::new(),
