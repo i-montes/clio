@@ -375,18 +375,46 @@ pub fn yield_wanted(run_dir: &Path) -> bool {
     run_dir.join(PERSON_WANTS).exists() || run_dir.join(AWAY_STOP).exists()
 }
 
-/// `notify-send` (or `CLIO_NOTIFY_SEND`) when there is one.
-fn notifier() -> Option<PathBuf> {
-    let p = std::env::var_os("CLIO_NOTIFY_SEND")
-        .map_or_else(|| PathBuf::from("/usr/bin/notify-send"), PathBuf::from);
-    p.is_file().then_some(p)
+/// The desktop notifier: `CLIO_NOTIFY_SEND` when it is set (the tests' double; a variable of the
+/// person's own environment, never the model's), else the machine's `notify-send`. The one place
+/// that decides it, for the notices here, the doctor and the tool host's `notify` (S-83).
+fn notify_path_of(var: Option<std::ffi::OsString>) -> PathBuf {
+    var.map_or_else(|| PathBuf::from("/usr/bin/notify-send"), PathBuf::from)
+}
+
+/// `notify_path_of` for this process.
+pub(crate) fn notify_path() -> PathBuf {
+    notify_path_of(std::env::var_os("CLIO_NOTIFY_SEND"))
+}
+
+/// Where the desktop's bus is, which a notifier needs and the tool host's empty environment does
+/// not have: only these two variables, and only when they say something.
+fn notify_env_of(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    clio_toolhost::notify::NOTIFY_ENV
+        .iter()
+        .filter_map(|k| {
+            var(k)
+                .filter(|v| !v.is_empty())
+                .map(|v| ((*k).to_owned(), v))
+        })
+        .collect()
+}
+
+/// `notify_env_of` for this process.
+pub(crate) fn notify_env() -> Vec<(String, String)> {
+    notify_env_of(|k| std::env::var(k).ok())
+}
+
+/// The notifier, when there is one.
+pub(crate) fn notifier() -> Option<PathBuf> {
+    Some(notify_path()).filter(|p| p.is_file())
 }
 
 fn notify(prog: Option<&Path>, words: &'static str) {
     if let Some(p) = prog {
         // Best effort: a desktop that does not show it loses nothing (the notice is kept).
         let _ = clio_core::child::command(p)
-            .args(["-a", "Clio", "Clio", words])
+            .args(["-a", "Clio", "--", "Clio", words])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -394,10 +422,25 @@ fn notify(prog: Option<&Path>, words: &'static str) {
     }
 }
 
-/// A desktop notice of fixed words; nothing where there is no notifier.
-#[allow(dead_code, reason = "Clio's wakes (plan 5) tell the desktop too")]
-pub fn desktop(words: &'static str) {
-    notify(notifier().as_deref(), words);
+/// What the model showed on the desktop during a run (S-83): the clean texts of its `notify` lines
+/// in the action log, for conversation `run` since `since_ms`, so the chat's notices keep them.
+fn notified(d: &Dirs, run: &str, since_ms: i64) -> Vec<String> {
+    let log =
+        fs::read_to_string(super::pending::state(d).join("actions.jsonl")).unwrap_or_default();
+    log.lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| {
+            v["tool"] == "notify"
+                && v["outcome"] == "notified"
+                && v["run"] == run
+                && v["at_ms"].as_i64().is_some_and(|t| t >= since_ms)
+        })
+        .filter_map(|v| {
+            v["what"]
+                .as_str()
+                .map(|t| sanitize::line(t).trim().to_owned())
+        })
+        .collect()
 }
 
 /// `clio away run`: one away run in conversation `run`. `data`: outside text that goes with it,
@@ -619,6 +662,10 @@ fn run_with(
         Outcome::Stopped(r) => text.push_str(&format!(" · she stopped: {r}")),
         Outcome::Yielded => text.push_str(STOPPED_FOR_YOU),
         _ => {}
+    }
+    let told = notified(d, run, at_ms);
+    if !told.is_empty() {
+        text.push_str(&format!(" · she notified you: «{}»", told.join("», «")));
     }
     if waiting > 0 {
         text.push_str(&format!(" · {waiting} decisions wait for you"));

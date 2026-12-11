@@ -48,8 +48,9 @@ pub const GUARD_TOOLS: [&str; 24] = [
     "skill_report",
 ];
 /// What it registers on top in host mode (`HOST_TOOL_NAMES`): the background commands' tools,
-/// the services' (S-69), the MCP servers' (S-70) and adding the skills the person wants (S-68).
-pub const HOST_GUARD_TOOLS: [&str; 14] = [
+/// the services' (S-69), the MCP servers' (S-70), adding the skills the person wants (S-68), the
+/// wakes' three (S-82) and the desktop notification (S-83).
+pub const HOST_GUARD_TOOLS: [&str; 15] = [
     "job_output",
     "job_stop",
     "service_write",
@@ -64,6 +65,7 @@ pub const HOST_GUARD_TOOLS: [&str; 14] = [
     "wake_set",
     "wake_list",
     "wake_cancel",
+    "notify",
 ];
 /// A review's tools (`REVIEW_TOOL_NAMES`): the reading tools and `bash`, whatever the mode. A
 /// reading subagent's too (S-73).
@@ -429,6 +431,10 @@ pub struct ToolhostOpts<'a> {
     /// The person's conversation (`clio toolhost --wakes <dir> --away-off <file>`, S-82): where
     /// its wakes are kept, and the file that says the person turned away off.
     pub wakes: Option<(&'a Path, &'a Path)>,
+    /// The person's conversation (`clio toolhost --notify <program> --notify-env NAME=VALUE`, S-83):
+    /// the desktop notifier the brain found, and the desktop's bus variables it runs with (the tool
+    /// host starts with an empty environment, so it cannot find either by itself).
+    pub notify: Option<(&'a Path, &'a [(String, String)])>,
     /// A chat: it holds the model's `subagent` calls (`clio toolhost --subagents`, S-73).
     pub subagents: bool,
     /// An agent service's run (`clio toolhost --scope <file>`, with `--child write`): the scope
@@ -492,6 +498,7 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
         subagents,
         scope,
         wakes,
+        notify,
         ..
     } = opts;
     let mut cmd = Flags(Vec::new());
@@ -540,6 +547,12 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
     }
     if let Some((dir, off)) = wakes {
         cmd.arg("--wakes").arg(dir).arg("--away-off").arg(off);
+    }
+    if let Some((program, env)) = notify {
+        cmd.arg("--notify").arg(program);
+        for (k, v) in env {
+            cmd.arg("--notify-env").arg(format!("{k}={v}"));
+        }
     }
     if let Some(s) = skills {
         cmd.arg("--skills").arg(s);

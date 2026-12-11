@@ -44,8 +44,18 @@ impl Env {
     }
 
     pub fn try_clio(&self, args: &[&str]) -> std::process::Output {
+        self.try_clio_with(args, &[])
+    }
+
+    /// `try_clio` with more variables in the environment.
+    pub fn try_clio_with(
+        &self,
+        args: &[&str],
+        env: &[(&str, &std::ffi::OsStr)],
+    ) -> std::process::Output {
         Command::new(CLIO)
             .args(args)
+            .envs(env.iter().copied())
             .env("HOME", self.tmp.path().join("home"))
             .env("XDG_RUNTIME_DIR", self.tmp.path().join("run"))
             .env("CLIO_SKIP_PI_INSTALL", "1")

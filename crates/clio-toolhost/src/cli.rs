@@ -36,6 +36,12 @@
 //! `wake_cancel` keep the wakes in `D`, and `F` (`<data>/away/off`) there means the person turned
 //! going on by herself off. Never with `--review`, `--unattended`, `--child` or `--scope`.
 //!
+//! `--notify P [--notify-env NAME=VALUE]...` (S-83, host mode): the person's conversation: `notify`
+//! shows a desktop notification through the notifier `P` (the brain found it: this process has an
+//! empty environment), run with only the `--notify-env` variables (the desktop's bus:
+//! `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`). Never with `--review`, `--unattended`, `--child`
+//! or `--scope`.
+//!
 //! `--show D` (host mode, repeatable): a folder inside Clio's masked ones that commands see
 //! read-only (a skill draft's stage, for its reviewer).
 //!
@@ -111,6 +117,9 @@ fn away_class(name: &str) -> Result<crate::ask::Class, String> {
 const WAKES_ALONE: &str =
     "--wakes is the person's conversation's: never with --review, --unattended, --child or --scope";
 
+/// Notifications are the person's conversation's (S-83).
+const NOTIFY_ALONE: &str = "--notify is the person's conversation's: never with --review, --unattended, --child or --scope";
+
 /// Clio's ssh agent is a session's (S-75): a review, a round and a subagent never get it.
 const SSH_NOT_HERE: &str = "--host-ssh is a session's, never a review's (--review), a round's (--unattended) or a subagent's (--child)";
 
@@ -130,6 +139,7 @@ pub fn run_with(
     let mut unattended = false;
     let (mut away, mut away_keeps) = (false, None);
     let (mut wakes_dir, mut away_off) = (None, None);
+    let (mut notify, mut notify_env) = (None, Vec::new());
     let (mut child, mut subagents) = (None, false);
     let (mut skills, mut scope) = (None, None);
     let mut shows = Vec::new();
@@ -150,6 +160,20 @@ pub fn run_with(
             }
             "--wakes" => wakes_dir = Some(PathBuf::from(value()?)),
             "--away-off" => away_off = Some(PathBuf::from(value()?)),
+            "--notify" => notify = Some(PathBuf::from(value()?)),
+            "--notify-env" => {
+                let v = value()?;
+                let (k, val) = v
+                    .split_once('=')
+                    .filter(|(k, _)| crate::notify::NOTIFY_ENV.contains(k))
+                    .ok_or_else(|| {
+                        format!(
+                            "--notify-env takes NAME=VALUE with NAME one of {}",
+                            crate::notify::NOTIFY_ENV.join(", ")
+                        )
+                    })?;
+                notify_env.push((k.to_owned(), val.to_owned()));
+            }
             "--subagents" => subagents = true,
             "--child" => {
                 let v = value()?;
@@ -203,6 +227,12 @@ pub fn run_with(
     }
     if wakes_dir.is_some() && (review || unattended || child.is_some() || scope.is_some()) {
         return Err(WAKES_ALONE.into());
+    }
+    if notify.is_none() && !notify_env.is_empty() {
+        return Err("--notify-env goes with --notify".into());
+    }
+    if notify.is_some() && (review || unattended || child.is_some() || scope.is_some()) {
+        return Err(NOTIFY_ALONE.into());
     }
     if host_ssh.is_some() && (review || unattended || child.is_some()) {
         return Err(SSH_NOT_HERE.into());
@@ -343,6 +373,14 @@ pub fn run_with(
         (None, _) => None,
         _ => return Err("--wakes needs host mode (--host-home)".into()),
     };
+    cfg.notify = match notify {
+        Some(program) if host.is_some() => Some(crate::notify::NotifyCfg {
+            program,
+            env: notify_env,
+        }),
+        None => None,
+        Some(_) => return Err("--notify needs host mode (--host-home)".into()),
+    };
     cfg.child = child;
     cfg.subagents = subagents;
     cfg.skills = skills;
@@ -475,5 +513,52 @@ mod tests {
             run(&["--wakes", "/w", "--away-off", "/o"]),
             "--wakes needs host mode (--host-home)"
         );
+    }
+    // S-83: notifications are the person's conversation's, in host mode, through the notifier the
+    // brain names, with only the desktop's variables; a tool host asked any other way does not start.
+    #[test]
+    fn notifications_are_the_persons_conversations_alone() {
+        let run = |extra: &[&str]| {
+            let args = [
+                "--socket-dir",
+                "/nowhere",
+                "--work",
+                "/nowhere",
+                "--scratch",
+                "/nowhere",
+            ]
+            .iter()
+            .chain(["--run-dir", "/nowhere"].iter())
+            .chain(extra)
+            .map(|s| (*s).to_owned())
+            .collect();
+            run(args).unwrap_err()
+        };
+        for extra in [&["--review"][..], &["--unattended"], &["--child", "write"]] {
+            let mut a = vec!["--notify", "/usr/bin/notify-send"];
+            a.extend(extra);
+            assert_eq!(run(&a), NOTIFY_ALONE, "{extra:?}");
+        }
+        assert_eq!(
+            run(&["--notify", "/usr/bin/notify-send"]),
+            "--notify needs host mode (--host-home)"
+        );
+        assert_eq!(
+            run(&["--notify-env", "XDG_RUNTIME_DIR=/run/user/1"]),
+            "--notify-env goes with --notify"
+        );
+        // Only the desktop's variables: the notifier is never handed anything else.
+        for bad in [
+            "LD_PRELOAD=/x.so",
+            "PATH=/tmp",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "=x",
+        ] {
+            assert!(
+                run(&["--notify", "/n", "--notify-env", bad])
+                    .starts_with("--notify-env takes NAME=VALUE"),
+                "{bad}"
+            );
+        }
     }
 }

@@ -48,6 +48,25 @@ fn doctor_says_what_keeps_away_from_going_on() {
     );
 }
 
+// S-83: a machine with no desktop notifier is told, as a warning that fails nothing.
+#[test]
+fn doctor_says_when_clio_cannot_alert_the_desktop() {
+    let e = Env::new();
+    let run = |notifier: &std::path::Path| {
+        let o = e.try_clio_with(&["doctor"], &[("CLIO_NOTIFY_SEND", notifier.as_os_str())]);
+        String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()
+    };
+    let out = run(&e.tmp.path().join("no-such-notify-send"));
+    assert!(
+        out.contains("notify-send: not found: Clio cannot alert you on this desktop"),
+        "{out}"
+    );
+    let double = e.tmp.path().join("notify-send");
+    std::fs::write(&double, "#!/bin/sh\n").unwrap();
+    let out = run(&double);
+    assert!(!out.contains("notify-send: not found"), "{out}");
+}
+
 // S-58
 #[test]
 fn doctor_flags_a_key_shaped_value_in_what_clio_wrote_and_never_prints_it() {

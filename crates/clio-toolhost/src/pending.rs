@@ -823,7 +823,7 @@ fn file(state: &Path, id: &str) -> Result<PathBuf, String> {
 }
 
 /// Written whole (temporary file, then rename), 0600.
-fn write_private(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_private(path: &Path, text: &str) -> Result<(), String> {
     let e = |x: std::io::Error| format!("{}: {x}", path.display());
     if let Some(d) = path.parent() {
         crate::host::private_dir(d).map_err(e)?;

@@ -886,7 +886,7 @@ fn the_notice_names_what_waits() {
         .unwrap();
     assert_eq!(first.chars().count(), 120, "{first}");
     let sent = std::fs::read_to_string(format!("{}.log", tool.display())).unwrap();
-    assert_eq!(sent.trim(), "-a Clio Clio Clio: decisions wait for you");
+    assert_eq!(sent.trim(), "-a Clio -- Clio Clio: decisions wait for you");
     assert_eq!(take_notices(&d).len(), 1);
     assert!(take_notices(&d).is_empty());
     // Nothing waits: no count, no desktop notice.
@@ -902,6 +902,74 @@ fn the_notice_names_what_waits() {
         "Clio went on by herself (resume): listo"
     );
     assert!(!std::path::Path::new(&format!("{}.log", tool.display())).exists());
+}
+
+// S-83: what the model showed on the desktop in this run (its `notify` lines in the action log)
+// stays in the chat's notices: the person who was not there reads it when a chat opens. Another
+// conversation's, an older run's and a notification that did not go out are not hers.
+#[test]
+fn the_notice_keeps_what_the_run_showed_on_the_desktop() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let state = crate::cli::pending::state(&d);
+    let line = |run: &str, tool: &str, what: &str, outcome: &str| {
+        clio_toolhost::host::log_line(&state, run, "s", tool, what, false, outcome, "r", None)
+            .unwrap();
+    };
+    line("r1", "notify", "from an older run", "notified");
+    std::thread::sleep(Duration::from_millis(20));
+    let st = state.clone();
+    let fake = Arc::new(Fake::new(Box::new(move |_, _, _| {
+        let line = |run: &str, tool: &str, what: &str, outcome: &str| {
+            clio_toolhost::host::log_line(&st, run, "s", tool, what, false, outcome, "r", None)
+                .unwrap();
+        };
+        line("r1", "notify", "build \u{1b}[2Jdone", "notified");
+        line("r2", "notify", "of another conversation", "notified");
+        line("r1", "notify", "never shown", "failed");
+        line("r1", "exec", "ls", "notified");
+        line("r1", "notify", "tests green", "notified");
+        said("listo")
+    })));
+    assert_eq!(drive(&d, &fake, |_| {}), Outcome::Done);
+    let text = notices(&d).last().unwrap().text.clone();
+    assert_eq!(
+        text,
+        "Clio went on by herself (resume): listo · she notified you: «build done», «tests green»"
+    );
+    // A run that showed nothing says nothing of it (the clock's millisecond has moved on).
+    std::thread::sleep(Duration::from_millis(20));
+    let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("listo"))));
+    assert_eq!(drive(&d, &fake, |_| {}), Outcome::Done);
+    assert_eq!(
+        notices(&d).last().unwrap().text,
+        "Clio went on by herself (resume): listo"
+    );
+}
+
+// S-83: the notifier is the person's `notify-send` where the machine has one, and the test
+// double's only where the brain is told so; what the tool host is given comes from the same place.
+#[test]
+fn the_notifier_is_found_in_one_place() {
+    assert_eq!(notify_path_of(None), PathBuf::from("/usr/bin/notify-send"));
+    assert_eq!(
+        notify_path_of(Some("/tmp/double".into())),
+        PathBuf::from("/tmp/double")
+    );
+    let env = notify_env_of(|k| match k {
+        "DBUS_SESSION_BUS_ADDRESS" => Some("unix:path=/run/user/1/bus".into()),
+        "XDG_RUNTIME_DIR" => Some(String::new()),
+        "LD_PRELOAD" => Some("/x.so".into()),
+        _ => None,
+    });
+    assert_eq!(
+        env,
+        [(
+            "DBUS_SESSION_BUS_ADDRESS".to_owned(),
+            "unix:path=/run/user/1/bus".to_owned()
+        )],
+        "only the desktop's variables, and only when they say something"
+    );
 }
 
 // S-55: the request of a resumed turn is fixed words: it quotes nothing.

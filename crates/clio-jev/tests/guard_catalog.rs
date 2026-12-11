@@ -82,7 +82,8 @@ fn the_catalog_of_the_guard_is_one_jev_can_be_asked_about() {
             "skill_add",
             "wake_set",
             "wake_list",
-            "wake_cancel"
+            "wake_cancel",
+            "notify"
         ]
     );
     let catalog: Vec<_> = use_when(&src)
@@ -92,5 +93,5 @@ fn the_catalog_of_the_guard_is_one_jev_can_be_asked_about() {
         .collect();
     let hints = parse_catalog(&json!(catalog)).unwrap();
     let questions = tool_questions(&hints).unwrap();
-    assert_eq!(questions.len(), tool_names(&src).len() + 14);
+    assert_eq!(questions.len(), tool_names(&src).len() + 15);
 }

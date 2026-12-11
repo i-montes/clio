@@ -411,6 +411,12 @@ impl ToolHost {
                 .is_ok_and(|t| t.contains(&format!("\"{UNJUDGED}\"")))
     }
 
+    /// The judge flagged text this conversation read, or did not answer for it (S-82, S-83): what
+    /// the person's conversation does by itself and in the open (wakes, notifications) is refused.
+    pub(crate) fn is_marked(&self, session: &str) -> bool {
+        self.is_suspect(session) || self.is_unjudged(session)
+    }
+
     pub(crate) fn is_suspect(&self, session: &str) -> bool {
         lock(&self.sessions).get(session).is_some_and(|t| {
             t.sources.contains(&"suspect") || t.sources.contains(&crate::late::LATE)

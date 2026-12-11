@@ -165,6 +165,10 @@ impl LocalSource {
         o.away = self.away;
         // Wakes are the person's conversation's: a chat, or the turn a wake starts for it.
         o.wakes = o.wakes.filter(|_| host && (self.presentation || self.away));
+        // And so are the notifications (S-83): it is the person who is told.
+        o.notify = o
+            .notify
+            .filter(|_| host && (self.presentation || self.away));
         // `away.keeps` holds in a chat's own turns too (`own_turn`), never in a run or a round.
         o.away_keeps = if self.presentation || self.away {
             o.away_keeps
@@ -458,6 +462,10 @@ impl SessionSource for LocalSource {
             crate::cli::away::wakes_dir(d),
             crate::cli::away::off_file(d),
         );
+        let (notify_program, notify_env) = (
+            crate::cli::away::notify_path(),
+            crate::cli::away::notify_env(),
+        );
         let toolhost = Toolhost::start(
             &exe,
             runtime_dir,
@@ -483,6 +491,7 @@ impl SessionSource for LocalSource {
                     secrets: Some((state.as_path(), id.as_str(), person.as_path())),
                     away_keeps: &cfg.away.keeps,
                     wakes: Some((wakes.as_path(), away_off.as_path())),
+                    notify: Some((notify_program.as_path(), notify_env.as_slice())),
                     skills: skills.as_deref(),
                     mcp: Some(McpOpts {
                         config: &d.config,
@@ -3934,6 +3943,76 @@ pub(crate) mod tests {
         });
         assert!(
             !args(&agent, true).iter().any(|x| x == "--wakes"),
+            "an agent service"
+        );
+    }
+
+    // S-83: the notifier the brain found, and the desktop's bus variables it needs, reach the tool
+    // host of the person's conversation (a chat's, and the turn a wake starts for it), in host mode;
+    // never a `clio run`'s, a round's or an agent service's.
+    #[test]
+    fn only_the_persons_conversations_tool_host_gets_the_notifier() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let program = Path::new("/usr/bin/notify-send");
+        let env = [
+            (
+                "DBUS_SESSION_BUS_ADDRESS".to_owned(),
+                "unix:path=/run/user/1/bus".to_owned(),
+            ),
+            ("XDG_RUNTIME_DIR".to_owned(), "/run/user/1".to_owned()),
+        ];
+        let all = ToolhostOpts {
+            notify: Some((program, &env)),
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource, host: bool| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, host))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let has = |a: &[String]| {
+            a.windows(2)
+                .any(|p| p == ["--notify", "/usr/bin/notify-send"])
+                && a.windows(2).any(|p| {
+                    p == [
+                        "--notify-env",
+                        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1/bus",
+                    ]
+                })
+                && a.windows(2)
+                    .any(|p| p == ["--notify-env", "XDG_RUNTIME_DIR=/run/user/1"])
+        };
+        assert!(has(&args(&LocalSource::new(d.clone()), true)), "a chat");
+        assert!(
+            has(&args(&LocalSource::new(d.clone()).away(), true)),
+            "a wake's turn"
+        );
+        assert!(
+            !has(&args(&LocalSource::new(d.clone()), false)),
+            "not in host mode"
+        );
+        let run = LocalSource::new(d.clone())
+            .one_shot()
+            .with_mode(Some(Mode::Host));
+        assert!(
+            !args(&run, true).iter().any(|x| x == "--notify"),
+            "clio run"
+        );
+        assert!(
+            !args(&LocalSource::new(d.clone()).round(), true)
+                .iter()
+                .any(|x| x == "--notify")
+        );
+        let agent = LocalSource::new(d).agent_service(AgentRun {
+            name: "research".into(),
+            scope: t.path().join("scope.json"),
+            limits: clio_toolhost::services::AGENT_DEFAULT_LIMITS,
+            model: None,
+        });
+        assert!(
+            !args(&agent, true).iter().any(|x| x == "--notify"),
             "an agent service"
         );
     }

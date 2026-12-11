@@ -590,6 +590,18 @@ fn away_line(o: &mut Report, dirs: &Dirs) {
     }
 }
 
+/// The desktop notifier Clio alerts the person with (`notify` and the notice of decisions that
+/// wait): without one the chat's notices are all there is.
+fn notify_line(o: &mut Report, found: Option<&Path>) {
+    if found.is_none() {
+        o.say(
+            Level::Warn,
+            "notify-send: not found: Clio cannot alert you on this desktop".into(),
+            Some("install notify-send (libnotify) to get her notifications".into()),
+        );
+    }
+}
+
 /// How the vault opens after a restart: by itself when its passphrase is sealed to this machine
 /// (S-80), and then only once the person's services run, which needs lingering when nobody logs in.
 fn vault_opens_line(o: &mut Report, dirs: &Dirs, linger_off: bool, user: Option<&str>) {
@@ -1161,6 +1173,7 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     memory_report(&mut o, dirs);
     questions_line(&mut o, dirs);
     away_line(&mut o, dirs);
+    notify_line(&mut o, super::away::notifier().as_deref());
     let sys = super::setup::Sys::from_env();
     vault_opens_line(&mut o, dirs, sys.linger_off(), sys.user.as_deref());
     t.next(&o, Some("the vault's values in what Clio wrote"));
@@ -1477,6 +1490,23 @@ mod tests {
         away_line(&mut o, &dirs);
         assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
         assert!(o.checks[0].msg.contains("you turned it off"));
+    }
+
+    // S-83: Clio tells the person through the desktop; without a notifier she cannot, and the
+    // doctor says so (a warning: the notice in the chat stays).
+    #[test]
+    fn doctor_says_when_there_is_no_desktop_notifier() {
+        let mut o = Report::default();
+        notify_line(&mut o, Some(Path::new("/usr/bin/notify-send")));
+        assert!(o.checks.is_empty(), "{:?}", o.checks);
+        notify_line(&mut o, None);
+        assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
+        assert_eq!(o.checks[0].level, Level::Warn);
+        assert_eq!(
+            o.checks[0].msg,
+            "notify-send: not found: Clio cannot alert you on this desktop"
+        );
+        assert!(o.checks[0].hint.is_some());
     }
 
     #[test] // S-80

@@ -377,7 +377,7 @@ fn away_goes_on_in_the_same_conversation() {
     assert!(
         notified
             .lines()
-            .all(|l| l == "-a Clio Clio Clio: decisions wait for you"),
+            .all(|l| l == "-a Clio -- Clio Clio: decisions wait for you"),
         "{notified}"
     );
     assert!(!data.join("away/running.json").exists());

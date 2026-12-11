@@ -36,6 +36,7 @@ pub mod locks;
 pub mod manage;
 pub mod mcp;
 mod memory;
+pub mod notify;
 mod ops;
 pub mod pending;
 mod sanitize;
@@ -81,6 +82,7 @@ pub use memory::{
     NOT_WORTH_REMEMBERING, Near, Origin, ProposalDraft, ProposalKind, Proposed, Saved, TextVerdict,
     memory_args,
 };
+pub use notify::{FIXED_NOTIFY, NotifyCfg};
 pub use sanitize::{is_deceptive, sanitize};
 pub use server::Server;
 pub use wake_tools::WakesCfg;
@@ -184,7 +186,7 @@ pub(crate) const ROUND_REACHES: &str = "a round reaches nothing outside by itsel
 /// Why a round's change to a unit waits for the person.
 const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
-const ROUND_REFUSED: [&str; 17] = [
+const ROUND_REFUSED: [&str; 18] = [
     "fs_write",
     "fs_mkdir",
     "skill_write",
@@ -205,6 +207,8 @@ const ROUND_REFUSED: [&str; 17] = [
     "wake_set",
     "wake_list",
     "wake_cancel",
+    // A round tells the person in its notice: nothing a person is shown at once.
+    "notify",
 ];
 
 /// Whether a round's call (`tool`, `args`) changes something: a refused tool, a manage act but
@@ -290,6 +294,9 @@ pub struct Config {
     /// presence says the person turned going on by herself off (`--away-off`). `None`: a wake is
     /// set only from the person's conversation, and this is not one.
     pub wakes: Option<WakesCfg>,
+    /// The person's conversation (`--notify`, S-83): the desktop notifier the brain found and what
+    /// it needs to reach the desktop. `None`: nothing here notifies the person.
+    pub notify: Option<NotifyCfg>,
 }
 
 impl Config {
@@ -320,6 +327,7 @@ impl Config {
             away: false,
             away_keeps: vec![ask::Class::Send, ask::Class::Spend],
             wakes: None,
+            notify: None,
         }
     }
 }
@@ -399,6 +407,7 @@ pub struct ToolHost {
     away: bool,
     away_keeps: Vec<ask::Class>,
     wakes: Option<WakesCfg>,
+    notify: Option<NotifyCfg>,
 }
 
 /// The folders host-mode commands see read-only: the enabled skills (`skills::live`), beside the
@@ -619,6 +628,7 @@ impl ToolHost {
             away: cfg.away,
             away_keeps: cfg.away_keeps,
             wakes: cfg.wakes,
+            notify: cfg.notify,
         })
     }
 
@@ -1078,6 +1088,8 @@ impl ToolHost {
             "wake_set" | "wake_list" | "wake_cancel" if !closing() => {
                 return self.wake_op(&req, &map);
             }
+            // The judge may be asked for the text of a notification: no lock held.
+            "notify" if !closing() => return self.notify_op(&req, &map),
             "jobs" => return self.job_op(&req, &map),
             "job_output" | "job_stop" if !closing() => return self.job_op(&req, &map),
             // An MCP server holds only its own place in the pool: a slow one keeps no other tool

@@ -137,7 +137,7 @@ impl ToolHost {
         if !self.memory.as_ref().is_some_and(|m| m.judge_on()) {
             return no("wakes/off", JUDGE_OFF);
         }
-        if self.is_suspect(&req.session) || self.is_unjudged(&req.session) {
+        if self.is_marked(&req.session) {
             return no("wakes/marked", MARKED);
         }
         let (name, note) = (arg("name").unwrap_or(""), arg("note").unwrap_or(""));
