@@ -25,16 +25,25 @@ fn doctor(e: &Env) -> (bool, String) {
     )
 }
 
-// Away is on from the start; the doctor speaks of it only once the person turned it off.
+// Away is on from the start: the doctor says only what keeps it from going on (S-81): the judge
+// off (this Env's file has it off), or that the person turned it off.
 #[test]
 fn doctor_says_when_away_is_off_and_is_quiet_when_it_is_on() {
     let e = Env::new();
     let (_, out) = doctor(&e);
-    assert!(!out.contains("go on working"), "{out}");
+    assert!(!out.contains("you turned it off"), "{out}");
+    assert!(
+        out.contains("the judge is off (jev.enabled), and with nobody there"),
+        "{out}"
+    );
     assert!(e.try_clio(&["away", "off"]).status.success());
     let (_, out) = doctor(&e);
     assert!(
         out.contains("you turned it off (clio away on turns it back on)"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("the judge is off (jev.enabled), and with nobody there"),
         "{out}"
     );
 }

@@ -745,7 +745,7 @@ fn read_log(d: &Dirs) -> Vec<AwayRun> {
 }
 
 /// What a person's chat tells once, the first time it opens after away became always on.
-pub const TOLD_LINE: &str = "Clio now goes on working when you are not at the chat: she wakes at the times she sets herself, acts on what her round finds and goes on after a restart. What sends something out or spends money always waits for you. clio away off stops it.";
+pub const TOLD_LINE: &str = "Clio now goes on by herself in your conversation when you are not at the chat: with bypass and the judge on, she resumes a turn a restart cut. What sends something out or spends money always waits for you. clio away off turns it off.";
 /// In `<data>/away/`: `TOLD_LINE` was shown.
 const TOLD: &str = "told";
 

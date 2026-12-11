@@ -350,7 +350,9 @@ fn the_away_line_is_told_once_and_not_while_away_is_off() {
     cmd(&d, &["on".into()]).unwrap();
     assert_eq!(take_told(&d).as_deref(), Some(TOLD_LINE));
     assert_eq!(take_told(&d), None, "once");
-    assert!(TOLD_LINE.ends_with("clio away off stops it."));
+    assert!(TOLD_LINE.ends_with("clio away off turns it off."));
+    // Only what exists: wakes and the round's news are refused until their plans (5, 6).
+    assert!(!TOLD_LINE.contains("wake") && !TOLD_LINE.contains("round"));
     let mode = std::fs::metadata(root(&d).join("told"))
         .unwrap()
         .permissions();

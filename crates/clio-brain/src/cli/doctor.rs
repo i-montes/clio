@@ -572,13 +572,20 @@ fn questions_line(o: &mut Report, dirs: &Dirs) {
     }
 }
 
-/// Away is on unless the person turned it off: only that is said.
+/// Away is on unless the person turned it off, and it runs only while the judge is on: what keeps
+/// it from going on is said.
 fn away_line(o: &mut Report, dirs: &Dirs) {
     if super::away::is_off(dirs) {
         o.say(
             Level::Warn,
             "Clio does not go on working when you are not at the chat: you turned it off (clio away on turns it back on)".into(),
             Some("clio away on".into()),
+        );
+    } else if Config::load(dirs).is_ok_and(|c| !c.jev.enabled) {
+        o.say(
+            Level::Warn,
+            "Clio cannot go on working when you are not at the chat: the judge is off (jev.enabled), and with nobody there she goes on only with the judge reading what she reads".into(),
+            Some("clio update".into()),
         );
     }
 }
@@ -1431,6 +1438,45 @@ mod tests {
             "Clio does not go on working when you are not at the chat: you turned it off (clio away on turns it back on)"
         );
         assert_eq!(o.checks[0].hint.as_deref(), Some("clio away on"));
+    }
+
+    // S-81: away needs the judge: with it off (the code's default; `clio update` turns it on) the
+    // doctor says she cannot go on, unless the person turned away off (that is said instead).
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_says_when_away_cannot_run_because_the_judge_is_off() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: Some(t.path().join("no-runtime")),
+            home: t.path().to_path_buf(),
+        };
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        let write = |on: bool| {
+            let mut c = Config::default_with(vec!["pi".into()]);
+            c.jev.enabled = on;
+            std::fs::write(dirs.config_file(), serde_json::to_string(&c).unwrap()).unwrap();
+        };
+        write(true);
+        let mut o = Report::default();
+        away_line(&mut o, &dirs);
+        assert!(o.checks.is_empty(), "judge on: {:?}", o.checks);
+        write(false);
+        away_line(&mut o, &dirs);
+        assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
+        assert_eq!(o.checks[0].level, Level::Warn);
+        assert!(o.checks[0].msg.contains("the judge is off (jev.enabled)"));
+        assert_eq!(o.checks[0].hint.as_deref(), Some("clio update"));
+        // Turned off by the person: that is what is said, once.
+        crate::cli::away::cmd(&dirs, &["off".into()]).unwrap();
+        let mut o = Report::default();
+        away_line(&mut o, &dirs);
+        assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
+        assert!(o.checks[0].msg.contains("you turned it off"));
     }
 
     #[test] // S-80
