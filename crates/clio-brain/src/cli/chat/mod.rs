@@ -33,7 +33,6 @@ pub enum Why {
     Repeats,
     /// The turn was cut (the machine restarted) and is taken up again: only a driver with nobody
     /// at the chat arms it (`away`).
-    #[allow(dead_code, reason = "the away driver of the next task arms it")]
     Resume,
 }
 
@@ -247,6 +246,11 @@ pub trait Session: Send + Sync {
     /// Whether Clio may start an onward turn now (`Why`): checked again by the runtime before it
     /// runs, and a yes lets the next empty-text `run_prompt` go on with its fixed request.
     fn go_on(&self, _why: Why) -> bool {
+        false
+    }
+    /// The turns from now on are Clio's own (`on`), or the person's again: the tool host keeps
+    /// what `away.keeps` names for the person in Clio's own (S-81). Whether it took it.
+    fn own_turn(&self, _on: bool) -> bool {
         false
     }
     /// The judge flagged this session (`suspect`): a secret box says so.

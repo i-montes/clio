@@ -370,6 +370,13 @@ pub fn clear_marks(socket: &Path, session: &str, token: &str) -> Result<Vec<Stri
     Ok(serde_json::from_value(r["data"]["ended"].clone()).unwrap_or_default())
 }
 
+/// Tells the tool host whether a turn of `session` is one Clio started by herself (`own_turn`,
+/// S-81: what `away.keeps` names waits for the person), with the brain's `token`. Whether it took it.
+pub fn own_turn(socket: &Path, session: &str, token: &str, on: bool) -> bool {
+    let req = json!({"id": "own", "tool": "own_turn", "args": {"token": token, "on": on}, "session": session, "call_id": "own"});
+    ask_host(socket, &req).is_some_and(|r| r["ok"] == true)
+}
+
 /// A reviewer of `session` ended `suspect`: the session is marked so now, and the permission
 /// window closes for every conversation.
 pub fn flag_session(socket: &Path, session: &str) -> bool {

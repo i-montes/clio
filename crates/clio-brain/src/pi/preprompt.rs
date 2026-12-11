@@ -92,9 +92,9 @@ pub const ONWARD_ASK: &str = "Your checklist still has open items and nothing wa
 /// What Clio asks in the turn she starts by herself after the anti-loop stopped the last one: that
 /// way is closed, take another to the same goal. Fixed, as `ONWARD_ASK`.
 pub const ONWARD_REPEATS_ASK: &str = "Clio stopped your last turn: you made the same call again and again with nothing changed between (the anti-loop). That way is closed: do not make that call again. Go on another way to the same goal, within the task and its rules; if none is left, say in one line what is blocked. If the person's last message stopped or changed the task, do not go on with the old work: say so in one line and rewrite or close your checklist. If your last message asked the person to confirm or choose something, do not go on with that: go on with something else, or say in one line that it waits for them. Do not start anything the person did not ask for.";
-/// What Clio asks in the turn she starts by herself to take up one a restart cut. Fixed, as
-/// `ONWARD_ASK`: it quotes nothing.
-pub const ONWARD_RESUME_ASK: &str = "Your last turn was cut when the machine restarted. Go on with what was left of the person's request, and do not repeat an act already done: look at what was done before you act. If something needs the person, say in one line that it waits for them. Do not start anything the person did not ask for.";
+/// What Clio asks in the turn she starts by herself to take up one a restart (or a closed Clio)
+/// cut. Fixed, as `ONWARD_ASK`: it quotes nothing, and has her check before she repeats.
+pub const RESUME_ASK: &str = "this conversation was cut while you were working: the machine restarted or Clio was closed. Nothing you had running in the background survived. Look at your last messages, write your checklist again with todo_write, check what was left half done before you repeat any of it, and go on. If the work was already finished, say so in one line.";
 /// What Clio asks in a round (`clio-round@1`): what to look at follows, as data.
 pub const ROUND_ASK: &str = "This is your round: nobody is here. Look at each thing to watch and each thing that needs attention in the data that follows, then answer only with the round block.";
 /// What Clio asks when the person closes the session.
@@ -1355,8 +1355,8 @@ mod tests {
     #[test]
     fn the_resume_request_is_fixed() {
         assert_eq!(
-            ONWARD_RESUME_ASK,
-            "Your last turn was cut when the machine restarted. Go on with what was left of the person's request, and do not repeat an act already done: look at what was done before you act. If something needs the person, say in one line that it waits for them. Do not start anything the person did not ask for."
+            RESUME_ASK,
+            "this conversation was cut while you were working: the machine restarted or Clio was closed. Nothing you had running in the background survived. Look at your last messages, write your checklist again with todo_write, check what was left half done before you repeat any of it, and go on. If the work was already finished, say so in one line."
         );
     }
 

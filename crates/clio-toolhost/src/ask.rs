@@ -782,8 +782,8 @@ fn runs_own(program: &str, args: &[String]) -> bool {
         ["memory", r, ..] if MEMORY_CLI_READS.contains(r) => false,
         [
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
-            | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "bypass" | "toolhost"
-            | "pi-net" | "skills" | "pi" | "sessions" | "ssh" | "close-session",
+            | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "away" | "bypass"
+            | "toolhost" | "pi-net" | "skills" | "pi" | "sessions" | "ssh" | "close-session",
             ..,
         ] => true,
         _ => false,
@@ -3520,6 +3520,24 @@ mod tests {
             assert_eq!(r.classify_command(c), Some(Control), "{c}");
         }
         assert_eq!(r.classify_command("systemctl status nginx"), None);
+    }
+
+    // S-81: going on with nobody at the chat is the person's to stop, turn off or start: the
+    // model running `clio away …` is `control`, one of their own commands.
+    #[test]
+    fn the_away_commands_are_the_persons_own() {
+        let r = HostRules::factory();
+        for c in [
+            "clio away stop",
+            "clio away off",
+            "clio away on",
+            "clio away run 20261210-abc resume",
+            "clio away run r1 wake w1",
+            "clio away run r1 news",
+        ] {
+            assert_eq!(r.classify_command(c), Some(Control), "{c}");
+            assert_eq!(item_reason(Control, c, false), Some(OWN_COMMAND), "{c}");
+        }
     }
 
     // S-70: signing in to a remote MCP server, out of it, and the vault that keeps its tokens are

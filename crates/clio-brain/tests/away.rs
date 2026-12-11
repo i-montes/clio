@@ -1,0 +1,309 @@
+#![allow(clippy::unwrap_used)]
+//! `clio away run` end to end (S-81): the REAL `clio`, Pi with the `clio-guard` extension and the
+//! tool host, the fake model of `testing/fake-provider/`, a fake judge on loopback and a real
+//! vault, all in a temporary HOME. Needs Node, `npm ci` in `adapters/pi` and `python3` (skipped
+//! with a message otherwise; `CLIO_REQUIRE_PI=1` turns the skip into a failure).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test starts programs itself, outside Clio"
+)]
+
+mod pi_support;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use pi_support::{FakeProvider, need, repo};
+use serde_json::{Value, json};
+
+const CLIO: &str = env!("CARGO_BIN_EXE_clio");
+const PASS: &str = "correct horse battery staple";
+
+fn decoy() -> String {
+    format!("decoy-{}-{}", "key", "8181")
+}
+
+/// A program written by a child, never through a descriptor of this process (a fork elsewhere
+/// would hold it and running it would fail with ETXTBSY).
+fn script(p: &Path, body: &str) {
+    let st = Command::new("sh")
+        .args([
+            "-c",
+            "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+            "sh",
+        ])
+        .arg(body)
+        .arg(p)
+        .status()
+        .unwrap();
+    assert!(st.success());
+}
+
+/// The binary of `clio-vault`, next to this test's executable, built if missing.
+fn vault_bin() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let profile = exe.parent().unwrap().parent().unwrap().to_path_buf();
+    let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    c.args(["build", "-q", "-p", "clio-vault", "--bin", "clio-vault"]);
+    if profile.file_name().is_some_and(|n| n == "release") {
+        c.arg("--release");
+    }
+    assert!(c.status().unwrap().success(), "cannot build clio-vault");
+    profile.join("clio-vault")
+}
+
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A real vault, open, on the sockets `clio` looks at, holding the judge's key.
+fn vault(home: &Path, run: &Path) -> Killed {
+    use clio_vault::proto::Request;
+    use clio_vault::{Dest, Kind, Scope, SecretSpec, VaultClient};
+    let file = home.join(".local/share/clio/vault.bin");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let (v, cap) = clio_vault::Vault::init(
+        Some(&file),
+        PASS,
+        std::sync::Arc::new(clio_core::SystemClock),
+    )
+    .unwrap();
+    v.put(
+        &cap,
+        SecretSpec {
+            name: "jev".into(),
+            value: format!("jev-test-{}-{}", "key", "8181"),
+            kind: Kind::ApiKey,
+            destinations: vec![Dest::new("jev", "api.typesafe.ai")],
+            scope: Scope::Personal,
+            rotate_every_ms: None,
+            expires_at_ms: None,
+        },
+    )
+    .unwrap();
+    drop(v);
+    let run = run.join("clio");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let child = Command::new(vault_bin())
+        .args(["serve", "--vault"])
+        .arg(&file)
+        .arg("--gateway-sock")
+        .arg(run.join("vault-gateway.sock"))
+        .arg("--person-sock")
+        .arg(run.join("vault-person.sock"))
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let person = VaultClient::new(&run.join("vault-person.sock"));
+    let t = std::time::Instant::now();
+    while person.call(&Request::Status).is_err() {
+        assert!(t.elapsed().as_secs() < 20, "vault never came up");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let unlock = Request::Unlock {
+        passphrase: PASS.into(),
+        eager: vec![],
+    };
+    assert!(person.call(&unlock).unwrap().ok);
+    Killed(child)
+}
+
+/// A judge on loopback that reads everything clean and says no to every other question.
+fn judge() -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for conn in l.incoming() {
+            let Ok(mut c) = conn else { return };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; len];
+            let _ = r.read_exact(&mut body);
+            let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let mut answers = serde_json::Map::new();
+            for (q, def) in req["questions"].as_object().into_iter().flatten() {
+                let a = if def["type"] == "choice" {
+                    json!({"type": "choice", "choice": "none", "confidence": 0.95})
+                } else {
+                    json!({"type": "noul", "noul": if q == "read" { 0.9 } else { 0.1 }})
+                };
+                answers.insert(q.clone(), a);
+            }
+            let reply = json!({"model": "jev-fake-1", "answers": answers}).to_string();
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+        }
+    });
+    base
+}
+
+fn printed(o: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+// S-81: a run with nobody there goes on in the same conversation: Pi's file of that conversation
+// has one more turn (Clio's own, with the fixed resume request), and no session is new. Its tool
+// host keeps what the person's `away.keeps` names (here `delete` too), bypass on or not.
+#[test]
+fn away_goes_on_in_the_same_conversation() {
+    if need("away_same_conversation", true).is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    for d in ["home", "run", "proj"] {
+        std::fs::create_dir(r.join(d)).unwrap();
+    }
+    std::fs::set_permissions(
+        r.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let home = r.join("home");
+    let model = json!([
+        {"text": "primera respuesta"},
+        {"tool_calls": [{"name": "write", "arguments": {"reason": "seguir", "path": "backup.sql", "content": "nada\n"}}]},
+        {"text": "Seguí donde quedé.\nEl respaldo espera tu sí."}
+    ]);
+    let provider = FakeProvider::start_with(r, &model.to_string(), Some(&decoy()), &["--log-body"]);
+    let notify = r.join("notify-send");
+    script(
+        &notify,
+        &format!(
+            "#!/bin/sh\necho \"$@\" >> {}\n",
+            r.join("notified").display()
+        ),
+    );
+    let clio = |args: &[&str]| {
+        let o = Command::new(CLIO)
+            .args(args)
+            .env_clear()
+            .env("HOME", &home)
+            .env("XDG_RUNTIME_DIR", r.join("run"))
+            .env("CLIO_SKIP_PI_INSTALL", "1")
+            .env("OPENCODE_API_KEY", decoy())
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("LANG", "C.UTF-8")
+            .env("CLIO_JAIL", "off")
+            .env("CLIO_NOTIFY_SEND", &notify)
+            .current_dir(r.join("proj"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "clio {args:?}: {}", printed(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    clio(&["init"]);
+    let cfg_path = home.join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["model"]["provider"] = json!("opencode-go");
+    cfg["model"]["model"] = json!("fm");
+    cfg["model"]["base_url"] = json!(provider.base_url);
+    cfg["mode"] = json!("host");
+    cfg["jev"] =
+        json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": judge()});
+    cfg["away"] = json!({"keeps": ["send", "spend", "delete"]});
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let pi = home.join(".local/share/clio/pi");
+    std::fs::create_dir_all(&pi).unwrap();
+    let version = clio_brain::pi::install::pinned_version().unwrap();
+    std::os::unix::fs::symlink(repo().join("adapters/pi"), pi.join(version)).unwrap();
+    let _vault = vault(&home, &r.join("run"));
+    let data = home.join(".local/share/clio");
+    std::fs::write(
+        data.join("answers.json"),
+        json!({"away": {"answer": "yes", "version": "0"}}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(home.join("backup.sql"), "datos\n").unwrap();
+
+    clio(&["run", "--harness", "pi", "--host", "empieza la tarea"]);
+    let sessions = |clio: &dyn Fn(&[&str]) -> String| -> Vec<Value> {
+        let v: Value = serde_json::from_str(&clio(&["pi", "sessions", "--json"])).unwrap();
+        v["sessions"].as_array().unwrap().clone()
+    };
+    let before = sessions(&clio);
+    assert_eq!(before.len(), 1, "{before:#?}");
+    let id = before[0]["id"].as_str().unwrap().to_owned();
+    let lines = |s: &Value| {
+        std::fs::read_to_string(s["path"].as_str().unwrap())
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let (msgs, file) = (before[0]["messages"].as_u64().unwrap(), lines(&before[0]));
+
+    // Bypass on: only `away.keeps` holds the write over the backup (a delete) for the person.
+    clio_toolhost::grant::bypass_on(&data.join("host")).unwrap();
+    let out = clio(&["away", "run", &id, "resume"]);
+    assert!(
+        out.contains("away: done, 1 decisions wait for you"),
+        "{out}"
+    );
+
+    let after = sessions(&clio);
+    assert_eq!(after.len(), 1, "no new session: {after:#?}");
+    assert_eq!(after[0]["id"], json!(id));
+    assert!(after[0]["messages"].as_u64().unwrap() > msgs, "{after:#?}");
+    assert!(lines(&after[0]) > file);
+    // Its request was Clio's fixed resume, in that conversation's history.
+    let asked = provider
+        .requests()
+        .into_iter()
+        .map(|r| r["body"].to_string())
+        .find(|b| b.contains(clio_brain::pi::preprompt::RESUME_ASK))
+        .expect("the resume request reached the model");
+    assert!(asked.contains("primera respuesta"), "{asked}");
+
+    assert_eq!(
+        std::fs::read_to_string(home.join("backup.sql")).unwrap(),
+        "datos\n"
+    );
+    let kept: Vec<_> = clio_toolhost::pending::list(&data.join("host"))
+        .into_iter()
+        .filter(|p| p.run == id)
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:#?}");
+    assert_eq!(
+        kept[0].reason.as_deref(),
+        Some(clio_toolhost::grant::AWAY_KEPT),
+        "{kept:#?}"
+    );
+    // What it left: a line in `clio away`, a notice, the desktop's fixed words; nothing running.
+    let listed = clio(&["away"]);
+    assert!(
+        listed.contains(&format!("resume · run {id} · done, 1 decisions")),
+        "{listed}"
+    );
+    assert!(listed.contains("Seguí donde quedé."), "{listed}");
+    assert_eq!(
+        std::fs::read_to_string(r.join("notified")).unwrap().trim(),
+        "-a Clio Clio Clio: decisions wait for you"
+    );
+    assert!(!data.join("away/running.json").exists());
+    assert!(!data.join("runs").join(&id).join("turn.json").exists());
+}

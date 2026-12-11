@@ -8,7 +8,6 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use serde_json::Value;
 
 use super::theme::Theme;
 use super::{sanitize, text};
@@ -30,23 +29,18 @@ pub enum Status {
 pub type Item = (Status, String);
 
 /// The checklist a Pi event carries, read as the chat reads it: the `setWidget` of the key
-/// `clio-todo` gives its lines (`from_lines`), anything else gives none, so a caller passes only
-/// the events it means to follow (no list and a cleared one read the same).
-#[allow(
-    dead_code,
-    reason = "the away driver of the next task reads Pi events with it"
-)]
-pub fn parse(v: &Value) -> Vec<Item> {
-    match Event::from_value(v) {
+/// `clio-todo` gives its lines (`from_lines`; a cleared one, none), any other event is no list.
+pub fn parse(e: &Event) -> Option<Vec<Item>> {
+    match e {
         Event::ExtensionUiRequest {
             method,
             widget_key,
             widget_lines,
             ..
         } if method == "setWidget" && widget_key == KEY => {
-            from_lines(widget_lines.as_deref().unwrap_or_default())
+            Some(from_lines(widget_lines.as_deref().unwrap_or_default()))
         }
-        _ => vec![],
+        _ => None,
     }
 }
 
@@ -132,13 +126,21 @@ mod tests {
         let v = event(KEY, "setWidget", lines);
         let mut chat = crate::cli::tui::chat::Chat::opening(1, 0);
         chat.on_event(&Event::from_value(&v));
-        assert_eq!(parse(&v), chat.todo);
-        assert_eq!(parse(&v).len(), 3);
-        // Another widget, another method, or no event at all is no list.
-        assert!(parse(&event("other", "setWidget", serde_json::json!(["[ ] x"]))).is_empty());
-        assert!(parse(&event(KEY, "notify", serde_json::json!(["[ ] x"]))).is_empty());
-        assert!(parse(&serde_json::json!({"type": "turn_end"})).is_empty());
-        assert!(parse(&event(KEY, "setWidget", serde_json::Value::Null)).is_empty());
+        let p = |v: &serde_json::Value| parse(&Event::from_value(v));
+        assert_eq!(p(&v), Some(chat.todo));
+        assert_eq!(p(&v).map(|l| l.len()), Some(3));
+        // Another widget, another method, or another event is no list at all; a cleared one is
+        // an empty list.
+        assert_eq!(
+            p(&event("other", "setWidget", serde_json::json!(["[ ] x"]))),
+            None
+        );
+        assert_eq!(p(&event(KEY, "notify", serde_json::json!(["[ ] x"]))), None);
+        assert_eq!(p(&serde_json::json!({"type": "turn_end"})), None);
+        assert_eq!(
+            p(&event(KEY, "setWidget", serde_json::Value::Null)),
+            Some(vec![])
+        );
     }
 
     #[test]

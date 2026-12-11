@@ -38,8 +38,7 @@ use clio_brain::pi::install;
 use clio_brain::pi::launch::{Launch, PiProcess, Provider, SessionTarget, start, valid_id};
 use clio_brain::pi::level::{self, Assessor, run_assessed_with};
 use clio_brain::pi::preprompt::{
-    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, ONWARD_RESUME_ASK,
-    PrePrompt,
+    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt, RESUME_ASK,
 };
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
@@ -111,7 +110,6 @@ impl LocalSource {
     /// tools (MCP servers, subagents), but no presentation, no secrets, and what `away.keeps`
     /// names is set aside for the person.
     #[must_use]
-    #[allow(dead_code, reason = "the away driver of the next task opens it")]
     pub fn away(mut self) -> Self {
         self.presentation = false;
         self.mode = Some(Mode::Host);
@@ -825,7 +823,7 @@ struct ChatSession {
 }
 
 /// Where a conversation keeps the cap that stopped its last turn until the next one starts.
-const STOPPED: &str = "stopped.json";
+pub(crate) const STOPPED: &str = "stopped.json";
 
 /// The stop a conversation's last turn left untold, if any.
 fn kept_stop(run_dir: &Path) -> Option<Stop> {
@@ -2205,7 +2203,7 @@ impl Session for ChatSession {
         match onward {
             Some(Why::Checklist) => self.pre.reviewed(ONWARD_ASK),
             Some(Why::Repeats) => self.pre.reviewed(ONWARD_REPEATS_ASK),
-            Some(Why::Resume) => self.pre.reviewed(ONWARD_RESUME_ASK),
+            Some(Why::Resume) => self.pre.reviewed(RESUME_ASK),
             None => {}
         }
         // The last turn was cut by a cap: the model hears which first, with the person's next
@@ -2633,6 +2631,15 @@ impl Session for ChatSession {
             &self.toolhost.socket,
             &self.pi.session_id,
             &self.toolhost.said_token,
+        )
+    }
+
+    fn own_turn(&self, on: bool) -> bool {
+        jev::own_turn(
+            &self.toolhost.socket,
+            &self.pi.session_id,
+            &self.toolhost.said_token,
+            on,
         )
     }
 
