@@ -440,7 +440,11 @@ fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
 /// Why the sealed passphrase may not be deleted: it was generated (a new install) and the person
 /// has not seen it (`clio vault recovery`), so it is its only copy.
 fn only_copy(dirs: &Dirs) -> Option<String> {
-    super::setup::questions::phrase_unseen(dirs).then(|| {
+    use super::setup::questions::{answers_unreadable, phrase_unseen};
+    if answers_unreadable(dirs) {
+        return Some("answers.json cannot be read, so Clio cannot tell whether the sealed passphrase is the only copy of the vault's: fix or restore it, or run clio vault recovery and keep the phrase; nothing was deleted".into());
+    }
+    phrase_unseen(dirs).then(|| {
         "the sealed passphrase is the only copy of the vault's: run clio vault recovery first and keep it somewhere safe; nothing was deleted".into()
     })
 }
@@ -1353,6 +1357,25 @@ mod tests {
         let other = dirs_in(&d.path().join("other"));
         std::fs::create_dir_all(&other.data).unwrap();
         assert!(only_copy(&other).is_none());
+    }
+
+    // `answers.json` is what says a seal is the only copy: when it exists but cannot be read,
+    // `seal --remove` refuses instead of guessing that nothing was generated.
+    #[test]
+    fn removing_the_seal_refuses_when_the_answers_cannot_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_in(d.path());
+        std::fs::create_dir_all(&dirs.data).unwrap();
+        std::fs::write(dirs.vault_sealed(), b"sealed").unwrap();
+        std::fs::write(dirs.data.join("answers.json"), b"{ not json").unwrap();
+        let e = seal_cmd(&dirs, &["--remove".to_owned()]).unwrap_err();
+        assert!(e.contains("answers.json"), "{e}");
+        assert!(dirs.vault_sealed().exists());
+        // Not just a file that does not parse: one that cannot be read at all.
+        std::fs::remove_file(dirs.data.join("answers.json")).unwrap();
+        assert!(only_copy(&dirs).is_none());
+        std::fs::create_dir(dirs.data.join("answers.json")).unwrap();
+        assert!(only_copy(&dirs).is_some());
     }
 
     #[test]

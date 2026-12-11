@@ -135,6 +135,15 @@ pub fn phrase_unseen(dirs: &Dirs) -> bool {
     is("vault.phrase", "generated") && !is("vault.recovery", "seen")
 }
 
+/// `answers.json` exists but cannot be read: what it says (a generated passphrase not yet seen)
+/// is unknown, so whoever guards the only copy must not take that for "nothing generated".
+pub fn answers_unreadable(dirs: &Dirs) -> bool {
+    match std::fs::read_to_string(path(dirs)) {
+        Ok(t) => serde_json::from_str::<BTreeMap<String, Record>>(&t).is_err(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 /// A new install's first day is not over (`first_day = "pending"`, set by `clio setup --fresh`).
 pub fn first_day_pending(dirs: &Dirs) -> bool {
     load(dirs)

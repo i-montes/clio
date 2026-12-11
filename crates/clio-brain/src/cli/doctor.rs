@@ -635,6 +635,19 @@ fn vault_opens_line(o: &mut Report, dirs: &Dirs, linger_off: bool, user: Option<
         "vault: opens by itself (sealed to this machine)".into(),
         None,
     );
+    if super::setup::questions::answers_unreadable(dirs) {
+        o.say(
+            Level::Warn,
+            "answers.json cannot be read: Clio cannot tell whether the vault's passphrase was generated and never seen (fix or restore the file)".into(),
+            Some("clio vault recovery".into()),
+        );
+    } else if super::setup::questions::phrase_unseen(dirs) {
+        o.say(
+            Level::Warn,
+            "the vault's passphrase was generated and only this machine can open it: run clio vault recovery and keep the phrase somewhere safe (a backup restored elsewhere needs it)".into(),
+            Some("clio vault recovery".into()),
+        );
+    }
     if linger_off {
         let cmd = format!("loginctl enable-linger {}", user.unwrap_or("$USER"));
         o.say(
@@ -1613,6 +1626,69 @@ mod tests {
             off[1].msg,
             "the vault is sealed but lingering is off: nothing runs until you log in (loginctl enable-linger ana)"
         );
+    }
+
+    fn sealed_dirs(t: &tempfile::TempDir) -> Dirs {
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: Some(t.path().join("no-runtime")),
+            home: t.path().to_path_buf(),
+        };
+        std::fs::write(dirs.vault_sealed(), b"sealed").unwrap();
+        dirs
+    }
+
+    fn vault_checks(dirs: &Dirs) -> Vec<Check> {
+        let mut o = Report::default();
+        vault_opens_line(&mut o, dirs, false, Some("ana"));
+        o.checks
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_warns_while_the_generated_phrase_was_never_seen() {
+        use crate::cli::setup::questions::{Record, note};
+        let t = tempfile::tempdir().unwrap();
+        let dirs = sealed_dirs(&t);
+        note(&dirs, vec![("vault.phrase", Record::new("generated"))]);
+        let c = vault_checks(&dirs);
+        assert_eq!(c.len(), 2, "{c:?}");
+        assert_eq!(c[1].level, Level::Warn);
+        assert_eq!(
+            c[1].msg,
+            "the vault's passphrase was generated and only this machine can open it: run clio vault recovery and keep the phrase somewhere safe (a backup restored elsewhere needs it)"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_is_quiet_once_recovery_was_run_or_the_phrase_is_the_persons() {
+        use crate::cli::setup::questions::{Record, note};
+        let t = tempfile::tempdir().unwrap();
+        let dirs = sealed_dirs(&t);
+        // The person's own phrase: no `vault.phrase` key at all.
+        assert_eq!(vault_checks(&dirs).len(), 1);
+        note(&dirs, vec![("vault.phrase", Record::new("generated"))]);
+        note(&dirs, vec![("vault.recovery", Record::new("seen"))]);
+        assert_eq!(vault_checks(&dirs).len(), 1);
+    }
+
+    // The guard that keeps the only copy reads `answers.json`: a file it cannot read is said, not
+    // taken for "nothing generated".
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_says_so_when_the_answers_cannot_be_read() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = sealed_dirs(&t);
+        std::fs::write(dirs.data.join("answers.json"), b"{ not json").unwrap();
+        let c = vault_checks(&dirs);
+        assert_eq!(c.len(), 2, "{c:?}");
+        assert_eq!(c[1].level, Level::Warn);
+        assert!(c[1].msg.contains("answers.json"), "{}", c[1].msg);
     }
 
     // Host mode's self-test runs in a fresh folder of its own inside Clio's folder: what is
