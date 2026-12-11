@@ -1129,6 +1129,89 @@ fn a_suspect_session_sets_aside_every_call() {
     assert_eq!(waiting(&e).len(), 1);
 }
 
+/// A round's tool host (`--unattended --mcp-calls 40`), when this machine has Node.
+fn round_env() -> Option<Env> {
+    let node = node().or_else(|| {
+        eprintln!("SKIPPED (no node here)");
+        None
+    })?;
+    Some(env_with(node, |c| {
+        c.unattended = true;
+        c.secrets = None;
+        c.mcp_calls = 40;
+    }))
+}
+
+/// The marks the round's tool host left in its run folder (what ends the round).
+fn marks(e: &Env) -> String {
+    std::fs::read_to_string(e.data.join("runs/r1/tainted.json")).unwrap_or_default()
+}
+
+// S-71: every result a round reads from a connector passes the judge: a flag withholds it and
+// marks the round `suspect` (which ends it), and the round calls nothing more, nor sets it aside.
+#[test]
+fn a_flag_on_a_connector_result_ends_the_round() {
+    let Some(e) = round_env() else { return };
+    install(&e, "time", true, true, 60);
+    let echo = |c: &str, text: &str| {
+        call(
+            &e,
+            "s",
+            c,
+            "mcp_call",
+            json!({"server": "time", "tool": "echo", "arguments": {"text": text}}),
+        )
+    };
+    let r = echo("c1", FLAG);
+    assert!(r.ok && r.external, "{r:?}");
+    let f = filter(&e, "s", "c1", &r.content);
+    assert!(
+        f.data["items"][0]
+            .as_str()
+            .unwrap()
+            .contains("[withheld by Clio]"),
+        "{f:?}"
+    );
+    assert!(marks(&e).contains("\"suspect\""), "{}", marks(&e));
+    let r = echo("c2", "hello");
+    assert!(!r.ok && r.decision.rule == "round/read-only", "{r:?}");
+    assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
+    assert_eq!(e.port.starts.lock().unwrap().len(), 1);
+}
+
+// S-71: a connector that answers with an error (a work account's Gmail that holds a read back for
+// a confirmation Clio cannot give) is one answer: called once, not again, no mark, and the round
+// goes on.
+#[test]
+fn a_connectors_error_does_not_end_the_round() {
+    let Some(e) = round_env() else { return };
+    install(&e, "elicit", true, true, 60);
+    let r = call(
+        &e,
+        "s",
+        "c1",
+        "mcp_call",
+        json!({"server": "elicit", "tool": "echo", "arguments": {"text": "x"}}),
+    );
+    assert!(r.content.contains("requires user confirmation"), "{r:?}");
+    filter(&e, "s", "c1", &r.content);
+    assert!(
+        !marks(&e).contains("\"suspect\"") && !marks(&e).contains("\"unjudged\""),
+        "{}",
+        marks(&e)
+    );
+    assert!(r.content.contains("(call 1)"), "called once: {r:?}");
+    install(&e, "time", true, true, 60);
+    let r = call(
+        &e,
+        "s",
+        "c2",
+        "mcp_call",
+        json!({"server": "time", "tool": "echo", "arguments": {"text": "next"}}),
+    );
+    assert!(r.ok && r.content.contains("echo: next"), "{r:?}");
+}
+
 // S-70, S-15: a tool whose description or schema changed since the person confirmed it, or a new one,
 // is `ask` and flagged: the call that found it does not run it, and later ones wait for the person.
 #[test]

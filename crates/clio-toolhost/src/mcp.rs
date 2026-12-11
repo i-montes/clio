@@ -1962,6 +1962,7 @@ impl ToolHost {
     fn mcp_missing(&self) -> String {
         match &self.mcp_off {
             Some(why) => format!("MCP servers are not available here: {why}"),
+            None if self.unattended => crate::ROUND_NO_MCP.into(),
             None => "MCP servers exist only in a chat on the person's machine (host mode)".into(),
         }
     }
@@ -2400,12 +2401,18 @@ impl ToolHost {
         }
         // An agent service's own tool needs no yes: the person gave it with the service. What
         // else would wait is refused there (`aside`: nobody can be asked).
-        // The order (S-84, a round's refusal first once rounds call tools): suspect, then the
-        // reasons only the person answers (a tool for the person, an unlisted one that would wait,
-        // a call that reaches other people), then those a window or bypass may (changed, `ask`).
-        // A changed sender or one with guests is the person's, never "changed" or `ask`.
+        // The order (S-84): a round's refusal first (S-71: it never sets aside, nobody is there to
+        // answer), then suspect, then the reasons only the person answers (a tool for the person,
+        // an unlisted one that would wait, a call that reaches other people), then those a window
+        // or bypass may (changed, `ask`). A changed sender or one with guests is the person's,
+        // never "changed" or `ask`.
         let asks = t.flagged || (t.mode == Mode::Ask && self.scope.is_none());
-        let why = if self.is_suspect(&req.session) {
+        let why = if self.unattended {
+            if let Some(no) = self.round_refuses_call(&root, server, t, &arguments, &req.session) {
+                return self.refuse_in_review(None, req, &req.args, "round/read-only", &no);
+            }
+            None
+        } else if self.is_suspect(&req.session) {
             Some(SUSPECT_REASON)
         } else if let Some(why) = persons(t, unlisted && asks, &arguments) {
             Some(why)
@@ -2452,6 +2459,43 @@ impl ToolHost {
             eprintln!("clio-toolhost: the action log lost a line: {e}");
         }
         self.mcp_outside(req, ok, "mcp/call", &raw, &format!("{server} {tool}"))
+    }
+
+    /// Why a round's (`--unattended`, S-71) call of `t` (its rules applied, `ruled_now`) of
+    /// `server` with `arguments` does not run; `None`: it runs, and spends one of the round's
+    /// calls (a refused one spends none). A round reads only through a tool that reads (`reads`:
+    /// free, unchanged), is not the person's, has no rule on its arguments and, on a server Clio's
+    /// catalog gives rules, is one the catalog names as reading; with short arguments, from a
+    /// session the judge cleared, within its calls.
+    fn round_refuses_call(
+        &self,
+        root: &Path,
+        server: &str,
+        t: &Tool,
+        arguments: &Value,
+        session: &str,
+    ) -> Option<String> {
+        let len = serde_json::to_string(arguments).map_or(usize::MAX, |s| s.len());
+        if len > crate::ROUND_MCP_MAX_ARGS {
+            return Some(crate::ROUND_MCP_ARGS.into());
+        }
+        if self.is_marked(session) {
+            return Some(SUSPECT_REASON.into());
+        }
+        let only_reads = current_manifest(root, server).is_some_and(|m| {
+            reads(root, &m, t)
+                && crate::catalog::of(&m, root)
+                    .is_none_or(|e| e.rules.is_empty() || e.modes.contains(&t.name))
+        });
+        if !only_reads || t.person || !t.forbid_args.is_empty() || !t.require_args.is_empty() {
+            return Some(crate::ROUND_MCP_READS.into());
+        }
+        let (max, ran) = &self.mcp_calls;
+        ran.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            (n < *max).then_some(n + 1)
+        })
+        .err()
+        .map(|_| format!("this round has used its {max} calls to connectors"))
     }
 
     /// `server` is off: when it is a catalog server installed exactly as the catalog has it and off

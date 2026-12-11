@@ -181,6 +181,16 @@ pub const REVIEW_NO_NETWORK: &str = "a review has no network and no sudo: what n
 /// operations of the guard and of Clio (S-67). Everything else is refused, whoever sent it.
 /// What a round (`--unattended`) is told when it tries to change something (S-71).
 pub const ROUND_ONLY_READS: &str = "a round only reads: propose it in your notice";
+/// What a round is told when it calls a connector's tool that does not only read (S-71): it is
+/// refused, never set aside.
+pub const ROUND_MCP_READS: &str = "a round only reads: it cannot use this tool";
+/// What a round is told when its call's arguments are over `ROUND_MCP_MAX_ARGS` bytes.
+pub const ROUND_MCP_ARGS: &str = "a round's call takes short arguments";
+/// The largest arguments of a round's call to a connector, in bytes (as JSON).
+pub const ROUND_MCP_MAX_ARGS: usize = 2048;
+/// What a round given no connected apps is told by the MCP tools.
+pub const ROUND_NO_MCP: &str =
+    "this round reads no connected app (the person turned it off): leave them out of your report";
 /// Why what a round would send out waits for the person.
 pub(crate) const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
 /// Why a round's change to a unit waits for the person.
@@ -260,6 +270,9 @@ pub struct Config {
     /// (`ROUND_ONLY_READS`), what reaches out waits for the person, no permission window covers
     /// it, and a judge that does not answer withholds the text and ends it.
     pub unattended: bool,
+    /// A round's (`--mcp-calls`): how many calls to connectors it may run (`round.max_mcp_calls`);
+    /// 0 none.
+    pub mcp_calls: u32,
     /// Clio's skills folder (`<data>/skills`, S-68): `skill_write` and `skill_report` work, and
     /// a registered, enabled skill is read as Clio's own text. Only a chat gets it.
     pub skills: Option<PathBuf>,
@@ -315,6 +328,7 @@ impl Config {
             secrets: None,
             review: false,
             unattended: false,
+            mcp_calls: 0,
             skills: None,
             shows: Vec::new(),
             mcp: None,
@@ -404,6 +418,8 @@ pub struct ToolHost {
     scope: Option<scope::Scope>,
     /// The web calls an agent service's run made, against its scope's cap.
     web_calls: AtomicU32,
+    /// A round's cap on calls to connectors (`--mcp-calls`), and the calls that ran.
+    mcp_calls: (u32, AtomicU32),
     away: bool,
     away_keeps: Vec<ask::Class>,
     wakes: Option<WakesCfg>,
@@ -625,6 +641,7 @@ impl ToolHost {
             calls: cfg.subagents.then(subagent::Calls::default),
             scope: cfg.scope,
             web_calls: AtomicU32::new(0),
+            mcp_calls: (cfg.mcp_calls, AtomicU32::new(0)),
             away: cfg.away,
             away_keeps: cfg.away_keeps,
             wakes: cfg.wakes,

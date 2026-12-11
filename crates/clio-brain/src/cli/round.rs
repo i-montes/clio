@@ -7,7 +7,7 @@
 //!   run-timer` in a transient user scope of its own (stopped from outside past its time), as a
 //!   service is started, and does not wait; where no scope can be made, no round runs.
 //! - **What**: one unattended session of the agent in host mode (`LocalSource::round`): its own run
-//!   folder and Pi session (never in the sessions drawer), the prompt `clio-round@1`, the host
+//!   folder and Pi session (never in the sessions drawer), the prompt `clio-round@2`, the host
 //!   tools in a tool host that only reads (`--unattended`: commands read-only, no `sudo`, what
 //!   changes something refused, what reaches out set aside, no permission window), nobody to ask.
 //!   Its only message is built here: Clio's request (`ROUND_ASK`) and, as data the judge must
@@ -327,6 +327,10 @@ fn request(d: &Dirs, st: &St, now: i64) -> String {
     // A newer Clio, when there is one: told once like any notice (its key reused after).
     let clio = super::update::notice(d).map(|n| section("About Clio herself:", vec![n]));
     [
+        section(
+            "Your last round started at (what arrived after it is new):",
+            vec![super::away::local_stamp(since)],
+        ),
         section(
             "What the person asked you to watch (their block «vigilancia»):",
             watch_list(d),

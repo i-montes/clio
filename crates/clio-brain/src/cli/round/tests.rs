@@ -297,6 +297,34 @@ fn the_rounds_request_is_built_from_clios_records_only() {
     );
 }
 
+// S-71: the round is told, first, when the last one started: what arrived in the person's mail
+// after it is new to it. With no round before, the last day.
+#[test]
+fn the_rounds_request_says_when_the_last_round_started() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let now = now_ms();
+    let first = |st: &St| {
+        request(&d, st, now)
+            .lines()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let head = |ms: i64| {
+        format!(
+            "Your last round started at (what arrived after it is new):\n- {}",
+            super::super::away::local_stamp(ms)
+        )
+    };
+    let st = St {
+        last_start_ms: Some(now - 8 * H),
+        ..St::default()
+    };
+    assert_eq!(first(&st), head(now - 8 * H));
+    assert_eq!(first(&St::default()), head(now - 24 * H));
+}
+
 // What a round is given is since the last round's START: a service's notice raised after it
 // began, and before this one, is given; the start of this one is recorded after.
 #[test]

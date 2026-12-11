@@ -135,7 +135,7 @@ impl LocalSource {
         self
     }
 
-    /// A round: host mode with nobody there, the prompt `clio-round@1`, the `round.*` caps and
+    /// A round: host mode with nobody there, the prompt `clio-round@2`, the `round.*` caps and
     /// model, and its Pi session in its own run folder (never in the sessions drawer).
     #[must_use]
     pub fn round(mut self) -> Self {
@@ -178,11 +178,20 @@ impl LocalSource {
         };
         // Only with a person there to answer (not `clio run`, a round or an agent service).
         o.secrets = o.secrets.filter(|_| self.presentation);
+        // A round reads the person's connected apps unless they turned that off (S-71), up to
+        // its calls (`round.max_mcp_calls`; 0: none).
+        o.mcp_calls = None;
+        if self.round && agent.is_none() && host {
+            o.mcp_calls = Config::load(&self.dirs)
+                .ok()
+                .filter(|c| c.round.connectors && c.round.max_mcp_calls > 0)
+                .map(|c| c.round.max_mcp_calls);
+        }
         // MCP servers (S-70): a host-mode chat, with a person to approve and confirm; an agent
-        // service's run, held to its `web`.
-        o.mcp = o
-            .mcp
-            .filter(|_| host && (self.presentation || self.away || agent.is_some()));
+        // service's run, held to its `web`; a round that reads them, only reading.
+        o.mcp = o.mcp.filter(|_| {
+            host && (self.presentation || self.away || agent.is_some() || o.mcp_calls.is_some())
+        });
         o.child = agent.map(|_| Child::Write);
         o.scope = agent.map(|a| a.scope.as_path());
         // A conversation's model hands tasks to subagents (S-73).
@@ -3828,16 +3837,64 @@ pub(crate) mod tests {
         assert!(has(["--scope", &scope.to_string_lossy()]), "{a:?}");
         assert!(a.iter().any(|x| x == "--mcp-config"), "{a:?}");
         assert!(a.iter().any(|x| x == "--memory-data"), "{a:?}");
-        for no in ["--review", "--unattended", "--subagents", "--secret-state"] {
+        for no in [
+            "--review",
+            "--unattended",
+            "--subagents",
+            "--secret-state",
+            "--mcp-calls",
+        ] {
             assert!(!a.iter().any(|x| x == no), "{no} in {a:?}");
         }
         assert!(!src.presentation && src.mode == Some(Mode::Host));
         let r = args(&LocalSource::new(d).round());
         assert!(r.iter().any(|x| x == "--unattended"), "{r:?}");
+        assert!(!r.iter().any(|x| x == "--scope" || x == "--child"));
+    }
+
+    // S-71: a round reads the person's connected apps unless they turned that off
+    // (`round.connectors`): its tool host gets the MCP servers with `--unattended` and its cap on
+    // calls (`round.max_mcp_calls`). Off, or a cap of 0, it gets none; a chat never gets the cap.
+    #[test]
+    fn a_round_gets_connectors_unless_the_person_turned_them_off() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let p = Path::new("/x");
+        let all = ToolhostOpts {
+            mcp: Some(McpOpts {
+                config: p,
+                data: p,
+                runtime: p,
+                node: p,
+            }),
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource, host: bool| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, host))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let round = |f: fn(&mut crate::cli::home::RoundCfg)| {
+            let mut cfg = crate::cli::home::Config::load(&d).unwrap();
+            f(&mut cfg.round);
+            std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+            args(&LocalSource::new(d.clone()).round(), true)
+        };
+        let a = round(|r| r.max_mcp_calls = 25);
+        assert!(a.iter().any(|x| x == "--unattended"), "{a:?}");
+        assert!(a.iter().any(|x| x == "--mcp-config"), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["--mcp-calls", "25"]), "{a:?}");
+        let off = |a: &[String]| !a.iter().any(|x| x == "--mcp-config" || x == "--mcp-calls");
         assert!(
-            !r.iter()
-                .any(|x| x == "--scope" || x == "--child" || x == "--mcp-config")
+            off(&args(&LocalSource::new(d.clone()).round(), false)),
+            "not in host mode"
         );
+        let c = args(&LocalSource::new(d.clone()), true);
+        assert!(c.iter().any(|x| x == "--mcp-config"), "{c:?}");
+        assert!(!c.iter().any(|x| x == "--mcp-calls"), "{c:?}");
+        assert!(off(&round(|r| r.connectors = false)));
+        assert!(off(&round(|r| (r.connectors, r.max_mcp_calls) = (true, 0))));
     }
 
     // S-81: a run nobody is at the chat for is the person's conversation with its tools (MCP,

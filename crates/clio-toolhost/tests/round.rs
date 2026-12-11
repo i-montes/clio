@@ -224,6 +224,27 @@ fn a_round_only_reads_and_what_reaches_out_waits() {
     assert_eq!(sends, 3, "{waiting:?}");
 }
 
+// S-71: a round given no connected apps (the person turned `round.connectors` off) is told so in
+// Clio's words, not that MCP servers exist only in a chat.
+#[test]
+fn a_round_without_connectors_is_told_it_reads_none() {
+    let e = env(true);
+    for tool in ["mcp_tools", "mcp_call"] {
+        let r = call(
+            &e,
+            tool,
+            json!({"server": "gmail", "tool": "search_threads"}),
+        );
+        assert!(
+            !r.ok && r.content.contains(clio_toolhost::ROUND_NO_MCP),
+            "{r:?}"
+        );
+    }
+    let chat = env(false);
+    let r = call(&chat, "mcp_call", json!({"server": "gmail", "tool": "x"}));
+    assert!(!r.content.contains(clio_toolhost::ROUND_NO_MCP), "{r:?}");
+}
+
 // S-71: no permission window covers a round: with one open and the judge on, what a round sets
 // aside waits for the person, the window's record stays empty and the window is not extended.
 #[test]

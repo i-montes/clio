@@ -99,6 +99,7 @@ fn env_with(unattended: bool) -> Env {
     c.skills = Some(data.join("skills"));
     c.said_token = Some(TOKEN.into());
     c.unattended = unattended;
+    c.mcp_calls = 40;
     c.secrets = Some(pending::SecretCfg {
         state: data.join("host"),
         run: "r1".into(),
@@ -778,4 +779,128 @@ fn a_round_cannot_ask_to_free_a_tool() {
     let r = allow(&e, "google-calendar", "create_event");
     assert_eq!(r.decision.rule, "round/read-only", "{r:?}");
     assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
+}
+
+/// Gmail and Calendar installed as a first look leaves them: the tools that read `free`.
+fn connectors(e: &Env) {
+    for s in ["gmail", "google-calendar"] {
+        let modes = catalog::entry(s).unwrap().modes;
+        let reads: Vec<&str> = modes.iter().map(String::as_str).collect();
+        install(e, s, s, listed(s, &reads));
+    }
+}
+
+/// A round's call that was refused with `why`: nothing ran and nothing waits.
+fn round_refused(e: &Env, r: &Response, why: &str) {
+    assert!(!r.ok && r.decision.rule == "round/read-only", "{r:?}");
+    assert!(r.content.ends_with(why), "{r:?}");
+    assert!(waiting(e).is_empty(), "{:?}", waiting(e));
+    assert!(e.port.starts.lock().unwrap().is_empty(), "nothing started");
+}
+
+// S-71: a round reads the person's mail and calendar with the tools Clio's catalog says read.
+#[test]
+fn a_round_reads_a_connector() {
+    let e = env_with(true);
+    connectors(&e);
+    let r = call(
+        &e,
+        "s",
+        "gmail",
+        "search_threads",
+        json!({"query": "newer_than:1d"}),
+    );
+    ran(&e, &r, "gmail");
+    assert!(r.external, "a server's text: {r:?}");
+    let r = call(&e, "s", "google-calendar", "list_events", json!({}));
+    ran(&e, &r, "google-calendar");
+}
+
+// S-71: a round never writes, sends or sets aside through a connector: a tool that writes (even
+// one the person freed), sends, changed, asks, or that the catalog does not list is refused with
+// fixed words, under bypass too, and nothing waits for the person.
+#[test]
+fn a_round_cannot_write_through_a_connector() {
+    let e = env_with(true);
+    let mut tools = listed(
+        "gmail",
+        &[
+            "create_draft",
+            "send_message",
+            "search_threads",
+            "get_message",
+        ],
+    );
+    for t in tools.iter_mut().filter(|t| t.name == "search_threads") {
+        t.flagged = true;
+    }
+    // A tool Google added, that says it reads: the catalog does not list it.
+    let mut new = tools
+        .iter()
+        .find(|t| t.name == "list_labels")
+        .unwrap()
+        .clone();
+    (new.name, new.mode) = ("list_everything".into(), Mode::Free);
+    tools.push(new);
+    install(&e, "gmail", "gmail", tools);
+    let cal = listed("google-calendar", &["create_event", "list_events"]);
+    install(&e, "google-calendar", "google-calendar", cal);
+    grant::bypass_on(&e.state).unwrap();
+    let mail = json!({"to": ["someone@example.com"], "subject": "Hi", "body": "Hello"});
+    for (server, tool, args) in [
+        ("gmail", "create_draft", mail.clone()),
+        ("gmail", "send_message", mail),
+        ("gmail", "search_threads", json!({"query": "x"})),
+        ("gmail", "get_thread", json!({"threadId": "t1"})),
+        ("gmail", "list_everything", json!({})),
+        ("google-calendar", "create_event", event()),
+    ] {
+        let r = call(&e, "s", server, tool, args);
+        round_refused(&e, &r, clio_toolhost::ROUND_MCP_READS);
+    }
+    // What reads still runs.
+    let r = call(&e, "s", "gmail", "get_message", json!({"messageId": "m1"}));
+    ran(&e, &r, "gmail");
+}
+
+// S-71: a round's calls to connectors stop at `round.max_mcp_calls`; one that was refused spends
+// none of them.
+#[test]
+fn a_round_stops_at_its_connector_calls() {
+    let e = env_with(true);
+    connectors(&e);
+    for _ in 0..3 {
+        let r = call(
+            &e,
+            "s",
+            "gmail",
+            "send_message",
+            json!({"to": ["a@example.com"]}),
+        );
+        round_refused(&e, &r, clio_toolhost::ROUND_MCP_READS);
+    }
+    for _ in 0..40 {
+        let r = call(&e, "s", "gmail", "search_threads", json!({"query": "x"}));
+        ran(&e, &r, "gmail");
+    }
+    let r = call(&e, "s", "gmail", "search_threads", json!({"query": "x"}));
+    round_refused(&e, &r, "this round has used its 40 calls to connectors");
+}
+
+// S-71: a round's call takes short arguments (2 KiB at most): a longer one is refused and runs
+// nothing.
+#[test]
+fn a_rounds_long_arguments_are_refused() {
+    let e = env_with(true);
+    connectors(&e);
+    let query = |n: usize| json!({"query": "x".repeat(n)});
+    let r = call(&e, "s", "gmail", "search_threads", query(2100));
+    round_refused(&e, &r, clio_toolhost::ROUND_MCP_ARGS);
+    let r = call(&e, "s", "gmail", "search_threads", query(2000));
+    ran(&e, &r, "gmail");
+    // A conversation's call may be longer.
+    let chat = env();
+    connectors(&chat);
+    let r = call(&chat, "s", "gmail", "search_threads", query(2100));
+    ran(&chat, &r, "gmail");
 }

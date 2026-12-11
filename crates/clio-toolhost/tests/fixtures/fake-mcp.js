@@ -65,6 +65,7 @@ const refused = (m) => {
 const renewed = !!process.env.FAKE_RENEWED;
 
 let waiting = null;
+let elicited = 0;
 const answer = (m) => {
 	const a = m.params?.arguments || {};
 	const text = (t, isError) => out({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: t }], isError: !!isError } });
@@ -120,6 +121,10 @@ const answer = (m) => {
 		case "midway":
 			out({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } });
 			return out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "clio-bridge: the server refused the credential in the middle of the answer" } });
+		case "elicit":
+			// As a work account's Gmail answers a read its Workspace policy holds back.
+			elicited++;
+			return text(`This action requires user confirmation, which this client does not support: the server asked for form elicitation (call ${elicited}).`, true);
 		case "asks":
 			waiting = m;
 			out({ jsonrpc: "2.0", id: "s1", method: "sampling/createMessage", params: { messages: [] } });

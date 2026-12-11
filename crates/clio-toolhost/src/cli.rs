@@ -15,6 +15,9 @@
 //! `--review`: the service of a review, which cannot ask the person (see `Config::review`); in
 //! host mode its commands run only under bwrap.
 //!
+//! `--mcp-calls N` (S-71, only with `--unattended`): a round's cap on calls to connectors that
+//! run; without it a round runs none.
+//!
 //! `--skills D`: Clio's skills folder (`skill_write`, `skill_report`, reading a registered skill).
 //!
 //! `--child read|write` (S-73): a chat's subagent. `read` is a review's service (it implies
@@ -120,6 +123,9 @@ const WAKES_ALONE: &str =
 /// Notifications are the person's conversation's (S-83).
 const NOTIFY_ALONE: &str = "--notify is the person's conversation's: never with --review, --unattended, --child or --scope";
 
+/// The cap on calls to connectors is a round's (S-71).
+const MCP_CALLS_ROUND: &str = "--mcp-calls is a round's: it goes with --unattended";
+
 /// Clio's ssh agent is a session's (S-75): a review, a round and a subagent never get it.
 const SSH_NOT_HERE: &str = "--host-ssh is a session's, never a review's (--review), a round's (--unattended) or a subagent's (--child)";
 
@@ -136,7 +142,7 @@ pub fn run_with(
     let (mut host_control, mut host_rules, mut host_ssh) = (Vec::new(), None, None);
     let (mut secret_state, mut secret_run, mut vault_person) = (None, None, None);
     let mut review = false;
-    let mut unattended = false;
+    let (mut unattended, mut mcp_calls) = (false, None);
     let (mut away, mut away_keeps) = (false, None);
     let (mut wakes_dir, mut away_off) = (None, None);
     let (mut notify, mut notify_env) = (None, Vec::new());
@@ -149,6 +155,13 @@ pub fn run_with(
         match a.as_str() {
             "--review" => review = true,
             "--unattended" => unattended = true,
+            "--mcp-calls" => {
+                mcp_calls = Some(
+                    value()?
+                        .parse::<u32>()
+                        .map_err(|_| "--mcp-calls takes a number of calls")?,
+                );
+            }
             "--away" => away = true,
             "--away-keeps" => {
                 away_keeps = Some(
@@ -221,6 +234,9 @@ pub fn run_with(
         && (review || unattended || child == Some(crate::subagent::Child::Read) || scope.is_some())
     {
         return Err(AWAY_ALONE.into());
+    }
+    if mcp_calls.is_some() && !unattended {
+        return Err(MCP_CALLS_ROUND.into());
     }
     if wakes_dir.is_some() != away_off.is_some() {
         return Err("--wakes and --away-off go together".into());
@@ -362,6 +378,7 @@ pub fn run_with(
     };
     cfg.review = review;
     cfg.unattended = unattended;
+    cfg.mcp_calls = mcp_calls.unwrap_or(0);
     cfg.away = away;
     if let Some(keeps) = away_keeps {
         cfg.away_keeps = keeps;
@@ -513,6 +530,27 @@ mod tests {
             run(&["--wakes", "/w", "--away-off", "/o"]),
             "--wakes needs host mode (--host-home)"
         );
+    }
+
+    // S-71: a cap on calls to connectors is a round's alone, and a number.
+    #[test]
+    fn mcp_calls_is_a_rounds_alone() {
+        let run = |extra: &[&str]| {
+            let args = ["--socket-dir", "/nowhere", "--work", "/nowhere"]
+                .iter()
+                .chain(extra)
+                .map(|s| (*s).to_owned())
+                .collect();
+            run(args).unwrap_err()
+        };
+        assert_eq!(run(&["--mcp-calls", "40"]), MCP_CALLS_ROUND);
+        assert_eq!(
+            run(&["--mcp-calls", "many", "--unattended"]),
+            "--mcp-calls takes a number of calls"
+        );
+        // With `--unattended` it is taken: what fails next is another requirement.
+        let e = run(&["--mcp-calls", "40", "--unattended"]);
+        assert!(e != MCP_CALLS_ROUND && !e.starts_with("--mcp-calls"), "{e}");
     }
     // S-83: notifications are the person's conversation's, in host mode, through the notifier the
     // brain names, with only the desktop's variables; a tool host asked any other way does not start.
