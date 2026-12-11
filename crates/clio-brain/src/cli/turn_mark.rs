@@ -70,7 +70,9 @@ fn start_of(stat: &str) -> Option<u64> {
 /// Writes the mark of a turn that begins now. A turn of the person's is a new start; Clio's own
 /// turns keep counting: the count of the cut turn they go on from (its mark), or of her turn
 /// before them in this session (`carried`, the session's own: that turn's mark went as it ended).
-pub fn write(run_dir: &Path, by: &str, carried: &AtomicU8) -> Res<()> {
+/// A wake's turn (`chain`: the wakes in a row that led to it, S-82) says so in the same write, so a
+/// restart resumes it at its place in the chain; the person's own never has one.
+pub fn write(run_dir: &Path, by: &str, carried: &AtomicU8, chain: Option<u8>) -> Res<()> {
     let resumes = if by == "person" {
         0
     } else {
@@ -90,7 +92,7 @@ pub fn write(run_dir: &Path, by: &str, carried: &AtomicU8) -> Res<()> {
             by: by.to_owned(),
             resumes,
             left: false,
-            chain: None,
+            chain: chain.filter(|_| by != "person"),
         },
     )
 }
@@ -118,13 +120,6 @@ pub fn bump(run_dir: &Path) -> Res<u8> {
     m.resumes = m.resumes.saturating_add(1);
     save(run_dir, &m)?;
     Ok(m.resumes)
-}
-
-/// The turn the mark is of is a wake's, `chain` wakes into the chain.
-pub fn set_chain(run_dir: &Path, chain: u8) -> Res<()> {
-    let mut m = read(run_dir).ok_or("no turn mark")?;
-    m.chain = Some(chain);
-    save(run_dir, &m)
 }
 
 /// Marks the turn as cut without a reboot.
@@ -175,7 +170,7 @@ mod tests {
     fn a_turn_leaves_its_mark_only_while_it_runs() {
         let d = dir();
         assert!(read(d.path()).is_none());
-        write(d.path(), "person", &Default::default()).unwrap();
+        write(d.path(), "person", &Default::default(), None).unwrap();
         let m = read(d.path()).unwrap();
         assert_eq!(
             (m.by.as_str(), m.pid, m.resumes, m.left),
@@ -189,7 +184,7 @@ mod tests {
     #[test]
     fn cut_tells_a_restart_from_a_closed_window() {
         let d = dir();
-        write(d.path(), "clio", &Default::default()).unwrap();
+        write(d.path(), "clio", &Default::default(), None).unwrap();
         let mine = read(d.path()).unwrap();
         assert_eq!(cut(&mine), Cut::Running);
         let other_boot = TurnMark {
@@ -228,16 +223,16 @@ mod tests {
     fn bump_counts_and_write_keeps_the_count() {
         let d = dir();
         assert!(bump(d.path()).is_err());
-        write(d.path(), "clio", &Default::default()).unwrap();
+        write(d.path(), "clio", &Default::default(), None).unwrap();
         assert_eq!(bump(d.path()).unwrap(), 1);
         assert_eq!(bump(d.path()).unwrap(), 2);
         set_left(d.path()).unwrap();
         assert!(read(d.path()).unwrap().left);
-        write(d.path(), "clio", &Default::default()).unwrap();
+        write(d.path(), "clio", &Default::default(), None).unwrap();
         let m = read(d.path()).unwrap();
         assert_eq!((m.resumes, m.left), (2, false));
         // The person's own message starts over.
-        write(d.path(), "person", &Default::default()).unwrap();
+        write(d.path(), "person", &Default::default(), None).unwrap();
         assert_eq!(read(d.path()).unwrap().resumes, 0);
     }
 
@@ -248,16 +243,16 @@ mod tests {
     fn her_own_turns_carry_the_count_after_the_mark_goes() {
         let d = dir();
         let carried = AtomicU8::new(0);
-        write(d.path(), "clio", &Default::default()).unwrap();
+        write(d.path(), "clio", &Default::default(), None).unwrap();
         bump(d.path()).unwrap();
-        write(d.path(), "clio", &carried).unwrap();
+        write(d.path(), "clio", &carried, None).unwrap();
         clear(d.path());
-        write(d.path(), "clio", &carried).unwrap();
+        write(d.path(), "clio", &carried, None).unwrap();
         assert_eq!(read(d.path()).unwrap().resumes, 1);
         clear(d.path());
-        write(d.path(), "person", &carried).unwrap();
+        write(d.path(), "person", &carried, None).unwrap();
         clear(d.path());
-        write(d.path(), "clio", &carried).unwrap();
+        write(d.path(), "clio", &carried, None).unwrap();
         assert_eq!(read(d.path()).unwrap().resumes, 0);
     }
 
@@ -266,18 +261,26 @@ mod tests {
     #[test]
     fn a_wake_turns_mark_keeps_its_chain() {
         let d = dir();
-        write(d.path(), "clio", &Default::default()).unwrap();
-        assert_eq!(read(d.path()).unwrap().chain, None);
-        set_chain(d.path(), 3).unwrap();
+        write(d.path(), "clio", &Default::default(), Some(3)).unwrap();
         bump(d.path()).unwrap();
         set_left(d.path()).unwrap();
         assert_eq!(read(d.path()).unwrap().chain, Some(3));
-        write(d.path(), "clio", &Default::default()).unwrap();
+        write(d.path(), "clio", &Default::default(), None).unwrap();
         assert_eq!(read(d.path()).unwrap().chain, None);
         clear(d.path());
-        assert!(set_chain(d.path(), 1).is_err());
         let old = r#"{"started_ms":1,"boot":null,"pid":1,"pid_start":0,"by":"clio","resumes":0}"#;
         std::fs::write(d.path().join(FILE), old).unwrap();
+        assert_eq!(read(d.path()).unwrap().chain, None);
+    }
+
+    // S-82: the chain is written with the mark itself (one write: no crash can leave a wake's turn
+    // with a mark that lacks it), and the person's own turn never has one.
+    #[test]
+    fn the_chain_goes_into_the_mark_with_its_first_write() {
+        let d = dir();
+        write(d.path(), "clio", &Default::default(), Some(3)).unwrap();
+        assert_eq!(read(d.path()).unwrap().chain, Some(3));
+        write(d.path(), "person", &Default::default(), Some(3)).unwrap();
         assert_eq!(read(d.path()).unwrap().chain, None);
     }
 
@@ -289,17 +292,17 @@ mod tests {
         std::fs::write(d.path().join(FILE), "").unwrap();
         assert!(read(d.path()).is_none());
         // A fresh write replaces it.
-        write(d.path(), "clio", &Default::default()).unwrap();
+        write(d.path(), "clio", &Default::default(), None).unwrap();
         assert!(read(d.path()).is_some());
     }
 
     #[test]
     fn a_turn_that_ends_clears_its_mark_unless_the_process_leaves_by_a_signal() {
         let d = dir();
-        write(d.path(), "clio", &Default::default()).unwrap();
+        write(d.path(), "clio", &Default::default(), None).unwrap();
         drop(Marked(d.path()));
         assert!(read(d.path()).is_none());
-        write(d.path(), "clio", &Default::default()).unwrap();
+        write(d.path(), "clio", &Default::default(), None).unwrap();
         LEAVING_BY_SIGNAL.store(true, Ordering::SeqCst);
         drop(Marked(d.path()));
         LEAVING_BY_SIGNAL.store(false, Ordering::SeqCst);
@@ -309,7 +312,7 @@ mod tests {
     #[test]
     fn a_panicking_turn_keeps_its_mark() {
         let d = dir();
-        write(d.path(), "clio", &Default::default()).unwrap();
+        write(d.path(), "clio", &Default::default(), None).unwrap();
         let p = d.path().to_owned();
         let r = std::thread::spawn(move || {
             let _m = Marked(&p);

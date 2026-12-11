@@ -2316,12 +2316,12 @@ impl Session for ChatSession {
             &self.run_dir,
             if text.is_empty() { "clio" } else { "person" },
             &self.resumes,
+            if text.is_empty() {
+                *locked(&self.chain)
+            } else {
+                None
+            },
         );
-        if text.is_empty()
-            && let Some(c) = *locked(&self.chain)
-        {
-            let _ = turn_mark::set_chain(&self.run_dir, c);
-        }
         let _mark = turn_mark::Marked(&self.run_dir);
         // The model's `subagent` calls run on threads of this scope: every child has stopped,
         // and its Pi and tool host are gone, before the turn returns (S-73).
@@ -6101,7 +6101,7 @@ pub(crate) mod tests {
 
     /// A mark as another boot left it (`restart`), a closed window's, or one already `left`.
     fn cut_by(dir: &Path, kind: &str) {
-        turn_mark::write(dir, "clio", &Default::default()).unwrap();
+        turn_mark::write(dir, "clio", &Default::default(), None).unwrap();
         let mut m = turn_mark::read(dir).unwrap();
         match kind {
             "restart" => m.boot = Some("another-boot".into()),

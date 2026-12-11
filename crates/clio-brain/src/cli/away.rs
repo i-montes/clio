@@ -117,6 +117,8 @@ pub enum Outcome {
     Yielded,
     /// The outside text it carried (a wake's note) was not judged clean, and why: it never runs.
     Withheld(String),
+    /// The conversation's Pi file is gone: a wake of it is dropped.
+    Gone,
 }
 
 impl Outcome {
@@ -129,6 +131,7 @@ impl Outcome {
             Self::Busy => "busy".into(),
             Self::Yielded => "stopped for you".into(),
             Self::Withheld(why) => format!("withheld: {why}"),
+            Self::Gone => "its conversation is gone".into(),
         }
     }
 }
@@ -419,7 +422,7 @@ pub fn run(
             .sessions
             .into_iter()
             .find(|s| s.id == run)
-            .ok_or("its Pi session is gone")?;
+            .ok_or(PI_GONE)?;
         LocalSource::new(dirs.clone())
             .away()
             .open(&Target::Existing {
@@ -500,6 +503,10 @@ fn run_with(
             if e == OPEN_ELSEWHERE {
                 return Ok(Outcome::Busy);
             }
+            // A wake of a conversation whose Pi file is gone will never open it: it is dropped.
+            if e == PI_GONE && data.is_some() {
+                return Ok(Outcome::Gone);
+            }
             return Ok(not_run(d, run, why, &format!("it did not open: {e}")));
         }
     };
@@ -511,6 +518,25 @@ fn run_with(
         s.shutdown();
         clean();
         return Ok(Outcome::Busy);
+    }
+    // A wake's turn rewrites the mark and clears it: a turn a restart cut that waits for the chat's
+    // or the resume's go is left as it is; one the chat could only have said was cut (a closed window,
+    // a chat that fell) is said now, in a notice, before the mark goes.
+    if data.is_some()
+        && let Some(m) = turn_mark::read(&dir)
+    {
+        match turn_mark::cut(&m) {
+            turn_mark::Cut::Restart => {
+                s.shutdown();
+                clean();
+                return Ok(Outcome::Busy);
+            }
+            turn_mark::Cut::Left | turn_mark::Cut::Orphan => {
+                push(d, &format!("«{}»: {}", title(d, run), turn_mark::CUT_NOTE));
+                turn_mark::clear(&dir);
+            }
+            turn_mark::Cut::Running => {}
+        }
     }
     // The turns of this run are Clio's own (its tool host is `--away` already): a wake's, at its
     // place in the chain of wakes; a resumed one, at the place the cut turn's mark kept. If the
@@ -530,26 +556,31 @@ fn run_with(
             "the tool host did not take the turn as Clio's own, so nothing would wait for you in it",
         ));
     }
+    // `Err((why, final))`: `final` is the judge's own word on what it carried (a flag, no answer),
+    // which will not change; the tool host not answering says nothing of it.
     let starts = match data {
         Some(data) => s
             .judged(data)
             .map(|shown| s.queue_findings(&shown, Some(false), ask))
-            .map_err(|e| format!("what it was to act on was not judged clean: {e}")),
-        None => s
-            .go_on(Why::Resume)
-            .then_some(())
-            .ok_or_else(|| "it may not go on by itself now: something waits for you".to_owned()),
+            .map_err(|e| {
+                (
+                    format!("what it was to act on was not judged clean: {e}"),
+                    e != super::jev::NOT_MARKED,
+                )
+            }),
+        None => s.go_on(Why::Resume).then_some(()).ok_or_else(|| {
+            (
+                "it may not go on by itself now: something waits for you".to_owned(),
+                false,
+            )
+        }),
     };
-    if let Err(reason) = starts {
+    if let Err((reason, judged)) = starts {
         s.shutdown();
         clean();
         let o = not_run(d, run, why, &reason);
         // What it carried was not let through: it will not be, however often it is tried.
-        return Ok(if data.is_some() {
-            Outcome::Withheld(reason)
-        } else {
-            o
-        });
+        return Ok(if judged { Outcome::Withheld(reason) } else { o });
     }
     let _ = with_json::<BTreeMap<String, String>, _>(&root, BLOCKED, |b| b.remove(run));
     let (outcome, turns, last) = go(d, run, &*s, c, began);
@@ -835,6 +866,27 @@ pub fn start(d: &Dirs, systemd_run: &Path, exe: &Path, run: &str, why: &AwayWhy)
     )
 }
 
+/// In `<data>/away/`: how many tries of each wake failed for a reason that may pass.
+const TRIES: &str = "wake-tries.json";
+
+/// How many tries of each waiting wake have failed.
+fn tries(d: &Dirs) -> BTreeMap<String, u8> {
+    fs::read_to_string(root(d).join(TRIES))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// One more failed try of wake `id`: the count so far, with this one.
+fn failed_try(d: &Dirs, id: &str) -> u8 {
+    with_json::<BTreeMap<String, u8>, _>(&root(d), TRIES, |m| {
+        let n = m.entry(id.to_owned()).or_insert(0);
+        *n = n.saturating_add(1);
+        *n
+    })
+    .unwrap_or(MAX_TRIES)
+}
+
 /// What a look at a due wake decides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gate {
@@ -847,6 +899,11 @@ pub const GONE: &str = "its conversation is gone";
 pub const PAST: &str = "past its time";
 pub const MARKED: &str = "its conversation is marked";
 pub const WITHHELD: &str = "its note was not judged clean";
+/// Tries a wake's run may fail for reasons that may pass before it is dropped.
+pub const MAX_TRIES: u8 = 3;
+pub const TRIED: &str = "it could not run after 3 tries";
+/// What opening says when the conversation's Pi file is not there.
+pub const PI_GONE: &str = "its Pi session is gone";
 
 /// What to do with a wake that is due in `w.run`, decided in one place (the run, the `run-due` look
 /// and, in a chat, the chat's own look): drop it for good (its conversation is gone, its time
@@ -868,6 +925,12 @@ pub fn wake_gate(
     let m = super::pending::marks_of(d, &w.run);
     if m.late || m.suspect || m.silent {
         return Gate::Drop(MARKED.into());
+    }
+    // A turn a restart cut waits for the chat's or the resume's go: a wake's turn would rewrite its
+    // mark and lose it.
+    let cut = turn_mark::read(&d.runs.join(&w.run)).map(|m| turn_mark::cut(&m));
+    if cut == Some(turn_mark::Cut::Restart) {
+        return Gate::Wait("a turn a restart cut waits to be resumed".into());
     }
     match ready(&w.run) {
         Ok(()) => Gate::Run,
@@ -897,9 +960,9 @@ fn stamp(ms: i64, offset_s: i32) -> String {
 }
 
 /// What a wake carries to its turn, as data (its note is outside text: judged before it goes):
-/// its name, when it was set and due, how late it runs past two minutes, and the note. Times in
-/// the offset of `now` (shortcut: a summer-time change between them shifts one by an hour).
-pub fn wake_text(w: &Wake, now_ms: i64, offset_s: i32) -> String {
+/// its name, when it was set and due (each in the local time of its own instant: `offset_at(ms)` is
+/// seconds from UTC then), how late it runs past two minutes, and the note.
+pub fn wake_text(w: &Wake, now_ms: i64, offset_at: &dyn Fn(i64) -> i32) -> String {
     let late = now_ms - w.at_ms;
     let late = if late > 120_000 {
         format!(" · late by {} min", late / 60_000)
@@ -909,8 +972,8 @@ pub fn wake_text(w: &Wake, now_ms: i64, offset_s: i32) -> String {
     format!(
         "wake «{}» · set {} · due {}{late}\nnote:\n{}",
         w.name,
-        stamp(w.created_ms, offset_s),
-        stamp(w.at_ms, offset_s),
+        stamp(w.created_ms, offset_at(w.created_ms)),
+        stamp(w.at_ms, offset_at(w.at_ms)),
         w.note
     )
 }
@@ -969,20 +1032,30 @@ fn wake_with(
         }
         Gate::Run => {}
     }
-    let offset = i32::try_from(clio_toolhost::services::local_offset(now_ms)).unwrap_or(0);
-    let o = match go(&wake_text(&w, now_ms, offset), WAKE_ASK, w.chain) {
+    let offset = |ms: i64| i32::try_from(clio_toolhost::services::local_offset(ms)).unwrap_or(0);
+    // It did not run for a reason that may pass: the next pass tries again, up to `MAX_TRIES`.
+    let failed = || {
+        if failed_try(d, id) >= MAX_TRIES {
+            drop_wake(d, &w, TRIED);
+        } else {
+            wakes::release(&root, id);
+        }
+    };
+    let o = match go(&wake_text(&w, now_ms, &offset), WAKE_ASK, w.chain) {
         Ok(o) => o,
         Err(e) => {
-            wakes::release(&root, id);
+            failed();
             return Err(e);
         }
     };
     match &o {
-        // It did not run, for a reason that may pass: the next minute tries again.
-        Outcome::Busy | Outcome::NotRun(_) => {
+        // Somebody else holds the machine or the conversation: no try was made.
+        Outcome::Busy => {
             wakes::release(&root, id);
         }
+        Outcome::NotRun(_) => failed(),
         Outcome::Withheld(_) => drop_wake(d, &w, WITHHELD),
+        Outcome::Gone => drop_wake(d, &w, GONE),
         // It ran (to its end, to a limit, or until the person came): it never runs again.
         _ => {
             let fired = WakeState::Fired { at_ms: now_ms };
@@ -1015,7 +1088,11 @@ fn wakes_with(
         }
     }
     let mut started = resumed || working(&self::root(d)).is_some();
-    for w in wakes::due(&root, now_ms) {
+    // The wakes whose runs failed fewest times first: one that always fails cannot hold back the rest.
+    let failed = tries(d);
+    let mut due = wakes::due(&root, now_ms);
+    due.sort_by_key(|w| failed.get(&w.id).copied().unwrap_or(0));
+    for w in due {
         match wake_gate(d, &w, now_ms, ready) {
             Gate::Drop(why) => drop_wake(d, &w, &why),
             Gate::Wait(_) => {}

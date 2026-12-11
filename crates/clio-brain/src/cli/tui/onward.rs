@@ -1831,7 +1831,7 @@ mod tests {
 
     fn marked_run() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
-        crate::cli::turn_mark::write(d.path(), "clio", &Default::default()).unwrap();
+        crate::cli::turn_mark::write(d.path(), "clio", &Default::default(), None).unwrap();
         d
     }
 
@@ -1879,7 +1879,7 @@ mod tests {
     #[test]
     fn a_cut_wake_turn_is_resumed_in_its_chain() {
         let run = marked_run();
-        crate::cli::turn_mark::set_chain(run.path(), 3).unwrap();
+        crate::cli::turn_mark::write(run.path(), "clio", &Default::default(), Some(3)).unwrap();
         let s = rec(true, true);
         assert!(start_resume(&s, run.path()));
         assert_eq!(

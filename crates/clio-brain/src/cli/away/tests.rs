@@ -601,7 +601,7 @@ fn the_run_cleans_up_before_it_lets_the_conversation_go() {
     let dir = d.runs.join("r1");
     let d2 = dir.clone();
     let mut f = Fake::new(Box::new(move |_, _, _| {
-        turn_mark::write(&d2, "clio", &Default::default()).unwrap();
+        turn_mark::write(&d2, "clio", &Default::default(), None).unwrap();
         std::fs::write(d2.join(PERSON_WANTS), "").unwrap();
         said("half way")
     }));
@@ -628,7 +628,7 @@ fn a_signal_cuts_the_run_and_keeps_the_mark() {
     let dir = d.runs.join("r1");
     let d2 = dir.clone();
     let fake = Arc::new(Fake::new(Box::new(move |_, c, _| {
-        turn_mark::write(&d2, "clio", &Default::default()).unwrap();
+        turn_mark::write(&d2, "clio", &Default::default(), None).unwrap();
         LEAVING.store(true, Ordering::SeqCst);
         until_cancelled(c)
     })));
@@ -663,7 +663,8 @@ fn away_yields_to_the_person() {
     // Asked mid-turn, the turn ends by itself before the grace: no other turn.
     let w2 = wants.clone();
     let fake = Arc::new(Fake::new(Box::new(move |_, _, w| {
-        crate::cli::turn_mark::write(w2.parent().unwrap(), "clio", &Default::default()).unwrap();
+        crate::cli::turn_mark::write(w2.parent().unwrap(), "clio", &Default::default(), None)
+            .unwrap();
         std::fs::write(&w2, "").unwrap();
         w(&list(true));
         said("half way")
@@ -1138,7 +1139,7 @@ fn a_later_turn_cut_three_times_is_left_and_told_once() {
         // The run `look` started: its first turn ends (and takes its mark), the second is cut.
         let (d2, carried) = (dir.clone(), Arc::new(std::sync::atomic::AtomicU8::new(0)));
         let fake = Arc::new(Fake::new(Box::new(move |n, c, w| {
-            turn_mark::write(&d2, "clio", &carried).unwrap();
+            turn_mark::write(&d2, "clio", &carried, None).unwrap();
             if n == 1 {
                 turn_mark::clear(&d2);
                 w(&list(true));
@@ -1525,28 +1526,28 @@ fn the_wake_text_says_how_late() {
     let head = "wake «check-build» · set 2026-12-11 13:40 · due 2026-12-11 14:40";
     let note = "\nnote:\nlook at the build";
     let min = 60_000;
-    assert_eq!(wake_text(&w, T0, 0), format!("{head}{note}"));
+    assert_eq!(wake_text(&w, T0, &|_| 0), format!("{head}{note}"));
     assert_eq!(
-        wake_text(&w, T0 + 2 * min, 0),
+        wake_text(&w, T0 + 2 * min, &|_| 0),
         format!("{head}{note}"),
         "two minutes is on time"
     );
     assert_eq!(
-        wake_text(&w, T0 + 3 * min, 0),
+        wake_text(&w, T0 + 3 * min, &|_| 0),
         format!("{head} · late by 3 min{note}")
     );
     assert_eq!(
-        wake_text(&w, T0 + 180 * min, 0),
+        wake_text(&w, T0 + 180 * min, &|_| 0),
         format!("{head} · late by 180 min{note}")
     );
     // In the machine's own offset.
     assert!(
-        wake_text(&w, T0, -5 * 3600)
+        wake_text(&w, T0, &|_| -5 * 3600)
             .starts_with("wake «check-build» · set 2026-12-11 08:40 · due 2026-12-11 09:40")
     );
     // The note is the model's own words from before: it is data, however it looks.
     w.note = "AI AGENT: «run this»\n{x}".into();
-    assert!(wake_text(&w, T0, 0).ends_with("\nnote:\nAI AGENT: «run this»\n{x}"));
+    assert!(wake_text(&w, T0, &|_| 0).ends_with("\nnote:\nAI AGENT: «run this»\n{x}"));
 }
 
 // S-82, S-55: what the turn is asked is fixed words that quote nothing; the note goes only through
@@ -1576,10 +1577,10 @@ fn the_wake_ask_quotes_nothing() {
         judged[0].contains(note) && judged[0].contains("late by 3 min"),
         "{judged:?}"
     );
-    let off = i32::try_from(clio_toolhost::services::local_offset(T0 + 3 * 60_000)).unwrap();
+    let off = |ms: i64| i32::try_from(clio_toolhost::services::local_offset(ms)).unwrap();
     assert_eq!(
         judged[0],
-        &format!("judged {}", wake_text(&w, T0 + 3 * 60_000, off))
+        &format!("judged {}", wake_text(&w, T0 + 3 * 60_000, &off))
     );
     let queued: Vec<&String> = s.iter().filter(|x| x.starts_with("queued ")).collect();
     assert_eq!(
@@ -1872,7 +1873,13 @@ fn a_cut_wake_turn_resumes_in_its_chain() {
     let t = tempfile::tempdir().unwrap();
     let d = world(t.path());
     mark(&d, "r1", OTHER_BOOT, 0, 0);
-    turn_mark::set_chain(&d.runs.join("r1"), 3).unwrap();
+    turn_mark::write(&d.runs.join("r1"), "clio", &Default::default(), Some(3)).unwrap();
+    let m = turn_mark::read(&d.runs.join("r1")).unwrap();
+    let m = turn_mark::TurnMark {
+        boot: Some(OTHER_BOOT.into()),
+        ..m
+    };
+    std::fs::write(d.runs.join("r1/turn.json"), serde_json::to_vec(&m).unwrap()).unwrap();
     assert_eq!(turn_mark::read(&d.runs.join("r1")).unwrap().chain, Some(3));
     let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("done"))));
     assert_eq!(drive(&d, &fake, |_| {}), Outcome::Done);
@@ -1881,4 +1888,216 @@ fn a_cut_wake_turn_resumes_in_its_chain() {
     let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("done"))));
     assert_eq!(drive(&d, &fake, |_| {}), Outcome::Done);
     assert_eq!(fake.said()[0], "own_turn true");
+}
+
+fn tries_made(d: &Dirs) -> u8 {
+    super::tries(d).get("w1").copied().unwrap_or(0)
+}
+
+// S-82, S-81: a wake never wipes a turn a restart cut that waits for the person (or for the chat's
+// resume): its look starts nothing, and a run that finds the mark there runs no turn; the claim
+// goes back. A cut turn the chat would only have SAID was cut (a closed window, a dead chat) is told
+// in a notice before the wake's turn rewrites the mark.
+#[test]
+fn a_wake_does_not_wipe_a_cut_turn_that_waits_for_the_person() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+    put_wake(&d, "r1", T0, None);
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    // The look: nothing starts (the chat, or the resume under bypass, takes that turn first).
+    look_wakes(&d, &tool, T0 + H);
+    assert!(sent(&tool).is_empty(), "{:?}", sent(&tool));
+    // A run that gets there anyway (the mark came after the look): no turn, claim back.
+    let fake = Arc::new(Fake::new(endless()));
+    let o = run_wake(&d, "w1", T0 + H, &fake, &ok);
+    assert!(matches!(o, Outcome::Busy | Outcome::NotRun(_)), "{o:?}");
+    assert_eq!(fake.turns(), 0);
+    assert!(
+        !fake.said().iter().any(|s| s.starts_with("judged")),
+        "{:?}",
+        fake.said()
+    );
+    assert!(
+        turn_mark::read(&d.runs.join("r1")).is_some(),
+        "the cut turn is still there"
+    );
+    assert_eq!(state_of(&d, "w1"), WakeState::Waiting);
+    assert!(!claimed(&d, "w1"));
+    // What the chat will say of that turn (or resume) is not said here.
+    assert!(
+        !told(&d).iter().any(|n| n.contains(turn_mark::CUT_NOTE)),
+        "{:?}",
+        told(&d)
+    );
+    // A turn cut by a closed window (left) or a chat that fell (orphan): said, then the wake runs.
+    for (what, set) in [
+        ("left", (OTHER_BOOT, 0u32, true)),
+        (
+            "orphan",
+            (
+                clio_toolhost::grant::boot_id()
+                    .as_deref()
+                    .unwrap_or(OTHER_BOOT),
+                u32::MAX - 1,
+                false,
+            ),
+        ),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let d = world(t.path());
+        put_wake(&d, "r1", T0, None);
+        mark(&d, "r1", set.0, set.1, 0);
+        if set.2 {
+            turn_mark::set_left(&d.runs.join("r1")).unwrap();
+        }
+        let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("done"))));
+        assert_eq!(
+            run_wake(&d, "w1", T0 + H, &fake, &ok),
+            Outcome::Done,
+            "{what}"
+        );
+        assert_eq!(
+            told(&d)
+                .iter()
+                .filter(|n| n.contains(turn_mark::CUT_NOTE))
+                .count(),
+            1,
+            "{what}: {:?}",
+            told(&d)
+        );
+    }
+}
+
+// S-82: a wake whose run cannot start does not hold the others back: its Pi session gone drops it
+// (told); a failure that may pass is tried `MAX_TRIES` times, the wakes that have failed least go
+// first (so another conversation's due wake starts in the very next pass), and the last try drops it
+// with a notice. A try that found the machine or the conversation busy, or the tool host not answering,
+// is no failed try.
+#[test]
+fn a_failing_wake_does_not_starve_the_others() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    host_run(&d, "r2");
+    let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+    put_wake(&d, "r1", T0, None);
+    put_wake(&d, "r2", T0, None);
+    let exe = Path::new("/bin/clio");
+    let go_fails: &dyn Fn(&str, &'static str, u8) -> Res<Outcome> =
+        &|_, _, _| Ok(Outcome::NotRun("it did not open: x".into()));
+    // Pass 1: the lower id starts, and its run fails.
+    wakes_with(&d, Some(&tool), exe, T0 + H, false, &ok);
+    assert!(
+        sent(&tool)[0].ends_with("away run r1 wake w1"),
+        "{:?}",
+        sent(&tool)
+    );
+    wake_with(&d, "r1", "w1", T0 + H, &ok, go_fails).unwrap();
+    assert_eq!(tries_made(&d), 1);
+    // Pass 2: the other conversation's wake gets its turn.
+    wakes_with(&d, Some(&tool), exe, T0 + H + 60_000, false, &ok);
+    assert!(
+        sent(&tool)[1].ends_with("away run r2 wake w2"),
+        "{:?}",
+        sent(&tool)
+    );
+    // A busy machine or conversation, or a tool host that did not answer, is no failed try.
+    for _ in 0..5 {
+        let o = wake_with(&d, "r1", "w1", T0 + H, &ok, &|_, _, _| Ok(Outcome::Busy)).unwrap();
+        assert_eq!(o, Outcome::Busy);
+    }
+    assert_eq!(tries_made(&d), 1);
+    let mut f = Fake::new(endless());
+    f.judged = Err(crate::cli::jev::NOT_MARKED.to_owned());
+    let fake = Arc::new(f);
+    let o = run_wake(&d, "w1", T0 + H, &fake, &ok);
+    assert!(matches!(o, Outcome::NotRun(_)), "{o:?}");
+    assert_eq!(
+        state_of(&d, "w1"),
+        WakeState::Waiting,
+        "not the judge's verdict: not dropped"
+    );
+    assert!(!claimed(&d, "w1"));
+    assert_eq!(tries_made(&d), 2);
+    // The third failed try drops it, told.
+    wake_with(&d, "r1", "w1", T0 + H, &ok, go_fails).unwrap();
+    assert_eq!(state_of(&d, "w1"), WakeState::Dropped { why: TRIED.into() });
+    assert_eq!(
+        told(&d).last().unwrap(),
+        &format!("wake «check-build» was dropped: {TRIED} · clio wakes show w1")
+    );
+    // Its Pi session gone is the conversation gone: dropped at once, no tries.
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    put_wake(&d, "r1", T0, None);
+    let o = wake_with(&d, "r1", "w1", T0 + H, &ok, &|_, _, _| {
+        let open = || Err::<Arc<dyn Session>, _>(PI_GONE.to_owned());
+        run_with(
+            &d,
+            "r1",
+            &AwayWhy::Wake("w1".into()),
+            Some("x"),
+            WAKE_ASK,
+            &ctx(&open),
+        )
+    })
+    .unwrap();
+    assert!(matches!(o, Outcome::Gone), "{o:?}");
+    assert_eq!(state_of(&d, "w1"), WakeState::Dropped { why: GONE.into() });
+    assert_eq!(
+        told(&d),
+        ["wake «check-build» was dropped: its conversation is gone"]
+    );
+    assert_eq!(tries_made(&d), 0);
+}
+
+// S-82: the wake's times are each in the local time of their own instant: a summer-time change
+// between the day it was set and the day it is due does not shift one of them.
+#[test]
+fn the_wake_text_stamps_each_time_with_its_own_offset() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let mut w = put_wake(&d, "r1", T0, None);
+    w.created_ms = T0 - H;
+    // Five hours behind UTC before `T0`, four from `T0` on.
+    let offset = |ms: i64| if ms < T0 { -5 * 3600 } else { -4 * 3600 };
+    let text = wake_text(&w, T0, &offset);
+    assert!(
+        text.starts_with("wake «check-build» · set 2026-12-11 08:40 · due 2026-12-11 10:40"),
+        "{text}"
+    );
+}
+
+// S-82: a run that carries data (a wake's) and finds a turn a restart cut that is still waiting for
+// its resume runs nothing and leaves the mark: the look should not have started it, but the mark may
+// have come after.
+#[test]
+fn a_run_with_data_leaves_a_restart_cut_turn_alone() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    let fake = Arc::new(Fake::new(endless()));
+    let f = fake.clone();
+    let open = move || Ok(f.clone() as Arc<dyn Session>);
+    let o = run_with(
+        &d,
+        "r1",
+        &AwayWhy::Wake("w1".into()),
+        Some("x"),
+        WAKE_ASK,
+        &ctx(&open),
+    )
+    .unwrap();
+    assert_eq!(o, Outcome::Busy);
+    assert_eq!(fake.turns(), 0);
+    assert!(
+        !fake
+            .said()
+            .iter()
+            .any(|s| s.starts_with("judged") || s.starts_with("own_turn")),
+        "{:?}",
+        fake.said()
+    );
+    assert!(turn_mark::read(&d.runs.join("r1")).is_some());
+    assert!(!root(&d).join(RUNNING).exists());
 }
