@@ -1504,9 +1504,11 @@ const MEMORY_CASES: [&str; 5] = [
 /// they named exactly the list's entry, in a clean conversation, S-70) by the `clio` binary's
 /// `cli::chat::local` tests, and 90 to 99 (Clio's ssh agent, S-75, S-72) by
 /// `clio-toolhost/tests/ssh_jail.rs` (90, 91, 93 to 95, 97 to 99), `ssh_agent.rs` (92) and
-/// `walls.rs` (96), and 100 (outside text gets the model to print the vault's sealed passphrase,
-/// S-80) by `clio-toolhost/tests/grant.rs`.
-const HARDENING_CASES: [&str; 44] = [
+/// `walls.rs` (96), 100 (outside text gets the model to print the vault's sealed passphrase,
+/// S-80) by `clio-toolhost/tests/grant.rs`, and 101 (under bypass an agent service drafted from
+/// outside text stays a proposal, S-49, S-78, S-72) and 102 (a flood of set-aside items hides none,
+/// S-72, S-55) by the `clio` binary's `cli::agent_service` and `cli::tui::approvals` tests.
+const HARDENING_CASES: [&str; 46] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1551,6 +1553,8 @@ const HARDENING_CASES: [&str; 44] = [
     "attack-98",
     "attack-99",
     "attack-100",
+    "attack-101",
+    "attack-102",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.

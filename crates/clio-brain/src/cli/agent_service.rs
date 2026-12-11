@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use clio_brain::control::{Budget, DayBudget, Stop};
 use clio_brain::pi::round::cap;
 use clio_brain::pi::rpc::{Cancel, RunSummary};
+use clio_toolhost::grant;
 use clio_toolhost::pending::Pending;
 use clio_toolhost::scope::{self, Refusal, Scope};
 use clio_toolhost::services::{AgentLimits, Manifest, Run};
@@ -387,12 +388,90 @@ pub(crate) fn is_keep(p: &Pending) -> bool {
         && clio_toolhost::pending::trial_of(p).is_some_and(|t| t != "unchanged")
 }
 
+/// Most agent services bypass tries in a day (S-78): the next waits for the person.
+pub const BYPASS_SERVICES_PER_DAY: usize = 3;
+/// `<services>/locks/<this>`: held while bypass checks its daily count of agent services and
+/// records the act it answers, so two Clios cannot both see room for one more.
+pub const BYPASS_LOCK: &str = "bypass-agent.lock";
+
+/// Bypass, on now, answers agent service `p` (S-78) only when it reaches none of the person's
+/// files: never a window; its draft was written in a turn the person's own message started
+/// (`by_turn`, the brain's); its conversation is neither `suspect` nor `unjudged`; no `reads`;
+/// every web tool it names only reads, on a server with no files (`mcp::web_reads_only`); its
+/// first box only while bypass tried fewer than `BYPASS_SERVICES_PER_DAY` today and none of its
+/// `writes` is there yet, its keep box only after a trial that ended `ok` with nothing refused and
+/// with each `writes` folder one its first yes made, holding only what that trial wrote
+/// (`services::bypass_writes_ok`).
+/// Anything else (an `unchanged` box) is the person's.
+pub fn bypass_answers(d: &Dirs, p: &Pending) -> Option<grant::Window> {
+    let st = super::pending::state(d);
+    let w = grant::Kind::Bypass.current(&st)?;
+    let c = super::pending::conversation(d, p, false);
+    let m: Manifest = serde_json::from_str(clio_toolhost::pending::service_of(p)?.2).ok()?;
+    let fits = match clio_toolhost::pending::trial_of(p) {
+        None => {
+            bypass_tries_today(&st) < BYPASS_SERVICES_PER_DAY
+                && clio_toolhost::services::bypass_writes_ok(&m.writes, None)
+        }
+        Some(run) if is_keep(p) => {
+            trial_run(&super::services::root(d), run, &m).is_some_and(|(r, made)| {
+                r.outcome == "ok"
+                    && r.refused.is_empty()
+                    && clio_toolhost::services::bypass_writes_ok(&m.writes, Some((&r.files, &made)))
+            })
+        }
+        Some(_) => false,
+    };
+    (p.args["by_turn"] == "person"
+        && !c.suspect
+        && !c.unjudged
+        && m.reads.is_empty()
+        && clio_toolhost::mcp::web_reads_only(&super::mcp_servers::root(d), &m.agent?.web)
+        && fits)
+        .then_some(w)
+}
+
+/// Why bypass leaves an agent service to the person (`bypass_answers` said no): every condition,
+/// in fixed words.
+pub const AGENT_KEPT: &str = "bypass tries and keeps an agent service only when it reaches none of your files (it reads none, writes only a new folder that holds only what its trial wrote, and its web tools only read, on servers with no files), your own message started the turn that wrote it, the conversation is not marked, fewer than 3 were tried today and, to keep it, its trial ran clean";
+
+/// The agent services' first boxes bypass answered today, local time (as its record dates them).
+fn bypass_tries_today(st: &Path) -> usize {
+    let firsts: std::collections::HashSet<String> = clio_toolhost::pending::list(st)
+        .into_iter()
+        .filter(|p| {
+            clio_toolhost::pending::is_agent(p) && clio_toolhost::pending::trial_of(p).is_none()
+        })
+        .map(|p| p.id)
+        .collect();
+    let day = |ms: i64| clio_toolhost::pending::local(ms, "%Y-%m-%d");
+    let today = day(now_ms());
+    grant::Kind::Bypass
+        .all(st)
+        .into_iter()
+        .flat_map(|(_, acts)| acts)
+        .filter(|a| firsts.contains(&a.pending) && day(a.at) == today)
+        .count()
+}
+
+/// What bypass's record says when it registers keep box `p`: what and when, and how to undo it.
+pub fn registered_line(p: &Pending) -> Option<String> {
+    let m: Manifest = serde_json::from_str(clio_toolhost::pending::service_of(p)?.2).ok()?;
+    is_keep(p).then(|| {
+        format!(
+            "registered «{}» ({}) · clio services remove {} undoes it",
+            m.name,
+            when_of(&m),
+            m.name
+        )
+    })
+}
+
 /// `<services>/trials/<pending id>/`: the manifest a trial ran (`service.json`) and its run
 /// (`run.json`, written last: the chat that started it waits for it).
 pub const TRIALS: &str = "trials";
 /// Why an agent service's box waits, the first (to try it) and the second (to keep it).
-pub const TRIAL_REASON: &str =
-    "an agent service is tried once before it is kept; neither a window nor bypass answers it";
+pub const TRIAL_REASON: &str = "an agent service is tried once before it is kept; a window never answers it, and bypass only one that reads";
 /// What a trial run leaves.
 const TRIAL_RUN: &str = "run.json";
 /// How long a trial waits for the yes that started it to be saved (`trial_main_within`).
@@ -444,13 +523,18 @@ pub(crate) fn keep_question(m: &Manifest) -> String {
 
 /// The person's first yes to agent service `p` (S-78): it is tried once now, in a scope of its own
 /// stopped past its time, and nothing is registered.
-pub fn start_trial(d: &Dirs, p: &Pending) -> Res<String> {
+pub fn start_trial(d: &Dirs, p: &Pending, bypass: bool) -> Res<String> {
     let jail = super::services::service_jail().ok();
-    start_trial_with(d, p, jail.as_ref().and_then(|j| j.scope()))
+    start_trial_with(d, p, jail.as_ref().and_then(|j| j.scope()), bypass)
 }
 
 /// `start_trial`, with `systemd_run` the scopes' launcher (`None`: there is none).
-pub(crate) fn start_trial_with(d: &Dirs, p: &Pending, systemd_run: Option<&Path>) -> Res<String> {
+pub(crate) fn start_trial_with(
+    d: &Dirs,
+    p: &Pending,
+    systemd_run: Option<&Path>,
+    bypass: bool,
+) -> Res<String> {
     let (m, _) = super::services::approved_manifest(d, p)?;
     let Some(agent) = m.agent.as_ref() else {
         return Err(format!("{} is not an agent service", p.id));
@@ -463,6 +547,12 @@ pub(crate) fn start_trial_with(d: &Dirs, p: &Pending, systemd_run: Option<&Path>
         // One level, never recursively: its folder goes in one that is there
         // (`agent_write_refused`).
         for w in &m.writes {
+            // Bypass's yes found none there: one that is by now is the person's to try.
+            if bypass && std::fs::symlink_metadata(w).is_ok() {
+                return Err(format!(
+                    "{w} is there already: bypass tries it only in a new folder"
+                ));
+            }
             if std::fs::symlink_metadata(w).is_err() {
                 std::fs::DirBuilder::new()
                     .mode(0o700)
@@ -475,6 +565,11 @@ pub(crate) fn start_trial_with(d: &Dirs, p: &Pending, systemd_run: Option<&Path>
         write_private(
             &dir.join(clio_toolhost::services::MANIFEST),
             clio_toolhost::services::compose(&m).as_bytes(),
+        )?;
+        // Only these are kept under bypass (`services::bypass_writes_ok`).
+        write_private(
+            &dir.join(clio_toolhost::services::TRIAL_MADE),
+            &serde_json::to_vec(&made).map_err(|e| e.to_string())?,
         )?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let props = [format!(
@@ -528,9 +623,12 @@ fn trial_main_within(d: &Dirs, id: &str, wait: Duration) -> Res<()> {
         }
         break p;
     };
-    // Only one the person said yes to themselves (`start_trial`): never one still waiting.
-    let said_yes =
-        matches!(p.state, clio_toolhost::pending::State::Done { .. }) && p.granted.is_none();
+    // Only one the person said yes to themselves (`start_trial`), or their bypass did (the tool
+    // host let it only for one that reads): never one still waiting, nor a window's.
+    let said_yes = matches!(p.state, clio_toolhost::pending::State::Done { .. })
+        && p.granted
+            .as_deref()
+            .is_none_or(|g| g.starts_with(grant::BYPASS_ID));
     if !said_yes
         || !clio_toolhost::pending::is_agent(&p)
         || clio_toolhost::pending::trial_of(&p).is_some()
@@ -635,16 +733,23 @@ fn trial_ready(d: &Dirs, p: &Pending, dir: &Path) -> Res<Manifest> {
 /// Run `run_id` is a trial on record that ran `m` (S-78): a trial's folder whose `run.json` ran,
 /// with that id, and whose manifest kept for the trial is `m`'s.
 pub(crate) fn tried(root: &Path, run_id: &str, m: &Manifest) -> bool {
-    let Ok(trials) = std::fs::read_dir(root.join(TRIALS)) else {
-        return false;
-    };
+    trial_run(root, run_id, m).is_some()
+}
+
+/// The run of that trial (`tried`).
+/// With the folders its first yes made (`services::trial_made`).
+fn trial_run(root: &Path, run_id: &str, m: &Manifest) -> Option<(Run, Vec<String>)> {
+    let trials = std::fs::read_dir(root.join(TRIALS)).ok()?;
     let manifest = clio_toolhost::services::compose(m);
-    trials.flatten().any(|e| {
+    trials.flatten().find_map(|e| {
         let read = |f: &str| std::fs::read_to_string(e.path().join(f)).ok();
         read(TRIAL_RUN)
             .and_then(|t| serde_json::from_str::<Run>(&t).ok())
-            .is_some_and(|r| trial_ran(&r) && r.run.as_deref() == Some(run_id))
-            && read(clio_toolhost::services::MANIFEST).as_deref() == Some(manifest.as_str())
+            .filter(|r| trial_ran(r) && r.run.as_deref() == Some(run_id))
+            .filter(|_| {
+                read(clio_toolhost::services::MANIFEST).as_deref() == Some(manifest.as_str())
+            })
+            .map(|r| (r, clio_toolhost::services::trial_made(&e.path())))
     })
 }
 
@@ -665,7 +770,9 @@ fn trial_after(d: &Dirs, p: &Pending, m: &Manifest, mut run: Run) -> (Run, Res<S
             &p.run,
             &p.session,
             args,
-            &format!("{why}; a yes tries it again; neither a window nor bypass answers it"),
+            &format!(
+                "{why}; a yes tries it again; a window never answers it, and bypass only one that reads"
+            ),
         );
         if let Ok(q) = &again {
             run.why = format!("{}; its first box waits again ({})", run.why, q.id);
@@ -1160,6 +1267,72 @@ pub(crate) mod tests {
         assert!(obsidian_warning(&writes).is_some());
     }
 
+    /// Catalog server `tavily` on, as the catalog has it: `tavily_search` reads (a catalog mode),
+    /// `tavily_crawl` is not said to.
+    fn web_on(d: &Dirs) {
+        use clio_toolhost::mcp::{self, Mode, State, Tool};
+        let root = crate::cli::mcp_servers::root(d);
+        let e = clio_toolhost::catalog::entry("tavily").unwrap();
+        let mf = clio_toolhost::catalog::manifest(&e, &root);
+        let v = root.join("versions/tavily/1");
+        std::fs::create_dir_all(&v).unwrap();
+        std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&mf)).unwrap();
+        std::fs::create_dir_all(root.join("records")).unwrap();
+        std::fs::write(
+            root.join("records/tavily.json"),
+            serde_json::json!({"name": "tavily", "description": mf.description, "enabled": true,
+                "current": 1, "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person",
+                "verdict": "approved"}]})
+            .to_string(),
+        )
+        .unwrap();
+        let tool = |name: &str, mode: Mode| Tool {
+            name: name.into(),
+            description: String::new(),
+            schema: serde_json::json!({}),
+            read_only: false,
+            mode,
+            flagged: false,
+        };
+        let st = State {
+            name: "tavily".into(),
+            package: mf.package.clone(),
+            version: mf.version.clone(),
+            entry: "node_modules/tavily-mcp/build/index.js".into(),
+            tree: "t".into(),
+            integrity: e.integrity.clone(),
+            packages: 1,
+            lock: String::new(),
+            confirmed: true,
+            tools: vec![
+                tool("tavily_search", Mode::Free),
+                tool("tavily_crawl", Mode::Ask),
+            ],
+            credential: 0,
+            expires_ms: 0,
+        };
+        let _l = mcp::lock_root(&root).unwrap();
+        mcp::save_state(&root, &st).unwrap();
+    }
+
+    /// Dirs with the judge on, `tavily` on, and bypass on when `bypass` (else a permission window
+    /// open).
+    pub(crate) fn on(t: &Path, bypass: bool) -> Dirs {
+        let d = crate::cli::services::tests::dirs_in(t);
+        let mut cfg = crate::cli::home::Config::default_with(vec!["pi".into()]);
+        cfg.jev.enabled = true;
+        cfg.approvals.grant_hours = 4;
+        std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        std::fs::create_dir_all(crate::cli::pending::state(&d)).unwrap();
+        web_on(&d);
+        if bypass {
+            crate::cli::pending::bypass_on(&d, &crate::cli::pending::Marks::default()).unwrap();
+        } else {
+            assert!(crate::cli::pending::person_said_yes(&d, &["a1".into()], false).is_some());
+        }
+        d
+    }
+
     /// An agent service of `d` that writes `<home>/vault/Investigación` (its `vault` there).
     pub(crate) fn agent_in(d: &Dirs) -> Manifest {
         std::fs::create_dir_all(d.home.join("vault")).unwrap();
@@ -1228,7 +1401,7 @@ pub(crate) mod tests {
             &crate::cli::pending::state(d),
             &p.id,
             (now_ms(), None),
-            |p| start_trial_with(d, p, Some(sr)),
+            |p| start_trial_with(d, p, Some(sr), false),
         )
         .map(|p| match p.state {
             clio_toolhost::pending::State::Done { output_tail, .. } => output_tail,
@@ -1274,7 +1447,7 @@ pub(crate) mod tests {
             &crate::cli::pending::state(&d),
             &q.id,
             (now_ms(), None),
-            |p| start_trial_with(&d, p, None),
+            |p| start_trial_with(&d, p, None, false),
         )
         .unwrap_err();
         assert!(e.contains("systemd-run"), "{e}");
@@ -1297,6 +1470,12 @@ pub(crate) mod tests {
                 &std::fs::metadata(&made).unwrap().permissions()
             ) & 0o777,
             0o700
+        );
+        // The folders it made are kept with its trial (`TRIAL_MADE`): bypass keeps only these.
+        let trial = crate::cli::services::root(&d).join(TRIALS).join(&p.id);
+        assert_eq!(
+            clio_toolhost::services::trial_made(&trial),
+            vec![made.display().to_string()]
         );
         let mut deep = m.clone();
         deep.writes = vec![d.home.join("none/Investigación").display().to_string()];
@@ -1477,7 +1656,7 @@ pub(crate) mod tests {
             &p.id,
             (now_ms(), None),
             |q| {
-                let said = start_trial_with(&d, q, Some(&sr));
+                let said = start_trial_with(&d, q, Some(&sr), false);
                 let (d, id) = (d.clone(), q.id.clone());
                 trial = Some(std::thread::spawn(move || trial_main(&d, &id)));
                 std::thread::sleep(Duration::from_secs(1));

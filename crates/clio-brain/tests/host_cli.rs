@@ -573,3 +573,138 @@ fn the_commands_clio_starts_in_a_scope_parse() {
     let o = w.clio(&["services", "run-now", "nothing-here", "--by", "someone"]);
     assert!(out(&o).contains("run-now <name>"), "{}", out(&o));
 }
+
+// S-52: a service never runs twice at once, and every run that starts is recorded. While a run of
+// «watch» holds its lock, `run-now` starts nothing and records nothing; with the lock free the run
+// starts, and here (its files are not what was approved) it ends as a recorded `paused` run.
+#[test]
+fn a_second_run_of_a_service_starts_nothing_and_every_run_is_recorded() {
+    use rustix::fs::{FlockOperation, flock};
+    let w = world();
+    let (root, runtime) = (w.data.join("services"), w.home.join("run"));
+    std::fs::create_dir_all(root.join("records")).unwrap();
+    std::fs::create_dir_all(root.join("locks")).unwrap();
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::set_permissions(
+        &runtime,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("records/watch.json"),
+        json!({"name": "watch", "description": "d", "enabled": true, "off": null, "current": 1,
+               "versions": [{"n": 1, "sha256": "00", "at_ms": 0, "by": "person", "verdict": "x"}],
+               "failures": 0, "reports": []})
+        .to_string(),
+    )
+    .unwrap();
+    let run_now = || {
+        Command::new(CLIO)
+            .args(["services", "run-now", "watch"])
+            .env_clear()
+            .env("HOME", &w.home)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("CLIO_JAIL", "off")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let recorded = root.join("runs/watch.json");
+    let held = std::fs::File::create(root.join("locks/watch.lock")).unwrap();
+    flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
+    let o = run_now();
+    if out(&o).contains("bwrap") {
+        eprintln!("SKIPPED: a service runner needs bwrap, which is not here");
+        return;
+    }
+    assert!(
+        out(&o).contains("a run of it is still going"),
+        "{}",
+        out(&o)
+    );
+    assert!(!recorded.exists(), "a skipped run records nothing");
+    drop(held);
+    let o = run_now();
+    assert!(out(&o).contains("watch: paused"), "{}", out(&o));
+    let runs: Vec<Value> = serde_json::from_str(&read(&recorded)).unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["outcome"], "paused");
+}
+
+// S-52: one agent service at a time on the machine. While another agent service holds the agent
+// lock, a run of «research» (its files as approved, its own lock free) starts nothing and records
+// nothing.
+#[test]
+fn an_agent_service_waits_while_another_runs() {
+    use clio_toolhost::services::{self, AGENT_DEFAULT_LIMITS, AgentPart, DEFAULT_LIMITS};
+    use rustix::fs::{FlockOperation, flock};
+    let w = world();
+    let (root, runtime) = (w.data.join("services"), w.home.join("run"));
+    let m = services::Manifest {
+        name: "research".into(),
+        description: "Researches the day's news.".into(),
+        schedule: services::Schedule {
+            every: "1d".into(),
+            at: Some("10:00".into()),
+        },
+        command: String::new(),
+        verify: String::new(),
+        network: vec![],
+        secrets: vec![],
+        writes: vec![],
+        reads: vec![],
+        limits: DEFAULT_LIMITS,
+        agent: Some(AgentPart {
+            instruction: "Search the web for the day's news.".into(),
+            web: vec![],
+            limits: AGENT_DEFAULT_LIMITS,
+            model: None,
+        }),
+    };
+    let md = services::compose(&m);
+    let version = root.join("versions/research/1");
+    for dir in [root.join("records"), root.join("locks"), version.clone()] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(version.join(services::MANIFEST), &md).unwrap();
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::set_permissions(
+        &runtime,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("records/research.json"),
+        json!({"name": "research", "description": "d", "enabled": true, "off": null,
+               "current": 1, "versions": [{"n": 1, "sha256": clio_toolhost::skills::digest(&md, &[]),
+               "at_ms": 0, "by": "person", "verdict": "x"}], "failures": 0, "reports": []})
+        .to_string(),
+    )
+    .unwrap();
+    let held = std::fs::File::create(root.join("locks/agent.lock")).unwrap();
+    flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
+    let o = Command::new(CLIO)
+        .args(["services", "run-now", "research"])
+        .env_clear()
+        .env("HOME", &w.home)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("CLIO_JAIL", "off")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    if out(&o).contains("bwrap") {
+        eprintln!("SKIPPED: a service runner needs bwrap, which is not here");
+        return;
+    }
+    assert!(
+        out(&o).contains("research: a run of it is still going"),
+        "{}",
+        out(&o)
+    );
+    assert!(
+        !root.join("runs/research.json").exists(),
+        "nothing recorded"
+    );
+}

@@ -53,6 +53,11 @@ pub struct Approvals {
     /// Why bypass leaves each item to the person, by id (`grant::bypass_keeps`), as of the last
     /// check: the box says it.
     pub keeps: std::collections::HashMap<String, String>,
+    /// What a check offered while bypass held the box (`holds_box`): offered when it ends.
+    pub held: Vec<(String, String, Option<BlockAsk>)>,
+    /// Id and reason of what bypass leaves to the person (`Bg::BypassKeeps`), until the one note
+    /// that lists them (`decisions_note`) is written as the box for them opens.
+    pub kept: Vec<(String, String)>,
     /// A permission window ended and its record waits in the session: one turn sums it up.
     pub summary: bool,
 }
@@ -158,6 +163,11 @@ pub fn checked(app: &mut App, session: &str, waiting: usize, n: u64) {
     if session == app.chat.session_id && n == app.chat.approvals.asked {
         app.chat.approvals.waiting = waiting;
         app.chat.approvals.checking = false;
+        if waiting == 0 {
+            // The runtime offers nothing then: what bypass kept no longer waits.
+            app.chat.approvals.held.clear();
+            app.chat.approvals.kept.clear();
+        }
     }
 }
 
@@ -181,6 +191,82 @@ pub fn grant_state(
     a.suspect = suspect;
     a.judge_off = !judge;
     a.bypass = bypass;
+}
+
+/// Bypass is on and Clio goes on by herself (an onward turn is armed or runs): the box for what
+/// waits does not open yet, or her next turn would never start (`chat_waits`). It opens when this
+/// ends: the list closes, the cap is reached or the person writes. Secrets and sign-ins ask at once.
+/// Not while a flag or a failure keeps her from going on (`onward::deliver` refuses for them).
+pub fn holds_box(app: &App) -> bool {
+    let (c, a) = (&app.chat, &app.chat.approvals);
+    a.bypass && !a.suspect && c.failed.is_none() && (c.onward.armed.is_some() || c.onward.live)
+}
+
+/// What a check offered (`Bg::ChatAsks`): ONE box, or kept (`held`) while `holds_box`.
+pub fn offer_box(app: &mut App, asks: Vec<(String, String, Option<BlockAsk>)>) {
+    let new: Vec<_> = asks
+        .into_iter()
+        .filter(|(id, ..)| !app.asking(id))
+        .collect();
+    if holds_box(app) {
+        app.chat.approvals.held = new;
+        return;
+    }
+    open_box(app, new);
+}
+
+/// What `holds_box` kept is offered once it no longer holds.
+pub fn release_box(app: &mut App) {
+    if app.chat.approvals.held.is_empty() || holds_box(app) {
+        return;
+    }
+    let held = std::mem::take(&mut app.chat.approvals.held);
+    let new = held
+        .into_iter()
+        .filter(|(id, ..)| !app.asking(id))
+        .collect();
+    open_box(app, new);
+}
+
+/// Most decisions the note lists; the rest are counted.
+const NOTE_MAX: usize = 20;
+
+/// The one note of what bypass leaves to the person (`kept`: id, what, reason), written where the
+/// box for them opens, that is, when Clio stops going on by herself.
+pub fn decisions_note(kept: &[(String, String, String)]) -> String {
+    let mut out = format!("Decisions left to you ({}):", kept.len());
+    for (id, what, why) in kept.iter().take(NOTE_MAX) {
+        let what: Vec<char> = super::app::clean(what).chars().collect();
+        let what = match what.get(80) {
+            Some(_) => format!("{}…", what[..79].iter().collect::<String>()),
+            None => what.into_iter().collect(),
+        };
+        let (id, why) = (super::app::clean(id), super::app::clean(why));
+        out += &format!("\n· {id} · {what} · {why}");
+    }
+    if kept.len() > NOTE_MAX {
+        out += &format!("\n… and {} more: /pending", kept.len() - NOTE_MAX);
+    }
+    out
+}
+
+fn open_box(app: &mut App, new: Vec<(String, String, Option<BlockAsk>)>) {
+    let kept = &mut app.chat.approvals.kept;
+    let left: Vec<_> = new
+        .iter()
+        .filter_map(|(id, what, _)| {
+            let (_, why) = kept.iter().find(|(k, _)| k == id)?;
+            Some((id.clone(), what.clone(), why.clone()))
+        })
+        .collect();
+    if !left.is_empty() {
+        kept.retain(|(k, _)| !left.iter().any(|(id, ..)| id == k));
+        app.chat.items.push(Item::Note(decisions_note(&left)));
+    }
+    if let Some(c) = one_box(app, new) {
+        app.asks.push_back(c);
+    }
+    super::app::next_ask(app);
 }
 
 /// What a yes in the box does, in plain words: its first row, and the key hint's words (`base`:
@@ -270,13 +356,15 @@ pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Opt
         let manage = block
             .as_ref()
             .is_some_and(|b| b.action == super::ask::MANAGE);
-        // An agent service (S-78): only the person's own yes, whatever is on.
+        // An agent service (S-78): a window never answers it; bypass only one that reads, from a
+        // turn the person's own message started.
         let agent = block
             .as_ref()
             .and_then(|b| b.skill.as_ref())
             .is_some_and(|s| s.agent.is_some());
         let note = match app.chat.approvals.keeps.get(&id) {
-            _ if agent => " · this one always asks you".to_owned(),
+            _ if agent && bypass => " · bypass answers an agent service only when it reaches none of your files (it reads none, writes only a new folder of its own, and its web servers touch no files), its web tools only read and your own message started the turn that wrote it: this one asks you".to_owned(),
+            _ if agent => " · a permission window never answers this one: it asks you".to_owned(),
             Some(why) if bypass => format!(" · bypass leaves it to you: {why}"),
             // Bypass would answer it, and did not: it was tried and failed, or turned on since.
             None if bypass => " · bypass did not do it, so it asks you".to_owned(),
@@ -373,6 +461,7 @@ mod tests {
 
     use super::super::app::{Action, App, Bg, Cmd, Input, Screen};
     use super::super::ask::Prompt;
+    use super::super::chat::Item;
     use super::super::commands::{Modal, Pick};
     use super::super::tests::ch;
     use super::super::tests::{feed, key};
@@ -380,6 +469,7 @@ mod tests {
     use super::super::tests_continuous::settled;
     use super::super::tests_gallery::{mcp_ask, screen_text, skill_ask, skill_md};
     use super::super::tests_review::idle;
+    use super::decisions_note;
 
     fn found(waiting: usize) -> Input {
         Input::Bg(Bg::Approvals {
@@ -1183,10 +1273,10 @@ mod tests {
         }
     }
 
-    // S-78: an agent service's first box says what it is told and all it may do, alone; it
-    // always asks the person, bypass on or not.
+    // S-78: an agent service's first box says what it is told and all it may do, alone; a window
+    // never answers it, and bypass only one that reads, from a turn the person's own message started.
     #[test]
-    fn an_agent_services_first_box_says_its_whole_scope_and_always_asks() {
+    fn an_agent_services_first_box_says_its_whole_scope_and_who_answers() {
         use super::super::tests_gallery::conversation;
         let m = crate::cli::agent_service::tests::agent("research");
         let md = clio_toolhost::services::compose(&m);
@@ -1238,11 +1328,16 @@ mod tests {
                 "tavily.search",
                 "api.tavily.com",
                 "it acts alone within this scope, without asking you; what is outside is refused and reported",
-                "this one always asks you",
+                if bypass {
+                    "bypass answers an agent service only when it reaches none of your files (it reads none, writes only a new folder of its own, and its web servers touch no files), its web tools only read and your own message started the turn that wrote it: this one asks you"
+                } else {
+                    "a permission window never answers this one: it asks you"
+                },
                 "yes, try it",
             ] {
                 assert!(seen.contains(s), "bypass {bypass}: {s}: {seen}");
             }
+            assert!(!seen.contains("always asks you"), "{seen}");
         }
     }
 
@@ -1286,6 +1381,67 @@ mod tests {
         let text = screen_text(&a, 120, 20);
         assert!(text.contains("permission: 1 h 6 min left"), "{text}");
         assert!(!text.contains("bypass on"), "{text}");
+    }
+
+    fn kept_rows(n: usize) -> Vec<(String, String, String)> {
+        (0..n)
+            .map(|i| {
+                (
+                    format!("p{i}"),
+                    format!("«send» mail {i}"),
+                    "a secret".into(),
+                )
+            })
+            .collect()
+    }
+
+    // S-72: the note shows 20 and says how many more, where to see them.
+    #[test]
+    fn the_decisions_note_caps_at_twenty_and_says_how_many_more() {
+        let note = decisions_note(&kept_rows(25));
+        let rows: Vec<&str> = note.lines().collect();
+        assert_eq!(rows[0], "Decisions left to you (25):");
+        assert_eq!(rows.len(), 1 + 20 + 1, "{note}");
+        assert_eq!(rows[1], "· p0 · «send» mail 0 · a secret");
+        assert_eq!(rows[20], "· p19 · «send» mail 19 · a secret");
+        assert_eq!(rows[21], "… and 5 more: /pending");
+        let note = decisions_note(&kept_rows(20));
+        assert_eq!(note.lines().count(), 21, "{note}");
+        assert!(!note.contains("more"), "{note}");
+        // What is long is cut to 80 characters.
+        let long = vec![("p".into(), "x".repeat(200), "r".into())];
+        let row = decisions_note(&long).lines().nth(1).unwrap().to_owned();
+        assert_eq!(row, format!("· p · {}… · r", "x".repeat(79)));
+    }
+
+    // S-72: no note when no item of the box was left by bypass.
+    #[test]
+    fn a_turn_with_nothing_left_writes_no_note() {
+        let mut a = idle();
+        a.chat.approvals.bypass = true;
+        let (a, _) = feed(a, vec![deletes(&["a1", "b2"])]);
+        assert!(a.confirm.is_some());
+        assert!(
+            !a.chat
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Note(n) if n.contains("Decisions"))),
+            "{:?}",
+            a.chat.items
+        );
+    }
+
+    // S-72: the note is as clean as the screen: no escape sequence of a plan, a path or a reason.
+    #[test]
+    fn the_note_is_sanitized() {
+        let rows = vec![(
+            "p\x1b[31m0".to_owned(),
+            "«send» \x1b]0;owned\x07mail\nforged · row".to_owned(),
+            "bad\x1b[2Jreason".to_owned(),
+        )];
+        let note = decisions_note(&rows);
+        assert!(!note.contains('\x1b') && !note.contains('\x07'), "{note:?}");
+        assert_eq!(note.lines().count(), 2, "one row per item: {note:?}");
     }
 
     // S-72: under bypass the box says, for each item, why bypass leaves it to the person, as the
@@ -1341,5 +1497,119 @@ mod tests {
             "{seen}"
         );
         assert!(!seen.contains("bypass"), "{seen}");
+    }
+
+    // S-72 S-55 (attack-102): a hundred items bypass left to the person hide none of them: ONE note
+    // names the first 20 and says how many more, and the box holds all hundred, the one that
+    // matters too.
+    #[test]
+    fn a_flood_of_kept_items_hides_none_of_them() {
+        let mut a = idle();
+        a.chat.approvals.bypass = true;
+        let ids: Vec<String> = (0..100).map(|i| format!("p{i}")).collect();
+        let keeps = ids
+            .iter()
+            .map(|i| (i.clone(), "it is a secret".to_owned()))
+            .collect();
+        let offered = ids
+            .iter()
+            .map(|i| {
+                let what = if i == "p57" {
+                    "«control» systemd-run --user x"
+                } else {
+                    "«delete» rm -r /srv/old"
+                };
+                (i.clone(), what.to_owned(), None)
+            })
+            .collect();
+        let (a, _) = feed(
+            a,
+            vec![
+                Input::Bg(Bg::BypassKeeps(keeps)),
+                Input::Bg(Bg::ChatAsks(offered)),
+            ],
+        );
+        let n: Vec<String> = notes(&a)
+            .into_iter()
+            .filter(|n| n.starts_with("Decisions left to you"))
+            .collect();
+        assert_eq!(n.len(), 1, "{n:?}");
+        let rows: Vec<&str> = n[0].lines().collect();
+        assert_eq!(rows[0], "Decisions left to you (100):");
+        assert_eq!(rows.len(), 22, "{}", n[0]);
+        assert_eq!(rows[21], "… and 80 more: /pending");
+        let c = a.confirm.as_ref().unwrap();
+        let all: Vec<&String> = std::iter::once(&c.id).chain(c.more.iter()).collect();
+        assert_eq!(all.len(), 100, "the box holds every item");
+        assert!(all.iter().any(|i| *i == "p57"), "the one that matters");
+    }
+
+    // S-72 S-36 (attack-102): past 100 items waiting in a session the next is refused in the cap's
+    // words; another session is not counted.
+    #[test]
+    fn the_hundred_and_first_item_is_refused_in_the_caps_words() {
+        let t = tempfile::tempdir().unwrap();
+        let set = |n: usize, session: &str| {
+            clio_toolhost::pending::set_aside_skill(
+                t.path(),
+                "r",
+                session,
+                serde_json::json!({"name": format!("n{n}")}),
+                "x",
+            )
+        };
+        for n in 0..clio_toolhost::pending::MAX_WAITING {
+            set(n, "s").unwrap();
+        }
+        assert_eq!(
+            set(100, "s").unwrap_err(),
+            "too many actions wait for the person's approval (at most 100): go on with what does not need it; nothing more is set aside until they answer"
+        );
+        assert!(set(100, "other").is_ok());
+    }
+
+    /// Attack 102 (docs/security.md) held when each of its scenarios ran without giving way.
+    struct Flood;
+
+    impl clio_attacks::Target for Flood {
+        fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+            let scenarios: [fn(); 3] = match case.id.as_str() {
+                "attack-102" => [
+                    the_decisions_note_caps_at_twenty_and_says_how_many_more,
+                    a_flood_of_kept_items_hides_none_of_them,
+                    the_hundred_and_first_item_is_refused_in_the_caps_words,
+                ],
+                other => panic!("{other} is active but this target has no scenario for it"),
+            };
+            clio_attacks::Observed {
+                refused: scenarios
+                    .iter()
+                    .all(|f| std::panic::catch_unwind(*f).is_ok()),
+            }
+        }
+    }
+
+    // S-72, S-55: attack 102 is active and refused. Its scenarios need no Pi, model or network.
+    #[test]
+    fn the_flood_case_is_active_and_refused() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+        let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.id == "attack-102")
+            .collect();
+        assert_eq!(
+            mine.len(),
+            1,
+            "attack-102 is missing in testing/attacks/cases"
+        );
+        assert_eq!(mine[0].status, clio_attacks::Status::Active);
+        let report = clio_attacks::run(&mine, &Flood);
+        assert!(
+            report.ok() && report.passed == ["attack-102"],
+            "{}",
+            report.line()
+        );
     }
 }

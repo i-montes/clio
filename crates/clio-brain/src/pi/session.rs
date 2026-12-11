@@ -89,8 +89,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@22";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@22.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@23";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@23.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -826,7 +826,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 31\n"));
-        assert!(HOST_PROMPT.starts_with("version: 22\n"));
+        assert!(HOST_PROMPT.starts_with("version: 23\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1548,6 +1548,42 @@ mod tests {
         assert!(!line.contains("A store opens, with no question"));
     }
 
+    // `clio-host@23` is `@22` with only its bypass line and its services line changed: bypass
+    // finishes the task alone, what it cannot answer is set aside (never lost, never handed back),
+    // the model ends with the decisions left to the person, and an agent service that only reads
+    // and reaches none of the person's files is tried and kept when its draft was written in a turn
+    // the person's own message started.
+    #[test]
+    fn the_host_prompt_23_only_changes_its_bypass_and_services_lines() {
+        let (was, new) = (file("clio-host@22.md"), file("clio-host@23.md"));
+        let (w, n): (Vec<&str>, Vec<&str>) = (was.lines().collect(), new.lines().collect());
+        assert_eq!((n[0], w[0]), ("version: 23", "version: 22"));
+        assert_eq!(n.len(), w.len());
+        let changed: Vec<usize> = (1..n.len()).filter(|&j| n[j] != w[j]).collect();
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        let (bypass, services) = (n[changed[0]], n[changed[1]]);
+        assert!(bypass.starts_with("- Four kinds of action need the person's approval"));
+        assert!(services.starts_with("- It is reviewed and then waits for the person's approval"));
+        for said in [
+            "Under bypass you finish the task alone. What bypass cannot answer is set aside, never lost: you are told so, you go on with everything else, and you never ask the person to do it. When you stop, end with \"Decisions left to you:\" and one line per item (its id, what it is, why it is theirs); the chat lists them too.",
+            "what it flags is not done",
+            "what it does not answer for is set aside",
+        ] {
+            assert!(bypass.contains(said), "{said}");
+        }
+        // What was true of @22 and is not any more.
+        for gone in [
+            "nothing waits for the person",
+            "what would wait is not done either",
+            "never tell the person to do a step themselves because of a permission",
+        ] {
+            assert!(!bypass.contains(gone), "{gone}");
+        }
+        assert!(services.contains(
+            "Under bypass an agent service whose web tools only read and that reaches none of the person's files (it reads none, writes only a new folder of its own, and its web servers touch no files) is tried and kept without a box when its draft was written in a turn the person's own message started; any other waits for them."
+        ));
+    }
+
     // `clio-agent@31` (a folder's copy) takes `@20`'s opening and its brevity, finishing, asking
     // and closed-way lines, keeps its own lines on tests, and its tool lines say what the guard
     // says; nothing else changed.
@@ -1674,7 +1710,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@22", "clio-agent@31")
+            ("clio-host@23", "clio-agent@31")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

@@ -19,9 +19,7 @@ use crate::{BlockEdit, DecisionOut, Judging, MemoryPort, Request, Response, Tool
 
 const DAY_MS: i64 = 24 * 3600 * 1000;
 /// How many items of one session may wait for the person at once.
-pub const MAX_WAITING: usize = 20;
-/// What the model is told past it.
-const TOO_MANY: &str = "too many actions wait for the person's approval: go on with what does not need it; nothing more is set aside until they answer";
+pub const MAX_WAITING: usize = 100;
 /// An item this long past its time (answered or not) is removed when the store is read.
 const KEEP_MS: i64 = 7 * DAY_MS;
 /// What is kept of an approved action's output.
@@ -208,13 +206,42 @@ pub fn service_of(p: &Pending) -> Option<SkillOf<'_>> {
     made_of(p, Class::Service)
 }
 
-/// An agent service waiting (S-78): a service item whose manifest is an agent's. Only the
-/// person's own yes answers it, never a window's or bypass's.
+/// An agent service waiting (S-78): a service item whose manifest is an agent's. The person's
+/// own yes answers it, never a window's; bypass's only for one that reads (`approve_made`).
 pub fn is_agent(p: &Pending) -> bool {
     service_of(p).is_some_and(|(_, _, md, _)| {
         serde_json::from_str::<crate::services::Manifest>(md)
             .is_ok_and(|m| crate::services::is_agent(&m))
     })
+}
+
+/// Agent service `p` reaches none of the person's files (S-78): no `reads`; its `writes` new at
+/// the first box and, at the keep box, made by its first yes and holding only what its trial wrote
+/// (`services::bypass_writes_ok`); every web tool only reads, on a server with no files
+/// (`mcp::web_reads_only`). Its servers and trials are looked up beside `state` (`<data>/host`,
+/// `<data>/mcp`, `<data>/services`): anywhere else none is found and it is no.
+fn agent_reaches_no_files(state: &Path, p: &Pending) -> bool {
+    let (Some(m), Some(data)) = (
+        service_of(p)
+            .and_then(|(_, _, md, _)| serde_json::from_str::<crate::services::Manifest>(md).ok()),
+        state.parent(),
+    ) else {
+        return false;
+    };
+    let trial = match trial_of(p) {
+        None => None,
+        Some(run) => match crate::services::trial_files(&data.join("services"), run) {
+            Some(t) => Some(t),
+            None => return false,
+        },
+    };
+    m.reads.is_empty()
+        && crate::services::bypass_writes_ok(
+            &m.writes,
+            trial.as_ref().map(|(f, made)| (&f[..], &made[..])),
+        )
+        && m.agent
+            .is_some_and(|a| crate::mcp::web_reads_only(&data.join("mcp"), &a.web))
 }
 
 /// An agent service's trial (`args["trial"]`): the trial's run id (the keep box), or
@@ -582,10 +609,16 @@ fn approve_made(
             "{id} is a skill from outside: only the person's own yes adds it, or bypass's once the judge read it clean"
         ));
     }
-    // An agent service acts alone on the person's files (S-78): only their own yes.
-    if granted.is_some() && is_agent(&p) {
+    // An agent service acts alone on the person's files (S-78): their own yes, or bypass's for
+    // one that reaches none of their files, from a draft written in a turn the person's own
+    // message started (`by_turn`, written by the brain). Checked here again, whatever the brain
+    // decided.
+    if granted.is_some()
+        && is_agent(&p)
+        && !(bypass && p.args["by_turn"] == "person" && agent_reaches_no_files(state, &p))
+    {
         return Err(format!(
-            "{id} is an agent service: only the person's own yes answers it, never a window or bypass"
+            "{id} is an agent service: a window never answers it, and bypass only one that reaches none of the person's files (no reads, writes only a new folder that holds only what its trial wrote, web tools that only read on servers with no files) and whose draft was written in a turn the person's own message started"
         ));
     }
     if hash_of(&p.tool, &p.args) != p.hash {
@@ -942,7 +975,10 @@ fn set_aside_or_found(state: &Path, mut p: Pending) -> Result<(Pending, bool), S
         return Ok((old.clone(), true));
     }
     if waiting.len() >= MAX_WAITING {
-        return Err(TOO_MANY.into());
+        // What the model is told past the cap.
+        return Err(format!(
+            "too many actions wait for the person's approval (at most {MAX_WAITING}): go on with what does not need it; nothing more is set aside until they answer"
+        ));
     }
     for n in 0u32.. {
         let seed = format!("{}|{}|{}|{n}", p.session, p.hash, p.created_ms);
@@ -997,6 +1033,15 @@ fn tail(s: &str) -> String {
         i += 1;
     }
     s[i..].to_owned()
+}
+
+/// What bypass does with an act it cannot answer (S-72): `Refuse` (the judge's flag: not done and
+/// not kept) or `Aside` (kept for the person, or for the judge's later reading); the words are
+/// what the model hears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    Refuse(&'static str),
+    Aside(&'static str),
 }
 
 impl ToolHost {
@@ -1099,11 +1144,12 @@ impl ToolHost {
             granted: None,
         };
         draft.what = self.clean(shown(&draft));
-        // Under bypass nothing waits for the person: the judge answers in their place, or the
-        // act is refused (S-72).
-        let judged = match self.bypass_stands_in(state, req, &draft) {
-            Ok(j) => j,
-            Err(why) => {
+        // Under bypass the judge answers in the person's place; an act it flags is refused, and
+        // one it could not read, or one of a conversation it flagged or did not read, is set
+        // aside: not answered now (S-72).
+        let (judged, held) = match self.bypass_stands_in(state, req, &draft) {
+            Ok(j) => (j, None),
+            Err(Held::Refuse(why)) => {
                 return self.refuse_in_review(
                     Some((state, run)),
                     req,
@@ -1112,6 +1158,7 @@ impl ToolHost {
                     why,
                 );
             }
+            Err(Held::Aside(text)) => (false, Some(text)),
         };
         let (content, rule) = match set_aside_or_found(state, draft) {
             Ok((p, found)) => {
@@ -1128,8 +1175,16 @@ impl ToolHost {
                 ) {
                     eprintln!("clio-toolhost: the action log lost a line: {e}");
                 }
-                match self.granted(state, req, &p, judged, cancel) {
+                // Set aside for the person, or for the judge's later reading: nothing runs now.
+                let ran = match held {
+                    Some(_) => Err(None),
+                    None => self.granted(state, req, &p, judged, cancel),
+                };
+                match ran {
                     Ok(done) => return done,
+                    Err(None) if held.is_some() => {
+                        (held.unwrap_or_default().to_owned(), "host/aside")
+                    }
                     // `set_aside` gave back the same call, already waiting.
                     Err(None) if found && req.tool == "mcp_call" => {
                         (already_text(&p), "host/aside")
@@ -1181,37 +1236,42 @@ impl ToolHost {
             && crate::grant::Kind::Bypass.current(state).is_some()
     }
 
+    /// Under bypass (`bypass_here`) the judge may be reading what `session` missed at the door: its
+    /// answer ends the mark, so what is decided next sees it.
+    pub(crate) fn bypass_waits(&self, state: &Path, session: &str) {
+        if self.bypass_here(state) {
+            self.wait_reader(session);
+        }
+    }
+
     /// Bypass is on here (`bypass_here`) and `session` is one the judge flagged or did not answer
-    /// for: what would wait is refused in these fixed words instead, never set aside (S-72).
-    pub(crate) fn bypass_refuses(&self, state: &Path, session: &str) -> Option<&'static str> {
+    /// for: what would wait is set aside in these fixed words, not answered now (S-72): a flagged
+    /// conversation's stays the person's; an unjudged one's is looked at again by the chat's check
+    /// once its mark ends.
+    fn bypass_holds(&self, state: &Path, session: &str) -> Option<&'static str> {
         if !self.bypass_here(state) {
             return None;
         }
-        // The judge may be reading what it missed at the door: its answer ends the mark.
-        self.wait_reader(session);
+        self.bypass_waits(state, session);
         if self.is_suspect(session) {
-            Some(crate::grant::REFUSED_SUSPECT)
+            Some(crate::grant::HELD_SUSPECT)
         } else if self.is_unjudged(session) {
-            Some(crate::grant::REFUSED_UNJUDGED)
+            Some(crate::grant::HELD_UNJUDGED)
         } else {
             None
         }
     }
 
-    /// Bypass is on here (`bypass_here`) and `draft` would wait (S-72): `Err` with the fixed words of its refusal when the
-    /// conversation is `suspect` or `unjudged`, or when it is an act the judge answers for in the
-    /// person's place (`grant::bypass_judges`) and the judge did not read it clean (a flag takes
-    /// the flag path: the conversation becomes `suspect` and bypass turns off everywhere).
+    /// Bypass is on here (`bypass_here`) and `draft` would wait (S-72): `Err(Held::Aside)` with the
+    /// fixed words the model hears when the conversation is `suspect` or `unjudged`, or when it is
+    /// an act the judge answers for in the person's place (`grant::bypass_judges`) and the judge
+    /// did not answer; `Err(Held::Refuse)` when the judge flagged it (the flag path: the
+    /// conversation becomes `suspect` and bypass turns off everywhere).
     /// `Ok(true)`: the judge read it clean, and bypass answers it as the person's own yes;
     /// `Ok(false)`: bypass does not act here, or answers it with no judge asked.
-    fn bypass_stands_in(
-        &self,
-        state: &Path,
-        req: &Request,
-        draft: &Pending,
-    ) -> Result<bool, &'static str> {
-        if let Some(why) = self.bypass_refuses(state, &draft.session) {
-            return Err(why);
+    fn bypass_stands_in(&self, state: &Path, req: &Request, draft: &Pending) -> Result<bool, Held> {
+        if let Some(text) = self.bypass_holds(state, &draft.session) {
+            return Err(Held::Aside(text));
         }
         if !self.bypass_here(state) || !crate::grant::bypass_judges(draft) {
             return Ok(false);
@@ -1238,10 +1298,10 @@ impl ToolHost {
                 ) {
                     eprintln!("clio-toolhost: the action log lost a line: {e}");
                 }
-                Err(crate::grant::REFUSED_FLAGGED)
+                Err(Held::Refuse(crate::grant::REFUSED_FLAGGED))
             }
             crate::TextVerdict::NoJudge | crate::TextVerdict::NoAnswer => {
-                Err(crate::grant::REFUSED_SILENT)
+                Err(Held::Aside(crate::grant::HELD_SILENT))
             }
         }
     }
@@ -1262,7 +1322,7 @@ impl ToolHost {
         judged: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Response, Option<String>> {
-        // A window is open (bypass waited already, in `bypass_refuses`): the judge may be
+        // A window is open (bypass waited already, in `bypass_holds`): the judge may be
         // reading what it missed at the door, and its answer ends the mark that holds this.
         if crate::grant::current(state).is_some() && !self.bypass_here(state) {
             self.wait_reader(&req.session);
@@ -1781,24 +1841,26 @@ mod tests {
         super::tests_item_at(session, n, now)
     }
 
-    // A session has at most 20 items waiting: the 21st is refused with a text for the model,
-    // the same action again still gets its id, and another session is not counted.
+    // A session has at most 100 items waiting: the 101st is refused with a text for the model
+    // that says the number, the same action again still gets its id, and another session is not
+    // counted.
     #[test]
-    fn at_most_twenty_items_of_a_session_wait() {
+    fn a_hundred_items_wait_and_the_next_is_refused() {
         let t = tempfile::tempdir().unwrap();
         let now = now_ms();
-        let ids: Vec<String> = (0..MAX_WAITING)
+        let ids: Vec<String> = (0..100)
             .map(|n| set_aside(t.path(), item("s", n, now)).unwrap().id)
             .collect();
+        assert_eq!(MAX_WAITING, 100);
         assert_eq!(
-            set_aside(t.path(), item("s", 99, now)).unwrap_err(),
-            "too many actions wait for the person's approval: go on with what does not need it; nothing more is set aside until they answer"
+            set_aside(t.path(), item("s", 100, now)).unwrap_err(),
+            "too many actions wait for the person's approval (at most 100): go on with what does not need it; nothing more is set aside until they answer"
         );
         assert_eq!(set_aside(t.path(), item("s", 3, now)).unwrap().id, ids[3]);
-        assert!(set_aside(t.path(), item("other", 99, now)).is_ok());
+        assert!(set_aside(t.path(), item("other", 100, now)).is_ok());
         // One answered makes room.
         reject(t.path(), &ids[0]).unwrap();
-        assert!(set_aside(t.path(), item("s", 99, now)).is_ok());
+        assert!(set_aside(t.path(), item("s", 100, now)).is_ok());
     }
 
     // Items of the same millisecond are listed in the order they were set aside, whatever their
@@ -1832,7 +1894,7 @@ mod tests {
         for g in ["w1", "bypass-1"] {
             let e = approve_service(t.path(), &p.id, (now_ms(), Some(g)), |_| Ok("x".into()))
                 .unwrap_err();
-            assert!(e.contains("only the person's own yes"), "{e}");
+            assert!(e.contains("a window never answers it"), "{e}");
         }
         let done = approve_service(t.path(), &p.id, (now_ms(), None), |_| Ok("tried".into()));
         assert!(done.is_ok(), "{done:?}");

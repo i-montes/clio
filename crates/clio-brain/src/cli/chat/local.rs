@@ -616,6 +616,7 @@ impl SessionSource for LocalSource {
                 sign_ins: Mutex::default(),
                 said: Mutex::default(),
                 worded: Mutex::default(),
+                by_turn: Mutex::default(),
             }),
         };
         let refresh = s.refresh().ok();
@@ -797,8 +798,44 @@ pub(crate) fn may_go_on(
     waiting: usize,
     secrets: usize,
     sign_ins: bool,
+    bypass: bool,
 ) -> bool {
-    !round && !suspect && waiting == 0 && secrets == 0 && !sign_ins
+    // Under bypass, items waiting do not hold her (what it set aside or keeps is the person's,
+    // asked at the end of the run): onward turns are bounded by `MAX_ONWARD_BYPASS`.
+    !round && !suspect && secrets == 0 && !sign_ins && (waiting == 0 || bypass)
+}
+
+/// Most bytes of what came of approvals one turn sends the model: a yes to all of a full box
+/// (`MAX_WAITING` items, each with its output's tail) would send hundreds of KB.
+const SENT_MAX: usize = 32 * 1024;
+/// What ends a part cut to `SENT_MAX`.
+const CUT: &str = "… (cut for length)";
+
+/// `parts` joined, whole ones only while within `SENT_MAX` (the first always, cut to it with
+/// `CUT`), then how many more were left out: they are dropped, and the model must not guess them.
+fn within_sent(parts: Vec<String>) -> String {
+    let mut out = String::new();
+    for (i, p) in parts.iter().enumerate() {
+        if i > 0 && out.len() + 2 + p.len() > SENT_MAX {
+            return format!(
+                "{out}\n\n… and {} more outcomes left out for length: say that some were left out and do not guess them",
+                parts.len() - i
+            );
+        }
+        if i > 0 {
+            out += "\n\n";
+        }
+        out += p;
+        if out.len() > SENT_MAX {
+            let mut end = SENT_MAX;
+            while !out.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.truncate(end);
+            out += CUT;
+        }
+    }
+    out
 }
 
 /// `Session::go_on` from the conversation's own side: what of `session` waits for the person
@@ -821,7 +858,8 @@ fn go_on_now(
             .count();
         (w.len() - secrets, secrets, h.sign_in_waits())
     });
-    onward_fits(why, kept) && may_go_on(round, suspect, waiting, secrets, sign_ins)
+    let bypass = host.is_some_and(|h| pending::bypass_now(&h.dirs).is_some());
+    onward_fits(why, kept) && may_go_on(round, suspect, waiting, secrets, sign_ins, bypass)
 }
 
 /// Whether the stop kept from the last turn lets an onward turn for `why` run. A cap kept from
@@ -888,6 +926,9 @@ struct HostSide {
     said: Mutex<Said>,
     /// The items tried on the person's word: each once.
     worded: Mutex<HashSet<String>>,
+    /// Who started the turn that wrote each draft of this opening (S-78): `person` or `clio`,
+    /// recorded as that turn ends; read when the draft is processed, which may be later.
+    by_turn: Mutex<std::collections::HashMap<String, &'static str>>,
 }
 
 /// The person's own words of a conversation's last turn (`HostSide::said`).
@@ -956,6 +997,24 @@ impl HostSide {
         s.own = text.is_empty();
     }
 
+    /// The arguments of agent draft `d`'s first box: only the draft's own fields, and `by_turn`,
+    /// who started the turn that wrote it, as recorded when that turn ended (`turn_ended`):
+    /// `person` only when it had the person's words; a draft no turn of this opening recorded
+    /// (one left unfinished before) is `clio` (S-78). Never anything the model sent.
+    fn agent_args(&self, d: &clio_toolhost::skills::Draft) -> Value {
+        json!({
+            "name": d.name,
+            "description": d.description,
+            "skill_md": d.skill_md,
+            "files": d.files,
+            "sha256": d.sha256,
+            "draft": d.id,
+            "update": d.update,
+            "verdict": "trial",
+            "by_turn": locked(&self.by_turn).get(&d.id).copied().unwrap_or("clio"),
+        })
+    }
+
     /// The person typed `text` while the turn ran: their words of this turn too, also when it
     /// reaches here before the turn has begun.
     fn person_added(&self, text: &str) {
@@ -967,6 +1026,18 @@ impl HostSide {
 
     /// A turn ended: what is typed from now on is the next turn's.
     fn turn_ended(&self) {
+        // The drafts this turn wrote (stored since it began) are its: who started it is decided
+        // now, before another turn can begin (S-78).
+        let (words, began) = self.said();
+        let who = if words.is_empty() { "clio" } else { "person" };
+        let th = self.dirs.runs.join(&self.run).join("toolhost");
+        let mut by_turn = locked(&self.by_turn);
+        for d in clio_toolhost::skills::drafts(&th) {
+            if d.created_ms >= began {
+                by_turn.entry(d.id).or_insert(who);
+            }
+        }
+        drop(by_turn);
         let mut s = locked(&self.said);
         s.next += 1;
         s.ended = s.next;
@@ -1074,6 +1145,19 @@ impl HostSide {
                 "{id}: you set it aside yourself, so it waits for your yes"
             ));
         }
+        // An agent service: bypass's daily count is checked and its act recorded under one lock
+        // (S-78), held to the end; another Clio holding it leaves the box to the person.
+        let _counting = if clio_toolhost::pending::is_agent(&p) {
+            let root = crate::cli::services::root(&self.dirs);
+            let f = crate::cli::services::lock_file(&root, crate::cli::agent_service::BYPASS_LOCK)
+                .ok()
+                .filter(crate::cli::lock_soon);
+            Some(f.ok_or_else(|| {
+                format!("{id}: another Clio is answering an agent service, so it waits for you")
+            })?)
+        } else {
+            None
+        };
         // The judge off closes the window and bypass; what they may not answer, or what waited
         // from before a window opened, keeps its box.
         let Some(w) = pending::answering(&self.dirs, &p) else {
@@ -1090,11 +1174,15 @@ impl HostSide {
             );
         };
         let st = pending::state(&self.dirs);
+        // What bypass registers is recorded, and said in the chat, with how to undo it (S-78).
+        let recorded = crate::cli::agent_service::registered_line(&p)
+            .filter(|_| w.bypass)
+            .unwrap_or_else(|| pending::what(&p));
         // The class and the act: why it would have waited is no longer true of it.
-        let what = format!("«{}» {}", p.class, pending::what(&p));
+        let what = format!("«{}» {recorded}", p.class);
         // Recorded before anything runs; one that closed meanwhile leaves it waiting.
         let w = grant::Kind::of(&w)
-            .begin(&st, &p, &pending::what(&p))
+            .begin(&st, &p, &recorded)
             .ok_or_else(|| format!("{id}: it was turned off meanwhile, so it waits for you"))?;
         locked(&self.told).insert(id.to_owned());
         let r = answer(&w);
@@ -1669,7 +1757,8 @@ impl ChatSession {
 
     /// An agent service's draft (S-78), with no reviewer: set aside for the person's first yes,
     /// which tries it; when only its schedule, limits or model changed (`unchanged`), that yes
-    /// keeps it. Neither a window nor bypass answers it.
+    /// keeps it. A window never answers it; bypass only one that reads, from a draft of the
+    /// person's own turn (`agent_service::bypass_answers`).
     fn after_agent_draft(
         &self,
         h: &HostSide,
@@ -1677,16 +1766,7 @@ impl ChatSession {
         m: &clio_toolhost::services::Manifest,
     ) -> Result<super::SkillOutcome, String> {
         let (_, suspect) = marks(d, self.mark_file(), None);
-        let mut args = json!({
-            "name": d.name,
-            "description": d.description,
-            "skill_md": d.skill_md,
-            "files": d.files,
-            "sha256": d.sha256,
-            "draft": d.id,
-            "update": d.update,
-            "verdict": "trial",
-        });
+        let mut args = h.agent_args(d);
         if crate::cli::agent_service::unchanged(&crate::cli::services::root(&self.dirs), m) {
             args["trial"] = "unchanged".into();
         }
@@ -1807,6 +1887,7 @@ impl TestChat {
                 sign_ins: Mutex::default(),
                 said: Mutex::default(),
                 worded: Mutex::default(),
+                by_turn: Mutex::default(),
             },
             session: session.into(),
             marked: AtomicBool::new(false),
@@ -1824,6 +1905,14 @@ impl TestChat {
     /// A turn began now with the person's `text` (`run_prompt`).
     pub(crate) fn turn_began(&self, text: &str) {
         self.h.turn_began(text, crate::cli::now_ms());
+    }
+    /// The turn ended (`run_prompt`'s `TurnEnds`).
+    pub(crate) fn turn_ended(&self) {
+        self.h.turn_ended();
+    }
+    /// The arguments an agent draft's first box gets (`HostSide::agent_args`).
+    pub(crate) fn agent_args(&self, d: &clio_toolhost::skills::Draft) -> Value {
+        self.h.agent_args(d)
     }
     /// What the model hears with its next message, taken.
     pub(crate) fn told(&self) -> Vec<String> {
@@ -2030,13 +2119,14 @@ impl Session for ChatSession {
             // as its own toolhost would.
             jev::taint_session(&self.toolhost.socket, &self.pi.session_id, false);
         }
-        let data = summary
-            .iter()
-            .cloned()
-            .chain(approved)
-            .chain(notes)
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let data = within_sent(
+            summary
+                .iter()
+                .cloned()
+                .chain(approved)
+                .chain(notes)
+                .collect(),
+        );
         // An ended permission window's record goes with Clio's request to sum it up.
         if summary.is_some() {
             self.pre.reviewed(GRANT_ASK);
@@ -2985,12 +3075,24 @@ impl ChatSession {
 pub(crate) mod tests {
     use super::*;
 
+    // S-55: under bypass items waiting do not hold the next turn (what bypass set aside or keeps
+    // is asked at the end); a secret, a sign-in, a flag or a round still do.
+    #[test]
+    fn under_bypass_set_aside_items_do_not_hold_the_next_turn() {
+        assert!(may_go_on(false, false, 3, 0, false, true));
+        assert!(!may_go_on(false, false, 3, 0, false, false));
+        assert!(!may_go_on(false, false, 3, 1, false, true), "a secret");
+        assert!(!may_go_on(false, false, 3, 0, true, true), "a sign-in");
+        assert!(!may_go_on(false, true, 0, 0, false, true), "flagged");
+        assert!(!may_go_on(true, false, 0, 0, false, true), "a round");
+    }
+
     // S-05, S-55 (attack-83): the runtime starts an onward turn only when nothing of this
     // conversation waits for the person and it is a person's chat the judge did not flag: not a
     // round, not suspect, no item, no secret, no sign-in.
     #[test]
     fn may_go_on_only_when_nothing_waits() {
-        assert!(may_go_on(false, false, 0, 0, false));
+        assert!(may_go_on(false, false, 0, 0, false, false));
         for (round, suspect, waiting, secrets, sign_ins) in [
             (true, false, 0, 0, false),
             (false, true, 0, 0, false),
@@ -3000,7 +3102,7 @@ pub(crate) mod tests {
             (true, true, 3, 2, true),
         ] {
             assert!(
-                !may_go_on(round, suspect, waiting, secrets, sign_ins),
+                !may_go_on(round, suspect, waiting, secrets, sign_ins, false),
                 "{round} {suspect} {waiting} {secrets} {sign_ins}"
             );
         }
@@ -3076,6 +3178,40 @@ pub(crate) mod tests {
         *locked(&chat.kept) = Some(Stop::Repeats);
         assert!(chat.go_on(Why::Repeats));
         assert!(!chat.go_on(Why::Checklist));
+    }
+
+    // S-55, S-05 (attack-83): under bypass an item waiting does not hold the next turn, but a flag
+    // or text the judge has not answered for still does, and a secret too; the judge off closes
+    // bypass, so the item holds again.
+    #[test]
+    pub(crate) fn a_flagged_or_unjudged_conversation_never_goes_on_even_under_bypass() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, chat) = chat_waiting(t.path());
+        let st = pending::state(&d);
+        let now = crate::cli::now_ms();
+        let v = json!({"id": "item1", "class": "delete", "tool": "exec",
+            "args": {"command": "rm -r /srv/x.bak"}, "hash": "", "what": "", "run": "r1",
+            "session": "s1", "created_ms": now, "expires_ms": now + 3_600_000,
+            "state": "waiting"});
+        std::fs::write(st.join("pending/item1.json"), v.to_string()).unwrap();
+        assert!(!chat.go_on(Why::Checklist), "an item waits, no bypass");
+        grant::bypass_on(&st).unwrap();
+        assert!(chat.go_on(Why::Checklist), "bypass: the item does not hold");
+        chat.marked.store(true, Ordering::SeqCst);
+        assert!(!chat.go_on(Why::Checklist), "flagged");
+        chat.marked.store(false, Ordering::SeqCst);
+        let marks = d.runs.join("r1/toolhost");
+        std::fs::create_dir_all(&marks).unwrap();
+        let unjudged = format!("{{\"source\": \"{}\"}}", clio_toolhost::UNJUDGED);
+        std::fs::write(marks.join("tainted.json"), unjudged).unwrap();
+        assert!(!chat.go_on(Why::Checklist), "unjudged");
+        std::fs::remove_file(marks.join("tainted.json")).unwrap();
+        assert!(chat.go_on(Why::Checklist));
+        // The judge off closes bypass at the next look: the item holds again.
+        let mut cfg = crate::cli::home::Config::load(&d).unwrap();
+        cfg.jev.enabled = false;
+        std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(!chat.go_on(Why::Checklist), "the judge is off");
     }
 
     // S-47: a cap's stop kept holds every turn Clio would start by herself; the anti-loop's stop
@@ -3477,6 +3613,7 @@ pub(crate) mod tests {
             sign_ins: Mutex::default(),
             said: Mutex::default(),
             worded: Mutex::default(),
+            by_turn: Mutex::default(),
         }
     }
 
@@ -3930,7 +4067,10 @@ pub(crate) mod tests {
         assert!(grant_waiting(&s.h.dirs, &s).is_none());
         assert!(pending::tried(&s.h.dirs, &mcp));
         assert!(pending::answers_later(&s.h.dirs, &mcp, false).is_none());
-        assert!(pending::bypass_keeps(&s.h.dirs, &mcp, false).is_none());
+        assert_eq!(
+            pending::bypass_keeps(&s.h.dirs, &mcp, false),
+            Some(pending::TRIED_KEPT)
+        );
         assert!(s.waiting().iter().any(|p| p.id == "mcp1"));
         // One that runs is told the same way.
         let ok = Hosted {
@@ -3952,23 +4092,120 @@ pub(crate) mod tests {
             "session": "s1", "created_ms": now, "expires_ms": now + 3_600_000,
             "state": "waiting"});
         std::fs::write(st.join("pending/own1.json"), v.to_string()).unwrap();
+        // One bypass would answer and did not get to (the person set it aside themselves).
+        let mut v = v;
+        (v["id"], v["class"], v["run"]) = (json!("per1"), json!("delete"), json!("person"));
+        std::fs::write(st.join("pending/per1.json"), v.to_string()).unwrap();
         assert!(grant_waiting(&ok.h.dirs, &ok).is_none(), "never tried");
+        // One that came after the check tried what bypass answers.
+        waits(&ok.h, "new2", "delete", "s1", now);
         let (tx, rx) = std::sync::mpsc::channel();
         offer(&ok.h.dirs, &ok.waiting(), false, &tx);
         drop(tx);
         let got: Vec<Input> = rx.iter().collect();
-        let keeps: Vec<_> = got
+        let mut keeps: Vec<_> = got
             .iter()
             .filter_map(|i| match i {
                 Input::Bg(Bg::BypassKeeps(k)) => Some(k.clone()),
                 _ => None,
             })
+            .flatten()
             .collect();
+        keeps.sort();
+        // Every item of the box has its reason: the note's count is the box's.
+        let w = |id: &str, why: &str| (id.to_owned(), why.to_owned());
         assert_eq!(
             keeps,
-            [vec![("own1".to_owned(), grant::NOT_JUDGED_NOW.to_owned())]]
+            [
+                w("mcp1", pending::TRIED_KEPT),
+                w("new2", pending::NOT_DONE_KEPT),
+                w("own1", grant::NOT_JUDGED_NOW),
+                w("per1", pending::PERSON_KEPT),
+            ]
         );
         assert!(matches!(got.last(), Some(Input::Bg(Bg::ChatAsks(_)))));
+    }
+
+    // S-72 (attack-102): a yes to a hundred items sends the model at most 32 KB of what came of
+    // them, whole outcomes only, and says how many more there are and where.
+    #[test]
+    fn a_yes_to_a_hundred_items_sends_at_most_32_kb() {
+        let outcomes: Vec<String> = (0..100)
+            .map(|i| format!("approved p{i}: {}", "x".repeat(4000)))
+            .collect();
+        let sent = within_sent(outcomes.clone());
+        let (head, tail) = sent.rsplit_once("\n\n").unwrap();
+        assert!(head.len() <= SENT_MAX, "{}", head.len());
+        let shown = head.split("\n\n").count();
+        assert!(shown >= 7, "{shown}");
+        assert_eq!(
+            tail,
+            format!(
+                "… and {} more outcomes left out for length: say that some were left out and do not guess them",
+                100 - shown
+            )
+        );
+        assert!(outcomes[..shown].iter().all(|o| head.contains(o.as_str())));
+        // Within it, all of it as it was.
+        let few = outcomes[..3].to_vec();
+        assert_eq!(within_sent(few.clone()), few.join("\n\n"));
+        // A first part (a window's summary) past it is cut too, and says so.
+        let long = within_sent(vec!["é".repeat(SENT_MAX), "next".into()]);
+        assert!(long.len() <= SENT_MAX + 200, "{}", long.len());
+        assert!(long.contains(CUT), "{long}");
+        assert!(long.ends_with("… and 1 more outcomes left out for length: say that some were left out and do not guess them"));
+    }
+
+    /// The marks the tool host left for run `r1` (`toolhost/tainted.json`).
+    fn marked(d: &Dirs, marks: &[&str]) {
+        let f = d.runs.join("r1/toolhost/tainted.json");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, json!({ "sources": marks }).to_string()).unwrap();
+    }
+
+    // S-72: an item set aside while the judge had not read the conversation's text is done by
+    // the chat's check once, when the mark ends (a kind bypass answers without the judge): not
+    // while the mark is on, and not a second time; and never if the conversation was flagged
+    // meanwhile (`suspect`, `late`), where it waits for the person for good.
+    #[test]
+    fn an_item_held_while_unjudged_is_done_once_when_the_mark_ends_and_never_if_flagged() {
+        use crate::cli::tui::app::Bg;
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
+        let now = crate::cli::now_ms();
+        // The mark ends: done exactly once.
+        marked(&s.h.dirs, &["unjudged"]);
+        let del1 = waits(&s.h, "del1", "delete", "s1", now);
+        // Each layer on its own: the check's decision, then the whole check.
+        assert!(pending::answers_later(&s.h.dirs, &del1, false).is_none());
+        assert!(grant_waiting(&s.h.dirs, &s).is_none(), "not while it is on");
+        assert_eq!(s.waiting().len(), 1);
+        marked(&s.h.dirs, &[]);
+        assert!(pending::answers_later(&s.h.dirs, &del1, false).is_some());
+        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+            panic!("done by itself once the mark ended");
+        };
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("approved under bypass: "), "{notes:?}");
+        assert!(grant_waiting(&s.h.dirs, &s).is_none(), "once");
+        assert!(s.waiting().is_empty());
+        // Flagged late while it waited: the mark that ends is not the one that matters.
+        marked(&s.h.dirs, &["unjudged"]);
+        let del2 = waits(&s.h, "del2", "delete", "s1", now);
+        assert!(grant_waiting(&s.h.dirs, &s).is_none());
+        marked(&s.h.dirs, &["suspect", "late"]);
+        assert!(pending::answers_later(&s.h.dirs, &del2, false).is_none());
+        assert!(grant_waiting(&s.h.dirs, &s).is_none(), "never when flagged");
+        assert_eq!(s.waiting().len(), 1);
+        assert_eq!(
+            pending::bypass_keeps(&s.h.dirs, &s.waiting()[0], false),
+            Some(grant::SUSPECT_KEPT)
+        );
     }
 
     // An MCP call bypass approved that could not run is closed: the person is told it was not

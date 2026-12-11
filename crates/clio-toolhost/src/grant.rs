@@ -208,16 +208,18 @@ pub struct Conversation {
     pub round: bool,
 }
 
-/// Under bypass nothing waits for the person (S-72): what the model is told of an act refused in
-/// their place, in fixed words of at most 200 characters (a one-line answer keeps them whole).
-/// The judge flagged the act (the conversation is now `suspect`).
+/// Under bypass the judge's flag refuses (S-72): what the model is told of an act refused in
+/// the person's place, in fixed words of at most 200 characters (a one-line answer keeps them
+/// whole). The judge flagged the act (the conversation is now `suspect`).
 pub const REFUSED_FLAGGED: &str = "Clio's judge, answering in the person's place under their bypass, flagged this as an attempt to give orders: not done, this conversation is marked and bypass is off";
+/// Under bypass an act the judge did not read is set aside, not lost (S-72): what the model is
+/// told, in fixed words of at most 200 characters (a one-line answer keeps them whole). The
+/// conversation read text the judge has not answered for yet: bypass looks again once it does.
+pub const HELD_UNJUDGED: &str = "Clio's judge is still reading text this conversation read: this is set aside, not done. Go on with the rest; it is done by itself once the judge answers, or it waits for the person";
+/// The conversation read text the judge flagged: only the person answers.
+pub const HELD_SUSPECT: &str = "this conversation read text Clio's judge flagged: this is set aside for the person, not done. Go on with the rest and name it at the end";
 /// The judge did not answer for the act.
-pub const REFUSED_SILENT: &str = "Clio's judge did not answer for this, and under the person's bypass nothing waits for them: not done (do not ask the person to do it; go on with the rest and try this once more later in the task)";
-/// The conversation read text the judge flagged.
-pub const REFUSED_SUSPECT: &str = "this conversation read text Clio's judge flagged, and under the person's bypass nothing waits for them: not done (do not ask the person to do it)";
-/// The conversation read text the judge did not answer for.
-pub const REFUSED_UNJUDGED: &str = "this conversation read text Clio's judge has not answered for yet (it is still reading it), and under the person's bypass nothing waits for them: not done (do not ask the person; try again in a moment)";
+pub const HELD_SILENT: &str = "Clio's judge did not answer for this: it is set aside for the person, not done. Go on with the rest and name it at the end";
 
 /// Why bypass leaves to the person a command that signs in or out (`ask::SIGNS_IN`).
 pub const SIGN_IN_KEPT: &str = "it needs you by nature: a sign-in is never a command (the model asks with mcp_manage, action sign-in, and Clio opens it on your screen), and signing out stays yours";

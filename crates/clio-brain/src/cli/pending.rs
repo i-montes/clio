@@ -203,11 +203,13 @@ fn open_now(dirs: &Dirs, kind: grant::Kind) -> Option<grant::Window> {
 }
 
 /// What answers `p` by itself now (`grant::answering`: bypass, else the window), the judge on:
-/// found with the judge off, it closes and nothing does. Never an agent service (S-78): it acts
-/// alone on the person's files, so only their own yes answers it.
+/// found with the judge off, it closes and nothing does. An agent service acts alone on the
+/// person's files (S-78): never a window, and bypass only one that reads
+/// (`agent_service::bypass_answers`).
 pub fn answering(dirs: &Dirs, p: &Pending) -> Option<grant::Window> {
     if pending::is_agent(p) {
-        return None;
+        return super::agent_service::bypass_answers(dirs, p)
+            .and_then(|w| open_now(dirs, grant::Kind::of(&w)));
     }
     let w = grant::answering(&state(dirs), p)?;
     open_now(dirs, grant::Kind::of(&w))
@@ -245,18 +247,34 @@ pub fn tried(dirs: &Dirs, p: &Pending) -> bool {
     })
 }
 
-/// Why bypass, on now, leaves `p` to the person (`grant::bypass_keeps`); `None` when bypass is
+/// Why bypass leaves to the person what it tried and could not do (`tried`).
+pub const TRIED_KEPT: &str = "bypass tried it and it failed";
+/// Why bypass leaves to the person what they set aside themselves (their `/mcp add`).
+pub const PERSON_KEPT: &str = "you set it aside yourself";
+/// Why an item bypass would answer is in the box all the same: the check did not get to it (the
+/// person set it aside themselves, another Clio held the lock, it came meanwhile).
+pub const NOT_DONE_KEPT: &str = "bypass did not do it this time";
+
+/// Why bypass, on now, leaves `p` to the person (`grant::bypass_keeps`, an agent service it may
+/// not answer, what it tried and failed, or what they set aside themselves); `None` when bypass is
 /// off or answers it.
 pub fn bypass_keeps(dirs: &Dirs, p: &Pending, suspect: bool) -> Option<&'static str> {
     bypass_now(dirs)?;
     grant::bypass_keeps(p, conversation(dirs, p, suspect))
+        .or_else(|| {
+            (pending::is_agent(p) && super::agent_service::bypass_answers(dirs, p).is_none())
+                .then_some(super::agent_service::AGENT_KEPT)
+        })
+        .or_else(|| tried(dirs, p).then_some(TRIED_KEPT))
+        // `HostSide::grant` never answers it for them.
+        .or_else(|| (p.run == super::mcp_servers::PERSON).then_some(PERSON_KEPT))
 }
 
 /// What the `/bypass on` box says, word for word (the design's).
 pub const BYPASS_BOX: &str = "With bypass on Clio asks you nothing, with no end, until `/bypass off`: her judge alone decides in your place. That includes changes to Clio's own setup (her folders, her `clio` commands, keys), programs that run outside the jail (systemd-run, D-Bus, cron, at, tmux, screen, a unit or shell start-up file), commands that open your credential stores (~/.ssh, ~/.aws, your browsers' profiles…), skills from outside. What the judge flags or does not answer for is not done, and its first flag turns bypass off.";
 
 /// What still asks under bypass, for the box and `/bypass`.
-pub const BYPASS_KEEPS: &str = "What still asks you: a secret only you can type, Clio's own questions, a change to your blocks from a conversation that read outside text, and an MCP server that is not in Clio's catalog. A round's items still wait for you; in a conversation the judge flagged or did not answer for, nothing is done by itself and nothing waits.";
+pub const BYPASS_KEEPS: &str = "What still asks you: a secret only you can type, Clio's own questions, a change to your blocks from a conversation that read outside text, and an MCP server that is not in Clio's catalog. A round's items still wait for you. What the judge flags is refused and turns bypass off; what it did not read or answer for waits for you, and is done later by itself only if the judge's mark ends and bypass answers that kind of act.";
 
 /// Why bypass is not turned on from a chat: the judge off, or a conversation whose flag came
 /// late (Clio had read the text: only `/new` ends that).
@@ -847,8 +865,9 @@ pub fn approve_as(dirs: &Dirs, id: &str, granted: Option<&str>) -> Res<Pending> 
         pending::approve_skill(&state(dirs), id, at, |p| register_skill(dirs, p))?
     } else if pending::is_agent(&p) && pending::trial_of(&p).is_none() {
         // An agent service's first yes tries it (S-78): nothing is registered until the keep box.
+        let bypass = granted.is_some_and(|g| g.starts_with(grant::BYPASS_ID));
         pending::approve_service(&state(dirs), id, at, |p| {
-            super::agent_service::start_trial(dirs, p)
+            super::agent_service::start_trial(dirs, p, bypass)
         })?
     } else if pending::service_of(&p).is_some() {
         // Only here, by the person's own `clio` (S-69): never from the jail, never by a review.
@@ -2396,8 +2415,9 @@ mod tests {
         assert_eq!(callers, ["cli/pending.rs", "cli/tui/mod.rs"], "{yes:?}");
     }
 
-    // S-78: an agent service is the person's alone: neither a window nor bypass answers its
-    // first box or its keep box, where bypass answers a service with a command.
+    // S-78: an agent service asked in no turn of the person's own (no `by_turn`) is the person's
+    // alone: neither a window nor bypass answers its first box or its keep box, where bypass
+    // answers a service with a command.
     #[test]
     fn an_agent_item_is_never_answered_by_a_window_or_bypass() {
         use crate::cli::agent_service::tests::{agent_in, agent_item};
