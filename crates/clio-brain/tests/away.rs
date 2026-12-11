@@ -651,6 +651,130 @@ fn a_wake_runs_once_in_its_own_conversation() {
     );
 }
 
+// S-84: `clio away run <run> news` acts on what the round found. Without bypass it takes nothing
+// and runs nothing. Under bypass it gives the conversation ONE turn of Clio's own: her fixed
+// request, the round's findings as data after it, read by the judge once; the findings are taken
+// (a second run finds nothing to act on) and Clio's own lines of a round stay for the chat.
+#[test]
+fn the_rounds_news_run_once_in_the_conversation() {
+    if need("round_news", true).is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    for d in ["home", "run", "proj"] {
+        std::fs::create_dir(r.join(d)).unwrap();
+    }
+    std::fs::set_permissions(
+        r.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let home = r.join("home");
+    let model = json!([
+        {"text": "primera respuesta"},
+        {"text": "Propuse el evento del viernes.\nEspera tu sí."},
+        {"hang": true}
+    ]);
+    let provider = FakeProvider::start_with(r, &model.to_string(), Some(&decoy()), &["--log-body"]);
+    script(&r.join("notify-send"), "#!/bin/sh\nexit 0\n");
+    let clio = |args: &[&str]| {
+        let o = clio_in(r, args).output().unwrap();
+        assert!(o.status.success(), "clio {args:?}: {}", printed(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    clio(&["init"]);
+    let cfg_path = home.join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["model"]["provider"] = json!("opencode-go");
+    cfg["model"]["model"] = json!("fm");
+    cfg["model"]["base_url"] = json!(provider.base_url);
+    cfg["mode"] = json!("host");
+    let (jev, judged) = judge_seen();
+    cfg["jev"] = json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": jev});
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let pi = home.join(".local/share/clio/pi");
+    std::fs::create_dir_all(&pi).unwrap();
+    let version = clio_brain::pi::install::pinned_version().unwrap();
+    std::os::unix::fs::symlink(repo().join("adapters/pi"), pi.join(version)).unwrap();
+    let _vault = vault(&home, &r.join("run"));
+    let data = home.join(".local/share/clio");
+
+    clio(&["run", "--harness", "pi", "--host", "empieza la tarea"]);
+    let v: Value = serde_json::from_str(&clio(&["pi", "sessions", "--json"])).unwrap();
+    let id = v["sessions"][0]["id"].as_str().unwrap().to_owned();
+    // What a round left: a finding, and a line of Clio's own.
+    let notices = data.join("round/notices.json");
+    std::fs::create_dir_all(data.join("round")).unwrap();
+    std::fs::write(
+        &notices,
+        json!([
+            {"at_ms": 1, "name": "meeting-friday", "text": "Reunión el viernes a las 10.", "seen": false},
+            {"at_ms": 1, "name": "", "text": "it was cut short: x", "seen": false}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let asks = || -> Vec<Value> {
+        provider
+            .requests()
+            .into_iter()
+            .filter(|q| {
+                q["last_user"]
+                    .as_str()
+                    .is_some_and(|u| u.contains(clio_brain::pi::preprompt::NEWS_ASK))
+            })
+            .collect()
+    };
+    let said = clio(&["away", "run", &id, "news"]);
+    assert!(said.contains("away: not run: bypass is off"), "{said}");
+    assert!(asks().is_empty());
+
+    clio_toolhost::grant::bypass_on(&data.join("host")).unwrap();
+    let said = clio(&["away", "run", &id, "news"]);
+    assert!(said.contains("away: done"), "{said}");
+    let again = clio(&["away", "run", &id, "news"]);
+    assert!(
+        again.contains("away: busy"),
+        "nothing left to act on: {again}"
+    );
+    assert_eq!(asks().len(), 1, "one turn, one request");
+    let last = asks()[0]["last_user"].as_str().unwrap().to_owned();
+    let ask = format!("Clio's request: {}", clio_brain::pi::preprompt::NEWS_ASK);
+    assert!(last.contains(&ask), "{last}");
+    assert_eq!(
+        last.matches("Reunión el viernes a las 10.").count(),
+        1,
+        "{last}"
+    );
+    assert!(
+        last.contains("the person may not have seen them yet")
+            && !last.contains("it was cut short"),
+        "{last}"
+    );
+    let reads = judged
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|b| b.contains("viernes a las 10."))
+        .count();
+    assert_eq!(reads, 1, "{:#?}", judged.lock().unwrap());
+    let left: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(&notices).unwrap()).unwrap();
+    assert_eq!(left[0]["seen"], json!(true), "{left:?}");
+    assert_eq!(
+        left[1]["seen"],
+        json!(false),
+        "Clio's own line waits for the chat: {left:?}"
+    );
+    assert!(
+        clio(&["away"]).contains(&format!("news · run {id} · done")),
+        "{}",
+        clio(&["away"])
+    );
+}
+
 // S-82: `clio services run-due` (the timer's each minute) looks at the wakes: a due wake of a
 // conversation nobody holds is started as `clio away run <run> wake <id>` in a scope of its own,
 // and the look does not claim it (the run does). `systemd-run` is a double that writes what it was

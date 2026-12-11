@@ -1010,3 +1010,95 @@ fn the_chat_does_not_fire_another_conversations_wake() {
         last_note(&a)
     );
 }
+
+fn news_due(n: usize) -> Input {
+    Input::Bg(Bg::NewsDue(n))
+}
+
+fn news_turns(cmds: &[Cmd]) -> usize {
+    cmds.iter().filter(|c| matches!(c, Cmd::ChatNews)).count()
+}
+
+/// The chat open on `sid`, idle, with the person's bypass on.
+fn idle_bypass() -> App {
+    let mut a = idle_chat();
+    a.chat.approvals.bypass = true;
+    a
+}
+
+// S-54, S-84: under bypass, what the round found starts a turn of Clio's own in the open chat once
+// it is idle (`Cmd::ChatNews`), once; the chat shows what the turn acts on, and the person's next
+// message ends the own turn first. Text in the composer, a turn running or a stop of the person's
+// holds it; one the runtime did not start leaves the chat idle.
+#[test]
+fn the_news_turn_is_an_own_turn() {
+    let (a, cmds) = feed(idle_bypass(), vec![news_due(2)]);
+    assert_eq!(news_turns(&cmds), 1, "{cmds:?}");
+    assert_eq!(turn_cmds(cmds), vec![], "the runtime sends the turn");
+    assert!(a.chat.running && a.chat.onward.own);
+    let finding = "the round at 10:00: «meeting-friday» A meeting on Friday at 10.";
+    let (a, cmds) = feed(
+        a,
+        vec![
+            Input::Bg(Bg::WakeFired {
+                notes: vec![crate::cli::away::NEWS_NOTE.into(), finding.into()],
+                started: true,
+            }),
+            settled(Some(1000)),
+            Input::Bg(Bg::Approvals {
+                session: "sid".into(),
+                waiting: 0,
+                n: 2,
+            }),
+        ],
+    );
+    assert!(super::onward::idle(&a), "idle again");
+    assert_eq!(news_turns(&cmds), 0, "once");
+    assert_eq!(last_note(&a), finding);
+    let mut inputs = typed("sigue");
+    inputs.push(key(KeyCode::Enter));
+    let (_, cmds) = feed(a, inputs);
+    assert_eq!(
+        turn_cmds(cmds),
+        vec![
+            Cmd::OwnTurn { on: false },
+            Cmd::ChatSend {
+                text: "sigue".into()
+            }
+        ]
+    );
+    // Held.
+    let (_, cmds) = feed(
+        idle_bypass(),
+        typed("h").into_iter().chain([news_due(1)]).collect(),
+    );
+    assert_eq!(news_turns(&cmds), 0, "the person types");
+    let mut running = turn_running();
+    running.chat.approvals.bypass = true;
+    let (_, cmds) = feed(running, vec![news_due(1)]);
+    assert_eq!(news_turns(&cmds), 0, "a turn runs");
+    let mut held = idle_bypass();
+    held.chat.onward.capped = true;
+    let (_, cmds) = feed(held, vec![news_due(1)]);
+    assert_eq!(news_turns(&cmds), 0, "a stop of the person's");
+    // Not started: idle again, and not asked again until the next look counts them.
+    let (a, _) = feed(idle_bypass(), vec![news_due(1)]);
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::WakeFired {
+            notes: vec![],
+            started: false,
+        })],
+    );
+    assert!(!a.chat.running);
+    assert_eq!(news_turns(&cmds), 0);
+}
+
+// S-55: without bypass the open chat starts no news turn: the findings wait for the chat's next
+// open, which shows them and gives them with the person's next message.
+#[test]
+fn without_bypass_the_open_chat_starts_no_news_turn() {
+    let (a, cmds) = feed(idle_chat(), vec![news_due(1)]);
+    assert_eq!(news_turns(&cmds), 0);
+    assert!(!a.chat.running && !a.chat.onward.own);
+}

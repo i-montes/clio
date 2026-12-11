@@ -151,6 +151,9 @@ pub enum Cmd {
         run: String,
         id: String,
     },
+    /// The open chat's news turn (S-84, `away::chat_news`): the rounds' findings shown, given to
+    /// the model as data in a turn of Clio's own, then a turn with no words of the person.
+    ChatNews,
     /// `/wakes [cancel <id>]`: the person's.
     Wakes(String),
     /// Away's notices an abandoned open took and never showed: kept for the next chat.
@@ -470,6 +473,9 @@ pub enum Bg {
     },
     /// The due wakes `Cmd::CheckWakes` found: those the chat may fire, and those dropped there.
     WakesDue(Vec<clio_toolhost::wakes::Wake>),
+    /// How many of the rounds' findings wait for a news turn (S-84), as `Cmd::CheckWakes` found:
+    /// none when the conversation may not go on by itself (`away::ready`).
+    NewsDue(usize),
     /// What the runtime said to `Cmd::ChatWake`: its turn goes (`started`) or not, and its notes;
     /// `started` too for what the end of its turn said (`WakeTurn::end`).
     WakeFired {
@@ -943,6 +949,7 @@ pub fn update(mut app: App, input: Input) -> (App, Vec<Cmd>) {
         cmds.extend(super::approvals::deliver(&mut app));
         cmds.extend(super::onward::deliver(&mut app));
         cmds.extend(super::onward::wake(&mut app));
+        cmds.extend(super::onward::news(&mut app));
         super::approvals::release_box(&mut app);
         cmds.extend(super::approvals::check(&mut app));
     }
@@ -1930,6 +1937,10 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         }
         Bg::WakesDue(wakes) => {
             super::onward::wakes_due(app, wakes);
+            vec![]
+        }
+        Bg::NewsDue(n) => {
+            app.chat.wakes.news = n;
             vec![]
         }
         Bg::WakeFired { notes, started } => {

@@ -444,6 +444,57 @@ fn notices_are_shown_once_and_an_empty_round_shows_nothing() {
     assert!(m.starts_with("Notices from Clio's rounds") && m.contains("«disk-root»"));
 }
 
+// S-84: a news turn takes only the rounds' findings (keyed), never Clio's own lines, which stay for
+// the chat; what it gives back is not seen again, and a chat that opens takes it then. Its data says
+// the person may not have seen them.
+#[test]
+fn news_are_the_rounds_findings_and_go_back_untaken() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    assert_eq!(peek_notices(&d), 0);
+    assert!(take_news(&d).is_empty());
+    let at = 1_800_000_000_000;
+    push(&root(&d), at, "", "it was cut short: x");
+    assert_eq!(peek_notices(&d), 0, "Clio's own line is no news");
+    push(
+        &root(&d),
+        at,
+        "meeting-friday",
+        "A meeting on Friday at 10.",
+    );
+    push(&root(&d), at, "invoice", "An invoice is due on the 20th.");
+    assert_eq!(peek_notices(&d), 2);
+    let hm = hhmm(at);
+    let news = take_news(&d);
+    assert_eq!(
+        news,
+        [
+            format!("the round at {hm}: «meeting-friday» A meeting on Friday at 10."),
+            format!("the round at {hm}: «invoice» An invoice is due on the 20th."),
+        ]
+    );
+    assert_eq!(peek_notices(&d), 0);
+    assert!(take_news(&d).is_empty(), "once");
+    put_back(&d, &news[..1]);
+    assert_eq!(peek_notices(&d), 1);
+    // The chat that opens shows what is left: Clio's own line and what was given back.
+    assert_eq!(
+        take_notices(&d),
+        [
+            format!("the round at {hm}: it was cut short: x"),
+            news[0].clone()
+        ]
+    );
+    let m = news_for_model(&news);
+    assert!(
+        m.starts_with("Notices from Clio's rounds")
+            && m.contains("the person may not have seen them yet")
+            && !m.contains("saw them")
+            && m.ends_with(&news.join("\n")),
+        "{m}"
+    );
+}
+
 // The round's caps are its own (`round.*`), with the task's anti-loop.
 #[test]
 fn a_rounds_caps_are_its_own() {

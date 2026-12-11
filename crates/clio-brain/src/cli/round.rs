@@ -423,6 +423,63 @@ pub fn take_notices(d: &Dirs) -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// A round's finding no one took yet: what a news turn acts on (S-84). Clio's own lines (a round
+/// that failed or could not run, actions that wait) are not: they go with the person's next message.
+fn is_news(n: &Notice) -> bool {
+    !n.seen && !n.name.is_empty()
+}
+
+/// How many of the rounds' findings no chat or news turn has taken yet.
+pub fn peek_notices(d: &Dirs) -> usize {
+    fs::read_to_string(root(d).join("notices.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<Notice>>(&t).ok())
+        .map_or(0, |all| all.iter().filter(|n| is_news(n)).count())
+}
+
+/// The rounds' findings, for a news turn, now marked seen; Clio's own lines stay for the chat.
+/// Under the notices' lock: of two takers, the second gets nothing.
+pub fn take_news(d: &Dirs) -> Vec<String> {
+    let root = root(d);
+    if !root.join("notices.json").is_file() {
+        return vec![];
+    }
+    services::with_notices(&root, |all| {
+        all.iter_mut()
+            .filter(|n| is_news(n))
+            .map(|n| {
+                n.seen = true;
+                line(n)
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Findings a news turn took (`take_news`) and did not act on: not seen again, for the next one or
+/// the chat.
+pub fn put_back(d: &Dirs, lines: &[String]) {
+    let r = services::with_notices(&root(d), |all| {
+        for n in all
+            .iter_mut()
+            .filter(|n| n.seen && !n.name.is_empty() && lines.contains(&line(n)))
+        {
+            n.seen = false;
+        }
+    });
+    if let Err(e) = r {
+        eprintln!("clio round: findings were not given back: {e}");
+    }
+}
+
+/// What a news turn's model is given (inside the data markers): the rounds' findings.
+pub fn news_for_model(lines: &[String]) -> String {
+    format!(
+        "Notices from Clio's rounds (what she found by herself while the person was away); the person may not have seen them yet:\n{}",
+        lines.join("\n")
+    )
+}
+
 /// What a person's chat tells once after the update that made the round read the connected apps.
 pub const TOLD_LINE: &str = "Clio now reads what your connected apps show, such as mail and calendar, on her round, to tell you what needs you. She never sends, writes or deletes without your yes. round.connectors false turns it off.";
 /// In `<data>/round/`: the update that made the round read the connected apps ran; says `free` when

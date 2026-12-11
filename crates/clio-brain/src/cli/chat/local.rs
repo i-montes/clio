@@ -38,8 +38,8 @@ use clio_brain::pi::install;
 use clio_brain::pi::launch::{Launch, PiProcess, Provider, SessionTarget, start, valid_id};
 use clio_brain::pi::level::{self, Assessor, run_assessed_with};
 use clio_brain::pi::preprompt::{
-    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt, RESUME_ASK,
-    WAKE_ASK,
+    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, NEWS_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt,
+    RESUME_ASK, WAKE_ASK,
 };
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
@@ -61,6 +61,17 @@ use crate::cli::usage;
 
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+/// The conversation `clio` would reopen, by its run id: in host mode, the newest host-mode one
+/// (`LocalSource::last`); in copy mode none (away needs host mode).
+pub fn last_run(d: &Dirs) -> Option<String> {
+    if Config::load(d).ok()?.mode != Mode::Host {
+        return None;
+    }
+    LocalSource::new(Arc::new(d.clone()))
+        .last_host()
+        .map(|s| s.id)
 }
 
 /// Can Pi run here at all: Node 22.19+ and the pinned install?
@@ -266,6 +277,14 @@ impl LocalSource {
             && s.cwd_path.as_ref().and_then(|c| c.canonicalize().ok()) == home
     }
 
+    /// The newest host-mode conversation: the one `clio` reopens in host mode, wherever it is run.
+    fn last_host(&self) -> Option<SessionInfo> {
+        list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir())
+            .sessions
+            .into_iter()
+            .find(|s| self.is_host(s))
+    }
+
     fn is_copy(&self, s: &SessionInfo) -> bool {
         if !valid_id(&s.id) {
             return false;
@@ -317,14 +336,14 @@ impl SessionSource for LocalSource {
                     .and_then(|m| Path::new(&m.workspace).canonicalize().ok())
                     == project
         };
-        list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir())
-            .sessions
-            .into_iter()
-            .find(|s| match mode {
-                Mode::Host => self.is_host(s),
-                Mode::Copy => self.is_copy(s) && of_project(s),
-            })
-            .map(|s| s.path.display().to_string())
+        match mode {
+            Mode::Host => self.last_host(),
+            Mode::Copy => list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir())
+                .sessions
+                .into_iter()
+                .find(|s| self.is_copy(s) && of_project(s)),
+        }
+        .map(|s| s.path.display().to_string())
     }
 
     fn open(&self, target: &Target) -> Result<Opened, String> {
@@ -2230,11 +2249,11 @@ impl Session for ChatSession {
             locked(&self.findings).take()
         };
         let findings = match queued {
-            // A round's own data (S-71) and a wake's note (S-82, whoever is at this chat): judged
-            // strictly, or the turn does not start.
+            // A round's own data (S-71), a wake's note (S-82, whoever is at this chat) and the
+            // round's findings of a news turn (S-84): judged strictly, or the turn does not start.
             // What `judged` let through already: read strictly once is enough.
             Some((f, _, ask, true)) => Some((f, ask)),
-            Some((f, _, ask, false)) if self.round || ask == WAKE_ASK => Some((
+            Some((f, _, ask, false)) if self.round || ask == WAKE_ASK || ask == NEWS_ASK => Some((
                 jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, &f)
                     .map_err(PiError::Io)?,
                 ask,
@@ -6145,6 +6164,58 @@ pub(crate) mod tests {
         assert_eq!(copy.last(&other), file("b.jsonl"));
         assert_eq!(copy.last(&home.join("nowhere")), None);
         assert_eq!(copy.last(&home), None);
+    }
+
+    // S-84: the round's news go to the conversation `clio` would reopen: in host mode the newest
+    // host-mode one (a newer copy-mode one is not it), by its run id; in copy mode none.
+    #[test]
+    fn last_run_is_the_conversation_clio_would_reopen() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        let (src, sessions) = local_source(&home);
+        let d = (*src.dirs).clone();
+        let mut cfg = Config::default_with(vec!["pi".into()]);
+        std::fs::create_dir_all(&d.config).unwrap();
+        std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(last_run(&d), None, "no conversation yet");
+        let run = |id: &str, host: bool, ws: &Path| {
+            let r = d.runs.join(id);
+            std::fs::create_dir_all(r.join("sandbox")).unwrap();
+            let meta = json!({"id": id, "workspace": ws, "instruction": "x", "created_ms": 0,
+                "host": host});
+            std::fs::write(r.join("meta.json"), meta.to_string()).unwrap();
+            r.join("sandbox")
+        };
+        run("20261101-aaaa", true, &home);
+        plant(&sessions, "a.jsonl", "20261101-aaaa", &home);
+        run("20261102-bbbb", true, &home);
+        plant(&sessions, "b.jsonl", "20261102-bbbb", &home);
+        let proj = home.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        plant(
+            &sessions,
+            "c.jsonl",
+            "20261103-cccc",
+            &run("20261103-cccc", false, &proj),
+        );
+        for (n, f) in ["a", "b", "c"].iter().enumerate() {
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 * (n as u64 + 1));
+            std::fs::File::options()
+                .write(true)
+                .open(sessions.join(format!("{f}.jsonl")))
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        let host = local_source(&home).0.with_mode(Some(Mode::Host));
+        assert_eq!(
+            host.last(&proj),
+            Some(sessions.join("b.jsonl").display().to_string())
+        );
+        assert_eq!(last_run(&d).as_deref(), Some("20261102-bbbb"));
+        cfg.mode = Mode::Copy;
+        std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(last_run(&d), None, "copy mode");
     }
 
     // A session file is Pi's to write: reopened, it must be as Clio left it when it closed. A run

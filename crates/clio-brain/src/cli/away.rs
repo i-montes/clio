@@ -17,6 +17,9 @@
 //!   the wake's claim (only the claimant settles or gives it back), `wake_gate` says whether to
 //!   drop it (gone, past its time, marked), wait (it cannot run now) or run it, and its note
 //!   goes as outside text, judged strictly, after Clio's own fixed words (`WAKE_ASK`).
+//! - **News** (S-84): under bypass, `clio away run <run> news` acts on the round's findings in the
+//!   conversation `clio` would reopen: taken after `ready`, given as outside text after `NEWS_ASK`,
+//!   and given back when no turn acted on them (a judge's no, at most `MAX_TRIES` times).
 //! - **Trace**: `<data>/away/log.json` (the last `KEPT` runs) and a notice in
 //!   `<data>/away/notices.json`, shown once when a chat opens.
 
@@ -30,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use clio_brain::control::Stop;
 use clio_brain::pi::launch::valid_id;
-use clio_brain::pi::preprompt::{RESUME_ASK, WAKE_ASK};
+use clio_brain::pi::preprompt::{NEWS_ASK, RESUME_ASK, WAKE_ASK};
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_toolhost::wakes::{self, Wake, WakeState};
 use serde::{Deserialize, Serialize};
@@ -901,7 +904,7 @@ fn read_log(d: &Dirs) -> Vec<AwayRun> {
 }
 
 /// What a person's chat tells once, the first time it opens after away became always on.
-pub const TOLD_LINE: &str = "Clio now goes on by herself in your conversation when you are not at the chat: with bypass and the judge on, she resumes a turn a restart cut and runs the wakes she set for herself. What sends something out or spends money always waits for you. clio away off turns it off.";
+pub const TOLD_LINE: &str = "Clio now goes on by herself in your conversation when you are not at the chat: with bypass and the judge on, she resumes a turn a restart cut, runs the wakes she set for herself and acts on what her round found. What sends something out or spends money always waits for you. clio away off turns it off.";
 /// In `<data>/away/`: `TOLD_LINE` was shown.
 const TOLD: &str = "told";
 
@@ -1218,11 +1221,137 @@ fn due_with(
     let mut out = resume_with(d, systemd_run, exe, ready);
     let resumed = out.iter().any(|l| l.starts_with(RESUMED));
     out.extend(wakes_with(d, systemd_run, exe, now_ms, resumed, ready));
+    // Each line so far is a run this pass started, or tried to: the news wait for the next one.
+    let started = !out.is_empty();
+    out.extend(news_due(d, systemd_run, exe, started, ready));
     out
 }
 
+/// In the tries (`TRIES`): the round's news, beside the wakes' ids (never one of them).
+const NEWS_TRY: &str = "round news";
+/// What the person is told when the round's news could not start a turn `MAX_TRIES` times.
+pub const NEWS_DROPPED: &str = "Clio could not act by herself on what her round found (it could not run after 3 tries): clio round lists it";
+/// Why a news run started by hand does not go: without bypass the news wait for the person.
+pub const NO_BYPASS: &str = "bypass is off: what the round found goes with your next message";
+/// What the chat says before the findings its news turn acts on.
+pub const NEWS_NOTE: &str = "Clio acts by herself on what her round found:";
+
+/// What `run-due` does about the rounds' findings (S-84): under bypass, a news run in the
+/// conversation `clio` would reopen (`last_run`), when nothing else started in this pass
+/// (`started`) and no run works, and that conversation is free, unmarked and `ready`. The look
+/// takes nothing (the run does). Without bypass the findings wait for the person's next message.
+fn news_due(
+    d: &Dirs,
+    systemd_run: Option<&Path>,
+    exe: &Path,
+    started: bool,
+    ready: &dyn Fn(&str) -> Result<(), String>,
+) -> Vec<String> {
+    let Some(systemd_run) = systemd_run else {
+        return vec![];
+    };
+    if started
+        || working(&root(d)).is_some()
+        || round::peek_notices(d) == 0
+        || super::pending::bypass_now(d).is_none()
+    {
+        return vec![];
+    }
+    let Some(run) = super::chat::local::last_run(d) else {
+        return vec![];
+    };
+    let m = super::pending::marks_of(d, &run);
+    if m.late || m.suspect || m.silent || ready(&run).is_err() {
+        return vec![];
+    }
+    // Looked at, not held: the run takes it itself.
+    let Ok(Some(lock)) = try_lock(&d.runs.join(&run).join("session.lock")) else {
+        return vec![];
+    };
+    drop(lock);
+    vec![match start(d, systemd_run, exe, &run, &AwayWhy::News) {
+        Ok(()) => format!("away: started the round's news in «{}»", title(d, &run)),
+        Err(e) => format!("away: the round's news did not start: {e}"),
+    }]
+}
+
+/// The tries of the round's news start over.
+fn tries_over(d: &Dirs) {
+    let _ = with_json::<BTreeMap<String, u8>, _>(&root(d), TRIES, |m| m.remove(NEWS_TRY));
+}
+
+/// One news run in conversation `run`: `ready` first (nothing is taken when it may not go), the
+/// rounds' findings taken, `go` (the run itself, given them as data, Clio's request and the chain
+/// of a turn of her own), and what came of it. What it took and did not act on goes back: at once
+/// when it found the conversation held or gone; for `MAX_TRIES` tries when it did not run, failed
+/// or the judge withheld it, then dropped with one notice (never a run every minute).
+fn news_with(
+    d: &Dirs,
+    run: &str,
+    ready: &dyn Fn(&str) -> Result<(), String>,
+    go: &dyn Fn(&str, &'static str, u8) -> Res<Outcome>,
+) -> Res<Outcome> {
+    if let Err(reason) = ready(run) {
+        return Ok(not_run(d, run, &AwayWhy::News, &reason));
+    }
+    let lines = round::take_news(d);
+    // Another took them first.
+    if lines.is_empty() {
+        return Ok(Outcome::Busy);
+    }
+    let o = go(&round::news_for_model(&lines), NEWS_ASK, 0);
+    match &o {
+        Ok(Outcome::Busy | Outcome::Gone) => round::put_back(d, &lines),
+        Ok(Outcome::NotRun(_) | Outcome::Withheld(_)) | Err(_) => {
+            if failed_try(d, NEWS_TRY) < MAX_TRIES {
+                round::put_back(d, &lines);
+            } else {
+                tries_over(d);
+                push(d, NEWS_DROPPED);
+            }
+        }
+        Ok(_) => tries_over(d),
+    }
+    o
+}
+
+/// `clio away run <run> news`.
+fn news_run(d: &Dirs, run_id: &str) -> Res<Outcome> {
+    news_with(
+        d,
+        run_id,
+        &|r| {
+            if super::pending::bypass_now(d).is_none() {
+                return Err(NO_BYPASS.into());
+            }
+            ready(d, r)
+        },
+        &|data, ask, chain| run(d, run_id, &AwayWhy::News, Some(data), ask, Some(chain)),
+    )
+}
+
+/// The open chat's news turn (S-84): the rounds' findings taken, the tool host told the turn is
+/// Clio's own (chain 0) and the findings queued as data with `NEWS_ASK`, read strictly by the judge
+/// when the turn starts. Whether the turn goes, and what the chat shows: the findings, so the person
+/// sees what it acts on. A tool host that does not take the turn gets them given back.
+pub fn chat_news(d: &Dirs, s: &dyn Session) -> (bool, Vec<String>) {
+    let lines = round::take_news(d);
+    if lines.is_empty() {
+        return (false, vec![]);
+    }
+    // Fail closed: what `away.keeps` names must wait in a turn the person did not ask for.
+    if !onward::own_turn(s, Some(0)) {
+        round::put_back(d, &lines);
+        return (false, vec![]);
+    }
+    s.queue_findings(&round::news_for_model(&lines), Some(false), NEWS_ASK);
+    let mut notes = vec![NEWS_NOTE.to_owned()];
+    notes.extend(lines);
+    (true, notes)
+}
+
 /// What `run-due` does about Clio going on by herself: the turns a restart cut, then the wakes
-/// that are due, never two runs in one pass.
+/// that are due, then the round's news, never two runs in one pass.
 pub fn due(d: &Dirs, systemd_run: Option<&Path>, exe: &Path, now_ms: i64) -> Vec<String> {
     due_with(d, systemd_run, exe, now_ms, &|run| ready(d, run))
 }
@@ -1594,24 +1723,20 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             Ok(())
         }
         Some("run") => {
-            let id = args.get(1).ok_or("usage: clio away run <run> resume")?;
+            let id = args
+                .get(1)
+                .ok_or("usage: clio away run <run> resume | wake <id> | news")?;
             let why = AwayWhy::parse(&args[2..])?;
             let o = match &why {
                 AwayWhy::Resume => run(d, id, &why, None, RESUME_ASK, None)?,
                 AwayWhy::Wake(w) => wake_run(d, id, w)?,
-                // The round's news carries its own data and request (its own command).
-                AwayWhy::News => {
-                    return Err(format!(
-                        "clio away run: {} is started by Clio herself, with what it carries",
-                        why.label()
-                    ));
-                }
+                AwayWhy::News => news_run(d, id)?,
             };
             println!("away: {}", o.said());
             Ok(())
         }
         Some(other) => Err(format!(
-            "clio away: unknown {other:?} (stop, off, on, run <run> resume)"
+            "clio away: unknown {other:?} (stop, off, on, run <run> resume | wake <id> | news)"
         )),
     }
 }

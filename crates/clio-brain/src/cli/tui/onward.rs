@@ -271,6 +271,8 @@ pub struct Wakes {
     pub told: std::collections::HashSet<String>,
     /// The name of the wake the runtime is firing (`Cmd::ChatWake`), until it answers.
     pub firing: Option<String>,
+    /// The rounds' findings the last look counted (S-84), for a news turn.
+    pub news: usize,
 }
 
 /// The chat is idle and nothing waits for the person, nor goes first: what Clio starts by herself
@@ -363,6 +365,24 @@ pub fn wake(app: &mut App) -> Vec<Cmd> {
         run: c.session_id.clone(),
         id: w.id,
     }]
+}
+
+/// The rounds' findings the last look counted go in a turn of Clio's own (S-84, S-54), once the
+/// chat is idle (a due wake went first), under the person's bypass and with no cap or stop of
+/// theirs holding her own turns. Without bypass they wait for the chat's next open, as before.
+pub fn news(app: &mut App) -> Vec<Cmd> {
+    if app.chat.wakes.news == 0
+        || !app.chat.approvals.bypass
+        || !idle(app)
+        || app.chat.onward.holds()
+    {
+        return vec![];
+    }
+    let c = &mut app.chat;
+    c.wakes.news = 0;
+    c.start_turn(app.now_ms);
+    c.onward.own = true;
+    vec![Cmd::ChatNews]
 }
 
 /// The runtime's answer to `Cmd::ChatWake`: its notes, and, when its turn does not go, the chat
