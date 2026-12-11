@@ -261,6 +261,8 @@ pub const NOT_DONE_KEPT: &str = "bypass did not do it this time";
 pub fn bypass_keeps(dirs: &Dirs, p: &Pending, suspect: bool) -> Option<&'static str> {
     bypass_now(dirs)?;
     grant::bypass_keeps(p, conversation(dirs, p, suspect))
+        // An MCP call stored before the catalog's rule (`grant::answering` checks it too).
+        .or_else(|| clio_toolhost::mcp::kept_now(&super::mcp_servers::root(dirs), p))
         .or_else(|| {
             (pending::is_agent(p) && super::agent_service::bypass_answers(dirs, p).is_none())
                 .then_some(super::agent_service::AGENT_KEPT)

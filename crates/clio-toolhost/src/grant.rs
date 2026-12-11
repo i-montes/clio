@@ -271,8 +271,8 @@ pub const AWAY_KEPT: &str =
     "nobody was at the chat: what sends something out or spends money waits for you";
 
 /// S-84: why an `mcp_call` of a tool Clio's catalog marks for the person (it sends in their name:
-/// mail, a mail filter, a chat message, a shared file) waits: the item's own reason, so neither
-/// bypass nor a window answers it.
+/// mail, a mail filter, a chat message, a shared file, a change to an event) waits: the item's own
+/// reason, so neither bypass nor a window answers it.
 pub const PERSON_TOOL: &str = "this tool sends in your name: each use is yours to approve";
 /// S-84: … a tool Clio's catalog does not list, of a server whose entry has rules: it may be a
 /// sender Google renamed or added.
@@ -360,6 +360,13 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
 /// else the open window when it may. The one test the tool host and the chat apply; the judge,
 /// a suspect session, a review and a round are theirs to check first.
 pub fn answering(state: &Path, p: &Pending) -> Option<Window> {
+    // S-84: an MCP call stored with a weaker reason than the catalog gives it now (set aside
+    // before a rule existed) is the person's. MCP servers live beside the state (`<data>/mcp`).
+    if let Some(root) = state.parent()
+        && crate::mcp::kept_now(&root.join("mcp"), p).is_some()
+    {
+        return None;
+    }
     Kind::Bypass
         .current(state)
         .filter(|_| bypass_answers(p))

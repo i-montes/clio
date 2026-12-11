@@ -1067,6 +1067,37 @@ fn requires_met(v: &Value, req: &BTreeMap<String, String>) -> bool {
     })
 }
 
+/// S-84: why a call of `t` (its rules applied, `ruled_now`) with `arguments` is the person's
+/// alone, whatever bypass or a window would do: a tool for the person, an unlisted one that waits
+/// (`unlisted`), or a call that reaches other people. `None`: no rule keeps it.
+fn persons(t: &Tool, unlisted: bool, arguments: &Value) -> Option<&'static str> {
+    if t.person {
+        Some(crate::grant::PERSON_TOOL)
+    } else if unlisted {
+        Some(crate::grant::UNLISTED_KEPT)
+    } else if names_key(arguments, &t.forbid_args) || !requires_met(arguments, &t.require_args) {
+        Some(ASK_ARGS)
+    } else {
+        None
+    }
+}
+
+/// S-84: why `mcp_call` item `p`, as Clio's catalog says now, is the person's alone (`persons`;
+/// an unlisted tool's item waited, so it is kept). An item set aside before a rule existed keeps
+/// the weaker reason it was stored with: bypass and a window ask this before answering it.
+pub fn kept_now(root: &Path, p: &crate::pending::Pending) -> Option<&'static str> {
+    if p.tool != "mcp_call" {
+        return None;
+    }
+    let server = p.args["server"].as_str()?;
+    let t = Tool {
+        name: p.args["tool"].as_str()?.to_owned(),
+        ..Default::default()
+    };
+    let (t, unlisted) = ruled_now(root, server, &t);
+    persons(&t, unlisted, &p.args["arguments"])
+}
+
 /// Tool `t` of installed server `server` with the rules Clio's catalog gives it now
 /// (`catalog::of`, a profile's too): a list stored before a rule existed is tightened at the call,
 /// not only at the server's next start. `true` too when the entry has rules and names the tool
@@ -2368,14 +2399,8 @@ impl ToolHost {
         let asks = t.flagged || (t.mode == Mode::Ask && self.scope.is_none());
         let why = if self.is_suspect(&req.session) {
             Some(SUSPECT_REASON)
-        } else if t.person {
-            Some(crate::grant::PERSON_TOOL)
-        } else if unlisted && asks {
-            Some(crate::grant::UNLISTED_KEPT)
-        } else if names_key(&arguments, &t.forbid_args)
-            || !requires_met(&arguments, &t.require_args)
-        {
-            Some(ASK_ARGS)
+        } else if let Some(why) = persons(t, unlisted && asks, &arguments) {
+            Some(why)
         } else if t.flagged {
             Some("the tool changed since the person confirmed it")
         } else if asks {

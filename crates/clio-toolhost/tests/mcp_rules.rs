@@ -398,10 +398,10 @@ fn a_guest_hidden_deeper_is_found() {
     assert!(e.port.starts.lock().unwrap().is_empty());
 }
 
-// S-84: changing, deleting or answering an event mails its guests unless the call says
-// `notificationLevel: NONE` (any case): without it, or with any other level, it waits.
+// S-84: changing, deleting or answering an event reaches its guests (or its organizer), even
+// with no notice: each use is the person's, whatever `notificationLevel` says or the mode.
 #[test]
-fn a_notice_to_guests_asks() {
+fn changing_deleting_or_answering_an_event_is_the_persons() {
     let e = env();
     let free = ["update_event", "delete_event", "respond_to_event"];
     install(
@@ -411,7 +411,7 @@ fn a_notice_to_guests_asks() {
         listed("google-calendar", &free),
     );
     grant::bypass_on(&e.state).unwrap();
-    let base = [
+    for (tool, args) in [
         (
             "update_event",
             json!({"eventId": "e1", "startTime": "2026-12-14T12:00:00"}),
@@ -421,67 +421,107 @@ fn a_notice_to_guests_asks() {
             "respond_to_event",
             json!({"eventId": "e1", "responseStatus": "accepted"}),
         ),
-    ];
-    let mut asked = 0;
-    for (tool, args) in &base {
-        for level in [
-            None,
-            Some("ALL"),
-            Some("EXTERNAL_ONLY"),
-            Some("NOTIFICATION_LEVEL_UNSPECIFIED"),
-            Some(""),
-        ] {
-            let a = level.map_or(args.clone(), |l| {
-                with(args.clone(), "notificationLevel", json!(l))
-            });
+    ] {
+        for a in [args.clone(), with(args, "notificationLevel", json!("NONE"))] {
             let r = call(&e, "s", "google-calendar", tool, a);
-            asked += 1;
-            assert!(
-                !r.ok && r.decision.outcome == "ask",
-                "{tool} {level:?}: {r:?}"
-            );
-        }
-        // Said twice under two spellings, one of them not NONE: it waits.
-        let twice = with(
-            with(args.clone(), "notificationLevel", json!("NONE")),
-            "notification_level",
-            json!("ALL"),
-        );
-        assert_eq!(
-            call(&e, "s", "google-calendar", tool, twice)
-                .decision
-                .outcome,
-            "ask"
-        );
-        asked += 1;
-    }
-    assert_eq!(waiting(&e).len(), asked);
-    assert!(
-        waiting(&e)
-            .iter()
-            .all(|p| p.reason.as_deref() == Some(mcp::ASK_ARGS))
-    );
-    assert!(
-        waiting(&e)
-            .iter()
-            .all(|p| grant::answering(&e.state, p).is_none())
-    );
-    for (tool, args) in &base {
-        for level in ["NONE", "none"] {
-            let r = call(
-                &e,
-                "s",
-                "google-calendar",
-                tool,
-                with(args.clone(), "notificationLevel", json!(level)),
-            );
-            assert_ne!(r.decision.outcome, "ask", "{tool} {level}: {r:?}");
-            assert_eq!(
-                e.port.starts.lock().unwrap().pop().as_deref(),
-                Some("google-calendar")
-            );
+            let p = kept(&e, &r, grant::PERSON_TOOL);
+            assert!(grant::answering(&e.state, &p).is_none(), "{tool}");
         }
     }
+}
+
+// S-84: an item set aside before this version keeps the weaker reason it was stored with (`ask`,
+// which bypass answers); bypass and a window look at the catalog again before answering it: the
+// chat's check (`grant::answering`) and the same call asked again (found, not set aside twice).
+#[test]
+fn what_waited_from_before_is_not_answered_by_bypass() {
+    let e = env();
+    install(&e, "gmail", "gmail", listed("gmail", &[]));
+    install(
+        &e,
+        "google-calendar",
+        "google-calendar",
+        listed("google-calendar", &[]),
+    );
+    grant::bypass_on(&e.state).unwrap();
+    let mail = json!({"to": ["someone@example.com"], "subject": "Hi", "body": "Hello"});
+    let guests = with(event(), "attendees", json!([{"email": "a@example.com"}]));
+    for (server, tool, args) in [
+        ("gmail", "send_message", mail),
+        ("google-calendar", "create_event", guests),
+    ] {
+        let r = call(&e, "s", server, tool, args.clone());
+        let p = kept(
+            &e,
+            &r,
+            if tool == "send_message" {
+                grant::PERSON_TOOL
+            } else {
+                mcp::ASK_ARGS
+            },
+        );
+        // As an older Clio stored it.
+        let f = e.state.join(format!("pending/{}.json", p.id));
+        let text = std::fs::read_to_string(&f).unwrap();
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        v["reason"] = json!(mcp::ASK_TOOL);
+        std::fs::write(&f, v.to_string()).unwrap();
+        let old = waiting(&e).into_iter().find(|o| o.id == p.id).unwrap();
+        assert_eq!(old.reason.as_deref(), Some(mcp::ASK_TOOL));
+        assert!(
+            grant::answering(&e.state, &old).is_none(),
+            "{tool}: the chat's check"
+        );
+        let r = call(&e, "s", server, tool, args);
+        assert!(!r.ok && r.decision.outcome == "ask", "{tool}: {r:?}");
+        assert!(
+            e.port.starts.lock().unwrap().is_empty(),
+            "{tool}: the same call again"
+        );
+        assert!(
+            waiting(&e).iter().any(|o| o.id == p.id),
+            "{tool} still waits"
+        );
+    }
+}
+
+// S-84: a Drive file update that changes who may share it or reach it is the person's; a title
+// change is bypass's.
+#[test]
+fn a_drive_update_that_changes_sharing_asks() {
+    let e = env();
+    let update = Tool {
+        name: "update_file".into(),
+        schema: json!({"type": "object", "required": ["fileId"]}),
+        ..Default::default()
+    };
+    install(&e, "google-drive", "google-drive", vec![update]);
+    grant::bypass_on(&e.state).unwrap();
+    for (k, x) in [
+        ("writersCanShare", json!(true)),
+        ("inheritedPermissionsDisabled", json!(true)),
+    ] {
+        let r = call(
+            &e,
+            "s",
+            "google-drive",
+            "update_file",
+            json!({"fileId": "f1", k: x}),
+        );
+        let p = kept(&e, &r, mcp::ASK_ARGS);
+        assert!(grant::answering(&e.state, &p).is_none(), "{k}");
+    }
+    call(
+        &e,
+        "s",
+        "google-drive",
+        "update_file",
+        json!({"fileId": "f1", "title": "Notes"}),
+    );
+    assert_eq!(
+        e.port.starts.lock().unwrap().pop().as_deref(),
+        Some("google-drive")
+    );
 }
 
 // S-54: in a turn Clio started by herself a call with guests waits for the person whatever the

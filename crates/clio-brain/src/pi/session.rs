@@ -1689,9 +1689,9 @@ mod tests {
     }
 
     // `clio-host@25` is `@24` plus one line after its `mcp_call` line (S-84): a tool that sends in
-    // the person's name waits for them every time (no window, bypass or turn of Clio's own runs
-    // it), a call that reaches other people (guests, a notice to them) waits too whatever the
-    // tool's mode, and a tool the catalog does not list, of a server with such a tool, waits as
+    // the person's name (a change to a calendar event too) waits for them every time (no window,
+    // bypass or turn of Clio's own runs it), a call that reaches other people (guests on a new
+    // event, who may share a file) waits too whatever the tool's mode, and a tool the catalog does not list, of a server with such a tool, waits as
     // well. Nothing else changed.
     #[test]
     fn the_host_prompt_25_only_adds_its_line_on_what_reaches_other_people() {
@@ -1711,7 +1711,7 @@ mod tests {
         assert_eq!(&n[at + 1..], &w[at..], "what came after is the same");
         assert_eq!(
             n[at],
-            "- A tool that sends in the person's name (Clio's catalog marks it: sending, replying to or forwarding mail, a mail filter, a chat message, sharing a file) waits for them every time: no permission window, bypass or turn of yours runs it, so prepare what it would send and leave it as a decision. A call that reaches other people waits for them too, whatever the tool's mode: guests on an event, or a notice to them (when you change, delete or answer an event, give `notificationLevel: \"NONE\"`; add guests only when the person asks). A tool Clio's catalog does not list, of a server with such a tool, waits for them as well."
+            "- A tool that sends in the person's name (Clio's catalog marks it: sending, replying to or forwarding mail, a mail filter, a chat message, sharing a file, changing, deleting or answering a calendar event) waits for them every time: no permission window, bypass or turn of yours runs it, so prepare what it would send and leave it as a decision. A call that reaches other people waits for them too, whatever the tool's mode: guests on a new event (add them only when the person asks), or a change to who may share a file. A tool Clio's catalog does not list, of a server with such a tool, waits for them as well."
         );
     }
 

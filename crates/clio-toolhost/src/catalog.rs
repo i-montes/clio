@@ -1599,12 +1599,7 @@ mod tests {
         );
         plain(
             "google-drive",
-            &[
-                "create_file",
-                "copy_file",
-                "update_file",
-                "upload_file_revision",
-            ],
+            &["create_file", "copy_file", "upload_file_revision"],
             &[
                 "trash_file",
                 "request_access",
@@ -1615,18 +1610,20 @@ mod tests {
         let e = entry("google-calendar").unwrap();
         for tool in ["create_event", "update_event"] {
             let r = &e.rules[tool];
-            assert!(
-                !r.person && r.forbid_args.contains(&"attendees".to_owned()),
-                "{tool}"
-            );
+            assert!(r.forbid_args.contains(&"attendees".to_owned()), "{tool}");
         }
-        // Changing, deleting or answering an event mails its guests unless it says not to
-        // (`notificationLevel` defaults to a notice); a new event without guests mails nobody.
-        let none = BTreeMap::from([("notificationLevel".to_owned(), "NONE".to_owned())]);
+        // Changing, deleting or answering an event reaches its guests or organizer, even with no
+        // notice: the person's; a new event without guests reaches nobody.
         for tool in ["update_event", "delete_event", "respond_to_event"] {
-            assert_eq!(e.rules[tool].require_args, none, "{tool}");
+            assert!(e.rules[tool].person, "{tool}");
         }
-        assert!(e.rules["create_event"].require_args.is_empty());
+        assert!(!e.rules["create_event"].person);
+        assert!(e.rules.values().all(|r| r.require_args.is_empty()));
+        // A Drive update that changes who may share the file or reach it is the person's.
+        assert_eq!(
+            entry("google-drive").unwrap().rules["update_file"].forbid_args,
+            ["writersCanShare", "inheritedPermissionsDisabled"]
+        );
         assert!(entry("gmail").unwrap().rules["create_filter"].person);
         assert!(entry("google-chat").unwrap().rules["send_message"].person);
         assert!(entry("google-drive").unwrap().rules["share_file"].person);

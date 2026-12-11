@@ -332,7 +332,12 @@
         },
         "create_file": {},
         "copy_file": {},
-        "update_file": {},
+        "update_file": {
+          "forbid_args": [
+            "writersCanShare",
+            "inheritedPermissionsDisabled"
+          ]
+        },
         "upload_file_revision": {}
       }
     },
@@ -386,19 +391,13 @@
             "addedAttendeeEmails",
             "attendees"
           ],
-          "require_args": {
-            "notificationLevel": "NONE"
-          }
+          "person": true
         },
         "delete_event": {
-          "require_args": {
-            "notificationLevel": "NONE"
-          }
+          "person": true
         },
         "respond_to_event": {
-          "require_args": {
-            "notificationLevel": "NONE"
-          }
+          "person": true
         }
       }
     },
