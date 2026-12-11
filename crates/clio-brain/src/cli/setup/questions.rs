@@ -154,8 +154,20 @@ pub fn first_day_pending(dirs: &Dirs) -> bool {
 /// Notes `said` over what was answered, replacing the file at once (never half written). A write
 /// that fails is ignored: that question is asked again.
 pub fn note(dirs: &Dirs, said: Vec<(&'static str, Record)>) {
+    let _ = try_note(dirs, said);
+}
+
+/// `note`, saying why nothing was written when the file is there and cannot be read: replacing it
+/// would lose what the guards read (a generated passphrase not yet seen).
+pub fn try_note(dirs: &Dirs, said: Vec<(&'static str, Record)>) -> Result<(), String> {
     if said.is_empty() || !dirs.data.is_dir() {
-        return;
+        return Ok(());
+    }
+    if answers_unreadable(dirs) {
+        return Err(format!(
+            "{} cannot be read, so nothing was noted in it: fix or restore it",
+            path(dirs).display()
+        ));
     }
     let mut all = load(dirs);
     all.extend(said.into_iter().map(|(id, r)| (id.to_owned(), r)));
@@ -166,6 +178,7 @@ pub fn note(dirs: &Dirs, said: Vec<(&'static str, Record)>) {
     {
         let _ = std::fs::remove_file(&tmp);
     }
+    Ok(())
 }
 
 /// Clio's own pending ids, in the registry's order.

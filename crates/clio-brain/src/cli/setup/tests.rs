@@ -1868,6 +1868,30 @@ fn a_question_is_pending_only_while_it_could_be_asked() {
     assert_eq!(questions::pending(&d), fresh);
 }
 
+// `answers.json` keeps what the guards read (a generated passphrase not yet seen): a file that
+// exists and cannot be read is never replaced by a write, whatever notes it.
+#[test]
+fn an_answers_file_it_cannot_read_is_not_replaced() {
+    use super::questions::{self, Record};
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let file = d.data.join("answers.json");
+    write(&file, b"{\"vault.phrase\": {not json");
+    questions::note(&d, vec![("first_day", Record::new("done"))]);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        b"{\"vault.phrase\": {not json"
+    );
+    assert!(!d.data.join("answers.json.tmp").exists());
+    let e = questions::try_note(&d, vec![("first_day", Record::new("done"))]).unwrap_err();
+    assert!(e.contains("answers.json"), "{e}");
+    // A missing file is the normal start, and a readable one is still written.
+    std::fs::remove_file(&file).unwrap();
+    questions::try_note(&d, vec![("first_day", Record::new("done"))]).unwrap();
+    assert_eq!(questions::load(&d)["first_day"].answer, "done");
+}
+
 // ---- the vault that opens by itself ------------------------------------------------------------
 
 /// A `systemd-creds` that "seals" by keeping its input as it is, for this thread's tests; its

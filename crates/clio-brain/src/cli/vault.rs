@@ -489,13 +489,15 @@ fn show_recovery(
     );
     enter();
     say(pass.expose());
-    super::setup::questions::note(
+    if let Err(e) = super::setup::questions::try_note(
         dirs,
         vec![(
             "vault.recovery",
             super::setup::questions::Record::new("seen"),
         )],
-    );
+    ) {
+        say(&e);
+    }
 }
 
 fn start_lock(dir: &std::path::Path) -> Res<std::fs::File> {
@@ -1316,6 +1318,28 @@ mod tests {
         );
         let said = super::super::setup::questions::load(&dirs);
         assert_eq!(said["vault.recovery"].answer, "seen");
+    }
+
+    // The phrase is shown all the same, but an `answers.json` that cannot be read is not replaced:
+    // the person is told it was not noted.
+    #[test]
+    fn recovery_with_unreadable_answers_shows_the_phrase_and_leaves_the_file() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_in(d.path());
+        std::fs::create_dir_all(&dirs.data).unwrap();
+        let file = dirs.data.join("answers.json");
+        std::fs::write(&file, b"{ not json").unwrap();
+        let said = std::cell::RefCell::new(Vec::<String>::new());
+        show_recovery(
+            &dirs,
+            &SecretValue::new("the-phrase".into()),
+            &mut |line| said.borrow_mut().push(line.to_owned()),
+            || {},
+        );
+        let said = said.into_inner();
+        assert!(said.iter().any(|l| l == "the-phrase"), "{said:?}");
+        assert!(said.iter().any(|l| l.contains("answers.json")), "{said:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"{ not json");
     }
 
     // The first conversation tells the person to keep a passphrase Clio generated and they have
