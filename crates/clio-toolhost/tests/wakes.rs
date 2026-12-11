@@ -410,7 +410,9 @@ fn a_note_the_judge_does_not_answer_for_is_not_kept() {
     assert!(r.ok, "{}", r.content);
 }
 
-// S-82: five wakes in a row is the most: a turn a wake of chain 4 started sets none.
+// S-82: a chain of wakes with no word of the person stops at 4: a wake set in the person's turn
+// is chain 0, each wake a wake's turn sets is one more, and a turn a wake of chain 4 started (the
+// fifth wake in a row) sets none.
 #[test]
 fn a_chain_of_five_is_refused() {
     let e = env();
