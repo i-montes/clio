@@ -1557,7 +1557,7 @@ mod tests {
             }
             assert_eq!(e.verified, "2026-12-11", "{}", e.name);
         }
-        assert_eq!(ruled, 13 + 4 + 3 + 5, "gmail, calendar, chat, drive");
+        assert_eq!(ruled, 13 + 4 + 3 + 4, "gmail, calendar, chat, drive");
         // Named with an empty rule: writers that send nothing out and delete nothing, so bypass
         // still answers them; what deletes or tells others stays unnamed (`UNLISTED_KEPT`).
         let plain = |server: &str, tools: &[&str], kept: &[&str]| {
@@ -1602,6 +1602,7 @@ mod tests {
             &["create_file", "copy_file", "upload_file_revision"],
             &[
                 "trash_file",
+                "update_file",
                 "request_access",
                 "add_comment_reply",
                 "resolve_comment_thread",
@@ -1619,11 +1620,6 @@ mod tests {
         }
         assert!(!e.rules["create_event"].person);
         assert!(e.rules.values().all(|r| r.require_args.is_empty()));
-        // A Drive update that changes who may share the file or reach it is the person's.
-        assert_eq!(
-            entry("google-drive").unwrap().rules["update_file"].forbid_args,
-            ["writersCanShare", "inheritedPermissionsDisabled"]
-        );
         assert!(entry("gmail").unwrap().rules["create_filter"].person);
         assert!(entry("google-chat").unwrap().rules["send_message"].person);
         assert!(entry("google-drive").unwrap().rules["share_file"].person);

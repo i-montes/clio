@@ -332,12 +332,6 @@
         },
         "create_file": {},
         "copy_file": {},
-        "update_file": {
-          "forbid_args": [
-            "writersCanShare",
-            "inheritedPermissionsDisabled"
-          ]
-        },
         "upload_file_revision": {}
       }
     },

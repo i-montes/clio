@@ -485,10 +485,10 @@ fn what_waited_from_before_is_not_answered_by_bypass() {
     }
 }
 
-// S-84: a Drive file update that changes who may share it or reach it is the person's; a title
-// change is bypass's.
+// S-84: a Drive file update may change who reaches the file (`inheritedPermissionsDisabled: false`
+// brings inherited access back): it is unnamed in the catalog, so under bypass it is the person's.
 #[test]
-fn a_drive_update_that_changes_sharing_asks() {
+fn a_drive_update_is_the_persons_under_bypass() {
     let e = env();
     let update = Tool {
         name: "update_file".into(),
@@ -497,31 +497,15 @@ fn a_drive_update_that_changes_sharing_asks() {
     };
     install(&e, "google-drive", "google-drive", vec![update]);
     grant::bypass_on(&e.state).unwrap();
-    for (k, x) in [
-        ("writersCanShare", json!(true)),
-        ("inheritedPermissionsDisabled", json!(true)),
+    for args in [
+        json!({"fileId": "f1", "inheritedPermissionsDisabled": false}),
+        json!({"fileId": "f2", "writersCanShare": true}),
+        json!({"fileId": "f3", "title": "Notes"}),
     ] {
-        let r = call(
-            &e,
-            "s",
-            "google-drive",
-            "update_file",
-            json!({"fileId": "f1", k: x}),
-        );
-        let p = kept(&e, &r, mcp::ASK_ARGS);
-        assert!(grant::answering(&e.state, &p).is_none(), "{k}");
+        let r = call(&e, "s", "google-drive", "update_file", args);
+        let p = kept(&e, &r, grant::UNLISTED_KEPT);
+        assert!(grant::answering(&e.state, &p).is_none(), "{p:?}");
     }
-    call(
-        &e,
-        "s",
-        "google-drive",
-        "update_file",
-        json!({"fileId": "f1", "title": "Notes"}),
-    );
-    assert_eq!(
-        e.port.starts.lock().unwrap().pop().as_deref(),
-        Some("google-drive")
-    );
 }
 
 // S-54: in a turn Clio started by herself a call with guests waits for the person whatever the
