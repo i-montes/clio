@@ -928,6 +928,7 @@ fn the_notice_keeps_what_the_run_showed_on_the_desktop() {
         line("r2", "notify", "of another conversation", "notified");
         line("r1", "notify", "never shown", "failed");
         line("r1", "exec", "ls", "notified");
+        line("r1", "notify", "a &lt;b&gt; &amp;lt; &amp;amp;", "notified");
         line("r1", "notify", "tests green", "notified");
         said("listo")
     })));
@@ -935,7 +936,7 @@ fn the_notice_keeps_what_the_run_showed_on_the_desktop() {
     let text = notices(&d).last().unwrap().text.clone();
     assert_eq!(
         text,
-        "Clio went on by herself (resume): listo · she notified you: «build done», «tests green»"
+        "Clio went on by herself (resume): listo · she notified you: «build done», «a <b> &lt; &amp;», «tests green»"
     );
     // A run that showed nothing says nothing of it (the clock's millisecond has moved on).
     std::thread::sleep(Duration::from_millis(20));
@@ -951,10 +952,19 @@ fn the_notice_keeps_what_the_run_showed_on_the_desktop() {
 // double's only where the brain is told so; what the tool host is given comes from the same place.
 #[test]
 fn the_notifier_is_found_in_one_place() {
-    assert_eq!(notify_path_of(None), PathBuf::from("/usr/bin/notify-send"));
     assert_eq!(
-        notify_path_of(Some("/tmp/double".into())),
+        notify_path_of(true, || None),
+        PathBuf::from("/usr/bin/notify-send")
+    );
+    assert_eq!(
+        notify_path_of(true, || Some("/tmp/double".into())),
         PathBuf::from("/tmp/double")
+    );
+    // The model's text reaches the notifier outside any jail: a release build never reads the
+    // variable and always runs the machine's own `notify-send`.
+    assert_eq!(
+        notify_path_of(false, || panic!("a release build read CLIO_NOTIFY_SEND")),
+        PathBuf::from("/usr/bin/notify-send")
     );
     let env = notify_env_of(|k| match k {
         "DBUS_SESSION_BUS_ADDRESS" => Some("unix:path=/run/user/1/bus".into()),
@@ -2419,5 +2429,22 @@ fn a_wake_the_chat_claimed_is_never_left_claimed() {
         WakeState::Dropped {
             why: TURN_FAILED.into()
         }
+    );
+}
+
+// S-83: the desktop notice of decisions that wait is bounded like the model's notifications: a
+// notifier that never answers does not hold the run.
+#[test]
+fn a_notifier_that_never_answers_does_not_hold_the_run() {
+    let t = tempfile::tempdir().unwrap();
+    let tool = t.path().join("hangs");
+    std::fs::write(&tool, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+    std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let began = Instant::now();
+    notify(Some(&tool), WAITS);
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        began.elapsed()
     );
 }

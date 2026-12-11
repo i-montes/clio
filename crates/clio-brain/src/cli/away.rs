@@ -375,16 +375,23 @@ pub fn yield_wanted(run_dir: &Path) -> bool {
     run_dir.join(PERSON_WANTS).exists() || run_dir.join(AWAY_STOP).exists()
 }
 
-/// The desktop notifier: `CLIO_NOTIFY_SEND` when it is set (the tests' double; a variable of the
-/// person's own environment, never the model's), else the machine's `notify-send`. The one place
-/// that decides it, for the notices here, the doctor and the tool host's `notify` (S-83).
-fn notify_path_of(var: Option<std::ffi::OsString>) -> PathBuf {
-    var.map_or_else(|| PathBuf::from("/usr/bin/notify-send"), PathBuf::from)
+/// The desktop notifier: the machine's `notify-send`. `CLIO_NOTIFY_SEND` names the tests' double,
+/// and only a debug build (what the tests run) reads it: the notifier runs outside any jail with
+/// text the model wrote, so a release build never lets the environment pick the program (as
+/// `ssh::enabled` does for `CLIO_TEST_SSH`). The one place that decides it, for the notices here,
+/// the doctor and the tool host's `notify` (S-83).
+fn notify_path_of(debug: bool, var: impl FnOnce() -> Option<std::ffi::OsString>) -> PathBuf {
+    debug
+        .then(var)
+        .flatten()
+        .map_or_else(|| PathBuf::from("/usr/bin/notify-send"), PathBuf::from)
 }
 
 /// `notify_path_of` for this process.
 pub(crate) fn notify_path() -> PathBuf {
-    notify_path_of(std::env::var_os("CLIO_NOTIFY_SEND"))
+    notify_path_of(cfg!(debug_assertions), || {
+        std::env::var_os("CLIO_NOTIFY_SEND")
+    })
 }
 
 /// Where the desktop's bus is, which a notifier needs and the tool host's empty environment does
@@ -412,14 +419,18 @@ pub(crate) fn notifier() -> Option<PathBuf> {
 
 fn notify(prog: Option<&Path>, words: &'static str) {
     if let Some(p) = prog {
-        // Best effort: a desktop that does not show it loses nothing (the notice is kept).
-        let _ = clio_core::child::command(p)
-            .args(["-a", "Clio", "--", "Clio", words])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        // Best effort: a desktop that does not show it loses nothing (the notice is kept). Through
+        // the tool host's sender: the same command line, the same limit of 3 s.
+        let _ = clio_toolhost::notify::show(p, &notify_env(), words);
     }
+}
+
+/// `text` as the plain characters it was before `notify` escaped it (`&lt;`, `&gt;`, `&amp;`, in
+/// that order, so `&amp;lt;` comes back as `&lt;`).
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 /// What the model showed on the desktop during a run (S-83): the clean texts of its `notify` lines
@@ -438,7 +449,7 @@ fn notified(d: &Dirs, run: &str, since_ms: i64) -> Vec<String> {
         .filter_map(|v| {
             v["what"]
                 .as_str()
-                .map(|t| sanitize::line(t).trim().to_owned())
+                .map(|t| sanitize::line(&unescape(t)).trim().to_owned())
         })
         .collect()
 }

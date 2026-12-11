@@ -15,7 +15,7 @@ use clio_toolhost::{
     Config, FIXED_NOTIFY, Found, HostCfg, JailMode, Judging, MemoryItem, MemoryPort, NotifyCfg,
     ProposalDraft, Proposed, Request, Response, TextVerdict, ToolHost,
 };
-use clio_vault::Scrubber;
+use clio_vault::{Scrubber, VaultClient};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -193,13 +193,13 @@ fn tidy_cuts_cleans_and_drops_links() {
     let e = env();
     let h = chat(&e);
     let raw = format!(
-        "pay <b>now</b> & see https://x.y/z or www.evil.test/login or ftp://h/p \x1b[31mred\x1b[0m \u{202e}rtl {}",
+        "pay <b>now</b> & see https://x.y/z or www.evil.test/login or ftp://h/p or mailto:x@y.z \x1b[31mred\x1b[0m \u{202e}rtl {}",
         "tail ".repeat(60)
     );
     assert!(raw.chars().count() >= 300);
     let t = h.tidy_notice(&raw);
     assert!(t.chars().count() <= 120, "{} chars: {t}", t.chars().count());
-    assert_eq!(t.matches("[link]").count(), 3, "{t}");
+    assert_eq!(t.matches("[link]").count(), 4, "{t}");
     for bad in [
         "https", "www.", "ftp:", "\x1b", "[31m", "\u{202e}", "<b>", "</b>",
     ] {
@@ -579,4 +579,20 @@ fn notifications_that_come_together_never_pass_six() {
     });
     assert_eq!(said.load(std::sync::atomic::Ordering::SeqCst), 6);
     assert_eq!(std::fs::read_dir(&shown).unwrap().count(), 6);
+}
+
+// S-83: when the vault cannot say the text is clean, nothing goes out (not even the stand-in text
+// the cleaner leaves) and no place of the hour is used.
+#[test]
+fn when_the_vault_cannot_filter_nothing_is_sent_and_no_place_is_used() {
+    let e = env();
+    let h = host_of(&e, &Judge::new(Mode::Reads), |c| {
+        c.vault = Some(VaultClient::new(&e.r.join("no-vault.sock")));
+    });
+    let r = notify(&h, "build done");
+    assert!(!r.ok);
+    // (Every refusal goes through the same cleaner, so with a dead vault its words are withheld too.)
+    assert_eq!(r.decision.rule, "notify/vault");
+    assert!(e.calls().is_empty());
+    assert!(!e.counts().exists(), "it costs no place in the hour");
 }

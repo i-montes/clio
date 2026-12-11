@@ -38,6 +38,7 @@ const COUNTS: &str = "notify.json";
 const NOT_HERE: &str = "only the person's conversation notifies them";
 const MARKED: &str = "this conversation is marked: no notification is sent";
 const NO_DESKTOP: &str = "this machine shows no desktop notifications: say it in your message";
+const NO_VAULT: &str = "the vault could not filter the text: no notification is sent";
 const EMPTY: &str = "there is nothing to say: give the text of the notification";
 
 /// What a conversation's tool host needs to notify (`--notify`, `--notify-env`).
@@ -88,14 +89,15 @@ fn reserve(state: &Path, now: i64) -> Result<(), String> {
     crate::pending::write_private(&file, &text)
 }
 
-/// `text` shown by the notifier, which is run with only what `cfg` says and waited for at most
-/// `WAIT`. The text is after `--`: whatever it says, it is never an option.
-fn send(cfg: &NotifyCfg, text: &str) -> Result<(), String> {
-    let mut child = clio_core::child::command(&cfg.program)
+/// `text` shown by the notifier `program`, run with only `env` and waited for at most `WAIT`: the
+/// one sender, for the model's notifications and for Clio's own notices (the brain's). The text
+/// is after `--`: whatever it says, it is never an option.
+pub fn show(program: &Path, env: &[(String, String)], text: &str) -> Result<(), String> {
+    let mut child = clio_core::child::command(program)
         .args(["-a", "Clio", "--", "Clio"])
         .arg(text)
         .env_clear()
-        .envs(cfg.env.iter().map(|(k, v)| (k, v)))
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -117,39 +119,45 @@ fn send(cfg: &NotifyCfg, text: &str) -> Result<(), String> {
     }
 }
 
+/// What the vault's cleaner left of a text, as a notification: one line, links replaced by
+/// `[link]`, `&`, `<` and `>` escaped, and no more than `MAX_NOTIFY` characters, never cut inside
+/// an escape.
+fn shape(clean: &str) -> String {
+    static MARK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[secret(?:o)?:[^\]]*\]").expect("a fixed pattern"));
+    static LINK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)\S+").expect("a fixed pattern")
+    });
+    let line = MARK
+        .replace_all(clean, "[secret]")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = LINK.replace_all(&line, "[link]");
+    let (mut out, mut n) = (String::new(), 0);
+    for c in line.chars() {
+        let part = match c {
+            '&' => "&amp;".to_owned(),
+            '<' => "&lt;".to_owned(),
+            '>' => "&gt;".to_owned(),
+            c => c.to_string(),
+        };
+        let len = part.chars().count();
+        if n + len > MAX_NOTIFY {
+            break;
+        }
+        out.push_str(&part);
+        n += len;
+    }
+    out.trim_end().to_owned()
+}
+
 impl ToolHost {
     /// What a notification may say of `text`: cleaned by the vault's cleaner first (a secret is
     /// crossed out whole before any cut), one line, links replaced by `[link]`, `&`, `<` and `>`
     /// escaped, and no more than `MAX_NOTIFY` characters, never cut inside an escape.
     pub fn tidy_notice(&self, text: &str) -> String {
-        static MARK: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\[secret(?:o)?:[^\]]*\]").expect("a fixed pattern"));
-        static LINK: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)(?:[a-z][a-z0-9+.-]*://|www\.)\S+").expect("a fixed pattern")
-        });
-        let clean = self.clean(text);
-        let line = MARK
-            .replace_all(&clean, "[secret]")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let line = LINK.replace_all(&line, "[link]");
-        let (mut out, mut n) = (String::new(), 0);
-        for c in line.chars() {
-            let part = match c {
-                '&' => "&amp;".to_owned(),
-                '<' => "&lt;".to_owned(),
-                '>' => "&gt;".to_owned(),
-                c => c.to_string(),
-            };
-            let len = part.chars().count();
-            if n + len > MAX_NOTIFY {
-                break;
-            }
-            out.push_str(&part);
-            n += len;
-        }
-        out.trim_end().to_owned()
+        shape(&self.clean(text))
     }
 
     pub(crate) fn notify_op(&self, req: &Request, args: &Map<String, Value>) -> Response {
@@ -162,7 +170,12 @@ impl ToolHost {
         if self.is_marked(&req.session) {
             return no("notify/marked", MARKED);
         }
-        let text = self.tidy_notice(args.get("text").and_then(Value::as_str).unwrap_or(""));
+        // A vault that cannot answer lets nothing through, not even the cleaner's stand-in text.
+        let Some(clean) = self.try_clean(args.get("text").and_then(Value::as_str).unwrap_or(""))
+        else {
+            return no("notify/vault", NO_VAULT);
+        };
+        let text = shape(&clean);
         if text.is_empty() {
             return no("notify/empty", EMPTY);
         }
@@ -203,7 +216,7 @@ impl ToolHost {
         } else {
             &text
         };
-        let (outcome, said) = match send(cfg, shown) {
+        let (outcome, said) = match show(&cfg.program, &cfg.env, shown) {
             Ok(()) => ("notified", None),
             Err(e) => ("failed", Some(e)),
         };
