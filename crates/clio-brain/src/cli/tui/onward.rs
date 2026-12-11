@@ -382,7 +382,9 @@ pub fn news(app: &mut App) -> Vec<Cmd> {
     c.wakes.news = 0;
     c.start_turn(app.now_ms);
     c.onward.own = true;
-    vec![Cmd::ChatNews]
+    vec![Cmd::ChatNews {
+        run: c.session_id.clone(),
+    }]
 }
 
 /// The runtime's answer to `Cmd::ChatWake`: its notes, and, when its turn does not go, the chat

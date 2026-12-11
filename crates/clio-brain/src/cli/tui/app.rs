@@ -153,7 +153,9 @@ pub enum Cmd {
     },
     /// The open chat's news turn (S-84, `away::chat_news`): the rounds' findings shown, given to
     /// the model as data in a turn of Clio's own, then a turn with no words of the person.
-    ChatNews,
+    ChatNews {
+        run: String,
+    },
     /// `/wakes [cancel <id>]`: the person's.
     Wakes(String),
     /// Away's notices an abandoned open took and never showed: kept for the next chat.
@@ -475,7 +477,10 @@ pub enum Bg {
     WakesDue(Vec<clio_toolhost::wakes::Wake>),
     /// How many of the rounds' findings wait for a news turn (S-84), as `Cmd::CheckWakes` found:
     /// none when the conversation may not go on by itself (`away::ready`).
-    NewsDue(usize),
+    NewsDue {
+        run: String,
+        n: usize,
+    },
     /// What the runtime said to `Cmd::ChatWake`: its turn goes (`started`) or not, and its notes;
     /// `started` too for what the end of its turn said (`WakeTurn::end`).
     WakeFired {
@@ -1939,8 +1944,11 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             super::onward::wakes_due(app, wakes);
             vec![]
         }
-        Bg::NewsDue(n) => {
-            app.chat.wakes.news = n;
+        // Another conversation's count (the person went to another one meanwhile) is not this one's.
+        Bg::NewsDue { run, n } => {
+            if run == app.chat.session_id {
+                app.chat.wakes.news = n;
+            }
             vec![]
         }
         Bg::WakeFired { notes, started } => {

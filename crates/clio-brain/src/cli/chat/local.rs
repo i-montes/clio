@@ -74,6 +74,13 @@ pub fn last_run(d: &Dirs) -> Option<String> {
         .map(|s| s.id)
 }
 
+/// Whether outside text queued with Clio's request `ask` is read strictly by the judge (a judge
+/// that does not answer withholds it): a round's own data (S-71), a wake's note (S-82) and the
+/// round's findings of a news turn (S-84), whoever is at the chat.
+fn strict(round: bool, ask: &str) -> bool {
+    round || ask == WAKE_ASK || ask == NEWS_ASK
+}
+
 /// Can Pi run here at all: Node 22.19+ and the pinned install?
 pub fn ready(dirs: &Dirs) -> Res<()> {
     install::find_node(&crate::cli::pi::node_path(dirs)).map_err(text)?;
@@ -2253,7 +2260,7 @@ impl Session for ChatSession {
             // round's findings of a news turn (S-84): judged strictly, or the turn does not start.
             // What `judged` let through already: read strictly once is enough.
             Some((f, _, ask, true)) => Some((f, ask)),
-            Some((f, _, ask, false)) if self.round || ask == WAKE_ASK || ask == NEWS_ASK => Some((
+            Some((f, _, ask, false)) if strict(self.round, ask) => Some((
                 jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, &f)
                     .map_err(PiError::Io)?,
                 ask,
@@ -6164,6 +6171,17 @@ pub(crate) mod tests {
         assert_eq!(copy.last(&other), file("b.jsonl"));
         assert_eq!(copy.last(&home.join("nowhere")), None);
         assert_eq!(copy.last(&home), None);
+    }
+
+    // S-71, S-82, S-84: a round's data, a wake's note and the round's findings of a news turn are
+    // read strictly (a silent judge withholds them); a review's findings are not.
+    #[test]
+    fn what_is_judged_strictly() {
+        assert!(strict(false, WAKE_ASK));
+        assert!(strict(false, NEWS_ASK));
+        assert!(strict(true, MANAGE_ASK));
+        assert!(!strict(false, MANAGE_ASK));
+        assert!(!strict(false, clio_brain::pi::preprompt::REVIEW_ASK));
     }
 
     // S-84: the round's news go to the conversation `clio` would reopen: in host mode the newest

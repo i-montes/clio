@@ -1012,11 +1012,20 @@ fn the_chat_does_not_fire_another_conversations_wake() {
 }
 
 fn news_due(n: usize) -> Input {
-    Input::Bg(Bg::NewsDue(n))
+    Input::Bg(Bg::NewsDue {
+        run: "sid".into(),
+        n,
+    })
 }
 
 fn news_turns(cmds: &[Cmd]) -> usize {
-    cmds.iter().filter(|c| matches!(c, Cmd::ChatNews)).count()
+    cmds.iter()
+        .filter(|c| match c {
+            Cmd::ChatNews { run } if run == "sid" => true,
+            Cmd::ChatNews { .. } => panic!("{c:?}"),
+            _ => false,
+        })
+        .count()
 }
 
 /// The chat open on `sid`, idle, with the person's bypass on.
@@ -1101,4 +1110,17 @@ fn without_bypass_the_open_chat_starts_no_news_turn() {
     let (a, cmds) = feed(idle_chat(), vec![news_due(1)]);
     assert_eq!(news_turns(&cmds), 0);
     assert!(!a.chat.running && !a.chat.onward.own);
+}
+
+// S-84: a count of another conversation's (the person went to another one before it came) starts
+// nothing here.
+#[test]
+fn the_news_count_of_another_conversation_starts_nothing() {
+    let other = Input::Bg(Bg::NewsDue {
+        run: "other".into(),
+        n: 1,
+    });
+    let (a, cmds) = feed(idle_bypass(), vec![other]);
+    assert_eq!(news_turns(&cmds), 0);
+    assert!(!a.chat.running);
 }

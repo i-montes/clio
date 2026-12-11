@@ -1875,7 +1875,7 @@ impl Ctx {
             // With them, the rounds' findings a news turn would act on (S-84): none counted when
             // the conversation may not go on by itself.
             Cmd::CheckWakes { run } => {
-                let of = run.clone();
+                let (of, count_of) = (run.clone(), run.clone());
                 self.spawn(
                     move |d, _| {
                         let now = crate::cli::now_ms();
@@ -1888,7 +1888,10 @@ impl Ctx {
                         Ok(()) => super::round::peek_notices(d),
                         Err(_) => 0,
                     },
-                    |r| Bg::NewsDue(r.unwrap_or(0)),
+                    move |r| Bg::NewsDue {
+                        run: count_of,
+                        n: r.unwrap_or(0),
+                    },
                 );
             }
             // Claimed, and the tool host told the turn is Clio's own, before the turn goes.
@@ -1906,10 +1909,11 @@ impl Ctx {
             }
             // The tool host told the turn is Clio's own before the findings go, then the turn; the
             // chat says what she acts on, or is idle again (`Bg::WakeFired` carries both).
-            Cmd::ChatNews => {
-                let (started, notes) = self
-                    .current_chat()
-                    .map_or((false, vec![]), |s| super::away::chat_news(&self.dirs, &*s));
+            Cmd::ChatNews { run } => {
+                let (started, notes) = self.current_chat().map_or((false, vec![]), |s| {
+                    let d = &self.dirs;
+                    super::away::chat_news(d, &run, &|r| super::away::ready(d, r), &*s)
+                });
                 self.send(Bg::WakeFired { notes, started });
                 if started {
                     self.chat_send(String::new(), None);

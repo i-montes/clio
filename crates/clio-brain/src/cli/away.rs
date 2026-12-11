@@ -1275,9 +1275,25 @@ fn news_due(
     }]
 }
 
-/// The tries of the round's news start over.
+/// The tries of the round's news start over (every batch's).
 fn tries_over(d: &Dirs) {
-    let _ = with_json::<BTreeMap<String, u8>, _>(&root(d), TRIES, |m| m.remove(NEWS_TRY));
+    let _ = with_json::<BTreeMap<String, u8>, _>(&root(d), TRIES, |m| {
+        m.retain(|k, _| !k.starts_with(NEWS_TRY));
+    });
+}
+
+/// One more failed try of the news `lines`, counted for that batch (a new finding makes a new one,
+/// with its own tries): whether they may be tried again. Its last try starts the tries over.
+fn news_retry(d: &Dirs, lines: &[String]) -> bool {
+    use std::hash::{Hash, Hasher};
+    // Fixed keys: the same batch hashes the same in every process of this build.
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    lines.hash(&mut h);
+    let again = failed_try(d, &format!("{NEWS_TRY} {:016x}", h.finish())) < MAX_TRIES;
+    if !again {
+        tries_over(d);
+    }
+    again
 }
 
 /// One news run in conversation `run`: `ready` first (nothing is taken when it may not go), the
@@ -1303,10 +1319,9 @@ fn news_with(
     match &o {
         Ok(Outcome::Busy | Outcome::Gone) => round::put_back(d, &lines),
         Ok(Outcome::NotRun(_) | Outcome::Withheld(_)) | Err(_) => {
-            if failed_try(d, NEWS_TRY) < MAX_TRIES {
+            if news_retry(d, &lines) {
                 round::put_back(d, &lines);
             } else {
-                tries_over(d);
                 push(d, NEWS_DROPPED);
             }
         }
@@ -1333,17 +1348,33 @@ fn news_run(d: &Dirs, run_id: &str) -> Res<Outcome> {
 /// The open chat's news turn (S-84): the rounds' findings taken, the tool host told the turn is
 /// Clio's own (chain 0) and the findings queued as data with `NEWS_ASK`, read strictly by the judge
 /// when the turn starts. Whether the turn goes, and what the chat shows: the findings, so the person
-/// sees what it acts on. A tool host that does not take the turn gets them given back.
-pub fn chat_news(d: &Dirs, s: &dyn Session) -> (bool, Vec<String>) {
+/// sees what it acts on. Nothing is taken when the conversation `run` may not go on by itself now
+/// (`ready`); a tool host that does not take the turn gets them given back (`MAX_TRIES` times).
+pub fn chat_news(
+    d: &Dirs,
+    run: &str,
+    ready: &dyn Fn(&str) -> Result<(), String>,
+    s: &dyn Session,
+) -> (bool, Vec<String>) {
+    // Looked at again now: the conversation may have been marked since the count.
+    if ready(run).is_err() {
+        return (false, vec![]);
+    }
     let lines = round::take_news(d);
     if lines.is_empty() {
         return (false, vec![]);
     }
-    // Fail closed: what `away.keeps` names must wait in a turn the person did not ask for.
+    // Fail closed: what `away.keeps` names must wait in a turn the person did not ask for. Given
+    // back for `MAX_TRIES` tries, then left for the person's next message (shown now).
     if !onward::own_turn(s, Some(0)) {
-        round::put_back(d, &lines);
-        return (false, vec![]);
+        if news_retry(d, &lines) {
+            round::put_back(d, &lines);
+            return (false, vec![]);
+        }
+        s.add_news(round::news_for_model(&lines));
+        return (false, lines);
     }
+    tries_over(d);
     s.queue_findings(&round::news_for_model(&lines), Some(false), NEWS_ASK);
     let mut notes = vec![NEWS_NOTE.to_owned()];
     notes.extend(lines);

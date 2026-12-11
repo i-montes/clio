@@ -127,6 +127,9 @@ impl Session for Fake {
     fn queue_judged(&self, shown: &str, ask: &'static str) {
         self.say(format!("queued judged {shown} {ask}"));
     }
+    fn add_news(&self, news: String) {
+        self.say(format!("news {news}"));
+    }
     fn manage_news(&self) -> (Vec<String>, Vec<crate::cli::manage::Request>) {
         self.say("manage_news".into());
         let runs = std::mem::take(&mut *self.news.lock().unwrap())
@@ -2601,6 +2604,11 @@ fn pi_session(d: &Dirs, run: &str) {
     std::fs::write(dir.join(format!("{run}.jsonl")), format!("{header}\n")).unwrap();
 }
 
+/// How many batches of the round's news have failed tries counted.
+fn news_tries(d: &Dirs) -> usize {
+    tries(d).keys().filter(|k| k.starts_with(NEWS_TRY)).count()
+}
+
 /// A round's finding (`key` empty: a line of Clio's own), as a round leaves it.
 fn finding(d: &Dirs, key: &str, text: &str) {
     services::notice(&round::root(d), key, text);
@@ -2772,20 +2780,14 @@ fn news_that_did_not_start_a_turn_are_put_back() {
             }
         }
     }
-    // A run that acted on them starts the tries over.
+    // A run that acted on them starts the tries over: no count of any batch is left.
     let t = tempfile::tempdir().unwrap();
     let d = world(t.path());
-    for go in [
-        || Ok(Outcome::Withheld("x".into())),
-        || Ok(Outcome::Withheld("x".into())),
-        || Ok(Outcome::Done),
-        || Ok(Outcome::Withheld("x".into())),
-        || Ok(Outcome::Withheld("x".into())),
-    ] as [Go; 5]
-    {
-        finding(&d, "meeting-friday", "A meeting on Friday at 10.");
-        news_with(&d, "r1", &ok, &|_, _, _| go()).unwrap();
-    }
+    finding(&d, "meeting-friday", "A meeting on Friday at 10.");
+    news_with(&d, "r1", &ok, &|_, _, _| Ok(Outcome::Withheld("x".into()))).unwrap();
+    assert_eq!(news_tries(&d), 1);
+    news_with(&d, "r1", &ok, &|_, _, _| Ok(Outcome::Done)).unwrap();
+    assert_eq!(news_tries(&d), 0);
     assert!(told(&d).is_empty(), "{:?}", told(&d));
     // Nothing to take: no run.
     let t = tempfile::tempdir().unwrap();
@@ -2846,8 +2848,13 @@ fn the_chat_takes_the_news_as_clios_own_turn() {
     let t = tempfile::tempdir().unwrap();
     let d = world(t.path());
     finding(&d, "meeting-friday", "A meeting on Friday at 10.");
+    // A try the tool host refused, first: the turn that goes starts the tries over.
+    let mut no = Fake::new(endless());
+    no.own_ok = false;
+    assert_eq!(chat_news(&d, "r1", &ok, &no), (false, vec![]));
+    assert_eq!(news_tries(&d), 1);
     let fake = Fake::new(endless());
-    let (started, notes) = chat_news(&d, &fake);
+    let (started, notes) = chat_news(&d, "r1", &ok, &fake);
     assert!(started);
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert_eq!(notes[0], NEWS_NOTE);
@@ -2862,11 +2869,81 @@ fn the_chat_takes_the_news_as_clios_own_turn() {
         "{s:?}"
     );
     assert_eq!(round::peek_notices(&d), 0);
-    assert_eq!(chat_news(&d, &fake), (false, vec![]), "nothing left");
+    assert_eq!(news_tries(&d), 0);
+    assert_eq!(
+        chat_news(&d, "r1", &ok, &fake),
+        (false, vec![]),
+        "nothing left"
+    );
     finding(&d, "invoice", "An invoice is due on the 20th.");
     let mut f = Fake::new(endless());
     f.own_ok = false;
-    assert_eq!(chat_news(&d, &f), (false, vec![]));
+    assert_eq!(chat_news(&d, "r1", &ok, &f), (false, vec![]));
     assert_eq!(f.said(), ["own_turn chain 0"]);
     assert_eq!(round::peek_notices(&d), 1, "given back");
+}
+
+// S-84: the chat's news turn looks at its conversation again when it fires: one that may not go on
+// by itself now (the judge marked it meanwhile) takes nothing and tells the tool host nothing.
+#[test]
+fn the_chats_news_turn_looks_at_its_conversation_when_it_fires() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    finding(&d, "meeting-friday", "A meeting on Friday at 10.");
+    let fake = Fake::new(endless());
+    let marked = |_: &str| Err("the judge flagged this conversation".to_owned());
+    assert_eq!(chat_news(&d, "r1", &marked, &fake), (false, vec![]));
+    assert!(fake.said().is_empty(), "{:?}", fake.said());
+    assert_eq!(round::peek_notices(&d), 1);
+}
+
+// S-84: a tool host that does not take the chat's news turn as Clio's own gets the findings back
+// for 3 tries, never a try every 20 s: then they are left for the person's next message, shown in
+// the chat now and given with it.
+#[test]
+fn a_news_turn_the_tool_host_refuses_is_tried_three_times() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    finding(&d, "meeting-friday", "A meeting on Friday at 10.");
+    let mut f = Fake::new(endless());
+    f.own_ok = false;
+    for _ in 0..2 {
+        assert_eq!(chat_news(&d, "r1", &ok, &f), (false, vec![]));
+        assert_eq!(round::peek_notices(&d), 1);
+    }
+    let (started, notes) = chat_news(&d, "r1", &ok, &f);
+    assert!(!started);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("«meeting-friday» A meeting on Friday at 10."));
+    assert_eq!(round::peek_notices(&d), 0);
+    let s = f.said();
+    assert!(
+        s.last()
+            .is_some_and(|x| x.starts_with("news Notices from Clio's rounds")
+                && x.contains("A meeting on Friday at 10.")),
+        "{s:?}"
+    );
+    assert!(!s.iter().any(|x| x.starts_with("queued")), "{s:?}");
+}
+
+// S-84: news that grew (a new finding joined ones that failed twice) are a new batch with its own
+// tries: not dropped after one more.
+#[test]
+fn new_findings_have_their_own_tries() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let withheld = |d: &Dirs| {
+        news_with(d, "r1", &ok, &|_, _, _| Ok(Outcome::Withheld("x".into()))).unwrap();
+    };
+    finding(&d, "meeting-friday", "A meeting on Friday at 10.");
+    withheld(&d);
+    withheld(&d);
+    finding(&d, "invoice", "An invoice is due on the 20th.");
+    withheld(&d);
+    assert_eq!(round::peek_notices(&d), 2, "given back");
+    assert!(told(&d).is_empty(), "{:?}", told(&d));
+    withheld(&d);
+    withheld(&d);
+    assert_eq!(round::peek_notices(&d), 0);
+    assert_eq!(told(&d), [NEWS_DROPPED]);
 }
