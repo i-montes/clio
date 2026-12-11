@@ -647,6 +647,11 @@ impl SessionSource for LocalSource {
                 run: id.clone(),
                 rounds: self.presentation,
                 bypass: self.presentation || self.away,
+                away_keeps: if self.away {
+                    cfg.away.keeps.clone()
+                } else {
+                    Vec::new()
+                },
                 asked: Mutex::default(),
                 approved: Mutex::default(),
                 notes: Mutex::default(),
@@ -959,6 +964,9 @@ struct HostSide {
     /// answers what bypass may after each turn as the chat does); a `clio run` has no check to
     /// act in.
     bypass: bool,
+    /// Nobody is at the chat (`away`): the classes `away.keeps` names always wait for the person,
+    /// whatever set them aside and whenever (S-81). Empty otherwise.
+    away_keeps: Vec<String>,
     /// The pending actions already put to the person: each is asked once.
     asked: Mutex<HashSet<String>>,
     /// What the actions the person approved did, for the model's next message.
@@ -1190,6 +1198,14 @@ impl HostSide {
         if pending::unjudged_run(&self.dirs, &p.run) {
             return Err(format!(
                 "{id}: the judge did not answer for what this session read, so it waits for you"
+            ));
+        }
+        // Nobody is at the chat: what `away.keeps` names is theirs, even one set aside before
+        // (in their own turn, with bypass off) that carries no stamp (S-81).
+        if self.away_keeps.contains(&p.class.to_string()) {
+            return Err(format!(
+                "{id}: bypass leaves it to you: {}",
+                clio_toolhost::grant::AWAY_KEPT
             ));
         }
         // Nor does a round, which nobody watched (S-71, S-72): only the person's yes in the box.
@@ -1935,6 +1951,7 @@ impl TestChat {
                 run: "r1".into(),
                 rounds: true,
                 bypass: true,
+                away_keeps: Vec::new(),
                 asked: Mutex::default(),
                 approved: Mutex::default(),
                 notes: Mutex::default(),
@@ -3773,6 +3790,7 @@ pub(crate) mod tests {
             run: "r1".into(),
             rounds: true,
             bypass: true,
+            away_keeps: Vec::new(),
             asked: Mutex::default(),
             approved: Mutex::default(),
             notes: Mutex::default(),
@@ -4207,6 +4225,34 @@ pub(crate) mod tests {
             signed(None, "keyed", (true, true), Ok(note.into())),
             Bg::Granted(Ok(_))
         ));
+    }
+
+    // S-81: nobody at the chat, what `away.keeps` names waits for the person under bypass, even
+    // one set aside before with no away stamp (in their own turn, bypass off then); the rest
+    // bypass answers as in the chat.
+    #[test]
+    fn away_never_answers_what_its_keeps_name_set_aside_before() {
+        use crate::cli::tui::app::Bg;
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        h.away_keeps = vec!["send".into(), "spend".into()];
+        let s = Hosted { h, fails: false };
+        let now = crate::cli::now_ms();
+        let send = waits(&s.h, "snd1", "send", "s1", now);
+        assert!(send.reason.is_none(), "no away stamp");
+        grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
+        let e = s.grant("snd1").unwrap_err();
+        assert!(e.ends_with(grant::AWAY_KEPT), "{e}");
+        assert!(grant_waiting(&s.h.dirs, &s).is_none());
+        assert!(s.waiting().iter().any(|p| p.id == "snd1"));
+        assert!(!pending::tried(&s.h.dirs, &send));
+        waits(&s.h, "del1", "delete", "s1", now);
+        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+            panic!("bypass answers a delete in away");
+        };
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(s.waiting().iter().any(|p| p.id == "snd1"));
     }
 
     // S-72: the chat's check tries what bypass may answer once, and tells what came of it as

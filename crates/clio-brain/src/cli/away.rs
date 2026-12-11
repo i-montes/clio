@@ -458,8 +458,9 @@ fn run_with(
         o => o,
     };
     // Before the session lock goes (`shutdown`): a chat that opens then finds nothing of this run.
-    // A turn a signal cut keeps its mark.
-    if !c.leaving.load(Ordering::SeqCst) {
+    // A turn a signal cut keeps its mark, and so does the cut turn a run that ran none was to
+    // resume (the chat's open finds it).
+    if turns > 0 && !c.leaving.load(Ordering::SeqCst) {
         turn_mark::clear(&dir);
     }
     clean();
@@ -515,8 +516,6 @@ struct Ended {
     ran: Result<RunSummary, String>,
     flagged: bool,
     timed: bool,
-    /// Cut by a signal (`Ctx::leaving`).
-    left: bool,
 }
 
 /// The turns: the first, then each the chat's decision lets go on. The outcome, the turns run,
@@ -543,7 +542,11 @@ fn go(d: &Dirs, run: &str, s: &dyn Session, c: &Ctx<'_>, began: Instant) -> (Out
     if let Some(o) = asked() {
         return (o, 0, last);
     }
+    let signal = || Outcome::Stopped("a signal ended her (the machine or the person)".into());
     let outcome = loop {
+        if c.leaving.load(Ordering::SeqCst) {
+            break signal();
+        }
         turns += 1;
         let t = turn(d, run, s, c, began, &mut list);
         if let Ok(sum) = &t.ran
@@ -558,8 +561,10 @@ fn go(d: &Dirs, run: &str, s: &dyn Session, c: &Ctx<'_>, began: Instant) -> (Out
                 "the judge did not answer for what she read".into()
             });
         }
-        if t.left {
-            break Outcome::Stopped("a signal ended her (the machine or the person)".into());
+        // Read now, not as the turn ended: nothing from here to `act` acts, so nothing is done in
+        // the person's place once the process is leaving.
+        if c.leaving.load(Ordering::SeqCst) {
+            break signal();
         }
         // The looker cancelled for the person's ask: it is still there (`clean` is at the end).
         if let Some(o) = asked() {
@@ -673,7 +678,6 @@ fn turn(
         ran,
         flagged: flagged.load(Ordering::SeqCst),
         timed: timed.load(Ordering::SeqCst),
-        left: c.leaving.load(Ordering::SeqCst),
     }
 }
 

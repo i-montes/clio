@@ -185,6 +185,7 @@ fn away_goes_on_in_the_same_conversation() {
     let home = r.join("home");
     let model = json!([
         {"text": "primera respuesta"},
+        {"tool_calls": [{"name": "write", "arguments": {"reason": "limpiar", "path": "old.sql", "content": "nada\n"}}]},
         {"text": "sigo sin bypass"},
         {"tool_calls": [{"name": "write", "arguments": {"reason": "seguir", "path": "backup.sql", "content": "nada\n"}}]},
         {"text": "Seguí donde quedé.\nEl respaldo espera tu sí."}
@@ -227,7 +228,9 @@ fn away_goes_on_in_the_same_conversation() {
     cfg["mode"] = json!("host");
     cfg["jev"] =
         json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": judge()});
-    cfg["away"] = json!({"keeps": ["send", "spend", "delete"]});
+    // Not `delete` yet: the first away run sets a write over a file aside as any session would,
+    // with no stamp.
+    cfg["away"] = json!({"keeps": ["send", "spend"]});
     std::fs::write(&cfg_path, cfg.to_string()).unwrap();
     let pi = home.join(".local/share/clio/pi");
     std::fs::create_dir_all(&pi).unwrap();
@@ -241,6 +244,7 @@ fn away_goes_on_in_the_same_conversation() {
     )
     .unwrap();
     std::fs::write(home.join("backup.sql"), "datos\n").unwrap();
+    std::fs::write(home.join("old.sql"), "viejo\n").unwrap();
 
     // A `clio run` is told nothing of bypass, on or not: nothing there acts at its turn's end.
     let host = data.join("host");
@@ -264,15 +268,18 @@ fn away_goes_on_in_the_same_conversation() {
     };
     let (msgs, file) = (before[0]["messages"].as_u64().unwrap(), lines(&before[0]));
 
-    // Bypass off: its own turn, told nothing of bypass.
+    // Bypass off: its own turn, told nothing of bypass; the write over old.sql waits, unstamped.
     let out = clio(&["away", "run", &id, "resume"]);
-    assert!(out.contains("away: done"), "{out}");
+    assert!(out.contains("away: done, 1 decisions"), "{out}");
 
-    // Bypass on: only `away.keeps` holds the write over the backup (a delete) for the person.
+    // Bypass on, `away.keeps` now names `delete`: it holds the write over the backup and the one
+    // set aside before; bypass answers neither with nobody there.
+    cfg["away"] = json!({"keeps": ["send", "spend", "delete"]});
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
     clio_toolhost::grant::bypass_on(&host).unwrap();
     let out = clio(&["away", "run", &id, "resume"]);
     assert!(
-        out.contains("away: done, 1 decisions wait for you"),
+        out.contains("away: done, 2 decisions wait for you"),
         "{out}"
     );
 
@@ -311,26 +318,48 @@ fn away_goes_on_in_the_same_conversation() {
         std::fs::read_to_string(home.join("backup.sql")).unwrap(),
         "datos\n"
     );
+    assert_eq!(
+        std::fs::read_to_string(home.join("old.sql")).unwrap(),
+        "viejo\n"
+    );
     let kept: Vec<_> = clio_toolhost::pending::list(&data.join("host"))
         .into_iter()
         .filter(|p| p.run == id)
         .collect();
-    assert_eq!(kept.len(), 1, "{kept:#?}");
+    assert_eq!(kept.len(), 2, "{kept:#?}");
+    assert!(
+        kept.iter()
+            .all(|p| matches!(p.state, clio_toolhost::pending::State::Waiting)),
+        "{kept:#?}"
+    );
+    let (backup, old): (Vec<_>, Vec<_>) = kept.iter().partition(|p| {
+        p.args["path"]
+            .as_str()
+            .is_some_and(|f| f.ends_with("backup.sql"))
+    });
     assert_eq!(
-        kept[0].reason.as_deref(),
+        backup[0].reason.as_deref(),
         Some(clio_toolhost::grant::AWAY_KEPT),
+        "{kept:#?}"
+    );
+    assert_eq!(
+        (old[0].class, old[0].reason.as_deref()),
+        (clio_toolhost::ask::Class::Delete, None),
         "{kept:#?}"
     );
     // What it left: a line in `clio away`, a notice, the desktop's fixed words; nothing running.
     let listed = clio(&["away"]);
     assert!(
-        listed.contains(&format!("resume · run {id} · done, 1 decisions")),
+        listed.contains(&format!("resume · run {id} · done, 2 decisions")),
         "{listed}"
     );
     assert!(listed.contains("Seguí donde quedé."), "{listed}");
-    assert_eq!(
-        std::fs::read_to_string(r.join("notified")).unwrap().trim(),
-        "-a Clio Clio Clio: decisions wait for you"
+    let notified = std::fs::read_to_string(r.join("notified")).unwrap();
+    assert!(
+        notified
+            .lines()
+            .all(|l| l == "-a Clio Clio Clio: decisions wait for you"),
+        "{notified}"
     );
     assert!(!data.join("away/running.json").exists());
     assert!(!data.join("runs").join(&id).join("turn.json").exists());

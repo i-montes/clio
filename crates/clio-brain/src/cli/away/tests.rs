@@ -488,6 +488,8 @@ fn away_asked_for_before_its_first_turn_runs_none() {
     ] {
         let t = tempfile::tempdir().unwrap();
         let d = world(t.path());
+        // The turn a reboot cut, that this run was to resume: left for the chat's open.
+        turn_mark::write(&d.runs.join("r1"), "clio").unwrap();
         let fake = Arc::new(Fake::new(endless()));
         let (f, at) = (fake.clone(), d.runs.join("r1").join(file));
         let open = move || {
@@ -499,6 +501,7 @@ fn away_asked_for_before_its_first_turn_runs_none() {
         assert_eq!(fake.turns(), 0, "{file}");
         assert_eq!(fake.said().last().unwrap(), "shutdown");
         assert!(!d.runs.join("r1").join(file).exists());
+        assert!(turn_mark::read(&d.runs.join("r1")).is_some(), "{file}");
     }
 }
 
@@ -586,6 +589,15 @@ fn a_signal_cuts_the_run_and_keeps_the_mark() {
     assert_eq!(fake.turns(), 1);
     assert!(turn_mark::read(&dir).is_some());
     assert!(!root(&d).join(RUNNING).exists());
+    // Leaving already when the turns would begin: none begins.
+    let fake = Arc::new(Fake::new(endless()));
+    let o = drive(&d, &fake, |c| c.leaving = &LEAVING);
+    assert!(
+        matches!(&o, Outcome::Stopped(r) if r.contains("a signal")),
+        "{o:?}"
+    );
+    assert_eq!(fake.turns(), 0);
+    assert!(!fake.said().contains(&"manage_news".to_owned()));
 }
 
 // S-81: the person wants the conversation: the run stops at the end of its turn (or cancels it
