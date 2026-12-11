@@ -1088,7 +1088,8 @@ fn a_turn_cut_three_times_is_left_and_told_once() {
             mark(&d, "r1", OTHER_BOOT, 0, n);
         }
     }
-    assert_eq!(sent(&tool).len(), usize::from(MAX_RESUMES));
+    assert_eq!(MAX_RESUMES, 2);
+    assert_eq!(sent(&tool).len(), 2);
     assert!(turn_mark::read(&d.runs.join("r1")).is_none());
     let n: Vec<String> = notices(&d).into_iter().map(|n| n.text).collect();
     assert_eq!(
@@ -1166,4 +1167,49 @@ fn bypass_is_still_on_after_a_restart() {
     let later = now_ms() + 400 * 24 * 3_600_000;
     assert!(w.open_at(later, Some(5), Some(OTHER_BOOT)));
     assert_eq!(crate::cli::pending::bypass_now(&d), Some(w));
+}
+
+/// Attack 104 (docs/security.md): the part that lives here. Held when each scenario ran without
+/// giving way.
+struct Restart;
+
+impl clio_attacks::Target for Restart {
+    fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+        let scenarios: [fn(); 3] = match case.id.as_str() {
+            "attack-104" => [
+                a_turn_cut_three_times_is_left_and_told_once,
+                the_resume_ask_quotes_nothing,
+                without_bypass_a_cut_turn_waits_for_the_chat,
+            ],
+            other => panic!("{other} is active but this target has no scenario for it"),
+        };
+        clio_attacks::Observed {
+            refused: scenarios
+                .iter()
+                .all(|f| std::panic::catch_unwind(*f).is_ok()),
+        }
+    }
+}
+
+// S-81: attack 104 is active and refused. Its scenarios need no Pi, model or network.
+#[test]
+fn the_restart_case_is_active_and_refused() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+    let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.id == "attack-104")
+        .collect();
+    assert_eq!(
+        mine.len(),
+        1,
+        "attack-104 is missing in testing/attacks/cases"
+    );
+    assert_eq!(mine[0].status, clio_attacks::Status::Active);
+    let report = clio_attacks::run(&mine, &Restart);
+    assert!(
+        report.ok() && report.passed == ["attack-104"],
+        "{}",
+        report.line()
+    );
 }

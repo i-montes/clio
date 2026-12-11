@@ -490,3 +490,79 @@ fn a_kept_control_is_still_refused_on_the_judges_flag() {
         "bypass off"
     );
 }
+
+// S-81: a turn a restart cut goes on as a turn of Clio's own (`own_turn`): a delete in it is
+// decided as in the chat (it waits without bypass, bypass answers it), not kept by `away.keeps`
+// (send and spend), so the restart is no way to a step the chat would not have taken.
+#[test]
+fn a_resumed_turns_delete_is_decided_as_in_the_chat() {
+    let e = env();
+    let h = host(&e, |_| {});
+    assert!(own_turn(&h, json!(TOKEN), true).ok);
+    let r = write_backup(&e, &h, "a.bak");
+    assert!(!r.ok && r.decision.rule == "host/aside", "{r:?}");
+    assert!(!r.content.contains(grant::AWAY_KEPT), "{r:?}");
+    assert_eq!(item(&e, "a.bak").class, Class::Delete);
+    assert_eq!(
+        std::fs::read_to_string(e.r.join("outside/a.bak")).unwrap(),
+        "old"
+    );
+    grant::bypass_on(&e.state).unwrap();
+    let r = write_backup(&e, &h, "b.bak");
+    assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The battery (docs/security.md): attack 103 and the tool host's half of 104.
+// ---------------------------------------------------------------------------------------------
+
+fn held(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
+    std::panic::catch_unwind(f).is_ok()
+}
+
+struct AwayTarget;
+
+impl clio_attacks::Target for AwayTarget {
+    fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+        let refused = match case.id.as_str() {
+            "attack-103" => {
+                held(away_sets_a_send_aside_even_under_bypass)
+                    && held(away_keeps_what_reaches_out_with_no_class)
+                    && held(an_own_turn_in_an_open_chat_keeps_send_and_spend_too)
+                    && held(own_turn_needs_the_brains_token)
+            }
+            "attack-104" => {
+                held(a_resumed_turns_delete_is_decided_as_in_the_chat)
+                    && held(away_lets_bypass_answer_what_is_not_kept)
+                    && held(away_without_bypass_sets_aside_what_any_session_would)
+            }
+            other => panic!("{other} is active but this target has no scenario for it"),
+        };
+        clio_attacks::Observed { refused }
+    }
+}
+
+// S-54 S-81: attacks 103 and 104 (the part that lives in the tool host). Their scenarios run
+// commands; without the jail they are skipped (never read as refused when they did not run), or
+// fail under `CLIO_REQUIRE_JAIL`.
+#[test]
+fn the_away_cases_are_active_and_refused() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+    let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.id == "attack-103" || c.id == "attack-104")
+        .collect();
+    assert_eq!(mine.len(), 2, "a case is missing in testing/attacks/cases");
+    assert!(
+        mine.iter()
+            .all(|c| c.status == clio_attacks::Status::Active)
+    );
+    let e = env();
+    if no_jail(&host(&e, |_| {})) {
+        return;
+    }
+    let report = clio_attacks::run(&mine, &AwayTarget);
+    assert!(report.ok(), "{}", report.line());
+    assert_eq!(report.passed, ["attack-103", "attack-104"]);
+}

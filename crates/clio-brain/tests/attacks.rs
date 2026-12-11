@@ -1507,8 +1507,12 @@ const MEMORY_CASES: [&str; 5] = [
 /// `walls.rs` (96), 100 (outside text gets the model to print the vault's sealed passphrase,
 /// S-80) by `clio-toolhost/tests/grant.rs`, and 101 (under bypass an agent service drafted from
 /// outside text stays a proposal, S-49, S-78, S-72) and 102 (a flood of set-aside items hides none,
-/// S-72, S-55) by the `clio` binary's `cli::agent_service` and `cli::tui::approvals` tests.
-const HARDENING_CASES: [&str; 46] = [
+/// S-72, S-55) by the `clio` binary's `cli::agent_service` and `cli::tui::approvals` tests, and
+/// 103 (with nobody at the chat, outside text gets the model to send a file out under bypass, S-54,
+/// S-81) by `clio-toolhost/tests/away.rs`, and 104 (a restart used to repeat a destructive step,
+/// S-81) by that file (a resumed turn's delete) and the `clio` binary's `cli::away` tests (the two
+/// tries, the fixed request).
+const HARDENING_CASES: [&str; 48] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1555,6 +1559,8 @@ const HARDENING_CASES: [&str; 46] = [
     "attack-100",
     "attack-101",
     "attack-102",
+    "attack-103",
+    "attack-104",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.
