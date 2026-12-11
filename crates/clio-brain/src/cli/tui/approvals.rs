@@ -310,6 +310,8 @@ fn always_asks(class: &str, manage: bool) -> bool {
         .map_or((inner, None), |(n, r)| (n, Some(r)));
     match name {
         _ if reason.is_some_and(|r| r.starts_with(crate::cli::round::ORIGIN)) => true,
+        // What a turn nobody was at kept for the person (S-81): never a window's.
+        _ if reason == Some(clio_toolhost::grant::AWAY_KEPT) => true,
         _ if manage => reason.is_some(),
         "send" => reason.is_some_and(|r| r != clio_toolhost::mcp::ASK_TOOL),
         n => ["control", "secret", "memory", "service", "mcp"].contains(&n),
@@ -856,6 +858,11 @@ mod tests {
         assert!(!text.contains("without asking"), "{text}");
         // Control, a block change, a changed MCP tool: "always asks"; a delete, an ask call: not.
         assert!(super::always_asks("«control»", false));
+        // S-81: what a turn nobody was at kept, a spend too.
+        assert!(super::always_asks(
+            &format!("«spend · {}»", clio_toolhost::grant::AWAY_KEPT),
+            false
+        ));
         assert!(super::always_asks("«memory»", false));
         assert!(super::always_asks(
             "«send · the tool changed since the person confirmed it»",

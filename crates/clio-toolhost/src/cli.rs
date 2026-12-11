@@ -26,6 +26,12 @@
 //! `--scope F` (S-78): an agent service's writing child (host mode, `--child write`), held to
 //! the scope in `F` (`scope::Scope`); it may then have the MCP servers, for its web tools alone.
 //!
+//! `--away [--away-keeps send,spend]` (S-81): a turn nobody is at the chat for; what the classes
+//! named (of `delete`, `spend`, `send`, `control`; send and spend by default) would do is set
+//! aside for the person, bypass or not. `--away-keeps` alone sets what a turn Clio starts by
+//! herself in an open chat keeps (`own_turn`). Never with `--review`, `--unattended`, `--child`
+//! or `--scope`.
+//!
 //! `--show D` (host mode, repeatable): a folder inside Clio's masked ones that commands see
 //! read-only (a skill draft's stage, for its reviewer).
 //!
@@ -78,6 +84,25 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
 const SCOPE_ONLY: &str =
     "--scope is an agent service's: host mode, --child write, not a review or a round";
 
+/// A turn nobody is at the chat for is a turn of the person's conversation (S-81).
+const AWAY_ALONE: &str = "--away is a turn of the person's conversation: never with --review, --unattended, --child or --scope";
+
+/// What `--away-keeps` names: one of the classes of what acts.
+fn away_class(name: &str) -> Result<crate::ask::Class, String> {
+    use crate::ask::Class;
+    Ok(match name {
+        "delete" => Class::Delete,
+        "spend" => Class::Spend,
+        "send" => Class::Send,
+        "control" => Class::Control,
+        _ => {
+            return Err(format!(
+                "--away-keeps takes delete, spend, send or control, not {name:?}"
+            ));
+        }
+    })
+}
+
 /// Clio's ssh agent is a session's (S-75): a review, a round and a subagent never get it.
 const SSH_NOT_HERE: &str = "--host-ssh is a session's, never a review's (--review), a round's (--unattended) or a subagent's (--child)";
 
@@ -95,6 +120,7 @@ pub fn run_with(
     let (mut secret_state, mut secret_run, mut vault_person) = (None, None, None);
     let mut review = false;
     let mut unattended = false;
+    let (mut away, mut away_keeps) = (false, None);
     let (mut child, mut subagents) = (None, false);
     let (mut skills, mut scope) = (None, None);
     let mut shows = Vec::new();
@@ -104,6 +130,15 @@ pub fn run_with(
         match a.as_str() {
             "--review" => review = true,
             "--unattended" => unattended = true,
+            "--away" => away = true,
+            "--away-keeps" => {
+                away_keeps = Some(
+                    value()?
+                        .split(',')
+                        .map(away_class)
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
             "--subagents" => subagents = true,
             "--child" => {
                 let v = value()?;
@@ -145,6 +180,9 @@ pub fn run_with(
             }
             other => return Err(format!("unknown argument {other}")),
         }
+    }
+    if away && (review || unattended || child.is_some() || scope.is_some()) {
+        return Err(AWAY_ALONE.into());
     }
     if host_ssh.is_some() && (review || unattended || child.is_some()) {
         return Err(SSH_NOT_HERE.into());
@@ -274,6 +312,10 @@ pub fn run_with(
     };
     cfg.review = review;
     cfg.unattended = unattended;
+    cfg.away = away;
+    if let Some(keeps) = away_keeps {
+        cfg.away_keeps = keeps;
+    }
     cfg.child = child;
     cfg.subagents = subagents;
     cfg.skills = skills;

@@ -941,6 +941,34 @@ fn an_ask_tool_waits_and_runs_only_as_it_was_shown() {
     }
 }
 
+// S-81: in a turn nobody is at the chat for (`--away`) an `ask` tool's call is a `send`: it
+// waits for the person with `AWAY_KEPT`, bypass on, and no server starts; under bypass alone it
+// would have been answered (`grant::answering`).
+#[test]
+fn an_ask_mode_mcp_call_waits_in_away() {
+    let e = env_with(PathBuf::from("/nonexistent/node"), |c| c.away = true);
+    install(&e, "time", true, true, 60);
+    let state = e.data.join("host");
+    clio_toolhost::grant::bypass_on(&state).unwrap();
+    let r = call(
+        &e,
+        "s",
+        "c1",
+        "mcp_call",
+        json!({"server": "time", "tool": "write_note", "arguments": {"text": "buy milk"}}),
+    );
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    assert!(r.content.contains(clio_toolhost::grant::AWAY_KEPT), "{r:?}");
+    assert!(e.port.starts.lock().unwrap().is_empty(), "nothing ran");
+    let p = waiting(&e).pop().unwrap();
+    assert_eq!(p.class, Class::Send);
+    assert_eq!(p.reason.as_deref(), Some(clio_toolhost::grant::AWAY_KEPT));
+    assert!(clio_toolhost::grant::answering(&state, &p).is_none());
+    let mut asked = p.clone();
+    asked.reason = Some(mcp::ASK_TOOL.into());
+    assert!(clio_toolhost::grant::answering(&state, &asked).is_some());
+}
+
 // S-70: an approved call that cannot run is closed under its id ("not run"), never put back to
 // waiting: one id, one outcome. Its yes stays in the action log, it never runs later by itself,
 // and the same call asked again is a new item with a new id that waits for its own yes.

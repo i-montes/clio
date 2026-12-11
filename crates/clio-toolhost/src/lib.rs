@@ -273,6 +273,12 @@ pub struct Config {
     /// An agent service's (`--scope`, S-78), on a writing child: what it may read, write, run and
     /// call (`scope`).
     pub scope: Option<scope::Scope>,
+    /// A turn nobody is at the chat for (`--away`, S-81): what `away_keeps` names is set aside
+    /// for the person, bypass or not (`ToolHost::kept_here`).
+    pub away: bool,
+    /// What a turn nobody is at, or one Clio started by herself (`own_turn`), keeps for the
+    /// person (`--away-keeps`; send and spend by default).
+    pub away_keeps: Vec<ask::Class>,
 }
 
 impl Config {
@@ -300,6 +306,8 @@ impl Config {
             archive_get: skill_add::curl,
             system_path: walls::SYSTEM_PATH.iter().map(PathBuf::from).collect(),
             scope: None,
+            away: false,
+            away_keeps: vec![ask::Class::Send, ask::Class::Spend],
         }
     }
 }
@@ -311,6 +319,8 @@ struct Taint {
     closing: bool,
     /// The person was told once that the judge did not answer.
     judge_silent: bool,
+    /// The brain said this turn is one Clio started by herself (`own_turn`, S-81).
+    own_turn: bool,
 }
 
 /// An approval for exactly the action the gateway just allowed.
@@ -369,6 +379,8 @@ pub struct ToolHost {
     scope: Option<scope::Scope>,
     /// The web calls an agent service's run made, against its scope's cap.
     web_calls: AtomicU32,
+    away: bool,
+    away_keeps: Vec<ask::Class>,
 }
 
 /// The folders host-mode commands see read-only: the enabled skills (`skills::live`), beside the
@@ -586,7 +598,57 @@ impl ToolHost {
             calls: cfg.subagents.then(subagent::Calls::default),
             scope: cfg.scope,
             web_calls: AtomicU32::new(0),
+            away: cfg.away,
+            away_keeps: cfg.away_keeps,
         })
+    }
+
+    /// What `class` would wait for in `session` is the person's alone, bypass or not (S-81): a
+    /// turn nobody is at the chat for (`--away`) or one Clio started by herself (`own_turn`), and a
+    /// class `away.keeps` names. The one place that decides.
+    pub fn kept_here(&self, session: &str, class: ask::Class) -> bool {
+        (self.away || self.own_turn(session)) && self.away_keeps.contains(&class)
+    }
+
+    fn own_turn(&self, session: &str) -> bool {
+        lock(&self.sessions)
+            .get(session)
+            .is_some_and(|t| t.own_turn)
+    }
+
+    /// The brain says a turn of `session` is Clio's own, or that it ended (`own_turn {token, on}`):
+    /// only with its token, which the model never has, so the model cannot take the rule off.
+    fn own_turn_op(&self, req: &Request, args: &Map<String, Value>) -> Response {
+        let tainted = self.is_tainted(&req.session);
+        let known = self.said_token.as_deref();
+        let on = args.get("on").and_then(Value::as_bool);
+        let Some(on) =
+            on.filter(|_| known.is_some() && known == args.get("token").and_then(Value::as_str))
+        else {
+            return self.refuse(
+                &req.id,
+                "own-turn",
+                "only Clio says whose turn this is".into(),
+                tainted,
+            );
+        };
+        lock(&self.sessions)
+            .entry(req.session.clone())
+            .or_default()
+            .own_turn = on;
+        Response {
+            id: req.id.clone(),
+            ok: true,
+            content: String::new(),
+            data: json!({ "own_turn": on }),
+            decision: DecisionOut {
+                outcome: "allow".into(),
+                rule: "own-turn".into(),
+                reason: "the brain's word".into(),
+            },
+            tainted,
+            external: false,
+        }
     }
 
     /// For tests: how long the memory has to answer (10 s by default).
@@ -978,6 +1040,7 @@ impl ToolHost {
             "filter" => return self.filter(&req, &map, tainted),
             // The person's yes is not kept waiting behind a command that runs.
             "clear_marks" => return self.clear_marks(&req, &map),
+            "own_turn" => return self.own_turn_op(&req, &map),
             "judge" => return self.judge_op(&req, &map),
             "jobs" => return self.job_op(&req, &map),
             "job_output" | "job_stop" if !closing() => return self.job_op(&req, &map),

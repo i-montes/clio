@@ -1,0 +1,376 @@
+//! A turn nobody is at the chat for (S-81, S-54): with `--away`, or while the brain says a turn
+//! is Clio's own (`own_turn`), what sends something out or spends money (`away.keeps`) is set
+//! aside for the person with `grant::AWAY_KEPT`, bypass or not, and no bypass or window answers
+//! it later; everything else is decided as in the chat.
+#![allow(clippy::unwrap_used)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use clio_toolhost::ask::{Class, HostRules};
+use clio_toolhost::grant;
+use clio_toolhost::pending::{self, State};
+use clio_toolhost::{
+    Config, Found, HostCfg, JailMode, Judging, MemoryItem, MemoryPort, ProposalDraft, Proposed,
+    Request, Response, TextVerdict, ToolHost,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const TOKEN: &str = "the-brains-token";
+
+/// A judge that is on and reads everything clean.
+struct Judge;
+
+impl MemoryPort for Judge {
+    fn propose(&self, _: &ProposalDraft, _: &str, _: &Judging) -> Result<Proposed, String> {
+        Err("no".into())
+    }
+    fn search(&self, _: &str, _: usize) -> Result<Found, String> {
+        Err("no".into())
+    }
+    fn get(&self, _: i64) -> Result<MemoryItem, String> {
+        Err("no".into())
+    }
+    fn judge_on(&self) -> bool {
+        true
+    }
+    fn judge_text(&self, _: &str, _: &str) -> TextVerdict {
+        TextVerdict::Clean
+    }
+}
+
+struct Env {
+    _t: TempDir,
+    r: PathBuf,
+    state: PathBuf,
+}
+
+fn env() -> Env {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path().canonicalize().unwrap();
+    for d in ["home/proj/build", "clio/data", "outside"] {
+        std::fs::create_dir_all(r.join(d)).unwrap();
+    }
+    Env {
+        state: r.join("clio/data/host"),
+        r,
+        _t: t,
+    }
+}
+
+/// The chat's tool host in host mode (with the brain's token, commands in bwrap), as `tweak`
+/// leaves its config. The person's `host.json` makes `git push` a `send` and `rm -r` a `delete`
+/// (the factory's rules ask for neither).
+fn host(e: &Env, tweak: impl FnOnce(&mut Config)) -> ToolHost {
+    let (home, data) = (e.r.join("home"), e.r.join("clio/data"));
+    let mut c = Config::new(&home, &e.r.join("scratch"), &data.join("runs/r1"));
+    c.jail = JailMode::Auto;
+    c.memory = Some(Arc::new(Judge));
+    c.said_token = Some(TOKEN.into());
+    c.host = Some(HostCfg {
+        home,
+        state: data.join("host"),
+        control: vec![data],
+        rules: HostRules::factory()
+            .with_file(
+                &json!({"ask": [
+                    {"class": "send", "pattern": r"^git push\b"},
+                    {"class": "delete", "pattern": r"^rm -r\b"},
+                ]})
+                .to_string(),
+            )
+            .unwrap(),
+        run: "r1".into(),
+        launcher: Some(clio_node::Launcher::Bwrap),
+        ssh: None,
+    });
+    tweak(&mut c);
+    ToolHost::new(c).unwrap()
+}
+
+fn away(c: &mut Config) {
+    c.away = true;
+}
+
+fn call(h: &ToolHost, session: &str, c: &str, tool: &str, args: Value) -> Response {
+    h.handle(Request {
+        id: format!("i-{c}"),
+        tool: tool.into(),
+        args,
+        session: session.into(),
+        call_id: c.into(),
+        tainted: false,
+    })
+}
+
+fn exec(h: &ToolHost, c: &str, command: &str) -> Response {
+    call(h, "s", c, "exec", json!({ "command": command }))
+}
+
+/// Writing over an existing backup: `delete`, with no command (no jail needed).
+fn write_backup(e: &Env, h: &ToolHost, name: &str) -> Response {
+    let f = e.r.join("outside").join(name);
+    if !f.exists() {
+        std::fs::write(&f, "old").unwrap();
+    }
+    call(
+        h,
+        "s",
+        name,
+        "fs_write",
+        json!({"path": f.to_string_lossy(), "content": "new"}),
+    )
+}
+
+/// Commands need the jail (`exec` is declared only with it): without it, say so and skip, or
+/// fail under `CLIO_REQUIRE_JAIL`.
+fn no_jail(h: &ToolHost) -> bool {
+    let Err(why) = h.exec_available() else {
+        return false;
+    };
+    assert!(
+        std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
+        "CLIO_REQUIRE_JAIL is set and the jail is not available: {why}"
+    );
+    eprintln!("SKIPPED (the host launcher cannot run here): {why}");
+    true
+}
+
+fn item(e: &Env, end: &str) -> pending::Pending {
+    pending::list(&e.state)
+        .into_iter()
+        .find(|q| q.what.ends_with(end))
+        .unwrap()
+}
+
+fn actions(e: &Env) -> Vec<Value> {
+    std::fs::read_to_string(e.state.join("actions.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// What the action log says of the command `what`: its outcomes, in order.
+fn outcomes(e: &Env, what: &str) -> Vec<String> {
+    actions(e)
+        .iter()
+        .filter(|l| l["what"].as_str().is_some_and(|w| w.contains(what)))
+        .map(|l| l["outcome"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// `r` was set aside for the person, kept by `away.keeps`, and never ran.
+fn kept_away(e: &Env, r: &Response, what: &str) {
+    assert!(!r.ok && r.decision.rule == "host/aside", "{r:?}");
+    assert!(r.content.contains(grant::AWAY_KEPT), "{r:?}");
+    let p = item(e, what);
+    assert_eq!(p.state, State::Waiting, "{p:?}");
+    assert_eq!(p.reason.as_deref(), Some(grant::AWAY_KEPT));
+    assert_eq!(outcomes(e, what), ["aside"]);
+}
+
+// S-54 S-81: away, a send waits for the person even with bypass on.
+#[test]
+fn away_sets_a_send_aside_even_under_bypass() {
+    let e = env();
+    let h = host(&e, away);
+    if no_jail(&h) {
+        return;
+    }
+    grant::bypass_on(&e.state).unwrap();
+    let r = exec(&h, "c1", "git push origin main");
+    kept_away(&e, &r, "git push origin main");
+    assert_eq!(item(&e, "git push origin main").class, Class::Send);
+}
+
+// S-54 S-81: away, a spend waits for the person even with bypass on.
+#[test]
+fn away_sets_a_spend_aside_even_under_bypass() {
+    let e = env();
+    let h = host(&e, away);
+    if no_jail(&h) {
+        return;
+    }
+    grant::bypass_on(&e.state).unwrap();
+    let r = exec(&h, "c1", "terraform apply -auto-approve");
+    kept_away(&e, &r, "terraform apply -auto-approve");
+    assert_eq!(
+        item(&e, "terraform apply -auto-approve").class,
+        Class::Spend
+    );
+}
+
+// S-81: what `away.keeps` does not name is decided as in the chat: bypass answers it.
+#[test]
+fn away_lets_bypass_answer_what_is_not_kept() {
+    let e = env();
+    let h = host(&e, away);
+    if no_jail(&h) {
+        return;
+    }
+    grant::bypass_on(&e.state).unwrap();
+    let r = exec(&h, "c1", "rm -r ./proj/build");
+    assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
+    assert!(!e.r.join("home/proj/build").exists());
+    // Done without the file tools too: a backup written over.
+    let r = write_backup(&e, &h, "a.bak");
+    assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
+}
+
+// S-81: away without bypass, what would wait in any session waits as it would (its own reason);
+// what `away.keeps` names waits with `AWAY_KEPT`.
+#[test]
+fn away_without_bypass_sets_aside_what_any_session_would() {
+    let e = env();
+    let h = host(&e, away);
+    let r = write_backup(&e, &h, "a.bak");
+    assert!(!r.ok && r.decision.rule == "host/aside", "{r:?}");
+    assert!(!r.content.contains(grant::AWAY_KEPT), "{r:?}");
+    let p = item(&e, "a.bak");
+    assert_eq!((p.class, p.reason.as_deref()), (Class::Delete, None));
+    if no_jail(&h) {
+        return;
+    }
+    let r = exec(&h, "c1", "git push origin main");
+    kept_away(&e, &r, "git push origin main");
+}
+
+// S-81: an item kept by `away.keeps` is never answered later by bypass or a window: it is the
+// person's (the same class without that reason is).
+#[test]
+fn an_away_item_is_never_answered_later_by_bypass_or_a_window() {
+    let e = env();
+    let h = host(&e, |c| {
+        c.away = true;
+        c.away_keeps = vec![Class::Delete];
+    });
+    grant::bypass_on(&e.state).unwrap();
+    let r = write_backup(&e, &h, "a.bak");
+    assert!(!r.ok && r.content.contains(grant::AWAY_KEPT), "{r:?}");
+    assert_eq!(
+        std::fs::read_to_string(e.r.join("outside/a.bak")).unwrap(),
+        "old"
+    );
+    let p = item(&e, "a.bak");
+    assert_eq!(p.reason.as_deref(), Some(grant::AWAY_KEPT));
+    let c = grant::Conversation::default();
+    assert_eq!(grant::bypass_keeps(&p, c), Some(grant::AWAY_KEPT));
+    assert!(grant::answering(&e.state, &p).is_none(), "bypass");
+    grant::Kind::Bypass
+        .close(&e.state, grant::BY_PERSON)
+        .unwrap()
+        .unwrap();
+    let w = grant::open(&e.state, 4, &["x1".into()]).unwrap().unwrap();
+    let mut later = p.clone();
+    later.created_ms = w.opened_ms + 1;
+    assert!(grant::answering(&e.state, &later).is_none(), "a window");
+    later.reason = None;
+    assert!(
+        grant::answering(&e.state, &later).is_some(),
+        "the same, not kept"
+    );
+}
+
+/// `clio toolhost` with `args`: the error it does not start with.
+fn start(args: &[&str]) -> String {
+    clio_toolhost::cli::run(args.iter().map(|s| (*s).to_owned()).collect()).unwrap_err()
+}
+
+// S-81: `--away` is a turn of the person's conversation: never a review's, a round's, a
+// subagent's or an agent service's.
+#[test]
+fn away_refuses_the_flags_it_cannot_ride_with() {
+    let base = ["--socket-dir", "/nowhere", "--host-home", "/nowhere"];
+    for extra in [
+        &["--unattended"][..],
+        &["--child", "read"],
+        &["--child", "write"],
+        &["--scope", "f"],
+        &["--review"],
+    ] {
+        let with: Vec<&str> = base.iter().chain(extra).copied().collect();
+        let mut away: Vec<&str> = with.clone();
+        away.push("--away");
+        let e = start(&away);
+        assert!(e.contains("--away"), "{extra:?}: {e}");
+        assert!(!start(&with).contains("--away"), "{extra:?}");
+    }
+}
+
+// S-81: `--away-keeps` names only the four classes of what acts.
+#[test]
+fn away_keeps_reads_only_the_four_classes() {
+    for bad in ["secret", "send,memory", "send,", "", "Send"] {
+        let e = start(&["--away", "--away-keeps", bad]);
+        assert!(e.contains("--away-keeps"), "{bad}: {e}");
+    }
+    let e = start(&["--away", "--away-keeps", "delete,spend,send,control"]);
+    assert!(!e.contains("--away"), "{e}");
+}
+
+fn own_turn(h: &ToolHost, token: Value, on: bool) -> Response {
+    call(
+        h,
+        "s",
+        "own",
+        "own_turn",
+        json!({ "token": token, "on": on }),
+    )
+}
+
+// S-54 S-81: a turn Clio starts by herself in an open chat keeps send and spend for the person
+// too; once the brain says it ended, bypass answers again.
+#[test]
+fn an_own_turn_in_an_open_chat_keeps_send_and_spend_too() {
+    let e = env();
+    let h = host(&e, |_| {});
+    if no_jail(&h) {
+        return;
+    }
+    grant::bypass_on(&e.state).unwrap();
+    assert!(own_turn(&h, json!(TOKEN), true).ok);
+    assert!(h.kept_here("s", Class::Send) && h.kept_here("s", Class::Spend));
+    assert!(!h.kept_here("s", Class::Delete) && !h.kept_here("other", Class::Send));
+    let r = exec(&h, "c1", "git push origin main");
+    kept_away(&e, &r, "git push origin main");
+    assert!(own_turn(&h, json!(TOKEN), false).ok);
+    assert!(!h.kept_here("s", Class::Send));
+    let r = exec(&h, "c2", "git push origin other");
+    assert!(r.decision.rule == "bypass/approved", "{r:?}");
+    assert!(!r.content.contains(grant::AWAY_KEPT), "{r:?}");
+}
+
+// S-54 S-81: only the brain says a turn is Clio's own, or that it ended: without its token, or
+// with another, nothing changes (the model cannot take the rule off).
+#[test]
+fn own_turn_needs_the_brains_token() {
+    let e = env();
+    let h = host(&e, |c| c.away_keeps = vec![Class::Delete]);
+    for token in [json!(null), json!(""), json!("guess"), json!(true)] {
+        let r = own_turn(&h, token.clone(), true);
+        assert!(!r.ok && r.decision.rule == "own-turn", "{token}: {r:?}");
+        assert!(!h.kept_here("s", Class::Delete), "{token}");
+    }
+    assert!(own_turn(&h, json!(TOKEN), true).ok);
+    for token in [json!(null), json!("guess")] {
+        assert!(!own_turn(&h, token, false).ok);
+        assert!(h.kept_here("s", Class::Delete));
+    }
+    // A host the brain gave no token to (another's) takes none.
+    let other = host(&e, |c| {
+        c.said_token = None;
+        c.away_keeps = vec![Class::Delete];
+    });
+    for token in [json!(TOKEN), json!(null)] {
+        assert!(!own_turn(&other, token, true).ok);
+    }
+    assert!(!other.kept_here("s", Class::Delete));
+    // Under bypass the own turn's delete waits; the other host's runs.
+    grant::bypass_on(&e.state).unwrap();
+    let r = write_backup(&e, &h, "a.bak");
+    assert!(!r.ok && r.content.contains(grant::AWAY_KEPT), "{r:?}");
+    let r = write_backup(&e, &other, "b.bak");
+    assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
+}

@@ -150,6 +150,9 @@ pub fn covers(p: &Pending) -> bool {
     // (`removed/`); one that carries a reason (the person turned it off, a skill Clio ships, a
     // suspect session) always asks. Registering a service or a server never comes here.
     let manage = crate::manage::is_manage(p);
+    if p.reason.as_deref() == Some(AWAY_KEPT) {
+        return false;
+    }
     match p.class {
         Class::Delete | Class::Spend => true,
         // A skill from outside is text Clio will read as her own: never a window's.
@@ -261,9 +264,15 @@ pub const OUTSIDE_LIST_KEPT: &str = "a server outside Clio's verified list is th
 pub const SSH_KEPT: &str =
     "it needs you by nature: ~/.ssh is yours alone, never a window's or the judge's";
 
+/// … what `away.keeps` names (send and spend by default), set aside in a turn nobody was at the
+/// chat for (`--away`) or one Clio started by herself (`own_turn`, S-81): the item's own reason,
+/// so no bypass or window answers it later.
+pub const AWAY_KEPT: &str =
+    "nobody was at the chat: what sends something out or spends money waits for you";
+
 /// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
 /// line names each one.
-pub const KEPT_REASONS: [&str; 13] = [
+pub const KEPT_REASONS: [&str; 14] = [
     UNJUDGED_KEPT,
     SUSPECT_KEPT,
     ROUND_KEPT,
@@ -277,6 +286,7 @@ pub const KEPT_REASONS: [&str; 13] = [
     NOT_JUDGED_NOW,
     OUTSIDE_LIST_KEPT,
     SSH_KEPT,
+    AWAY_KEPT,
 ];
 
 /// Why bypass leaves `p` (of conversation `c`) to the person, in plain words; `None`: it answers
@@ -286,6 +296,9 @@ pub const KEPT_REASONS: [&str; 13] = [
 /// the test that walks it.
 pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
     let reason = p.reason.as_deref();
+    if reason == Some(AWAY_KEPT) {
+        return Some(AWAY_KEPT);
+    }
     if c.unjudged {
         return Some(UNJUDGED_KEPT);
     }
@@ -824,6 +837,7 @@ mod tests {
                 Some(crate::ask::OWN_COMMAND),
                 Some(crate::ask::BODY_LINE),
                 Some(crate::ask::SSH_DIR),
+                Some(AWAY_KEPT),
                 Some("another reason"),
             ] {
                 for (tool, run, judge) in [

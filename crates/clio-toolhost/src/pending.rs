@@ -1127,6 +1127,14 @@ impl ToolHost {
         }
         let now = now_ms();
         let network = args["network"].as_bool() == Some(true);
+        // Nobody is at the chat, or the turn is Clio's own (S-81): what `away.keeps` names is the
+        // person's, before bypass or a window looks at it, and its reason keeps it theirs later.
+        let away = self.kept_here(&req.session, class);
+        let reason = if away {
+            Some(crate::grant::AWAY_KEPT)
+        } else {
+            reason
+        };
         let mut draft = Pending {
             id: String::new(),
             class,
@@ -1147,7 +1155,12 @@ impl ToolHost {
         // Under bypass the judge answers in the person's place; an act it flags is refused, and
         // one it could not read, or one of a conversation it flagged or did not read, is set
         // aside: not answered now (S-72).
-        let (judged, held) = match self.bypass_stands_in(state, req, &draft) {
+        let stands_in = if away {
+            Ok(false)
+        } else {
+            self.bypass_stands_in(state, req, &draft)
+        };
+        let (judged, held) = match stands_in {
             Ok(j) => (j, None),
             Err(Held::Refuse(why)) => {
                 return self.refuse_in_review(
@@ -1178,6 +1191,7 @@ impl ToolHost {
                 // Set aside for the person, or for the judge's later reading: nothing runs now.
                 let ran = match held {
                     Some(_) => Err(None),
+                    None if away => Err(None),
                     None => self.granted(state, req, &p, judged, cancel),
                 };
                 match ran {
