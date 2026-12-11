@@ -25,6 +25,20 @@ fn doctor(e: &Env) -> (bool, String) {
     )
 }
 
+// Away is on from the start; the doctor speaks of it only once the person turned it off.
+#[test]
+fn doctor_says_when_away_is_off_and_is_quiet_when_it_is_on() {
+    let e = Env::new();
+    let (_, out) = doctor(&e);
+    assert!(!out.contains("go on working"), "{out}");
+    assert!(e.try_clio(&["away", "off"]).status.success());
+    let (_, out) = doctor(&e);
+    assert!(
+        out.contains("you turned it off (clio away on turns it back on)"),
+        "{out}"
+    );
+}
+
 // S-58
 #[test]
 fn doctor_flags_a_key_shaped_value_in_what_clio_wrote_and_never_prints_it() {

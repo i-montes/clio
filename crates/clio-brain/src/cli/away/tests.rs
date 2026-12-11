@@ -173,17 +173,13 @@ fn until_cancelled(c: &Cancel) -> RunSummary {
     }
 }
 
-/// Clio's folders in `t` with everything an away run needs but the vault: the judge on, the
-/// question answered yes, and run `r1`, a host-mode conversation.
+/// Clio's folders in `t` with everything an away run needs but the vault: the judge on and run
+/// `r1`, a host-mode conversation. No setup answer is noted: away needs none.
 fn world(t: &Path) -> Dirs {
     let d = dirs_in(t);
     let mut cfg = Config::default_with(vec!["pi".into()]);
     cfg.jev.enabled = true;
     std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
-    crate::cli::setup::questions::note(
-        &d,
-        vec![("away", crate::cli::setup::questions::Record::new("yes"))],
-    );
     host_run(&d, "r1");
     d
 }
@@ -316,12 +312,6 @@ fn away_does_not_run_when_it_must_not() {
     let d = world(t.path());
     assert!(ready(&d, "../r1").unwrap_err().contains("gone"));
     assert!(ready(&d, "../runs/r1").unwrap_err().contains("gone"));
-    // Not answered yes (or answered no): not run.
-    crate::cli::setup::questions::note(
-        &d,
-        vec![("away", crate::cli::setup::questions::Record::new("no"))],
-    );
-    assert!(ready(&d, "r1").unwrap_err().contains("not said yes"));
     // `clio away on` takes the person's off away.
     let t = tempfile::tempdir().unwrap();
     let d = world(t.path());
@@ -329,6 +319,45 @@ fn away_does_not_run_when_it_must_not() {
     assert!(ready(&d, "r1").unwrap_err().contains("turned it off"));
     cmd(&d, &["on".into()]).unwrap();
     assert!(ready(&d, "r1").unwrap_err().contains("vault"));
+}
+
+// Away is on from the start: no answer to a setup question is needed, only `clio away off` stops
+// it.
+#[test]
+fn away_runs_without_any_setup_answer() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    assert!(crate::cli::setup::questions::load(&d).is_empty());
+    // Past everything the person decides: only the vault (no key here) is left to refuse.
+    assert!(ready(&d, "r1").unwrap_err().contains("vault"));
+    cmd(&d, &["off".into()]).unwrap();
+    assert!(ready(&d, "r1").unwrap_err().contains("turned it off"));
+    cmd(&d, &["on".into()]).unwrap();
+    assert!(ready(&d, "r1").unwrap_err().contains("vault"));
+}
+
+// The person who had Clio before away is told once, when a chat opens, that she goes on working.
+#[test]
+fn the_away_line_is_told_once_and_not_while_away_is_off() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    cmd(&d, &["off".into()]).unwrap();
+    assert_eq!(
+        take_told(&d),
+        None,
+        "not told while it is off, and not used up"
+    );
+    cmd(&d, &["on".into()]).unwrap();
+    assert_eq!(take_told(&d).as_deref(), Some(TOLD_LINE));
+    assert_eq!(take_told(&d), None, "once");
+    assert!(TOLD_LINE.ends_with("clio away off stops it."));
+    let mode = std::fs::metadata(root(&d).join("told"))
+        .unwrap()
+        .permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o600
+    );
 }
 
 // S-81: a chat holds the conversation: busy, nothing told, nothing opened.

@@ -2952,7 +2952,7 @@ fn hold_yielding(
 /// What a person's chat finds when it opens conversation `run_dir`, as notes and whether to go on
 /// with a turn a restart cut: what away stopped for them (`yielded`), a turn that was cut (S-55:
 /// only a restart's, only when the runtime lets it, `go_on`; a closed window or a mark already
-/// left only says so, and what away stopped is the person's to go on from), then away's notices.
+/// left only says so, and what away stopped is the person's to go on from), then away's notices and, once, that she goes on working with nobody there.
 /// A mark said here is cleared; one resumed is overwritten by the turn's own.
 fn on_open(
     d: &Dirs,
@@ -2980,6 +2980,7 @@ fn on_open(
         }
     }
     notes.extend(crate::cli::away::take_notices(d));
+    notes.extend(crate::cli::away::take_told(d));
     (notes, resume)
 }
 
@@ -5897,6 +5898,9 @@ pub(crate) mod tests {
         let d = (*host_side(root).dirs).clone();
         let dir = d.runs.join(run);
         std::fs::create_dir_all(&dir).unwrap();
+        // The line that tells away is on was shown already: these tests are about the rest.
+        std::fs::create_dir_all(d.data.join("away")).unwrap();
+        std::fs::write(d.data.join("away/told"), b"").unwrap();
         (d, dir)
     }
 
@@ -6057,5 +6061,22 @@ pub(crate) mod tests {
         assert_eq!(notes, ["Clio went on by herself (resume): done"]);
         let (notes, _) = on_open(&d, &dir, None, || true);
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    // The line that tells an existing install that away is on comes with the notices of the first
+    // person's chat, once; away's own opens and `close-session` are not that chat.
+    #[test]
+    fn the_away_line_shows_once_when_a_chat_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        std::fs::remove_file(d.data.join("away/told")).unwrap();
+        let (notes, _) = on_open(&d, &dir, None, || true);
+        assert_eq!(notes, [crate::cli::away::TOLD_LINE]);
+        let (notes, _) = on_open(&d, &dir, None, || true);
+        assert!(notes.is_empty(), "{notes:?}");
+        let dirs = Arc::new(d);
+        assert!(LocalSource::new(dirs.clone()).person_chat());
+        assert!(!LocalSource::new(dirs.clone()).away().person_chat());
+        assert!(!LocalSource::new(dirs).closing().person_chat());
     }
 }

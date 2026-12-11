@@ -80,6 +80,11 @@ impl World {
         std::fs::create_dir_all(&pi).unwrap();
         let version = clio_brain::pi::install::pinned_version().unwrap();
         std::os::unix::fs::symlink(repo().join("adapters/pi"), pi.join(version)).unwrap();
+        // The one line that tells a chat away is on was shown already: the screen driver reads
+        // its word "working" as a turn that runs.
+        let away = w.home().join(".local/share/clio/away");
+        std::fs::create_dir_all(&away).unwrap();
+        std::fs::write(away.join("told"), "").unwrap();
         w
     }
 

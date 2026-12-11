@@ -572,6 +572,17 @@ fn questions_line(o: &mut Report, dirs: &Dirs) {
     }
 }
 
+/// Away is on unless the person turned it off: only that is said.
+fn away_line(o: &mut Report, dirs: &Dirs) {
+    if super::away::is_off(dirs) {
+        o.say(
+            Level::Warn,
+            "Clio does not go on working when you are not at the chat: you turned it off (clio away on turns it back on)".into(),
+            Some("clio away on".into()),
+        );
+    }
+}
+
 /// How the vault opens after a restart: by itself when its passphrase is sealed to this machine
 /// (S-80), and then only once the person's services run, which needs lingering when nobody logs in.
 fn vault_opens_line(o: &mut Report, dirs: &Dirs, linger_off: bool, user: Option<&str>) {
@@ -1142,6 +1153,7 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     t.next(&o, Some("the memory"));
     memory_report(&mut o, dirs);
     questions_line(&mut o, dirs);
+    away_line(&mut o, dirs);
     let sys = super::setup::Sys::from_env();
     vault_opens_line(&mut o, dirs, sys.linger_off(), sys.user.as_deref());
     t.next(&o, Some("the vault's values in what Clio wrote"));
@@ -1392,6 +1404,33 @@ mod tests {
         let mut o = Report::default();
         questions_line(&mut o, &dirs);
         assert!(o.checks.is_empty(), "{:?}", o.checks);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_says_when_away_is_off() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: Some(t.path().join("no-runtime")),
+            home: t.path().to_path_buf(),
+        };
+        let mut o = Report::default();
+        away_line(&mut o, &dirs);
+        assert!(o.checks.is_empty(), "on is the default: {:?}", o.checks);
+        crate::cli::away::cmd(&dirs, &["off".into()]).unwrap();
+        away_line(&mut o, &dirs);
+        assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
+        assert_eq!(o.checks[0].level, Level::Warn);
+        assert_eq!(
+            o.checks[0].msg,
+            "Clio does not go on working when you are not at the chat: you turned it off (clio away on turns it back on)"
+        );
+        assert_eq!(o.checks[0].hint.as_deref(), Some("clio away on"));
     }
 
     #[test] // S-80

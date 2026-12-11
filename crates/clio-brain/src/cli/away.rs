@@ -2,8 +2,8 @@
 //! chat — the same Pi file, the same run folder, never a new conversation — and goes on by
 //! herself as the chat does (`onward::next`), up to `away.max_turns` and `away.max_seconds`.
 //!
-//! - **When not**: the person turned it off (`<data>/away/off`) or did not say yes to it
-//!   (`answers.json`), the judge off, the vault closed or no model key, a conversation that is
+//! - **When not**: the person turned it off (`<data>/away/off`; it is on otherwise, with no setup
+//!   answer), the judge off, the vault closed or no model key, a conversation that is
 //!   gone, not a host-mode one, flagged, unjudged or late, or one a limit stopped. Each reason is
 //!   told once per conversation.
 //! - **One at a time**: `<data>/away/away.lock` for the machine, and the conversation's own
@@ -221,19 +221,15 @@ where
     Ok(out)
 }
 
+/// Whether the person turned away off (`clio away off`).
+pub fn is_off(d: &Dirs) -> bool {
+    root(d).join(OFF).exists()
+}
+
 /// Whether Clio may go on by herself in conversation `run` now, or why not.
 pub fn ready(d: &Dirs, run: &str) -> Result<(), String> {
-    if root(d).join(OFF).exists() {
+    if is_off(d) {
         return Err("you turned it off (clio away on turns it back on)".into());
-    }
-    let yes = super::setup::questions::load(d)
-        .get("away")
-        .is_some_and(|r| r.answer == "yes");
-    if !yes {
-        return Err(
-            "you have not said yes to Clio going on while you are not at the chat (clio setup asks)"
-                .into(),
-        );
     }
     let cfg = Config::load(d)?;
     if !cfg.jev.enabled {
@@ -732,6 +728,29 @@ fn read_log(d: &Dirs) -> Vec<AwayRun> {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
+}
+
+/// What a person's chat tells once, the first time it opens after away became always on.
+pub const TOLD_LINE: &str = "Clio now goes on working when you are not at the chat: she wakes at the times she sets herself, acts on what her round finds and goes on after a restart. What sends something out or spends money always waits for you. clio away off stops it.";
+/// In `<data>/away/`: `TOLD_LINE` was shown.
+const TOLD: &str = "told";
+
+/// `TOLD_LINE` the first time it is asked for, then nothing: the marker is created exclusively, so
+/// of two chats opening together only one tells it. Not told (and not used up) while the person
+/// has away off, for it would be untrue.
+pub fn take_told(d: &Dirs) -> Option<String> {
+    if is_off(d) {
+        return None;
+    }
+    let root = root(d);
+    mkdir_private(&root).ok()?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(TOLD))
+        .ok()
+        .map(|_| TOLD_LINE.to_owned())
 }
 
 /// The away runs' notices no chat has shown yet, now marked seen.

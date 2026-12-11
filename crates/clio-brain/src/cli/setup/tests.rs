@@ -947,6 +947,28 @@ fn the_judge_is_no_longer_a_question() {
     assert_eq!(ids, ["vault", "vault.unattended", "model", "mcp"]);
 }
 
+// Away is always on: neither a fresh install nor an update asks about it, and none waits for it.
+#[test]
+fn setup_asks_nothing_about_away() {
+    use super::questions::{self, Record};
+    assert!(questions::QUESTIONS.iter().all(|q| q.id != "away"));
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    assert!(!questions::pending(&d).contains(&"away"));
+    // Everything answered: nothing is left to ask, away included.
+    let answers: Vec<_> = questions::QUESTIONS
+        .iter()
+        .map(|q| (q.id, Record::new("later")))
+        .collect();
+    questions::note(&d, answers);
+    assert!(
+        questions::pending(&d).iter().all(|id| *id != "away"),
+        "{:?}",
+        questions::pending(&d)
+    );
+}
+
 // No systemd user session: the timer is a warning, and its unit files do not stay behind.
 #[test]
 fn a_timer_that_cannot_start_only_warns_and_leaves_no_units() {
