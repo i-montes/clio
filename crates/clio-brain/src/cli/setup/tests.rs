@@ -2636,7 +2636,8 @@ fn the_migration_frees_what_reads_and_nothing_else() {
     assert!(!d.data.join("answers.json").exists(), "no answer is left");
 }
 
-// S-84: with no catalog server that has rules and reads (Tavily has modes only), the migration says so (the chat tells nothing) and is
+// S-84: with no catalog server that has rules and reads (Tavily has modes only; Docs names its
+// reads, which the round does not take), the migration says so (the chat tells nothing) and is
 // done all the same.
 #[test]
 fn the_migration_with_no_server_that_reads_says_none() {
@@ -2645,7 +2646,7 @@ fn the_migration_with_no_server_that_reads_says_none() {
         &d,
         "google-docs",
         "google-docs",
-        &[("get_doc", Mode::Ask, false)],
+        &[("read_doc", Mode::Ask, false)],
     );
     installed_server(
         &d,
@@ -2654,7 +2655,7 @@ fn the_migration_with_no_server_that_reads_says_none() {
         &[("tavily_search", Mode::Ask, false)],
     );
     super::steps::connectors_free(&d).unwrap();
-    assert_eq!(mode_in(&d, "google-docs", "get_doc"), Mode::Ask);
+    assert_eq!(mode_in(&d, "google-docs", "read_doc"), Mode::Ask);
     assert_eq!(
         mode_in(&d, "tavily", "tavily_search"),
         Mode::Ask,

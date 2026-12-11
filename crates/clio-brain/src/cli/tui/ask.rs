@@ -783,7 +783,7 @@ impl BlockAsk {
             if p.args["still_asks"] == true {
                 rows.push((
                     Part::Text,
-                    "With guests or a notice to them it still asks.".into(),
+                    "With guests, a notice to them or a folder it still asks.".into(),
                 ));
             }
             let yes = match p.args["action"].as_str().unwrap_or("") {

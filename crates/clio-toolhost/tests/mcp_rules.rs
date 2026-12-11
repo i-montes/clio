@@ -129,6 +129,10 @@ fn listed(server: &str, free: &[&str]) -> Vec<Tool> {
     let text = match server {
         "gmail" => include_str!("../../../mcp/fixtures/tools-list/gmail.json"),
         "google-calendar" => include_str!("../../../mcp/fixtures/tools-list/google-calendar.json"),
+        "google-drive" => include_str!("../../../mcp/fixtures/tools-list/google-drive.json"),
+        "google-docs" => include_str!("../../../mcp/fixtures/tools-list/google-docs.json"),
+        "google-sheets" => include_str!("../../../mcp/fixtures/tools-list/google-sheets.json"),
+        "google-slides" => include_str!("../../../mcp/fixtures/tools-list/google-slides.json"),
         _ => panic!("{server}"),
     };
     let v: Value = serde_json::from_str(text).unwrap();
@@ -603,22 +607,130 @@ fn a_tool_the_catalog_does_not_list_waits_for_the_person() {
         e.port.starts.lock().unwrap().pop().as_deref(),
         Some("google-drive")
     );
-    // A server with no rules in the catalog keeps today's `ask`.
-    install(
-        &e,
-        "google-docs",
-        "google-docs",
-        vec![Tool {
-            name: "edit_doc".into(),
-            schema: json!({"type": "object"}),
-            ..Default::default()
-        }],
-    );
-    call(&e, "s", "google-docs", "edit_doc", json!({}));
+    // A server at an address the catalog does not have keeps today's `ask`.
+    let mut m = catalog::manifest(&catalog::entry("google-docs").unwrap(), &e.root);
+    m.name = "notes".into();
+    let r = m.remote.as_mut().unwrap();
+    (r.url, r.family) = ("https://notes.example.org/mcp/v1".into(), None);
+    m.network = vec!["notes.example.org".into()];
+    let edit = Tool {
+        name: "edit_doc".into(),
+        schema: json!({"type": "object"}),
+        ..Default::default()
+    };
+    put(&e, m, vec![edit]);
+    call(&e, "s", "notes", "edit_doc", json!({}));
     assert_eq!(
         e.port.starts.lock().unwrap().pop().as_deref(),
-        Some("google-docs")
+        Some("notes")
     );
+}
+
+// S-84: Drive creates or copies a file into the person's own My Drive under bypass; one placed in
+// a folder (`parentId`: maybe someone else's, shared with the person) waits for them, and a new
+// revision of a file (maybe someone else's) is not named: the person's.
+#[test]
+fn a_drive_file_put_in_a_folder_or_revised_is_the_persons() {
+    let e = env();
+    install(
+        &e,
+        "google-drive",
+        "google-drive",
+        listed("google-drive", &[]),
+    );
+    grant::bypass_on(&e.state).unwrap();
+    let calls = [
+        ("create_file", json!({"title": "Notes", "textContent": "x"})),
+        ("copy_file", json!({"fileId": "f1"})),
+    ];
+    for (tool, args) in calls.clone() {
+        let r = call(&e, "s", "google-drive", tool, args);
+        ran(&e, &r, "google-drive");
+    }
+    for (tool, args) in calls {
+        let r = call(
+            &e,
+            "s",
+            "google-drive",
+            tool,
+            with(args, "parentId", json!("folder1")),
+        );
+        let p = kept(&e, &r, mcp::ASK_ARGS);
+        the_persons_alone(&e, &p);
+    }
+    let revise = json!({"fileId": "f2", "textContent": "the mail Clio read"});
+    let r = call(&e, "s", "google-drive", "upload_file_revision", revise);
+    let p = kept(&e, &r, grant::UNLISTED_KEPT);
+    the_persons_alone(&e, &p);
+}
+
+// S-84: Docs, Sheets and Slides are ruled by what they read: under bypass a read the person never
+// freed still runs, and every writer (into a file that may be someone else's, or a sheet copied
+// into another's spreadsheet) is the person's. The round still reads only mail and calendar.
+#[test]
+fn docs_sheets_and_slides_writers_are_the_persons_under_bypass() {
+    let e = env();
+    for s in ["google-docs", "google-sheets", "google-slides"] {
+        install(&e, s, s, listed(s, &[]));
+    }
+    grant::bypass_on(&e.state).unwrap();
+    for (server, tool, args) in [
+        ("google-docs", "read_doc", json!({"documentId": "d1"})),
+        (
+            "google-sheets",
+            "get_values",
+            json!({"spreadsheetId": "s1", "range": "A1:B2"}),
+        ),
+        (
+            "google-slides",
+            "read_presentation",
+            json!({"presentationId": "p1"}),
+        ),
+    ] {
+        let r = call(&e, "s", server, tool, args);
+        ran(&e, &r, server);
+    }
+    for (server, tool, args) in [
+        (
+            "google-docs",
+            "update_doc",
+            json!({"documentId": "d1", "requests": []}),
+        ),
+        (
+            "google-sheets",
+            "copy_sheet_to_another_spreadsheet",
+            json!({"spreadsheetId": "s1", "sheetId": 0, "destinationSpreadsheetId": "s2"}),
+        ),
+        (
+            "google-sheets",
+            "append_values",
+            json!({"spreadsheetId": "s1", "range": "A1", "values": [["x"]]}),
+        ),
+        (
+            "google-slides",
+            "update_presentation",
+            json!({"presentationId": "p1", "requests": []}),
+        ),
+    ] {
+        let r = call(&e, "s", server, tool, args);
+        let p = kept(&e, &r, grant::UNLISTED_KEPT);
+        the_persons_alone(&e, &p);
+    }
+    let round = env_with(true);
+    install(
+        &round,
+        "google-docs",
+        "google-docs",
+        listed("google-docs", &["read_doc"]),
+    );
+    let r = call(
+        &round,
+        "s",
+        "google-docs",
+        "read_doc",
+        json!({"documentId": "d1"}),
+    );
+    round_refused(&round, &r, clio_toolhost::ROUND_MCP_READS);
 }
 
 // S-84: the rules reach the host's start too: a profile's stored list, looked at again, gets the

@@ -46,9 +46,11 @@ pub use remote::{Remote, RemoteAuth};
 pub const MANIFEST: &str = "mcp.json";
 /// Why a call of an `ask` tool waits: the one MCP call a permission window may answer.
 pub const ASK_TOOL: &str = "this tool of the server may change something";
-/// S-84: why a call naming guests, or a notice to them, waits (Clio's catalog's `rules`): the
-/// item's own reason, so neither bypass nor a window answers it (`grant::bypass_keeps`).
-pub const ASK_ARGS: &str = "this call reaches other people (guests, or a notice to them)";
+/// S-84: why a call naming guests, a notice to them or a folder waits (Clio's catalog's
+/// `rules`): the item's own reason, so neither bypass nor a window answers it
+/// (`grant::bypass_keeps`).
+pub const ASK_ARGS: &str =
+    "this call reaches other people (guests, a notice to them, or a folder that may be theirs)";
 /// The only host npm reaches, for the facts and the install.
 pub const REGISTRY: &str = "registry.npmjs.org";
 /// `network: ["*"]`: any public host on ports 443 and 80, for a server that holds nothing to take
@@ -1108,13 +1110,14 @@ pub fn tool_now(root: &Path, server: &str, tool: &str) -> Option<Tool> {
 
 /// Tool `t` of installed server `server` with the rules Clio's catalog gives it now
 /// (`catalog::rules_for`, a profile's too): a list stored before a rule existed is tightened at
-/// the call, not only at the server's next start. `true` too when the entry has rules and names
-/// the tool neither in `modes` nor in `rules`: it may be a sender Google renamed or added.
+/// the call, not only at the server's next start. `true` too when the entry is ruled
+/// (`Entry::ruled`) and names the tool neither in `modes` nor in `rules`: it may be a sender
+/// Google renamed or added, or a writer into someone else's file.
 fn ruled_now(root: &Path, server: &str, t: &Tool) -> (Tool, bool) {
     match current_manifest(root, server).and_then(|m| crate::catalog::rules_for(&m, root)) {
         Some(e) => {
             let unlisted =
-                !e.rules.is_empty() && !e.modes.contains(&t.name) && !e.rules.contains_key(&t.name);
+                e.ruled() && !e.modes.contains(&t.name) && !e.rules.contains_key(&t.name);
             let ruled = with_rules(vec![t.clone()], &e.rules).into_iter().next();
             (ruled.unwrap_or_else(|| t.clone()), unlisted)
         }

@@ -330,9 +330,16 @@
         "share_file": {
           "person": true
         },
-        "create_file": {},
-        "copy_file": {},
-        "upload_file_revision": {}
+        "create_file": {
+          "forbid_args": [
+            "parentId"
+          ]
+        },
+        "copy_file": {
+          "forbid_args": [
+            "parentId"
+          ]
+        }
       }
     },
     {
@@ -408,7 +415,7 @@
         "en": "Google's own Docs server: reads and edits the documents of the Google account you sign in to.",
         "es": "El servidor de Docs de Google: lee y edita los documentos de la cuenta de Google con la que inicias sesión."
       },
-      "verified": "2026-12-10",
+      "verified": "2026-12-11",
       "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "remote": {
         "url": "https://docsmcp.googleapis.com/mcp/v1",
@@ -429,7 +436,8 @@
             "prompt": "consent"
           }
         }
-      }
+      },
+      "modes": ["read_doc"]
     },
     {
       "name": "google-sheets",
@@ -444,7 +452,7 @@
         "en": "Google's own Sheets server: reads and edits the spreadsheets of the Google account you sign in to.",
         "es": "El servidor de Sheets de Google: lee y edita las hojas de cálculo de la cuenta de Google con la que inicias sesión."
       },
-      "verified": "2026-12-10",
+      "verified": "2026-12-11",
       "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "remote": {
         "url": "https://sheetsmcp.googleapis.com/mcp/v1",
@@ -465,7 +473,8 @@
             "prompt": "consent"
           }
         }
-      }
+      },
+      "modes": ["get_values", "get_spreadsheet"]
     },
     {
       "name": "google-slides",
@@ -480,7 +489,7 @@
         "en": "Google's own Slides server: reads and edits the presentations of the Google account you sign in to.",
         "es": "El servidor de Slides de Google: lee y edita las presentaciones de la cuenta de Google con la que inicias sesión."
       },
-      "verified": "2026-12-10",
+      "verified": "2026-12-11",
       "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "remote": {
         "url": "https://slidesmcp.googleapis.com/mcp/v1",
@@ -501,7 +510,8 @@
             "prompt": "consent"
           }
         }
-      }
+      },
+      "modes": ["read_presentation", "read_slide_page", "read_slide_page_thumbnail"]
     },
     {
       "name": "google-chat",

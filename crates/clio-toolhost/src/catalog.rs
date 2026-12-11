@@ -153,6 +153,13 @@ impl Entry {
             .map(|(_, l)| *l)
     }
 
+    /// S-84: whether a tool it names neither in `modes` nor in `rules` waits for the person under
+    /// bypass (`UNLISTED_KEPT`): an entry with rules, or a vendor's server whose reads the catalog
+    /// names (Docs, Sheets, Slides): what changes under it unseen may write into others' files.
+    pub fn ruled(&self) -> bool {
+        !self.rules.is_empty() || (self.remote.is_some() && !self.modes.is_empty())
+    }
+
     /// Days since it was verified, on `today_days` (days since 1970-01-01).
     pub fn age_days(&self, today_days: i64) -> Option<i64> {
         let mut p = self.verified.splitn(3, '-').map(str::parse::<i64>);
@@ -1313,6 +1320,9 @@ mod tests {
             }
             "google-chat" => include_str!("../../../mcp/fixtures/tools-list/google-chat.json"),
             "google-drive" => include_str!("../../../mcp/fixtures/tools-list/google-drive.json"),
+            "google-docs" => include_str!("../../../mcp/fixtures/tools-list/google-docs.json"),
+            "google-sheets" => include_str!("../../../mcp/fixtures/tools-list/google-sheets.json"),
+            "google-slides" => include_str!("../../../mcp/fixtures/tools-list/google-slides.json"),
             _ => panic!("no recording of {server}"),
         };
         let v: serde_json::Value = serde_json::from_str(text).unwrap();
@@ -1541,20 +1551,32 @@ mod tests {
 
     // S-84 (and S-70): the catalog names only tools the vendor's server listed (the recordings in
     // mcp/fixtures/tools-list), frees only tools the server says only read, and keys each argument
-    // rule to a key its schema has.
+    // rule to a key its schema has. Docs, Sheets and Slides mark no tool read-only: their reads
+    // are the ones whose listed description is a REST `get` (`documents.get`,
+    // `spreadsheets.values.get`, `spreadsheets.get`, `presentations.get`, `presentations.pages.get`,
+    // `presentations.pages.getThumbnail`), pinned here.
     #[test]
     fn the_catalog_names_only_tools_google_listed() {
+        let gets = [
+            "read_doc",
+            "get_values",
+            "get_spreadsheet",
+            "read_presentation",
+            "read_slide_page",
+            "read_slide_page_thumbnail",
+        ];
         let mut ruled = 0;
-        for e in catalog().servers.iter().filter(|e| e.name.starts_with("g")) {
-            if !["gmail", "google-calendar", "google-chat", "google-drive"]
-                .contains(&e.name.as_str())
-            {
-                continue;
-            }
+        for e in family("google") {
             let tools = recorded(&e.name);
+            assert!(e.ruled(), "{}", e.name);
             let has = |n: &str| tools.iter().find(|t| t.name == n);
+            let hints = tools.iter().any(|t| t.read_only);
             for n in &e.modes {
-                assert!(has(n).is_some_and(|t| t.read_only), "{} modes: {n}", e.name);
+                assert!(
+                    has(n).is_some_and(|t| t.read_only || (!hints && gets.contains(&n.as_str()))),
+                    "{} modes: {n}",
+                    e.name
+                );
             }
             for (n, r) in &e.rules {
                 let t = has(n).unwrap_or_else(|| panic!("{} rules: {n}", e.name));
@@ -1573,7 +1595,12 @@ mod tests {
             }
             assert_eq!(e.verified, "2026-12-11", "{}", e.name);
         }
-        assert_eq!(ruled, 13 + 4 + 3 + 4, "gmail, calendar, chat, drive");
+        assert_eq!(ruled, 13 + 4 + 3 + 3, "gmail, calendar, chat, drive");
+        let modes: Vec<String> = ["google-docs", "google-sheets", "google-slides"]
+            .iter()
+            .flat_map(|s| entry(s).unwrap().modes)
+            .collect();
+        assert_eq!(modes, gets);
         // Named with an empty rule: writers that send nothing out and delete nothing, so bypass
         // still answers them; what deletes or tells others stays unnamed (`UNLISTED_KEPT`).
         let plain = |server: &str, tools: &[&str], kept: &[&str]| {
@@ -1615,8 +1642,9 @@ mod tests {
         );
         plain(
             "google-drive",
-            &["create_file", "copy_file", "upload_file_revision"],
+            &[],
             &[
+                "upload_file_revision",
                 "trash_file",
                 "update_file",
                 "request_access",
@@ -1624,6 +1652,25 @@ mod tests {
                 "resolve_comment_thread",
             ],
         );
+        // Docs, Sheets and Slides name only what reads: every writer waits under bypass.
+        for s in ["google-docs", "google-sheets", "google-slides"] {
+            let e = entry(s).unwrap();
+            assert!(e.rules.is_empty(), "{s}");
+            assert!(
+                recorded(s).iter().any(|t| !e.modes.contains(&t.name)),
+                "{s}"
+            );
+        }
+        // A package's modes only free: its other tools ask as any other (bypass answers them).
+        for p in ["playwright", "notion-local", "tavily"] {
+            let e = entry(p).unwrap();
+            assert!(!e.modes.is_empty() && !e.ruled(), "{p}");
+        }
+        // A file put in a folder (maybe someone else's, shared with the person) asks.
+        let drive = entry("google-drive").unwrap();
+        for tool in ["create_file", "copy_file"] {
+            assert_eq!(drive.rules[tool], rule(false, &["parentId"]), "{tool}");
+        }
         let e = entry("google-calendar").unwrap();
         for tool in ["create_event", "update_event"] {
             let r = &e.rules[tool];

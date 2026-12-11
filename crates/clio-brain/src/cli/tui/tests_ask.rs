@@ -1603,7 +1603,7 @@ fn the_allow_box_says_what_still_asks() {
         reason: Some(clio_toolhost::manage::ALLOW_TOOL.into()),
         granted: None,
     };
-    let still = "With guests or a notice to them it still asks.";
+    let still = "With guests, a notice to them or a folder it still asks.";
     let b = super::ask::BlockAsk::new(&item(true), false).unwrap();
     let text: Vec<String> = b.parts().into_iter().map(|(_, t)| t).collect();
     assert_eq!(
