@@ -635,20 +635,13 @@ fn a_wake_runs_once_in_its_own_conversation() {
 
 // S-82: `clio services run-due` (the timer's each minute) looks at the wakes: a due wake of a
 // conversation nobody holds is started as `clio away run <run> wake <id>` in a scope of its own,
-// and the look does not claim it (the run does). `systemd-run` is the machine's own and its user
-// bus is not here (the runtime folder is a temporary one), so the start fails the same way every
-// time and the line says so: that line is the arm's call of `away::due`, which no other test
-// reaches through the binary. Nothing is started on the person's machine.
+// and the look does not claim it (the run does). `systemd-run` is a double that writes what it was
+// asked and runs nothing (`CLIO_SYSTEMD_RUN`, read only by a debug build): the line is the arm's
+// call of `away::due`, which no other test reaches through the binary. Nothing is started on the
+// person's machine, and no round is due (nothing reaches the network).
 #[test]
 fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
     if need("run_due_wake", true).is_none() {
-        return;
-    }
-    if !["/usr/bin", "/bin", "/usr/local/bin"]
-        .iter()
-        .any(|d| Path::new(d).join("systemd-run").is_file())
-    {
-        eprintln!("SKIPPED run_due_wake: no systemd-run on this machine");
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -666,6 +659,11 @@ fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
     let _provider =
         FakeProvider::start_with(r, &model.to_string(), Some(&decoy()), &["--log-body"]);
     script(&r.join("notify-send"), "#!/bin/sh\nexit 0\n");
+    let scopes = r.join("scopes");
+    script(
+        &r.join("systemd-run"),
+        &format!("#!/bin/sh\necho \"$@\" >> {}\n", scopes.display()),
+    );
     let clio = |args: &[&str]| {
         let o = clio_in(r, args).output().unwrap();
         assert!(o.status.success(), "clio {args:?}: {}", printed(&o));
@@ -678,6 +676,7 @@ fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
     cfg["model"]["provider"] = json!("opencode-go");
     cfg["model"]["model"] = json!("fm");
     cfg["model"]["base_url"] = json!(_provider.base_url);
+    cfg["round"]["every_hours"] = json!(0);
     cfg["mode"] = json!("host");
     cfg["jev"] =
         json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": judge()});
@@ -708,18 +707,26 @@ fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
         clio_toolhost::wakes::set(&store, w, long_ago - 3_600_000).unwrap();
     }
 
-    let o = clio_in(r, &["services", "run-due"]).output().unwrap();
+    let o = clio_in(r, &["services", "run-due"])
+        .env("CLIO_SYSTEMD_RUN", r.join("systemd-run"))
+        .output()
+        .unwrap();
     let said = printed(&o);
     // One run in all, for the first wake (the lowest id): the line is the look's.
     let starts: Vec<&str> = said
         .lines()
-        .filter(|l| l.starts_with("away: the wake "))
+        .filter(|l| l.starts_with("away: the wake ") || l.starts_with("away: started the wake "))
         .collect();
     assert_eq!(starts.len(), 1, "{said}");
+    assert_eq!(starts[0], "away: started the wake «check-build»", "{said}");
+    let asked = std::fs::read_to_string(&scopes).unwrap();
+    assert_eq!(asked.lines().count(), 1, "{asked}");
     assert!(
-        starts[0]
-            .starts_with("away: the wake «check-build» did not start: its scope did not start"),
-        "{said}"
+        asked.starts_with("--user --scope ")
+            && asked
+                .trim_end()
+                .ends_with(&format!("away run {id} wake w1")),
+        "{asked}"
     );
     // The look claims nothing: the run it would have started does.
     for w in clio_toolhost::wakes::list(&store) {

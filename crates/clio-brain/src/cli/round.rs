@@ -190,7 +190,7 @@ pub fn run_due(d: &Dirs, now: i64) -> Vec<String> {
         // Whether a newer Clio exists, asked at most once a day: the round may tell the person.
         super::update::refresh(d, now);
         start(
-            clio_node::host::systemd_run().as_deref(),
+            super::services::systemd_run().as_deref(),
             cfg.round.max_seconds,
             &exe,
         )

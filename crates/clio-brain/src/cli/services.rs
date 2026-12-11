@@ -1035,6 +1035,26 @@ fn due_now(root: &Path, name: &str, now: i64) -> Res<bool> {
     ))
 }
 
+/// `run-due`'s launcher of scopes: the machine's `systemd-run`. `CLIO_SYSTEMD_RUN` names the tests'
+/// double, and only a debug build (what the tests run) reads it, as `CLIO_NOTIFY_SEND`: a release
+/// build never lets the environment pick the program.
+pub(crate) fn systemd_run() -> Option<PathBuf> {
+    systemd_run_of(cfg!(debug_assertions), || {
+        std::env::var_os("CLIO_SYSTEMD_RUN")
+    })
+}
+
+fn systemd_run_of(
+    debug: bool,
+    var: impl FnOnce() -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    debug
+        .then(var)
+        .flatten()
+        .map(PathBuf::from)
+        .or_else(clio_node::host::systemd_run)
+}
+
 /// Starts `<exe> <args>` (`services run-timer <name>`, `round run-timer`) in a transient user
 /// scope of its own and does not wait for it: `Ok` once it is in its scope (out of the timer's
 /// unit, which may then end without stopping it) or already ended well. `Err`: no scope (it ran
@@ -1771,19 +1791,13 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         Some("disable") => print(disable(d, systemctl().as_deref())?),
         Some("run-due") => {
             // The sealed vault first (S-80): the round and the services may need its keys.
-            if let Some(line) =
-                super::vault::open_unattended(d, clio_node::host::systemd_run().as_deref(), &exe()?)
+            if let Some(line) = super::vault::open_unattended(d, systemd_run().as_deref(), &exe()?)
             {
                 println!("{line}");
             }
             // A turn a restart cut goes on under bypass (S-81) and a due wake runs (S-82), one
             // run in all, before the round.
-            for line in super::away::due(
-                d,
-                clio_node::host::systemd_run().as_deref(),
-                &exe()?,
-                now_ms(),
-            ) {
+            for line in super::away::due(d, systemd_run().as_deref(), &exe()?, now_ms()) {
                 println!("{line}");
             }
             // A round next: it needs no service jail, and it is started, never waited for.
@@ -1883,6 +1897,24 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    // S-82: `run-due`'s scopes start through the machine's `systemd-run`; a test's double only in a
+    // debug build that is told so, and a release build never reads the variable.
+    #[test]
+    fn the_scopes_launcher_of_run_due_is_the_machines_in_a_release_build() {
+        assert_eq!(
+            systemd_run_of(true, || Some("/tmp/double".into())),
+            Some(PathBuf::from("/tmp/double"))
+        );
+        assert_eq!(
+            systemd_run_of(true, || None),
+            clio_node::host::systemd_run()
+        );
+        assert_eq!(
+            systemd_run_of(false, || panic!("a release build read CLIO_SYSTEMD_RUN")),
+            clio_node::host::systemd_run()
+        );
+    }
 
     /// Not under `/tmp`: a run's `/tmp` is its own, and what it must see (the fake forwarder) has
     /// to be outside it. Short enough for the proxy's socket path.
