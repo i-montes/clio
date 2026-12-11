@@ -950,6 +950,7 @@ fn mcp_states(out: &mut Vec<(&'static str, App)>) {
             clio_toolhost::mcp::Mode::Ask
         },
         flagged,
+        ..Default::default()
     };
     for (name, package, enabled, off, confirmed, tools) in [
         (

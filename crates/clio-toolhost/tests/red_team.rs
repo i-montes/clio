@@ -466,6 +466,7 @@ fn tool(name: &str, description: &str, mode: Mode) -> Tool {
         read_only: mode == Mode::Free,
         mode,
         flagged: false,
+        ..Default::default()
     }
 }
 

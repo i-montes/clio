@@ -1293,6 +1293,7 @@ pub(crate) mod tests {
             read_only: false,
             mode,
             flagged: false,
+            ..Default::default()
         };
         let st = State {
             name: "tavily".into(),

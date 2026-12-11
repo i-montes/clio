@@ -538,9 +538,9 @@ impl Port {
             let _ = fs::remove_dir_all(&to);
             fs::rename(&stage, &to).map_err(|e| io_err(&to, &e))?;
         }
-        // Exactly a catalog entry: the tools it lists as only reading start free too.
-        let modes = catalog.map(|e| e.modes).unwrap_or_default();
-        st.tools = m::first_modes(tools, &modes);
+        // Exactly a catalog entry: the tools it lists as only reading start free too, and its
+        // rules are on them.
+        st.tools = m::first_look(&root, &mf, tools);
         {
             let _l = m::lock_root(&root)?;
             m::save_state(&root, &st)?;
@@ -3266,6 +3266,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             read_only,
             mode,
             flagged: false,
+            ..Default::default()
         };
         let mut seen = vec![
             tool("read_it", true, Mode::Ask),
@@ -3282,7 +3283,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             packages: 3,
             lock: String::new(),
             confirmed: false,
-            tools: m::first_modes(seen, &[]),
+            tools: m::first_modes(seen, &[], &Default::default()),
             credential: 0,
             expires_ms: 0,
         };

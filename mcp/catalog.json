@@ -241,7 +241,7 @@
         "en": "Google's own Gmail server: searches, reads, drafts, sends and labels the mail of the Google account you sign in to.",
         "es": "El servidor de Gmail de Google: busca, lee, redacta, envía y etiqueta el correo de la cuenta de Google con la que inicias sesión."
       },
-      "verified": "2026-12-10",
+      "verified": "2026-12-11",
       "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "remote": {
         "url": "https://gmailmcp.googleapis.com/mcp/v1",
@@ -265,6 +265,21 @@
             "prompt": "consent"
           }
         }
+      },
+      "modes": ["list_drafts", "get_draft", "get_thread", "get_message", "search_threads", "list_labels", "list_filters"],
+      "rules": {
+        "send_message": {
+          "person": true
+        },
+        "reply": {
+          "person": true
+        },
+        "forward": {
+          "person": true
+        },
+        "create_filter": {
+          "person": true
+        }
       }
     },
     {
@@ -280,7 +295,7 @@
         "en": "Google's own Drive server: searches, reads, creates, shares and updates the files of the Google account you sign in to.",
         "es": "El servidor de Drive de Google: busca, lee, crea, comparte y actualiza los archivos de la cuenta de Google con la que inicias sesión."
       },
-      "verified": "2026-12-10",
+      "verified": "2026-12-11",
       "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "remote": {
         "url": "https://drivemcp.googleapis.com/mcp/v1",
@@ -301,6 +316,11 @@
             "prompt": "consent"
           }
         }
+      },
+      "rules": {
+        "share_file": {
+          "person": true
+        }
       }
     },
     {
@@ -317,7 +337,7 @@
         "en": "Google's own Calendar server: lists, finds, creates and answers the events of the Google account you sign in to.",
         "es": "El servidor de Calendar de Google: lista, busca, crea y responde los eventos de la cuenta de Google con la que inicias sesión."
       },
-      "verified": "2026-12-10",
+      "verified": "2026-12-11",
       "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "remote": {
         "url": "https://calendarmcp.googleapis.com/mcp/v1",
@@ -337,6 +357,22 @@
             "access_type": "offline",
             "prompt": "consent"
           }
+        }
+      },
+      "modes": ["list_events", "get_event", "list_calendars", "suggest_time", "search_events"],
+      "rules": {
+        "create_event": {
+          "forbid_args": [
+            "attendees",
+            "attendeeEmails"
+          ]
+        },
+        "update_event": {
+          "forbid_args": [
+            "addedAttendees",
+            "addedAttendeeEmails",
+            "attendees"
+          ]
         }
       }
     },
@@ -461,7 +497,7 @@
         "en": "Google's own Chat server: searches, reads and sends the Chat messages of the Google Workspace account you sign in to.",
         "es": "El servidor de Chat de Google: busca, lee y envía mensajes de Chat de la cuenta de Google Workspace con la que inicias sesión."
       },
-      "verified": "2026-12-10",
+      "verified": "2026-12-11",
       "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "remote": {
         "url": "https://chatmcp.googleapis.com/mcp/v1",
@@ -485,6 +521,11 @@
             "access_type": "offline",
             "prompt": "consent"
           }
+        }
+      },
+      "rules": {
+        "send_message": {
+          "person": true
         }
       }
     }

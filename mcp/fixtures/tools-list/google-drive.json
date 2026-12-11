@@ -1,0 +1,531 @@
+{
+ "captured": "2026-12-11",
+ "server": "google-drive",
+ "tools": [
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "commentId": {
+      "type": "string"
+     },
+     "fileId": {
+      "type": "string"
+     },
+     "replyContent": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "fileId",
+     "commentId",
+     "replyContent"
+    ],
+    "type": "object"
+   },
+   "name": "add_comment_reply"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "fileId": {
+      "type": "string"
+     },
+     "parentId": {
+      "type": "string"
+     },
+     "pregeneratedId": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "fileId"
+    ],
+    "type": "object"
+   },
+   "name": "copy_file"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "base64Content": {
+      "type": "string"
+     },
+     "content": {
+      "deprecated": true,
+      "type": "string"
+     },
+     "contentMimeType": {
+      "type": "string"
+     },
+     "disableConversionToGoogleType": {
+      "type": "boolean"
+     },
+     "inheritedPermissionsDisabled": {
+      "type": "boolean"
+     },
+     "mimeType": {
+      "deprecated": true,
+      "type": "string"
+     },
+     "parentId": {
+      "type": "string"
+     },
+     "pregeneratedId": {
+      "type": "string"
+     },
+     "textContent": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title"
+    ],
+    "type": "object"
+   },
+   "name": "create_file"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "exportMimeType": {
+      "type": "string"
+     },
+     "fileId": {
+      "type": "string"
+     },
+     "revisionId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "fileId"
+    ],
+    "type": "object"
+   },
+   "name": "download_file_content"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "excludeContentSnippets": {
+      "type": "boolean"
+     },
+     "fileId": {
+      "type": "string"
+     },
+     "includeExternalityState": {
+      "type": "boolean"
+     },
+     "includeRichMetadata": {
+      "type": "boolean"
+     },
+     "snippetVerbosity": {
+      "enum": [
+       "UNSPECIFIED",
+       "BRIEF",
+       "MEDIUM",
+       "DETAILED",
+       "MAX_ALLOWED"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "fileId"
+    ],
+    "type": "object"
+   },
+   "name": "get_file_metadata"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "fileId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "fileId"
+    ],
+    "type": "object"
+   },
+   "name": "get_file_permissions"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "sharedDriveId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "sharedDriveId"
+    ],
+    "type": "object"
+   },
+   "name": "get_shared_drive_metadata"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "fileId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "fileId"
+    ],
+    "type": "object"
+   },
+   "name": "list_file_revisions"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "excludeContentSnippets": {
+      "type": "boolean"
+     },
+     "includeExternalityState": {
+      "type": "boolean"
+     },
+     "orderBy": {
+      "type": "string"
+     },
+     "pageSize": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "pageToken": {
+      "type": "string"
+     },
+     "snippetVerbosity": {
+      "enum": [
+       "UNSPECIFIED",
+       "BRIEF",
+       "MEDIUM",
+       "DETAILED",
+       "MAX_ALLOWED"
+      ],
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_recent_files"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "pageSize": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "pageToken": {
+      "type": "string"
+     },
+     "query": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_shared_drives"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "fileId": {
+      "type": "string"
+     },
+     "includeComments": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "fileId"
+    ],
+    "type": "object"
+   },
+   "name": "read_file_content"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "emailMessage": {
+      "type": "string"
+     },
+     "fileId": {
+      "type": "string"
+     },
+     "role": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "fileId",
+     "role"
+    ],
+    "type": "object"
+   },
+   "name": "request_access"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "commentId": {
+      "type": "string"
+     },
+     "fileId": {
+      "type": "string"
+     },
+     "operation": {
+      "enum": [
+       "OPERATION_UNSPECIFIED",
+       "RESOLVE",
+       "REOPEN"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "fileId",
+     "commentId",
+     "operation"
+    ],
+    "type": "object"
+   },
+   "name": "resolve_comment_thread"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "excludeContentSnippets": {
+      "type": "boolean"
+     },
+     "includeExternalityState": {
+      "type": "boolean"
+     },
+     "includeRichMetadata": {
+      "type": "boolean"
+     },
+     "orderBy": {
+      "type": "string"
+     },
+     "pageSize": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "pageToken": {
+      "type": "string"
+     },
+     "query": {
+      "type": "string"
+     },
+     "snippetVerbosity": {
+      "enum": [
+       "UNSPECIFIED",
+       "BRIEF",
+       "MEDIUM",
+       "DETAILED",
+       "MAX_ALLOWED"
+      ],
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "search_files"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "chatSpaceId": {
+      "type": "string"
+     },
+     "emailAddress": {
+      "type": "string"
+     },
+     "expirationTime": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "fileId": {
+      "type": "string"
+     },
+     "permissionId": {
+      "type": "string"
+     },
+     "role": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "fileId",
+     "role"
+    ],
+    "type": "object"
+   },
+   "name": "share_file"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "fileId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "fileId"
+    ],
+    "type": "object"
+   },
+   "name": "trash_file"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "DownloadRestriction": {
+      "properties": {
+       "restrictedReader": {
+        "type": "boolean"
+       },
+       "restrictedWriter": {
+        "type": "boolean"
+       }
+      },
+      "type": "object"
+     }
+    },
+    "properties": {
+     "description": {
+      "type": "string"
+     },
+     "downloadRestriction": {
+      "$ref": "#/$defs/DownloadRestriction"
+     },
+     "etag": {
+      "type": "string"
+     },
+     "fileId": {
+      "type": "string"
+     },
+     "folderColorRgb": {
+      "type": "string"
+     },
+     "inheritedPermissionsDisabled": {
+      "type": "boolean"
+     },
+     "parentId": {
+      "type": "string"
+     },
+     "readOnly": {
+      "type": "boolean"
+     },
+     "readOnlyReason": {
+      "type": "string"
+     },
+     "starred": {
+      "type": "boolean"
+     },
+     "title": {
+      "type": "string"
+     },
+     "writersCanShare": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "fileId"
+    ],
+    "type": "object"
+   },
+   "name": "update_file"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "base64Content": {
+      "type": "string"
+     },
+     "contentMimeType": {
+      "type": "string"
+     },
+     "etag": {
+      "type": "string"
+     },
+     "fileId": {
+      "type": "string"
+     },
+     "textContent": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "fileId"
+    ],
+    "type": "object"
+   },
+   "name": "upload_file_revision"
+  }
+ ]
+}

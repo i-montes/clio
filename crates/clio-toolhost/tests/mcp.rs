@@ -308,6 +308,7 @@ fn tool(name: &str, description: &str, read_only: bool) -> Tool {
         read_only,
         mode: if read_only { Mode::Free } else { Mode::Ask },
         flagged: false,
+        ..Default::default()
     }
 }
 

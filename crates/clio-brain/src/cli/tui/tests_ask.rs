@@ -1414,6 +1414,7 @@ fn mcp_confirm_lists_every_tool_waits_in_line_and_keeps_the_timing_rule() {
             read_only: i % 2 == 0,
             mode: clio_toolhost::mcp::Mode::Ask,
             flagged: false,
+            ..Default::default()
         })
         .collect();
     let st = clio_toolhost::mcp::State {
@@ -1426,7 +1427,7 @@ fn mcp_confirm_lists_every_tool_waits_in_line_and_keeps_the_timing_rule() {
         packages: 7,
         lock: String::new(),
         confirmed: false,
-        tools: clio_toolhost::mcp::first_modes(tools, &[]),
+        tools: clio_toolhost::mcp::first_modes(tools, &[], &Default::default()),
         credential: 0,
         expires_ms: 0,
     };

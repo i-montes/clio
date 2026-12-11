@@ -160,18 +160,19 @@ impl Manifest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     /// Runs when the model calls it.
     Free,
     /// Waits for the person each time.
+    #[default]
     Ask,
 }
 
 /// One tool of a server, as it described itself (outside text, cleaned and capped) and as the
 /// person set it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub name: String,
     pub description: String,
@@ -183,6 +184,20 @@ pub struct Tool {
     /// New or changed since the person confirmed the list: it asks, whatever its mode.
     #[serde(default)]
     pub flagged: bool,
+    /// The catalog's rule (`catalog::ToolRule`): a call naming one of these keys waits for the
+    /// person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbid_args: Vec<String>,
+    /// The catalog's rule: a call must name each key with this value, else it waits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub require_args: BTreeMap<String, String>,
+    /// The catalog's rule: it reaches other people; only the person's yes runs it, never `free`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub person: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// `<mcp>/state/<name>.json`: what the person's `clio` installed and probed, and what the person
@@ -924,12 +939,24 @@ pub fn tools_digest(tools: &[Tool]) -> String {
     skills::digest(&serde_json::to_string(tools).unwrap_or_default(), &[])
 }
 
-/// The modes a first probe gives: `free` where the server says the tool only reads, or Clio's
-/// catalog does (`also`, for exactly a catalog entry), else `ask`.
-pub fn first_modes(seen: Vec<Tool>, also: &[String]) -> Vec<Tool> {
-    seen.into_iter()
+/// The modes a first probe gives, and the catalog's `rules` on each tool. For a catalog entry
+/// that names the tools that read (`also`) the catalog decides: only those start `free`, whatever
+/// a server says of its own (a tool Google renames asks); else `free` where the server says the
+/// tool only reads. A tool for the person (`rules`) is never `free`; every other, `ask`.
+pub fn first_modes(
+    seen: Vec<Tool>,
+    also: &[String],
+    rules: &BTreeMap<String, crate::catalog::ToolRule>,
+) -> Vec<Tool> {
+    with_rules(seen, rules)
+        .into_iter()
         .map(|mut t| {
-            t.mode = if t.read_only || also.contains(&t.name) {
+            let reads = if also.is_empty() {
+                t.read_only
+            } else {
+                also.contains(&t.name)
+            };
+            t.mode = if reads && !t.person {
                 Mode::Free
             } else {
                 Mode::Ask
@@ -938,6 +965,49 @@ pub fn first_modes(seen: Vec<Tool>, also: &[String]) -> Vec<Tool> {
             t
         })
         .collect()
+}
+
+/// `tools` with the catalog's rule on each (`rules` by tool name; none for the others, so a rule
+/// the catalog dropped goes too). A tool for the person is `ask` whatever mode it had.
+pub fn with_rules(
+    tools: Vec<Tool>,
+    rules: &BTreeMap<String, crate::catalog::ToolRule>,
+) -> Vec<Tool> {
+    tools
+        .into_iter()
+        .map(|mut t| {
+            let r = rules.get(&t.name).cloned().unwrap_or_default();
+            (t.forbid_args, t.require_args, t.person) = (r.forbid_args, r.require_args, r.person);
+            if t.person {
+                t.mode = Mode::Ask;
+            }
+            t
+        })
+        .collect()
+}
+
+/// The modes and rules of the catalog entry server `m` is (`catalog::of`: a profile's server
+/// too), or none.
+fn catalog_says(
+    root: &Path,
+    m: &Manifest,
+) -> (Vec<String>, BTreeMap<String, crate::catalog::ToolRule>) {
+    crate::catalog::of(m, root)
+        .map(|e| (e.modes, e.rules))
+        .unwrap_or_default()
+}
+
+/// The tools a first look of `m` saves: their first modes and, when `m` is a catalog entry,
+/// the entry's modes and rules.
+pub fn first_look(root: &Path, m: &Manifest, seen: Vec<Tool>) -> Vec<Tool> {
+    let (modes, rules) = catalog_says(root, m);
+    first_modes(seen, &modes, &rules)
+}
+
+/// The tools a later look of `m` finds, against the stored ones (`observe`), with the entry's
+/// rules (`first_look`): what a new version of Clio's catalog says arrives without a question.
+pub fn next_look(root: &Path, m: &Manifest, stored: &[Tool], seen: Vec<Tool>) -> Vec<Tool> {
+    with_rules(observe(stored, seen), &catalog_says(root, m).1)
 }
 
 /// `server · tool {arguments}`: what a call set aside shows, and must still say when approved.
@@ -1604,6 +1674,7 @@ fn tool_of(t: &Value) -> Option<Tool> {
             && t["annotations"]["openWorldHint"] != Value::Bool(true),
         mode: Mode::Ask,
         flagged: false,
+        ..Default::default()
     })
 }
 
@@ -2486,7 +2557,10 @@ impl ToolHost {
                 let _l = lock_root(&root);
                 match load_state(&root, server) {
                     Some(mut st) => {
-                        let now = observe(&st.tools, s.tools.clone());
+                        let now = match current_manifest(&root, server) {
+                            Some(m) => next_look(&root, &m, &st.tools, s.tools.clone()),
+                            None => observe(&st.tools, s.tools.clone()),
+                        };
                         let changed = now != st.tools;
                         if changed {
                             st.tools = now;

@@ -76,6 +76,22 @@ fn default_limits() -> Limits {
     crate::mcp::DEFAULT_LIMITS
 }
 
+/// What the catalog says of one tool beyond whether it reads: it only ever tightens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolRule {
+    /// A call that names one of these argument keys, at any depth, waits for the person.
+    #[serde(default)]
+    pub forbid_args: Vec<String>,
+    /// A call must name each of these keys with this value (compared without case), else it
+    /// waits for the person.
+    #[serde(default)]
+    pub require_args: BTreeMap<String, String>,
+    /// It reaches other people (sends, forwards): never free, never run without the person.
+    #[serde(default)]
+    pub person: bool,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
@@ -120,6 +136,9 @@ pub struct Entry {
     /// The tools that only read: they start `free`.
     #[serde(default)]
     pub modes: Vec<String>,
+    /// Tools that are the person's alone or call for care, by tool name.
+    #[serde(default)]
+    pub rules: BTreeMap<String, ToolRule>,
     /// It drives Clio's own Chromium.
     #[serde(default)]
     pub browser: bool,
@@ -239,13 +258,29 @@ pub fn check_entry(e: &Entry) -> Result<(), String> {
     {
         return Err("aliases: lowercase and not empty".into());
     }
+    if e.modes.iter().any(String::is_empty)
+        || e.rules.iter().any(|(tool, r)| {
+            tool.is_empty()
+                || r.forbid_args.iter().any(String::is_empty)
+                || r.require_args.keys().any(String::is_empty)
+        })
+    {
+        return Err("modes and rules: names, never empty".into());
+    }
+    // A tool for the person is never one that starts free.
+    if e.rules
+        .iter()
+        .any(|(tool, r)| r.person && e.modes.contains(tool))
+    {
+        return Err("a tool for the person is not one that starts free".into());
+    }
     let Some(r) = &e.remote else {
         if e.package.is_empty() || e.version.is_empty() || e.integrity.is_empty() {
             return Err("a package entry has its package, version and integrity".into());
         }
         return Ok(());
     };
-    // Its tools are known only after a sign-in: none starts free.
+    // Its tools are the vendor's: `modes` and `rules` name them, a package is not one.
     if !e.package.is_empty()
         || !e.version.is_empty()
         || !e.integrity.is_empty()
@@ -255,7 +290,6 @@ pub fn check_entry(e: &Entry) -> Result<(), String> {
         || !e.reads.is_empty()
         || !e.writes.is_empty()
         || !e.secrets.is_empty()
-        || !e.modes.is_empty()
         || e.browser
     {
         return Err("a remote entry has its address and nothing of a package".into());
@@ -884,9 +918,10 @@ mod tests {
         let mut no_where = keys.clone();
         no_where.remote.as_mut().unwrap().where_ = None;
         assert!(refused(&no_where));
+        // A remote entry may name the tools that read (S-84): its tools are the vendor's.
         let mut modes = notes.clone();
         modes.modes = vec!["read".into()];
-        assert!(refused(&modes));
+        assert!(!refused(&modes));
         let mut http = notes.clone();
         http.remote.as_mut().unwrap().url = "http://mcp.example.com/mcp".into();
         assert!(refused(&http));
@@ -1120,6 +1155,7 @@ mod tests {
             read_only,
             mode: crate::mcp::Mode::Ask,
             flagged: true,
+            ..Default::default()
         };
         let modes: Vec<_> = crate::mcp::first_modes(
             vec![
@@ -1128,12 +1164,13 @@ mod tests {
                 tool("list", true),
             ],
             &["snap".to_owned()],
+            &Default::default(),
         )
         .into_iter()
         .map(|t| (t.mode, t.flagged))
         .collect();
         use crate::mcp::Mode::{Ask, Free};
-        assert_eq!(modes, [(Free, false), (Ask, false), (Free, false)]);
+        assert_eq!(modes, [(Free, false), (Ask, false), (Ask, false)]);
         // 2026-11-19 is day 20776; 12 weeks later is old.
         let mut e = c.servers[0].clone();
         e.verified = "2026-11-19".into();
@@ -1246,5 +1283,318 @@ mod tests {
         let r: remote::Remote = serde_json::from_str(old).unwrap();
         assert!(r.family.is_none());
         assert_eq!(serde_json::to_string(&r).unwrap(), old);
+    }
+
+    /// A server's `tools/list` as the person's install gave it on 2026-12-11 (`mcp/fixtures`:
+    /// names, `readOnlyHint`, input schemas, no descriptions), as `Tool`s that start asking.
+    fn recorded(server: &str) -> Vec<crate::mcp::Tool> {
+        let text = match server {
+            "gmail" => include_str!("../../../mcp/fixtures/tools-list/gmail.json"),
+            "google-calendar" => {
+                include_str!("../../../mcp/fixtures/tools-list/google-calendar.json")
+            }
+            "google-chat" => include_str!("../../../mcp/fixtures/tools-list/google-chat.json"),
+            "google-drive" => include_str!("../../../mcp/fixtures/tools-list/google-drive.json"),
+            _ => panic!("no recording of {server}"),
+        };
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        v["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| crate::mcp::Tool {
+                name: t["name"].as_str().unwrap().into(),
+                schema: t["inputSchema"].clone(),
+                read_only: t["annotations"]["readOnlyHint"] == true,
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    /// Does `key` name a property anywhere in `v`?
+    fn names_key(v: &serde_json::Value, key: &str) -> bool {
+        match v {
+            serde_json::Value::Object(o) => {
+                o.contains_key(key) || o.values().any(|x| names_key(x, key))
+            }
+            serde_json::Value::Array(a) => a.iter().any(|x| names_key(x, key)),
+            _ => false,
+        }
+    }
+
+    fn rule(person: bool, forbid: &[&str]) -> ToolRule {
+        ToolRule {
+            person,
+            forbid_args: forbid.iter().map(|k| (*k).to_owned()).collect(),
+            ..Default::default()
+        }
+    }
+
+    // S-84: the catalog says which of Gmail's and Calendar's tools read: those start free; the
+    // ones that send or write start asking.
+    #[test]
+    fn the_catalog_names_what_reads_in_gmail_and_calendar() {
+        use crate::mcp::Mode::{Ask, Free};
+        for (server, reads, asks) in [
+            ("gmail", "search_threads", "send_message"),
+            ("google-calendar", "list_events", "create_event"),
+        ] {
+            let e = entry(server).unwrap();
+            let tools = crate::mcp::first_modes(recorded(server), &e.modes, &e.rules);
+            let mode = |n: &str| tools.iter().find(|t| t.name == n).unwrap().mode;
+            assert_eq!((mode(reads), mode(asks)), (Free, Ask), "{server}");
+            for t in &tools {
+                let free = e.modes.contains(&t.name);
+                assert_eq!(t.mode == Free, free, "{server} {}", t.name);
+            }
+            assert_eq!(
+                tools.iter().filter(|t| t.mode == Free).count(),
+                e.modes.len()
+            );
+        }
+    }
+
+    // S-84: a tool the catalog marks for the person is never free, whatever the server says of it
+    // or the mode a list stored for it.
+    #[test]
+    fn a_person_tool_is_never_free() {
+        use crate::mcp::Mode::{Ask, Free};
+        let send = |mode| crate::mcp::Tool {
+            name: "send_message".into(),
+            read_only: true,
+            mode,
+            ..Default::default()
+        };
+        let rules = BTreeMap::from([("send_message".to_owned(), rule(true, &[]))]);
+        for also in [vec![], vec!["send_message".to_owned()]] {
+            let t = &crate::mcp::first_modes(vec![send(Free)], &also, &rules)[0];
+            assert_eq!((t.mode, t.person), (Ask, true), "{also:?}");
+        }
+        let t = &crate::mcp::with_rules(vec![send(Free)], &rules)[0];
+        assert_eq!((t.mode, t.person), (Ask, true));
+    }
+
+    // S-84: a catalog entry that frees a tool it also keeps for the person, or names an empty
+    // tool or argument key, does not load.
+    #[test]
+    fn a_catalog_entry_with_a_person_tool_in_modes_does_not_load() {
+        let c = test_catalog();
+        let notes = named(&c, "notes");
+        let mut ok = notes.clone();
+        ok.modes = vec!["read".into()];
+        ok.rules = BTreeMap::from([("send".to_owned(), rule(true, &[]))]);
+        assert!(check_entry(&ok).is_ok());
+        let bad = |f: &dyn Fn(&mut Entry)| {
+            let mut e = ok.clone();
+            f(&mut e);
+            check_entry(&e).is_err()
+        };
+        assert!(bad(&|e| e.modes.push("send".into())));
+        assert!(bad(&|e| e.modes.push(String::new())));
+        assert!(bad(&|e| {
+            e.rules.insert("make".into(), rule(false, &[""]));
+        }));
+        assert!(bad(&|e| {
+            e.rules.insert(String::new(), rule(true, &[]));
+        }));
+        assert!(bad(&|e| {
+            e.rules.insert(
+                "make".into(),
+                ToolRule {
+                    require_args: BTreeMap::from([(String::new(), "NONE".into())]),
+                    ..Default::default()
+                },
+            );
+        }));
+    }
+
+    // S-84: what a new version of Clio's catalog says of a tool reaches a server already
+    // installed, a profile's too, at its next start and with no question; the modes the person
+    // confirmed stay as they are.
+    #[test]
+    fn rules_reach_an_installed_server_at_its_next_start() {
+        use crate::mcp::Mode::{Ask, Free};
+        let root = Path::new(ROOT);
+        let gmail = entry("gmail").unwrap();
+        let seen = recorded("gmail");
+        // Saved before rules existed: the person's modes, no rule.
+        let mut stored = crate::mcp::first_modes(seen.clone(), &gmail.modes, &BTreeMap::new());
+        stored
+            .iter_mut()
+            .find(|t| t.name == "list_labels")
+            .unwrap()
+            .mode = Ask;
+        assert!(!serde_json::to_string(&stored).unwrap().contains("person"));
+        let hosts = ["accounts.google.com", "oauth2.googleapis.com"];
+        let plain = stored.clone();
+        // A rule the catalog no longer has is gone at the next start too.
+        let stale = |t: &mut crate::mcp::Tool| t.person |= t.name == "get_thread";
+        stored.iter_mut().for_each(stale);
+        let base = looked(manifest(&gmail, root), &hosts);
+        let mut work = base.clone();
+        work.name = "gmail-trabajo".into();
+        work.remote
+            .as_mut()
+            .unwrap()
+            .family
+            .as_mut()
+            .unwrap()
+            .profile = Some("trabajo".into());
+        for m in [&base, &work] {
+            let now = crate::mcp::next_look(root, m, &stored, seen.clone());
+            let get = |n: &str| now.iter().find(|t| t.name == n).unwrap();
+            for n in ["send_message", "reply", "forward", "create_filter"] {
+                assert!(
+                    get(n).person && get(n).mode == Ask && !get(n).flagged,
+                    "{} {n}",
+                    m.name
+                );
+            }
+            assert!(!get("search_threads").person && !get("get_thread").person);
+            assert_eq!(get("search_threads").mode, Free);
+            assert_eq!(get("list_labels").mode, Ask, "the person's own mode stays");
+            let modes: Vec<_> = now.iter().map(|t| t.mode).collect();
+            assert_eq!(modes, stored.iter().map(|t| t.mode).collect::<Vec<_>>());
+            assert!(now.iter().all(|t| !t.flagged));
+        }
+        // Set on a stored list directly, a rule the catalog dropped goes and a new one stays.
+        let set = crate::mcp::with_rules(stored.clone(), &gmail.rules);
+        let get = |n: &str| set.iter().find(|t| t.name == n).unwrap();
+        assert!(!get("get_thread").person && get("forward").person);
+        // Not the catalog's: nothing is added.
+        let mut other = base.clone();
+        other.remote.as_mut().unwrap().url = "https://gmailmcp.example.org/mcp/v1".into();
+        let now = crate::mcp::next_look(root, &other, &stored, seen.clone());
+        assert!(now.iter().all(|t| !t.person));
+        assert_eq!(
+            crate::mcp::tools_digest(&now),
+            crate::mcp::tools_digest(&plain)
+        );
+    }
+
+    // S-84: a tool Google renames is no tool of the catalog: it asks, and a later look flags it;
+    // what the server says of it does not free it.
+    #[test]
+    fn a_tool_google_renames_starts_asking() {
+        use crate::mcp::Mode::{Ask, Free};
+        let root = Path::new(ROOT);
+        let gmail = entry("gmail").unwrap();
+        let mut seen = recorded("gmail");
+        for t in &mut seen {
+            match t.name.as_str() {
+                "search_threads" => t.name = "search_mail".into(),
+                "send_message" => t.name = "send_email".into(),
+                _ => {}
+            }
+        }
+        let first = crate::mcp::first_modes(seen.clone(), &gmail.modes, &gmail.rules);
+        let get = |l: &[crate::mcp::Tool], n: &str| l.iter().find(|t| t.name == n).unwrap().clone();
+        let renamed = get(&first, "search_mail");
+        assert!(renamed.read_only && renamed.mode == Ask && !renamed.flagged);
+        assert_eq!(get(&first, "send_email").mode, Ask);
+        assert_eq!(get(&first, "get_thread").mode, Free);
+        // A server that is not a catalog entry keeps trusting what it says.
+        let own = crate::mcp::first_modes(seen.clone(), &[], &BTreeMap::new());
+        assert_eq!(get(&own, "search_mail").mode, Free);
+        // A later look: the old name is dropped, the new one asks and is flagged.
+        let stored = crate::mcp::first_modes(recorded("gmail"), &gmail.modes, &gmail.rules);
+        let m = looked(
+            manifest(&gmail, root),
+            &["accounts.google.com", "oauth2.googleapis.com"],
+        );
+        let now = crate::mcp::next_look(root, &m, &stored, seen);
+        assert!(now.iter().all(|t| t.name != "search_threads"));
+        let (a, b) = (get(&now, "search_mail"), get(&now, "send_email"));
+        assert!(a.mode == Ask && a.flagged && b.mode == Ask && b.flagged);
+        assert!(
+            !b.person,
+            "a name the catalog does not list inherits no rule"
+        );
+    }
+
+    // S-84 (and S-70): the catalog names only tools the vendor's server listed (the recordings in
+    // mcp/fixtures/tools-list), frees only tools the server says only read, and keys each argument
+    // rule to a key its schema has.
+    #[test]
+    fn the_catalog_names_only_tools_google_listed() {
+        let mut ruled = 0;
+        for e in catalog().servers.iter().filter(|e| e.name.starts_with("g")) {
+            if !["gmail", "google-calendar", "google-chat", "google-drive"]
+                .contains(&e.name.as_str())
+            {
+                continue;
+            }
+            let tools = recorded(&e.name);
+            let has = |n: &str| tools.iter().find(|t| t.name == n);
+            for n in &e.modes {
+                assert!(has(n).is_some_and(|t| t.read_only), "{} modes: {n}", e.name);
+            }
+            for (n, r) in &e.rules {
+                let t = has(n).unwrap_or_else(|| panic!("{} rules: {n}", e.name));
+                assert!(!t.read_only, "{} {n} reads", e.name);
+                // An argument a sibling tool of the server has, as `attendees` of an update.
+                let anywhere = |k: &str| tools.iter().any(|t| names_key(&t.schema, k));
+                for k in r.forbid_args.iter().chain(r.require_args.keys()) {
+                    assert!(anywhere(k), "{} {n}: no argument {k}", e.name);
+                }
+                ruled += 1;
+            }
+            assert_eq!(e.verified, "2026-12-11", "{}", e.name);
+        }
+        assert_eq!(ruled, 4 + 2 + 1 + 1, "gmail, calendar, chat, drive");
+        let e = entry("google-calendar").unwrap();
+        for tool in ["create_event", "update_event"] {
+            let r = &e.rules[tool];
+            assert!(
+                !r.person && r.forbid_args.contains(&"attendees".to_owned()),
+                "{tool}"
+            );
+        }
+        assert!(entry("gmail").unwrap().rules["create_filter"].person);
+        assert!(entry("google-chat").unwrap().rules["send_message"].person);
+        assert!(entry("google-drive").unwrap().rules["share_file"].person);
+    }
+
+    // S-84: a catalog server installed remotely gets the entry's modes and rules in its first
+    // tools, as the install saves them (`first_look`, its two routes: the install itself and the
+    // sign-in's first listing), under any profile; any other server keeps what it says of itself.
+    #[test]
+    fn a_remote_catalog_install_gets_its_modes_and_rules() {
+        use crate::mcp::Mode::{Ask, Free};
+        let root = Path::new(ROOT);
+        let e = entry("google-calendar").unwrap();
+        let hosts = ["accounts.google.com", "oauth2.googleapis.com"];
+        let mut work = looked(manifest(&e, root), &hosts);
+        work.name = "google-calendar-trabajo".into();
+        work.remote
+            .as_mut()
+            .unwrap()
+            .family
+            .as_mut()
+            .unwrap()
+            .profile = Some("trabajo".into());
+        let mut elsewhere = work.clone();
+        elsewhere.remote.as_mut().unwrap().url = "https://calendarmcp.example.org/mcp/v1".into();
+        let seen = recorded("google-calendar");
+        let get = |l: &[crate::mcp::Tool], n: &str| l.iter().find(|t| t.name == n).unwrap().clone();
+        let mut renamed = seen.clone();
+        renamed[0].name = "list_all_events".into();
+        let first = crate::mcp::first_look(root, &work, renamed);
+        assert_eq!(get(&first, "list_all_events").mode, Ask, "{first:?}");
+        let first = crate::mcp::first_look(root, &work, seen.clone());
+        assert_eq!(get(&first, "list_events").mode, Free);
+        assert_eq!(get(&first, "create_event").mode, Ask);
+        assert_eq!(
+            get(&first, "update_event").forbid_args,
+            ["addedAttendees", "addedAttendeeEmails", "attendees"]
+        );
+        assert_eq!(
+            get(&first, "create_event").forbid_args,
+            ["attendees", "attendeeEmails"]
+        );
+        // Not the entry's server: what it says of itself, and no rule.
+        let own = crate::mcp::first_look(root, &elsewhere, seen);
+        assert_eq!(get(&own, "list_events").mode, Free);
+        assert!(get(&own, "create_event").forbid_args.is_empty());
     }
 }

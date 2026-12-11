@@ -3844,6 +3844,7 @@ fn mcp_installed(w: &World, name: &str) {
             read_only: true,
             mode: clio_toolhost::mcp::Mode::Free,
             flagged: false,
+            ..Default::default()
         }],
         credential: 0,
         expires_ms: 0,
