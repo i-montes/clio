@@ -3971,6 +3971,58 @@ pub(crate) mod tests {
         assert!(matches!(got.last(), Some(Input::Bg(Bg::ChatAsks(_)))));
     }
 
+    /// The marks the tool host left for run `r1` (`toolhost/tainted.json`).
+    fn marked(d: &Dirs, marks: &[&str]) {
+        let f = d.runs.join("r1/toolhost/tainted.json");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, json!({ "sources": marks }).to_string()).unwrap();
+    }
+
+    // S-72: an item set aside while the judge had not read the conversation's text is done by
+    // the chat's check once, when the mark ends (a kind bypass answers without the judge): not
+    // while the mark is on, and not a second time; and never if the conversation was flagged
+    // meanwhile (`suspect`, `late`), where it waits for the person for good.
+    #[test]
+    fn an_item_held_while_unjudged_is_done_once_when_the_mark_ends_and_never_if_flagged() {
+        use crate::cli::tui::app::Bg;
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
+        let now = crate::cli::now_ms();
+        // The mark ends: done exactly once.
+        marked(&s.h.dirs, &["unjudged"]);
+        let del1 = waits(&s.h, "del1", "delete", "s1", now);
+        // Each layer on its own: the check's decision, then the whole check.
+        assert!(pending::answers_later(&s.h.dirs, &del1, false).is_none());
+        assert!(grant_waiting(&s.h.dirs, &s).is_none(), "not while it is on");
+        assert_eq!(s.waiting().len(), 1);
+        marked(&s.h.dirs, &[]);
+        assert!(pending::answers_later(&s.h.dirs, &del1, false).is_some());
+        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+            panic!("done by itself once the mark ended");
+        };
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("approved under bypass: "), "{notes:?}");
+        assert!(grant_waiting(&s.h.dirs, &s).is_none(), "once");
+        assert!(s.waiting().is_empty());
+        // Flagged late while it waited: the mark that ends is not the one that matters.
+        marked(&s.h.dirs, &["unjudged"]);
+        let del2 = waits(&s.h, "del2", "delete", "s1", now);
+        assert!(grant_waiting(&s.h.dirs, &s).is_none());
+        marked(&s.h.dirs, &["suspect", "late"]);
+        assert!(pending::answers_later(&s.h.dirs, &del2, false).is_none());
+        assert!(grant_waiting(&s.h.dirs, &s).is_none(), "never when flagged");
+        assert_eq!(s.waiting().len(), 1);
+        assert_eq!(
+            pending::bypass_keeps(&s.h.dirs, &s.waiting()[0], false),
+            Some(grant::SUSPECT_KEPT)
+        );
+    }
+
     // An MCP call bypass approved that could not run is closed: the person is told it was not
     // run, why, and that the same call again is a new one; never that it asks them now.
     #[test]

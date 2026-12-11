@@ -256,7 +256,7 @@ pub fn bypass_keeps(dirs: &Dirs, p: &Pending, suspect: bool) -> Option<&'static 
 pub const BYPASS_BOX: &str = "With bypass on Clio asks you nothing, with no end, until `/bypass off`: her judge alone decides in your place. That includes changes to Clio's own setup (her folders, her `clio` commands, keys), programs that run outside the jail (systemd-run, D-Bus, cron, at, tmux, screen, a unit or shell start-up file), commands that open your credential stores (~/.ssh, ~/.aws, your browsers' profiles…), skills from outside. What the judge flags or does not answer for is not done, and its first flag turns bypass off.";
 
 /// What still asks under bypass, for the box and `/bypass`.
-pub const BYPASS_KEEPS: &str = "What still asks you: a secret only you can type, Clio's own questions, a change to your blocks from a conversation that read outside text, and an MCP server that is not in Clio's catalog. A round's items still wait for you; in a conversation the judge flagged or did not answer for, nothing is done by itself and nothing waits.";
+pub const BYPASS_KEEPS: &str = "What still asks you: a secret only you can type, Clio's own questions, a change to your blocks from a conversation that read outside text, and an MCP server that is not in Clio's catalog. A round's items still wait for you. What the judge flags is refused and turns bypass off; what it did not read or answer for waits for you, and is done later by itself only if the judge's mark ends and bypass answers that kind of act.";
 
 /// Why bypass is not turned on from a chat: the judge off, or a conversation whose flag came
 /// late (Clio had read the text: only `/new` ends that).

@@ -1109,7 +1109,8 @@ impl ToolHost {
         };
         draft.what = self.clean(shown(&draft));
         // Under bypass the judge answers in the person's place; an act it flags is refused, and
-        // one it could not read is set aside, never answered (S-72).
+        // one it could not read, or one of a conversation it flagged or did not read, is set
+        // aside: not answered now (S-72).
         let (judged, held) = match self.bypass_stands_in(state, req, &draft) {
             Ok(j) => (j, None),
             Err(Held::Refuse(why)) => {
@@ -1200,7 +1201,9 @@ impl ToolHost {
     }
 
     /// Bypass is on here (`bypass_here`) and `session` is one the judge flagged or did not answer
-    /// for: what would wait is set aside in these fixed words, never answered (S-72).
+    /// for: what would wait is set aside in these fixed words, not answered now (S-72): a flagged
+    /// conversation's stays the person's; an unjudged one's is looked at again by the chat's check
+    /// once its mark ends.
     pub(crate) fn bypass_refuses(&self, state: &Path, session: &str) -> Option<Held> {
         if !self.bypass_here(state) {
             return None;

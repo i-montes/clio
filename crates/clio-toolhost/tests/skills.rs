@@ -1395,6 +1395,38 @@ fn under_bypass_the_judges_reading_adds_a_skill_or_refuses_it() {
     assert!(clio_toolhost::grant::Kind::Bypass.current(&st).is_some());
 }
 
+// S-72 S-68: a skill every file of which the judge read clean, proposed in a conversation whose
+// judge has not answered for what it read, is set aside and the model is told what is true: nothing
+// is added yet, Clio adds it by herself if that reading ends clean, else it waits for the person's yes.
+// S-72
+#[test]
+fn under_bypass_an_unjudged_conversations_clean_skill_waits_and_the_model_is_told_so() {
+    let e = chat_env(None);
+    let st = e.data.join("host");
+    clio_toolhost::grant::bypass_on(&st).unwrap();
+    let run = e.data.join("runs/r1");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("tainted.json"), r#"{"sources":["unjudged"]}"#).unwrap();
+    let src = source(&e);
+    std::fs::remove_dir_all(src.join("skills/evil")).unwrap();
+    let (repo, _) = publish(&src);
+    let r = add(
+        &e,
+        "s",
+        json!({"source": repo, "reason": "the person asked"}),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(
+        r.content.contains("has not finished reading")
+            && r.content.contains("waits for the person's yes")
+            && !r.content.contains("when this turn ends"),
+        "{r:?}"
+    );
+    let items = clio_toolhost::pending::list(&st);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].state, clio_toolhost::pending::State::Waiting);
+}
+
 // S-68: `skill_add` is refused where nobody can be asked or the session is not to be trusted: a
 // review, a round and a `suspect` session. (A child of `subagent` is on its own branch.)
 #[test]

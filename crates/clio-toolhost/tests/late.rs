@@ -737,6 +737,39 @@ fn an_item_held_while_unjudged_is_answered_once_the_mark_ends() {
     h.stop(Duration::from_millis(100));
 }
 
+// S-72: an act set aside while unjudged, in a conversation whose kept text then turns out to hold
+// orders, is never answered: the late flag makes it `suspect` and `late`, and it is the person's.
+// S-72
+#[test]
+fn an_item_held_while_unjudged_is_never_answered_once_the_conversation_is_flagged_late() {
+    let e = env();
+    let h = host(&e);
+    grant::bypass_on(&e.state).unwrap();
+    read_outside(&e, &h, "c1", ORDERS);
+    assert!(has(&e, "unjudged") && !has(&e, "suspect"));
+    let r = write_backup(&e, &h, "a.bak");
+    assert!(!r.ok && r.content == grant::HELD_UNJUDGED, "{r:?}");
+    let items = clio_toolhost::pending::list(&e.state);
+    assert_eq!(items.len(), 1, "{items:?}");
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    h.start_reader();
+    assert!(until(8, || has(&e, "late")), "{:?}", marks(&e));
+    assert!(has(&e, "suspect"));
+    let c = grant::Conversation {
+        suspect: has(&e, "suspect"),
+        unjudged: has(&e, "unjudged"),
+        round: false,
+    };
+    assert_eq!(grant::bypass_keeps(&items[0], c), Some(grant::SUSPECT_KEPT));
+    // The flag closed bypass everywhere: nothing answers it.
+    assert!(grant::answering(&e.state, &items[0]).is_none());
+    assert_eq!(
+        std::fs::read_to_string(e.r.join("outside/a.bak")).unwrap(),
+        "old"
+    );
+    h.stop(Duration::from_millis(100));
+}
+
 // S-72: the reader ends what it settled, `unjudged`, and nothing else.
 #[test]
 fn the_reader_ends_only_unjudged() {
