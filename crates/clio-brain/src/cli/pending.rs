@@ -203,11 +203,13 @@ fn open_now(dirs: &Dirs, kind: grant::Kind) -> Option<grant::Window> {
 }
 
 /// What answers `p` by itself now (`grant::answering`: bypass, else the window), the judge on:
-/// found with the judge off, it closes and nothing does. Never an agent service (S-78): it acts
-/// alone on the person's files, so only their own yes answers it.
+/// found with the judge off, it closes and nothing does. An agent service acts alone on the
+/// person's files (S-78): never a window, and bypass only one that reads
+/// (`agent_service::bypass_answers`).
 pub fn answering(dirs: &Dirs, p: &Pending) -> Option<grant::Window> {
     if pending::is_agent(p) {
-        return None;
+        return super::agent_service::bypass_answers(dirs, p)
+            .and_then(|w| open_now(dirs, grant::Kind::of(&w)));
     }
     let w = grant::answering(&state(dirs), p)?;
     open_now(dirs, grant::Kind::of(&w))

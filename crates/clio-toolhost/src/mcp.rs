@@ -808,6 +808,30 @@ pub fn is_on(root: &Path, name: &str) -> bool {
         && load_state(root, name).is_some_and(|s| s.confirmed)
 }
 
+/// Tool `tool` of server `m` (installed under `root`) only reads: not changed since the person
+/// confirmed it, and the server says so (`read_only`) or Clio's catalog does (`modes`, for a
+/// server that is exactly its entry, `catalog::of`).
+pub fn reads(root: &Path, m: &Manifest, tool: &Tool) -> bool {
+    !tool.flagged
+        && (tool.read_only
+            || crate::catalog::of(m, root).is_some_and(|e| e.modes.contains(&tool.name)))
+}
+
+/// Every entry of an agent service's `web` is one tool (`server.tool`, never `server.*`) of a
+/// server that is on, and that tool reads (`reads`).
+pub fn web_reads_only(root: &Path, web: &[String]) -> bool {
+    web.iter().all(|w| {
+        let Some((server, name)) = w.split_once('.') else {
+            return false;
+        };
+        name != "*"
+            && is_on(root, server)
+            && current_manifest(root, server)
+                .zip(load_state(root, server))
+                .is_some_and(|(m, s)| s.tools.iter().any(|t| t.name == name && reads(root, &m, t)))
+    })
+}
+
 /// Every registered server's name, sorted.
 pub fn names(root: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(root.join("records"))

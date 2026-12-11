@@ -215,6 +215,18 @@ pub fn is_agent(p: &Pending) -> bool {
     })
 }
 
+/// Every web tool agent service `p` names only reads (`mcp::web_reads_only`), its servers looked
+/// up beside `state` (`<data>/host` and `<data>/mcp`): anywhere else none is found and it is no.
+fn agent_web_reads_only(state: &Path, p: &Pending) -> bool {
+    let web = service_of(p)
+        .and_then(|(_, _, md, _)| serde_json::from_str::<crate::services::Manifest>(md).ok())
+        .and_then(|m| m.agent.map(|a| a.web));
+    match (web, state.parent()) {
+        (Some(web), Some(data)) => crate::mcp::web_reads_only(&data.join("mcp"), &web),
+        _ => false,
+    }
+}
+
 /// An agent service's trial (`args["trial"]`): the trial's run id (the keep box), or
 /// `unchanged` (only its schedule, limits or model changed: no trial); `None`: the first box,
 /// whose yes tries it.
@@ -580,10 +592,15 @@ fn approve_made(
             "{id} is a skill from outside: only the person's own yes adds it, or bypass's once the judge read it clean"
         ));
     }
-    // An agent service acts alone on the person's files (S-78): only their own yes.
-    if granted.is_some() && is_agent(&p) {
+    // An agent service acts alone on the person's files (S-78): their own yes, or bypass's for
+    // one whose web tools only read, from a draft of the person's own turn (`by_turn`, written by
+    // the brain). Checked here again, whatever the brain decided.
+    if granted.is_some()
+        && is_agent(&p)
+        && !(bypass && p.args["by_turn"] == "person" && agent_web_reads_only(state, &p))
+    {
         return Err(format!(
-            "{id} is an agent service: only the person's own yes answers it, never a window or bypass"
+            "{id} is an agent service: a window never answers it, and bypass only one that reads (its web tools read, and the person's own turn asked for it)"
         ));
     }
     if hash_of(&p.tool, &p.args) != p.hash {
@@ -1852,7 +1869,7 @@ mod tests {
         for g in ["w1", "bypass-1"] {
             let e = approve_service(t.path(), &p.id, (now_ms(), Some(g)), |_| Ok("x".into()))
                 .unwrap_err();
-            assert!(e.contains("only the person's own yes"), "{e}");
+            assert!(e.contains("a window never answers it"), "{e}");
         }
         let done = approve_service(t.path(), &p.id, (now_ms(), None), |_| Ok("tried".into()));
         assert!(done.is_ok(), "{done:?}");

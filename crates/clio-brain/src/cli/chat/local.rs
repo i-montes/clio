@@ -960,6 +960,23 @@ impl HostSide {
         s.own = text.is_empty();
     }
 
+    /// The arguments of agent draft `d`'s first box: only the draft's own fields, and `by_turn`,
+    /// written here from this turn (`person` only when it has the person's words; S-78), never
+    /// from anything the model sent.
+    fn agent_args(&self, d: &clio_toolhost::skills::Draft) -> Value {
+        json!({
+            "name": d.name,
+            "description": d.description,
+            "skill_md": d.skill_md,
+            "files": d.files,
+            "sha256": d.sha256,
+            "draft": d.id,
+            "update": d.update,
+            "verdict": "trial",
+            "by_turn": if self.said().0.is_empty() { "clio" } else { "person" },
+        })
+    }
+
     /// The person typed `text` while the turn ran: their words of this turn too, also when it
     /// reaches here before the turn has begun.
     fn person_added(&self, text: &str) {
@@ -1097,8 +1114,12 @@ impl HostSide {
         // The class and the act: why it would have waited is no longer true of it.
         let what = format!("«{}» {}", p.class, pending::what(&p));
         // Recorded before anything runs; one that closed meanwhile leaves it waiting.
+        // What bypass registers is recorded with how to undo it (S-78).
+        let recorded = crate::cli::agent_service::registered_line(&p)
+            .filter(|_| w.bypass)
+            .unwrap_or_else(|| pending::what(&p));
         let w = grant::Kind::of(&w)
-            .begin(&st, &p, &pending::what(&p))
+            .begin(&st, &p, &recorded)
             .ok_or_else(|| format!("{id}: it was turned off meanwhile, so it waits for you"))?;
         locked(&self.told).insert(id.to_owned());
         let r = answer(&w);
@@ -1681,16 +1702,7 @@ impl ChatSession {
         m: &clio_toolhost::services::Manifest,
     ) -> Result<super::SkillOutcome, String> {
         let (_, suspect) = marks(d, self.mark_file(), None);
-        let mut args = json!({
-            "name": d.name,
-            "description": d.description,
-            "skill_md": d.skill_md,
-            "files": d.files,
-            "sha256": d.sha256,
-            "draft": d.id,
-            "update": d.update,
-            "verdict": "trial",
-        });
+        let mut args = h.agent_args(d);
         if crate::cli::agent_service::unchanged(&crate::cli::services::root(&self.dirs), m) {
             args["trial"] = "unchanged".into();
         }
@@ -1828,6 +1840,10 @@ impl TestChat {
     /// A turn began now with the person's `text` (`run_prompt`).
     pub(crate) fn turn_began(&self, text: &str) {
         self.h.turn_began(text, crate::cli::now_ms());
+    }
+    /// The arguments an agent draft's first box gets in this turn (`HostSide::agent_args`).
+    pub(crate) fn agent_args(&self, d: &clio_toolhost::skills::Draft) -> Value {
+        self.h.agent_args(d)
     }
     /// What the model hears with its next message, taken.
     pub(crate) fn told(&self) -> Vec<String> {

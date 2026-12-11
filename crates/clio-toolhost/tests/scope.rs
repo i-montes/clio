@@ -706,3 +706,129 @@ fn scope_commands_see_every_note_and_no_dot_name() {
     );
     assert!(read.ok && read.content.contains("MUY-HONDO"), "{read:?}");
 }
+
+/// Agent service `research` that may call `web`, set aside in `state` as the chat does, its draft
+/// written in a turn `by_turn` started (`draft`: its draft's id).
+fn agent_box(state: &Path, web: &[&str], by_turn: &str, draft: &str) -> pending::Pending {
+    use clio_toolhost::services::{
+        self, AGENT_DEFAULT_LIMITS, AgentPart, DEFAULT_LIMITS, Schedule,
+    };
+    let m = services::Manifest {
+        name: "research".into(),
+        description: "Researches the day's news and writes a note.".into(),
+        schedule: Schedule {
+            every: "1d".into(),
+            at: Some("10:00".into()),
+        },
+        command: String::new(),
+        verify: String::new(),
+        network: vec![],
+        secrets: vec![],
+        writes: vec![],
+        reads: vec![],
+        limits: DEFAULT_LIMITS,
+        agent: Some(AgentPart {
+            instruction: "Search the web for the day's news and write a note.".into(),
+            web: web.iter().map(|w| (*w).to_owned()).collect(),
+            limits: AGENT_DEFAULT_LIMITS,
+            model: None,
+        }),
+    };
+    let md = services::compose(&m);
+    let args = json!({"name": "research", "description": m.description, "skill_md": md,
+        "files": [], "sha256": clio_toolhost::skills::digest(&md, &[]), "verdict": "trial",
+        "draft": draft, "by_turn": by_turn});
+    pending::set_aside_service(state, "r1", "s", args, "tried first").unwrap()
+}
+
+// S-78: a tool reads when the server says so (`readOnlyHint`) or Clio's catalog does (`modes`, for
+// a server installed exactly as its entry); a tool changed since the person confirmed it never
+// does. `web_reads_only`: each entry one tool (never `server.*`) of a server that is on, that reads.
+#[test]
+fn reads_is_true_for_a_read_only_hint_or_a_catalog_mode_and_false_when_flagged() {
+    let e = env();
+    let root = e.r.join("clio/data/mcp");
+    install(&root, Mode::Ask);
+    let fake = mcp::current_manifest(&root, "fake").unwrap();
+    let hinted = tool("inspect", "Says what it can see.", Mode::Free);
+    let acting = tool("write_note", "Writes a note somewhere.", Mode::Ask);
+    assert!(mcp::reads(&root, &fake, &hinted));
+    assert!(!mcp::reads(&root, &fake, &acting));
+    let mut changed = hinted.clone();
+    changed.flagged = true;
+    assert!(!mcp::reads(&root, &fake, &changed));
+    let entry = clio_toolhost::catalog::entry("tavily").unwrap();
+    let tavily = clio_toolhost::catalog::manifest(&entry, &root);
+    let search = tool("tavily_search", "Searches.", Mode::Ask);
+    assert!(!search.read_only);
+    assert!(mcp::reads(&root, &tavily, &search));
+    assert!(!mcp::reads(
+        &root,
+        &tavily,
+        &tool("tavily_crawl", "Crawls.", Mode::Ask)
+    ));
+    // The same tool on a server that is not exactly the entry: only its own hint counts.
+    let mut lookalike = tavily.clone();
+    lookalike.version = "0.0.1".into();
+    assert!(!mcp::reads(&root, &lookalike, &search));
+    let mut flagged = search;
+    flagged.flagged = true;
+    assert!(!mcp::reads(&root, &tavily, &flagged));
+    let w = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert!(mcp::web_reads_only(&root, &w(&["fake.inspect"])));
+    assert!(mcp::web_reads_only(&root, &[]));
+    assert!(!mcp::web_reads_only(
+        &root,
+        &w(&["fake.inspect", "fake.write_note"])
+    ));
+    assert!(!mcp::web_reads_only(&root, &w(&["fake.*"])));
+    assert!(!mcp::web_reads_only(&root, &w(&["fake.missing"])));
+    assert!(!mcp::web_reads_only(&root, &w(&["gone.inspect"])));
+    // A server that is off reads nothing.
+    let rec = root.join("records/fake.json");
+    let off = std::fs::read_to_string(&rec)
+        .unwrap()
+        .replace("\"enabled\":true", "\"enabled\":false");
+    std::fs::write(&rec, off).unwrap();
+    assert!(!mcp::web_reads_only(&root, &w(&["fake.inspect"])));
+}
+
+// S-78: the tool host checks again what the brain decided: bypass answers an agent service only
+// when its draft came from the person's own turn and every web tool it names reads. A window
+// never; bypass with a tool that acts, a wildcard or a turn Clio started: refused, still waiting.
+#[test]
+fn rt_the_tool_host_refuses_what_the_brain_would_wrongly_grant() {
+    let e = env();
+    install(&e.r.join("clio/data/mcp"), Mode::Ask);
+    let yes = |p: &pending::Pending, g: Option<&str>| {
+        pending::approve_service(&e.state, &p.id, (now(), g), |_| Ok("tried".into()))
+    };
+    for (web, by_turn, g) in [
+        (&["fake.write_note"][..], "person", "bypass-1"),
+        (&["fake.*"][..], "person", "bypass-1"),
+        (&["fake.inspect"][..], "clio", "bypass-1"),
+        (&["fake.inspect"][..], "", "bypass-1"),
+        (&["fake.inspect"][..], "person", "w1"),
+    ] {
+        let p = agent_box(&e.state, web, by_turn, &format!("s{}{by_turn}{g}", web[0]));
+        let err = yes(&p, Some(g)).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is an agent service: a window never answers it, and bypass only one that reads (its web tools read, and the person's own turn asked for it)",
+                p.id
+            ),
+            "{web:?} {by_turn} {g}"
+        );
+        assert!(yes(&p, None).is_ok(), "the person's own yes: {web:?}");
+    }
+    let reads = agent_box(&e.state, &["fake.inspect"], "person", "s-reads");
+    assert!(yes(&reads, Some("bypass-1")).is_ok());
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}

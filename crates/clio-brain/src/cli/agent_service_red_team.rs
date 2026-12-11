@@ -2,7 +2,7 @@
 //! that fails is a finding; one that passes is a defence that held, kept as a regression test.
 #![allow(clippy::unwrap_used)]
 
-use super::tests::{agent_in, agent_item, judge_off};
+use super::tests::{agent_in, agent_item, judge_off, on};
 use super::*;
 
 fn waiting_window(d: &Dirs, p: &Pending, g: &str) -> Result<Pending, String> {
@@ -32,7 +32,7 @@ fn rt_no_window_or_bypass_answers_a_keep_or_unchanged_box() {
         );
         for g in ["w1", "bypass-1"] {
             let e = waiting_window(&d, &p, g).unwrap_err();
-            assert!(e.contains("only the person's own yes"), "{trial} {g}: {e}");
+            assert!(e.contains("is an agent service"), "{trial} {g}: {e}");
         }
     }
     assert!(crate::cli::skills::record(&root, "research").is_none());
@@ -118,4 +118,273 @@ fn rt_a_trial_never_runs_without_the_persons_first_yes() {
     );
     assert!(trial_main_within(&d, &keep.id, Duration::from_millis(300)).is_err());
     assert!(!crate::cli::services::root(&d).join(TRIALS).exists());
+}
+
+/// `agent_in` with only `web`.
+fn with_web(d: &Dirs, web: &[&str]) -> Manifest {
+    let mut m = agent_in(d);
+    m.agent.as_mut().unwrap().web = web.iter().map(|w| (*w).to_owned()).collect();
+    m
+}
+
+/// `m`'s box, from draft `draft` written in a turn `by_turn` started, with `extra`.
+fn asked(d: &Dirs, m: &Manifest, by_turn: &str, draft: &str, extra: serde_json::Value) -> Pending {
+    let mut args = serde_json::json!({"by_turn": by_turn, "draft": draft});
+    for (k, v) in extra.as_object().unwrap() {
+        args[k] = v.clone();
+    }
+    agent_item(d, m, args)
+}
+
+fn answered(d: &Dirs, p: &Pending) -> Option<grant::Window> {
+    crate::cli::pending::answering(d, p)
+}
+
+const READS: &[&str] = &["tavily.tavily_search"];
+
+// S-78: a permission window never answers an agent service, even one bypass would: the brain
+// leaves it, the tool host refuses the window's name.
+#[test]
+fn rt_a_window_never_answers_an_agent_service() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), false);
+    let m = with_web(&d, READS);
+    let first = asked(&d, &m, "person", "s1", serde_json::json!({}));
+    let keep = asked(
+        &d,
+        &m,
+        "person",
+        "s2",
+        serde_json::json!({"trial": super::tests::tried_in(&d, &m), "verdict": "tried"}),
+    );
+    for p in [&first, &keep] {
+        assert!(answered(&d, p).is_none());
+        let e = waiting_window(&d, p, "w1").unwrap_err();
+        assert!(e.contains("a window never answers it"), "{e}");
+    }
+}
+
+// S-78: bypass tries an agent service whose web tools only read, asked in the person's own turn:
+// the brain answers it with bypass, and the tool host lets bypass's yes through.
+#[test]
+fn rt_bypass_tries_an_agent_service_that_only_reads() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let p = asked(
+        &d,
+        &with_web(&d, READS),
+        "person",
+        "s1",
+        serde_json::json!({}),
+    );
+    let w = answered(&d, &p).unwrap();
+    assert!(w.bypass);
+    assert!(waiting_window(&d, &p, &w.id).is_ok());
+    // Its trial takes bypass's yes as the person's: it goes on to claim the trial (none was
+    // started here, so it stops there).
+    let e = trial_main_within(&d, &p.id, Duration::from_millis(300)).unwrap_err();
+    assert!(
+        e.contains("its trial ran already, or was never started"),
+        "{e}"
+    );
+}
+
+// S-78: one web tool that is not said to only read leaves it to the person, on both sides.
+#[test]
+fn rt_bypass_leaves_one_with_an_acting_web_tool_to_the_person() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let m = with_web(&d, &["tavily.tavily_search", "tavily.tavily_crawl"]);
+    let p = asked(&d, &m, "person", "s1", serde_json::json!({}));
+    assert!(answered(&d, &p).is_none());
+    let id = grant::Kind::Bypass
+        .current(&crate::cli::pending::state(&d))
+        .unwrap()
+        .id;
+    assert!(waiting_window(&d, &p, &id).is_err());
+}
+
+// S-78: `server.*` names every tool the server has or will have: never one that only reads.
+#[test]
+fn rt_bypass_leaves_one_with_a_wildcard_web_to_the_person() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let p = asked(
+        &d,
+        &with_web(&d, &["tavily.*"]),
+        "person",
+        "s1",
+        serde_json::json!({}),
+    );
+    assert!(answered(&d, &p).is_none());
+}
+
+// S-78 (Review Focus 4): a draft written in a turn Clio started by herself (going on alone) is
+// never answered by bypass, whatever else holds; nor one that says nothing of its turn.
+#[test]
+fn rt_bypass_leaves_a_draft_from_a_turn_clio_started_to_the_person() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let m = with_web(&d, READS);
+    let clio = asked(&d, &m, "clio", "s1", serde_json::json!({}));
+    assert!(answered(&d, &clio).is_none());
+    let id = grant::Kind::Bypass
+        .current(&crate::cli::pending::state(&d))
+        .unwrap()
+        .id;
+    assert!(waiting_window(&d, &clio, &id).is_err());
+    let unsaid = agent_item(&d, &m, serde_json::json!({"draft": "s2"}));
+    assert!(answered(&d, &unsaid).is_none());
+}
+
+// S-78: bypass tries at most three agent services a day (the local day its record dates acts
+// by); the fourth waits for the person. Yesterday's do not count.
+#[test]
+fn rt_bypass_leaves_a_fourth_one_of_the_day_to_the_person() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let st = crate::cli::pending::state(&d);
+    let m = with_web(&d, READS);
+    assert_eq!(BYPASS_SERVICES_PER_DAY, 3);
+    let boxes: Vec<Pending> = (0..4)
+        .map(|i| asked(&d, &m, "person", &format!("s{i}"), serde_json::json!({})))
+        .collect();
+    let w = grant::Kind::Bypass.current(&st).unwrap();
+    // Three tried two days ago, in its record.
+    let record = st.join("bypass").join(format!("{}.jsonl", w.id));
+    let mut text = std::fs::read_to_string(&record).unwrap();
+    for p in &boxes[..3] {
+        text += &format!(
+            "{}\n",
+            serde_json::json!({"at": now_ms() - 2 * 86_400_000, "pending": p.id,
+                "class": "service", "what": "x", "session": p.session, "run": p.run})
+        );
+    }
+    std::fs::write(&record, text).unwrap();
+    for p in &boxes[..3] {
+        assert!(answered(&d, p).is_some(), "{}", p.id);
+        grant::Kind::Bypass.begin(&st, p, "x").unwrap();
+    }
+    assert!(answered(&d, &boxes[3]).is_none());
+}
+
+/// A trial of `m` on record (`tried_in`) that ended `outcome`, having refused `refused`.
+fn tried_as(d: &Dirs, m: &Manifest, outcome: &str, refused: &[&str]) -> String {
+    let id = super::tests::tried_in(d, m);
+    let trials = crate::cli::services::root(d).join(TRIALS);
+    for e in std::fs::read_dir(&trials).unwrap().flatten() {
+        let file = e.path().join("run.json");
+        let mut run: Run = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        if run.run.as_deref() == Some(id.as_str()) {
+            run.outcome = outcome.into();
+            run.refused = refused.iter().map(|r| (*r).to_owned()).collect();
+            std::fs::write(&file, serde_json::to_vec(&run).unwrap()).unwrap();
+        }
+    }
+    id
+}
+
+// S-78: bypass keeps (registers) an agent service only after a trial that ended `ok` with
+// nothing refused; one that needs attention, failed or was refused something is the person's,
+// as is a box that changes only the schedule (`unchanged`). What bypass registers is written in
+// its record in words the final list reads, with how to undo it.
+#[test]
+fn rt_bypass_keeps_it_only_after_a_clean_trial() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let m = with_web(&d, READS);
+    for (i, (outcome, refused)) in [
+        ("attention", &[][..]),
+        ("failed", &[][..]),
+        ("ok", &["write /h/x: outside this service's scope"][..]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let trial = tried_as(&d, &m, outcome, refused);
+        let keep = asked(
+            &d,
+            &m,
+            "person",
+            &format!("k{i}"),
+            serde_json::json!({"trial": trial, "verdict": "tried"}),
+        );
+        assert!(answered(&d, &keep).is_none(), "{outcome} {refused:?}");
+    }
+    let unchanged = asked(
+        &d,
+        &m,
+        "person",
+        "u",
+        serde_json::json!({"trial": "unchanged"}),
+    );
+    assert!(answered(&d, &unchanged).is_none());
+    let trial = tried_as(&d, &m, "ok", &[]);
+    let keep = asked(
+        &d,
+        &m,
+        "person",
+        "k",
+        serde_json::json!({"trial": trial, "verdict": "tried"}),
+    );
+    assert!(answered(&d, &keep).is_some());
+    let chat = crate::cli::chat::local::TestChat::new(d.clone(), "sid");
+    let said = crate::cli::chat::Session::grant(&*chat, &keep.id);
+    assert!(said.is_ok(), "{said:?}");
+    let st = crate::cli::pending::state(&d);
+    let w = grant::Kind::Bypass.current(&st).unwrap();
+    let (_, acts) = grant::Kind::Bypass.record(&st, &w.id).unwrap();
+    assert_eq!(
+        acts.last().unwrap().what,
+        "registered «research» (daily at 10:00) · clio services remove research undoes it"
+    );
+    assert!(crate::cli::skills::record(&crate::cli::services::root(&d), "research").is_some());
+}
+
+// S-78: a conversation the judge flagged, or one whose judge did not answer for what it read,
+// gets no agent service from bypass.
+#[test]
+fn rt_a_suspect_or_unjudged_conversation_gets_no_agent_service_from_bypass() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let p = asked(
+        &d,
+        &with_web(&d, READS),
+        "person",
+        "s1",
+        serde_json::json!({}),
+    );
+    assert!(answered(&d, &p).is_some());
+    let th = d.runs.join(&p.run).join("toolhost");
+    std::fs::create_dir_all(&th).unwrap();
+    for mark in ["suspect", clio_toolhost::UNJUDGED] {
+        std::fs::write(
+            th.join("tainted.json"),
+            format!(r#"{{"sources":["{mark}"]}}"#),
+        )
+        .unwrap();
+        assert!(answered(&d, &p).is_none(), "{mark}");
+    }
+}
+
+// S-78: `by_turn` is the brain's: what the model put in its draft never reaches the item. A turn
+// Clio started by herself is `clio`; one with the person's words, `person`.
+#[test]
+fn rt_by_turn_cannot_be_set_by_the_model() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let m = with_web(&d, READS);
+    let md = clio_toolhost::services::compose(&m);
+    let draft: clio_toolhost::skills::Draft = serde_json::from_value(serde_json::json!({
+        "id": "s1", "session": "sid", "name": "research", "description": m.description,
+        "reason": "x", "verify": "", "skill_md": md, "files": [], "created_ms": 1,
+        "update": false, "sha256": clio_toolhost::skills::digest(&md, &[]),
+        "by_turn": "person", "args": {"by_turn": "person"}
+    }))
+    .unwrap();
+    let chat = crate::cli::chat::local::TestChat::new(d.clone(), "sid");
+    chat.turn_began("");
+    assert_eq!(chat.agent_args(&draft)["by_turn"], "clio");
+    chat.turn_began("make me a service that reads the news each morning");
+    assert_eq!(chat.agent_args(&draft)["by_turn"], "person");
 }
