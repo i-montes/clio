@@ -259,6 +259,16 @@ impl Recall for MemoryRecall {
             .unwrap_or(true)
     }
 
+    /// Whoever wrote it: an early one only brings the person's `/bypass on` box early.
+    fn first_day_over(&self) -> bool {
+        let done = clio_brain::pi::preprompt::FIRST_DAY_DONE.trim_end_matches('.');
+        self.with_link(|link| {
+            let rows = link.block_rows("preferencias").ok()?;
+            Some(rows.iter().any(|r| r.content.contains(done)))
+        })
+        .unwrap_or(false)
+    }
+
     fn candidates(&self, query: &str, limit: usize) -> Vec<Candidate> {
         self.with_link(|link| {
             let (rows, abstained) = link.search_all(query, limit).ok()?;
@@ -554,6 +564,7 @@ pub fn preprompt(
     presentation: bool,
     language: Option<&str>,
     generated_phrase: bool,
+    first_day: bool,
 ) -> PrePrompt {
     let models = MemoryLink::model_dirs(&dirs.home);
     let recall: Arc<dyn Recall> = Arc::new(MemoryRecall::new(&dirs.data, &models, project));
@@ -579,6 +590,7 @@ pub fn preprompt(
                 _ => None,
             },
             generated_phrase,
+            first_day,
         },
     )
 }
@@ -786,6 +798,22 @@ mod tests {
             ]
         );
         assert!(fixed.iter().all(|c| c.person));
+    }
+
+    // S-72: the first day is over when «preferencias» holds the skill's last entry, said with or
+    // without its full stop; the same words in another block, or no memory, are not it.
+    #[test]
+    fn the_first_day_is_over_once_preferencias_holds_its_last_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recall = MemoryRecall::new(tmp.path(), &[], None);
+        assert!(!recall.first_day_over(), "no memory");
+        let link = MemoryLink::open_write(tmp.path(), &EmbedModel::none()).unwrap();
+        link.block_add("preferencias", "se llama Marta").unwrap();
+        link.block_add("vigilancia", "First day: done.").unwrap();
+        assert!(!recall.first_day_over());
+        link.block_add("preferencias", "First day: done").unwrap();
+        drop(link);
+        assert!(recall.first_day_over());
     }
 
     // Engine 0.13.0 refuses the rewrite, so the entry stays the person's and is sent as hers.

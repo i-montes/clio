@@ -1821,6 +1821,7 @@ impl Ctx {
                         let mut info = ChatInfo::from(&opened);
                         info.notes.extend(notes);
                         info.subagents = opened.session.subagents();
+                        info.first_day = super::pending::offer_due(d, opened.host);
                         // Done as the chat opens: its notes; the model hears them with the next
                         // message.
                         info.notes.extend(manage_news(&opened.session, &slot, tx));
@@ -1993,6 +1994,18 @@ impl Ctx {
                         Ok::<_, String>(lines.join("\n"))
                     },
                     |r| Bg::GrantSaid(r.and_then(|x| x)),
+                );
+            }
+            Cmd::BypassOffer => {
+                let Some(session) = self.current_chat() else {
+                    return;
+                };
+                self.spawn(
+                    move |d, _| {
+                        let (marks, line) = session.marks();
+                        super::pending::bypass_offer(d, || session.first_day_over(), &marks, line)
+                    },
+                    |r| Bg::BypassOffer(r.ok().flatten().map(Box::new)),
                 );
             }
             // The person's yes in the `/bypass on` box: the only way bypass turns on.

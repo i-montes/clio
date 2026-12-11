@@ -608,6 +608,8 @@ impl SessionSource for LocalSource {
             .client
             .request("get_entries", json!({}))
             .unwrap_or(Value::Null);
+        // A first day not over goes on at each opening of a host-mode chat (S-72).
+        let first_day = host && crate::cli::setup::questions::first_day_pending(d);
         let pre = jev::preprompt(
             d,
             &cfg.jev,
@@ -616,10 +618,11 @@ impl SessionSource for LocalSource {
             &pi.session_id,
             &run_dir,
             project.as_deref(),
-            // Only a new session: an old one is the middle of a conversation.
-            self.presentation && matches!(target, Target::New { .. }),
+            // Only a new session: an old one is the middle of a conversation, but for the first day.
+            self.presentation && (first_day || matches!(target, Target::New { .. })),
             cfg.ui.language.as_deref(),
             crate::cli::setup::questions::phrase_unseen(d),
+            first_day,
         );
         pre.set_summaries(cfg.memory.session_summary);
         // A new session's prompt holds the blocks: they are not sent again in the message. A
@@ -2795,6 +2798,10 @@ impl Session for ChatSession {
         self.host
             .as_ref()
             .is_some_and(|h| h.signed_in(name, on, clio))
+    }
+
+    fn first_day_over(&self) -> bool {
+        self.pre.first_day_over()
     }
 
     fn marks(&self) -> (pending::Marks, Option<String>) {

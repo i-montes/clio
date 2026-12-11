@@ -135,6 +135,13 @@ pub fn phrase_unseen(dirs: &Dirs) -> bool {
     is("vault.phrase", "generated") && !is("vault.recovery", "seen")
 }
 
+/// A new install's first day is not over (`first_day = "pending"`, set by `clio setup --fresh`).
+pub fn first_day_pending(dirs: &Dirs) -> bool {
+    load(dirs)
+        .get("first_day")
+        .is_some_and(|r| r.answer == "pending")
+}
+
 /// Notes `said` over what was answered, replacing the file at once (never half written). A write
 /// that fails is ignored: that question is asked again.
 pub fn note(dirs: &Dirs, said: Vec<(&'static str, Record)>) {

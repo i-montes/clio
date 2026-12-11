@@ -234,6 +234,8 @@ pub struct Chat {
     /// The suggestion `/start N` put in the composer (S-85): started when the person sends it;
     /// Esc or an emptied composer let go of it.
     pub suggestion: Option<u32>,
+    /// The first day may end in this chat: each turn's end asks for the bypass offer (S-72).
+    pub first_day: bool,
 }
 
 impl Default for Chat {
@@ -299,6 +301,7 @@ impl Chat {
             onward: super::onward::Onward::default(),
             wakes: super::onward::Wakes::default(),
             suggestion: None,
+            first_day: false,
         }
     }
 
@@ -2503,6 +2506,7 @@ mod tests {
                 capped: false,
                 resume: false,
                 news: vec![],
+                first_day: false,
             };
             update(
                 app,
@@ -3193,6 +3197,7 @@ mod tests {
             capped: false,
             resume: false,
             news: vec![],
+            first_day: false,
         };
         let (app, cmds) = update(
             app,

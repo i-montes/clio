@@ -325,6 +325,46 @@ pub fn bypass_ask(
     Ok(c)
 }
 
+/// The line the chat says before the box the first day ends with.
+pub const BYPASS_OFFER: &str =
+    "Clio can finish work without stopping at each step. This is the same switch as /bypass on:";
+
+/// Whether a chat opened now may still bring the first day's offer: host mode (never the jail),
+/// an install that had a first day (`clio setup --fresh`), and no offer made yet.
+pub fn offer_due(dirs: &Dirs, host: bool) -> bool {
+    let said = super::setup::questions::load(dirs);
+    host && said.contains_key("first_day") && !said.contains_key(OFFERED)
+}
+
+/// answers.json's note that the first day's offer was made (whatever the person answered).
+const OFFERED: &str = "bypass.offered";
+
+/// At the end of a turn of the person's chat (S-72): once the first day is over (`over`: the
+/// memory holds its last entry, asked only while it is pending), it is noted done, and the
+/// `/bypass on` box itself is given, once. A box `bypass_ask` refuses (the judge off, a late flag,
+/// bypass on already) is not noted as offered: a later turn tries again. The box only asks: the
+/// person's yes in it is what turns bypass on.
+pub fn bypass_offer(
+    dirs: &Dirs,
+    over: impl FnOnce() -> bool,
+    marks: &Marks,
+    marks_line: Option<String>,
+) -> Option<super::tui::app::Confirm> {
+    use super::setup::questions::{Record, load, note};
+    let said = load(dirs);
+    if said.contains_key(OFFERED) {
+        return None;
+    }
+    match said.get("first_day").map(|r| r.answer.as_str()) {
+        Some("pending") if over() => note(dirs, vec![("first_day", Record::new("done"))]),
+        Some("done") => {}
+        _ => return None,
+    }
+    let c = bypass_ask(dirs, marks, marks_line).ok()?;
+    note(dirs, vec![(OFFERED, Record::new("yes"))]);
+    Some(c)
+}
+
 /// The person said yes in the `/bypass on` box: bypass turns on, with the judge on. Its only
 /// caller is the chat's answer to that box (`Cmd::BypassOn`): no command, tool, MCP call, config
 /// key or file turns it on.

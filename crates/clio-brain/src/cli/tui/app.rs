@@ -206,6 +206,9 @@ pub enum Cmd {
     BypassOn {
         session: String,
     },
+    /// A turn ended in a chat whose first day may end: the runtime opens the `/bypass on` box
+    /// if the first day is over (`pending::bypass_offer`, S-72).
+    BypassOffer,
     /// The person's answer to one of Pi's dialogs (a question of `ask_person`); `None` skips it.
     ChatUi {
         id: String,
@@ -445,6 +448,8 @@ pub enum Bg {
     DayUsage(Option<String>),
     /// A question that needs a `y`, built from what was read (`/mcp confirm`).
     Confirm(Result<Box<Confirm>, String>),
+    /// What `Cmd::BypassOffer` found: the `/bypass on` box the first day ends with, or nothing yet.
+    BypassOffer(Option<Box<Confirm>>),
     /// What the turn about to settle changed (it changed something).
     TurnWork(Box<crate::cli::chat::TurnWork>),
     /// Skills, after a turn: the drafts to review (id, name) and notes for the person.
@@ -520,6 +525,8 @@ pub struct ChatInfo {
     pub resume: bool,
     /// What the open took of away's notices (`Opened::news`).
     pub news: Vec<String>,
+    /// A host-mode chat whose first day may still end with the bypass offer (`pending::offer_due`).
+    pub first_day: bool,
 }
 
 impl From<&Opened> for ChatInfo {
@@ -535,6 +542,8 @@ impl From<&Opened> for ChatInfo {
             capped: o.capped,
             resume: o.resume,
             news: o.news.clone(),
+            // Set by the runtime, which reads answers.json (`pending::offer_due`).
+            first_day: false,
         }
     }
 }
@@ -1523,6 +1532,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     app.chat
                         .opened(info.id, info.workspace, history, info.refresh, app.now_ms);
                     app.chat.subagents.past = info.subagents;
+                    app.chat.first_day = info.first_day;
                     // A cap's stop kept from before: nothing starts by itself until they write.
                     app.chat.onward.capped = info.capped;
                     app.chat
@@ -1909,6 +1919,15 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             vec![]
         }
+        // The first day ended: its line, then the `/bypass on` box itself, as `/bypass on` gives.
+        Bg::BypassOffer(Some(c)) => {
+            app.chat.first_day = false;
+            app.chat.items.push(super::chat::Item::Note(
+                crate::cli::pending::BYPASS_OFFER.into(),
+            ));
+            background(app, Bg::Confirm(Ok(c)))
+        }
+        Bg::BypassOffer(None) => vec![],
         Bg::SessionUndone(r) => {
             match r {
                 Ok(lines) => {
@@ -2030,6 +2049,9 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             if app.pi {
                 app.chat.approvals.check = true;
                 let mut cmds = vec![Cmd::LoadSessions];
+                if app.chat.first_day {
+                    cmds.push(Cmd::BypassOffer);
+                }
                 // Before the compaction: it would make the chat look busy.
                 cmds.extend(super::review::turn_ended(app));
                 if refreshed {

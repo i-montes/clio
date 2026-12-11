@@ -264,6 +264,10 @@ pub trait Session: Send + Sync {
     fn own_turn_chain(&self, _chain: u8) -> bool {
         self.own_turn(true)
     }
+    /// The memory holds the first day's last entry (`FIRST_DAY_DONE`, S-72).
+    fn first_day_over(&self) -> bool {
+        false
+    }
     /// The judge flagged this session (`suspect`): a secret box says so.
     fn suspect(&self) -> bool {
         false

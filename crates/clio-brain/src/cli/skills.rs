@@ -1859,6 +1859,21 @@ description: "The first conversation with a new person: who they are, connecting
         ] {
             assert!(flat.contains(said), "{said}");
         }
+        // The last step saves the entry the chat reads as the end of the first day (S-72), also
+        // when the person does not want to go on; the offer comes then, not at step 7.
+        let done = clio_brain::pi::preprompt::FIRST_DAY_DONE;
+        assert!(
+            flat.contains(&format!(
+                "9. **The end.** Save the entry `{done}` in «preferencias» with memory_block_edit"
+            )),
+            "{flat}"
+        );
+        assert!(flat.contains("Do the same at any step when they do not want to go on."));
+        assert!(flat.contains("offers them bypass now, in the same box as /bypass on"));
+        assert!(!flat.contains("offered it now"));
+        assert!(
+            clio_brain::pi::preprompt::PRESENTATION_ASK.contains(&format!("the entry `{done}`"))
+        );
         // Not yet: the panel that Ctrl-T opens is a later plan's; nothing is promised before it.
         assert!(!flat.contains("Ctrl-T"));
         assert!(!flat.contains("update_event"));

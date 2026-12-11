@@ -7,10 +7,17 @@ use clio_brain::pi::sessions::History;
 use crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
-use super::app::{App, Bg, ChatInfo, Cmd, Input, NOTHING_TO_REOPEN, OpenTarget, Screen};
+use clio_brain::pi::preprompt::{Candidate, Hooks, PrePrompt, Recall, Settings};
+
+use super::app::{
+    Action, App, Bg, ChatInfo, Cmd, Confirm, Input, NOTHING_TO_REOPEN, OpenTarget, Screen,
+};
 use super::chat::{EARLIER, Item, SUMMARISED};
 use super::tests::{ch, feed, key};
 use super::tests_gallery::{pi, screen_text};
+use crate::cli::home::Dirs;
+use crate::cli::pending::{self, Marks};
+use crate::cli::setup::questions;
 
 pub(super) fn message(role: &str, text: &str) -> Value {
     json!({"type": "message", "message": {"role": role, "content": [{"type": "text", "text": text}]}})
@@ -36,6 +43,7 @@ pub(super) fn opened(id: &str, history: Vec<Value>) -> Box<ChatInfo> {
         capped: false,
         resume: false,
         news: vec![],
+        first_day: false,
     })
 }
 
@@ -1123,4 +1131,255 @@ fn the_news_count_of_another_conversation_starts_nothing() {
     let (a, cmds) = feed(idle_bypass(), vec![other]);
     assert_eq!(news_turns(&cmds), 0);
     assert!(!a.chat.running);
+}
+
+// ---------------------------------------------------------------- the first day's bypass offer
+
+/// A temporary install: the judge on or off, and the first day as answers.json notes it.
+fn first_day_dirs(t: &std::path::Path, judge: bool, first_day: Option<&str>) -> Dirs {
+    let d = Dirs {
+        config: t.join("config"),
+        data: t.join("data"),
+        runs: t.join("data/runs"),
+        runtime: None,
+        home: t.join("home"),
+    };
+    judge_set(&d, judge);
+    std::fs::create_dir_all(&d.data).unwrap();
+    if let Some(v) = first_day {
+        questions::note(&d, vec![("first_day", questions::Record::new(v))]);
+    }
+    d
+}
+
+fn judge_set(d: &Dirs, on: bool) {
+    let mut cfg = crate::cli::home::Config::default_with(vec!["pi".into()]);
+    cfg.jev.enabled = on;
+    std::fs::create_dir_all(&d.config).unwrap();
+    std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+}
+
+fn said(d: &Dirs, id: &str) -> Option<String> {
+    questions::load(d).get(id).map(|r| r.answer.clone())
+}
+
+/// The runtime's answer to `Cmd::BypassOffer` in a chat with no marks: `over` is whether the
+/// memory holds the first day's last entry.
+fn offer(d: &Dirs, over: bool) -> Option<Confirm> {
+    pending::bypass_offer(d, || over, &Marks::default(), None)
+}
+
+/// A turn running in a host-mode chat whose first day may still end (`ChatInfo::first_day`).
+fn first_day_turn() -> App {
+    let mut a = turn_running();
+    a.chat.first_day = true;
+    a
+}
+
+fn offers(cmds: &[Cmd]) -> usize {
+    cmds.iter().filter(|c| **c == Cmd::BypassOffer).count()
+}
+
+// S-72: the chat asks at the end of each turn while the first day may end; the runtime opens the
+// `/bypass on` box once the memory holds the skill's last entry, notes the first day done and the
+// offer made, and never again. The box comes after its line.
+#[test]
+fn bypass_is_offered_once_at_the_end_of_the_first_day() {
+    let (_, cmds) = feed(turn_running(), vec![settled(Some(1000))]);
+    assert_eq!(offers(&cmds), 0, "not a first day: {cmds:?}");
+    let (a, cmds) = feed(first_day_turn(), vec![settled(Some(1000))]);
+    assert_eq!(offers(&cmds), 1, "{cmds:?}");
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    // The skill is not over: nothing, and the next turn asks again.
+    assert!(offer(&d, false).is_none());
+    assert_eq!(said(&d, "first_day").as_deref(), Some("pending"));
+    assert_eq!(said(&d, "bypass.offered"), None);
+    let c = offer(&d, true).unwrap();
+    assert_eq!(said(&d, "first_day").as_deref(), Some("done"));
+    assert_eq!(said(&d, "bypass.offered").as_deref(), Some("yes"));
+    assert!(offer(&d, true).is_none(), "once");
+    let (a, _) = feed(a, vec![Input::Bg(Bg::BypassOffer(Some(Box::new(c))))]);
+    assert_eq!(a.confirm.as_ref().unwrap().action, Action::Bypass);
+    assert_eq!(last_note(&a), pending::BYPASS_OFFER);
+    assert_eq!(
+        pending::BYPASS_OFFER,
+        "Clio can finish work without stopping at each step. This is the same switch as /bypass on:"
+    );
+    // Offered: the chat stops asking.
+    let mut a = a;
+    a.chat.running = true;
+    let (_, cmds) = feed(a, vec![settled(Some(1000))]);
+    assert_eq!(offers(&cmds), 0, "{cmds:?}");
+    // Not over yet: the chat asks again at the next turn's end.
+    let (a, _) = feed(first_day_turn(), vec![Input::Bg(Bg::BypassOffer(None))]);
+    assert!(a.confirm.is_none() && a.chat.first_day);
+}
+
+// S-72: the offer is the `/bypass on` box itself (the same value, marks and all), shown the same
+// way as the one `/bypass on` asks for.
+#[test]
+fn the_offer_is_the_bypass_box_itself() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    let m = Marks {
+        unjudged: 1,
+        ..Marks::default()
+    };
+    let line = Some("the judge has not answered yet for 1 text(s)".to_owned());
+    let asked = pending::bypass_ask(&d, &m, line.clone()).unwrap();
+    let offered = pending::bypass_offer(&d, || true, &m, line).unwrap();
+    assert_eq!(offered, asked);
+    let (by_command, _) = feed(
+        first_day_turn(),
+        vec![Input::Bg(Bg::Confirm(Ok(Box::new(asked))))],
+    );
+    let (by_offer, _) = feed(
+        first_day_turn(),
+        vec![Input::Bg(Bg::BypassOffer(Some(Box::new(offered))))],
+    );
+    assert_eq!(by_offer.confirm, by_command.confirm);
+    assert!(by_offer.confirm.is_some());
+}
+
+// S-72: a copy (the jail) is never offered bypass, nor an install that had no first day; with
+// bypass on already there is no box and nothing is noted.
+#[test]
+fn bypass_is_not_offered_in_the_jail_or_when_it_is_already_on() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    assert!(pending::offer_due(&d, true));
+    assert!(!pending::offer_due(&d, false), "the jail");
+    let old = tempfile::tempdir().unwrap();
+    assert!(!pending::offer_due(
+        &first_day_dirs(old.path(), true, None),
+        true
+    ));
+    pending::bypass_on(&d, &Marks::default()).unwrap();
+    assert!(offer(&d, true).is_none());
+    assert_eq!(said(&d, "bypass.offered"), None);
+    // Once offered, a new chat does not ask either.
+    pending::bypass_off(&d).unwrap();
+    assert!(offer(&d, true).is_some());
+    assert!(!pending::offer_due(&d, true));
+}
+
+// S-72: `n` in the offered box leaves bypass off, and the offer does not come back.
+#[test]
+fn saying_no_to_the_offer_leaves_bypass_off_and_is_not_asked_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    let c = offer(&d, true).unwrap();
+    let mut a = first_day_turn();
+    a.chat.running = false;
+    let (a, _) = feed(a, vec![Input::Bg(Bg::BypassOffer(Some(Box::new(c))))]);
+    let (a, cmds) = feed(a, vec![Input::Tick(9_000), ch('n')]);
+    assert!(cmds.is_empty() && a.confirm.is_none(), "{cmds:?}");
+    assert!(pending::bypass_now(&d).is_none());
+    assert!(offer(&d, true).is_none());
+    assert!(!pending::offer_due(&d, true));
+}
+
+/// A memory that knows the person, with or without the first day's last entry.
+struct Known(bool);
+
+impl Recall for Known {
+    fn fixed(&self) -> Vec<Candidate> {
+        vec![]
+    }
+    fn candidates(&self, _q: &str, _l: usize) -> Vec<Candidate> {
+        vec![]
+    }
+    fn first_day_over(&self) -> bool {
+        self.0
+    }
+}
+
+fn reopened(first_day: bool, over: bool) -> PrePrompt {
+    PrePrompt::new(
+        None,
+        vec![],
+        Some(std::sync::Arc::new(Known(over))),
+        std::sync::Arc::new(|s| Ok(s.to_owned())),
+        Hooks::none(),
+        Settings {
+            memory: true,
+            tool_hints: false,
+            presentation: true,
+            language: None,
+            generated_phrase: true,
+            first_day,
+        },
+    )
+}
+
+// S-72: a chat closed in the middle of the first day: at the next open the memory knows the
+// person, but the first day is pending, so Clio goes on with the skill (the same request, with
+// the passphrase line step 8 needs); once the memory holds the last entry she does not, and the
+// turn's end brings the box.
+#[test]
+fn a_chat_closed_mid_first_day_resumes_and_gets_the_offer_at_the_end() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    assert!(questions::first_day_pending(&d));
+    let pp = reopened(true, false);
+    assert!(pp.presenting());
+    let sent = pp.prepare("", "2026-12-11 10:00 -05:00").text;
+    assert!(
+        sent.contains("Then read your skill first-day and follow it"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("the vault's passphrase was generated and not yet seen by the person."),
+        "{sent}"
+    );
+    assert!(!reopened(false, false).presenting(), "no first day pending");
+    assert!(!reopened(true, true).presenting(), "the first day is over");
+    assert!(reopened(true, true).first_day_over());
+    // The reopened chat starts that turn by itself.
+    let (a, seq) = open_second();
+    let mut info = opened("b", vec![]);
+    info.presentation = true;
+    info.first_day = true;
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(info),
+        })],
+    );
+    assert_eq!(
+        cmds,
+        vec![Cmd::ChatSend {
+            text: String::new()
+        }]
+    );
+    assert!(a.chat.first_day);
+    let (_, cmds) = feed(a, vec![settled(Some(1000))]);
+    assert_eq!(offers(&cmds), 1, "{cmds:?}");
+    assert!(offer(&d, true).is_some());
+    assert!(!questions::first_day_pending(&d));
+}
+
+// S-72: a box `bypass_ask` refuses (the judge off, a flag found late) is not noted as offered:
+// the first day is done, and a later turn offers it.
+#[test]
+fn a_refused_box_is_not_noted_as_offered() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), false, Some("pending"));
+    assert!(offer(&d, true).is_none());
+    assert_eq!(said(&d, "first_day").as_deref(), Some("done"));
+    assert_eq!(said(&d, "bypass.offered"), None);
+    assert!(pending::offer_due(&d, true));
+    judge_set(&d, true);
+    let late = Marks {
+        suspect: true,
+        late: true,
+        ..Marks::default()
+    };
+    assert!(pending::bypass_offer(&d, || true, &late, None).is_none());
+    assert_eq!(said(&d, "bypass.offered"), None);
+    // Done already: the memory is not asked again.
+    assert!(pending::bypass_offer(&d, || panic!("asked"), &Marks::default(), None).is_some());
+    assert_eq!(said(&d, "bypass.offered").as_deref(), Some("yes"));
 }
