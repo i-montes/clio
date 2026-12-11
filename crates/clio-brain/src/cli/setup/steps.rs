@@ -63,7 +63,8 @@ pub(crate) fn caps_off(dirs: &Dirs) -> Res<Option<&'static str>> {
 /// Once (the file `<data>/round/connectors-read` says it was done; no question, and no answer
 /// is left in `answers.json`): the round reads
 /// the person's connected apps. Every tool the catalog names as reading (`modes`) of each
-/// installed catalog server, a profile's too, goes `free` unless it changed since the person
+/// installed catalog server that also has `rules` (today Google's: what the person did not choose
+/// for Tavily, Playwright or Notion stays), a profile's too, goes `free` unless it changed since the person
 /// confirmed it or is for the person; nothing else moves. A stored `round.every_hours` of exactly
 /// 8 (the old factory value) becomes 2. The file says `free` when such a server was found (what a
 /// chat then tells once, `round::take_told`), else `none`.
@@ -78,7 +79,7 @@ pub(crate) fn connectors_free(dirs: &Dirs) -> Res<()> {
     for name in m::names(&root) {
         let Some(entry) = m::current_manifest(&root, &name)
             .and_then(|mf| clio_toolhost::catalog::of(&mf, &root))
-            .filter(|e| !e.modes.is_empty())
+            .filter(|e| !e.modes.is_empty() && !e.rules.is_empty())
         else {
             continue;
         };

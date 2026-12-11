@@ -2617,7 +2617,11 @@ fn the_migration_frees_what_reads_and_nothing_else() {
         .map(|(n, _)| n.as_str())
         .collect();
     assert_eq!(free, ["search_threads"], "{work:?}");
-    assert_eq!(mode_in(&d, "tavily", "tavily_search"), Mode::Free);
+    assert_eq!(
+        mode_in(&d, "tavily", "tavily_search"),
+        Mode::Ask,
+        "an entry with no rules keeps what the person set"
+    );
     let st = clio_toolhost::mcp::load_state(&crate::cli::mcp_servers::root(&d), "gmail-trabajo")
         .unwrap();
     assert!(
@@ -2632,7 +2636,7 @@ fn the_migration_frees_what_reads_and_nothing_else() {
     assert!(!d.data.join("answers.json").exists(), "no answer is left");
 }
 
-// S-84: with no catalog server that reads, the migration says so (the chat tells nothing) and is
+// S-84: with no catalog server that has rules and reads (Tavily has modes only), the migration says so (the chat tells nothing) and is
 // done all the same.
 #[test]
 fn the_migration_with_no_server_that_reads_says_none() {
@@ -2643,8 +2647,19 @@ fn the_migration_with_no_server_that_reads_says_none() {
         "google-docs",
         &[("get_doc", Mode::Ask, false)],
     );
+    installed_server(
+        &d,
+        "tavily",
+        "tavily",
+        &[("tavily_search", Mode::Ask, false)],
+    );
     super::steps::connectors_free(&d).unwrap();
     assert_eq!(mode_in(&d, "google-docs", "get_doc"), Mode::Ask);
+    assert_eq!(
+        mode_in(&d, "tavily", "tavily_search"),
+        Mode::Ask,
+        "modes, no rules"
+    );
     assert_eq!(migrated(&d), "none");
 }
 
