@@ -249,12 +249,15 @@ pub fn tried(dirs: &Dirs, p: &Pending) -> bool {
 
 /// Why bypass leaves to the person what it tried and could not do (`tried`).
 pub const TRIED_KEPT: &str = "bypass tried it and it failed";
+/// Why bypass leaves to the person what they set aside themselves (their `/mcp add`).
+pub const PERSON_KEPT: &str = "you set it aside yourself";
 /// Why an item bypass would answer is in the box all the same: the check did not get to it (the
 /// person set it aside themselves, another Clio held the lock, it came meanwhile).
 pub const NOT_DONE_KEPT: &str = "bypass did not do it this time";
 
 /// Why bypass, on now, leaves `p` to the person (`grant::bypass_keeps`, an agent service it may
-/// not answer, or what it tried and failed); `None` when bypass is off or answers it.
+/// not answer, what it tried and failed, or what they set aside themselves); `None` when bypass is
+/// off or answers it.
 pub fn bypass_keeps(dirs: &Dirs, p: &Pending, suspect: bool) -> Option<&'static str> {
     bypass_now(dirs)?;
     grant::bypass_keeps(p, conversation(dirs, p, suspect))
@@ -263,6 +266,8 @@ pub fn bypass_keeps(dirs: &Dirs, p: &Pending, suspect: bool) -> Option<&'static 
                 .then_some(super::agent_service::AGENT_KEPT)
         })
         .or_else(|| tried(dirs, p).then_some(TRIED_KEPT))
+        // `HostSide::grant` never answers it for them.
+        .or_else(|| (p.run == super::mcp_servers::PERSON).then_some(PERSON_KEPT))
 }
 
 /// What the `/bypass on` box says, word for word (the design's).

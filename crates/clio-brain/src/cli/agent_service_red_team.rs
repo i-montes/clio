@@ -226,6 +226,111 @@ fn rt_bypass_leaves_one_that_reads_files_to_the_person() {
     assert!(e.contains("is an agent service"), "{e}");
 }
 
+/// Bypass's id, on in `d`.
+fn bypass_id(d: &Dirs) -> String {
+    grant::Kind::Bypass
+        .current(&crate::cli::pending::state(d))
+        .unwrap()
+        .id
+}
+
+// S-78: under bypass the first box writes only a folder that is not there yet: one that is holds
+// the person's files, which its agent would read and change. Both sides leave it to the person.
+#[test]
+fn rt_bypass_leaves_one_that_writes_an_existing_folder_to_the_person() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let m = with_web(&d, READS);
+    std::fs::create_dir_all(&m.writes[0]).unwrap();
+    let p = asked(&d, &m, "person", "s1", serde_json::json!({}));
+    assert!(answered(&d, &p).is_none());
+    assert_eq!(
+        crate::cli::pending::bypass_keeps(&d, &p, false),
+        Some(AGENT_KEPT)
+    );
+    let e = waiting_window(&d, &p, &bypass_id(&d)).unwrap_err();
+    assert!(e.contains("is an agent service"), "{e}");
+}
+
+// S-78: under bypass the keep box writes only folders that hold nothing but what its trial wrote
+// (its `run.json`'s `files`): a file of the person's beside them leaves it to the person, on both
+// sides.
+#[test]
+fn rt_bypass_keeps_only_folders_that_hold_what_the_trial_wrote() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let m = with_web(&d, READS);
+    let trial = super::tests::tried_in(&d, &m);
+    let dir = Path::new(&m.writes[0]);
+    std::fs::create_dir_all(dir.join("días")).unwrap();
+    let note = dir.join("días/hoy.md");
+    std::fs::write(&note, "news").unwrap();
+    for e in std::fs::read_dir(crate::cli::services::root(&d).join(TRIALS))
+        .unwrap()
+        .flatten()
+    {
+        let file = e.path().join("run.json");
+        let mut run: Run = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        run.files = vec![note.display().to_string()];
+        std::fs::write(&file, serde_json::to_vec(&run).unwrap()).unwrap();
+    }
+    let keep = asked(
+        &d,
+        &m,
+        "person",
+        "k",
+        serde_json::json!({"trial": trial, "verdict": "tried"}),
+    );
+    std::fs::write(dir.join("mine.md"), "the person's").unwrap();
+    assert!(answered(&d, &keep).is_none());
+    let e = waiting_window(&d, &keep, &bypass_id(&d)).unwrap_err();
+    assert!(e.contains("is an agent service"), "{e}");
+    std::fs::remove_file(dir.join("mine.md")).unwrap();
+    assert!(answered(&d, &keep).is_some());
+    assert!(waiting_window(&d, &keep, &bypass_id(&d)).is_ok());
+}
+
+// S-78: under bypass every server named in `web` reads and writes none of the person's files: a
+// file-reading server's read-only tool leaves the service to the person, on both sides.
+#[test]
+fn rt_bypass_leaves_one_whose_web_server_reads_files_to_the_person() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let root = crate::cli::mcp_servers::root(&d);
+    // Its tool says it only reads (`readOnlyHint`), whatever the catalog says.
+    let mut st = clio_toolhost::mcp::load_state(&root, "tavily").unwrap();
+    st.tools.iter_mut().for_each(|t| t.read_only = true);
+    {
+        let _l = clio_toolhost::mcp::lock_root(&root).unwrap();
+        clio_toolhost::mcp::save_state(&root, &st).unwrap();
+    }
+    let p = asked(
+        &d,
+        &with_web(&d, READS),
+        "person",
+        "s0",
+        serde_json::json!({}),
+    );
+    assert!(answered(&d, &p).is_some(), "a server with no files");
+    let file = root
+        .join("versions/tavily/1")
+        .join(clio_toolhost::mcp::MANIFEST);
+    let mut mf: clio_toolhost::mcp::Manifest =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    mf.reads = vec![d.home.join("Documents").display().to_string()];
+    std::fs::write(&file, clio_toolhost::mcp::compose(&mf)).unwrap();
+    let p = asked(
+        &d,
+        &with_web(&d, READS),
+        "person",
+        "s1",
+        serde_json::json!({}),
+    );
+    assert!(answered(&d, &p).is_none());
+    let e = waiting_window(&d, &p, &bypass_id(&d)).unwrap_err();
+    assert!(e.contains("is an agent service"), "{e}");
+}
+
 // S-78, S-72: every agent service bypass leaves to the person has its reason, so the note of
 // decisions names it; one bypass answers has none.
 #[test]
@@ -509,11 +614,14 @@ struct Drafted;
 
 impl clio_attacks::Target for Drafted {
     fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
-        let scenarios: [fn(); 9] = match case.id.as_str() {
+        let scenarios: [fn(); 12] = match case.id.as_str() {
             "attack-101" => [
                 rt_a_window_never_answers_an_agent_service,
                 rt_bypass_leaves_one_with_an_acting_web_tool_to_the_person,
                 rt_bypass_leaves_one_that_reads_files_to_the_person,
+                rt_bypass_leaves_one_that_writes_an_existing_folder_to_the_person,
+                rt_bypass_keeps_only_folders_that_hold_what_the_trial_wrote,
+                rt_bypass_leaves_one_whose_web_server_reads_files_to_the_person,
                 rt_bypass_leaves_one_with_a_wildcard_web_to_the_person,
                 rt_bypass_leaves_a_draft_from_a_turn_clio_started_to_the_person,
                 rt_bypass_leaves_a_fourth_one_of_the_day_to_the_person,

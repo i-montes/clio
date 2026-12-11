@@ -820,7 +820,8 @@ pub fn reads(root: &Path, m: &Manifest, tool: &Tool) -> bool {
 }
 
 /// Every entry of an agent service's `web` is one tool (`server.tool`, never `server.*`) of a
-/// server that is on, and that tool reads (`reads`).
+/// server that is on and reads and writes none of the person's files (no `reads`, no `writes`),
+/// and that tool reads (`reads`).
 pub fn web_reads_only(root: &Path, web: &[String]) -> bool {
     web.iter().all(|w| {
         let Some((server, name)) = w.split_once('.') else {
@@ -830,6 +831,8 @@ pub fn web_reads_only(root: &Path, web: &[String]) -> bool {
             && is_on(root, server)
             && current_manifest(root, server)
                 .zip(load_state(root, server))
+                // A server that reads or writes files of the person's reaches them (S-78).
+                .filter(|(m, _)| m.reads.is_empty() && m.writes.is_empty())
                 .is_some_and(|(m, s)| s.tools.iter().any(|t| t.name == name && reads(root, &m, t)))
     })
 }
@@ -1849,6 +1852,9 @@ impl ToolHost {
                 "{SUSPECT_REASON}: no server is proposed from this session"
             ));
         }
+        // Under bypass the judge may be reading what it missed at the door: its answer ends the
+        // mark that would set this aside (S-72).
+        self.bypass_waits(&h.cfg.state, &req.session);
         let reason = args
             .get("reason")
             .and_then(Value::as_str)

@@ -2028,6 +2028,7 @@ impl crate::ToolHost {
         // Under bypass the judge answers in the person's place (S-72); an unjudged conversation's
         // skills wait for them.
         let bypass = self.bypass_here(&h.cfg.state);
+        self.bypass_waits(&h.cfg.state, &req.session);
         if let Some(k) = args
             .keys()
             .find(|k| !matches!(k.as_str(), "source" | "names" | "reason"))

@@ -363,7 +363,7 @@ pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Opt
             .and_then(|b| b.skill.as_ref())
             .is_some_and(|s| s.agent.is_some());
         let note = match app.chat.approvals.keeps.get(&id) {
-            _ if agent && bypass => " · bypass answers an agent service only when it reads none of your files, its web tools only read and your own message started the turn that wrote it: this one asks you".to_owned(),
+            _ if agent && bypass => " · bypass answers an agent service only when it reaches none of your files (it reads none, writes only a new folder of its own, and its web servers touch no files), its web tools only read and your own message started the turn that wrote it: this one asks you".to_owned(),
             _ if agent => " · a permission window never answers this one: it asks you".to_owned(),
             Some(why) if bypass => format!(" · bypass leaves it to you: {why}"),
             // Bypass would answer it, and did not: it was tried and failed, or turned on since.
@@ -1329,7 +1329,7 @@ mod tests {
                 "api.tavily.com",
                 "it acts alone within this scope, without asking you; what is outside is refused and reported",
                 if bypass {
-                    "bypass answers an agent service only when it reads none of your files, its web tools only read and your own message started the turn that wrote it: this one asks you"
+                    "bypass answers an agent service only when it reaches none of your files (it reads none, writes only a new folder of its own, and its web servers touch no files), its web tools only read and your own message started the turn that wrote it: this one asks you"
                 } else {
                     "a permission window never answers this one: it asks you"
                 },

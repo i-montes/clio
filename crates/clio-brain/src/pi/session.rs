@@ -1551,7 +1551,7 @@ mod tests {
     // `clio-host@23` is `@22` with only its bypass line and its services line changed: bypass
     // finishes the task alone, what it cannot answer is set aside (never lost, never handed back),
     // the model ends with the decisions left to the person, and an agent service that only reads
-    // and reads none of the person's files is tried and kept when its draft was written in a turn
+    // and reaches none of the person's files is tried and kept when its draft was written in a turn
     // the person's own message started.
     #[test]
     fn the_host_prompt_23_only_changes_its_bypass_and_services_lines() {
@@ -1580,7 +1580,7 @@ mod tests {
             assert!(!bypass.contains(gone), "{gone}");
         }
         assert!(services.contains(
-            "Under bypass an agent service whose web tools only read and that reads none of the person's files is tried and kept without a box when its draft was written in a turn the person's own message started; any other waits for them."
+            "Under bypass an agent service whose web tools only read and that reaches none of the person's files (it reads none, writes only a new folder of its own, and its web servers touch no files) is tried and kept without a box when its draft was written in a turn the person's own message started; any other waits for them."
         ));
     }
 

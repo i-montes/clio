@@ -394,21 +394,29 @@ pub const BYPASS_SERVICES_PER_DAY: usize = 3;
 /// records the act it answers, so two Clios cannot both see room for one more.
 pub const BYPASS_LOCK: &str = "bypass-agent.lock";
 
-/// Bypass, on now, answers agent service `p` (S-78) only when it reads: never a window; its draft
-/// was written in a turn the person started (`by_turn`, the brain's); its conversation is neither
-/// `suspect` nor `unjudged`; it reads none of the person's files (`reads` empty); every web tool it
-/// names only reads (`mcp::web_reads_only`); its first
-/// box only while bypass tried fewer than `BYPASS_SERVICES_PER_DAY` today, its keep box only after
-/// a trial that ended `ok` with nothing refused. Anything else (an `unchanged` box) is the person's.
+/// Bypass, on now, answers agent service `p` (S-78) only when it reaches none of the person's
+/// files: never a window; its draft was written in a turn the person's own message started
+/// (`by_turn`, the brain's); its conversation is neither `suspect` nor `unjudged`; no `reads`;
+/// every web tool it names only reads, on a server with no files (`mcp::web_reads_only`); its
+/// first box only while bypass tried fewer than `BYPASS_SERVICES_PER_DAY` today and none of its
+/// `writes` is there yet, its keep box only after a trial that ended `ok` with nothing refused and
+/// with each `writes` folder holding only what that trial wrote (`services::bypass_writes_ok`).
+/// Anything else (an `unchanged` box) is the person's.
 pub fn bypass_answers(d: &Dirs, p: &Pending) -> Option<grant::Window> {
     let st = super::pending::state(d);
     let w = grant::Kind::Bypass.current(&st)?;
     let c = super::pending::conversation(d, p, false);
     let m: Manifest = serde_json::from_str(clio_toolhost::pending::service_of(p)?.2).ok()?;
     let fits = match clio_toolhost::pending::trial_of(p) {
-        None => bypass_tries_today(&st) < BYPASS_SERVICES_PER_DAY,
-        Some(run) if is_keep(p) => trial_run(&super::services::root(d), run, &m)
-            .is_some_and(|r| r.outcome == "ok" && r.refused.is_empty()),
+        None => {
+            bypass_tries_today(&st) < BYPASS_SERVICES_PER_DAY
+                && clio_toolhost::services::bypass_writes_ok(&m.writes, None)
+        }
+        Some(run) if is_keep(p) => trial_run(&super::services::root(d), run, &m).is_some_and(|r| {
+            r.outcome == "ok"
+                && r.refused.is_empty()
+                && clio_toolhost::services::bypass_writes_ok(&m.writes, Some(&r.files))
+        }),
         Some(_) => false,
     };
     (p.args["by_turn"] == "person"
@@ -422,7 +430,7 @@ pub fn bypass_answers(d: &Dirs, p: &Pending) -> Option<grant::Window> {
 
 /// Why bypass leaves an agent service to the person (`bypass_answers` said no): every condition,
 /// in fixed words.
-pub const AGENT_KEPT: &str = "bypass tries and keeps an agent service only when it reads none of your files, its web tools only read, your own message started the turn that wrote it, the conversation is not marked, fewer than 3 were tried today and, to keep it, its trial ran clean";
+pub const AGENT_KEPT: &str = "bypass tries and keeps an agent service only when it reaches none of your files (it reads none, writes only a new folder that holds only what its trial wrote, and its web tools only read, on servers with no files), your own message started the turn that wrote it, the conversation is not marked, fewer than 3 were tried today and, to keep it, its trial ran clean";
 
 /// The agent services' first boxes bypass answered today, local time (as its record dates them).
 fn bypass_tries_today(st: &Path) -> usize {

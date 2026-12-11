@@ -808,19 +808,32 @@ pub(crate) fn may_go_on(
 /// Most bytes of what came of approvals one turn sends the model: a yes to all of a full box
 /// (`MAX_WAITING` items, each with its output's tail) would send hundreds of KB.
 const SENT_MAX: usize = 32 * 1024;
+/// What ends a part cut to `SENT_MAX`.
+const CUT: &str = "… (cut for length)";
 
-/// `parts` joined, whole ones only while within `SENT_MAX` (the first always), then how many
-/// more there are.
+/// `parts` joined, whole ones only while within `SENT_MAX` (the first always, cut to it with
+/// `CUT`), then how many more were left out: they are dropped, and the model must not guess them.
 fn within_sent(parts: Vec<String>) -> String {
     let mut out = String::new();
     for (i, p) in parts.iter().enumerate() {
         if i > 0 && out.len() + 2 + p.len() > SENT_MAX {
-            return format!("{out}\n\n… and {} more: /pending", parts.len() - i);
+            return format!(
+                "{out}\n\n… and {} more outcomes left out for length: say that some were left out and do not guess them",
+                parts.len() - i
+            );
         }
         if i > 0 {
             out += "\n\n";
         }
         out += p;
+        if out.len() > SENT_MAX {
+            let mut end = SENT_MAX;
+            while !out.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.truncate(end);
+            out += CUT;
+        }
     }
     out
 }
@@ -4084,6 +4097,8 @@ pub(crate) mod tests {
         (v["id"], v["class"], v["run"]) = (json!("per1"), json!("delete"), json!("person"));
         std::fs::write(st.join("pending/per1.json"), v.to_string()).unwrap();
         assert!(grant_waiting(&ok.h.dirs, &ok).is_none(), "never tried");
+        // One that came after the check tried what bypass answers.
+        waits(&ok.h, "new2", "delete", "s1", now);
         let (tx, rx) = std::sync::mpsc::channel();
         offer(&ok.h.dirs, &ok.waiting(), false, &tx);
         drop(tx);
@@ -4103,8 +4118,9 @@ pub(crate) mod tests {
             keeps,
             [
                 w("mcp1", pending::TRIED_KEPT),
+                w("new2", pending::NOT_DONE_KEPT),
                 w("own1", grant::NOT_JUDGED_NOW),
-                w("per1", pending::NOT_DONE_KEPT),
+                w("per1", pending::PERSON_KEPT),
             ]
         );
         assert!(matches!(got.last(), Some(Input::Bg(Bg::ChatAsks(_)))));
@@ -4122,11 +4138,22 @@ pub(crate) mod tests {
         assert!(head.len() <= SENT_MAX, "{}", head.len());
         let shown = head.split("\n\n").count();
         assert!(shown >= 7, "{shown}");
-        assert_eq!(tail, format!("… and {} more: /pending", 100 - shown));
+        assert_eq!(
+            tail,
+            format!(
+                "… and {} more outcomes left out for length: say that some were left out and do not guess them",
+                100 - shown
+            )
+        );
         assert!(outcomes[..shown].iter().all(|o| head.contains(o.as_str())));
         // Within it, all of it as it was.
         let few = outcomes[..3].to_vec();
         assert_eq!(within_sent(few.clone()), few.join("\n\n"));
+        // A first part (a window's summary) past it is cut too, and says so.
+        let long = within_sent(vec!["é".repeat(SENT_MAX), "next".into()]);
+        assert!(long.len() <= SENT_MAX + 200, "{}", long.len());
+        assert!(long.contains(CUT), "{long}");
+        assert!(long.ends_with("… and 1 more outcomes left out for length: say that some were left out and do not guess them"));
     }
 
     /// The marks the tool host left for run `r1` (`toolhost/tainted.json`).

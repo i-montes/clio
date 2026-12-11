@@ -215,18 +215,30 @@ pub fn is_agent(p: &Pending) -> bool {
     })
 }
 
-/// Agent service `p` reads none of the person's files (`reads` empty) and every web tool it names
-/// only reads (`mcp::web_reads_only`), its servers looked up beside `state` (`<data>/host` and
-/// `<data>/mcp`): anywhere else none is found and it is no.
-fn agent_reads_only(state: &Path, p: &Pending) -> bool {
-    let web = service_of(p)
-        .and_then(|(_, _, md, _)| serde_json::from_str::<crate::services::Manifest>(md).ok())
-        .filter(|m| m.reads.is_empty())
-        .and_then(|m| m.agent.map(|a| a.web));
-    match (web, state.parent()) {
-        (Some(web), Some(data)) => crate::mcp::web_reads_only(&data.join("mcp"), &web),
-        _ => false,
-    }
+/// Agent service `p` reaches none of the person's files (S-78): no `reads`; its `writes` new at
+/// the first box and holding only what its trial wrote at the keep box
+/// (`services::bypass_writes_ok`); every web tool only reads, on a server with no files
+/// (`mcp::web_reads_only`). Its servers and trials are looked up beside `state` (`<data>/host`,
+/// `<data>/mcp`, `<data>/services`): anywhere else none is found and it is no.
+fn agent_reaches_no_files(state: &Path, p: &Pending) -> bool {
+    let (Some(m), Some(data)) = (
+        service_of(p)
+            .and_then(|(_, _, md, _)| serde_json::from_str::<crate::services::Manifest>(md).ok()),
+        state.parent(),
+    ) else {
+        return false;
+    };
+    let trial = match trial_of(p) {
+        None => None,
+        Some(run) => match crate::services::trial_files(&data.join("services"), run) {
+            Some(files) => Some(files),
+            None => return false,
+        },
+    };
+    m.reads.is_empty()
+        && crate::services::bypass_writes_ok(&m.writes, trial.as_deref())
+        && m.agent
+            .is_some_and(|a| crate::mcp::web_reads_only(&data.join("mcp"), &a.web))
 }
 
 /// An agent service's trial (`args["trial"]`): the trial's run id (the keep box), or
@@ -595,15 +607,15 @@ fn approve_made(
         ));
     }
     // An agent service acts alone on the person's files (S-78): their own yes, or bypass's for
-    // one that reads none of their files and whose web tools only read, from a draft written in a
-    // turn the person's own message started (`by_turn`, written by the brain). Checked here
-    // again, whatever the brain decided.
+    // one that reaches none of their files, from a draft written in a turn the person's own
+    // message started (`by_turn`, written by the brain). Checked here again, whatever the brain
+    // decided.
     if granted.is_some()
         && is_agent(&p)
-        && !(bypass && p.args["by_turn"] == "person" && agent_reads_only(state, &p))
+        && !(bypass && p.args["by_turn"] == "person" && agent_reaches_no_files(state, &p))
     {
         return Err(format!(
-            "{id} is an agent service: a window never answers it, and bypass only one that reads (its web tools read, it reads none of the person's files, and its draft was written in a turn the person's own message started)"
+            "{id} is an agent service: a window never answers it, and bypass only one that reaches none of the person's files (no reads, writes only a new folder that holds only what its trial wrote, web tools that only read on servers with no files) and whose draft was written in a turn the person's own message started"
         ));
     }
     if hash_of(&p.tool, &p.args) != p.hash {
@@ -1221,6 +1233,14 @@ impl ToolHost {
             && crate::grant::Kind::Bypass.current(state).is_some()
     }
 
+    /// Under bypass (`bypass_here`) the judge may be reading what `session` missed at the door: its
+    /// answer ends the mark, so what is decided next sees it.
+    pub(crate) fn bypass_waits(&self, state: &Path, session: &str) {
+        if self.bypass_here(state) {
+            self.wait_reader(session);
+        }
+    }
+
     /// Bypass is on here (`bypass_here`) and `session` is one the judge flagged or did not answer
     /// for: what would wait is set aside in these fixed words, not answered now (S-72): a flagged
     /// conversation's stays the person's; an unjudged one's is looked at again by the chat's check
@@ -1229,8 +1249,7 @@ impl ToolHost {
         if !self.bypass_here(state) {
             return None;
         }
-        // The judge may be reading what it missed at the door: its answer ends the mark.
-        self.wait_reader(session);
+        self.bypass_waits(state, session);
         if self.is_suspect(session) {
             Some(crate::grant::HELD_SUSPECT)
         } else if self.is_unjudged(session) {

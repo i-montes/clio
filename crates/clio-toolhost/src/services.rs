@@ -485,6 +485,54 @@ fn write_path_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<Strin
     None
 }
 
+/// Under bypass an agent service's `writes` reach none of the person's files (S-78): at its first
+/// box (`trial` `None`) none of them is there yet (Clio makes each new and empty); at its keep box
+/// (`trial`: the files its trial wrote, as its `run.json` lists them) each holds only those, in
+/// folders, within `TREE_ENTRIES`. A link is never one.
+pub fn bypass_writes_ok(writes: &[String], trial: Option<&[String]>) -> bool {
+    let mut left = TREE_ENTRIES;
+    writes
+        .iter()
+        .all(|w| match (fs::symlink_metadata(w), trial) {
+            (Err(e), _) => e.kind() == std::io::ErrorKind::NotFound,
+            (Ok(_), None) => false,
+            (Ok(md), Some(files)) => md.is_dir() && holds_only(Path::new(w), files, &mut left),
+        })
+}
+
+fn holds_only(dir: &Path, files: &[String], left: &mut usize) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.into_iter().all(|e| {
+        let Some((e, t)) = e.ok().and_then(|e| Some((e.path(), e.file_type().ok()?))) else {
+            return false;
+        };
+        if *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        if t.is_dir() {
+            holds_only(&e, files, left)
+        } else {
+            files.iter().any(|f| Path::new(f) == e)
+        }
+    })
+}
+
+/// The files the trial whose run is `run` wrote (`<services>/trials/<id>/run.json`, as the brain's
+/// `agent_service` keeps it); `None`: no trial on record ran it.
+pub fn trial_files(services: &Path, run: &str) -> Option<Vec<String>> {
+    fs::read_dir(services.join("trials"))
+        .ok()?
+        .flatten()
+        .find_map(|e| {
+            let r: Run =
+                serde_json::from_str(&fs::read_to_string(e.path().join("run.json")).ok()?).ok()?;
+            (r.run.as_deref() == Some(run)).then_some(r.files)
+        })
+}
+
 /// `write_refused` for an agent service: it may also name a folder that does not exist yet, if
 /// its own name is a plain one and the one it goes in passes `write_refused`'s rules on the path
 /// (not the walk of its tree: only the new, empty folder is written, and is walked once there).
@@ -1101,6 +1149,9 @@ impl ToolHost {
         let (Some(root), Some(h)) = (self.services_root(), self.host.as_ref()) else {
             return fail("services exist only in a chat on the person's machine (host mode)");
         };
+        // Under bypass the judge may be reading what it missed at the door: its answer ends the
+        // mark that would set this aside (S-72).
+        self.bypass_waits(&h.cfg.state, &req.session);
         let reason = args
             .get("reason")
             .and_then(Value::as_str)
