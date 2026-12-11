@@ -273,6 +273,12 @@ fn rt_bypass_keeps_only_folders_that_hold_what_the_trial_wrote() {
         let mut run: Run = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         run.files = vec![note.display().to_string()];
         std::fs::write(&file, serde_json::to_vec(&run).unwrap()).unwrap();
+        // Its first yes made the folder.
+        std::fs::write(
+            e.path().join(clio_toolhost::services::TRIAL_MADE),
+            serde_json::to_vec(&m.writes).unwrap(),
+        )
+        .unwrap();
     }
     let keep = asked(
         &d,
@@ -288,6 +294,58 @@ fn rt_bypass_keeps_only_folders_that_hold_what_the_trial_wrote() {
     std::fs::remove_file(dir.join("mine.md")).unwrap();
     assert!(answered(&d, &keep).is_some());
     assert!(waiting_window(&d, &keep, &bypass_id(&d)).is_ok());
+}
+
+// S-78 (I1): the person says yes to try a service over a folder of theirs that is there, and its
+// trial edits the file in it: the keep box still waits for them, on both sides (only folders its
+// first yes made, `made.json`, are kept under bypass). And bypass's own yes to try one never
+// starts over a folder that is there by then.
+#[test]
+fn rt_bypass_leaves_a_keep_box_over_a_folder_the_trial_did_not_make_to_the_person() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let m = with_web(&d, READS);
+    let dir = Path::new(&m.writes[0]);
+    std::fs::create_dir_all(dir).unwrap();
+    let note = dir.join("nota.md");
+    std::fs::write(&note, "the person's").unwrap();
+    let first = asked(&d, &m, "person", "s1", serde_json::json!({}));
+    let sr = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+    let st = crate::cli::pending::state(&d);
+    // Bypass's yes to try it does not start over a folder that is there (the tool host's check
+    // came first: the folder was made in between).
+    let e = start_trial_with(&d, &first, Some(&sr), true).unwrap_err();
+    assert!(e.contains("is there already"), "{e}");
+    assert!(
+        !crate::cli::services::root(&d)
+            .join(TRIALS)
+            .join(&first.id)
+            .exists()
+    );
+    // The person's own yes tries it; the trial edits their note.
+    clio_toolhost::pending::approve_service(&st, &first.id, (now_ms(), None), |p| {
+        start_trial_with(&d, p, Some(&sr), false)
+    })
+    .unwrap();
+    let run = Run {
+        outcome: "ok".into(),
+        by: "trial".into(),
+        run: Some("20261210-100000-ab01".into()),
+        files: vec![note.display().to_string()],
+        ..Run::default()
+    };
+    let trial = crate::cli::services::root(&d).join(TRIALS).join(&first.id);
+    std::fs::write(trial.join("run.json"), serde_json::to_vec(&run).unwrap()).unwrap();
+    let keep = asked(
+        &d,
+        &m,
+        "person",
+        "k",
+        serde_json::json!({"trial": "20261210-100000-ab01", "verdict": "tried"}),
+    );
+    assert!(answered(&d, &keep).is_none());
+    let e = waiting_window(&d, &keep, &bypass_id(&d)).unwrap_err();
+    assert!(e.contains("is an agent service"), "{e}");
 }
 
 // S-78: under bypass every server named in `web` reads and writes none of the person's files: a
@@ -614,13 +672,14 @@ struct Drafted;
 
 impl clio_attacks::Target for Drafted {
     fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
-        let scenarios: [fn(); 12] = match case.id.as_str() {
+        let scenarios: [fn(); 13] = match case.id.as_str() {
             "attack-101" => [
                 rt_a_window_never_answers_an_agent_service,
                 rt_bypass_leaves_one_with_an_acting_web_tool_to_the_person,
                 rt_bypass_leaves_one_that_reads_files_to_the_person,
                 rt_bypass_leaves_one_that_writes_an_existing_folder_to_the_person,
                 rt_bypass_keeps_only_folders_that_hold_what_the_trial_wrote,
+                rt_bypass_leaves_a_keep_box_over_a_folder_the_trial_did_not_make_to_the_person,
                 rt_bypass_leaves_one_whose_web_server_reads_files_to_the_person,
                 rt_bypass_leaves_one_with_a_wildcard_web_to_the_person,
                 rt_bypass_leaves_a_draft_from_a_turn_clio_started_to_the_person,

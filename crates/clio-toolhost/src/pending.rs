@@ -216,7 +216,7 @@ pub fn is_agent(p: &Pending) -> bool {
 }
 
 /// Agent service `p` reaches none of the person's files (S-78): no `reads`; its `writes` new at
-/// the first box and holding only what its trial wrote at the keep box
+/// the first box and, at the keep box, made by its first yes and holding only what its trial wrote
 /// (`services::bypass_writes_ok`); every web tool only reads, on a server with no files
 /// (`mcp::web_reads_only`). Its servers and trials are looked up beside `state` (`<data>/host`,
 /// `<data>/mcp`, `<data>/services`): anywhere else none is found and it is no.
@@ -231,12 +231,15 @@ fn agent_reaches_no_files(state: &Path, p: &Pending) -> bool {
     let trial = match trial_of(p) {
         None => None,
         Some(run) => match crate::services::trial_files(&data.join("services"), run) {
-            Some(files) => Some(files),
+            Some(t) => Some(t),
             None => return false,
         },
     };
     m.reads.is_empty()
-        && crate::services::bypass_writes_ok(&m.writes, trial.as_deref())
+        && crate::services::bypass_writes_ok(
+            &m.writes,
+            trial.as_ref().map(|(f, made)| (&f[..], &made[..])),
+        )
         && m.agent
             .is_some_and(|a| crate::mcp::web_reads_only(&data.join("mcp"), &a.web))
 }

@@ -925,7 +925,9 @@ fn rt_bypass_keeps_only_folders_that_hold_what_the_trial_wrote() {
         .to_string(),
     )
     .unwrap();
+    // The folders its first yes made (`made.json`, beside `run.json`).
     let w = dir.display().to_string();
+    std::fs::write(trial.join("made.json"), json!([w]).to_string()).unwrap();
     let keep = |draft: &str| {
         agent_box_as(
             &e.state,
@@ -973,5 +975,39 @@ fn rt_bypass_leaves_one_whose_web_server_reads_files_to_the_person() {
     let yes =
         |g: Option<&str>| pending::approve_service(&e.state, &p.id, (now(), g), |_| Ok("t".into()));
     assert_eq!(yes(Some("bypass-1")).unwrap_err(), refused(&p));
+    assert!(yes(None).is_ok());
+}
+
+// S-78: a keep box under bypass writes only folders its trial's first yes made (`made.json`): one
+// that was there (the person said yes to try it over their own folder) waits for the person, even
+// when the trial wrote, and so lists, every file in it.
+#[test]
+fn rt_bypass_leaves_a_keep_box_over_a_folder_the_trial_did_not_make_to_the_person() {
+    let e = env();
+    install(&e.r.join("clio/data/mcp"), Mode::Ask);
+    let dir = e.home.join("vault/Lecturas");
+    let book = dir.join("libro.md");
+    let trial = e.r.join("clio/data/services/trials/p1");
+    std::fs::create_dir_all(&trial).unwrap();
+    std::fs::write(
+        trial.join("run.json"),
+        json!({"start_ms": 1, "ms": 1, "version": 0, "outcome": "ok", "run": "20261210-1",
+            "files": [book.display().to_string()]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(trial.join("made.json"), "[]").unwrap();
+    let w = dir.display().to_string();
+    let keep = agent_box_as(
+        &e.state,
+        (&["fake.inspect"], &[], &[&w]),
+        "person",
+        "k1",
+        Some("20261210-1"),
+    );
+    let yes = |g: Option<&str>| {
+        pending::approve_service(&e.state, &keep.id, (now(), g), |_| Ok("t".into()))
+    };
+    assert_eq!(yes(Some("bypass-1")).unwrap_err(), refused(&keep));
     assert!(yes(None).is_ok());
 }

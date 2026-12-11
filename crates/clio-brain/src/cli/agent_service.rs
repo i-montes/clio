@@ -400,7 +400,8 @@ pub const BYPASS_LOCK: &str = "bypass-agent.lock";
 /// every web tool it names only reads, on a server with no files (`mcp::web_reads_only`); its
 /// first box only while bypass tried fewer than `BYPASS_SERVICES_PER_DAY` today and none of its
 /// `writes` is there yet, its keep box only after a trial that ended `ok` with nothing refused and
-/// with each `writes` folder holding only what that trial wrote (`services::bypass_writes_ok`).
+/// with each `writes` folder one its first yes made, holding only what that trial wrote
+/// (`services::bypass_writes_ok`).
 /// Anything else (an `unchanged` box) is the person's.
 pub fn bypass_answers(d: &Dirs, p: &Pending) -> Option<grant::Window> {
     let st = super::pending::state(d);
@@ -412,11 +413,13 @@ pub fn bypass_answers(d: &Dirs, p: &Pending) -> Option<grant::Window> {
             bypass_tries_today(&st) < BYPASS_SERVICES_PER_DAY
                 && clio_toolhost::services::bypass_writes_ok(&m.writes, None)
         }
-        Some(run) if is_keep(p) => trial_run(&super::services::root(d), run, &m).is_some_and(|r| {
-            r.outcome == "ok"
-                && r.refused.is_empty()
-                && clio_toolhost::services::bypass_writes_ok(&m.writes, Some(&r.files))
-        }),
+        Some(run) if is_keep(p) => {
+            trial_run(&super::services::root(d), run, &m).is_some_and(|(r, made)| {
+                r.outcome == "ok"
+                    && r.refused.is_empty()
+                    && clio_toolhost::services::bypass_writes_ok(&m.writes, Some((&r.files, &made)))
+            })
+        }
         Some(_) => false,
     };
     (p.args["by_turn"] == "person"
@@ -520,13 +523,18 @@ pub(crate) fn keep_question(m: &Manifest) -> String {
 
 /// The person's first yes to agent service `p` (S-78): it is tried once now, in a scope of its own
 /// stopped past its time, and nothing is registered.
-pub fn start_trial(d: &Dirs, p: &Pending) -> Res<String> {
+pub fn start_trial(d: &Dirs, p: &Pending, bypass: bool) -> Res<String> {
     let jail = super::services::service_jail().ok();
-    start_trial_with(d, p, jail.as_ref().and_then(|j| j.scope()))
+    start_trial_with(d, p, jail.as_ref().and_then(|j| j.scope()), bypass)
 }
 
 /// `start_trial`, with `systemd_run` the scopes' launcher (`None`: there is none).
-pub(crate) fn start_trial_with(d: &Dirs, p: &Pending, systemd_run: Option<&Path>) -> Res<String> {
+pub(crate) fn start_trial_with(
+    d: &Dirs,
+    p: &Pending,
+    systemd_run: Option<&Path>,
+    bypass: bool,
+) -> Res<String> {
     let (m, _) = super::services::approved_manifest(d, p)?;
     let Some(agent) = m.agent.as_ref() else {
         return Err(format!("{} is not an agent service", p.id));
@@ -539,6 +547,12 @@ pub(crate) fn start_trial_with(d: &Dirs, p: &Pending, systemd_run: Option<&Path>
         // One level, never recursively: its folder goes in one that is there
         // (`agent_write_refused`).
         for w in &m.writes {
+            // Bypass's yes found none there: one that is by now is the person's to try.
+            if bypass && std::fs::symlink_metadata(w).is_ok() {
+                return Err(format!(
+                    "{w} is there already: bypass tries it only in a new folder"
+                ));
+            }
             if std::fs::symlink_metadata(w).is_err() {
                 std::fs::DirBuilder::new()
                     .mode(0o700)
@@ -551,6 +565,11 @@ pub(crate) fn start_trial_with(d: &Dirs, p: &Pending, systemd_run: Option<&Path>
         write_private(
             &dir.join(clio_toolhost::services::MANIFEST),
             clio_toolhost::services::compose(&m).as_bytes(),
+        )?;
+        // Only these are kept under bypass (`services::bypass_writes_ok`).
+        write_private(
+            &dir.join(clio_toolhost::services::TRIAL_MADE),
+            &serde_json::to_vec(&made).map_err(|e| e.to_string())?,
         )?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let props = [format!(
@@ -718,7 +737,8 @@ pub(crate) fn tried(root: &Path, run_id: &str, m: &Manifest) -> bool {
 }
 
 /// The run of that trial (`tried`).
-fn trial_run(root: &Path, run_id: &str, m: &Manifest) -> Option<Run> {
+/// With the folders its first yes made (`services::trial_made`).
+fn trial_run(root: &Path, run_id: &str, m: &Manifest) -> Option<(Run, Vec<String>)> {
     let trials = std::fs::read_dir(root.join(TRIALS)).ok()?;
     let manifest = clio_toolhost::services::compose(m);
     trials.flatten().find_map(|e| {
@@ -729,6 +749,7 @@ fn trial_run(root: &Path, run_id: &str, m: &Manifest) -> Option<Run> {
             .filter(|_| {
                 read(clio_toolhost::services::MANIFEST).as_deref() == Some(manifest.as_str())
             })
+            .map(|r| (r, clio_toolhost::services::trial_made(&e.path())))
     })
 }
 
@@ -1380,7 +1401,7 @@ pub(crate) mod tests {
             &crate::cli::pending::state(d),
             &p.id,
             (now_ms(), None),
-            |p| start_trial_with(d, p, Some(sr)),
+            |p| start_trial_with(d, p, Some(sr), false),
         )
         .map(|p| match p.state {
             clio_toolhost::pending::State::Done { output_tail, .. } => output_tail,
@@ -1426,7 +1447,7 @@ pub(crate) mod tests {
             &crate::cli::pending::state(&d),
             &q.id,
             (now_ms(), None),
-            |p| start_trial_with(&d, p, None),
+            |p| start_trial_with(&d, p, None, false),
         )
         .unwrap_err();
         assert!(e.contains("systemd-run"), "{e}");
@@ -1449,6 +1470,12 @@ pub(crate) mod tests {
                 &std::fs::metadata(&made).unwrap().permissions()
             ) & 0o777,
             0o700
+        );
+        // The folders it made are kept with its trial (`TRIAL_MADE`): bypass keeps only these.
+        let trial = crate::cli::services::root(&d).join(TRIALS).join(&p.id);
+        assert_eq!(
+            clio_toolhost::services::trial_made(&trial),
+            vec![made.display().to_string()]
         );
         let mut deep = m.clone();
         deep.writes = vec![d.home.join("none/Investigación").display().to_string()];
@@ -1629,7 +1656,7 @@ pub(crate) mod tests {
             &p.id,
             (now_ms(), None),
             |q| {
-                let said = start_trial_with(&d, q, Some(&sr));
+                let said = start_trial_with(&d, q, Some(&sr), false);
                 let (d, id) = (d.clone(), q.id.clone());
                 trial = Some(std::thread::spawn(move || trial_main(&d, &id)));
                 std::thread::sleep(Duration::from_secs(1));

@@ -487,17 +487,32 @@ fn write_path_refused(p: &str, home: &Path, control: &[PathBuf]) -> Option<Strin
 
 /// Under bypass an agent service's `writes` reach none of the person's files (S-78): at its first
 /// box (`trial` `None`) none of them is there yet (Clio makes each new and empty); at its keep box
-/// (`trial`: the files its trial wrote, as its `run.json` lists them) each holds only those, in
+/// (`trial`: the files its trial wrote, as its `run.json` lists them, and the folders its first
+/// yes made, `TRIAL_MADE`) each is gone, or is one that yes made and holds only those files, in
 /// folders, within `TREE_ENTRIES`. A link is never one.
-pub fn bypass_writes_ok(writes: &[String], trial: Option<&[String]>) -> bool {
+pub fn bypass_writes_ok(writes: &[String], trial: Option<(&[String], &[String])>) -> bool {
     let mut left = TREE_ENTRIES;
     writes
         .iter()
         .all(|w| match (fs::symlink_metadata(w), trial) {
             (Err(e), _) => e.kind() == std::io::ErrorKind::NotFound,
             (Ok(_), None) => false,
-            (Ok(md), Some(files)) => md.is_dir() && holds_only(Path::new(w), files, &mut left),
+            (Ok(md), Some((files, made))) => {
+                made.contains(w) && md.is_dir() && holds_only(Path::new(w), files, &mut left)
+            }
         })
+}
+
+/// The list of folders an agent service's first yes made, kept in its trial folder beside
+/// `run.json` (S-78): only these are kept under bypass.
+pub const TRIAL_MADE: &str = "made.json";
+
+/// The folders trial folder `dir`'s first yes made (`TRIAL_MADE`); none when it has no list.
+pub fn trial_made(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join(TRIAL_MADE))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 fn holds_only(dir: &Path, files: &[String], left: &mut usize) -> bool {
@@ -521,15 +536,16 @@ fn holds_only(dir: &Path, files: &[String], left: &mut usize) -> bool {
 }
 
 /// The files the trial whose run is `run` wrote (`<services>/trials/<id>/run.json`, as the brain's
-/// `agent_service` keeps it); `None`: no trial on record ran it.
-pub fn trial_files(services: &Path, run: &str) -> Option<Vec<String>> {
+/// `agent_service` keeps it) and the folders its first yes made (`trial_made`); `None`: no trial
+/// on record ran it.
+pub fn trial_files(services: &Path, run: &str) -> Option<(Vec<String>, Vec<String>)> {
     fs::read_dir(services.join("trials"))
         .ok()?
         .flatten()
         .find_map(|e| {
             let r: Run =
                 serde_json::from_str(&fs::read_to_string(e.path().join("run.json")).ok()?).ok()?;
-            (r.run.as_deref() == Some(run)).then_some(r.files)
+            (r.run.as_deref() == Some(run)).then(|| (r.files, trial_made(&e.path())))
         })
 }
 

@@ -865,8 +865,9 @@ pub fn approve_as(dirs: &Dirs, id: &str, granted: Option<&str>) -> Res<Pending> 
         pending::approve_skill(&state(dirs), id, at, |p| register_skill(dirs, p))?
     } else if pending::is_agent(&p) && pending::trial_of(&p).is_none() {
         // An agent service's first yes tries it (S-78): nothing is registered until the keep box.
+        let bypass = granted.is_some_and(|g| g.starts_with(grant::BYPASS_ID));
         pending::approve_service(&state(dirs), id, at, |p| {
-            super::agent_service::start_trial(dirs, p)
+            super::agent_service::start_trial(dirs, p, bypass)
         })?
     } else if pending::service_of(&p).is_some() {
         // Only here, by the person's own `clio` (S-69): never from the jail, never by a review.
