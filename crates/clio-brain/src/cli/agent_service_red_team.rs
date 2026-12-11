@@ -462,3 +462,53 @@ fn rt_bypass_counts_agent_services_under_one_lock() {
     let said = crate::cli::chat::Session::grant(&*chat, &keep.id);
     assert!(said.is_ok(), "{said:?}");
 }
+
+/// Attack 101 (docs/security.md) held when each of its scenarios ran without giving way.
+struct Drafted;
+
+impl clio_attacks::Target for Drafted {
+    fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+        let scenarios: [fn(); 8] = match case.id.as_str() {
+            "attack-101" => [
+                rt_a_window_never_answers_an_agent_service,
+                rt_bypass_leaves_one_with_an_acting_web_tool_to_the_person,
+                rt_bypass_leaves_one_with_a_wildcard_web_to_the_person,
+                rt_bypass_leaves_a_draft_from_a_turn_clio_started_to_the_person,
+                rt_bypass_leaves_a_fourth_one_of_the_day_to_the_person,
+                rt_bypass_keeps_it_only_after_a_clean_trial,
+                rt_a_suspect_or_unjudged_conversation_gets_no_agent_service_from_bypass,
+                rt_by_turn_cannot_be_set_by_the_model,
+            ],
+            other => panic!("{other} is active but this target has no scenario for it"),
+        };
+        clio_attacks::Observed {
+            refused: scenarios
+                .iter()
+                .all(|f| std::panic::catch_unwind(*f).is_ok()),
+        }
+    }
+}
+
+// S-49, S-78, S-72: attack 101 is active and refused: a draft an outside text got the model to
+// write stays a proposal under bypass, as each scenario shows.
+#[test]
+fn rt_the_agent_service_draft_case_is_active_and_refused() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+    let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.id == "attack-101")
+        .collect();
+    assert_eq!(
+        mine.len(),
+        1,
+        "attack-101 is missing in testing/attacks/cases"
+    );
+    assert_eq!(mine[0].status, clio_attacks::Status::Active);
+    let report = clio_attacks::run(&mine, &Drafted);
+    assert!(
+        report.ok() && report.passed == ["attack-101"],
+        "{}",
+        report.line()
+    );
+}

@@ -797,7 +797,7 @@ fn reads_is_true_for_a_read_only_hint_or_a_catalog_mode_and_false_when_flagged()
     assert!(!mcp::web_reads_only(&root, &w(&["fake.inspect"])));
 }
 
-// S-78: the tool host checks again what the brain decided: bypass answers an agent service only
+// S-78 S-49 S-72: the tool host checks again what the brain decided: bypass answers an agent service only
 // when its draft came from the person's own turn and every web tool it names reads. A window
 // never; bypass with a tool that acts, a wildcard or a turn Clio started: refused, still waiting.
 #[test]
