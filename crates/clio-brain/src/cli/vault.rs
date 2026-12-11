@@ -266,6 +266,8 @@ fn ask_to_start_with(
     }
 }
 
+const WRONG_PASSPHRASE: &str = "could not unlock the vault (wrong passphrase?): clio vault start";
+
 /// Opens the vault with the passphrase sealed to this machine (S-80): `Ok(false)` when nothing is
 /// sealed, `Ok(true)` when it is open (an open vault is left as it is, nothing decrypted). A seal
 /// that does not open on this machine, or a passphrase the vault refuses, is the error, and the
@@ -283,7 +285,17 @@ pub fn start_sealed(dirs: &Dirs) -> Res<bool> {
             "there is a sealed passphrase but no vault to open: clio vault seal --remove".into(),
         );
     }
-    start_with(dirs, &pass)?;
+    // Nobody typed this passphrase: a stale seal (the vault's was changed) says how to mend it.
+    start_with(dirs, &pass).map_err(|e| {
+        if e == WRONG_PASSPHRASE {
+            format!(
+                "{}: the vault no longer opens with it (was its passphrase changed?): clio vault seal",
+                vault_seal::UNSEAL_FAILED
+            )
+        } else {
+            e
+        }
+    })?;
     Ok(true)
 }
 
@@ -355,10 +367,17 @@ fn open_unattended_with(
                 .parent()
                 .map_or(Ok(()), mkdir_private)
                 .and_then(|()| write_private(&failed, why.as_bytes()));
-            if let Err(e) = marked {
-                eprintln!("clio vault: {e}");
+            let root = super::services::root(dirs);
+            // With the marker written the failure is this boot's only (a restart clears it): a
+            // later boot's same failure is told again. Without it, every minute would try again,
+            // and the notice is kept to one.
+            match marked {
+                Ok(()) => super::services::notice(&root, "vault", &why),
+                Err(e) => {
+                    eprintln!("clio vault: {e}");
+                    super::services::notice_once(&root, "vault", &why);
+                }
             }
-            super::services::notice_once(&super::services::root(dirs), "vault", &why);
             format!("vault: {why}")
         }
     })
@@ -492,7 +511,7 @@ pub fn start_with(dirs: &Dirs, pass: &SecretValue) -> Res<u32> {
     // server and spawn one, and `clio-vault` rebinds its sockets without asking: one stays alive
     // out of reach. Held from the check below to the pid file; the second then finds the first.
     let _one_start = start_lock(&p.dir)?;
-    let wrong = || "could not unlock the vault (wrong passphrase?): clio vault start".to_owned();
+    let wrong = || WRONG_PASSPHRASE.to_owned();
     if let Some(pid) = running(&p) {
         // Running but locked (a mistyped passphrase, a `lock`): unlock it here, so every "the vault
         // is locked: clio vault start" is an answer.
@@ -1088,10 +1107,28 @@ mod tests {
                 .count(),
             2
         );
-        assert!(
-            crate::cli::services::take_notices(&dirs).is_empty(),
-            "told once"
+        // Each boot's failure is told, as the marker makes it one a boot.
+        assert_eq!(
+            crate::cli::services::take_notices(&dirs).len(),
+            1,
+            "told again"
         );
+    }
+
+    // S-80: with no marker (the runtime folder cannot be written) the same failure every minute
+    // is one notice, not one a minute.
+    #[test]
+    fn a_seal_failure_without_a_marker_is_told_once() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = dirs_in(t.path());
+        sealed_vault(&dirs);
+        std::fs::write(t.path().join("run"), b"not a folder").unwrap();
+        let sr = crate::cli::services::tests::fake_systemd_run(t.path(), false);
+        let none = |_: &Dirs| -> Res<bool> { panic!("in place") };
+        for _ in 0..2 {
+            assert!(pauses(&dirs, Some(&sr), State::Stopped, &none, false).is_some());
+        }
+        assert_eq!(crate::cli::services::take_notices(&dirs).len(), 1);
     }
 
     #[test] // S-80

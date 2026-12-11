@@ -193,7 +193,9 @@ fn only_readers(text: &str) -> bool {
 /// The line reads back the passphrase sealed to this machine (S-80), so it is the person's alone:
 /// it names `systemd-creds` and `decrypt` anywhere (any argument of any program, a `$(…)`, `xargs`,
 /// `sh -c`, a launcher's command), or the service manager's own way of decrypting a credential
-/// (`LoadCredentialEncrypted`, `SetCredentialEncrypted`, `ImportCredential`). The words are looked
+/// (`LoadCredentialEncrypted`, `SetCredentialEncrypted`, `ImportCredential`), or the varlink
+/// service `systemd-creds` itself calls (`io.systemd.Credentials`, the socket and the method:
+/// `varlinkctl call /run/systemd/io.systemd.Credentials io.systemd.Credentials.Decrypt …`). The words are looked
 /// for as written, without quotes and backslashes, without a `\`-new line (an inner shell joins
 /// it inside single quotes), with bash's `$'…'` decoded, and without any white space. It fails
 /// closed, with no exemption for readers. Not seen: a name or option built at run time (a
@@ -215,6 +217,7 @@ fn opens_the_seal(text: &str) -> bool {
                     "loadcredentialencrypted",
                     "setcredentialencrypted",
                     "importcredential",
+                    "io.systemd.credentials",
                 ]
                 .iter()
                 .any(|k| spaced.contains(k))
@@ -293,6 +296,12 @@ fn own_in_text(text: &str) -> bool {
 /// and names Clio anywhere, in any path, quoting or renamed form: the jail's mask does not reach
 /// what it starts. A launcher whose words do not hold Clio's name is not seen here.
 pub fn launches_clio(text: &str) -> bool {
+    launches(text, names_clio)
+}
+
+/// `launches_clio`'s test with the way a line names Clio given (`named`): the plain name, or also
+/// Clio's folders written with a glob (`HostRules::reason`).
+fn launches(text: &str, named: impl Fn(&str) -> bool) -> bool {
     let launcher = std::iter::once(text).chain(lines(text)).any(|t| {
         split(&squash(&joined(t))).iter().any(|raw| {
             unwrap(raw)
@@ -301,7 +310,7 @@ pub fn launches_clio(text: &str) -> bool {
         })
     });
     let text = squash(&joined(text));
-    names_clio(&text)
+    named(&text)
         && (launcher
             || [text.as_str(), bare(&text).as_str()].iter().any(|t| {
                 LAUNCH_PATHS.is_match(t) || (t.contains("systemctl") && t.contains("--user"))
@@ -1853,7 +1862,18 @@ impl HostRules {
         {
             return Some(BODY_LINE);
         }
-        item_reason(class, what, machine)
+        item_reason(class, what, machine).or_else(|| {
+            // A launched line that names Clio's folder with a glob (`c?io`) is a launcher line
+            // naming Clio too: `item_reason` cannot see it without the folders.
+            (class == Control
+                && launches(what, |t| {
+                    names_clio(t)
+                        || [t.to_owned(), bare(t)]
+                            .iter()
+                            .any(|t| self.names_by_glob(t))
+                }))
+            .then_some(OWN_COMMAND)
+        })
     }
 
     /// The strictest class of the whole command and of each of its physical lines read alone

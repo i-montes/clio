@@ -1594,8 +1594,11 @@ fn vault_start_sealed_opens_the_vault_and_a_bad_seal_does_not() {
     let env = [("CLIO_SYSTEMD_CREDS", creds.as_str())];
     let o = e.with_stdin(&["vault", "start", "--sealed"], "", &env);
     assert_eq!(o.status.code(), Some(1), "{}", all_text(&o));
+    // Said for the seal, not as a passphrase nobody typed.
     assert!(
-        all_text(&o).contains("wrong passphrase"),
+        all_text(&o).contains(
+            "the sealed passphrase does not open on this machine: the vault no longer opens with it (was its passphrase changed?): clio vault seal"
+        ) && !all_text(&o).contains("wrong passphrase"),
         "{}",
         all_text(&o)
     );
