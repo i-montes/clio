@@ -299,6 +299,43 @@ fn not_run(d: &Dirs, run: &str, why: &AwayWhy, reason: &str) -> Outcome {
     Outcome::NotRun(reason.to_owned())
 }
 
+/// What the chat shows while it waits for an away run to give its conversation up.
+pub const FINISHING: &str = "Clio is finishing what she was doing by herself…";
+
+/// What a chat says on opening a conversation away stopped working in for it.
+pub fn stopped_for_you(why: &str) -> String {
+    format!(
+        "Clio was working here by herself ({}) and stopped for you: say \"go on\"",
+        sanitize::line(why)
+    )
+}
+
+/// The `why` of the away run working in conversation `run` now, if one is.
+pub fn working_in(d: &Dirs, run: &str) -> Option<String> {
+    working(&root(d)).filter(|r| r.run == run).map(|r| r.why)
+}
+
+/// Whether an away run works in the conversation whose Pi file is `reference` now.
+pub fn working_on_file(d: &Dirs, reference: &str) -> bool {
+    working(&root(d)).is_some_and(|r| {
+        clio_brain::pi::sessions::list_sessions(&super::pi::paths(d).sessions_dir())
+            .sessions
+            .iter()
+            .any(|s| s.id == r.run && s.path.display().to_string() == reference)
+    })
+}
+
+/// The person's chat wants conversation `run_dir`: the away run in it ends its turn (or is cut
+/// after `GRACE`) and lets go.
+pub fn ask_to_yield(run_dir: &Path) -> Res<()> {
+    write_private(&run_dir.join(PERSON_WANTS), b"")
+}
+
+/// The chat has the conversation: its ask is over.
+pub fn withdraw_ask(run_dir: &Path) {
+    let _ = fs::remove_file(run_dir.join(PERSON_WANTS));
+}
+
 /// Whether the person wants the conversation back (`person.wants`, `away.stop`).
 pub fn yield_wanted(run_dir: &Path) -> bool {
     run_dir.join(PERSON_WANTS).exists() || run_dir.join(AWAY_STOP).exists()
@@ -698,7 +735,6 @@ fn read_log(d: &Dirs) -> Vec<AwayRun> {
 }
 
 /// The away runs' notices no chat has shown yet, now marked seen.
-#[allow(dead_code, reason = "the chat shows them when it opens (a later task)")]
 pub fn take_notices(d: &Dirs) -> Vec<String> {
     services::take_from(&root(d), NOTICES, |n| sanitize::line(&n.text))
 }

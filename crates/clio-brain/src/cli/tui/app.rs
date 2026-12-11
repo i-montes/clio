@@ -131,6 +131,14 @@ pub enum Cmd {
     ChatOnward {
         why: crate::cli::chat::Why,
     },
+    /// The tool host is told the turns from now on are Clio's own (`on`), or the person's again
+    /// (S-81): what `away.keeps` names waits for the person in Clio's own.
+    OwnTurn {
+        on: bool,
+    },
+    /// The turn a restart cut goes on (`Session::go_on(Why::Resume)`, then a turn with no words
+    /// of the person): sent after `OwnTurn { on: true }`.
+    ChatResume,
     /// A message to the run in progress.
     ChatSteer {
         text: String,
@@ -338,6 +346,11 @@ pub enum Bg {
         seq: u64,
         result: Result<Box<ChatInfo>, String>,
     },
+    /// A quiet note while chat `seq` opens (away is finishing before it gives the conversation up).
+    OpenNote {
+        seq: u64,
+        note: String,
+    },
     /// A page of the history of the chat `seq`, read from its session file.
     History {
         seq: u64,
@@ -458,6 +471,8 @@ pub struct ChatInfo {
     pub subagents: Vec<serde_json::Value>,
     /// A cap's stop is kept from before it was opened (`Onward::capped`).
     pub capped: bool,
+    /// A turn a restart cut goes on now (`Opened::resume`).
+    pub resume: bool,
 }
 
 impl From<&Opened> for ChatInfo {
@@ -471,6 +486,7 @@ impl From<&Opened> for ChatInfo {
             notes: o.notes.clone(),
             subagents: vec![],
             capped: o.capped,
+            resume: o.resume,
         }
     }
 }
@@ -1431,6 +1447,12 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             });
             vec![]
         }
+        Bg::OpenNote { seq, note } => {
+            if seq == app.chat.seq {
+                app.chat.items.push(super::chat::Item::Note(note));
+            }
+            vec![]
+        }
         Bg::ChatOpened { seq, result } => {
             // An answer for a chat the person already left: the runtime has closed it.
             if seq != app.chat.seq {
@@ -1469,6 +1491,13 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                         return vec![Cmd::ChatSend {
                             text: String::new(),
                         }];
+                    }
+                    // A turn a restart cut: Clio goes on, as her own turn until they write
+                    // (S-55, S-54). The runtime looks again before it runs (`Cmd::ChatResume`).
+                    if info.resume {
+                        app.chat.start_turn(app.now_ms);
+                        app.chat.onward.own = true;
+                        return vec![Cmd::OwnTurn { on: true }, Cmd::ChatResume];
                     }
                 }
                 Err(e) => {

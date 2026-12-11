@@ -12,6 +12,10 @@ use super::{Res, io_err, now_ms, write_private};
 
 const FILE: &str = "turn.json";
 
+/// What a chat says of a turn that was cut and is not resumed by itself (a closed window, or one
+/// something stops Clio from going on with): fixed words, nothing of the conversation.
+pub const CUT_NOTE: &str = "this conversation was cut while Clio was working: say \"go on\"";
+
 /// Set when this process leaves by a signal (or a dead terminal): the turn's mark must stay. The
 /// SIGTERM/SIGHUP handlers set it themselves (`tui::run`): a shutdown that signals the whole
 /// group kills Pi at the same moment, and the turn's thread must already see the flag when it

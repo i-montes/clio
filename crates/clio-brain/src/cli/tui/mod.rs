@@ -1704,6 +1704,13 @@ impl Ctx {
                                 page,
                             }));
                         }
+                        // Away works in it and will give it up: said while the chat waits (S-81).
+                        if let OpenTarget::Existing { reference } = &target
+                            && super::away::working_on_file(d, reference)
+                        {
+                            let note = super::away::FINISHING.to_owned();
+                            let _ = tx.send(Input::Bg(Bg::OpenNote { seq, note }));
+                        }
                         wait_closing(&closing);
                         let target = match target {
                             OpenTarget::New { project } => Target::New {
@@ -1814,6 +1821,31 @@ impl Ctx {
             Cmd::ChatOnward { why } => {
                 let started = self.current_chat().is_some_and(|s| s.go_on(why));
                 self.send(Bg::Onward { why, started });
+                if started {
+                    self.exec(Cmd::ChatSend {
+                        text: String::new(),
+                    });
+                }
+            }
+            // The tool host is told at once, before the turn that follows is sent (S-81).
+            Cmd::OwnTurn { on } => {
+                if let Some(s) = self.current_chat() {
+                    s.own_turn(on);
+                }
+            }
+            // The runtime looks again; if it refuses, the turns are the person's again.
+            Cmd::ChatResume => {
+                let session = self.current_chat();
+                let started = session
+                    .as_ref()
+                    .is_some_and(|s| s.go_on(crate::cli::chat::Why::Resume));
+                if !started && let Some(s) = &session {
+                    s.own_turn(false);
+                }
+                self.send(Bg::Onward {
+                    why: crate::cli::chat::Why::Resume,
+                    started,
+                });
                 if started {
                     self.exec(Cmd::ChatSend {
                         text: String::new(),

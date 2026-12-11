@@ -1058,12 +1058,19 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
     c.items.push(Item::User(text.clone()));
     // The person spoke: Clio may go on by herself again (`approvals::MAX_AUTO_TURNS`).
     c.approvals.auto_turns = 0;
+    // Their words end the turns that were Clio's own (S-54), before anything of theirs goes out.
+    let own = std::mem::take(&mut c.onward.own);
     c.onward = super::onward::Onward::after(&text);
-    if c.running {
-        return vec![Cmd::ChatSteer { text }];
+    let mut cmds = if c.running {
+        vec![Cmd::ChatSteer { text }]
+    } else {
+        c.start_turn(app.now_ms);
+        vec![Cmd::ChatSend { text }]
+    };
+    if own {
+        cmds.insert(0, Cmd::OwnTurn { on: false });
     }
-    c.start_turn(app.now_ms);
-    vec![Cmd::ChatSend { text }]
+    cmds
 }
 
 /// Plain characters go in at the cursor. Nothing that could drive the terminal or hide text is
@@ -2473,6 +2480,7 @@ mod tests {
                 notes: vec![],
                 subagents: vec![],
                 capped: false,
+                resume: false,
             };
             update(
                 app,
@@ -3161,6 +3169,7 @@ mod tests {
             notes: vec![],
             subagents: vec![],
             capped: false,
+            resume: false,
         };
         let (app, cmds) = update(
             app,

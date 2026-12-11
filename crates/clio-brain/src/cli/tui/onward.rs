@@ -77,6 +77,9 @@ pub struct Onward {
     pub live: bool,
     /// While it `holds`, the chat said that what Clio did waits for the person (`ACTS_HELD`).
     pub held_said: bool,
+    /// The tool host was told the turns are Clio's own (`Cmd::OwnTurn`): the person's next
+    /// message ends that (S-54).
+    pub own: bool,
 }
 
 impl Onward {
@@ -286,6 +289,12 @@ pub fn started(app: &mut App, why: Why, started: bool) {
         c.running = false;
         c.onward.live = false;
         c.approvals.check = true;
+        // A cut turn that does not go on is said: the person says "go on" themselves.
+        if why == Why::Resume {
+            c.onward.own = false;
+            c.items
+                .push(Item::Note(crate::cli::turn_mark::CUT_NOTE.to_owned()));
+        }
         return;
     }
     c.onward.turns = c.onward.turns.saturating_add(1);

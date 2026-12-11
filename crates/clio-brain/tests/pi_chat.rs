@@ -752,6 +752,45 @@ fn a_chat_killed_mid_turn_leaves_its_mark_and_esc_does_not() {
     }
 }
 
+// S-55, S-81: a turn a restart cut goes on when the person opens the conversation again, once, as
+// Clio's own turn: the chat says so, the model gets only the fixed request, and the mark goes when
+// the turn ends.
+#[test]
+fn opening_a_conversation_a_restart_cut_goes_on_by_itself() {
+    if can_run("resume_restart", true).is_none() {
+        return;
+    }
+    let script = json!([
+        {"text": "first answer", "usage": [50, 4]},
+        {"hang": true, "text": "never shown"},
+        {"text": "resumed answer", "usage": [50, 4]},
+    ]);
+    let w = World::new_with(&script.to_string(), &["--log-body"]);
+    let v = w.pty_with(
+        "resume_restart",
+        json!({"answer": "resumed answer"}),
+        &[],
+        &decoy(),
+    );
+    ok(&v, &["opened", "working", "mark_left", "said", "resumed"]);
+    assert_eq!(v["mark_after"], json!(false), "{v:#}");
+    assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
+    let ask = clio_brain::pi::preprompt::RESUME_ASK;
+    let said: Vec<String> = std::fs::read_to_string(&w._provider.log)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|e| e["last_user"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        said.iter()
+            .filter(|u| u.contains(&format!("Clio's request: {ask}")))
+            .count(),
+        1,
+        "{said:#?}"
+    );
+}
+
 // S-18 S-14: the run is a copy (the original is untouched) and the API key stays out of every file
 #[test]
 fn clio_run_with_pi_prints_the_answer_and_the_change_shows_in_diff() {

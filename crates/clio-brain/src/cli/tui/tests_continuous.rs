@@ -34,6 +34,7 @@ pub(super) fn opened(id: &str, history: Vec<Value>) -> Box<ChatInfo> {
         notes: vec![],
         subagents: vec![],
         capped: false,
+        resume: false,
     })
 }
 
@@ -592,4 +593,173 @@ fn check() -> Cmd {
         session: "sid".into(),
         n: 1,
     }
+}
+
+/// A session opened with the turn a restart cut still to go on with (`Opened::resume`).
+fn opened_cut(id: &str) -> Box<ChatInfo> {
+    let mut i = opened(id, vec![]);
+    i.resume = true;
+    i
+}
+
+/// What of `cmds` starts or governs a turn (the rest is the chat's own bookkeeping).
+fn turn_cmds(cmds: Vec<Cmd>) -> Vec<Cmd> {
+    cmds.into_iter()
+        .filter(|c| {
+            matches!(
+                c,
+                Cmd::OwnTurn { .. }
+                    | Cmd::ChatResume
+                    | Cmd::ChatSend { .. }
+                    | Cmd::ChatSteer { .. }
+            )
+        })
+        .collect()
+}
+
+// S-55: a conversation a restart cut goes on by itself, ONCE: the own turn is on first (its
+// `away.keeps` hold, a chat open is no proof anyone is there), then the turn the runtime checks
+// again; it is counted and said like any turn she starts, and nothing asks for another.
+#[test]
+fn opening_a_conversation_a_restart_cut_goes_on_once() {
+    let (a, seq) = open_second();
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(opened_cut("b")),
+        })],
+    );
+    assert_eq!(
+        turn_cmds(cmds),
+        vec![Cmd::OwnTurn { on: true }, Cmd::ChatResume]
+    );
+    assert!(a.chat.running);
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::Onward {
+            why: crate::cli::chat::Why::Resume,
+            started: true,
+        })],
+    );
+    assert!(cmds.is_empty());
+    assert_eq!(
+        last_note(&a),
+        crate::cli::tui::onward::note_resume(1, crate::cli::tui::onward::MAX_ONWARD)
+    );
+    let (_, cmds) = feed(a, vec![settled(Some(1000))]);
+    assert!(
+        !cmds.iter().any(|c| matches!(c, Cmd::ChatResume)),
+        "once: {cmds:?}"
+    );
+}
+
+// S-55: the runtime says no (something waits after all): the chat says the turn was cut, starts
+// nothing and the own turn is over.
+#[test]
+fn a_resume_the_runtime_refuses_says_so() {
+    let (a, seq) = open_second();
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(opened_cut("b")),
+        })],
+    );
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::Onward {
+            why: crate::cli::chat::Why::Resume,
+            started: false,
+        })],
+    );
+    assert!(turn_cmds(cmds).is_empty() && !a.chat.running && !a.chat.onward.own);
+    assert_eq!(last_note(&a), crate::cli::turn_mark::CUT_NOTE);
+}
+
+// Nothing to resume (the person closed it, a window was closed, something waits): the notes the
+// opening made are shown and no turn starts.
+#[test]
+fn opening_with_nothing_to_resume_starts_no_turn() {
+    let (a, seq) = open_second();
+    let mut info = opened("b", vec![]);
+    info.notes = vec![crate::cli::turn_mark::CUT_NOTE.into()];
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(info),
+        })],
+    );
+    assert!(
+        turn_cmds(cmds).is_empty() && !a.chat.running && !a.chat.onward.own,
+        "no turn"
+    );
+    assert_eq!(last_note(&a), crate::cli::turn_mark::CUT_NOTE);
+}
+
+// A message the person typed while the conversation opened is theirs: it goes out, not a resume.
+#[test]
+fn a_message_typed_while_opening_wins_over_the_resume() {
+    let (a, seq) = open_second();
+    let mut inputs = typed("hola");
+    inputs.push(key(KeyCode::Enter));
+    let (a, _) = feed(a, inputs);
+    let (_, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(opened_cut("b")),
+        })],
+    );
+    assert_eq!(
+        turn_cmds(cmds),
+        vec![Cmd::ChatSend {
+            text: "hola".into()
+        }]
+    );
+}
+
+// S-54: the turn she resumed is Clio's own; the person's next message ends that before its turn
+// (their turn keeps what the chat's bypass allows), once.
+#[test]
+fn a_persons_message_ends_the_own_turn() {
+    let (a, seq) = open_second();
+    let (a, _) = feed(
+        a,
+        vec![
+            Input::Bg(Bg::ChatOpened {
+                seq,
+                result: Ok(opened_cut("b")),
+            }),
+            Input::Bg(Bg::Onward {
+                why: crate::cli::chat::Why::Resume,
+                started: true,
+            }),
+            settled(Some(1000)),
+        ],
+    );
+    assert!(a.chat.onward.own);
+    let mut inputs = typed("sigue");
+    inputs.push(key(KeyCode::Enter));
+    let (a, cmds) = feed(a, inputs);
+    assert_eq!(
+        turn_cmds(cmds),
+        vec![
+            Cmd::OwnTurn { on: false },
+            Cmd::ChatSend {
+                text: "sigue".into()
+            }
+        ]
+    );
+    let mut inputs = vec![settled(Some(1000))];
+    inputs.extend(typed("otra"));
+    inputs.push(key(KeyCode::Enter));
+    let (_, cmds) = feed(a, inputs);
+    assert_eq!(
+        turn_cmds(cmds),
+        vec![Cmd::ChatSend {
+            text: "otra".into()
+        }]
+    );
 }

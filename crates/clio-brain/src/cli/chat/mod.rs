@@ -146,6 +146,9 @@ pub struct Opened {
     /// A cap's stop is kept from its last turn (`stopped.json`): the chat starts no turn by itself
     /// until the person writes.
     pub capped: bool,
+    /// A turn a restart cut is to go on in this chat (`Why::Resume`, already allowed by the
+    /// runtime): the interface starts it, as Clio's own turn.
+    pub resume: bool,
 }
 
 /// An open session. Every method may be called from any thread: `steer` comes while another

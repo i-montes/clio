@@ -767,6 +767,45 @@ elif scenario in ("mark_sigterm", "mark_esc", "mark_group_term"):
         out["code"] = wait_exit(fd, pid, 15)
         out["mark_after"] = bool(marks())
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "resume_restart":
+    # A turn the machine's restart cut (every process signalled at once, and the mark says another
+    # boot) goes on when the person opens the conversation again: Clio's own turn, said in the
+    # chat, with the fixed request. The mark is gone once it ends.
+    def marks():
+        return [r for r, _, files in os.walk(cfg["root"]) if "turn.json" in files]
+
+    out["opened"] = open_new_chat(fd) and ask(fd, "primera pregunta", "first answer")
+    type_text(fd, "algo lento")
+    send(fd, ENTER)
+    out["working"] = wait_screen(fd, "working", 30)
+    end = time.time() + 15
+    while time.time() < end and not marks():
+        pump(fd)
+    os.kill(pid, signal.SIGSTOP)
+    for p, _ in pi_procs():
+        os.kill(p, signal.SIGKILL)
+    os.kill(pid, signal.SIGTERM)
+    os.kill(pid, signal.SIGCONT)
+    out["code1"] = wait_exit(fd, pid, 15)
+    out["mark_left"] = bool(marks())
+    if marks():
+        path = marks()[0] + "/turn.json"
+        mark = json.load(open(path))
+        mark["boot"] = "another-boot"
+        json.dump(mark, open(path, "w"))
+    pid, fd = spawn(())
+    out["said"] = wait_screen(fd, "Clio resumes the turn that was cut", 60)
+    out["resumed"] = wait_screen(fd, cfg["answer"], 60) and idle(fd, 60)
+    if not out["said"] or not out["resumed"]:
+        out["screen"] = screen()
+    end = time.time() + 5
+    while time.time() < end and marks():
+        pump(fd)
+    out["mark_after"] = bool(marks())
+    time.sleep(0.5)
+    send(fd, CTRL_C)
+    out["code2"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "sigkill":
     out["opened"] = open_new_chat(fd) and ask(fd, "hola", "hello from the fake model")
     out["procs_while_open"] = len(pi_procs())
