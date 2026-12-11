@@ -188,7 +188,11 @@ fn away_goes_on_in_the_same_conversation() {
         {"tool_calls": [{"name": "write", "arguments": {"reason": "limpiar", "path": "old.sql", "content": "nada\n"}}]},
         {"text": "sigo sin bypass"},
         {"tool_calls": [{"name": "write", "arguments": {"reason": "seguir", "path": "backup.sql", "content": "nada\n"}}]},
-        {"text": "Seguí donde quedé.\nEl respaldo espera tu sí."}
+        {"text": "Seguí donde quedé.\nEl respaldo espera tu sí."},
+        {"tool_calls": [{"name": "todo_write", "arguments": {"reason": "lista",
+            "items": [{"text": "a", "status": "in_progress"}]}}]},
+        {"text": "paso uno"},
+        {"hang": true}
     ]);
     let provider = FakeProvider::start_with(r, &model.to_string(), Some(&decoy()), &["--log-body"]);
     let notify = r.join("notify-send");
@@ -199,9 +203,9 @@ fn away_goes_on_in_the_same_conversation() {
             r.join("notified").display()
         ),
     );
-    let clio = |args: &[&str]| {
-        let o = Command::new(CLIO)
-            .args(args)
+    let command = |args: &[&str]| {
+        let mut c = Command::new(CLIO);
+        c.args(args)
             .env_clear()
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", r.join("run"))
@@ -212,9 +216,11 @@ fn away_goes_on_in_the_same_conversation() {
             .env("CLIO_JAIL", "off")
             .env("CLIO_NOTIFY_SEND", &notify)
             .current_dir(r.join("proj"))
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .stdin(Stdio::null());
+        c
+    };
+    let clio = |args: &[&str]| {
+        let o = command(args).output().unwrap();
         assert!(o.status.success(), "clio {args:?}: {}", printed(&o));
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
@@ -376,4 +382,52 @@ fn away_goes_on_in_the_same_conversation() {
     );
     assert!(!data.join("away/running.json").exists());
     assert!(!data.join("runs").join(&id).join("turn.json").exists());
+
+    // A restart that cuts a later turn of a resumed run (here, its signal in the onward turn the
+    // open checklist starts) finds the resume counted: that turn's mark carries the count, though
+    // the first turn's mark went as it ended.
+    let mark = data.join("runs").join(&id).join("turn.json");
+    std::fs::write(
+        &mark,
+        json!({"started_ms": 1, "boot": "another-boot", "pid": 1, "pid_start": 0,
+            "by": "clio", "resumes": 1})
+        .to_string(),
+    )
+    .unwrap();
+    let mut run = command(&["away", "run", &id, "resume"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let onward = format!("Clio's request: {}", clio_brain::pi::preprompt::ONWARD_ASK);
+    let mut tries = 0;
+    while !provider
+        .requests()
+        .iter()
+        .any(|q| q["last_user"].as_str().is_some_and(|u| u.contains(&onward)))
+    {
+        tries += 1;
+        assert!(tries < 600, "the onward turn never started");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let term = Command::new("kill")
+        .args(["-TERM", &run.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(term.success());
+    let mut tries = 0;
+    while run.try_wait().unwrap().is_none() {
+        tries += 1;
+        if tries > 300 {
+            let _ = run.kill();
+            panic!("the away run did not end after its signal");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let m: Value = serde_json::from_str(&std::fs::read_to_string(&mark).unwrap()).unwrap();
+    assert_eq!(
+        (m["by"].as_str(), m["resumes"].as_u64()),
+        (Some("clio"), Some(1)),
+        "{m}"
+    );
 }

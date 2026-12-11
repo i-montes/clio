@@ -1408,6 +1408,16 @@ impl ToolHost {
                 }
                 _ => None,
             };
+            // Nobody at the chat, or a turn of Clio's own (S-81): what reaches another machine by
+            // itself, or uses `sudo`, waits as a `send` (`AWAY_KEPT`); asking for the network alone
+            // (a build's downloads) does not. Before its class: a `delete` that also reaches out
+            // is a send too, not one bypass answers.
+            if req.tool == "exec" && self.kept_here(&req.session, ask::Class::Send) && {
+                let command = map.get("command").and_then(Value::as_str).unwrap_or("");
+                rules.reaches_out(command) || rules.uses_sudo(command)
+            } {
+                return self.aside(h, &req, ask::Class::Send, None, cancel);
+            }
             if let Some(class) = class {
                 // Marked now, as it is classified: a `control` on the machine alone, which bypass
                 // may answer; one that touches Clio's own guards carries no mark and always asks.
@@ -1435,15 +1445,6 @@ impl ToolHost {
             // the service manager its sockets reach: it waits for the person.
             if reaches && self.unattended {
                 return self.aside(h, &req, ask::Class::Send, Some(ROUND_REACHES), cancel);
-            }
-            // Nobody at the chat, or a turn of Clio's own (S-81): what reaches another machine by
-            // itself, or uses `sudo`, waits as a `send` (`AWAY_KEPT`); asking for the network alone
-            // (a build's downloads) does not.
-            if req.tool == "exec" && self.kept_here(&req.session, ask::Class::Send) && {
-                let command = map.get("command").and_then(Value::as_str).unwrap_or("");
-                rules.reaches_out(command) || rules.uses_sudo(command)
-            } {
-                return self.aside(h, &req, ask::Class::Send, None, cancel);
             }
             if self.unattended
                 && req.tool == "exec"

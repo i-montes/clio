@@ -663,6 +663,8 @@ impl SessionSource for LocalSource {
             shared: self.looks_at_shared(),
             last_stop: Mutex::new(kept_stop(&run_dir)),
             onward: Mutex::new(None),
+            away: self.away.then(|| cfg.away.keeps.clone()),
+            resumes: std::sync::atomic::AtomicU8::new(0),
             // Host mode, or a chat (copy mode): what waits for the person (a secret request).
             host: (host || self.presentation).then(|| HostSide {
                 dirs: self.dirs.clone(),
@@ -856,6 +858,11 @@ struct ChatSession {
     last_stop: Mutex<Option<Stop>>,
     /// `Session::go_on` said yes: the next empty-text turn goes on with its fixed request.
     onward: Mutex<Option<Why>>,
+    /// A turn nobody is at the chat for (`--away`), with the person's `away.keeps`: its writing
+    /// subagents are away too (S-81).
+    away: Option<Vec<String>>,
+    /// The resumes of a restart's cut turn that Clio's own turns since carry (`turn_mark::write`).
+    resumes: std::sync::atomic::AtomicU8,
 }
 
 /// Where a conversation keeps the cap that stopped its last turn until the next one starts.
@@ -2297,6 +2304,7 @@ impl Session for ChatSession {
         let _ = turn_mark::write(
             &self.run_dir,
             if text.is_empty() { "clio" } else { "person" },
+            &self.resumes,
         );
         let _mark = turn_mark::Marked(&self.run_dir);
         // The model's `subagent` calls run on threads of this scope: every child has stopped,
@@ -2315,6 +2323,7 @@ impl Session for ChatSession {
             model: locked(&self.model).clone(),
             client: &self.pi.client,
             cancel,
+            away: self.away.as_deref(),
         });
         let r = std::thread::scope(|sc| {
             let mut watch = |e: &Event| {
@@ -6007,7 +6016,7 @@ pub(crate) mod tests {
 
     /// A mark as another boot left it (`restart`), a closed window's, or one already `left`.
     fn cut_by(dir: &Path, kind: &str) {
-        turn_mark::write(dir, "clio").unwrap();
+        turn_mark::write(dir, "clio", &Default::default()).unwrap();
         let mut m = turn_mark::read(dir).unwrap();
         match kind {
             "restart" => m.boot = Some("another-boot".into()),

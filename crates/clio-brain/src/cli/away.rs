@@ -513,14 +513,12 @@ fn run_with(
         Outcome::Done if waiting > 0 => Outcome::Left(waiting),
         o => o,
     };
-    // Before the session lock goes (`shutdown`): a chat that opens then finds nothing of this run.
-    // A turn a signal cut keeps its mark, and so does the cut turn a run that ran none was to
-    // resume (the chat's open finds it).
+    // Before the session lock goes (`shutdown`): a chat that opens then finds nothing of this run
+    // but its record and notice. A turn a signal cut keeps its mark, and so does the cut turn a run
+    // that ran none was to resume (the chat's open finds it).
     if turns > 0 && !c.leaving.load(Ordering::SeqCst) {
         turn_mark::clear(&dir);
     }
-    clean();
-    s.shutdown();
     let first = first_line(d, &last);
     let rec = AwayRun {
         at_ms,
@@ -531,11 +529,11 @@ fn run_with(
         ms: i64::try_from(began.elapsed().as_millis()).unwrap_or(i64::MAX),
         first_line: first.clone(),
     };
-    with_json::<Vec<AwayRun>, _>(&root, LOG, |l| {
+    let logged = with_json::<Vec<AwayRun>, _>(&root, LOG, |l| {
         l.push(rec);
         let over = l.len().saturating_sub(KEPT);
         l.drain(..over);
-    })?;
+    });
     let mut text = format!("Clio went on by herself ({})", why.label());
     if !first.is_empty() {
         text = format!("{text}: {first}");
@@ -550,6 +548,9 @@ fn run_with(
         notify(c.notify.as_deref(), WAITS);
     }
     push(d, &text);
+    clean();
+    s.shutdown();
+    logged?;
     Ok(outcome)
 }
 

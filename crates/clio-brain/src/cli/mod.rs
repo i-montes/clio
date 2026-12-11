@@ -34,7 +34,6 @@ pub mod skills;
 pub mod sleep;
 pub mod ssh;
 pub mod tui;
-#[allow(dead_code, reason = "the resume driver of a later task reads the mark")]
 pub mod turn_mark;
 pub mod ui;
 pub mod update;

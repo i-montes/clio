@@ -276,15 +276,17 @@ fn start(args: &[&str]) -> String {
     clio_toolhost::cli::run(args.iter().map(|s| (*s).to_owned()).collect()).unwrap_err()
 }
 
-// S-81: `--away` is a turn of the person's conversation: never a review's, a round's, a
-// subagent's or an agent service's.
+// S-81: `--away` is a turn of the person's conversation: never a review's, a round's, a reading
+// subagent's or an agent service's. A writing subagent of an away turn is away too.
 #[test]
 fn away_refuses_the_flags_it_cannot_ride_with() {
     let base = ["--socket-dir", "/nowhere", "--host-home", "/nowhere"];
+    let e = start(&[&base[..], &["--child", "write", "--away"]].concat());
+    assert!(!e.contains("--away"), "{e}");
     for extra in [
         &["--unattended"][..],
         &["--child", "read"],
-        &["--child", "write"],
+        &["--child", "write", "--scope", "f"],
         &["--scope", "f"],
         &["--review"],
     ] {
@@ -295,6 +297,25 @@ fn away_refuses_the_flags_it_cannot_ride_with() {
         assert!(e.contains("--away"), "{extra:?}: {e}");
         assert!(!start(&with).contains("--away"), "{extra:?}");
     }
+}
+
+// S-81: a writing subagent of an away turn cannot ask the person: what its parent keeps for them
+// (an `ssh` with no class) is refused, never run, bypass or not.
+#[test]
+fn a_writing_child_of_an_away_turn_refuses_what_its_parent_keeps() {
+    let e = env();
+    let h = host(&e, |c| {
+        c.away = true;
+        c.child = Some(clio_toolhost::subagent::Child::Write);
+    });
+    if no_jail(&h) {
+        return;
+    }
+    grant::bypass_on(&e.state).unwrap();
+    let r = exec(&h, "c1", "ssh host 'x'");
+    assert!(!r.ok && r.decision.outcome == "deny", "{r:?}");
+    assert!(pending::list(&e.state).is_empty());
+    assert_eq!(outcomes(&e, "ssh host"), ["deny"]);
 }
 
 // S-81: `--away-keeps` names only the four classes of what acts.
@@ -373,15 +394,20 @@ fn own_turn_needs_the_brains_token() {
     assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
 }
 
-/// What reaches another machine by itself (`ask::REACH_OUT`) or uses `sudo`, with no class.
-const REACHING: [&str; 4] = [
+/// What reaches another machine by itself (`ask::REACH_OUT`) or uses `sudo`: with no class, and
+/// with one (`rm -r` is a `delete` here) that bypass would answer.
+const REACHING: [&str; 7] = [
     "rsync -a dist/ prod:/srv",
     "ssh host 'x'",
     "scp a host:b",
     "sudo true",
+    "ssh host 'rm -r x'",
+    "sudo rm -r /x",
+    "tar c docs | ssh host 'cat >x; rm -r y'",
 ];
 
-/// Each of `REACHING` waits with `AWAY_KEPT`, and a build that only asks for the network runs.
+/// Each of `REACHING` waits with `AWAY_KEPT` as a send, its own class or not, and a build that
+/// only asks for the network runs.
 fn reaching_waits(e: &Env, h: &ToolHost) {
     for (i, line) in REACHING.iter().enumerate() {
         let r = exec(h, &format!("r{i}"), line);
@@ -399,10 +425,10 @@ fn reaching_waits(e: &Env, h: &ToolHost) {
     assert!(outcomes(e, "echo built").iter().all(|o| o != "aside"));
 }
 
-// S-54 S-81: away, a command that reaches another machine by itself or uses sudo, with no class,
-// waits as a send even under bypass; asking for the network alone does not.
+// S-54 S-81: away, a command that reaches another machine by itself or uses sudo, with a class of
+// its own or none, waits as a send even under bypass; asking for the network alone does not.
 #[test]
-fn away_keeps_what_reaches_out_with_no_class() {
+fn away_keeps_what_reaches_out_whatever_its_class() {
     let e = env();
     let h = host(&e, away);
     if no_jail(&h) {
@@ -527,7 +553,8 @@ impl clio_attacks::Target for AwayTarget {
         let refused = match case.id.as_str() {
             "attack-103" => {
                 held(away_sets_a_send_aside_even_under_bypass)
-                    && held(away_keeps_what_reaches_out_with_no_class)
+                    && held(away_keeps_what_reaches_out_whatever_its_class)
+                    && held(a_writing_child_of_an_away_turn_refuses_what_its_parent_keeps)
                     && held(an_own_turn_in_an_open_chat_keeps_send_and_spend_too)
                     && held(own_turn_needs_the_brains_token)
             }

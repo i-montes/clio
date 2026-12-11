@@ -1816,7 +1816,7 @@ mod tests {
 
     fn marked_run() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
-        crate::cli::turn_mark::write(d.path(), "clio").unwrap();
+        crate::cli::turn_mark::write(d.path(), "clio", &Default::default()).unwrap();
         d
     }
 

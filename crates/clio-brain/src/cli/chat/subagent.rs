@@ -177,6 +177,8 @@ pub struct Ctx<'a> {
     pub client: &'a RpcClient,
     /// The person's `Esc`.
     pub cancel: &'a Cancel,
+    /// A turn nobody is at the chat for, with these `away.keeps` (S-81).
+    pub away: Option<&'a [String]>,
 }
 
 /// A turn's subagent calls.
@@ -592,6 +594,7 @@ impl<'a> Turn<'a> {
                 work: c.work,
                 host: c.host,
                 marked,
+                away: c.away,
             },
             Kind::Child(t.mode),
         );

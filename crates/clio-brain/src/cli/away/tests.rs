@@ -20,8 +20,10 @@ struct Fake {
     waiting: usize,
     go_on: bool,
     said: Mutex<Vec<String>>,
-    /// Files that must be gone when the session shuts down (and its lock goes).
+    /// Files that must be gone, and files that must be there, when the session shuts down (and
+    /// its lock goes).
     gone: Vec<PathBuf>,
+    there: Vec<PathBuf>,
     /// What the turn's end does the first time it is looked at (`manage_news`).
     news: Mutex<Vec<String>>,
     /// The first item that waits is added on the person's word, once (`on_word`).
@@ -40,6 +42,7 @@ impl Fake {
             go_on: true,
             said: Mutex::default(),
             gone: Vec::new(),
+            there: Vec::new(),
             news: Mutex::default(),
             word: AtomicBool::new(false),
             resume_only: false,
@@ -127,6 +130,9 @@ impl Session for Fake {
     fn shutdown(&self) {
         for f in self.gone.iter().filter(|f| f.exists()) {
             self.say(format!("left {}", f.display()));
+        }
+        for f in self.there.iter().filter(|f| !f.exists()) {
+            self.say(format!("missing {}", f.display()));
         }
         self.say("shutdown".into());
     }
@@ -578,8 +584,8 @@ fn what_a_dead_run_left_asks_nothing() {
     assert_eq!(fake.turns(), 1);
 }
 
-// S-81: the run's files and the turn's mark are gone before the session lock is, so a chat that
-// opens then finds nothing of it.
+// S-81: the run's files and the turn's mark are gone before the session lock is, and its record
+// and notice are there, so a chat that opens then finds nothing of it working and its notice.
 #[test]
 fn the_run_cleans_up_before_it_lets_the_conversation_go() {
     let t = tempfile::tempdir().unwrap();
@@ -587,7 +593,7 @@ fn the_run_cleans_up_before_it_lets_the_conversation_go() {
     let dir = d.runs.join("r1");
     let d2 = dir.clone();
     let mut f = Fake::new(Box::new(move |_, _, _| {
-        turn_mark::write(&d2, "clio").unwrap();
+        turn_mark::write(&d2, "clio", &Default::default()).unwrap();
         std::fs::write(d2.join(PERSON_WANTS), "").unwrap();
         said("half way")
     }));
@@ -596,10 +602,12 @@ fn the_run_cleans_up_before_it_lets_the_conversation_go() {
         dir.join("turn.json"),
         dir.join(PERSON_WANTS),
     ];
+    f.there = vec![root(&d).join(LOG), root(&d).join(NOTICES)];
     let fake = Arc::new(f);
     assert_eq!(drive(&d, &fake, |_| {}), Outcome::Yielded);
     let s = fake.said();
     assert!(!s.iter().any(|x| x.starts_with("left")), "{s:?}");
+    assert!(!s.iter().any(|x| x.starts_with("missing")), "{s:?}");
 }
 
 // S-81: a signal (a reboot stops the whole group) cuts the turn: the run ends at once and the
@@ -612,7 +620,7 @@ fn a_signal_cuts_the_run_and_keeps_the_mark() {
     let dir = d.runs.join("r1");
     let d2 = dir.clone();
     let fake = Arc::new(Fake::new(Box::new(move |_, c, _| {
-        turn_mark::write(&d2, "clio").unwrap();
+        turn_mark::write(&d2, "clio", &Default::default()).unwrap();
         LEAVING.store(true, Ordering::SeqCst);
         until_cancelled(c)
     })));
@@ -647,7 +655,7 @@ fn away_yields_to_the_person() {
     // Asked mid-turn, the turn ends by itself before the grace: no other turn.
     let w2 = wants.clone();
     let fake = Arc::new(Fake::new(Box::new(move |_, _, w| {
-        crate::cli::turn_mark::write(w2.parent().unwrap(), "clio").unwrap();
+        crate::cli::turn_mark::write(w2.parent().unwrap(), "clio", &Default::default()).unwrap();
         std::fs::write(&w2, "").unwrap();
         w(&list(true));
         said("half way")
@@ -951,8 +959,10 @@ fn look(d: &Dirs, tool: &Path) -> Vec<String> {
 const OTHER_BOOT: &str = "not-this-boot";
 
 // S-81: a turn a restart cut is resumed under bypass: one `away run <run> resume` per look, and
-// the look counts it; a chat that holds the conversation is the one that goes on (the count is
-// raised with the session lock held, so two looks never start two runs).
+// the look counts it, with the session lock held; a look while a chat holds the conversation
+// starts nothing and counts nothing (the chat is the one that goes on). Two looks that both find
+// the lock free each start a run and count it: the second run finds the mark handled or the
+// conversation held, and the count still stops at `MAX_RESUMES`.
 #[test]
 fn a_cut_turn_is_resumed_once_per_look_under_bypass() {
     let t = tempfile::tempdir().unwrap();
@@ -1098,6 +1108,51 @@ fn a_turn_cut_three_times_is_left_and_told_once() {
         n,
         ["Clio did not go on with «r1» after the restart: she had already tried twice"]
     );
+}
+
+// S-81: a restart that cuts a later turn of a resumed run (each turn's mark goes as it ends) finds
+// the count carried: never a third try, told once.
+#[test]
+fn a_later_turn_cut_three_times_is_left_and_told_once() {
+    static LEAVING: AtomicBool = AtomicBool::new(false);
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+    let dir = d.runs.join("r1");
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    bypass(&d);
+    for _ in 0..3 {
+        look(&d, &tool);
+        if turn_mark::read(&dir).is_none() {
+            break;
+        }
+        // The run `look` started: its first turn ends (and takes its mark), the second is cut.
+        let (d2, carried) = (dir.clone(), Arc::new(std::sync::atomic::AtomicU8::new(0)));
+        let fake = Arc::new(Fake::new(Box::new(move |n, c, w| {
+            turn_mark::write(&d2, "clio", &carried).unwrap();
+            if n == 1 {
+                turn_mark::clear(&d2);
+                w(&list(true));
+                return said("step one");
+            }
+            LEAVING.store(true, Ordering::SeqCst);
+            until_cancelled(c)
+        })));
+        drive(&d, &fake, |c| c.leaving = &LEAVING);
+        assert_eq!(fake.turns(), 2);
+        LEAVING.store(false, Ordering::SeqCst);
+        // The machine restarts.
+        let n = turn_mark::read(&dir).unwrap().resumes;
+        mark(&d, "r1", OTHER_BOOT, 0, n);
+    }
+    assert_eq!(sent(&tool).len(), 2);
+    assert!(turn_mark::read(&dir).is_none());
+    let told: Vec<String> = notices(&d)
+        .into_iter()
+        .map(|n| n.text)
+        .filter(|t| t.contains("tried twice"))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
 }
 
 #[test]

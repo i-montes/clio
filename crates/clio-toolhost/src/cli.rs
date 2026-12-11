@@ -85,7 +85,7 @@ const SCOPE_ONLY: &str =
     "--scope is an agent service's: host mode, --child write, not a review or a round";
 
 /// A turn nobody is at the chat for is a turn of the person's conversation (S-81).
-const AWAY_ALONE: &str = "--away is a turn of the person's conversation: never with --review, --unattended, --child or --scope";
+const AWAY_ALONE: &str = "--away is a turn of the person's conversation: never with --review, --unattended, --child read or --scope";
 
 /// What `--away-keeps` names: one of the classes of what acts.
 fn away_class(name: &str) -> Result<crate::ask::Class, String> {
@@ -181,7 +181,10 @@ pub fn run_with(
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    if away && (review || unattended || child.is_some() || scope.is_some()) {
+    // A writing subagent of an away turn is away too: it refuses what its parent keeps.
+    if away
+        && (review || unattended || child == Some(crate::subagent::Child::Read) || scope.is_some())
+    {
         return Err(AWAY_ALONE.into());
     }
     if host_ssh.is_some() && (review || unattended || child.is_some()) {
