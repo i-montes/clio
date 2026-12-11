@@ -1557,7 +1557,61 @@ mod tests {
             }
             assert_eq!(e.verified, "2026-12-11", "{}", e.name);
         }
-        assert_eq!(ruled, 4 + 4 + 1 + 1, "gmail, calendar, chat, drive");
+        assert_eq!(ruled, 13 + 4 + 3 + 5, "gmail, calendar, chat, drive");
+        // Named with an empty rule: writers that send nothing out and delete nothing, so bypass
+        // still answers them; what deletes or tells others stays unnamed (`UNLISTED_KEPT`).
+        let plain = |server: &str, tools: &[&str], kept: &[&str]| {
+            let e = entry(server).unwrap();
+            for t in tools {
+                assert_eq!(e.rules.get(*t), Some(&ToolRule::default()), "{server} {t}");
+            }
+            for t in kept {
+                assert!(
+                    !e.rules.contains_key(*t) && !e.modes.contains(&(*t).to_owned()),
+                    "{t}"
+                );
+            }
+        };
+        plain(
+            "gmail",
+            &[
+                "create_draft",
+                "update_draft",
+                "label_message",
+                "label_thread",
+                "unlabel_message",
+                "unlabel_thread",
+                "update_message_labels",
+                "create_label",
+                "update_label",
+            ],
+            &[
+                "trash_thread",
+                "trash_message",
+                "mark_thread_spam",
+                "apply_sensitive_thread_label",
+            ],
+        );
+        plain(
+            "google-chat",
+            &["mark_as_read", "mark_as_unread"],
+            &["update_notification_settings"],
+        );
+        plain(
+            "google-drive",
+            &[
+                "create_file",
+                "copy_file",
+                "update_file",
+                "upload_file_revision",
+            ],
+            &[
+                "trash_file",
+                "request_access",
+                "add_comment_reply",
+                "resolve_comment_thread",
+            ],
+        );
         let e = entry("google-calendar").unwrap();
         for tool in ["create_event", "update_event"] {
             let r = &e.rules[tool];

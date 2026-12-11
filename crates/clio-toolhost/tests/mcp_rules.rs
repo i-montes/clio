@@ -598,3 +598,29 @@ fn rules_reach_the_hosts_start_for_a_profile() {
     let now = mcp::observe_for(&e.root, "nothing", &stored, listed("gmail", &[]));
     assert!(now.iter().all(|t| !t.person));
 }
+
+// S-84: writers that send nothing out and delete nothing are named in the catalog with an empty
+// rule: bypass still answers them (a draft, a label). Deleting stays the person's: unlisted.
+#[test]
+fn drafts_and_labels_stay_with_bypass_and_trash_does_not() {
+    let e = env();
+    install(&e, "gmail", "gmail", listed("gmail", &[]));
+    grant::bypass_on(&e.state).unwrap();
+    let draft = json!({"to": ["someone@example.com"], "subject": "Hi", "body": "Hello"});
+    let r = call(&e, "s", "gmail", "create_draft", draft);
+    assert!(!r.content.contains(grant::UNLISTED_KEPT), "{r:?}");
+    assert_eq!(
+        e.port.starts.lock().unwrap().pop().as_deref(),
+        Some("gmail"),
+        "bypass ran it"
+    );
+    let labels = json!({"threadId": "t1", "labelIds": ["L1"]});
+    call(&e, "s", "gmail", "label_thread", labels);
+    assert_eq!(
+        e.port.starts.lock().unwrap().pop().as_deref(),
+        Some("gmail")
+    );
+    let r = call(&e, "s", "gmail", "trash_thread", json!({"threadId": "t1"}));
+    let p = kept(&e, &r, grant::UNLISTED_KEPT);
+    assert!(grant::answering(&e.state, &p).is_none());
+}

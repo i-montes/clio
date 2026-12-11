@@ -279,7 +279,16 @@
         },
         "create_filter": {
           "person": true
-        }
+        },
+        "create_draft": {},
+        "update_draft": {},
+        "label_message": {},
+        "label_thread": {},
+        "unlabel_message": {},
+        "unlabel_thread": {},
+        "update_message_labels": {},
+        "create_label": {},
+        "update_label": {}
       }
     },
     {
@@ -320,7 +329,11 @@
       "rules": {
         "share_file": {
           "person": true
-        }
+        },
+        "create_file": {},
+        "copy_file": {},
+        "update_file": {},
+        "upload_file_revision": {}
       }
     },
     {
@@ -539,7 +552,9 @@
       "rules": {
         "send_message": {
           "person": true
-        }
+        },
+        "mark_as_read": {},
+        "mark_as_unread": {}
       }
     }
   ]
