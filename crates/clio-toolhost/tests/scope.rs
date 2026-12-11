@@ -710,6 +710,17 @@ fn scope_commands_see_every_note_and_no_dot_name() {
 /// Agent service `research` that may call `web`, set aside in `state` as the chat does, its draft
 /// written in a turn `by_turn` started (`draft`: its draft's id).
 fn agent_box(state: &Path, web: &[&str], by_turn: &str, draft: &str) -> pending::Pending {
+    agent_box_reading(state, web, &[], by_turn, draft)
+}
+
+/// `agent_box` of a service that also reads `reads`.
+fn agent_box_reading(
+    state: &Path,
+    web: &[&str],
+    reads: &[&str],
+    by_turn: &str,
+    draft: &str,
+) -> pending::Pending {
     use clio_toolhost::services::{
         self, AGENT_DEFAULT_LIMITS, AgentPart, DEFAULT_LIMITS, Schedule,
     };
@@ -725,7 +736,7 @@ fn agent_box(state: &Path, web: &[&str], by_turn: &str, draft: &str) -> pending:
         network: vec![],
         secrets: vec![],
         writes: vec![],
-        reads: vec![],
+        reads: reads.iter().map(|r| (*r).to_owned()).collect(),
         limits: DEFAULT_LIMITS,
         agent: Some(AgentPart {
             instruction: "Search the web for the day's news and write a note.".into(),
@@ -816,18 +827,34 @@ fn rt_the_tool_host_refuses_what_the_brain_would_wrongly_grant() {
     ] {
         let p = agent_box(&e.state, web, by_turn, &format!("s{}{by_turn}{g}", web[0]));
         let err = yes(&p, Some(g)).unwrap_err();
-        assert_eq!(
-            err,
-            format!(
-                "{} is an agent service: a window never answers it, and bypass only one that reads (its web tools read, and the person's own turn asked for it)",
-                p.id
-            ),
-            "{web:?} {by_turn} {g}"
-        );
+        assert_eq!(err, refused(&p), "{web:?} {by_turn} {g}");
         assert!(yes(&p, None).is_ok(), "the person's own yes: {web:?}");
     }
     let reads = agent_box(&e.state, &["fake.inspect"], "person", "s-reads");
     assert!(yes(&reads, Some("bypass-1")).is_ok());
+}
+
+/// What the tool host says when it refuses an agent service a window's or bypass's yes.
+fn refused(p: &pending::Pending) -> String {
+    format!(
+        "{} is an agent service: a window never answers it, and bypass only one that reads (its web tools read, it reads none of the person's files, and its draft was written in a turn the person's own message started)",
+        p.id
+    )
+}
+
+// S-78: a service that reads any of the person's files is theirs under bypass too, whatever the
+// brain decided: the tool host refuses bypass's yes; the person's own goes through.
+#[test]
+fn rt_bypass_leaves_one_that_reads_files_to_the_person() {
+    let e = env();
+    install(&e.r.join("clio/data/mcp"), Mode::Ask);
+    let docs = e.r.join("Documents").display().to_string();
+    let p = agent_box_reading(&e.state, &["fake.inspect"], &[&docs], "person", "s-files");
+    let yes = |g: Option<&str>| {
+        pending::approve_service(&e.state, &p.id, (now(), g), |_| Ok("tried".into()))
+    };
+    assert_eq!(yes(Some("bypass-1")).unwrap_err(), refused(&p));
+    assert!(yes(None).is_ok());
 }
 
 fn now() -> i64 {

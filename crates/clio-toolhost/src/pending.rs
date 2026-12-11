@@ -215,11 +215,13 @@ pub fn is_agent(p: &Pending) -> bool {
     })
 }
 
-/// Every web tool agent service `p` names only reads (`mcp::web_reads_only`), its servers looked
-/// up beside `state` (`<data>/host` and `<data>/mcp`): anywhere else none is found and it is no.
-fn agent_web_reads_only(state: &Path, p: &Pending) -> bool {
+/// Agent service `p` reads none of the person's files (`reads` empty) and every web tool it names
+/// only reads (`mcp::web_reads_only`), its servers looked up beside `state` (`<data>/host` and
+/// `<data>/mcp`): anywhere else none is found and it is no.
+fn agent_reads_only(state: &Path, p: &Pending) -> bool {
     let web = service_of(p)
         .and_then(|(_, _, md, _)| serde_json::from_str::<crate::services::Manifest>(md).ok())
+        .filter(|m| m.reads.is_empty())
         .and_then(|m| m.agent.map(|a| a.web));
     match (web, state.parent()) {
         (Some(web), Some(data)) => crate::mcp::web_reads_only(&data.join("mcp"), &web),
@@ -593,14 +595,15 @@ fn approve_made(
         ));
     }
     // An agent service acts alone on the person's files (S-78): their own yes, or bypass's for
-    // one whose web tools only read, from a draft of the person's own turn (`by_turn`, written by
-    // the brain). Checked here again, whatever the brain decided.
+    // one that reads none of their files and whose web tools only read, from a draft written in a
+    // turn the person's own message started (`by_turn`, written by the brain). Checked here
+    // again, whatever the brain decided.
     if granted.is_some()
         && is_agent(&p)
-        && !(bypass && p.args["by_turn"] == "person" && agent_web_reads_only(state, &p))
+        && !(bypass && p.args["by_turn"] == "person" && agent_reads_only(state, &p))
     {
         return Err(format!(
-            "{id} is an agent service: a window never answers it, and bypass only one that reads (its web tools read, and the person's own turn asked for it)"
+            "{id} is an agent service: a window never answers it, and bypass only one that reads (its web tools read, it reads none of the person's files, and its draft was written in a turn the person's own message started)"
         ));
     }
     if hash_of(&p.tool, &p.args) != p.hash {
@@ -1222,16 +1225,16 @@ impl ToolHost {
     /// for: what would wait is set aside in these fixed words, not answered now (S-72): a flagged
     /// conversation's stays the person's; an unjudged one's is looked at again by the chat's check
     /// once its mark ends.
-    pub(crate) fn bypass_refuses(&self, state: &Path, session: &str) -> Option<Held> {
+    fn bypass_holds(&self, state: &Path, session: &str) -> Option<&'static str> {
         if !self.bypass_here(state) {
             return None;
         }
         // The judge may be reading what it missed at the door: its answer ends the mark.
         self.wait_reader(session);
         if self.is_suspect(session) {
-            Some(Held::Aside(crate::grant::HELD_SUSPECT))
+            Some(crate::grant::HELD_SUSPECT)
         } else if self.is_unjudged(session) {
-            Some(Held::Aside(crate::grant::HELD_UNJUDGED))
+            Some(crate::grant::HELD_UNJUDGED)
         } else {
             None
         }
@@ -1245,8 +1248,8 @@ impl ToolHost {
     /// `Ok(true)`: the judge read it clean, and bypass answers it as the person's own yes;
     /// `Ok(false)`: bypass does not act here, or answers it with no judge asked.
     fn bypass_stands_in(&self, state: &Path, req: &Request, draft: &Pending) -> Result<bool, Held> {
-        if let Some(held) = self.bypass_refuses(state, &draft.session) {
-            return Err(held);
+        if let Some(text) = self.bypass_holds(state, &draft.session) {
+            return Err(Held::Aside(text));
         }
         if !self.bypass_here(state) || !crate::grant::bypass_judges(draft) {
             return Ok(false);
@@ -1297,7 +1300,7 @@ impl ToolHost {
         judged: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Response, Option<String>> {
-        // A window is open (bypass waited already, in `bypass_refuses`): the judge may be
+        // A window is open (bypass waited already, in `bypass_holds`): the judge may be
         // reading what it missed at the door, and its answer ends the mark that holds this.
         if crate::grant::current(state).is_some() && !self.bypass_here(state) {
             self.wait_reader(&req.session);

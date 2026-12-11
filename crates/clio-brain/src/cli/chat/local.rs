@@ -801,8 +801,28 @@ pub(crate) fn may_go_on(
     bypass: bool,
 ) -> bool {
     // Under bypass, items waiting do not hold her (what it set aside or keeps is the person's,
-    // asked at the end of the run): the turns are bounded by `MAX_ONWARD_BYPASS`.
+    // asked at the end of the run): onward turns are bounded by `MAX_ONWARD_BYPASS`.
     !round && !suspect && secrets == 0 && !sign_ins && (waiting == 0 || bypass)
+}
+
+/// Most bytes of what came of approvals one turn sends the model: a yes to all of a full box
+/// (`MAX_WAITING` items, each with its output's tail) would send hundreds of KB.
+const SENT_MAX: usize = 32 * 1024;
+
+/// `parts` joined, whole ones only while within `SENT_MAX` (the first always), then how many
+/// more there are.
+fn within_sent(parts: Vec<String>) -> String {
+    let mut out = String::new();
+    for (i, p) in parts.iter().enumerate() {
+        if i > 0 && out.len() + 2 + p.len() > SENT_MAX {
+            return format!("{out}\n\n… and {} more: /pending", parts.len() - i);
+        }
+        if i > 0 {
+            out += "\n\n";
+        }
+        out += p;
+    }
+    out
 }
 
 /// `Session::go_on` from the conversation's own side: what of `session` waits for the person
@@ -1141,13 +1161,13 @@ impl HostSide {
             );
         };
         let st = pending::state(&self.dirs);
-        // The class and the act: why it would have waited is no longer true of it.
-        let what = format!("«{}» {}", p.class, pending::what(&p));
-        // Recorded before anything runs; one that closed meanwhile leaves it waiting.
-        // What bypass registers is recorded with how to undo it (S-78).
+        // What bypass registers is recorded, and said in the chat, with how to undo it (S-78).
         let recorded = crate::cli::agent_service::registered_line(&p)
             .filter(|_| w.bypass)
             .unwrap_or_else(|| pending::what(&p));
+        // The class and the act: why it would have waited is no longer true of it.
+        let what = format!("«{}» {recorded}", p.class);
+        // Recorded before anything runs; one that closed meanwhile leaves it waiting.
         let w = grant::Kind::of(&w)
             .begin(&st, &p, &recorded)
             .ok_or_else(|| format!("{id}: it was turned off meanwhile, so it waits for you"))?;
@@ -2086,13 +2106,14 @@ impl Session for ChatSession {
             // as its own toolhost would.
             jev::taint_session(&self.toolhost.socket, &self.pi.session_id, false);
         }
-        let data = summary
-            .iter()
-            .cloned()
-            .chain(approved)
-            .chain(notes)
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let data = within_sent(
+            summary
+                .iter()
+                .cloned()
+                .chain(approved)
+                .chain(notes)
+                .collect(),
+        );
         // An ended permission window's record goes with Clio's request to sum it up.
         if summary.is_some() {
             self.pre.reviewed(GRANT_ASK);
@@ -4033,7 +4054,10 @@ pub(crate) mod tests {
         assert!(grant_waiting(&s.h.dirs, &s).is_none());
         assert!(pending::tried(&s.h.dirs, &mcp));
         assert!(pending::answers_later(&s.h.dirs, &mcp, false).is_none());
-        assert!(pending::bypass_keeps(&s.h.dirs, &mcp, false).is_none());
+        assert_eq!(
+            pending::bypass_keeps(&s.h.dirs, &mcp, false),
+            Some(pending::TRIED_KEPT)
+        );
         assert!(s.waiting().iter().any(|p| p.id == "mcp1"));
         // One that runs is told the same way.
         let ok = Hosted {
@@ -4055,23 +4079,54 @@ pub(crate) mod tests {
             "session": "s1", "created_ms": now, "expires_ms": now + 3_600_000,
             "state": "waiting"});
         std::fs::write(st.join("pending/own1.json"), v.to_string()).unwrap();
+        // One bypass would answer and did not get to (the person set it aside themselves).
+        let mut v = v;
+        (v["id"], v["class"], v["run"]) = (json!("per1"), json!("delete"), json!("person"));
+        std::fs::write(st.join("pending/per1.json"), v.to_string()).unwrap();
         assert!(grant_waiting(&ok.h.dirs, &ok).is_none(), "never tried");
         let (tx, rx) = std::sync::mpsc::channel();
         offer(&ok.h.dirs, &ok.waiting(), false, &tx);
         drop(tx);
         let got: Vec<Input> = rx.iter().collect();
-        let keeps: Vec<_> = got
+        let mut keeps: Vec<_> = got
             .iter()
             .filter_map(|i| match i {
                 Input::Bg(Bg::BypassKeeps(k)) => Some(k.clone()),
                 _ => None,
             })
+            .flatten()
             .collect();
+        keeps.sort();
+        // Every item of the box has its reason: the note's count is the box's.
+        let w = |id: &str, why: &str| (id.to_owned(), why.to_owned());
         assert_eq!(
             keeps,
-            [vec![("own1".to_owned(), grant::NOT_JUDGED_NOW.to_owned())]]
+            [
+                w("mcp1", pending::TRIED_KEPT),
+                w("own1", grant::NOT_JUDGED_NOW),
+                w("per1", pending::NOT_DONE_KEPT),
+            ]
         );
         assert!(matches!(got.last(), Some(Input::Bg(Bg::ChatAsks(_)))));
+    }
+
+    // S-72 (attack-102): a yes to a hundred items sends the model at most 32 KB of what came of
+    // them, whole outcomes only, and says how many more there are and where.
+    #[test]
+    fn a_yes_to_a_hundred_items_sends_at_most_32_kb() {
+        let outcomes: Vec<String> = (0..100)
+            .map(|i| format!("approved p{i}: {}", "x".repeat(4000)))
+            .collect();
+        let sent = within_sent(outcomes.clone());
+        let (head, tail) = sent.rsplit_once("\n\n").unwrap();
+        assert!(head.len() <= SENT_MAX, "{}", head.len());
+        let shown = head.split("\n\n").count();
+        assert!(shown >= 7, "{shown}");
+        assert_eq!(tail, format!("… and {} more: /pending", 100 - shown));
+        assert!(outcomes[..shown].iter().all(|o| head.contains(o.as_str())));
+        // Within it, all of it as it was.
+        let few = outcomes[..3].to_vec();
+        assert_eq!(within_sent(few.clone()), few.join("\n\n"));
     }
 
     /// The marks the tool host left for run `r1` (`toolhost/tainted.json`).

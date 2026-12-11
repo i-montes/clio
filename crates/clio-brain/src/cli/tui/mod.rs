@@ -858,11 +858,14 @@ pub(crate) fn offer(
     if !secrets.is_empty() {
         let _ = tx.send(Input::Bg(Bg::ChatSecrets(secrets, suspect)));
     }
-    // Why bypass leaves each to the person, from the facts it decided on: the box says it.
+    // Why bypass leaves each to the person, from the facts it decided on: the box says it. This
+    // check tried what bypass answers (`grant_waiting`), so under bypass every item has a reason.
+    let on = super::pending::bypass_now(d).is_some();
     let keeps: Vec<_> = aside
         .iter()
         .filter_map(|p| {
-            let why = super::pending::bypass_keeps(d, p, suspect)?;
+            let why = super::pending::bypass_keeps(d, p, suspect)
+                .or(on.then_some(super::pending::NOT_DONE_KEPT))?;
             Some((p.id.clone(), why.to_owned()))
         })
         .collect();

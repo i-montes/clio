@@ -1849,13 +1849,6 @@ impl ToolHost {
                 "{SUSPECT_REASON}: no server is proposed from this session"
             ));
         }
-        // Under bypass an unjudged conversation's proposal waits for the person (S-72); only a
-        // refusal ends it here.
-        if let Some(crate::pending::Held::Refuse(why)) =
-            self.bypass_refuses(&h.cfg.state, &req.session)
-        {
-            return fail(why);
-        }
         let reason = args
             .get("reason")
             .and_then(Value::as_str)

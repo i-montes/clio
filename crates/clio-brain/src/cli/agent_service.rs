@@ -396,7 +396,8 @@ pub const BYPASS_LOCK: &str = "bypass-agent.lock";
 
 /// Bypass, on now, answers agent service `p` (S-78) only when it reads: never a window; its draft
 /// was written in a turn the person started (`by_turn`, the brain's); its conversation is neither
-/// `suspect` nor `unjudged`; every web tool it names only reads (`mcp::web_reads_only`); its first
+/// `suspect` nor `unjudged`; it reads none of the person's files (`reads` empty); every web tool it
+/// names only reads (`mcp::web_reads_only`); its first
 /// box only while bypass tried fewer than `BYPASS_SERVICES_PER_DAY` today, its keep box only after
 /// a trial that ended `ok` with nothing refused. Anything else (an `unchanged` box) is the person's.
 pub fn bypass_answers(d: &Dirs, p: &Pending) -> Option<grant::Window> {
@@ -413,10 +414,15 @@ pub fn bypass_answers(d: &Dirs, p: &Pending) -> Option<grant::Window> {
     (p.args["by_turn"] == "person"
         && !c.suspect
         && !c.unjudged
+        && m.reads.is_empty()
         && clio_toolhost::mcp::web_reads_only(&super::mcp_servers::root(d), &m.agent?.web)
         && fits)
         .then_some(w)
 }
+
+/// Why bypass leaves an agent service to the person (`bypass_answers` said no): every condition,
+/// in fixed words.
+pub const AGENT_KEPT: &str = "bypass tries and keeps an agent service only when it reads none of your files, its web tools only read, your own message started the turn that wrote it, the conversation is not marked, fewer than 3 were tried today and, to keep it, its trial ran clean";
 
 /// The agent services' first boxes bypass answered today, local time (as its record dates them).
 fn bypass_tries_today(st: &Path) -> usize {

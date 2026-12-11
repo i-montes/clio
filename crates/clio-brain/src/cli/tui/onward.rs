@@ -14,8 +14,10 @@ use crate::cli::chat::Why;
 
 /// Turns Clio starts by herself in a row for one message of the person's (S-47).
 pub const MAX_ONWARD: u8 = 3;
-/// The same under bypass, where items waiting no longer hold her: the only bound on going on
-/// alone (S-47).
+/// The same under bypass, where items waiting no longer hold her (S-47). Counted apart from the
+/// turns after approvals and acts (`approvals::MAX_AUTO_TURNS`) and a review of each turn that
+/// changed something: one message of the person's can bring about 30 turns, each with its own
+/// limits.
 pub const MAX_ONWARD_BYPASS: u8 = 12;
 
 /// How many turns in a row she may start by herself.

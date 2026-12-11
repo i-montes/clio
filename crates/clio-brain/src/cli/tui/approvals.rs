@@ -356,14 +356,14 @@ pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Opt
         let manage = block
             .as_ref()
             .is_some_and(|b| b.action == super::ask::MANAGE);
-        // An agent service (S-78): a window never answers it; bypass only one that reads and that
-        // the person's own message asked for.
+        // An agent service (S-78): a window never answers it; bypass only one that reads, from a
+        // turn the person's own message started.
         let agent = block
             .as_ref()
             .and_then(|b| b.skill.as_ref())
             .is_some_and(|s| s.agent.is_some());
         let note = match app.chat.approvals.keeps.get(&id) {
-            _ if agent && bypass => " · bypass answers an agent service only when it just reads and your own message asked for it: this one asks you".to_owned(),
+            _ if agent && bypass => " · bypass answers an agent service only when it reads none of your files, its web tools only read and your own message started the turn that wrote it: this one asks you".to_owned(),
             _ if agent => " · a permission window never answers this one: it asks you".to_owned(),
             Some(why) if bypass => format!(" · bypass leaves it to you: {why}"),
             // Bypass would answer it, and did not: it was tried and failed, or turned on since.
@@ -1274,7 +1274,7 @@ mod tests {
     }
 
     // S-78: an agent service's first box says what it is told and all it may do, alone; a window
-    // never answers it, and bypass only one that reads and the person's own message asked for.
+    // never answers it, and bypass only one that reads, from a turn the person's own message started.
     #[test]
     fn an_agent_services_first_box_says_its_whole_scope_and_who_answers() {
         use super::super::tests_gallery::conversation;
@@ -1329,7 +1329,7 @@ mod tests {
                 "api.tavily.com",
                 "it acts alone within this scope, without asking you; what is outside is refused and reported",
                 if bypass {
-                    "bypass answers an agent service only when it just reads and your own message asked for it: this one asks you"
+                    "bypass answers an agent service only when it reads none of your files, its web tools only read and your own message started the turn that wrote it: this one asks you"
                 } else {
                     "a permission window never answers this one: it asks you"
                 },

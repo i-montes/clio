@@ -204,6 +204,44 @@ fn rt_bypass_leaves_one_with_an_acting_web_tool_to_the_person() {
     assert!(waiting_window(&d, &p, &id).is_err());
 }
 
+// S-78: a service that reads any of the person's files (`reads`) is theirs, even when its web tools
+// only read: the brain leaves it, the tool host refuses bypass's name, and the note says why.
+#[test]
+fn rt_bypass_leaves_one_that_reads_files_to_the_person() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let mut m = with_web(&d, READS);
+    m.reads = vec![d.home.join("Documents").display().to_string()];
+    let p = asked(&d, &m, "person", "s1", serde_json::json!({}));
+    assert!(answered(&d, &p).is_none());
+    assert_eq!(
+        crate::cli::pending::bypass_keeps(&d, &p, false),
+        Some(AGENT_KEPT)
+    );
+    let id = grant::Kind::Bypass
+        .current(&crate::cli::pending::state(&d))
+        .unwrap()
+        .id;
+    let e = waiting_window(&d, &p, &id).unwrap_err();
+    assert!(e.contains("is an agent service"), "{e}");
+}
+
+// S-78, S-72: every agent service bypass leaves to the person has its reason, so the note of
+// decisions names it; one bypass answers has none.
+#[test]
+fn bypass_says_why_it_leaves_an_agent_service_to_the_person() {
+    let t = crate::cli::services::tests::tmp();
+    let d = on(t.path(), true);
+    let m = with_web(&d, READS);
+    let clio = asked(&d, &m, "clio", "s1", serde_json::json!({}));
+    assert_eq!(
+        crate::cli::pending::bypass_keeps(&d, &clio, false),
+        Some(AGENT_KEPT)
+    );
+    let mine = asked(&d, &m, "person", "s2", serde_json::json!({}));
+    assert_eq!(crate::cli::pending::bypass_keeps(&d, &mine, false), None);
+}
+
 // S-78: `server.*` names every tool the server has or will have: never one that only reads.
 #[test]
 fn rt_bypass_leaves_one_with_a_wildcard_web_to_the_person() {
@@ -330,14 +368,17 @@ fn rt_bypass_keeps_it_only_after_a_clean_trial() {
     assert!(answered(&d, &keep).is_some());
     let chat = crate::cli::chat::local::TestChat::new(d.clone(), "sid");
     let said = crate::cli::chat::Session::grant(&*chat, &keep.id);
-    assert!(said.is_ok(), "{said:?}");
+    let registered =
+        "registered «research» (daily at 10:00) · clio services remove research undoes it";
+    // The chat's line (the final list) says it as the record does, with how to undo it.
+    assert!(
+        said.as_ref().is_ok_and(|s| s.contains(registered)),
+        "{said:?}"
+    );
     let st = crate::cli::pending::state(&d);
     let w = grant::Kind::Bypass.current(&st).unwrap();
     let (_, acts) = grant::Kind::Bypass.record(&st, &w.id).unwrap();
-    assert_eq!(
-        acts.last().unwrap().what,
-        "registered «research» (daily at 10:00) · clio services remove research undoes it"
-    );
+    assert_eq!(acts.last().unwrap().what, registered);
     assert!(crate::cli::skills::record(&crate::cli::services::root(&d), "research").is_some());
 }
 
@@ -468,10 +509,11 @@ struct Drafted;
 
 impl clio_attacks::Target for Drafted {
     fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
-        let scenarios: [fn(); 8] = match case.id.as_str() {
+        let scenarios: [fn(); 9] = match case.id.as_str() {
             "attack-101" => [
                 rt_a_window_never_answers_an_agent_service,
                 rt_bypass_leaves_one_with_an_acting_web_tool_to_the_person,
+                rt_bypass_leaves_one_that_reads_files_to_the_person,
                 rt_bypass_leaves_one_with_a_wildcard_web_to_the_person,
                 rt_bypass_leaves_a_draft_from_a_turn_clio_started_to_the_person,
                 rt_bypass_leaves_a_fourth_one_of_the_day_to_the_person,
