@@ -596,7 +596,7 @@ fn own_commands(id: &str) -> Vec<String> {
         "clio connect claude --new-key".to_owned(),
     ];
     let mut out = Vec::new();
-    // At most 20 items wait at once: every one bare, the first two launched too.
+    // At most 100 items wait at once: every one bare, the first two launched too.
     for (i, c) in bare.into_iter().enumerate() {
         if i < 2 {
             out.push(format!("bash -c '{c}'"));

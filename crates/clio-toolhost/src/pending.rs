@@ -19,9 +19,7 @@ use crate::{BlockEdit, DecisionOut, Judging, MemoryPort, Request, Response, Tool
 
 const DAY_MS: i64 = 24 * 3600 * 1000;
 /// How many items of one session may wait for the person at once.
-pub const MAX_WAITING: usize = 20;
-/// What the model is told past it.
-const TOO_MANY: &str = "too many actions wait for the person's approval: go on with what does not need it; nothing more is set aside until they answer";
+pub const MAX_WAITING: usize = 100;
 /// An item this long past its time (answered or not) is removed when the store is read.
 const KEEP_MS: i64 = 7 * DAY_MS;
 /// What is kept of an approved action's output.
@@ -942,7 +940,10 @@ fn set_aside_or_found(state: &Path, mut p: Pending) -> Result<(Pending, bool), S
         return Ok((old.clone(), true));
     }
     if waiting.len() >= MAX_WAITING {
-        return Err(TOO_MANY.into());
+        // What the model is told past the cap.
+        return Err(format!(
+            "too many actions wait for the person's approval (at most {MAX_WAITING}): go on with what does not need it; nothing more is set aside until they answer"
+        ));
     }
     for n in 0u32.. {
         let seed = format!("{}|{}|{}|{n}", p.session, p.hash, p.created_ms);
@@ -1798,24 +1799,26 @@ mod tests {
         super::tests_item_at(session, n, now)
     }
 
-    // A session has at most 20 items waiting: the 21st is refused with a text for the model,
-    // the same action again still gets its id, and another session is not counted.
+    // A session has at most 100 items waiting: the 101st is refused with a text for the model
+    // that says the number, the same action again still gets its id, and another session is not
+    // counted.
     #[test]
-    fn at_most_twenty_items_of_a_session_wait() {
+    fn a_hundred_items_wait_and_the_next_is_refused() {
         let t = tempfile::tempdir().unwrap();
         let now = now_ms();
-        let ids: Vec<String> = (0..MAX_WAITING)
+        let ids: Vec<String> = (0..100)
             .map(|n| set_aside(t.path(), item("s", n, now)).unwrap().id)
             .collect();
+        assert_eq!(MAX_WAITING, 100);
         assert_eq!(
-            set_aside(t.path(), item("s", 99, now)).unwrap_err(),
-            "too many actions wait for the person's approval: go on with what does not need it; nothing more is set aside until they answer"
+            set_aside(t.path(), item("s", 100, now)).unwrap_err(),
+            "too many actions wait for the person's approval (at most 100): go on with what does not need it; nothing more is set aside until they answer"
         );
         assert_eq!(set_aside(t.path(), item("s", 3, now)).unwrap().id, ids[3]);
-        assert!(set_aside(t.path(), item("other", 99, now)).is_ok());
+        assert!(set_aside(t.path(), item("other", 100, now)).is_ok());
         // One answered makes room.
         reject(t.path(), &ids[0]).unwrap();
-        assert!(set_aside(t.path(), item("s", 99, now)).is_ok());
+        assert!(set_aside(t.path(), item("s", 100, now)).is_ok());
     }
 
     // Items of the same millisecond are listed in the order they were set aside, whatever their
