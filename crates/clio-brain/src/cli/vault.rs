@@ -405,6 +405,9 @@ fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
         [a] if a == "--remove" => true,
         _ => return Err("usage: clio vault seal [--remove]".into()),
     };
+    if remove && let Some(why) = only_copy(dirs) {
+        return Err(why);
+    }
     if !at_terminal() {
         return Err(NOT_A_TERMINAL.into());
     }
@@ -432,6 +435,16 @@ fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
         dirs.vault_sealed().display()
     );
     Ok(())
+}
+
+/// Why the sealed passphrase may not be deleted: it was generated (a new install) and the person
+/// has not seen it (`clio vault recovery`), so it is its only copy.
+fn only_copy(dirs: &Dirs) -> Option<String> {
+    let said = super::setup::questions::load(dirs);
+    let is = |id: &str, v: &str| said.get(id).is_some_and(|r| r.answer == v);
+    (is("vault.phrase", "generated") && !is("vault.recovery", "seen")).then(|| {
+        "the sealed passphrase is the only copy of the vault's: run clio vault recovery first and keep it somewhere safe; nothing was deleted".into()
+    })
 }
 
 /// Seals `pass` only after the vault opens with it: a wrong one is never sealed.
@@ -1301,6 +1314,30 @@ mod tests {
         );
         let said = super::super::setup::questions::load(&dirs);
         assert_eq!(said["vault.recovery"].answer, "seen");
+    }
+
+    // A generated passphrase's seal is its only copy: `seal --remove` keeps it until the person
+    // has seen it (`clio vault recovery`). A passphrase the person chose is theirs to unseal.
+    #[test]
+    fn removing_the_seal_of_a_generated_phrase_waits_for_the_recovery() {
+        use super::super::setup::questions::{Record, note};
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_in(d.path());
+        std::fs::create_dir_all(&dirs.data).unwrap();
+        let remove = || seal_cmd(&dirs, &["--remove".to_owned()]);
+        std::fs::write(dirs.vault_sealed(), b"sealed").unwrap();
+        note(&dirs, vec![("vault.phrase", Record::new("generated"))]);
+        let e = remove().unwrap_err();
+        assert!(e.contains("clio vault recovery"), "{e}");
+        assert!(dirs.vault_sealed().exists());
+        assert!(only_copy(&dirs).is_some());
+        // Seen: it is the person's now.
+        note(&dirs, vec![("vault.recovery", Record::new("seen"))]);
+        assert!(only_copy(&dirs).is_none());
+        // Never generated: as before.
+        let other = dirs_in(&d.path().join("other"));
+        std::fs::create_dir_all(&other.data).unwrap();
+        assert!(only_copy(&other).is_none());
     }
 
     #[test]

@@ -77,18 +77,7 @@ pub const QUESTIONS: [Question; 4] = [
             cfg!(target_os = "linux") && offered(d).iter().any(|n| !seen.contains(n))
         },
         ask: |r| {
-            // What was seen before, and every package server of the catalog: the ones offered
-            // now and the ones installed (which `offered` leaves out), so a server installed and
-            // later removed is not asked about again.
-            let mut seen = load(&r.dirs)
-                .remove("mcp")
-                .map(|r| r.seen)
-                .unwrap_or_default();
-            for e in clio_toolhost::catalog::catalog().servers {
-                if e.remote.is_none() && !seen.contains(&e.name) {
-                    seen.push(e.name);
-                }
-            }
+            let seen = catalog_seen(&r.dirs);
             r.ask_mcp().map(|a| Record {
                 seen,
                 ..Record::new(a)
@@ -96,6 +85,19 @@ pub const QUESTIONS: [Question; 4] = [
         },
     },
 ];
+
+/// What the `mcp` question has seen once it is answered: what was seen before, and every package
+/// server of the catalog (the ones offered now and the ones installed, which `offered` leaves out),
+/// so a server installed and later removed is not asked about again.
+pub fn catalog_seen(d: &Dirs) -> Vec<String> {
+    let mut seen = load(d).remove("mcp").map(|r| r.seen).unwrap_or_default();
+    for e in clio_toolhost::catalog::catalog().servers {
+        if e.remote.is_none() && !seen.contains(&e.name) {
+            seen.push(e.name);
+        }
+    }
+    seen
+}
 
 fn unanswered(d: &Dirs, id: &str) -> bool {
     !load(d).contains_key(id)

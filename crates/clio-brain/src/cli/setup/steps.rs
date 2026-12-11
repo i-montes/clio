@@ -218,6 +218,16 @@ impl Action {
         }
     }
 
+    /// The steps of a run; a new install's (`new`) has no catalog step: no server is installed,
+    /// the first conversation offers them.
+    pub fn plan(self, new: bool) -> Vec<Step> {
+        let mut steps = self.steps();
+        if new {
+            steps.retain(|s| *s != Step::Mcp);
+        }
+        steps
+    }
+
     /// The steps the person sees: all of them.
     pub fn shown(self) -> Vec<Step> {
         self.steps()
@@ -243,9 +253,11 @@ enum Out {
 #[derive(Default)]
 pub struct Answers {
     /// A new vault's passphrase.
-    pass: Option<SecretValue>,
+    pub(super) pass: Option<SecretValue>,
     /// Opening the existing vault failed.
     pub(super) vault: Option<Fail>,
+    /// The new vault's passphrase was generated and sealed (`Run::generated_sealed`).
+    pub(super) generated: bool,
     /// The passphrase of the existing vault, just typed and checked: the sealing question reuses it.
     pub(super) known: Option<SecretValue>,
     /// The passphrase to seal to this machine (the vault step seals it, once the vault opens).
@@ -323,6 +335,18 @@ impl Run<'_> {
             && Release::find(&self.opts.bin).is_ok_and(|r| r.is_newer())
         {
             return;
+        }
+        // What a new install decides for the person, the first conversation tells: the catalog
+        // for later, every package server seen (`clio update` does not offer them again).
+        if self.opts.new_install {
+            let mcp = questions::Record {
+                seen: questions::catalog_seen(&self.dirs),
+                ..questions::Record::new("later")
+            };
+            self.answers.said.push(("mcp", mcp));
+            self.answers
+                .said
+                .push(("first_day", questions::Record::new("pending")));
         }
         // The registry's order: the vault, the model, the catalog. An update the
         // person started (`clio setup`) offers the catalog too; `--yes` asks none of them.
@@ -795,6 +819,12 @@ impl Run<'_> {
             created = true;
         }
         created |= crate::cli::home::write_default_config(&self.dirs)?;
+        if self.opts.new_install {
+            // The first conversation says what Clio does alone and reads: the chat's one-time
+            // lines about it (away's, and the round's after its migration) are not said above it.
+            let _ = crate::cli::away::take_told(&self.dirs);
+            connectors_free(&self.dirs).map_err(Fail::Other)?;
+        }
         // The language the person chose, for Clio's first conversation; one chosen before stays.
         if Config::load(&self.dirs).is_ok_and(|c| c.ui.language.is_none()) {
             let code = self.lang.code();
@@ -1133,6 +1163,18 @@ impl Run<'_> {
             _ => false,
         };
         let file = self.opts.passphrase_file.clone();
+        if new
+            && self.opts.new_install
+            && file.is_none()
+            && let Some(pass) = self.generated_sealed()
+        {
+            self.answers.pass = Some(pass);
+            self.answers.generated = true;
+            self.answers
+                .said
+                .push(("vault.phrase", questions::Record::new("generated")));
+            return Some("yes".into());
+        }
         let mut error = None;
         for _ in 0..3 {
             let (title, hint) = if new {
@@ -1184,12 +1226,35 @@ impl Run<'_> {
         None
     }
 
+    /// A new install's passphrase: generated, sealed to this machine and read back before any vault
+    /// is made with it, so the vault never has a passphrase nobody can get. It goes nowhere else
+    /// (no question, row or note). `None`, and nothing left sealed: this machine cannot seal it,
+    /// or the seal did not give it back; the person is asked as always.
+    fn generated_sealed(&self) -> Option<SecretValue> {
+        if !vault_seal::available() {
+            return None;
+        }
+        let pass = vault_seal::generated().ok()?;
+        let back =
+            vault_seal::seal(&self.dirs, &pass).and_then(|()| vault_seal::unseal(&self.dirs));
+        if matches!(&back, Ok(Some(b)) if b.expose() == pass.expose()) {
+            return Some(pass);
+        }
+        // No vault exists (a new install): what was sealed opens nothing.
+        let _ = vault_seal::forget(&self.dirs);
+        None
+    }
+
     /// Whether the vault should open by itself (`vault.unattended`): `yes` keeps the passphrase for
     /// the vault step to seal. It is the one just given for a new vault or typed for the existing
     /// one; only an update of a vault whose passphrase was not asked this run asks it, once.
     pub(super) fn ask_sealed(&mut self) -> Option<String> {
         // Only this question uses it: what it does not seal is dropped (zeroed) here.
         let known = self.answers.known.take();
+        // Sealed already, before the vault is made: it opens by itself.
+        if self.answers.generated {
+            return Some("yes".into());
+        }
         let (new, exists) = (
             self.answers.pass.is_some(),
             vault::state(&self.dirs) != vault::State::Missing,
@@ -1249,7 +1314,17 @@ impl Run<'_> {
     }
 
     fn vault(&mut self) -> FRes<Out> {
-        let out = self.open_vault()?;
+        let out = self.open_vault();
+        if out.is_err()
+            && self.answers.generated
+            && vault::state(&self.dirs) == vault::State::Missing
+        {
+            // No vault was made with the generated passphrase: its seal opens nothing, and the
+            // next run asks for one as always. Once a vault file has it, the seal is its only copy.
+            let _ = vault_seal::forget(&self.dirs);
+            self.answers.said.retain(|(id, _)| *id != "vault.phrase");
+        }
+        let out = out?;
         // The vault is open: seal the passphrase only if it opens it (`seal_checked`). A seal that
         // fails is a warning, not a failed install: the vault works, and the question is asked
         // again next time (not noted as answered).

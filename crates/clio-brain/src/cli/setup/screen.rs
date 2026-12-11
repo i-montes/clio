@@ -645,6 +645,9 @@ pub fn wizard(
     resume: bool,
 ) -> Res<i32> {
     tui::install_panic_hook();
+    opts.new_install = !resume && new_install(dirs, &sys, &opts);
+    // A new install asks no language: the locale's.
+    let lang = lang.or_else(|| opts.new_install.then(|| Lang::saved_or_env(dirs)));
     let mut ui = Tui::enter(lang)?;
     let lang = match lang {
         Some(l) => l,
@@ -694,7 +697,8 @@ pub fn wizard(
             return Ok(0);
         }
     }
-    let labels: Vec<String> = action.shown().iter().map(|s| t(s.label())).collect();
+    let steps = action.plan(opts.new_install);
+    let labels: Vec<String> = steps.iter().map(|s| t(s.label())).collect();
     if !resume {
         let p = Page::Plan {
             title: t(M::PlanTitle),
@@ -711,7 +715,6 @@ pub fn wizard(
     // Every question first; after the last answer nothing stops until the last screen.
     let (failed, replaced, left, blocked) = {
         let mut r = super::run_with(dirs, lang, sys, pins, opts.clone(), &mut ui);
-        let steps = action.steps();
         r.ask_all(&steps);
         r.all(&steps);
         r.sign_in(&steps);
@@ -739,7 +742,7 @@ pub fn wizard(
     };
     let page = done_page(dirs, lang, action, &end);
     let chat = !failed && !removed && blocked.is_none();
-    let go = ui.show(page).is_some();
+    let go = !done_shown(opts.new_install, &end) || ui.show(page).is_some();
     ui.close();
     use std::io::IsTerminal;
     let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
@@ -761,6 +764,18 @@ pub(super) fn pieces_at_end(dirs: &Dirs, action: Action, terminal: bool) {
     if terminal && !matches!(action, Action::RemoveKeep | Action::RemoveAll) {
         super::questions::ask_pieces(dirs);
     }
+}
+
+/// A new install: install.sh's `--fresh` (said on every run) on a machine with nothing of Clio's.
+/// It asks only for the model; the rest happens conversing.
+pub(super) fn new_install(dirs: &Dirs, sys: &Sys, opts: &Opts) -> bool {
+    opts.fresh && !Found::detect(dirs, sys).installed
+}
+
+/// Whether the last screen is shown: a new install that ended well opens the chat straight away,
+/// unless that screen has something to say.
+pub(super) fn done_shown(new: bool, end: &End) -> bool {
+    !(new && !end.failed && end.blocked.is_none() && end.left.is_none() && !end.new_path)
 }
 
 /// What is on this machine: nothing (Enter goes on), or an installation and what to do with it.

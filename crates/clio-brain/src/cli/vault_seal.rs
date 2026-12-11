@@ -138,7 +138,6 @@ pub fn forget(dirs: &Dirs) -> Res<bool> {
 }
 
 /// 32 bytes from the system, in base64 URL-safe without padding (43 characters).
-#[allow(dead_code)] // its caller is the new-install path (spec part 7, a later plan)
 pub fn generated() -> Res<SecretValue> {
     use std::io::Read;
     let mut raw = [0u8; 32];
@@ -150,7 +149,6 @@ pub fn generated() -> Res<SecretValue> {
     Ok(SecretValue::new(s))
 }
 
-#[allow(dead_code)] // its caller is the new-install path (spec part 7, a later plan)
 fn base64url(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);

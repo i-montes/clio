@@ -1870,12 +1870,20 @@ fn a_question_is_pending_only_while_it_could_be_asked() {
 
 // ---- the vault that opens by itself ------------------------------------------------------------
 
-/// A `systemd-creds` that "seals" by keeping its input as it is, for this thread's tests.
+/// A `systemd-creds` that "seals" by keeping its input as it is, for this thread's tests; its
+/// arguments go to `creds.log` beside it.
 fn creds_double(dir: &Path) {
+    creds_double_with(dir, "cat > \"$3\"", "cat \"$2\"");
+}
+
+/// `creds_double` whose `encrypt` and `decrypt` run `enc` and `dec`.
+fn creds_double_with(dir: &Path, enc: &str, dec: &str) {
     let bin = dir.join("systemd-creds");
     script(
         &bin,
-        "while [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\ncase \"$1\" in encrypt) cat > \"$3\";; decrypt) cat \"$2\";; *) exit 4;; esac",
+        &format!(
+            "echo \"$@\" >> \"$(dirname \"$0\")/creds.log\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\ncase \"$1\" in encrypt) {enc};; decrypt) {dec};; *) exit 4;; esac"
+        ),
     );
     crate::cli::vault_seal::use_double(&bin);
 }
@@ -2101,6 +2109,314 @@ fn a_vault_left_for_later_is_not_asked_to_open_itself() {
     assert!(r.answers.seal.is_none());
     drop(r);
     assert_eq!(ui.asked, [M::VaultNewTitle.get(Lang::En)]);
+}
+
+// ---- a new install ---------------------------------------------------------------------------
+
+/// A new install of `home`: install.sh's `--fresh` on a machine with nothing of Clio's.
+fn fresh_run<'a>(home: &Path, sys: Sys, ui: &'a mut FakeUi) -> super::steps::Run<'a> {
+    let mut r = run_on(home, sys, ui);
+    r.opts.fresh = true;
+    r.opts.new_install = true;
+    r
+}
+
+// A new install asks Clio's one question, the model: the vault's passphrase is generated and
+// sealed (nothing asks whether it opens by itself), and there is no catalog checklist. The sudo
+// moment stays where it is, asked only when it has commands to run.
+#[test]
+fn a_fresh_install_asks_only_for_the_model() {
+    let en = |m: M| m.get(Lang::En).to_owned();
+    // `fake_sys`: no package manager and no sudo, so the moment has nothing to run or ask.
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(3)].into(),
+        ..FakeUi::default()
+    };
+    fresh_run(t.path(), fake_sys(&t.path().join("sys")), &mut ui)
+        .ask_all(&Action::Install.plan(true));
+    assert_eq!(ui.asked, [en(M::ModelTitle)]);
+    // `jail_sys` with systemd: bubblewrap to install and lingering to turn on, so the moment asks.
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let sys_dir = t.path().join("sys");
+    let ok = t.path().join("ok");
+    std::fs::write(&ok, "").unwrap();
+    script(&sys_dir.join("systemctl"), "exit 0");
+    script(&sys_dir.join("loginctl"), "exit 0");
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(3), Answer::Choice(0)].into(),
+        ..FakeUi::default()
+    };
+    fresh_run(t.path(), jail_sys(&sys_dir, &ok, false), &mut ui)
+        .ask_all(&Action::Install.plan(true));
+    assert_eq!(ui.asked, [en(M::ModelTitle), en(M::SudoTitle)]);
+}
+
+// S-80: a new install's passphrase is generated, sealed to this machine and read back before any
+// vault is made with it; the vault step makes the vault with it. It never goes through a question,
+// a row, the answers or the tool's arguments.
+#[test]
+fn a_fresh_install_seals_a_generated_phrase() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let d = dirs(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(3)].into(),
+        ..FakeUi::default()
+    };
+    let kept;
+    {
+        let mut r = fresh_run(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Model]);
+        // Sealed already: the vault step has nothing to seal.
+        assert!(r.answers.seal.is_none());
+        kept = r.answers.pass.as_ref().map(|p| p.expose().to_owned());
+        r.all(&[]);
+    }
+    // The double seals by keeping its input: what it holds is the phrase.
+    let phrase = std::fs::read_to_string(d.vault_sealed()).unwrap();
+    assert_eq!(phrase.len(), 43);
+    assert!(kept.as_deref() == Some(phrase.as_str()), "not the vault's");
+    assert_eq!(crate::cli::mode(&d.vault_sealed()), Some(0o600));
+    let a = questions::load(&d);
+    assert_eq!(a["vault"].answer, "yes");
+    assert_eq!(a["vault.unattended"].answer, "yes");
+    assert_eq!(a["vault.phrase"].answer, "generated");
+    assert!(!ui.asked.iter().any(|q| q.contains(&phrase)));
+    assert!(!format!("{:?}", ui.rows).contains(&phrase));
+    // No other file has it: not the answers, not the tool's arguments (`creds.log`).
+    let sealed = d.vault_sealed();
+    let sealed = sealed.strip_prefix(t.path()).unwrap();
+    let files = tree(t.path());
+    assert!(files.contains_key(Path::new("creds.log")));
+    for (p, bytes) in files {
+        assert!(
+            p == sealed || !String::from_utf8_lossy(&bytes).contains(&phrase),
+            "{}",
+            p.display()
+        );
+    }
+}
+
+// Review focus 1: a machine that cannot seal (no tool), or whose seal does not give the phrase
+// back, asks for the passphrase as today, and nothing is left sealed that no vault opens with.
+#[test]
+fn without_sealing_a_fresh_install_asks_for_the_phrase_as_before() {
+    use super::questions;
+    let en = |m: M| m.get(Lang::En).to_owned();
+    let pass = || Answer::Secret(SecretValue::new(PASS.into()));
+    let ask = |home: &Path, answers: Vec<Answer>| {
+        let mut ui = FakeUi {
+            answers: answers.into(),
+            ..FakeUi::default()
+        };
+        let kept;
+        {
+            let mut r = fresh_run(home, fake_sys(&home.join("sys")), &mut ui);
+            r.ask_all(&[Step::Vault, Step::Model]);
+            kept = r.answers.pass.as_ref().map(|p| p.expose().to_owned());
+            r.all(&[]);
+        }
+        let d = dirs(home);
+        assert!(!d.vault_sealed().exists());
+        assert!(!questions::load(&d).contains_key("vault.phrase"));
+        assert_eq!(kept.as_deref(), Some(PASS));
+        ui.asked
+    };
+    let t = tempfile::tempdir().unwrap();
+    crate::cli::vault_seal::use_double(Path::new("/nonexistent/systemd-creds"));
+    assert_eq!(
+        ask(t.path(), vec![pass(), Answer::Choice(3)]),
+        [en(M::VaultNewTitle), en(M::ModelTitle)]
+    );
+    // A tool that is there but does not encrypt, and one that opens to something else: the
+    // passphrase is the person's, and whether it opens by itself is asked as for any vault.
+    for (enc, dec) in [("exit 1", "cat \"$2\""), ("cat > \"$3\"", "echo other")] {
+        let t = tempfile::tempdir().unwrap();
+        creds_double_with(t.path(), enc, dec);
+        assert_eq!(
+            ask(t.path(), vec![pass(), Answer::Choice(1), Answer::Choice(3)]),
+            [
+                en(M::VaultNewTitle),
+                en(M::UnattendedTitle),
+                en(M::ModelTitle)
+            ],
+            "{enc} / {dec}"
+        );
+    }
+}
+
+// B1: the vault could not be made with the generated phrase: the seal opens nothing, so it goes,
+// and nothing says the phrase was generated (the next run asks as today). Once a vault file was
+// made with it, the seal is its only copy and stays.
+#[test]
+fn a_generated_phrase_whose_vault_was_not_made_is_not_kept() {
+    use super::questions;
+    for made in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        creds_double(t.path());
+        let d = dirs(t.path());
+        let mut ui = FakeUi::default();
+        {
+            let mut r = fresh_run(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+            r.ask_all(&[Step::Vault]);
+            assert!(d.vault_sealed().exists());
+            if made {
+                write(&d.data.join("vault.bin"), b"made with it");
+            }
+            // Nothing can start a vault here.
+            r.all(&[Step::Vault]);
+            assert!(r.failed);
+        }
+        let a = questions::load(&d);
+        assert_eq!(d.vault_sealed().exists(), made);
+        assert_eq!(a.contains_key("vault.phrase"), made, "{a:?}");
+        assert!(!a.contains_key("vault") && !a.contains_key("vault.unattended"));
+    }
+}
+
+// A new install notes what it decided for the person: the catalog for later (every package server
+// seen, so `clio update` does not bring the checklist back), the vault, the first day pending; no
+// away or connectors question. The chat's one-time lines about going on alone and reading
+// connected apps are not said above the first conversation, which says them itself. An ordinary
+// install notes and marks none of it.
+#[test]
+fn a_fresh_install_notes_only_what_it_decided() {
+    use super::questions;
+    let run = |new: bool| {
+        let t = tempfile::tempdir().unwrap();
+        creds_double(t.path());
+        let mut ui = FakeUi {
+            answers: [Answer::Choice(3)].into(),
+            ..FakeUi::default()
+        };
+        {
+            let mut r = fresh_run(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+            r.opts.new_install = new;
+            r.ask_all(&[Step::Folders, Step::Vault, Step::Model]);
+            r.all(&[Step::Folders]);
+            assert!(!r.failed);
+        }
+        t
+    };
+    let t = run(true);
+    let d = dirs(t.path());
+    let a = questions::load(&d);
+    assert_eq!(
+        a.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "first_day",
+            "mcp",
+            "model",
+            "vault",
+            "vault.phrase",
+            "vault.unattended"
+        ]
+    );
+    assert_eq!(a["first_day"].answer, "pending");
+    assert_eq!(a["mcp"].answer, "later");
+    let packages: Vec<String> = clio_toolhost::catalog::catalog()
+        .servers
+        .into_iter()
+        .filter(|e| e.remote.is_none())
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(a["mcp"].seen, packages);
+    assert!(
+        questions::pending(&d).is_empty(),
+        "{:?}",
+        questions::pending(&d)
+    );
+    let told = d.data.join("away/told");
+    assert_eq!(crate::cli::mode(&told), Some(0o600));
+    assert_eq!(crate::cli::away::take_told(&d), None);
+    let migrated = crate::cli::round::root(&d).join(crate::cli::round::MIGRATED);
+    assert_eq!(std::fs::read_to_string(migrated).unwrap(), "none");
+    // An ordinary install (`--fresh` too: install.sh says it on every run).
+    let t = run(false);
+    let d = dirs(t.path());
+    let a = questions::load(&d);
+    assert!(
+        !a.contains_key("first_day") && !a.contains_key("vault.phrase") && !a.contains_key("mcp"),
+        "{a:?}"
+    );
+    assert!(!d.data.join("away/told").exists() && !d.vault_sealed().exists());
+}
+
+// A new install's plan has no catalog step (no server is installed: the first conversation offers
+// them) and keeps the bridge; every other plan is as it was.
+#[test]
+fn a_fresh_install_installs_no_mcp_server_and_keeps_the_bridge() {
+    let new = Action::Install.plan(true);
+    assert!(!new.contains(&Step::Mcp) && new.contains(&Step::Bridge));
+    let mut all = Action::Install.steps();
+    all.retain(|s| *s != Step::Mcp);
+    assert_eq!(new, all);
+    for a in [Action::Install, Action::Update, Action::Repair] {
+        assert_eq!(a.plan(false), a.steps());
+    }
+}
+
+// Review focus 5: `--fresh` over an existing install (a config, or a data folder) is not a new
+// install: nothing is generated or noted for it, and what was answered stays as it was.
+#[test]
+fn fresh_over_an_existing_install_overwrites_no_answer() {
+    use super::questions::{self, Record};
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let sys = fake_sys(&t.path().join("sys"));
+    let d = dirs(t.path());
+    let fresh = Opts {
+        fresh: true,
+        ..Opts::default()
+    };
+    assert!(screen::new_install(&d, &sys, &fresh));
+    assert!(!screen::new_install(&d, &sys, &Opts::default()));
+    let t2 = tempfile::tempdir().unwrap();
+    write(&dirs(t2.path()).config_file(), b"{}");
+    assert!(!screen::new_install(&dirs(t2.path()), &sys, &fresh));
+    std::fs::create_dir_all(&d.data).unwrap();
+    questions::note(
+        &d,
+        vec![(UNATTENDED, Record::new("no")), ("mcp", Record::new("no"))],
+    );
+    assert!(!screen::new_install(&d, &sys, &fresh));
+    let before = std::fs::read(d.data.join("answers.json")).unwrap();
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), sys.clone(), &mut ui);
+        r.opts.fresh = true;
+        r.opts.new_install = screen::new_install(&d, &sys, &r.opts);
+        r.ask_all(&[Step::Folders, Step::Vault, Step::Model]);
+        r.all(&[Step::Folders]);
+    }
+    assert_eq!(std::fs::read(d.data.join("answers.json")).unwrap(), before);
+    assert!(!d.vault_sealed().exists() && !d.data.join("away/told").exists());
+}
+
+// A new install that ends well opens the chat with no last screen, unless that screen has
+// something to say: the one thing left, or that a new terminal finds clio.
+#[test]
+fn a_new_install_opens_the_chat_unless_the_last_screen_has_something_to_say() {
+    let end = |failed, blocked, left, new_path| screen::End {
+        failed,
+        blocked,
+        left,
+        new_path,
+    };
+    assert!(!screen::done_shown(true, &end(false, None, None, false)));
+    for e in [
+        end(false, None, Some(M::LeftModel), false),
+        end(false, None, None, true),
+        end(true, None, None, false),
+        end(false, Some(M::LeftJailBwrap), None, false),
+    ] {
+        assert!(screen::done_shown(true, &e));
+    }
+    assert!(screen::done_shown(false, &end(false, None, None, false)));
 }
 
 // A server seen once stays seen: installed (so no longer offered) and answered again, it is still
