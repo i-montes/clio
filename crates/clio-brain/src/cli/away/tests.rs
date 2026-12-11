@@ -223,6 +223,10 @@ fn drive_with(
     data: Option<&str>,
     tweak: impl FnOnce(&mut Ctx<'_>),
 ) -> Outcome {
+    // A resume goes on only for a turn a restart cut.
+    if data.is_none() && turn_mark::read(&d.runs.join(run)).is_none() {
+        mark(d, run, OTHER_BOOT, 0, 0);
+    }
     let f = fake.clone();
     let open = move || Ok(f.clone() as Arc<dyn Session>);
     let mut c = ctx(&open);
@@ -489,7 +493,7 @@ fn away_asked_for_before_its_first_turn_runs_none() {
         let t = tempfile::tempdir().unwrap();
         let d = world(t.path());
         // The turn a reboot cut, that this run was to resume: left for the chat's open.
-        turn_mark::write(&d.runs.join("r1"), "clio").unwrap();
+        mark(&d, "r1", OTHER_BOOT, 0, 0);
         let fake = Arc::new(Fake::new(endless()));
         let (f, at) = (fake.clone(), d.runs.join("r1").join(file));
         let open = move || {
@@ -590,6 +594,7 @@ fn a_signal_cuts_the_run_and_keeps_the_mark() {
     assert!(turn_mark::read(&dir).is_some());
     assert!(!root(&d).join(RUNNING).exists());
     // Leaving already when the turns would begin: none begins.
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
     let fake = Arc::new(Fake::new(endless()));
     let o = drive(&d, &fake, |c| c.leaving = &LEAVING);
     assert!(
@@ -903,6 +908,15 @@ fn sent(tool: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// One look of `run-due` at the cut turns, with `ready` as given.
+fn look_with(d: &Dirs, tool: &Path, ready: &dyn Fn(&str) -> Result<(), String>) -> Vec<String> {
+    resume_with(d, Some(tool), Path::new("/bin/clio"), ready)
+}
+
+fn look(d: &Dirs, tool: &Path) -> Vec<String> {
+    look_with(d, tool, &|_| Ok(()))
+}
+
 const OTHER_BOOT: &str = "not-this-boot";
 
 // S-81: a turn a restart cut is resumed under bypass: one `away run <run> resume` per look, and
@@ -918,15 +932,103 @@ fn a_cut_turn_is_resumed_once_per_look_under_bypass() {
     let lock = try_lock(&d.runs.join("r1").join("session.lock"))
         .unwrap()
         .unwrap();
-    assert!(resume_due(&d, Some(&tool), Path::new("/bin/clio")).is_empty());
+    assert!(look(&d, &tool).is_empty());
     assert!(sent(&tool).is_empty());
     assert_eq!(turn_mark::read(&d.runs.join("r1")).unwrap().resumes, 0);
     drop(lock);
-    resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+    look(&d, &tool);
     let l = sent(&tool);
     assert_eq!(l.len(), 1, "{l:?}");
     assert!(l[0].ends_with("-- /bin/clio away run r1 resume"), "{l:?}");
     assert_eq!(turn_mark::read(&d.runs.join("r1")).unwrap().resumes, 1);
+    // A second look: one more start and one more count, nothing else.
+    look(&d, &tool);
+    assert_eq!(sent(&tool).len(), 2);
+    assert_eq!(turn_mark::read(&d.runs.join("r1")).unwrap().resumes, 2);
+}
+
+// A try that cannot start is no try: with the vault sealed, away off or another away run working,
+// the look leaves the mark as it is, uncounted and untold, however often it looks.
+#[test]
+fn a_try_that_cannot_start_is_not_counted() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    bypass(&d);
+    for _ in 0..3 {
+        look_with(&d, &tool, &|_| Err("the vault is sealed".into()));
+    }
+    let m = turn_mark::read(&d.runs.join("r1")).unwrap();
+    assert_eq!((m.resumes, m.left), (0, false));
+    assert!(sent(&tool).is_empty());
+    assert!(notices(&d).is_empty());
+    // Another away run working now.
+    let me = std::process::id();
+    let running = Running {
+        run: "r2".into(),
+        why: "news".into(),
+        pid: me,
+        pid_start: turn_mark::pid_start(me).unwrap(),
+        started_ms: 1,
+    };
+    std::fs::create_dir_all(root(&d)).unwrap();
+    std::fs::write(
+        root(&d).join(RUNNING),
+        serde_json::to_vec(&running).unwrap(),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        look(&d, &tool);
+    }
+    assert_eq!(turn_mark::read(&d.runs.join("r1")).unwrap().resumes, 0);
+    assert!(sent(&tool).is_empty());
+    assert!(notices(&d).is_empty());
+    // Free again: the first real try.
+    std::fs::remove_file(root(&d).join(RUNNING)).unwrap();
+    look(&d, &tool);
+    assert_eq!(turn_mark::read(&d.runs.join("r1")).unwrap().resumes, 1);
+}
+
+// S-81: the resume run that finds the conversation open and the mark no longer a cut turn's (a
+// run that came first finished it, a chat went on in the gap, the person closed the window) runs
+// no turn and tells nothing.
+#[test]
+fn a_resume_that_finds_the_mark_handled_runs_no_turn() {
+    let boot = clio_toolhost::grant::boot_id().unwrap_or_else(|| OTHER_BOOT.into());
+    for (name, set) in [
+        ("none", None),
+        ("a live chat's", Some((boot.clone(), 0, false))),
+        ("left", Some((OTHER_BOOT.to_owned(), 0, true))),
+        ("a dead window's", Some((boot, u32::MAX - 1, false))),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let d = world(t.path());
+        let dir = d.runs.join("r1");
+        if let Some((b, pid, left)) = set {
+            mark(&d, "r1", &b, pid, 0);
+            if left {
+                turn_mark::set_left(&dir).unwrap();
+            }
+        }
+        let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("x"))));
+        let f = fake.clone();
+        let open = move || Ok(f.clone() as Arc<dyn Session>);
+        let o = run_with(&d, "r1", &AwayWhy::Resume, None, "ASK", &ctx(&open)).unwrap();
+        assert_eq!(o, Outcome::Busy, "{name}");
+        assert_eq!(fake.turns(), 0, "{name}");
+        assert!(
+            !fake.said().iter().any(|s| s.starts_with("go_on")),
+            "{name}"
+        );
+        assert!(notices(&d).is_empty() && log(&d).is_empty(), "{name}");
+        assert_eq!(turn_mark::read(&dir).is_some(), set_some(name), "{name}");
+        assert!(!root(&d).join(RUNNING).exists(), "{name}");
+    }
+}
+
+fn set_some(name: &str) -> bool {
+    name != "none"
 }
 
 // S-55: without bypass nobody decides for the person: the chat resumes it when it opens.
@@ -936,7 +1038,7 @@ fn without_bypass_a_cut_turn_waits_for_the_chat() {
     let d = world(t.path());
     let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
     mark(&d, "r1", OTHER_BOOT, 0, 0);
-    resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+    look(&d, &tool);
     assert!(sent(&tool).is_empty());
     let m = turn_mark::read(&d.runs.join("r1")).unwrap();
     assert_eq!((m.resumes, m.left), (0, false));
@@ -951,7 +1053,7 @@ fn a_turn_cut_three_times_is_left_and_told_once() {
     bypass(&d);
     // Each look is a later boot's: the resumed run left the count as it was.
     for _ in 0..5 {
-        resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+        look(&d, &tool);
         if turn_mark::read(&d.runs.join("r1")).is_some() {
             let n = turn_mark::read(&d.runs.join("r1")).unwrap().resumes;
             mark(&d, "r1", OTHER_BOOT, 0, n);
@@ -974,7 +1076,7 @@ fn a_mark_of_a_living_chat_is_left_alone() {
     bypass(&d);
     let boot = clio_toolhost::grant::boot_id().unwrap_or_else(|| OTHER_BOOT.into());
     mark(&d, "r1", &boot, 0, 0);
-    resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+    look(&d, &tool);
     assert!(sent(&tool).is_empty());
     let m = turn_mark::read(&d.runs.join("r1")).unwrap();
     assert_eq!((m.resumes, m.left), (0, false));
@@ -990,7 +1092,7 @@ fn a_closed_window_is_never_resumed_by_itself() {
     bypass(&d);
     let boot = clio_toolhost::grant::boot_id().unwrap_or_else(|| OTHER_BOOT.into());
     mark(&d, "r1", &boot, u32::MAX - 1, 0);
-    resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+    look(&d, &tool);
     assert!(sent(&tool).is_empty());
     let m = turn_mark::read(&d.runs.join("r1")).unwrap();
     assert!(m.left);
@@ -1004,7 +1106,7 @@ fn a_closed_window_is_never_resumed_by_itself() {
         serde_json::to_vec(&later).unwrap(),
     )
     .unwrap();
-    resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+    look(&d, &tool);
     assert!(sent(&tool).is_empty());
     assert!(turn_mark::read(&d.runs.join("r1")).unwrap().left);
 }
@@ -1018,7 +1120,7 @@ fn a_conversation_in_the_trash_is_not_resumed() {
     mark(&d, "r1", OTHER_BOOT, 0, 0);
     // The trash takes the whole folder, mark included.
     std::fs::remove_dir_all(d.runs.join("r1")).unwrap();
-    assert!(resume_due(&d, Some(&tool), Path::new("/bin/clio")).is_empty());
+    assert!(look(&d, &tool).is_empty());
     assert!(sent(&tool).is_empty());
     assert!(notices(&d).is_empty());
 }

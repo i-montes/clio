@@ -268,7 +268,19 @@ fn away_goes_on_in_the_same_conversation() {
     };
     let (msgs, file) = (before[0]["messages"].as_u64().unwrap(), lines(&before[0]));
 
+    // A resume goes on only for a turn a restart cut: the mark another boot left.
+    let cut = || {
+        std::fs::write(
+            data.join("runs").join(&id).join("turn.json"),
+            json!({"started_ms": 1, "boot": "another-boot", "pid": 1, "pid_start": 0,
+                "by": "clio", "resumes": 0})
+            .to_string(),
+        )
+        .unwrap();
+    };
+
     // Bypass off: its own turn, told nothing of bypass; the write over old.sql waits, unstamped.
+    cut();
     let out = clio(&["away", "run", &id, "resume"]);
     assert!(out.contains("away: done, 1 decisions"), "{out}");
 
@@ -277,6 +289,7 @@ fn away_goes_on_in_the_same_conversation() {
     cfg["away"] = json!({"keeps": ["send", "spend", "delete"]});
     std::fs::write(&cfg_path, cfg.to_string()).unwrap();
     clio_toolhost::grant::bypass_on(&host).unwrap();
+    cut();
     let out = clio(&["away", "run", &id, "resume"]);
     assert!(
         out.contains("away: done, 2 decisions wait for you"),

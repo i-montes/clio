@@ -433,6 +433,15 @@ fn run_with(
             return Ok(not_run(d, run, why, &format!("it did not open: {e}")));
         }
     };
+    // A resume goes on only with the mark of a turn a restart cut, still there: another resume or
+    // a chat that went on in the gap since `run-due` counted it has handled it (no turn, no notice).
+    if data.is_none()
+        && turn_mark::read(&dir).map(|m| turn_mark::cut(&m)) != Some(turn_mark::Cut::Restart)
+    {
+        s.shutdown();
+        clean();
+        return Ok(Outcome::Busy);
+    }
     // The turns of this run are Clio's own (its tool host is `--away` already).
     s.own_turn(true);
     let starts = match data {
@@ -720,6 +729,18 @@ pub const MAX_RESUMES: u8 = 2;
 /// it opens. The session lock is held while the mark is read and counted: a chat or another
 /// `run-due` that holds it, or has just counted, makes this look do nothing.
 pub fn resume_due(d: &Dirs, systemd_run: Option<&Path>, exe: &Path) -> Vec<String> {
+    resume_with(d, systemd_run, exe, &|run| ready(d, run))
+}
+
+/// `resume_due`, with what says whether a run may go on by itself now (the tests give their own).
+/// A try that cannot start (the vault sealed, away off, another run working) is no try: the mark
+/// stays as it is, uncounted and untold, for the next look or the chat.
+fn resume_with(
+    d: &Dirs,
+    systemd_run: Option<&Path>,
+    exe: &Path,
+    ready: &dyn Fn(&str) -> Result<(), String>,
+) -> Vec<String> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(&d.runs) else {
         return out;
@@ -759,6 +780,9 @@ pub fn resume_due(d: &Dirs, systemd_run: Option<&Path>, exe: &Path) -> Vec<Strin
                 let Some(systemd_run) = systemd_run else {
                     continue;
                 };
+                if ready(&run).is_err() || working(&root(d)).is_some() {
+                    continue;
+                }
                 if let Err(e) = turn_mark::bump(&dir) {
                     out.push(format!("away: «{}» was not resumed: {e}", title(d, &run)));
                     continue;
