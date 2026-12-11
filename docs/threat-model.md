@@ -394,7 +394,7 @@ An agent service (S-69's registry, with an instruction in place of a command) is
 
 ### Away: Clio goes on with nobody there (S-81, S-54)
 
-An away run is the agent taking a turn in the person's own conversation with nobody at the chat: today, the turn a restart cut, resumed by `clio services run-due` under the person's bypass (and by the chat when the person opens it). It is on by default, and runs only while the judge is on (`clio away off` turns it off; `clio doctor` warns when it is off or cannot run). Unlike a round it does not only read: it is the person's conversation, with the person's tools, and what would hurt most is a fooled model that, once the person has left, sends the person's files out or spends their money, or repeats a destructive step.
+An away run is the agent taking a turn in the person's own conversation with nobody at the chat: the turn a restart cut, resumed by `clio services run-due` under the person's bypass (and by the chat when the person opens it), and a wake Clio set for herself that is due, started by `clio services run-due` (one run at a time) and claimed once by the run. It is on by default, and runs only while the judge is on (`clio away off` turns it off; `clio doctor` warns when it is off or cannot run). Unlike a round it does not only read: it is the person's conversation, with the person's tools, and what would hurt most is a fooled model that, once the person has left, sends the person's files out or spends their money, or repeats a destructive step.
 
 What stands in its way:
 

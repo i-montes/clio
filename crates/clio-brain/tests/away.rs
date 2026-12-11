@@ -431,3 +431,204 @@ fn away_goes_on_in_the_same_conversation() {
         "{m}"
     );
 }
+
+/// A `clio` in the temporary HOME of `r`, with a notify double.
+fn clio_in(r: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(CLIO);
+    c.args(args)
+        .env_clear()
+        .env("HOME", r.join("home"))
+        .env("XDG_RUNTIME_DIR", r.join("run"))
+        .env("CLIO_SKIP_PI_INSTALL", "1")
+        .env("OPENCODE_API_KEY", decoy())
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("LANG", "C.UTF-8")
+        .env("CLIO_JAIL", "off")
+        .env("CLIO_NOTIFY_SEND", r.join("notify-send"))
+        .current_dir(r.join("proj"))
+        .stdin(Stdio::null());
+    c
+}
+
+// S-82: a due wake runs once, in its own conversation, with nobody there. Two runs for it at once
+// and a third after: one takes the claim and gives the conversation ONE new turn (Clio's fixed
+// request, the wake as data after it); the others find the claim and do nothing; the wake is
+// fired. A wake's turn that a signal cuts leaves its mark in the wake's chain, so a restart
+// resumes it there (the note of a wake that was run twice would be a second order).
+#[test]
+fn a_wake_runs_once_in_its_own_conversation() {
+    if need("a_wake_runs_once", true).is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    for d in ["home", "run", "proj"] {
+        std::fs::create_dir(r.join(d)).unwrap();
+    }
+    std::fs::set_permissions(
+        r.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let home = r.join("home");
+    let model = json!([
+        {"text": "primera respuesta"},
+        {"text": "Revisé el build.\nTodo bien."},
+        {"hang": true}
+    ]);
+    let provider = FakeProvider::start_with(r, &model.to_string(), Some(&decoy()), &["--log-body"]);
+    script(&r.join("notify-send"), "#!/bin/sh\nexit 0\n");
+    let clio = |args: &[&str]| {
+        let o = clio_in(r, args).output().unwrap();
+        assert!(o.status.success(), "clio {args:?}: {}", printed(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    clio(&["init"]);
+    let cfg_path = home.join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["model"]["provider"] = json!("opencode-go");
+    cfg["model"]["model"] = json!("fm");
+    cfg["model"]["base_url"] = json!(provider.base_url);
+    cfg["mode"] = json!("host");
+    cfg["jev"] =
+        json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": judge()});
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let pi = home.join(".local/share/clio/pi");
+    std::fs::create_dir_all(&pi).unwrap();
+    let version = clio_brain::pi::install::pinned_version().unwrap();
+    std::os::unix::fs::symlink(repo().join("adapters/pi"), pi.join(version)).unwrap();
+    let _vault = vault(&home, &r.join("run"));
+    let data = home.join(".local/share/clio");
+
+    clio(&["run", "--harness", "pi", "--host", "empieza la tarea"]);
+    let sessions = || -> Vec<Value> {
+        let v: Value = serde_json::from_str(&clio(&["pi", "sessions", "--json"])).unwrap();
+        v["sessions"].as_array().unwrap().clone()
+    };
+    let before = sessions();
+    assert_eq!(before.len(), 1, "{before:#?}");
+    let id = before[0]["id"].as_str().unwrap().to_owned();
+    let msgs = before[0]["messages"].as_u64().unwrap();
+
+    // Two wakes of that conversation, due long ago (the second one is the third in a chain).
+    let store = data.join("wakes");
+    let long_ago = 1_700_000_000_000_i64;
+    for (name, note, chain) in [
+        ("check-build", "mira el build de la rama nueva", 0),
+        ("second-look", "segunda mirada al build", 2),
+    ] {
+        let w = clio_toolhost::wakes::Wake {
+            id: String::new(),
+            name: name.into(),
+            run: id.clone(),
+            session: "s".into(),
+            at_ms: long_ago,
+            until_ms: None,
+            note: note.into(),
+            created_ms: 0,
+            chain,
+            state: clio_toolhost::wakes::WakeState::Waiting,
+        };
+        clio_toolhost::wakes::set(&store, w, long_ago - 3_600_000).unwrap();
+    }
+
+    let asks = || -> Vec<Value> {
+        provider
+            .requests()
+            .into_iter()
+            .filter(|q| {
+                q["last_user"]
+                    .as_str()
+                    .is_some_and(|u| u.contains(clio_brain::pi::preprompt::WAKE_ASK))
+            })
+            .collect()
+    };
+    let spawn = || {
+        clio_in(r, &["away", "run", &id, "wake", "w1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let (a, b) = (spawn(), spawn());
+    let outs: Vec<String> = [a, b]
+        .into_iter()
+        .map(|c| printed(&c.wait_with_output().unwrap()))
+        .collect();
+    let ran = outs.iter().filter(|o| o.contains("away: done")).count();
+    let idle = outs.iter().filter(|o| o.contains("away: busy")).count();
+    assert_eq!((ran, idle), (1, 1), "{outs:?}");
+    // A third, after: the wake is fired, nobody runs it again.
+    let third = clio(&["away", "run", &id, "wake", "w1"]);
+    assert!(third.contains("away: busy"), "{third}");
+    assert_eq!(asks().len(), 1, "one turn, one request");
+    let after = sessions();
+    assert_eq!(after.len(), 1, "no new session: {after:#?}");
+    assert_eq!(
+        after[0]["messages"].as_u64().unwrap(),
+        msgs + 2,
+        "{after:#?}"
+    );
+    let w1 = clio_toolhost::wakes::get(&store, "w1").unwrap();
+    assert!(
+        matches!(w1.state, clio_toolhost::wakes::WakeState::Fired { .. }),
+        "{w1:?}"
+    );
+    // The request is Clio's fixed words, and the wake, as data, comes with it.
+    let last = asks()[0]["last_user"].as_str().unwrap().to_owned();
+    let ask = format!("Clio's request: {}", clio_brain::pi::preprompt::WAKE_ASK);
+    assert!(last.contains(&ask), "{last}");
+    assert_eq!(
+        last.matches("mira el build de la rama nueva").count(),
+        1,
+        "{last}"
+    );
+    assert!(
+        last.contains("wake «check-build»") && last.contains("late by"),
+        "{last}"
+    );
+    assert!(!clio_brain::pi::preprompt::WAKE_ASK.contains("mira el build"));
+    let listed = clio(&["away"]);
+    assert!(
+        listed.contains(&format!("wake w1 · run {id} · done")),
+        "{listed}"
+    );
+
+    // The second wake's turn is cut by a signal: its mark says where in the chain it was.
+    let mut run = clio_in(r, &["away", "run", &id, "wake", "w2"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut tries = 0;
+    while asks().len() < 2 {
+        tries += 1;
+        assert!(tries < 600, "the second wake's turn never started");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let mark = data.join("runs").join(&id).join("turn.json");
+    let m: Value = serde_json::from_str(&std::fs::read_to_string(&mark).unwrap()).unwrap();
+    assert_eq!(m["chain"], json!(2), "{m}");
+    let term = Command::new("kill")
+        .args(["-TERM", &run.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(term.success());
+    let mut tries = 0;
+    while run.try_wait().unwrap().is_none() {
+        tries += 1;
+        if tries > 300 {
+            let _ = run.kill();
+            panic!("the wake's run did not end after its signal");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let m: Value = serde_json::from_str(&std::fs::read_to_string(&mark).unwrap()).unwrap();
+    assert_eq!(m["chain"], json!(2), "the cut turn keeps its chain: {m}");
+    let w2 = clio_toolhost::wakes::get(&store, "w2").unwrap();
+    assert!(
+        matches!(w2.state, clio_toolhost::wakes::WakeState::Fired { .. }),
+        "it ran, though it was cut: {w2:?}"
+    );
+}

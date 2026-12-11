@@ -13,6 +13,10 @@
 //! - **The person always gets in**: `<run>/person.wants` (the chat) or `<run>/away.stop`
 //!   (`clio away stop`) ends it at the end of its turn, or cancels the turn after `GRACE`. Nothing
 //!   is killed.
+//! - **Wakes** (S-82): `clio away run <run> wake <id>` runs a due wake Clio set herself. The run takes
+//!   the wake's claim (only the claimant settles or gives it back), `wake_gate` says whether to
+//!   drop it (gone, past its time, marked), wait (it cannot run now) or run it, and its note
+//!   goes as outside text, judged strictly, after Clio's own fixed words (`WAKE_ASK`).
 //! - **Trace**: `<data>/away/log.json` (the last `KEPT` runs) and a notice in
 //!   `<data>/away/notices.json`, shown once when a chat opens.
 
@@ -26,8 +30,9 @@ use std::time::{Duration, Instant};
 
 use clio_brain::control::Stop;
 use clio_brain::pi::launch::valid_id;
-use clio_brain::pi::preprompt::RESUME_ASK;
+use clio_brain::pi::preprompt::{RESUME_ASK, WAKE_ASK};
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
+use clio_toolhost::wakes::{self, Wake, WakeState};
 use serde::{Deserialize, Serialize};
 
 use super::chat::local::{LocalSource, OPEN_ELSEWHERE, STOPPED};
@@ -110,6 +115,8 @@ pub enum Outcome {
     Busy,
     /// The person wanted the conversation.
     Yielded,
+    /// The outside text it carried (a wake's note) was not judged clean, and why: it never runs.
+    Withheld(String),
 }
 
 impl Outcome {
@@ -121,6 +128,7 @@ impl Outcome {
             Self::NotRun(why) => format!("not run: {why}"),
             Self::Busy => "busy".into(),
             Self::Yielded => "stopped for you".into(),
+            Self::Withheld(why) => format!("withheld: {why}"),
         }
     }
 }
@@ -172,6 +180,9 @@ struct Ctx<'a> {
     /// Set when the process leaves by a signal (`turn_mark::LEAVING_BY_SIGNAL`): the turn is cut
     /// and its mark stays, to be resumed.
     leaving: &'a AtomicBool,
+    /// A wake's turn: the wakes in a row that led to it. `None`: not a wake's (a resume takes
+    /// its cut turn's from the mark).
+    chain: Option<u8>,
 }
 
 fn root(d: &Dirs) -> PathBuf {
@@ -394,6 +405,7 @@ pub fn run(
     why: &AwayWhy,
     data: Option<&str>,
     ask: &'static str,
+    chain: Option<u8>,
 ) -> Res<Outcome> {
     // A shutdown signals the whole group: the turn Pi was cut in must keep its mark (S-81).
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
@@ -430,6 +442,7 @@ pub fn run(
             grace: GRACE,
             notify: notifier(),
             leaving: &turn_mark::LEAVING_BY_SIGNAL,
+            chain,
         },
     )
 }
@@ -499,8 +512,24 @@ fn run_with(
         clean();
         return Ok(Outcome::Busy);
     }
-    // The turns of this run are Clio's own (its tool host is `--away` already).
-    s.own_turn(true);
+    // The turns of this run are Clio's own (its tool host is `--away` already): a wake's, at its
+    // place in the chain of wakes; a resumed one, at the place the cut turn's mark kept. If the
+    // tool host does not take that, nothing would wait for the person in the turn: none runs.
+    let chain = c.chain.or_else(|| {
+        data.is_none()
+            .then(|| turn_mark::read(&dir).and_then(|m| m.chain))
+            .flatten()
+    });
+    if !onward::own_turn(&*s, chain) {
+        s.shutdown();
+        clean();
+        return Ok(not_run(
+            d,
+            run,
+            why,
+            "the tool host did not take the turn as Clio's own, so nothing would wait for you in it",
+        ));
+    }
     let starts = match data {
         Some(data) => s
             .judged(data)
@@ -514,7 +543,13 @@ fn run_with(
     if let Err(reason) = starts {
         s.shutdown();
         clean();
-        return Ok(not_run(d, run, why, &reason));
+        let o = not_run(d, run, why, &reason);
+        // What it carried was not let through: it will not be, however often it is tried.
+        return Ok(if data.is_some() {
+            Outcome::Withheld(reason)
+        } else {
+            o
+        });
     }
     let _ = with_json::<BTreeMap<String, String>, _>(&root, BLOCKED, |b| b.remove(run));
     let (outcome, turns, last) = go(d, run, &*s, c, began);
@@ -756,7 +791,7 @@ fn read_log(d: &Dirs) -> Vec<AwayRun> {
 }
 
 /// What a person's chat tells once, the first time it opens after away became always on.
-pub const TOLD_LINE: &str = "Clio now goes on by herself in your conversation when you are not at the chat: with bypass and the judge on, she resumes a turn a restart cut. What sends something out or spends money always waits for you. clio away off turns it off.";
+pub const TOLD_LINE: &str = "Clio now goes on by herself in your conversation when you are not at the chat: with bypass and the judge on, she resumes a turn a restart cut and runs the wakes she set for herself. What sends something out or spends money always waits for you. clio away off turns it off.";
 /// In `<data>/away/`: `TOLD_LINE` was shown.
 const TOLD: &str = "told";
 
@@ -800,6 +835,250 @@ pub fn start(d: &Dirs, systemd_run: &Path, exe: &Path, run: &str, why: &AwayWhy)
     )
 }
 
+/// What a look at a due wake decides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gate {
+    Run,
+    Wait(String),
+    Drop(String),
+}
+
+pub const GONE: &str = "its conversation is gone";
+pub const PAST: &str = "past its time";
+pub const MARKED: &str = "its conversation is marked";
+pub const WITHHELD: &str = "its note was not judged clean";
+
+/// What to do with a wake that is due in `w.run`, decided in one place (the run, the `run-due` look
+/// and, in a chat, the chat's own look): drop it for good (its conversation is gone, its time
+/// passed, the judge marked the conversation), wait (it cannot run now: the vault, away off), or
+/// run it. `ready` says whether Clio may go on by herself in a conversation now.
+pub fn wake_gate(
+    d: &Dirs,
+    w: &Wake,
+    now_ms: i64,
+    ready: &dyn Fn(&str) -> Result<(), String>,
+) -> Gate {
+    if !valid_id(&w.run) || !d.runs.join(&w.run).is_dir() {
+        return Gate::Drop(GONE.into());
+    }
+    if w.until_ms.is_some_and(|u| u < now_ms) {
+        return Gate::Drop(PAST.into());
+    }
+    // Marked, the conversation waits for the person, not for a minute: its wake is dropped.
+    let m = super::pending::marks_of(d, &w.run);
+    if m.late || m.suspect || m.silent {
+        return Gate::Drop(MARKED.into());
+    }
+    match ready(&w.run) {
+        Ok(()) => Gate::Run,
+        Err(why) => Gate::Wait(why),
+    }
+}
+
+/// `YYYY-MM-DD HH:MM` of `ms` in a local time `offset_s` seconds from UTC.
+fn stamp(ms: i64, offset_s: i32) -> String {
+    let t = ms.div_euclid(1000) + i64::from(offset_s);
+    let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    // Civil date of a day count (Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        secs / 3600,
+        secs / 60 % 60
+    )
+}
+
+/// What a wake carries to its turn, as data (its note is outside text: judged before it goes):
+/// its name, when it was set and due, how late it runs past two minutes, and the note. Times in
+/// the offset of `now` (shortcut: a summer-time change between them shifts one by an hour).
+pub fn wake_text(w: &Wake, now_ms: i64, offset_s: i32) -> String {
+    let late = now_ms - w.at_ms;
+    let late = if late > 120_000 {
+        format!(" · late by {} min", late / 60_000)
+    } else {
+        String::new()
+    };
+    format!(
+        "wake «{}» · set {} · due {}{late}\nnote:\n{}",
+        w.name,
+        stamp(w.created_ms, offset_s),
+        stamp(w.at_ms, offset_s),
+        w.note
+    )
+}
+
+/// What the person is told of a wake that was dropped (its name is a-z, 0-9 and «-»: no outside text).
+fn dropped_notice(w: &Wake, why: &str) -> String {
+    match why {
+        PAST => format!(
+            "wake «{}» was dropped: it was due at {} and its time passed",
+            w.name,
+            round::hhmm(w.at_ms)
+        ),
+        GONE => format!("wake «{}» was dropped: {why}", w.name),
+        _ => format!(
+            "wake «{}» was dropped: {why} · clio wakes show {}",
+            w.name, w.id
+        ),
+    }
+}
+
+/// Drops wake `w` and tells the person, if this process may settle it (nobody else holds its claim).
+fn drop_wake(d: &Dirs, w: &Wake, why: &str) {
+    let to = WakeState::Dropped { why: why.into() };
+    if wakes::settle(&wakes_dir(d), &w.id, to).is_ok() {
+        push(d, &dropped_notice(w, why));
+    }
+}
+
+/// One run of wake `id` of conversation `run_id`: the claim, the gate, `go` (the run itself, given
+/// the wake's data, Clio's request and the wake's chain) and what came of it. Only the claimant
+/// settles or gives back; of two runs that find the wake due only one gets the claim.
+fn wake_with(
+    d: &Dirs,
+    run_id: &str,
+    id: &str,
+    now_ms: i64,
+    ready: &dyn Fn(&str) -> Result<(), String>,
+    go: &dyn Fn(&str, &'static str, u8) -> Res<Outcome>,
+) -> Res<Outcome> {
+    let root = wakes_dir(d);
+    let w = wakes::get(&root, id)
+        .filter(|w| w.run == run_id)
+        .ok_or_else(|| format!("clio away run: no wake «{id}» in this conversation"))?;
+    if !wakes::claim(&root, id) {
+        return Ok(Outcome::Busy);
+    }
+    let why = AwayWhy::Wake(id.to_owned());
+    match wake_gate(d, &w, now_ms, ready) {
+        Gate::Drop(reason) => {
+            drop_wake(d, &w, &reason);
+            return Ok(Outcome::NotRun(format!("dropped: {reason}")));
+        }
+        Gate::Wait(reason) => {
+            wakes::release(&root, id);
+            return Ok(not_run(d, run_id, &why, &reason));
+        }
+        Gate::Run => {}
+    }
+    let offset = i32::try_from(clio_toolhost::services::local_offset(now_ms)).unwrap_or(0);
+    let o = match go(&wake_text(&w, now_ms, offset), WAKE_ASK, w.chain) {
+        Ok(o) => o,
+        Err(e) => {
+            wakes::release(&root, id);
+            return Err(e);
+        }
+    };
+    match &o {
+        // It did not run, for a reason that may pass: the next minute tries again.
+        Outcome::Busy | Outcome::NotRun(_) => {
+            wakes::release(&root, id);
+        }
+        Outcome::Withheld(_) => drop_wake(d, &w, WITHHELD),
+        // It ran (to its end, to a limit, or until the person came): it never runs again.
+        _ => {
+            let fired = WakeState::Fired { at_ms: now_ms };
+            if let Err(e) = wakes::settle(&root, id, fired) {
+                eprintln!("clio away: {e}");
+            }
+        }
+    }
+    Ok(o)
+}
+
+/// What `run-due` does about the wakes: the store tidied (what a run that was cut left is dropped
+/// and told), each due wake dropped when it must be, and at most one run started: none when `resumed`
+/// (a resume started in this pass) or another run works, nor for a conversation a chat holds (the
+/// chat fires its wakes). The wake is claimed by the run, not by this look.
+fn wakes_with(
+    d: &Dirs,
+    systemd_run: Option<&Path>,
+    exe: &Path,
+    now_ms: i64,
+    resumed: bool,
+    ready: &dyn Fn(&str) -> Result<(), String>,
+) -> Vec<String> {
+    let root = wakes_dir(d);
+    let mut out = Vec::new();
+    wakes::purge(&root, now_ms);
+    for w in wakes::reap_stale(&root) {
+        if let WakeState::Dropped { why } = &w.state {
+            push(d, &dropped_notice(&w, why));
+        }
+    }
+    let mut started = resumed || working(&self::root(d)).is_some();
+    for w in wakes::due(&root, now_ms) {
+        match wake_gate(d, &w, now_ms, ready) {
+            Gate::Drop(why) => drop_wake(d, &w, &why),
+            Gate::Wait(_) => {}
+            Gate::Run => {
+                let Some(systemd_run) = systemd_run else {
+                    continue;
+                };
+                if started {
+                    continue;
+                }
+                // Looked at, not held: the run takes it itself.
+                let Ok(Some(lock)) = try_lock(&d.runs.join(&w.run).join("session.lock")) else {
+                    continue;
+                };
+                drop(lock);
+                started = true;
+                out.push(
+                    match start(d, systemd_run, exe, &w.run, &AwayWhy::Wake(w.id.clone())) {
+                        Ok(()) => format!("away: started the wake «{}»", w.name),
+                        Err(e) => format!("away: the wake «{}» did not start: {e}", w.name),
+                    },
+                );
+            }
+        }
+    }
+    out
+}
+
+fn due_with(
+    d: &Dirs,
+    systemd_run: Option<&Path>,
+    exe: &Path,
+    now_ms: i64,
+    ready: &dyn Fn(&str) -> Result<(), String>,
+) -> Vec<String> {
+    let mut out = resume_with(d, systemd_run, exe, ready);
+    let resumed = out.iter().any(|l| l.starts_with(RESUMED));
+    out.extend(wakes_with(d, systemd_run, exe, now_ms, resumed, ready));
+    out
+}
+
+/// What `run-due` does about Clio going on by herself: the turns a restart cut, then the wakes
+/// that are due, never two runs in one pass.
+pub fn due(d: &Dirs, systemd_run: Option<&Path>, exe: &Path, now_ms: i64) -> Vec<String> {
+    due_with(d, systemd_run, exe, now_ms, &|run| ready(d, run))
+}
+
+/// `clio away run <run> wake <id>`.
+fn wake_run(d: &Dirs, run_id: &str, id: &str) -> Res<Outcome> {
+    let why = AwayWhy::Wake(id.to_owned());
+    wake_with(
+        d,
+        run_id,
+        id,
+        now_ms(),
+        &|r| ready(d, r),
+        &|text, ask, chain| run(d, run_id, &why, Some(text), ask, Some(chain)),
+    )
+}
+
+/// The line `run-due` prints for a turn it resumed.
+const RESUMED: &str = "away: resumed ";
+
 /// How many times a restart's cut turn is resumed before Clio leaves it to the person.
 pub const MAX_RESUMES: u8 = 2;
 
@@ -808,11 +1087,8 @@ pub const MAX_RESUMES: u8 = 2;
 /// just gone (a closed window, a crash) is left for good; without bypass the chat resumes it when
 /// it opens. The session lock is held while the mark is read and counted: a chat or another
 /// `run-due` that holds it, or has just counted, makes this look do nothing.
-pub fn resume_due(d: &Dirs, systemd_run: Option<&Path>, exe: &Path) -> Vec<String> {
-    resume_with(d, systemd_run, exe, &|run| ready(d, run))
-}
-
-/// `resume_due`, with what says whether a run may go on by itself now (the tests give their own).
+/// The look at the cut turns (`due`), with what says whether a run may go on by itself now (the
+/// tests give their own).
 /// A try that cannot start (the vault sealed, away off, another run working) is no try: the mark
 /// stays as it is, uncounted and untold, for the next look or the chat.
 fn resume_with(
@@ -870,7 +1146,7 @@ fn resume_with(
                 // The run takes the lock itself.
                 drop(lock);
                 out.push(match start(d, systemd_run, exe, &run, &AwayWhy::Resume) {
-                    Ok(()) => format!("away: resumed «{}» after the restart", title(d, &run)),
+                    Ok(()) => format!("{RESUMED}«{}» after the restart", title(d, &run)),
                     Err(e) => format!("away: «{}» was not resumed: {e}", title(d, &run)),
                 });
             }
@@ -967,14 +1243,17 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         Some("run") => {
             let id = args.get(1).ok_or("usage: clio away run <run> resume")?;
             let why = AwayWhy::parse(&args[2..])?;
-            // A wake and the round's news carry their own data and request (their own commands).
-            if why != AwayWhy::Resume {
-                return Err(format!(
-                    "clio away run: {} is started by Clio herself, with what it carries",
-                    why.label()
-                ));
-            }
-            let o = run(d, id, &why, None, RESUME_ASK)?;
+            let o = match &why {
+                AwayWhy::Resume => run(d, id, &why, None, RESUME_ASK, None)?,
+                AwayWhy::Wake(w) => wake_run(d, id, w)?,
+                // The round's news carries its own data and request (its own command).
+                AwayWhy::News => {
+                    return Err(format!(
+                        "clio away run: {} is started by Clio herself, with what it carries",
+                        why.label()
+                    ));
+                }
+            };
             println!("away: {}", o.said());
             Ok(())
         }

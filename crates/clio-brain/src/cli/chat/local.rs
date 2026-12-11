@@ -672,6 +672,7 @@ impl SessionSource for LocalSource {
             onward: Mutex::new(None),
             away: self.away.then(|| cfg.away.keeps.clone()),
             resumes: std::sync::atomic::AtomicU8::new(0),
+            chain: Mutex::new(None),
             // Host mode, or a chat (copy mode): what waits for the person (a secret request).
             host: (host || self.presentation).then(|| HostSide {
                 dirs: self.dirs.clone(),
@@ -870,6 +871,9 @@ struct ChatSession {
     away: Option<Vec<String>>,
     /// The resumes of a restart's cut turn that Clio's own turns since carry (`turn_mark::write`).
     resumes: std::sync::atomic::AtomicU8,
+    /// A wake's turns: the wakes in a row that led to them (`own_turn_chain`), kept in each turn's
+    /// mark so a restart resumes the turn at its place in the chain.
+    chain: Mutex<Option<u8>>,
 }
 
 /// Where a conversation keeps the cap that stopped its last turn until the next one starts.
@@ -2313,6 +2317,11 @@ impl Session for ChatSession {
             if text.is_empty() { "clio" } else { "person" },
             &self.resumes,
         );
+        if text.is_empty()
+            && let Some(c) = *locked(&self.chain)
+        {
+            let _ = turn_mark::set_chain(&self.run_dir, c);
+        }
         let _mark = turn_mark::Marked(&self.run_dir);
         // The model's `subagent` calls run on threads of this scope: every child has stopped,
         // and its Pi and tool host are gone, before the turn returns (S-73).
@@ -2703,6 +2712,10 @@ impl Session for ChatSession {
     }
 
     fn own_turn(&self, on: bool) -> bool {
+        // The chain ends with Clio's own turns (the tool host's too: only `on: false` resets it).
+        if !on {
+            *locked(&self.chain) = None;
+        }
         jev::own_turn(
             &self.toolhost.socket,
             &self.pi.session_id,
@@ -2712,12 +2725,16 @@ impl Session for ChatSession {
     }
 
     fn own_turn_chain(&self, chain: u8) -> bool {
-        jev::own_turn_chain(
+        let took = jev::own_turn_chain(
             &self.toolhost.socket,
             &self.pi.session_id,
             &self.toolhost.said_token,
             chain,
-        )
+        );
+        if took {
+            *locked(&self.chain) = Some(chain);
+        }
+        took
     }
 
     fn queue_summary(&self, w: &grant::Window, acts: &[grant::Act]) -> bool {

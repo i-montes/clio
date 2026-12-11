@@ -379,10 +379,6 @@ pub fn own_turn(socket: &Path, session: &str, token: &str, on: bool) -> bool {
 
 /// `own_turn` on, for a turn a wake started: `chain` wakes in a row led to it (S-82). Whether the
 /// tool host took it.
-#[allow(
-    dead_code,
-    reason = "a wake starts an own turn in the next tasks of plan 5"
-)]
 pub fn own_turn_chain(socket: &Path, session: &str, token: &str, chain: u8) -> bool {
     let req = json!({"id": "own", "tool": "own_turn", "args": {"token": token, "on": true, "chain": chain}, "session": session, "call_id": "own"});
     ask_host(socket, &req).is_some_and(|r| r["ok"] == true)

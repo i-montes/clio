@@ -261,10 +261,6 @@ pub trait Session: Send + Sync {
     }
     /// `own_turn(true)` for a turn a wake started: `chain` wakes in a row led to it, so a wake it
     /// sets is the next in the chain (S-82). Whether the tool host took it.
-    #[allow(
-        dead_code,
-        reason = "a wake starts an own turn in the next tasks of plan 5"
-    )]
     fn own_turn_chain(&self, _chain: u8) -> bool {
         self.own_turn(true)
     }

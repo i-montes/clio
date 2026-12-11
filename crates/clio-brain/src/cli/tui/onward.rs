@@ -279,13 +279,21 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
     vec![Cmd::ChatOnward { why }]
 }
 
+/// Tells the tool host the turns from now on are Clio's own: a wake's, `chain` wakes into the chain
+/// of wakes, or any other. Whether it took it.
+pub fn own_turn(s: &dyn crate::cli::chat::Session, chain: Option<u8>) -> bool {
+    chain.map_or_else(|| s.own_turn(true), |c| s.own_turn_chain(c))
+}
+
 /// Starts the turn a restart cut in the run folder `run_dir` (S-54, S-55, S-81): the tool host is
 /// told first that the turn is Clio's own, and only if it took that does the runtime look again
 /// (`go_on`). A no anywhere leaves the turns the person's again and the mark gone (the chat says
 /// it was cut). Whether the turn may go.
 pub fn start_resume(s: &dyn crate::cli::chat::Session, run_dir: &std::path::Path) -> bool {
     // Fail closed: without it what `away.keeps` names would not wait in a turn nobody may be at.
-    let ok = s.own_turn(true)
+    // A wake's turn is resumed at its place in the chain of wakes.
+    let chain = crate::cli::turn_mark::read(run_dir).and_then(|m| m.chain);
+    let ok = own_turn(s, chain)
         && (s.go_on(Why::Resume) || {
             s.own_turn(false);
             false
@@ -1799,6 +1807,13 @@ mod tests {
             self.said.lock().unwrap().push(format!("own_turn {on}"));
             self.own_ok
         }
+        fn own_turn_chain(&self, chain: u8) -> bool {
+            self.said
+                .lock()
+                .unwrap()
+                .push(format!("own_turn chain {chain}"));
+            self.own_ok
+        }
         fn go_on(&self, why: Why) -> bool {
             self.said.lock().unwrap().push(format!("go_on {why:?}"));
             self.go_on_ok
@@ -1856,6 +1871,24 @@ mod tests {
             *s.said.lock().unwrap(),
             ["own_turn true", "go_on Resume", "own_turn false"]
         );
+        assert!(crate::cli::turn_mark::read(run.path()).is_none());
+    }
+
+    // S-82: a wake's turn a restart cut is resumed in its chain of wakes (not at 0), and when the
+    // tool host does not take that, no turn starts and the mark goes.
+    #[test]
+    fn a_cut_wake_turn_is_resumed_in_its_chain() {
+        let run = marked_run();
+        crate::cli::turn_mark::set_chain(run.path(), 3).unwrap();
+        let s = rec(true, true);
+        assert!(start_resume(&s, run.path()));
+        assert_eq!(
+            *s.said.lock().unwrap(),
+            ["own_turn chain 3", "go_on Resume"]
+        );
+        let s = rec(false, true);
+        assert!(!start_resume(&s, run.path()));
+        assert_eq!(*s.said.lock().unwrap(), ["own_turn chain 3"]);
         assert!(crate::cli::turn_mark::read(run.path()).is_none());
     }
 }

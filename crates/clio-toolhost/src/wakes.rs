@@ -395,11 +395,20 @@ fn claimant(root: &Path, id: &str) -> Option<Claimant> {
 
 /// A wake's end: from `Waiting` only, so a settled wake is never changed (nor fired again).
 pub fn settle(root: &Path, id: &str, s: WakeState) -> Result<(), String> {
+    settle_as(root, id, &me(), s)
+}
+
+/// `settle` for `who`: a wake somebody else claimed is theirs to settle, not anyone's; one nobody
+/// claimed may be settled by any (a wake whose time passed is dropped by the look that finds it).
+pub fn settle_as(root: &Path, id: &str, who: &Claimant, s: WakeState) -> Result<(), String> {
     if s == WakeState::Waiting {
         return Err("a wake is settled as fired, dropped or cancelled".into());
     }
     let _guard = lock(root)?;
     let mut w = open(root, id)?;
+    if fired_of(root, id).exists() && claimant(root, id).as_ref() != Some(who) {
+        return Err(format!("wake «{id}» is firing in another process"));
+    }
     w.state = s;
     save(root, &w)
 }
@@ -821,6 +830,30 @@ mod tests {
         assert!(!release(&root, "w1"), "nothing left to release");
         assert_eq!(due(&root, NOW + 2 * H), vec![w]);
         assert!(claim_as(&root, "w1", &other), "free again");
+    }
+
+    // S-82
+    #[test]
+    fn only_the_claimant_settles_a_claimed_wake() {
+        let (_t, root) = store();
+        put(&root, "r", NOW + H, NOW);
+        let other = Claimant {
+            pid: 1,
+            pid_start: 1,
+            boot: None,
+        };
+        assert!(claim_as(&root, "w1", &other));
+        // A process that does not hold the claim (a look that found the wake due a moment before)
+        // cannot drop or fire it under the one that does.
+        let drop_it = WakeState::Dropped { why: "x".into() };
+        assert!(settle(&root, "w1", drop_it.clone()).is_err());
+        assert!(settle(&root, "w1", WakeState::Fired { at_ms: NOW }).is_err());
+        assert_eq!(get(&root, "w1").unwrap().state, WakeState::Waiting);
+        settle_as(&root, "w1", &other, drop_it.clone()).unwrap();
+        assert_eq!(get(&root, "w1").unwrap().state, drop_it);
+        // Nobody holding it: anyone may settle it (a wake whose time passed is dropped unclaimed).
+        put(&root, "r", NOW + H, NOW);
+        settle(&root, "w2", WakeState::Cancelled).unwrap();
     }
 
     // S-82

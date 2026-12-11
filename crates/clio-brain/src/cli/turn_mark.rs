@@ -35,6 +35,10 @@ pub struct TurnMark {
     /// Cut without a reboot: not resumed by itself.
     #[serde(default)]
     pub left: bool,
+    /// A wake's turn (S-82): the wakes in a row that led to it, so a restart resumes it at that
+    /// place in the chain, not at 0.
+    #[serde(default)]
+    pub chain: Option<u8>,
 }
 
 /// How a mark found on disk stands.
@@ -86,6 +90,7 @@ pub fn write(run_dir: &Path, by: &str, carried: &AtomicU8) -> Res<()> {
             by: by.to_owned(),
             resumes,
             left: false,
+            chain: None,
         },
     )
 }
@@ -113,6 +118,13 @@ pub fn bump(run_dir: &Path) -> Res<u8> {
     m.resumes = m.resumes.saturating_add(1);
     save(run_dir, &m)?;
     Ok(m.resumes)
+}
+
+/// The turn the mark is of is a wake's, `chain` wakes into the chain.
+pub fn set_chain(run_dir: &Path, chain: u8) -> Res<()> {
+    let mut m = read(run_dir).ok_or("no turn mark")?;
+    m.chain = Some(chain);
+    save(run_dir, &m)
 }
 
 /// Marks the turn as cut without a reboot.
@@ -247,6 +259,26 @@ mod tests {
         clear(d.path());
         write(d.path(), "clio", &carried).unwrap();
         assert_eq!(read(d.path()).unwrap().resumes, 0);
+    }
+
+    // S-82: a wake's turn carries its place in the chain of wakes in its mark, through the counts
+    // that change it; any turn that begins anew starts without one, and an old mark has none.
+    #[test]
+    fn a_wake_turns_mark_keeps_its_chain() {
+        let d = dir();
+        write(d.path(), "clio", &Default::default()).unwrap();
+        assert_eq!(read(d.path()).unwrap().chain, None);
+        set_chain(d.path(), 3).unwrap();
+        bump(d.path()).unwrap();
+        set_left(d.path()).unwrap();
+        assert_eq!(read(d.path()).unwrap().chain, Some(3));
+        write(d.path(), "clio", &Default::default()).unwrap();
+        assert_eq!(read(d.path()).unwrap().chain, None);
+        clear(d.path());
+        assert!(set_chain(d.path(), 1).is_err());
+        let old = r#"{"started_ms":1,"boot":null,"pid":1,"pid_start":0,"by":"clio","resumes":0}"#;
+        std::fs::write(d.path().join(FILE), old).unwrap();
+        assert_eq!(read(d.path()).unwrap().chain, None);
     }
 
     #[test]

@@ -1776,10 +1776,14 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             {
                 println!("{line}");
             }
-            // A turn a restart cut goes on under bypass (S-81), before the round.
-            for line in
-                super::away::resume_due(d, clio_node::host::systemd_run().as_deref(), &exe()?)
-            {
+            // A turn a restart cut goes on under bypass (S-81) and a due wake runs (S-82), one
+            // run in all, before the round.
+            for line in super::away::due(
+                d,
+                clio_node::host::systemd_run().as_deref(),
+                &exe()?,
+                now_ms(),
+            ) {
                 println!("{line}");
             }
             // A round next: it needs no service jail, and it is started, never waited for.
