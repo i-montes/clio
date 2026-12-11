@@ -3098,7 +3098,7 @@ pub(crate) mod tests {
     // or text the judge has not answered for still does, and a secret too; the judge off closes
     // bypass, so the item holds again.
     #[test]
-    fn a_flagged_or_unjudged_conversation_never_goes_on_even_under_bypass() {
+    pub(crate) fn a_flagged_or_unjudged_conversation_never_goes_on_even_under_bypass() {
         let t = tempfile::tempdir().unwrap();
         let (d, chat) = chat_waiting(t.path());
         let st = pending::state(&d);

@@ -53,6 +53,8 @@ pub struct Approvals {
     /// Why bypass leaves each item to the person, by id (`grant::bypass_keeps`), as of the last
     /// check: the box says it.
     pub keeps: std::collections::HashMap<String, String>,
+    /// What a check offered while bypass held the box (`holds_box`): offered when it ends.
+    pub held: Vec<(String, String, Option<BlockAsk>)>,
     /// A permission window ended and its record waits in the session: one turn sums it up.
     pub summary: bool,
 }
@@ -181,6 +183,46 @@ pub fn grant_state(
     a.suspect = suspect;
     a.judge_off = !judge;
     a.bypass = bypass;
+}
+
+/// Bypass is on and Clio goes on by herself (an onward turn is armed or runs): the box for what
+/// waits does not open yet, or her next turn would never start (`chat_waits`). It opens when this
+/// ends: the list closes, the cap is reached or the person writes. Secrets and sign-ins ask at once.
+pub fn holds_box(app: &App) -> bool {
+    app.chat.approvals.bypass && (app.chat.onward.armed.is_some() || app.chat.onward.live)
+}
+
+/// What a check offered (`Bg::ChatAsks`): ONE box, or kept (`held`) while `holds_box`.
+pub fn offer_box(app: &mut App, asks: Vec<(String, String, Option<BlockAsk>)>) {
+    let new: Vec<_> = asks
+        .into_iter()
+        .filter(|(id, ..)| !app.asking(id))
+        .collect();
+    if holds_box(app) {
+        app.chat.approvals.held = new;
+        return;
+    }
+    open_box(app, new);
+}
+
+/// What `holds_box` kept is offered once it no longer holds.
+pub fn release_box(app: &mut App) {
+    if app.chat.approvals.held.is_empty() || holds_box(app) {
+        return;
+    }
+    let held = std::mem::take(&mut app.chat.approvals.held);
+    let new = held
+        .into_iter()
+        .filter(|(id, ..)| !app.asking(id))
+        .collect();
+    open_box(app, new);
+}
+
+fn open_box(app: &mut App, new: Vec<(String, String, Option<BlockAsk>)>) {
+    if let Some(c) = one_box(app, new) {
+        app.asks.push_back(c);
+    }
+    super::app::next_ask(app);
 }
 
 /// What a yes in the box does, in plain words: its first row, and the key hint's words (`base`:

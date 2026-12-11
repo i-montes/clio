@@ -897,6 +897,7 @@ pub fn update(mut app: App, input: Input) -> (App, Vec<Cmd>) {
         cmds.extend(super::review::deliver(&mut app));
         cmds.extend(super::approvals::deliver(&mut app));
         cmds.extend(super::onward::deliver(&mut app));
+        super::approvals::release_box(&mut app);
         cmds.extend(super::approvals::check(&mut app));
     }
     let cmds = super::chat::with_images(&app, cmds);
@@ -1532,14 +1533,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         // They come before the turn settles, so from the session open now.
         // ONE box for everything that waits and is not in a box yet.
         Bg::ChatAsks(asks) => {
-            let new: Vec<_> = asks
-                .into_iter()
-                .filter(|(id, ..)| !app.asking(id))
-                .collect();
-            if let Some(c) = super::approvals::one_box(app, new) {
-                app.asks.push_back(c);
-            }
-            next_ask(app);
+            super::approvals::offer_box(app, asks);
             vec![]
         }
         Bg::BypassKeeps(keeps) => {

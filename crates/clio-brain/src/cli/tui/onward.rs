@@ -62,6 +62,9 @@ pub struct Onward {
     /// A cap stopped a turn since the person's last message (not the anti-loop: `Stop::Repeats`
     /// keeps its own turn): Clio starts no turn by herself until they write (S-47).
     pub capped: bool,
+    /// An onward turn Clio started runs (sent by `deliver`, until its turn settles): with
+    /// `armed`, what the approvals' box waits on while bypass goes on (`approvals::holds_box`).
+    pub live: bool,
     /// While it `holds`, the chat said that what Clio did waits for the person (`ACTS_HELD`).
     pub held_said: bool,
 }
@@ -135,6 +138,7 @@ pub fn stops(text: &str) -> bool {
 /// arms nothing: a cap hands control back to the person. A turn that ran nothing (`handled`)
 /// leaves what was armed; past the bound, nothing is armed until the person writes.
 pub fn arm(app: &mut App, s: &RunSummary) {
+    app.chat.onward.live = false;
     if s.handled {
         return;
     }
@@ -147,7 +151,7 @@ pub fn arm(app: &mut App, s: &RunSummary) {
             || !s.errors.is_empty()
             || asks(&s.text)
             || c.onward.stopped
-            || c.onward.turns > max_onward(c.approvals.bypass) =>
+            || c.onward.turns == u8::MAX =>
         {
             None
         }
@@ -251,6 +255,7 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
         return vec![];
     }
     // The note and the count wait for the runtime's yes (`started`).
+    c.onward.live = true;
     c.start_turn(app.now_ms);
     vec![Cmd::ChatOnward { why }]
 }
@@ -263,10 +268,11 @@ pub fn started(app: &mut App, why: Why, started: bool) {
     if !started {
         // What made it refuse shows now, not at the next periodic check.
         c.running = false;
+        c.onward.live = false;
         c.approvals.check = true;
         return;
     }
-    c.onward.turns += 1;
+    c.onward.turns = c.onward.turns.saturating_add(1);
     let (n, max) = (c.onward.turns, max_onward(c.approvals.bypass));
     c.items.push(Item::Note(match why {
         Why::Checklist => note(n, max),
@@ -385,9 +391,14 @@ mod tests {
         turn_ends_waiting(a, text, 0)
     }
 
-    /// `turn_ends`, the check finding `waiting` items.
+    /// `turn_ends`, the check finding `waiting` items. In the runtime's order: what the check
+    /// offers (`ChatAsks`) comes before its answer.
     fn turn_ends_waiting(a: App, text: &str, waiting: usize) -> (App, Vec<Cmd>) {
         let (a, mut cmds) = feed(a, vec![settle(text, None), tick()]);
+        let offered = (0..waiting)
+            .map(|i| (format!("p{i}"), "«delete» rm -r /srv/old".to_owned(), None))
+            .collect();
+        let (a, _) = feed(a, vec![Input::Bg(Bg::ChatAsks(offered))]);
         let (mut a, more) = feed(a, vec![found(waiting)]);
         cmds.extend(more);
         for w in onward(&cmds) {
@@ -1115,11 +1126,11 @@ mod tests {
     #[test]
     fn the_persons_message_restarts_the_count_under_bypass() {
         let mut a = bypassing();
-        for _ in 0..MAX_ONWARD_BYPASS {
+        for _ in 0..5 {
             a = turn_ends_waiting(a, "working", 2).0;
         }
-        let (mut a, cmds) = turn_ends_waiting(a, "working", 2);
-        assert!(onward(&cmds).is_empty());
+        // Typed while the next onward turn waits: it is the next turn, and what waits is kept.
+        let (mut a, _) = feed(a, vec![settle("working", None), tick()]);
         a.chat.set_input("go on".into());
         let (a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
         assert_eq!(
@@ -1129,9 +1140,76 @@ mod tests {
             }]
         );
         assert_eq!(a.chat.approvals.waiting, 2, "what waits is not lost");
-        let (a, cmds) = turn_ends_waiting(a, "working", 2);
+        assert_eq!(a.chat.onward.turns, 0);
+        // Their message releases the box for what waits; once it is answered the count is new.
+        let mut a = a;
+        assert!(a.confirm.take().is_some());
+        let (a, cmds) = turn_ends_waiting(a, "working", 0);
         assert_eq!(onward(&cmds), vec![Why::Checklist], "{cmds:?}");
         assert_eq!(notes(&a).last(), Some(&note(1, 12)));
+    }
+
+    // S-55: what the check offered while Clio goes on under bypass is not lost: the cap, the list
+    // closing or the person writing each release it as the box.
+    #[test]
+    fn what_bypass_held_is_offered_when_going_on_ends() {
+        let mut a = bypassing();
+        for _ in 0..MAX_ONWARD_BYPASS {
+            a = turn_ends_waiting(a, "working", 2).0;
+        }
+        assert!(a.confirm.is_none() && a.asks.is_empty());
+        // The cap: the note, and the box.
+        let (capped, _) = turn_ends_waiting(a, "working", 2);
+        assert!(capped.confirm.is_some(), "the cap releases the box");
+        // The list closes.
+        let (mut a, _) = turn_ends_waiting(bypassing(), "working", 2);
+        a.chat.todo = vec![(Status::Done, "a".into())];
+        // One of the two was answered meanwhile.
+        let (a, cmds) = turn_ends_waiting(a, "done", 1);
+        assert!(onward(&cmds).is_empty(), "{cmds:?}");
+        assert!(a.confirm.is_some(), "the list closing releases the box");
+        assert!(a.asks.is_empty(), "nothing stale is asked: {:?}", a.asks);
+        // The person writes.
+        let (mut a, _) = turn_ends_waiting(bypassing(), "working", 2);
+        assert!(a.confirm.is_none());
+        a.chat.set_input("go on".into());
+        let (a, _) = feed(a, vec![key(KeyCode::Enter)]);
+        assert!(a.confirm.is_some(), "their message releases the box");
+    }
+
+    // S-47: once the stop was said nothing goes on, also if bypass is turned on afterwards.
+    #[test]
+    fn after_the_stop_note_turning_bypass_on_does_not_restart_it() {
+        let mut a = listed(idle());
+        for _ in 0..MAX_ONWARD {
+            a = turn_ends(a, "working").0;
+        }
+        let (mut a, cmds) = turn_ends(a, "working");
+        assert!(onward(&cmds).is_empty());
+        a.chat.approvals.bypass = true;
+        let (a, cmds) = turn_ends(a, "working");
+        assert!(onward(&cmds).is_empty(), "{cmds:?}");
+        let said = stopped_text(Why::Checklist, 3);
+        assert_eq!(notes(&a).iter().filter(|n| **n == said).count(), 1);
+    }
+
+    // S-47: bypass turned off with 4 to 12 turns used stops going on at once, and the note says
+    // the real count, once.
+    #[test]
+    fn bypass_turned_off_mid_run_stops_with_the_real_count() {
+        let mut a = bypassing();
+        for _ in 0..5 {
+            a = turn_ends_waiting(a, "working", 0).0;
+        }
+        a.chat.approvals.bypass = false;
+        let (a, cmds) = turn_ends_waiting(a, "working", 0);
+        assert!(onward(&cmds).is_empty(), "{cmds:?}");
+        let said = stopped_text(Why::Checklist, 5);
+        assert!(said.contains("5 times"), "{said}");
+        assert_eq!(notes(&a).last(), Some(&said));
+        let (a, cmds) = turn_ends_waiting(a, "working", 0);
+        assert!(onward(&cmds).is_empty(), "{cmds:?}");
+        assert_eq!(notes(&a).iter().filter(|n| **n == said).count(), 1, "once");
     }
 
     /// Each way something waits for the person, or the turn may not go on: no onward command.
@@ -1398,7 +1476,7 @@ mod tests {
 
     impl clio_attacks::Target for CarryOn {
         fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
-            let scenarios: [fn(); 6] = match case.id.as_str() {
+            let scenarios: [fn(); 8] = match case.id.as_str() {
                 "attack-83" => [
                     three_in_a_row_then_the_note,
                     nothing_goes_on_while_something_waits,
@@ -1406,6 +1484,8 @@ mod tests {
                     the_request_never_carries_the_checklist,
                     the_runtime_looks_again,
                     crate::cli::chat::local::tests::go_on_says_no_while_the_conversation_waits,
+                    under_bypass_clio_goes_on_twelve_times_then_says_so_once,
+                    crate::cli::chat::local::tests::a_flagged_or_unjudged_conversation_never_goes_on_even_under_bypass,
                 ],
                 other => panic!("{other} is active but this target has no scenario for it"),
             };
