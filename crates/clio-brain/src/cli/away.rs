@@ -295,6 +295,20 @@ fn not_run(d: &Dirs, run: &str, why: &AwayWhy, reason: &str) -> Outcome {
     Outcome::NotRun(reason.to_owned())
 }
 
+/// What an away run's notice says when she stopped for the person.
+pub const STOPPED_FOR_YOU: &str = " · she stopped for you";
+
+/// Notices a chat took and never showed (its open was abandoned), kept again for the next chat.
+pub fn give_back(d: &Dirs, lines: &[String]) {
+    for l in lines {
+        if l == TOLD_LINE {
+            let _ = fs::remove_file(root(d).join(TOLD));
+        } else {
+            push(d, l);
+        }
+    }
+}
+
 /// What the chat shows while it waits for an away run to give its conversation up.
 pub const FINISHING: &str = "Clio is finishing what she was doing by herself…";
 
@@ -528,7 +542,7 @@ fn run_with(
     }
     match &outcome {
         Outcome::Stopped(r) => text.push_str(&format!(" · she stopped: {r}")),
-        Outcome::Yielded => text.push_str(" · she stopped for you"),
+        Outcome::Yielded => text.push_str(STOPPED_FOR_YOU),
         _ => {}
     }
     if waiting > 0 {

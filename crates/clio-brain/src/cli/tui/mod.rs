@@ -1728,6 +1728,8 @@ impl Ctx {
                         if g.latest != seq {
                             drop(g);
                             opened.session.shutdown();
+                            // What the open took was never shown: it stays for the next chat.
+                            super::away::give_back(d, &opened.news);
                             return Err("cancelled".into());
                         }
                         g.session = Some(opened.session.clone());
@@ -1827,21 +1829,20 @@ impl Ctx {
                     });
                 }
             }
-            // The tool host is told at once, before the turn that follows is sent (S-81).
+            // Away's notices an abandoned open took: kept for the next chat.
+            Cmd::GiveBack { news } => super::away::give_back(&self.dirs, &news),
+            // The person's words end the turns that were Clio's own, before theirs is sent (S-54).
             Cmd::OwnTurn { on } => {
                 if let Some(s) = self.current_chat() {
                     s.own_turn(on);
                 }
             }
-            // The runtime looks again; if it refuses, the turns are the person's again.
-            Cmd::ChatResume => {
-                let session = self.current_chat();
-                let started = session
-                    .as_ref()
-                    .is_some_and(|s| s.go_on(crate::cli::chat::Why::Resume));
-                if !started && let Some(s) = &session {
-                    s.own_turn(false);
-                }
+            // The tool host first, then the runtime looks again; a no is the person's turn again.
+            Cmd::ChatResume { run } => {
+                let started = clio_brain::pi::launch::valid_id(&run)
+                    && self
+                        .current_chat()
+                        .is_some_and(|s| onward::start_resume(&*s, &self.dirs.runs.join(&run)));
                 self.send(Bg::Onward {
                     why: crate::cli::chat::Why::Resume,
                     started,

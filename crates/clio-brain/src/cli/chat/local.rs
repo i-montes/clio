@@ -690,17 +690,18 @@ impl SessionSource for LocalSource {
         let refresh = s.refresh().ok();
         let presentation = s.pre.presenting();
         let capped = !s.round && cap_kept(*locked(&s.last_stop));
-        let (news, resume) = if self.person_chat() {
+        let (opening, resume, news) = if self.person_chat() {
             on_open(d, &run_dir, yielded.as_deref(), || s.go_on(Why::Resume))
         } else {
-            (Vec::new(), false)
+            (Vec::new(), false, Vec::new())
         };
-        notes.extend(news);
+        notes.extend(opening);
         Ok(Opened {
             host,
             presentation,
             capped,
             resume,
+            news,
             id: s.pi.session_id.clone(),
             workspace: work.display().to_string(),
             history,
@@ -2933,14 +2934,20 @@ fn hold_yielding(
                 return Ok((f, why));
             }
             Err(e) if e == OPEN_ELSEWHERE => {
-                let Some(w) = crate::cli::away::working_in(d, run) else {
+                let working = crate::cli::away::working_in(d, run);
+                // Away takes itself out of `running.json` before it lets go of the lock (it still
+                // stops Pi and seals the session): once asked, a lock still held is waited for.
+                if working.is_none() && why.is_none() {
                     return Err(e);
-                };
-                // Written each time: a run that started since cleared the one before.
-                crate::cli::away::ask_to_yield(run_dir)?;
-                why = Some(w);
+                }
+                let still = working.is_some();
+                if let Some(w) = working {
+                    // Written each time: a run that started since cleared the one before.
+                    crate::cli::away::ask_to_yield(run_dir)?;
+                    why = Some(w);
+                }
                 if std::time::Instant::now() >= end {
-                    return Err(YIELD_TIMEOUT.to_owned());
+                    return Err(if still { YIELD_TIMEOUT.to_owned() } else { e });
                 }
                 std::thread::sleep(step);
             }
@@ -2959,7 +2966,7 @@ fn on_open(
     run_dir: &Path,
     yielded: Option<&str>,
     go_on: impl FnOnce() -> bool,
-) -> (Vec<String>, bool) {
+) -> (Vec<String>, bool, Vec<String>) {
     let mut notes: Vec<String> = yielded
         .map(crate::cli::away::stopped_for_you)
         .into_iter()
@@ -2967,9 +2974,18 @@ fn on_open(
     let mut resume = false;
     if let Some(m) = turn_mark::read(run_dir) {
         match turn_mark::cut(&m) {
-            // A turn that runs in another process cannot be: the lock is ours.
+            // A process that signalled itself away is still exiting: it holds no lock, and what it
+            // marks is its own to end. Left alone.
             turn_mark::Cut::Running => {}
-            turn_mark::Cut::Restart if yielded.is_none() && go_on() => resume = true,
+            // Counted like `run-due`'s (we hold the lock): never a third.
+            turn_mark::Cut::Restart
+                if yielded.is_none()
+                    && m.resumes < crate::cli::away::MAX_RESUMES
+                    && go_on()
+                    && turn_mark::bump(run_dir).is_ok() =>
+            {
+                resume = true;
+            }
             cut => {
                 turn_mark::clear(run_dir);
                 // Away's stop said it already.
@@ -2979,9 +2995,21 @@ fn on_open(
             }
         }
     }
-    notes.extend(crate::cli::away::take_notices(d));
-    notes.extend(crate::cli::away::take_told(d));
-    (notes, resume)
+    // What was taken here goes back if the open is abandoned (`news`). The yield note says that
+    // she stopped for the person: her notice does not say it again.
+    let mut news: Vec<String> = crate::cli::away::take_notices(d)
+        .into_iter()
+        .map(|n| {
+            if yielded.is_some() {
+                n.replace(crate::cli::away::STOPPED_FOR_YOU, "")
+            } else {
+                n
+            }
+        })
+        .collect();
+    news.extend(crate::cli::away::take_told(d));
+    notes.extend(news.iter().cloned());
+    (notes, resume, news)
 }
 
 /// In a conversation's run folder, while a `clio close-session` saves its summary: that
@@ -5996,11 +6024,11 @@ pub(crate) mod tests {
         let t = tempfile::tempdir().unwrap();
         let (d, dir) = away_dirs(t.path(), "r1");
         cut_by(&dir, "restart");
-        let (notes, resume) = on_open(&d, &dir, None, || true);
+        let (notes, resume, _) = on_open(&d, &dir, None, || true);
         assert!(resume && notes.is_empty(), "{notes:?}");
         // The resumed turn writes its own mark over this one, keeping the count.
         assert!(turn_mark::read(&dir).is_some());
-        let (notes, resume) = on_open(&d, &dir, None, || false);
+        let (notes, resume, _) = on_open(&d, &dir, None, || false);
         assert!(!resume);
         assert_eq!(notes, [turn_mark::CUT_NOTE]);
         assert!(turn_mark::read(&dir).is_none(), "said once");
@@ -6013,7 +6041,7 @@ pub(crate) mod tests {
             let t = tempfile::tempdir().unwrap();
             let (d, dir) = away_dirs(t.path(), "r1");
             cut_by(&dir, kind);
-            let (notes, resume) = on_open(&d, &dir, None, || panic!("{kind} asks no runtime"));
+            let (notes, resume, _) = on_open(&d, &dir, None, || panic!("{kind} asks no runtime"));
             assert!(!resume, "{kind}");
             assert_eq!(notes, [turn_mark::CUT_NOTE], "{kind}");
             assert!(turn_mark::read(&dir).is_none(), "{kind}");
@@ -6025,7 +6053,7 @@ pub(crate) mod tests {
     fn a_conversation_the_person_closed_is_not_resumed() {
         let t = tempfile::tempdir().unwrap();
         let (d, dir) = away_dirs(t.path(), "r1");
-        let (notes, resume) = on_open(&d, &dir, None, || panic!("no mark, no question"));
+        let (notes, resume, _) = on_open(&d, &dir, None, || panic!("no mark, no question"));
         assert!(!resume && notes.is_empty());
     }
 
@@ -6036,7 +6064,7 @@ pub(crate) mod tests {
         let t = tempfile::tempdir().unwrap();
         let (d, dir) = away_dirs(t.path(), "r1");
         cut_by(&dir, "restart");
-        let (notes, resume) = on_open(&d, &dir, Some("resume"), || panic!("asks no runtime"));
+        let (notes, resume, _) = on_open(&d, &dir, Some("resume"), || panic!("asks no runtime"));
         let said = "Clio was working here by herself (resume) and stopped for you: say \"go on\"";
         assert!(!resume);
         assert_eq!(notes, [said]);
@@ -6057,9 +6085,9 @@ pub(crate) mod tests {
             });
         })
         .unwrap();
-        let (notes, _) = on_open(&d, &dir, None, || true);
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
         assert_eq!(notes, ["Clio went on by herself (resume): done"]);
-        let (notes, _) = on_open(&d, &dir, None, || true);
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
         assert!(notes.is_empty(), "{notes:?}");
     }
 
@@ -6070,13 +6098,175 @@ pub(crate) mod tests {
         let t = tempfile::tempdir().unwrap();
         let (d, dir) = away_dirs(t.path(), "r1");
         std::fs::remove_file(d.data.join("away/told")).unwrap();
-        let (notes, _) = on_open(&d, &dir, None, || true);
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
         assert_eq!(notes, [crate::cli::away::TOLD_LINE]);
-        let (notes, _) = on_open(&d, &dir, None, || true);
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
         assert!(notes.is_empty(), "{notes:?}");
         let dirs = Arc::new(d);
         assert!(LocalSource::new(dirs.clone()).person_chat());
         assert!(!LocalSource::new(dirs.clone()).away().person_chat());
         assert!(!LocalSource::new(dirs).closing().person_chat());
+    }
+    // S-81: away takes `running.json` away before it lets go of the lock (it still stops Pi and
+    // seals the session): once the chat asked, a lock still held with nothing working is waited
+    // for, not an error. The person always gets in.
+    #[test]
+    fn the_chat_keeps_waiting_while_away_finishes_letting_go() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        away_working(&d, "r1", "resume");
+        let held = hold(&dir).unwrap();
+        let asked = dir.join(crate::cli::away::PERSON_WANTS);
+        let away = std::thread::spawn({
+            let (asked, running) = (asked.clone(), d.data.join("away/running.json"));
+            move || {
+                for _ in 0..500 {
+                    if asked.exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                // The gap: the run is gone from the record, the lock is still held.
+                std::fs::remove_file(running).unwrap();
+                std::fs::remove_file(asked).unwrap();
+                std::thread::sleep(8 * STEP);
+                drop(held);
+            }
+        });
+        let (_lock, why) = hold_yielding(&d, &dir, "r1", (STEP, LONG)).unwrap();
+        away.join().unwrap();
+        assert_eq!(why.as_deref(), Some("resume"));
+    }
+
+    // The same gap, but away never lets go and nothing works: it ends at the deadline and says the
+    // conversation is open elsewhere (it is no away run any more).
+    #[test]
+    fn a_lock_nobody_works_behind_ends_at_the_deadline() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        away_working(&d, "r1", "resume");
+        let _held = hold(&dir).unwrap();
+        let (running, asked) = (
+            d.data.join("away/running.json"),
+            dir.join(crate::cli::away::PERSON_WANTS),
+        );
+        // Away takes itself out of the record once it saw the ask, and never lets go of the lock.
+        let gone = std::thread::spawn(move || {
+            for _ in 0..500 {
+                if asked.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::fs::remove_file(running).unwrap();
+        });
+        let e = hold_yielding(&d, &dir, "r1", (STEP, 15 * STEP)).unwrap_err();
+        gone.join().unwrap();
+        assert_eq!(e, OPEN_ELSEWHERE);
+    }
+
+    // S-81: a chat that resumes a restart's turn counts it, and never makes a third: the cut turn
+    // that has been resumed `MAX_RESUMES` times is said and left to the person.
+    #[test]
+    fn the_chat_never_resumes_a_cut_turn_a_third_time() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        cut_by(&dir, "restart");
+        for n in 1..=crate::cli::away::MAX_RESUMES {
+            let (notes, resume, _) = on_open(&d, &dir, None, || true);
+            assert!(resume && notes.is_empty(), "resume {n}: {notes:?}");
+            assert_eq!(turn_mark::read(&dir).unwrap().resumes, n);
+        }
+        let (notes, resume, _) = on_open(&d, &dir, None, || panic!("a third asks nothing"));
+        assert!(!resume);
+        assert_eq!(notes, [turn_mark::CUT_NOTE]);
+        assert!(turn_mark::read(&dir).is_none());
+    }
+
+    // A restart's cut turn that a person's own turn since has not reset: the count is the mark's.
+    #[test]
+    fn a_mark_that_was_resumed_twice_by_away_is_not_resumed_by_the_chat() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        cut_by(&dir, "restart");
+        let mut m = turn_mark::read(&dir).unwrap();
+        m.resumes = crate::cli::away::MAX_RESUMES;
+        std::fs::write(dir.join("turn.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        let (notes, resume, _) = on_open(&d, &dir, None, || true);
+        assert!(!resume);
+        assert_eq!(notes, [turn_mark::CUT_NOTE]);
+    }
+
+    // What an open took and its chat never showed (the open was abandoned) is given back: the
+    // notices and the one-time line come again to the next chat.
+    #[test]
+    fn what_an_abandoned_open_took_comes_back() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        std::fs::remove_file(d.data.join("away/told")).unwrap();
+        crate::cli::services::with_notices_in(&d.data.join("away"), "notices.json", |all| {
+            all.push(crate::cli::services::Notice {
+                at_ms: 1,
+                name: String::new(),
+                text: "Clio went on by herself (resume): done".into(),
+                seen: false,
+            });
+        })
+        .unwrap();
+        let (notes, _, news) = on_open(&d, &dir, None, || true);
+        assert_eq!(news, notes, "both are away's");
+        assert_eq!(notes.len(), 2);
+        crate::cli::away::give_back(&d, &news);
+        let (again, _, _) = on_open(&d, &dir, None, || true);
+        assert_eq!(again.len(), 2, "{again:?}");
+        assert!(again.contains(&crate::cli::away::TOLD_LINE.to_owned()));
+        assert!(again.contains(&"Clio went on by herself (resume): done".to_owned()));
+        let (none, _, _) = on_open(&d, &dir, None, || true);
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    // The yield note says it: away's own notice does not say "she stopped for you" again, and
+    // keeps the rest (what she did, what waits).
+    #[test]
+    fn the_yield_is_said_once() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        let text = format!(
+            "Clio went on by herself (resume): first line{} · 2 decisions wait for you",
+            crate::cli::away::STOPPED_FOR_YOU
+        );
+        crate::cli::services::with_notices_in(&d.data.join("away"), "notices.json", |all| {
+            all.push(crate::cli::services::Notice {
+                at_ms: 1,
+                name: String::new(),
+                text,
+                seen: false,
+            });
+        })
+        .unwrap();
+        let (notes, _, _) = on_open(&d, &dir, Some("resume"), || true);
+        assert_eq!(
+            notes,
+            [
+                crate::cli::away::stopped_for_you("resume"),
+                "Clio went on by herself (resume): first line · 2 decisions wait for you".into()
+            ]
+        );
+        // Nobody yielded: her notice is as she wrote it.
+        let text = format!(
+            "Clio went on by herself (resume): x{}",
+            crate::cli::away::STOPPED_FOR_YOU
+        );
+        crate::cli::services::with_notices_in(&d.data.join("away"), "notices.json", |all| {
+            all.push(crate::cli::services::Notice {
+                at_ms: 2,
+                name: String::new(),
+                text: text.clone(),
+                seen: false,
+            });
+        })
+        .unwrap();
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert_eq!(notes, [text]);
     }
 }

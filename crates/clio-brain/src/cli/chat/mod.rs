@@ -149,6 +149,9 @@ pub struct Opened {
     /// A turn a restart cut is to go on in this chat (`Why::Resume`, already allowed by the
     /// runtime): the interface starts it, as Clio's own turn.
     pub resume: bool,
+    /// Of `notes`, what the open took from away's notices (kept for the next chat if this one
+    /// never shows them: `away::give_back`).
+    pub news: Vec<String>,
 }
 
 /// An open session. Every method may be called from any thread: `steer` comes while another

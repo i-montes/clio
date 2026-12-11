@@ -279,6 +279,23 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
     vec![Cmd::ChatOnward { why }]
 }
 
+/// Starts the turn a restart cut in the run folder `run_dir` (S-54, S-55, S-81): the tool host is
+/// told first that the turn is Clio's own, and only if it took that does the runtime look again
+/// (`go_on`). A no anywhere leaves the turns the person's again and the mark gone (the chat says
+/// it was cut). Whether the turn may go.
+pub fn start_resume(s: &dyn crate::cli::chat::Session, run_dir: &std::path::Path) -> bool {
+    // Fail closed: without it what `away.keeps` names would not wait in a turn nobody may be at.
+    let ok = s.own_turn(true)
+        && (s.go_on(Why::Resume) || {
+            s.own_turn(false);
+            false
+        });
+    if !ok {
+        crate::cli::turn_mark::clear(run_dir);
+    }
+    ok
+}
+
 /// The runtime's answer to the onward turn `deliver` sent: started, it is counted and the chat
 /// says who started it; refused (something of the conversation waits after all), the chat is
 /// idle again, with no note and none of the 3 used.
@@ -1755,5 +1772,90 @@ mod tests {
             "{}",
             report.line()
         );
+    }
+    /// A session that records what it is told and says what it is told to say.
+    struct Rec {
+        said: std::sync::Mutex<Vec<String>>,
+        own_ok: bool,
+        go_on_ok: bool,
+    }
+
+    impl crate::cli::chat::Session for Rec {
+        fn run_prompt(
+            &self,
+            _: &str,
+            _: &clio_brain::pi::rpc::Cancel,
+            _: &mut dyn FnMut(&clio_brain::pi::rpc::Event),
+        ) -> Result<RunSummary, clio_brain::pi::PiError> {
+            Err(clio_brain::pi::PiError::Protocol("no".into()))
+        }
+        fn steer(&self, _: &str) -> Result<(), clio_brain::pi::PiError> {
+            Ok(())
+        }
+        fn refresh(&self) -> Result<crate::cli::chat::Refresh, clio_brain::pi::PiError> {
+            Err(clio_brain::pi::PiError::Protocol("no".into()))
+        }
+        fn own_turn(&self, on: bool) -> bool {
+            self.said.lock().unwrap().push(format!("own_turn {on}"));
+            self.own_ok
+        }
+        fn go_on(&self, why: Why) -> bool {
+            self.said.lock().unwrap().push(format!("go_on {why:?}"));
+            self.go_on_ok
+        }
+        fn shutdown(&self) {}
+    }
+
+    fn rec(own_ok: bool, go_on_ok: bool) -> Rec {
+        Rec {
+            said: std::sync::Mutex::default(),
+            own_ok,
+            go_on_ok,
+        }
+    }
+
+    fn marked_run() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        crate::cli::turn_mark::write(d.path(), "clio").unwrap();
+        d
+    }
+
+    // S-54, S-81: the tool host hears the turn is Clio's own BEFORE the runtime is asked and the
+    // turn is sent; the cut turn's mark stays for the turn to overwrite.
+    #[test]
+    fn a_resume_tells_the_tool_host_the_turn_is_clios_own_first() {
+        let run = marked_run();
+        let s = rec(true, true);
+        assert!(start_resume(&s, run.path()));
+        assert_eq!(*s.said.lock().unwrap(), ["own_turn true", "go_on Resume"]);
+        assert!(crate::cli::turn_mark::read(run.path()).is_some());
+    }
+
+    // Fail closed: the tool host did not take `own_turn`, so what `away.keeps` names would not wait
+    // in a turn nobody may be at: no turn starts, the mark goes and the chat says it was cut.
+    #[test]
+    fn a_resume_whose_own_turn_failed_starts_no_turn() {
+        let run = marked_run();
+        let s = rec(false, true);
+        assert!(!start_resume(&s, run.path()));
+        assert_eq!(
+            *s.said.lock().unwrap(),
+            ["own_turn true"],
+            "go_on never asked"
+        );
+        assert!(crate::cli::turn_mark::read(run.path()).is_none());
+    }
+
+    // The runtime says no on the second look: the turns are the person's again, and the mark goes.
+    #[test]
+    fn a_resume_the_runtime_refuses_ends_the_own_turn_and_clears_the_mark() {
+        let run = marked_run();
+        let s = rec(true, false);
+        assert!(!start_resume(&s, run.path()));
+        assert_eq!(
+            *s.said.lock().unwrap(),
+            ["own_turn true", "go_on Resume", "own_turn false"]
+        );
+        assert!(crate::cli::turn_mark::read(run.path()).is_none());
     }
 }

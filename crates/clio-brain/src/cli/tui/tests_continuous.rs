@@ -35,6 +35,7 @@ pub(super) fn opened(id: &str, history: Vec<Value>) -> Box<ChatInfo> {
         subagents: vec![],
         capped: false,
         resume: false,
+        news: vec![],
     })
 }
 
@@ -609,7 +610,7 @@ fn turn_cmds(cmds: Vec<Cmd>) -> Vec<Cmd> {
             matches!(
                 c,
                 Cmd::OwnTurn { .. }
-                    | Cmd::ChatResume
+                    | Cmd::ChatResume { .. }
                     | Cmd::ChatSend { .. }
                     | Cmd::ChatSteer { .. }
             )
@@ -630,10 +631,9 @@ fn opening_a_conversation_a_restart_cut_goes_on_once() {
             result: Ok(opened_cut("b")),
         })],
     );
-    assert_eq!(
-        turn_cmds(cmds),
-        vec![Cmd::OwnTurn { on: true }, Cmd::ChatResume]
-    );
+    // The own turn is told to the tool host by the resume itself, and only if that works
+    // (`onward::start_resume`).
+    assert_eq!(turn_cmds(cmds), vec![Cmd::ChatResume { run: "b".into() }]);
     assert!(a.chat.running);
     let (a, cmds) = feed(
         a,
@@ -649,7 +649,7 @@ fn opening_a_conversation_a_restart_cut_goes_on_once() {
     );
     let (_, cmds) = feed(a, vec![settled(Some(1000))]);
     assert!(
-        !cmds.iter().any(|c| matches!(c, Cmd::ChatResume)),
+        !cmds.iter().any(|c| matches!(c, Cmd::ChatResume { .. })),
         "once: {cmds:?}"
     );
 }
@@ -760,6 +760,28 @@ fn a_persons_message_ends_the_own_turn() {
         turn_cmds(cmds),
         vec![Cmd::ChatSend {
             text: "otra".into()
+        }]
+    );
+}
+
+// What an open took (notices, the one-time line) and its answer finds stale (the person already
+// went to another conversation) is given back, not lost.
+#[test]
+fn what_a_stale_open_took_goes_back() {
+    let (a, seq) = open_second();
+    let mut info = opened("b", vec![]);
+    info.news = vec!["Clio went on by herself (resume): done".into()];
+    let (_, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq: seq + 7,
+            result: Ok(info),
+        })],
+    );
+    assert_eq!(
+        cmds,
+        vec![Cmd::GiveBack {
+            news: vec!["Clio went on by herself (resume): done".into()]
         }]
     );
 }

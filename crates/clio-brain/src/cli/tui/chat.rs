@@ -2481,6 +2481,7 @@ mod tests {
                 subagents: vec![],
                 capped: false,
                 resume: false,
+                news: vec![],
             };
             update(
                 app,
@@ -3170,6 +3171,7 @@ mod tests {
             subagents: vec![],
             capped: false,
             resume: false,
+            news: vec![],
         };
         let (app, cmds) = update(
             app,

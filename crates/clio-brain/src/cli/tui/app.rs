@@ -136,9 +136,15 @@ pub enum Cmd {
     OwnTurn {
         on: bool,
     },
-    /// The turn a restart cut goes on (`Session::go_on(Why::Resume)`, then a turn with no words
-    /// of the person): sent after `OwnTurn { on: true }`.
-    ChatResume,
+    /// The turn a restart cut, in conversation `run`, goes on: the tool host is told it is Clio's
+    /// own, the runtime looks again (`onward::start_resume`), then a turn with no words.
+    ChatResume {
+        run: String,
+    },
+    /// Away's notices an abandoned open took and never showed: kept for the next chat.
+    GiveBack {
+        news: Vec<String>,
+    },
     /// A message to the run in progress.
     ChatSteer {
         text: String,
@@ -473,6 +479,8 @@ pub struct ChatInfo {
     pub capped: bool,
     /// A turn a restart cut goes on now (`Opened::resume`).
     pub resume: bool,
+    /// What the open took of away's notices (`Opened::news`).
+    pub news: Vec<String>,
 }
 
 impl From<&Opened> for ChatInfo {
@@ -487,6 +495,7 @@ impl From<&Opened> for ChatInfo {
             subagents: vec![],
             capped: o.capped,
             resume: o.resume,
+            news: o.news.clone(),
         }
     }
 }
@@ -1456,7 +1465,10 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         Bg::ChatOpened { seq, result } => {
             // An answer for a chat the person already left: the runtime has closed it.
             if seq != app.chat.seq {
-                return vec![];
+                return match result {
+                    Ok(info) if !info.news.is_empty() => vec![Cmd::GiveBack { news: info.news }],
+                    _ => vec![],
+                };
             }
             let queued = app.chat.queued.take();
             match result {
@@ -1497,7 +1509,9 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     if info.resume {
                         app.chat.start_turn(app.now_ms);
                         app.chat.onward.own = true;
-                        return vec![Cmd::OwnTurn { on: true }, Cmd::ChatResume];
+                        return vec![Cmd::ChatResume {
+                            run: app.chat.session_id.clone(),
+                        }];
                     }
                 }
                 Err(e) => {

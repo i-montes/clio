@@ -933,4 +933,42 @@ mod tests {
         let bad = json!({"entries": [{"customType": "clio-guard.tools", "data": {"catalog": [{"name": "x"}]}}]});
         assert!(catalog_from_entries(&bad).is_empty());
     }
+    /// A tool host that answers one request line with `reply`, and the line it got.
+    fn host_answering(
+        dir: &std::path::Path,
+        reply: &'static str,
+    ) -> (PathBuf, std::thread::JoinHandle<String>) {
+        let sock = dir.join("h.sock");
+        let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(
+                &mut std::io::BufReader::new(s.try_clone().unwrap()),
+                &mut line,
+            )
+            .unwrap();
+            std::io::Write::write_all(&mut s, format!("{reply}\n").as_bytes()).unwrap();
+            line
+        });
+        (sock, h)
+    }
+
+    // S-81: `own_turn` reaches the tool host as the op it accepts (the brain's token, the session,
+    // `on`), and the answer is whether it took it: a refusal or no host is a `false`.
+    #[test]
+    fn own_turn_reaches_the_tool_host_and_says_whether_it_took_it() {
+        let t = tempfile::tempdir().unwrap();
+        let (sock, h) = host_answering(t.path(), r#"{"id":"own","ok":true}"#);
+        assert!(own_turn(&sock, "s1", "tok", true));
+        let req: Value = serde_json::from_str(&h.join().unwrap()).unwrap();
+        assert_eq!(req["tool"], "own_turn");
+        assert_eq!(req["session"], "s1");
+        assert_eq!(req["args"], json!({"token": "tok", "on": true}));
+        let t2 = tempfile::tempdir().unwrap();
+        let (sock, h) = host_answering(t2.path(), r#"{"id":"own","ok":false}"#);
+        assert!(!own_turn(&sock, "s1", "tok", true));
+        h.join().unwrap();
+        assert!(!own_turn(&t2.path().join("none.sock"), "s1", "tok", true));
+    }
 }
