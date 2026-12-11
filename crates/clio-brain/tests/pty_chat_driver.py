@@ -724,6 +724,39 @@ elif scenario == "present":
     send(fd, CTRL_C)
     out["code"] = wait_exit(fd, pid)
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario in ("mark_sigterm", "mark_esc"):
+    # A turn that hangs: its mark (`turn.json` in the run's folder) is there while it runs. A
+    # SIGTERM in the middle leaves it (a later start can resume the turn); Esc, which the person
+    # does, takes it away.
+    def marks():
+        # `os.walk`: `glob` skips the hidden folders (`.local`) the data folder is in.
+        return [r for r, _, files in os.walk(cfg["root"]) if "turn.json" in files]
+
+    out["opened"] = open_new_chat(fd)
+    type_text(fd, "algo lento")
+    send(fd, ENTER)
+    out["working"] = wait_screen(fd, "working", 30)
+    end = time.time() + 15
+    while time.time() < end and not marks():
+        pump(fd)
+    out["mark_while_running"] = bool(marks())
+    if marks():
+        out["mark_by"] = json.load(open(marks()[0] + "/turn.json")).get("by")
+    if scenario == "mark_esc":
+        send(fd, ESC)
+        out["idle_again"] = idle(fd)
+        end = time.time() + 5
+        while time.time() < end and marks():
+            pump(fd)
+        out["mark_after"] = bool(marks())
+        time.sleep(0.5)
+        send(fd, CTRL_C)
+        out["code"] = wait_exit(fd, pid)
+    else:
+        os.kill(pid, signal.SIGTERM)
+        out["code"] = wait_exit(fd, pid, 15)
+        out["mark_after"] = bool(marks())
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "sigkill":
     out["opened"] = open_new_chat(fd) and ask(fd, "hola", "hello from the fake model")
     out["procs_while_open"] = len(pi_procs())

@@ -56,6 +56,7 @@ use crate::cli::home::{Config, Dirs, Limits, Mode, cap};
 use crate::cli::jev;
 use crate::cli::pending;
 use crate::cli::runs::{self, RunOpts};
+use crate::cli::turn_mark;
 use crate::cli::usage;
 
 fn text(e: impl std::fmt::Display) -> String {
@@ -2239,6 +2240,15 @@ impl Session for ChatSession {
                 .as_ref()
                 .is_some_and(|h| h.bypass_acts(self.suspect(), self.round)),
         );
+        // The turn's mark stays while it runs (a turn a reboot cut is resumed from it) and goes
+        // when this returns, unless the process is leaving by a signal. Best effort: no mark
+        // only means no resume. Who started the turn is read as `turn_ended` does: the person's
+        // words, or none.
+        let _ = turn_mark::write(
+            &self.run_dir,
+            if text.is_empty() { "clio" } else { "person" },
+        );
+        let _mark = turn_mark::Marked(&self.run_dir);
         // The model's `subagent` calls run on threads of this scope: every child has stopped,
         // and its Pi and tool host are gone, before the turn returns (S-73).
         let subs = super::subagent::Turn::new(super::subagent::Ctx {

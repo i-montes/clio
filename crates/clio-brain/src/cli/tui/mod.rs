@@ -414,6 +414,10 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
     while ctx.quick.load(Ordering::SeqCst) > 0 && t.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(20));
     }
+    // A turn this ends is cut, not finished: its mark stays for the next start.
+    if cut {
+        crate::cli::turn_mark::LEAVING_BY_SIGNAL.store(true, Ordering::SeqCst);
+    }
     // Pi and its toolhost die here, before the terminal is given back (and in `Drop` on a panic).
     ctx.stop_chat_now();
     if let Some(r) = hand {

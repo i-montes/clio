@@ -727,6 +727,25 @@ fn a_terminal_that_goes_away_or_a_sigterm_ends_clio_and_its_children_within_seco
     }
 }
 
+// S-81: a turn leaves its mark (`turn.json`) while it runs. A chat that a signal ends in the
+// middle of one leaves it, so a later start can tell the turn was cut; Esc, the person's own stop,
+// takes it away.
+#[test]
+fn a_chat_killed_mid_turn_leaves_its_mark_and_esc_does_not() {
+    if can_run("turn_mark", true).is_none() {
+        return;
+    }
+    for (scenario, kept) in [("mark_sigterm", true), ("mark_esc", false)] {
+        let w = World::new(r#"[{"hang":true,"text":"never shown"}]"#);
+        let v = w.pty(scenario);
+        ok(&v, &["opened", "working", "mark_while_running"]);
+        // The person typed the message that started it.
+        assert_eq!(v["mark_by"], json!("person"), "{scenario}: {v:#}");
+        assert_eq!(v["mark_after"], json!(kept), "{scenario}: {v:#}");
+        assert_eq!(v["procs_after_quit"], json!(0), "{scenario}: {v:#}");
+    }
+}
+
 // S-18 S-14: the run is a copy (the original is untouched) and the API key stays out of every file
 #[test]
 fn clio_run_with_pi_prints_the_answer_and_the_change_shows_in_diff() {
