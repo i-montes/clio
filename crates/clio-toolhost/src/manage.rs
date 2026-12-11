@@ -14,8 +14,9 @@
 //!   (`SERVICE_UNDO`: its older version's grants are shown in the box): those always ask;
 //! - in a `suspect` session every action but `status` is set aside and always asks;
 //! - `allow` of an MCP tool (S-84): set aside with `ALLOW_TOOL`, so only the person's own yes
-//!   frees it (never a window or bypass), and never for a tool that sends in their name, changed
-//!   since they confirmed the list, or runs without asking already.
+//!   frees it (never a window or bypass), and never for a tool that sends in their name, that
+//!   Clio's catalog does not list on a server it rules, changed since they confirmed the list, or
+//!   runs without asking already.
 //!
 //! At most `PER_HOUR` calls an hour per session. Registering something new or a new version,
 //! `ask` for a tool, the services' timer and confirming a server's tools are never here: the
@@ -53,6 +54,8 @@ pub const SERVICE_UNDO: &str = "an older version of a service may reach other ho
 pub const ALLOW_TOOL: &str = "only your yes frees a tool";
 /// `allow` of a tool Clio's catalog marks for the person (it sends in their name).
 pub const ALLOW_PERSON: &str = "this tool is always yours to approve";
+/// `allow` of a tool Clio's catalog does not list, of a server it rules (`UNLISTED_KEPT`).
+pub const ALLOW_UNLISTED: &str = "Clio's catalog does not list it: it may send in the person's name; only the person frees it, with /mcp allow";
 /// `allow` of a tool that changed since the person confirmed the server's tools.
 pub const ALLOW_FLAGGED: &str = "confirm the server's changed tools first";
 /// A record's `off` when the person turned it off (`/skills off`, `/services off`, `/mcp off`).
@@ -115,24 +118,15 @@ pub fn is_manage(p: &Pending) -> bool {
     TOOLS.contains(&p.tool.as_str())
 }
 
-/// A reason that makes an item ask the person whatever window is open.
-pub fn always_asks(reason: &str) -> bool {
-    [
-        PERSON_OFF,
-        SHIPPED,
-        SERVICE_UNDO,
-        SUSPECT_REASON,
-        ALLOW_TOOL,
-    ]
-    .contains(&reason)
-}
-
-/// S-84: why tool `t` (`mcp::tool_now`) may not be freed: it sends in the person's name, it
-/// changed since they confirmed the server's tools, or it runs without asking already. Checked
-/// when the model asks and again at the person's yes.
-pub fn allow_refused(t: &mcp::Tool) -> Option<&'static str> {
+/// S-84: why tool `t` (`mcp::tool_now`, `unlisted` too) may not be freed: it sends in the
+/// person's name, Clio's catalog does not list it, it changed since they confirmed the server's
+/// tools, or it runs without asking already. Checked when the model asks and again at the
+/// person's yes.
+pub fn allow_refused(t: &mcp::Tool, unlisted: bool) -> Option<&'static str> {
     if t.person {
         Some(ALLOW_PERSON)
+    } else if unlisted {
+        Some(ALLOW_UNLISTED)
     } else if t.flagged {
         Some(ALLOW_FLAGGED)
     } else if t.mode == mcp::Mode::Free {
@@ -362,10 +356,10 @@ impl ToolHost {
         // S-84: freeing a tool is asked of the person alone, and only for one that may be freed.
         let freed = if action == "allow" {
             let tool = s("tool");
-            let Some(t) = mcp::tool_now(&root, name, tool) else {
+            let Some((t, unlisted)) = mcp::tool_now(&root, name, tool) else {
                 return fail(&format!("«{name}» has no tool «{tool}»"));
             };
-            if let Some(why) = allow_refused(&t) {
+            if let Some(why) = allow_refused(&t, unlisted) {
                 return fail(why);
             }
             Some(t)

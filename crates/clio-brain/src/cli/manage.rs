@@ -164,9 +164,9 @@ fn carry_out_with(d: &Dirs, p: &Pending, window: bool, run: RunFn<'_>) -> Res<St
     // the server's list say now.
     if action == "allow" {
         let tool = s("tool");
-        let t = clio_toolhost::mcp::tool_now(&root, name, tool)
+        let (t, unlisted) = clio_toolhost::mcp::tool_now(&root, name, tool)
             .ok_or_else(|| format!("«{name}» has no tool «{}»", sanitize::line(tool)))?;
-        if let Some(why) = m::allow_refused(&t) {
+        if let Some(why) = m::allow_refused(&t, unlisted) {
             return Err(why.into());
         }
         return super::mcp_servers::set_mode(d, name, tool, clio_toolhost::mcp::Mode::Free);
@@ -948,6 +948,23 @@ mod tests {
         drop(l);
         let e = super::super::pending::approve(&d, &p.id).unwrap_err();
         assert!(e.contains(m::ALLOW_PERSON), "{e}");
+        assert_eq!(mode(&d, "edit_page"), Mode::Ask);
+        // A tool Clio's catalog does not list, of a server it rules (this one is at Gmail's
+        // address since): it may send in the person's name, so only `/mcp allow` frees it.
+        let mut s = clio_toolhost::mcp::load_state(&root, "notes").unwrap();
+        s.tools.iter_mut().for_each(|t| t.person = false);
+        let l = clio_toolhost::mcp::lock_root(&root).unwrap();
+        clio_toolhost::mcp::save_state(&root, &s).unwrap();
+        drop(l);
+        let gmail = clio_toolhost::catalog::entry("gmail").unwrap();
+        let mut mf = clio_toolhost::catalog::manifest(&gmail, &root);
+        (mf.name, mf.description) = ("notes".into(), "Notes, at Gmail's address.".into());
+        let v = root.join("versions/notes/1");
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join("mcp.json"), clio_toolhost::mcp::compose(&mf)).unwrap();
+        assert!(clio_toolhost::mcp::current_manifest(&root, "notes").is_some());
+        let e = super::super::pending::approve(&d, &p.id).unwrap_err();
+        assert!(e.contains(m::ALLOW_UNLISTED), "{e}");
         assert_eq!(mode(&d, "edit_page"), Mode::Ask);
     }
 

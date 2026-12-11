@@ -1189,9 +1189,19 @@ pub(crate) fn set_on_by(d: &Dirs, name: &str, on: bool, why: &str) -> Res<String
     skills::set_enabled_in(&root, Kind::Mcp, name, on, if on { "" } else { why })
 }
 
-/// `allow` (free) or `ask` for one tool.
+/// `allow` (free) or `ask` for one tool. S-84: a tool Clio's catalog keeps the person's is never
+/// freed (`mcp::tool_now`), and one with a rule on its arguments says what still asks.
 pub(crate) fn set_mode(d: &Dirs, name: &str, tool: &str, mode: Mode) -> Res<String> {
     let root = root(d);
+    let ruled = m::tool_now(&root, name, tool).map(|(t, _)| t);
+    if mode == Mode::Free && ruled.as_ref().is_some_and(|t| t.person) {
+        return Err(format!(
+            "«{name}» {}: Clio's catalog keeps it yours: each use waits for your yes",
+            sanitize::line(tool)
+        ));
+    }
+    let still = mode == Mode::Free
+        && ruled.is_some_and(|t| !t.forbid_args.is_empty() || !t.require_args.is_empty());
     let _l = m::lock_root(&root)?;
     let mut st = m::load_state(&root, name)
         .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
@@ -1204,11 +1214,16 @@ pub(crate) fn set_mode(d: &Dirs, name: &str, tool: &str, mode: Mode) -> Res<Stri
     let flagged = t.flagged;
     m::save_state(&root, &st)?;
     Ok(format!(
-        "«{name}» {tool}: {}{}",
+        "«{name}» {tool}: {}{}{}",
         if mode == Mode::Free {
             "runs when the model calls it"
         } else {
             "asks you each time"
+        },
+        if still {
+            " (with guests, a notice to them or a folder it still asks)"
+        } else {
+            ""
         },
         if flagged {
             " (it changed: it asks until you confirm the server's tools again)"
@@ -3823,6 +3838,73 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             "{:?}",
             md.lines
         );
+    }
+
+    /// Server `name`, added by hand at the address of catalog entry `entry`, with `tools` asking.
+    fn at_catalog_address(d: &Dirs, name: &str, entry: &str, tools: &[&str]) {
+        let root = root(d);
+        let e = clio_toolhost::catalog::entry(entry).unwrap();
+        let mut mf = clio_toolhost::catalog::manifest(&e, &root);
+        (mf.name, mf.description) = (name.into(), "A server added by hand.".into());
+        mf.remote.as_mut().unwrap().family = None;
+        let v = root.join(format!("versions/{name}/1"));
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join(m::MANIFEST), m::compose(&mf)).unwrap();
+        fs::create_dir_all(root.join("records")).unwrap();
+        fs::write(
+            root.join(format!("records/{name}.json")),
+            json!({"name": name, "description": mf.description, "enabled": true, "current": 1,
+                "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
+            .to_string(),
+        )
+        .unwrap();
+        let st = m::State {
+            name: name.into(),
+            package: String::new(),
+            version: String::new(),
+            entry: String::new(),
+            tree: String::new(),
+            integrity: String::new(),
+            packages: 0,
+            lock: String::new(),
+            confirmed: true,
+            tools: tools
+                .iter()
+                .map(|t| m::Tool {
+                    name: (*t).into(),
+                    schema: json!({"type": "object"}),
+                    ..Default::default()
+                })
+                .collect(),
+            credential: 0,
+            expires_ms: 0,
+        };
+        let _l = m::lock_root(&root).unwrap();
+        m::save_state(&root, &st).unwrap();
+    }
+
+    // S-84: the person's `/mcp allow` of a tool Clio's catalog keeps theirs stores nothing and says
+    // each use waits for their yes; one with a rule on its arguments says what still asks.
+    #[test]
+    fn allow_says_what_the_catalog_still_keeps() {
+        let t = tmp();
+        let d = Dirs {
+            config: t.path().join("config"),
+            runs: t.path().join("data/runs"),
+            data: t.path().join("data"),
+            runtime: None,
+            home: t.path().join("home"),
+        };
+        at_catalog_address(&d, "mail", "gmail", &["send_message"]);
+        let e = set_mode(&d, "mail", "send_message", Mode::Free).unwrap_err();
+        assert!(e.contains("each use waits for your yes"), "{e}");
+        let st = m::load_state(&root(&d), "mail").unwrap();
+        assert_eq!(st.tools[0].mode, Mode::Ask);
+        assert!(set_mode(&d, "mail", "send_message", Mode::Ask).is_ok());
+        at_catalog_address(&d, "cal", "google-calendar", &["create_event"]);
+        let said = set_mode(&d, "cal", "create_event", Mode::Free).unwrap();
+        assert!(said.contains("runs when the model calls it"), "{said}");
+        assert!(said.contains("still asks"), "{said}");
     }
 
     // S-70: the box says a server that can reach any public site in those words, and names the

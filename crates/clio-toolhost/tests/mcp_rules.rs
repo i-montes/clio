@@ -909,6 +909,56 @@ fn a_person_tool_cannot_be_freed() {
     assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
 }
 
+// S-84: a tool the catalog does not list, of a ruled server (a sender Google renamed, the person
+// having confirmed the server's list since), may send in the person's name: the model cannot ask
+// to free it; only the person frees it, with `/mcp allow`.
+#[test]
+fn an_unlisted_tool_cannot_be_freed_by_the_model() {
+    let e = env();
+    let mut tools = listed("gmail", &[]);
+    tools.iter_mut().find(|t| t.name == "forward").unwrap().name = "forward_message".into();
+    install(&e, "gmail", "gmail", tools);
+    let r = allow(&e, "gmail", "forward_message");
+    assert!(
+        !r.ok && r.content.contains(clio_toolhost::manage::ALLOW_UNLISTED),
+        "{r:?}"
+    );
+    assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
+}
+
+// S-84: `mcp_tools` shows the model the mode a call will have: a tool for the person, stored
+// `free` before the rule existed (or freed by hand), is listed as theirs at each use.
+#[test]
+fn the_tool_list_says_a_person_tool_is_theirs_whatever_is_stored() {
+    let e = env();
+    install(
+        &e,
+        "gmail",
+        "gmail",
+        listed("gmail", &["send_message", "search_threads"]),
+    );
+    let r = e.host.handle(Request {
+        id: "i1".into(),
+        tool: "mcp_tools".into(),
+        args: json!({}),
+        session: "s".into(),
+        call_id: "tools".into(),
+        tainted: false,
+    });
+    assert!(r.ok, "{r:?}");
+    assert!(
+        r.content
+            .contains("- send_message [ask: each use is the person's]"),
+        "{}",
+        r.content
+    );
+    assert!(
+        r.content.contains("- search_threads [free]"),
+        "{}",
+        r.content
+    );
+}
+
 // S-84: a tool that changed since the person confirmed the server's tools is not freed: they
 // confirm the list first.
 #[test]

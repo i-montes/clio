@@ -1101,11 +1101,12 @@ pub fn kept_now(root: &Path, p: &crate::pending::Pending) -> Option<&'static str
 }
 
 /// Tool `tool` of installed server `server` as stored (its mode and flag), with the rules Clio's
-/// catalog gives it now (`ruled_now`); `None`: no such server or tool.
-pub fn tool_now(root: &Path, server: &str, tool: &str) -> Option<Tool> {
+/// catalog gives it now and whether the catalog leaves it unlisted (`ruled_now`); `None`: no such
+/// server or tool.
+pub fn tool_now(root: &Path, server: &str, tool: &str) -> Option<(Tool, bool)> {
     let st = load_state(root, server)?;
     let t = st.tools.iter().find(|t| t.name == tool)?;
-    Some(ruled_now(root, server, t).0)
+    Some(ruled_now(root, server, t))
 }
 
 /// Tool `t` of installed server `server` with the rules Clio's catalog gives it now
@@ -2263,9 +2264,15 @@ impl ToolHost {
             } else {
                 format!("{}@{}", s.package, s.version)
             };
+            // The rules Clio's catalog gives each tool now (`ruled_now`): the mode a call will have.
+            let ruled = match current_manifest(&root, &n)
+                .and_then(|m| crate::catalog::rules_for(&m, &root))
+            {
+                Some(e) => with_rules(s.tools.clone(), &e.rules),
+                None => s.tools.clone(),
+            };
             // An agent service sees its web tools alone (S-78).
-            let tools: Vec<&Tool> = s
-                .tools
+            let tools: Vec<&Tool> = ruled
                 .iter()
                 .filter(|t| {
                     self.scope
@@ -2279,6 +2286,7 @@ impl ToolHost {
             out.push(format!("server «{n}» ({from}):"));
             for t in tools {
                 let mode = match (t.mode, t.flagged) {
+                    _ if t.person => "ask: each use is the person's",
                     (_, true) => "ask: it changed since the person confirmed it",
                     (Mode::Free, false) => "free",
                     // The person named it in the agent service they approved (S-78).
