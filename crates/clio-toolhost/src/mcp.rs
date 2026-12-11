@@ -989,15 +989,15 @@ pub fn with_rules(
         .collect()
 }
 
-/// The modes and rules of the catalog entry server `m` is (`catalog::of`: a profile's server
-/// too), or none.
+/// The modes of the catalog entry server `m` is (`catalog::of`: a profile's server too), and the
+/// rules of the entry at its address (`catalog::rules_for`), or none.
 fn catalog_says(
     root: &Path,
     m: &Manifest,
 ) -> (Vec<String>, BTreeMap<String, crate::catalog::ToolRule>) {
-    crate::catalog::of(m, root)
-        .map(|e| (e.modes, e.rules))
-        .unwrap_or_default()
+    let modes = crate::catalog::of(m, root).map(|e| e.modes);
+    let rules = crate::catalog::rules_for(m, root).map(|e| e.rules);
+    (modes.unwrap_or_default(), rules.unwrap_or_default())
 }
 
 /// The tools a first look of `m` saves: their first modes and, when `m` is a catalog entry,
@@ -1107,11 +1107,11 @@ pub fn tool_now(root: &Path, server: &str, tool: &str) -> Option<Tool> {
 }
 
 /// Tool `t` of installed server `server` with the rules Clio's catalog gives it now
-/// (`catalog::of`, a profile's too): a list stored before a rule existed is tightened at the call,
-/// not only at the server's next start. `true` too when the entry has rules and names the tool
-/// neither in `modes` nor in `rules`: it may be a sender Google renamed or added.
+/// (`catalog::rules_for`, a profile's too): a list stored before a rule existed is tightened at
+/// the call, not only at the server's next start. `true` too when the entry has rules and names
+/// the tool neither in `modes` nor in `rules`: it may be a sender Google renamed or added.
 fn ruled_now(root: &Path, server: &str, t: &Tool) -> (Tool, bool) {
-    match current_manifest(root, server).and_then(|m| crate::catalog::of(&m, root)) {
+    match current_manifest(root, server).and_then(|m| crate::catalog::rules_for(&m, root)) {
         Some(e) => {
             let unlisted =
                 !e.rules.is_empty() && !e.modes.contains(&t.name) && !e.rules.contains_key(&t.name);

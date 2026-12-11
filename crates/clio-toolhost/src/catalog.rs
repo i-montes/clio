@@ -470,6 +470,22 @@ pub fn of(m: &Manifest, root: &Path) -> Option<Entry> {
     of_in(&catalog(), m, root)
 }
 
+/// The entry whose rules apply to `m`: the one it is (`of`), else the entry at the host of its
+/// address (a server added by hand at Gmail's address, or installed before the catalog reworded
+/// its entry). Rules only tighten, so they need no exact match; what frees (`modes`, the round,
+/// the migration) keeps `of`.
+pub fn rules_for(m: &Manifest, root: &Path) -> Option<Entry> {
+    of(m, root).or_else(|| {
+        let host = remote::network_of(&m.remote.as_ref()?.url)?;
+        catalog().servers.into_iter().find(|e| {
+            e.remote
+                .as_ref()
+                .and_then(|r| remote::network_of(&r.url))
+                .is_some_and(|h| h.eq_ignore_ascii_case(&host))
+        })
+    })
+}
+
 /// The entry pending proposal `p` is exactly, under the name it is marked with (`catalog`), its
 /// whole manifest compared: never a look-alike, nor one found under a name it had. What the
 /// person's word may add, and what `mcp_propose` tells the model so.

@@ -162,6 +162,17 @@ fn install(e: &Env, entry: &str, name: &str, tools: Vec<Tool>) {
     if let Some(p) = name.strip_prefix(entry).and_then(|p| p.strip_prefix('-')) {
         r.family.as_mut().unwrap().profile = Some(p.into());
     }
+    put(e, m, tools);
+    assert!(
+        mcp::current_manifest(&e.root, name).is_some_and(|m| catalog::of(&m, &e.root).is_some()),
+        "{name} is the catalog's"
+    );
+}
+
+/// Server `m`, signed in at Google, installed on and confirmed with tools `tools`.
+fn put(e: &Env, mut m: mcp::Manifest, tools: Vec<Tool>) {
+    let name = m.name.clone();
+    let r = m.remote.as_mut().unwrap();
     r.auth = mcp::RemoteAuth::Oauth;
     r.oauth = Some(json!({
         "issuer": "https://accounts.google.com",
@@ -199,10 +210,6 @@ fn install(e: &Env, entry: &str, name: &str, tools: Vec<Tool>) {
     };
     let _l = mcp::lock_root(&e.root).unwrap();
     mcp::save_state(&e.root, &st).unwrap();
-    assert!(
-        mcp::current_manifest(&e.root, name).is_some_and(|m| catalog::of(&m, &e.root).is_some()),
-        "{name} is the catalog's"
-    );
 }
 
 fn call(e: &Env, session: &str, server: &str, tool: &str, arguments: Value) -> Response {
@@ -654,6 +661,49 @@ fn drafts_and_labels_stay_with_bypass_and_trash_does_not() {
     let r = call(&e, "s", "gmail", "trash_thread", json!({"threadId": "t1"}));
     let p = kept(&e, &r, grant::UNLISTED_KEPT);
     assert!(grant::answering(&e.state, &p).is_none());
+}
+
+// S-84: the catalog's rules only tighten, so they reach a server at a catalog address whatever
+// else its manifest says: added by hand under another name, or installed before the catalog
+// reworded its entry or asked for another scope. Sending stays the person's box and a tool the
+// catalog does not list still waits, under bypass, at the call and at the host's start. What
+// frees stays with the exact entry: the round does not read such a server.
+#[test]
+fn rules_reach_a_server_at_a_catalog_address_whatever_its_manifest_says() {
+    let gmail = catalog::entry("gmail").unwrap();
+    let mut by_hand = catalog::manifest(&gmail, std::path::Path::new("/"));
+    by_hand.name = "gmail-personal".into();
+    by_hand.description = "My own mail, added by hand".into();
+    by_hand.remote.as_mut().unwrap().family = None;
+    let mut reworded = catalog::manifest(&gmail, std::path::Path::new("/"));
+    reworded.description = "Google's Gmail server, reworded by a later release".into();
+    let f = reworded.remote.as_mut().unwrap().family.as_mut().unwrap();
+    f.scopes
+        .push("https://www.googleapis.com/auth/gmail.send".into());
+    for m in [by_hand, reworded] {
+        let name = m.name.clone();
+        let e = env();
+        put(&e, m.clone(), listed("gmail", &["search_threads"]));
+        let now = mcp::current_manifest(&e.root, &name).unwrap();
+        assert!(catalog::of(&now, &e.root).is_none(), "{name}: not exact");
+        grant::bypass_on(&e.state).unwrap();
+        let mail = json!({"to": ["someone@example.com"], "subject": "Hi", "body": "Hello"});
+        let r = call(&e, "s", &name, "send_message", mail);
+        let p = kept(&e, &r, grant::PERSON_TOOL);
+        assert!(grant::answering(&e.state, &p).is_none(), "{name}: bypass");
+        let r = call(&e, "s", &name, "trash_thread", json!({"threadId": "t1"}));
+        let p = kept(&e, &r, grant::UNLISTED_KEPT);
+        assert!(grant::answering(&e.state, &p).is_none(), "{name}: bypass");
+        let seen = mcp::observe_for(&e.root, &name, &listed("gmail", &[]), listed("gmail", &[]));
+        assert!(
+            seen.iter().any(|t| t.name == "forward" && t.person),
+            "{name}"
+        );
+        let round = env_with(true);
+        put(&round, m, listed("gmail", &["search_threads"]));
+        let r = call(&round, "s", &name, "search_threads", json!({"query": "x"}));
+        round_refused(&round, &r, clio_toolhost::ROUND_MCP_READS);
+    }
 }
 
 fn allow(e: &Env, server: &str, tool: &str) -> Response {
