@@ -20,6 +20,14 @@ struct Fake {
     waiting: usize,
     go_on: bool,
     said: Mutex<Vec<String>>,
+    /// Files that must be gone when the session shuts down (and its lock goes).
+    gone: Vec<PathBuf>,
+    /// What the turn's end does the first time it is looked at (`manage_news`).
+    news: Mutex<Vec<String>>,
+    /// The first item that waits is added on the person's word, once (`on_word`).
+    word: AtomicBool,
+    /// `go_on` lets only the resume go on.
+    resume_only: bool,
 }
 
 impl Fake {
@@ -31,6 +39,10 @@ impl Fake {
             waiting: 0,
             go_on: true,
             said: Mutex::default(),
+            gone: Vec::new(),
+            news: Mutex::default(),
+            word: AtomicBool::new(false),
+            resume_only: false,
         }
     }
     fn say(&self, s: String) {
@@ -76,7 +88,7 @@ impl Session for Fake {
     }
     fn go_on(&self, why: Why) -> bool {
         self.say(format!("go_on {why:?}"));
-        self.go_on
+        self.go_on && !(self.resume_only && why != Why::Resume)
     }
     fn own_turn(&self, on: bool) -> bool {
         self.say(format!("own_turn {on}"));
@@ -89,7 +101,33 @@ impl Session for Fake {
     fn queue_findings(&self, findings: &str, marked: Option<bool>, ask: &'static str) {
         self.say(format!("queued {findings} {marked:?} {ask}"));
     }
+    fn manage_news(&self) -> (Vec<String>, Vec<crate::cli::manage::Request>) {
+        self.say("manage_news".into());
+        let runs = std::mem::take(&mut *self.news.lock().unwrap())
+            .into_iter()
+            .map(|name| crate::cli::manage::Request {
+                tool: "service".into(),
+                name,
+                action: "run".into(),
+                why: String::new(),
+                at_ms: 0,
+            })
+            .collect();
+        (Vec::new(), runs)
+    }
+    fn manage_run(&self, r: &crate::cli::manage::Request) -> String {
+        self.say(format!("manage_run {}", r.name));
+        String::new()
+    }
+    fn on_word(&self, id: &str) -> Option<Result<String, String>> {
+        self.word
+            .swap(false, Ordering::SeqCst)
+            .then(|| Ok(format!("added {id}")))
+    }
     fn shutdown(&self) {
+        for f in self.gone.iter().filter(|f| f.exists()) {
+            self.say(format!("left {}", f.display()));
+        }
         self.say("shutdown".into());
     }
 }
@@ -164,10 +202,14 @@ fn ctx<'a>(open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>) -> Ctx<'a> {
         open,
         max_turns: 12,
         max: Duration::from_secs(3600),
+        elapsed: &|b: Instant| b.elapsed(),
         grace: GRACE,
         notify: None,
+        leaving: &NOT_LEAVING,
     }
 }
+
+static NOT_LEAVING: AtomicBool = AtomicBool::new(false);
 
 /// Runs `r1` (resume) against `fake` with `tweak` over the context.
 fn drive(d: &Dirs, fake: &Arc<Fake>, tweak: impl FnOnce(&mut Ctx<'_>)) -> Outcome {
@@ -362,6 +404,12 @@ fn away_stops_after_its_turns() {
     // `go_on` refuses the resume itself: no turn.
     assert!(matches!(drive(&d, &fake, |_| {}), Outcome::NotRun(_)));
     assert_eq!(fake.turns(), 0);
+    // The chat's decision says no to going on: done, nothing more runs.
+    let mut f = Fake::new(endless());
+    f.resume_only = true;
+    let fake = Arc::new(f);
+    assert_eq!(drive(&d, &fake, |_| {}), Outcome::Done);
+    assert_eq!(fake.turns(), 1);
     // Fewer turns allowed: fewer run.
     let fake = Arc::new(Fake::new(endless()));
     drive(&d, &fake, |c| c.max_turns = 3);
@@ -384,6 +432,160 @@ fn away_stops_at_its_time() {
         "{o:?}"
     );
     assert_eq!(fake.turns(), 1);
+}
+
+// S-81: what a turn's end did (here Clio's own request) is told in a turn she starts by
+// herself, as in the chat, even when her list was done.
+#[test]
+fn what_a_turns_end_did_is_told_in_one_more_turn() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let f = Fake::new(Box::new(|_, _, w| {
+        w(&list(false));
+        said("done")
+    }));
+    *f.news.lock().unwrap() = vec!["backup".into()];
+    let fake = Arc::new(f);
+    assert_eq!(drive(&d, &fake, |_| {}), Outcome::Done);
+    assert_eq!(fake.turns(), 2);
+    let s = fake.said();
+    assert_eq!(s.iter().filter(|x| *x == "manage_news").count(), 2, "{s:?}");
+    assert!(s.contains(&"manage_run backup".to_owned()), "{s:?}");
+    assert!(!s.contains(&"go_on Checklist".to_owned()), "{s:?}");
+    // What waits answered at the turn's end (here on the person's word, the same path as bypass).
+    let mut f = Fake::new(Box::new(|_, _, w| {
+        w(&list(false));
+        said("done")
+    }));
+    f.waiting = 1;
+    f.word = AtomicBool::new(true);
+    let fake = Arc::new(f);
+    drive(&d, &fake, |_| {});
+    assert_eq!(fake.turns(), 2);
+}
+
+// S-81: past its time between two turns, the run does not ask for another.
+#[test]
+fn away_stops_at_its_time_between_turns() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let fake = Arc::new(Fake::new(endless()));
+    let o = drive(&d, &fake, |c| c.elapsed = &|_| Duration::from_secs(7200));
+    assert!(
+        matches!(&o, Outcome::Stopped(r) if r.contains("away.max_seconds")),
+        "{o:?}"
+    );
+    assert_eq!(fake.turns(), 1);
+    assert!(!fake.said().contains(&"go_on Checklist".to_owned()));
+}
+
+// S-81: asked for while it opened (the person, or `clio away stop`): no turn starts.
+#[test]
+fn away_asked_for_before_its_first_turn_runs_none() {
+    for (file, done) in [
+        (PERSON_WANTS, "stopped for you"),
+        (AWAY_STOP, "clio away stop"),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let d = world(t.path());
+        let fake = Arc::new(Fake::new(endless()));
+        let (f, at) = (fake.clone(), d.runs.join("r1").join(file));
+        let open = move || {
+            std::fs::write(&at, "").unwrap();
+            Ok(f.clone() as Arc<dyn Session>)
+        };
+        let o = run_with(&d, "r1", &AwayWhy::Resume, None, "ASK", &ctx(&open)).unwrap();
+        assert!(o.said().contains(done), "{file}: {o:?}");
+        assert_eq!(fake.turns(), 0, "{file}");
+        assert_eq!(fake.said().last().unwrap(), "shutdown");
+        assert!(!d.runs.join("r1").join(file).exists());
+    }
+}
+
+// S-81: what a run a crash or `RuntimeMaxSec` ended left behind (a stop, the person's ask, its
+// running file) asks nothing of the next one, and no one is said to be working.
+#[test]
+fn what_a_dead_run_left_asks_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let dir = d.runs.join("r1");
+    mkdir_private(&root(&d)).unwrap();
+    let pid = std::process::id();
+    let start = turn_mark::pid_start(pid).unwrap();
+    let running = |pid_start: u64| {
+        let r = json!({"run": "r1", "why": "resume", "pid": pid, "pid_start": pid_start,
+            "started_ms": 0});
+        std::fs::write(root(&d).join(RUNNING), r.to_string()).unwrap();
+    };
+    // Alive: working, and `stop` asks it.
+    running(start);
+    assert!(
+        lines(&d)
+            .iter()
+            .any(|l| l.starts_with("working now in run r1"))
+    );
+    cmd(&d, &["stop".into()]).unwrap();
+    assert!(dir.join(AWAY_STOP).exists());
+    // The pid reused by another process: no one is working.
+    running(start + 1);
+    assert!(!lines(&d).iter().any(|l| l.contains("working now")));
+    assert!(
+        cmd(&d, &["stop".into()])
+            .unwrap_err()
+            .contains("no away run")
+    );
+    std::fs::write(dir.join(PERSON_WANTS), "").unwrap();
+    let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("done"))));
+    assert_eq!(drive(&d, &fake, |_| {}), Outcome::Done);
+    assert_eq!(fake.turns(), 1);
+}
+
+// S-81: the run's files and the turn's mark are gone before the session lock is, so a chat that
+// opens then finds nothing of it.
+#[test]
+fn the_run_cleans_up_before_it_lets_the_conversation_go() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let dir = d.runs.join("r1");
+    let d2 = dir.clone();
+    let mut f = Fake::new(Box::new(move |_, _, _| {
+        turn_mark::write(&d2, "clio").unwrap();
+        std::fs::write(d2.join(PERSON_WANTS), "").unwrap();
+        said("half way")
+    }));
+    f.gone = vec![
+        root(&d).join(RUNNING),
+        dir.join("turn.json"),
+        dir.join(PERSON_WANTS),
+    ];
+    let fake = Arc::new(f);
+    assert_eq!(drive(&d, &fake, |_| {}), Outcome::Yielded);
+    let s = fake.said();
+    assert!(!s.iter().any(|x| x.starts_with("left")), "{s:?}");
+}
+
+// S-81: a signal (a reboot stops the whole group) cuts the turn: the run ends at once and the
+// turn's mark stays, to be resumed.
+#[test]
+fn a_signal_cuts_the_run_and_keeps_the_mark() {
+    static LEAVING: AtomicBool = AtomicBool::new(false);
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let dir = d.runs.join("r1");
+    let d2 = dir.clone();
+    let fake = Arc::new(Fake::new(Box::new(move |_, c, _| {
+        turn_mark::write(&d2, "clio").unwrap();
+        LEAVING.store(true, Ordering::SeqCst);
+        until_cancelled(c)
+    })));
+    let o = drive(&d, &fake, |c| c.leaving = &LEAVING);
+    assert!(
+        matches!(&o, Outcome::Stopped(r) if r.contains("a signal")),
+        "{o:?}"
+    );
+    assert_eq!(fake.turns(), 1);
+    assert!(turn_mark::read(&dir).is_some());
+    assert!(!root(&d).join(RUNNING).exists());
 }
 
 // S-81: the person wants the conversation: the run stops at the end of its turn (or cancels it

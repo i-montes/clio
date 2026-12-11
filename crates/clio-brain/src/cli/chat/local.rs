@@ -646,6 +646,7 @@ impl SessionSource for LocalSource {
                 dirs: self.dirs.clone(),
                 run: id.clone(),
                 rounds: self.presentation,
+                bypass: self.presentation || self.away,
                 asked: Mutex::default(),
                 approved: Mutex::default(),
                 notes: Mutex::default(),
@@ -952,9 +953,12 @@ fn after_turn(last: &mut Option<Stop>, told: Option<Stop>, r: &Result<RunSummary
 struct HostSide {
     dirs: Arc<Dirs>,
     run: String,
-    /// A person's chat: what a round set aside is asked here too (`round::is_round`), and bypass
-    /// acts (a `clio run` has no check to act in).
+    /// A person's chat: what a round set aside is asked here too (`round::is_round`).
     rounds: bool,
+    /// Bypass acts here: a person's chat, or a turn nobody is at the chat for (`away`, which
+    /// answers what bypass may after each turn as the chat does); a `clio run` has no check to
+    /// act in.
+    bypass: bool,
     /// The pending actions already put to the person: each is asked once.
     asked: Mutex<HashSet<String>>,
     /// What the actions the person approved did, for the model's next message.
@@ -1033,7 +1037,7 @@ impl HostSide {
     /// Bypass acts for this conversation now: a person's chat (nothing checks what waits in a
     /// `clio run`), not flagged, not a round, its judge answering, bypass on.
     fn bypass_acts(&self, suspect: bool, round: bool) -> bool {
-        self.rounds
+        self.bypass
             && !suspect
             && !round
             && !pending::unjudged_run(&self.dirs, &self.run)
@@ -1930,6 +1934,7 @@ impl TestChat {
                 dirs: Arc::new(d),
                 run: "r1".into(),
                 rounds: true,
+                bypass: true,
                 asked: Mutex::default(),
                 approved: Mutex::default(),
                 notes: Mutex::default(),
@@ -3767,6 +3772,7 @@ pub(crate) mod tests {
             dirs: Arc::new(d),
             run: "r1".into(),
             rounds: true,
+            bypass: true,
             asked: Mutex::default(),
             approved: Mutex::default(),
             notes: Mutex::default(),
@@ -4875,7 +4881,10 @@ pub(crate) mod tests {
         assert!(h.bypass_acts(false, false));
         assert!(!h.bypass_acts(true, false), "flagged");
         assert!(!h.bypass_acts(false, true), "a round");
+        // A turn nobody is at the chat for (`away`): no round's items, bypass as in the chat.
         h.rounds = false;
+        assert!(h.bypass_acts(false, false), "away");
+        h.bypass = false;
         assert!(!h.bypass_acts(false, false), "a clio run");
     }
 

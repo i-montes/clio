@@ -185,6 +185,7 @@ fn away_goes_on_in_the_same_conversation() {
     let home = r.join("home");
     let model = json!([
         {"text": "primera respuesta"},
+        {"text": "sigo sin bypass"},
         {"tool_calls": [{"name": "write", "arguments": {"reason": "seguir", "path": "backup.sql", "content": "nada\n"}}]},
         {"text": "Seguí donde quedé.\nEl respaldo espera tu sí."}
     ]);
@@ -241,7 +242,13 @@ fn away_goes_on_in_the_same_conversation() {
     .unwrap();
     std::fs::write(home.join("backup.sql"), "datos\n").unwrap();
 
+    // A `clio run` is told nothing of bypass, on or not: nothing there acts at its turn's end.
+    let host = data.join("host");
+    clio_toolhost::grant::bypass_on(&host).unwrap();
     clio(&["run", "--harness", "pi", "--host", "empieza la tarea"]);
+    clio_toolhost::grant::Kind::Bypass
+        .close(&host, "test")
+        .unwrap();
     let sessions = |clio: &dyn Fn(&[&str]) -> String| -> Vec<Value> {
         let v: Value = serde_json::from_str(&clio(&["pi", "sessions", "--json"])).unwrap();
         v["sessions"].as_array().unwrap().clone()
@@ -257,8 +264,12 @@ fn away_goes_on_in_the_same_conversation() {
     };
     let (msgs, file) = (before[0]["messages"].as_u64().unwrap(), lines(&before[0]));
 
+    // Bypass off: its own turn, told nothing of bypass.
+    let out = clio(&["away", "run", &id, "resume"]);
+    assert!(out.contains("away: done"), "{out}");
+
     // Bypass on: only `away.keeps` holds the write over the backup (a delete) for the person.
-    clio_toolhost::grant::bypass_on(&data.join("host")).unwrap();
+    clio_toolhost::grant::bypass_on(&host).unwrap();
     let out = clio(&["away", "run", &id, "resume"]);
     assert!(
         out.contains("away: done, 1 decisions wait for you"),
@@ -270,14 +281,31 @@ fn away_goes_on_in_the_same_conversation() {
     assert_eq!(after[0]["id"], json!(id));
     assert!(after[0]["messages"].as_u64().unwrap() > msgs, "{after:#?}");
     assert!(lines(&after[0]) > file);
-    // Its request was Clio's fixed resume, in that conversation's history.
-    let asked = provider
+    // Its request was Clio's fixed resume, in that conversation's history; bypass on, the model is
+    // told so, as in the chat (off, it is not).
+    let asked: Vec<String> = provider
         .requests()
         .into_iter()
         .map(|r| r["body"].to_string())
-        .find(|b| b.contains(clio_brain::pi::preprompt::RESUME_ASK))
-        .expect("the resume request reached the model");
-    assert!(asked.contains("primera respuesta"), "{asked}");
+        .filter(|b| b.contains(clio_brain::pi::preprompt::RESUME_ASK))
+        .collect();
+    assert!(asked[0].contains("primera respuesta"), "{asked:?}");
+    // Up to its first quote: the same however the body escapes it.
+    let bypass = clio_brain::pi::envelope::BYPASS_ON
+        .split('"')
+        .next()
+        .unwrap();
+    let first = provider.requests()[0]["body"].to_string();
+    assert!(
+        first.contains("empieza la tarea") && !first.contains(bypass),
+        "{first}"
+    );
+    assert!(!asked[0].contains(bypass), "{}", asked[0]);
+    let on = asked.last().unwrap();
+    assert!(
+        on.contains("sigo sin bypass") && on.contains(bypass),
+        "{on}"
+    );
 
     assert_eq!(
         std::fs::read_to_string(home.join("backup.sql")).unwrap(),

@@ -144,7 +144,18 @@ struct Running {
     run: String,
     why: String,
     pid: u32,
+    /// Tells a reused pid from the run that wrote the file (`turn_mark::pid_start`).
+    pid_start: u64,
     started_ms: i64,
+}
+
+/// The run working now: `running.json`, if the process that wrote it is still alive (one that a
+/// crash or `RuntimeMaxSec` ended leaves it behind).
+fn working(root: &Path) -> Option<Running> {
+    fs::read_to_string(root.join(RUNNING))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Running>(&t).ok())
+        .filter(|r| turn_mark::pid_start(r.pid) == Some(r.pid_start))
 }
 
 /// What a run is decided with (the tests give their own).
@@ -153,9 +164,14 @@ struct Ctx<'a> {
     open: &'a dyn Fn() -> Result<Arc<dyn Session>, String>,
     max_turns: u8,
     max: Duration,
+    /// The run's time so far, from when it began.
+    elapsed: &'a dyn Fn(Instant) -> Duration,
     grace: Duration,
     /// The desktop notifier, when there is one.
     notify: Option<PathBuf>,
+    /// Set when the process leaves by a signal (`turn_mark::LEAVING_BY_SIGNAL`): the turn is cut
+    /// and its mark stays, to be resumed.
+    leaving: &'a AtomicBool,
 }
 
 fn root(d: &Dirs) -> PathBuf {
@@ -322,6 +338,11 @@ pub fn run(
     data: Option<&str>,
     ask: &'static str,
 ) -> Res<Outcome> {
+    // A shutdown signals the whole group: the turn Pi was cut in must keep its mark (S-81).
+    for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
+        signal_hook::flag::register(sig, turn_mark::LEAVING_BY_SIGNAL.clone())
+            .map_err(|e| format!("signals: {e}"))?;
+    }
     let cfg = Config::load(d).map(|c| c.away).unwrap_or_default();
     let dirs = Arc::new(d.clone());
     let open = || -> Result<Arc<dyn Session>, String> {
@@ -348,8 +369,10 @@ pub fn run(
             open: &open,
             max_turns: cfg.max_turns,
             max: Duration::from_secs(cfg.max_seconds),
+            elapsed: &|b: Instant| b.elapsed(),
             grace: GRACE,
             notify: notifier(),
+            leaving: &turn_mark::LEAVING_BY_SIGNAL,
         },
     )
 }
@@ -376,17 +399,6 @@ fn run_with(
     if !free {
         return Ok(Outcome::Busy);
     }
-    let (at_ms, began) = (now_ms(), Instant::now());
-    let running = Running {
-        run: run.to_owned(),
-        why: why.label(),
-        pid: std::process::id(),
-        started_ms: at_ms,
-    };
-    write_private(
-        &root.join(RUNNING),
-        &serde_json::to_vec(&running).map_err(|e| e.to_string())?,
-    )?;
     let clean = || {
         for f in [
             root.join(RUNNING),
@@ -396,6 +408,21 @@ fn run_with(
             let _ = fs::remove_file(f);
         }
     };
+    // What a run that a crash or `RuntimeMaxSec` ended left behind asks nothing of this one.
+    clean();
+    let (at_ms, began) = (now_ms(), Instant::now());
+    let pid = std::process::id();
+    let running = Running {
+        run: run.to_owned(),
+        why: why.label(),
+        pid,
+        pid_start: turn_mark::pid_start(pid).unwrap_or(0),
+        started_ms: at_ms,
+    };
+    write_private(
+        &root.join(RUNNING),
+        &serde_json::to_vec(&running).map_err(|e| e.to_string())?,
+    )?;
     let s = match (c.open)() {
         Ok(s) => s,
         Err(e) => {
@@ -430,9 +457,13 @@ fn run_with(
         Outcome::Done if waiting > 0 => Outcome::Left(waiting),
         o => o,
     };
-    s.shutdown();
-    turn_mark::clear(&dir);
+    // Before the session lock goes (`shutdown`): a chat that opens then finds nothing of this run.
+    // A turn a signal cut keeps its mark.
+    if !c.leaving.load(Ordering::SeqCst) {
+        turn_mark::clear(&dir);
+    }
     clean();
+    s.shutdown();
     let first = first_line(d, &last);
     let rec = AwayRun {
         at_ms,
@@ -483,8 +514,9 @@ fn first_line(d: &Dirs, text: &str) -> String {
 struct Ended {
     ran: Result<RunSummary, String>,
     flagged: bool,
-    yielded: bool,
     timed: bool,
+    /// Cut by a signal (`Ctx::leaving`).
+    left: bool,
 }
 
 /// The turns: the first, then each the chat's decision lets go on. The outcome, the turns run,
@@ -492,12 +524,25 @@ struct Ended {
 fn go(d: &Dirs, run: &str, s: &dyn Session, c: &Ctx<'_>, began: Instant) -> (Outcome, u8, String) {
     let dir = d.runs.join(run);
     let (mut turns, mut last, mut list) = (0u8, String::new(), Vec::new());
+    // Something was done at a turn's end that the model has not been told in a turn of its own.
+    let mut owed = false;
     let time = || {
         Outcome::Stopped(format!(
             "her time was up (away.max_seconds: {})",
             c.max.as_secs()
         ))
     };
+    // Asked before the first turn too: nothing of hers to finish yet.
+    let asked = || {
+        if dir.join(AWAY_STOP).exists() {
+            Some(Outcome::Stopped("you stopped her (clio away stop)".into()))
+        } else {
+            yield_wanted(&dir).then_some(Outcome::Yielded)
+        }
+    };
+    if let Some(o) = asked() {
+        return (o, 0, last);
+    }
     let outcome = loop {
         turns += 1;
         let t = turn(d, run, s, c, began, &mut list);
@@ -513,11 +558,12 @@ fn go(d: &Dirs, run: &str, s: &dyn Session, c: &Ctx<'_>, began: Instant) -> (Out
                 "the judge did not answer for what she read".into()
             });
         }
-        if dir.join(AWAY_STOP).exists() {
-            break Outcome::Stopped("you stopped her (clio away stop)".into());
+        if t.left {
+            break Outcome::Stopped("a signal ended her (the machine or the person)".into());
         }
-        if t.yielded || yield_wanted(&dir) {
-            break Outcome::Yielded;
+        // The looker cancelled for the person's ask: it is still there (`clean` is at the end).
+        if let Some(o) = asked() {
+            break o;
         }
         if t.timed {
             break time();
@@ -534,21 +580,42 @@ fn go(d: &Dirs, run: &str, s: &dyn Session, c: &Ctx<'_>, began: Instant) -> (Out
         if let Some(stop) = sum.stopped.filter(|s| *s != Stop::Repeats) {
             break Outcome::Stopped(format!("a limit cut her turn: {}", stop.name()));
         }
+        owed |= act(d, s);
         let open = list.iter().any(|(st, _)| *st != todo::Status::Done);
-        let Some(next) = onward::next(&sum, open, false) else {
+        let next = onward::next(&sum, open, false);
+        if next.is_none() && !owed {
             break Outcome::Done;
-        };
+        }
         if turns >= c.max_turns {
             break Outcome::Stopped(format!(
                 "she went on {turns} turns and was not done (away.max_turns)"
             ));
         }
-        // Past the run's time the next turn is cancelled as it starts (`turn`'s looker).
-        if !s.go_on(next) {
-            break Outcome::Done;
+        if (c.elapsed)(began) >= c.max {
+            break time();
+        }
+        // Not going on, what was done is told in a turn she starts by herself (the chat's own
+        // turn after its check); going on, it waits for the end of that.
+        if !next.is_some_and(|n| s.go_on(n)) {
+            if !owed {
+                break Outcome::Done;
+            }
+            owed = false;
         }
     };
     (outcome, turns, last)
+}
+
+/// What the chat does once a turn ended and it is idle: what bypass answers of what waits
+/// (`tui::grant_waiting`, the same path as the person's yes; `away.keeps` still waits) and Clio's
+/// own free requests (`manage_news`). Whether anything was done: the model hears what came of it.
+fn act(d: &Dirs, s: &dyn Session) -> bool {
+    let granted = super::tui::grant_waiting(d, s).is_some();
+    let (notes, runs) = s.manage_news();
+    for r in &runs {
+        s.manage_run(r);
+    }
+    granted || !notes.is_empty() || !runs.is_empty()
 }
 
 /// One turn: Clio's own (no words), watched for a judge flag (`round::ender`), her checklist,
@@ -563,25 +630,27 @@ fn turn(
 ) -> Ended {
     let dir = d.runs.join(run);
     let cancel = Cancel::new();
-    let (flagged, yielded, timed, done) = (
-        AtomicBool::new(false),
+    let (flagged, timed, done) = (
         AtomicBool::new(false),
         AtomicBool::new(false),
         AtomicBool::new(false),
     );
-    let (max, grace) = (c.max, c.grace);
+    let (max, grace, leaving) = (c.max, c.grace, c.leaving);
     let ran = std::thread::scope(|sc| {
         // Looked at every second, also while a command runs with no event.
         let looker = sc.spawn(|| {
             let mut asked: Option<Instant> = None;
             while !done.load(Ordering::SeqCst) {
+                if leaving.load(Ordering::SeqCst) {
+                    cancel.cancel();
+                    return;
+                }
                 if began.elapsed() >= max {
                     timed.store(true, Ordering::SeqCst);
                     cancel.cancel();
                     return;
                 }
                 if yield_wanted(&dir) && asked.get_or_insert_with(Instant::now).elapsed() >= grace {
-                    yielded.store(true, Ordering::SeqCst);
                     cancel.cancel();
                     return;
                 }
@@ -603,8 +672,8 @@ fn turn(
     Ended {
         ran,
         flagged: flagged.load(Ordering::SeqCst),
-        yielded: yielded.load(Ordering::SeqCst),
         timed: timed.load(Ordering::SeqCst),
+        left: c.leaving.load(Ordering::SeqCst),
     }
 }
 
@@ -647,10 +716,7 @@ pub fn lines(d: &Dirs) -> Vec<String> {
     if root.join(OFF).exists() {
         out.push("Clio does not go on by herself: you turned it off (clio away on)".to_owned());
     }
-    if let Some(r) = fs::read_to_string(root.join(RUNNING))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Running>(&t).ok())
-    {
+    if let Some(r) = working(&root) {
         out.push(sanitize::line(&format!(
             "working now in run {} ({}) since {}",
             r.run,
@@ -702,9 +768,7 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             Ok(())
         }
         Some("stop") => {
-            let r = fs::read_to_string(root.join(RUNNING))
-                .ok()
-                .and_then(|t| serde_json::from_str::<Running>(&t).ok())
+            let r = working(&root)
                 .filter(|r| valid_id(&r.run))
                 .ok_or("no away run is working now")?;
             write_private(&d.runs.join(&r.run).join(AWAY_STOP), b"")?;

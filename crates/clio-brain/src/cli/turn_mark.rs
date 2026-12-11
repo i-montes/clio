@@ -46,7 +46,7 @@ pub enum Cut {
 
 /// The start time of `pid` (field 22 of its stat), read after the last `)`: the name before it
 /// may hold spaces and parentheses.
-fn pid_start(pid: u32) -> Option<u64> {
+pub fn pid_start(pid: u32) -> Option<u64> {
     start_of(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
