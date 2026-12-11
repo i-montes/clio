@@ -609,7 +609,7 @@ fn run_with(
             .map_err(|e| {
                 (
                     format!("what it was to act on was not judged clean: {e}"),
-                    !matches!(e.as_str(), super::jev::NOT_MARKED | round::JUDGE_SILENT),
+                    !transient(&e),
                 )
             }),
         None => s.go_on(Why::Resume).then_some(()).ok_or_else(|| {
@@ -1228,9 +1228,16 @@ pub fn chat_due(
         .filter_map(|mut w| match wake_gate(d, &w, now_ms, ready) {
             Gate::Run => Some(w),
             Gate::Wait(_) => None,
+            // Only its claimant settles a wake: one another process claimed since is theirs.
             Gate::Drop(why) => {
+                if !wakes::claim(&root, &w.id) {
+                    return None;
+                }
                 let to = WakeState::Dropped { why };
-                wakes::settle(&root, &w.id, to.clone()).ok()?;
+                if wakes::settle(&root, &w.id, to.clone()).is_err() {
+                    wakes::release(&root, &w.id);
+                    return None;
+                }
                 w.state = to;
                 Some(w)
             }
@@ -1241,7 +1248,7 @@ pub fn chat_due(
 /// The open chat fires wake `id` of its conversation `run` in its session `s`: claimed, the gate
 /// asked again, a cut turn the chat could only say was cut said (its mark cleared), the tool host
 /// told the turn is Clio's own in the wake's chain, and the wake's note queued as data with
-/// `WAKE_ASK`. Whether its turn may go, and the notes for the chat.
+/// `WAKE_ASK`. Its claim, if its turn may go (`WakeTurn`), and the notes for the chat.
 pub fn chat_wake(
     d: &Dirs,
     run: &str,
@@ -1249,24 +1256,24 @@ pub fn chat_wake(
     now_ms: i64,
     ready: &dyn Fn(&str) -> Result<(), String>,
     s: &dyn Session,
-) -> (bool, Vec<String>) {
+) -> (Option<WakeTurn>, Vec<String>) {
     let root = wakes_dir(d);
     let Some(w) = wakes::get(&root, id).filter(|w| w.run == run) else {
-        return (false, Vec::new());
+        return (None, Vec::new());
     };
     if !wakes::claim(&root, id) {
-        return (false, Vec::new());
+        return (None, Vec::new());
     }
     match wake_gate(d, &w, now_ms, ready) {
         Gate::Run => {}
         Gate::Wait(_) => {
             wakes::release(&root, id);
-            return (false, Vec::new());
+            return (None, Vec::new());
         }
         Gate::Drop(why) => {
             let said = wakes::settle(&root, id, WakeState::Dropped { why: why.clone() })
                 .map(|()| dropped_notice(&w, &why));
-            return (false, said.into_iter().collect());
+            return (None, said.into_iter().collect());
         }
     }
     // As a run with data does (`run_with`): a restart's cut turn made the gate wait; one the chat
@@ -1285,26 +1292,84 @@ pub fn chat_wake(
     // Fail closed: what `away.keeps` names must wait in a turn nobody may be at.
     if !onward::own_turn(s, Some(w.chain)) {
         wakes::release(&root, id);
-        return (false, notes);
+        return (None, notes);
     }
     let offset = |ms: i64| i32::try_from(clio_toolhost::services::local_offset(ms)).unwrap_or(0);
     s.queue_findings(&wake_text(&w, now_ms, &offset), Some(false), WAKE_ASK);
-    (true, notes)
+    let turn = WakeTurn {
+        root,
+        id: id.to_owned(),
+        started: false,
+        ended: false,
+    };
+    (Some(turn), notes)
 }
 
 /// The turn of a wake the chat fired ended: fired, or dropped when the turn failed (`ran`: it did
 /// not). Only the claimant settles it.
-pub fn chat_wake_ended(d: &Dirs, id: &str, ran: bool, now_ms: i64) {
-    let to = if ran {
-        WakeState::Fired { at_ms: now_ms }
-    } else {
-        WakeState::Dropped {
-            why: TURN_FAILED.into(),
-        }
-    };
-    if let Err(e) = wakes::settle(&wakes_dir(d), id, to) {
-        eprintln!("clio: {e}");
+/// A wake the chat claimed for its turn (S-82): never left claimed. Its turn ended, it is fired,
+/// given back to wait (the tool host or the judge did not answer: nothing was said of it), or
+/// dropped (said in the chat). Let go of before that, it waits again if its turn never started (no
+/// chat ran it), and is dropped if it did (a worker that failed: part of its work may be done).
+#[must_use]
+pub struct WakeTurn {
+    root: PathBuf,
+    id: String,
+    started: bool,
+    ended: bool,
+}
+
+impl WakeTurn {
+    pub fn start(&mut self) {
+        self.started = true;
     }
+
+    /// Its turn's outcome (`ran`: the turn's error, if it failed). What the chat says of it.
+    pub fn end(mut self, ran: Result<(), &str>, now_ms: i64) -> Option<String> {
+        self.ended = true;
+        let to = match ran {
+            Ok(()) => WakeState::Fired { at_ms: now_ms },
+            Err(e) if transient(e) => {
+                wakes::release(&self.root, &self.id);
+                return None;
+            }
+            Err(_) => WakeState::Dropped {
+                why: TURN_FAILED.into(),
+            },
+        };
+        let w = wakes::get(&self.root, &self.id)?;
+        if let Err(e) = wakes::settle(&self.root, &self.id, to) {
+            eprintln!("clio: {e}");
+            return None;
+        }
+        ran.err().map(|_| dropped_notice(&w, TURN_FAILED))
+    }
+}
+
+impl Drop for WakeTurn {
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        if self.started {
+            let to = WakeState::Dropped {
+                why: TURN_FAILED.into(),
+            };
+            if let Err(e) = wakes::settle(&self.root, &self.id, to) {
+                eprintln!("clio: {e}");
+            }
+        } else {
+            wakes::release(&self.root, &self.id);
+        }
+    }
+}
+
+/// A failure that says nothing of the wake: the tool host or the judge did not answer.
+fn transient(e: &str) -> bool {
+    matches!(
+        e,
+        super::jev::NOT_MARKED | super::jev::FINDINGS_NOT_MARKED | round::JUDGE_SILENT
+    )
 }
 
 /// The line `run-due` prints for a turn it resumed.

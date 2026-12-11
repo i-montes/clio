@@ -1247,7 +1247,7 @@ impl HostSide {
         }
     }
 
-    /// What `away.keeps` names, while the turns are Clio's own.
+    /// What `away.keeps` names, while the turns are Clio's own (and what her subagents are handed).
     fn keeps_now(&self) -> Option<&[String]> {
         self.own
             .load(Ordering::SeqCst)
@@ -2384,7 +2384,7 @@ impl Session for ChatSession {
             model: locked(&self.model).clone(),
             client: &self.pi.client,
             cancel,
-            away: self.host.as_ref().and_then(HostSide::keeps_now),
+            away: child_away(self.host.as_ref()),
         });
         let r = std::thread::scope(|sc| {
             let mut watch = |e: &Event| {
@@ -2757,29 +2757,25 @@ impl Session for ChatSession {
     }
 
     fn own_turn(&self, on: bool) -> bool {
-        // Held here before the tool host is asked: if it does not take it, no turn starts. The
-        // chain ends with Clio's own turns (the tool host's too: only `on: false` resets it).
-        if let Some(h) = &self.host {
-            h.own_turn(on, None);
-        }
-        jev::own_turn(
-            &self.toolhost.socket,
-            &self.pi.session_id,
-            &self.toolhost.said_token,
-            on,
-        )
+        hold_own(self.host.as_ref(), on, None, || {
+            jev::own_turn(
+                &self.toolhost.socket,
+                &self.pi.session_id,
+                &self.toolhost.said_token,
+                on,
+            )
+        })
     }
 
     fn own_turn_chain(&self, chain: u8) -> bool {
-        if let Some(h) = &self.host {
-            h.own_turn(true, Some(chain));
-        }
-        jev::own_turn_chain(
-            &self.toolhost.socket,
-            &self.pi.session_id,
-            &self.toolhost.said_token,
-            chain,
-        )
+        hold_own(self.host.as_ref(), true, Some(chain), || {
+            jev::own_turn_chain(
+                &self.toolhost.socket,
+                &self.pi.session_id,
+                &self.toolhost.said_token,
+                chain,
+            )
+        })
     }
 
     fn queue_summary(&self, w: &grant::Window, acts: &[grant::Act]) -> bool {
@@ -3245,6 +3241,25 @@ fn withheld(entries: &[Value]) -> Vec<super::Withheld> {
             }
         })
         .collect()
+}
+
+/// `own_turn` (S-54): held on the chat's side before the tool host is told (`tell`), so a tool
+/// host that does not take it leaves the kept classes kept; what `tell` says decides the turn.
+fn hold_own(
+    h: Option<&HostSide>,
+    on: bool,
+    chain: Option<u8>,
+    tell: impl FnOnce() -> bool,
+) -> bool {
+    if let Some(h) = h {
+        h.own_turn(on, chain);
+    }
+    tell()
+}
+
+/// What a subagent of this turn is handed as its parent's away (S-54, S-73).
+fn child_away(h: Option<&HostSide>) -> Option<&[String]> {
+    h.and_then(HostSide::keeps_now)
 }
 
 fn is_taint(e: &Value) -> bool {
@@ -4651,6 +4666,45 @@ pub(crate) mod tests {
         h.away = true;
         h.own_turn(false, None);
         assert_eq!(h.keeps_now(), Some(&h.away_keeps[..]));
+    }
+
+    // S-54: the chat holds its own turn on its side before the tool host is told, so a tool
+    // host that does not take it leaves what `away.keeps` names kept all the same (fail closed);
+    // the person's word clears the own turn and its chain of wakes.
+    #[test]
+    fn an_own_turn_is_held_before_the_tool_host_is_told() {
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        h.away_keeps = vec!["delete".into()];
+        let s = Hosted { h, fails: false };
+        waits(&s.h, "del1", "delete", "s1", crate::cli::now_ms());
+        grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
+        let seen = std::cell::Cell::new(None);
+        let told = hold_own(Some(&s.h), true, Some(2), || {
+            seen.set(Some((s.h.keeps_now().is_some(), s.h.chain())));
+            false
+        });
+        assert!(!told, "what the tool host said");
+        assert_eq!(seen.get(), Some((true, Some(2))), "held before telling");
+        let e = s.grant("del1").unwrap_err();
+        assert!(e.ends_with(grant::AWAY_KEPT), "{e}");
+        assert!(hold_own(Some(&s.h), false, None, || true));
+        assert_eq!((s.h.keeps_now(), s.h.chain()), (None, None));
+        assert!(s.grant("del1").is_ok(), "the person is back");
+        assert!(!hold_own(None, true, Some(1), || false), "no host side");
+    }
+
+    // S-54, S-73: a subagent of an own turn is handed what `away.keeps` names; of the person's
+    // turn, nothing; without a host side, nothing.
+    #[test]
+    fn a_subagent_of_an_own_turn_keeps_what_away_keeps() {
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        h.away_keeps = vec!["send".into()];
+        assert_eq!(child_away(Some(&h)), None);
+        h.own_turn(true, None);
+        assert_eq!(child_away(Some(&h)), Some(&["send".to_owned()][..]));
+        assert_eq!(child_away(None), None);
     }
 
     // S-72: the chat's check tries what bypass may answer once, and tells what came of it as

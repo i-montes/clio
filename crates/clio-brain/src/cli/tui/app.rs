@@ -470,7 +470,8 @@ pub enum Bg {
     },
     /// The due wakes `Cmd::CheckWakes` found: those the chat may fire, and those dropped there.
     WakesDue(Vec<clio_toolhost::wakes::Wake>),
-    /// What the runtime said to `Cmd::ChatWake`: its turn goes (`started`) or not, and its notes.
+    /// What the runtime said to `Cmd::ChatWake`: its turn goes (`started`) or not, and its notes;
+    /// `started` too for what the end of its turn said (`WakeTurn::end`).
     WakeFired {
         notes: Vec<String>,
         started: bool,

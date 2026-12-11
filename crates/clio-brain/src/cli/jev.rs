@@ -443,6 +443,10 @@ pub fn judged_or_withheld(socket: &Path, session: &str, text: &str, source: &str
 /// them like any outside text (`judged_for_model`). What the model may get (the notice when the
 /// judge flagged them), or why nothing is given: a mark that cannot be made means the findings
 /// are not delivered (the person has them on screen).
+/// `findings_for_model` could not mark the session: the tool host did not answer, and the findings
+/// were not given.
+pub const FINDINGS_NOT_MARKED: &str = "the review's findings were not given to Clio: this conversation could not be marked like the reviewer, which read outside text (they are on screen above)";
+
 pub fn findings_for_model(
     socket: &Path,
     session: &str,
@@ -454,7 +458,7 @@ pub fn findings_for_model(
     if let Some(suspect) = marked
         && !taint_session(socket, session, suspect)
     {
-        return Err("the review's findings were not given to Clio: this conversation could not be marked like the reviewer, which read outside text (they are on screen above)".into());
+        return Err(FINDINGS_NOT_MARKED.into());
     }
     Ok(judged_for_model(socket, session, findings, "review")
         .map_or_else(|| findings.to_owned(), |(shown, _)| shown))

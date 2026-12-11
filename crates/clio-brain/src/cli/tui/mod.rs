@@ -1433,7 +1433,7 @@ impl Ctx {
 
     /// A turn of the open chat with `text` (empty: one Clio starts); `wake`: the wake it is the
     /// turn of, settled when it ends.
-    fn chat_send(&self, text: String, wake: Option<String>) {
+    fn chat_send(&self, text: String, wake: Option<super::away::WakeTurn>) {
         let Some(session) = self.current_chat() else {
             self.send(Bg::Done(Err("no session is open".into())));
             return;
@@ -1454,12 +1454,22 @@ impl Ctx {
                         }
                     }
                 };
+                let mut wake = wake;
+                if let Some(w) = &mut wake {
+                    w.start();
+                }
                 let result = session
                     .run_prompt(&text, &cancel, &mut forward)
                     .map_err(|e| e.to_string());
-                // A wake's turn ended: it never runs again (dropped if its turn failed).
-                if let Some(id) = &wake {
-                    super::away::chat_wake_ended(d, id, result.is_ok(), crate::cli::now_ms());
+                // A wake's turn ended: fired, given back to wait, or dropped (said here).
+                if let Some(w) = wake {
+                    let ran = result.as_ref().map(|_| ()).map_err(String::as_str);
+                    if let Some(n) = w.end(ran, crate::cli::now_ms()) {
+                        let _ = tx.send(Input::Bg(Bg::WakeFired {
+                            notes: vec![n],
+                            started: true,
+                        }));
+                    }
                 }
                 // A remote server the turn called waits for the person's sign-in or key:
                 // Clio opens it on their screen.
@@ -1871,14 +1881,15 @@ impl Ctx {
             ),
             // Claimed, and the tool host told the turn is Clio's own, before the turn goes.
             Cmd::ChatWake { run, id } => {
-                let (started, notes) = self.current_chat().map_or((false, vec![]), |s| {
+                let (turn, notes) = self.current_chat().map_or((None, vec![]), |s| {
                     let d = &self.dirs;
                     let now = crate::cli::now_ms();
                     super::away::chat_wake(d, &run, &id, now, &|r| super::away::ready(d, r), &*s)
                 });
+                let started = turn.is_some();
                 self.send(Bg::WakeFired { notes, started });
-                if started {
-                    self.chat_send(String::new(), Some(id));
+                if turn.is_some() {
+                    self.chat_send(String::new(), turn);
                 }
             }
             Cmd::Wakes(args) => self.spawn(

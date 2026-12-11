@@ -2247,6 +2247,7 @@ fn the_chat_looks_only_at_its_own_due_wakes() {
         [("w1", &dropped)]
     );
     assert_eq!(state_of(&d, "w1"), dropped);
+    assert!(claimed(&d, "w1"), "only its claimant settles it");
     assert!(told(&d).is_empty(), "{:?}", told(&d));
     // Past its `until`.
     let t = tempfile::tempdir().unwrap();
@@ -2257,8 +2258,14 @@ fn the_chat_looks_only_at_its_own_due_wakes() {
 }
 
 /// What the chat's fire of wake `id` of `r1` did, with `fake` as its session.
-fn fire(d: &Dirs, id: &str, fake: &Fake) -> (bool, Vec<String>) {
+fn fire(d: &Dirs, id: &str, fake: &Fake) -> (Option<WakeTurn>, Vec<String>) {
     chat_wake(d, "r1", id, T0 + H, &ok, fake)
+}
+
+/// `fire`, its wake given back as no chat ran it: whether it started, and what was said.
+fn fired(d: &Dirs, id: &str, fake: &Fake) -> (bool, Vec<String>) {
+    let (turn, notes) = fire(d, id, fake);
+    (turn.is_some(), notes)
 }
 
 // S-82, S-54: the open chat fires its due wake as Clio's own turn, in the wake's chain: it claims
@@ -2271,7 +2278,9 @@ fn the_chat_fires_its_wake_once_as_clios_own_turn() {
     let d = world(t.path());
     let w = put_wake(&d, "r1", T0, None);
     let fake = Fake::new(endless());
-    assert_eq!(fire(&d, "w1", &fake), (true, vec![]));
+    let (turn, notes) = fire(&d, "w1", &fake);
+    let turn = turn.expect("its turn starts");
+    assert!(notes.is_empty());
     let text = wake_text(&w, T0 + H, &|ms| {
         i32::try_from(clio_toolhost::services::local_offset(ms)).unwrap_or(0)
     });
@@ -2285,27 +2294,17 @@ fn the_chat_fires_its_wake_once_as_clios_own_turn() {
     assert!(claimed(&d, "w1"));
     // Claimed: nobody fires it again, the chat neither.
     let again = Fake::new(endless());
-    assert_eq!(fire(&d, "w1", &again), (false, vec![]));
+    assert_eq!(fired(&d, "w1", &again), (false, vec![]));
     assert!(again.said().is_empty());
     assert!(wakes::due(&wakes_dir(&d), T0 + H).is_empty());
-    chat_wake_ended(&d, "w1", true, T0 + H);
+    assert_eq!(turn.end(Ok(()), T0 + H), None);
     assert_eq!(state_of(&d, "w1"), WakeState::Fired { at_ms: T0 + H });
-    assert_eq!(fire(&d, "w1", &again), (false, vec![]));
-    // Its turn failed: dropped, never tried again.
-    put_wake(&d, "r1", T0, None);
-    assert!(fire(&d, "w2", &Fake::new(endless())).0);
-    chat_wake_ended(&d, "w2", false, T0 + H);
-    assert_eq!(
-        state_of(&d, "w2"),
-        WakeState::Dropped {
-            why: TURN_FAILED.into()
-        }
-    );
+    assert_eq!(fired(&d, "w1", &again), (false, vec![]));
     // Another conversation's wake is not this chat's to fire.
     host_run(&d, "r2");
     let other = put_named(&d, "r2", "other", T0);
     let f = Fake::new(endless());
-    assert_eq!(fire(&d, &other.id, &f), (false, vec![]));
+    assert_eq!(fired(&d, &other.id, &f), (false, vec![]));
     assert!(f.said().is_empty());
     assert!(!claimed(&d, &other.id));
 }
@@ -2321,32 +2320,30 @@ fn the_chat_fires_a_wake_only_when_it_may() {
     put_wake(&d, "r1", T0, None);
     let mut f = Fake::new(endless());
     f.own_ok = false;
-    assert_eq!(fire(&d, "w1", &f), (false, vec![]));
+    assert_eq!(fired(&d, "w1", &f), (false, vec![]));
     assert!(!f.said().iter().any(|s| s.starts_with("queued")));
     assert_eq!(state_of(&d, "w1"), WakeState::Waiting);
     assert!(!claimed(&d, "w1"));
     // A restart's cut turn waits for its resume: nothing of the wake goes.
     mark(&d, "r1", OTHER_BOOT, 0, 0);
     let f = Fake::new(endless());
-    assert_eq!(fire(&d, "w1", &f), (false, vec![]));
+    assert_eq!(fired(&d, "w1", &f), (false, vec![]));
     assert!(f.said().is_empty());
     assert!(turn_mark::read(&d.runs.join("r1")).is_some());
     assert!(!claimed(&d, "w1"));
     // A closed window's: said, cleared, and the wake goes.
     turn_mark::set_left(&d.runs.join("r1")).unwrap();
     let f = Fake::new(endless());
-    assert_eq!(
-        fire(&d, "w1", &f),
-        (true, vec![turn_mark::CUT_NOTE.to_owned()])
-    );
+    let (turn, notes) = fire(&d, "w1", &f);
+    assert_eq!(notes, [turn_mark::CUT_NOTE]);
     assert!(turn_mark::read(&d.runs.join("r1")).is_none());
-    chat_wake_ended(&d, "w1", true, T0 + H);
+    assert_eq!(turn.expect("it goes").end(Ok(()), T0 + H), None);
     // Marked since the look: dropped and said.
     put_wake(&d, "r1", T0, None);
     marked(&d, clio_toolhost::LATE);
     let f = Fake::new(endless());
     assert_eq!(
-        fire(&d, "w2", &f),
+        fired(&d, "w2", &f),
         (
             false,
             vec![
@@ -2359,5 +2356,68 @@ fn the_chat_fires_a_wake_only_when_it_may() {
     assert_eq!(
         state_of(&d, "w2"),
         WakeState::Dropped { why: MARKED.into() }
+    );
+}
+
+// S-82: a wake turn in the chat that failed because the tool host or the judge did not answer
+// says nothing of the wake: given back, it waits for the next look. Any other failure drops it,
+// never tried again, and the chat says so.
+#[test]
+fn a_failed_wake_turn_in_the_chat_waits_or_is_dropped_and_said() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    put_wake(&d, "r1", T0, None);
+    for e in [
+        super::super::jev::NOT_MARKED,
+        round::JUDGE_SILENT,
+        super::super::jev::FINDINGS_NOT_MARKED,
+    ] {
+        let (turn, _) = fire(&d, "w1", &Fake::new(endless()));
+        let mut turn = turn.expect("it goes");
+        turn.start();
+        assert_eq!(turn.end(Err(e), T0 + H), None, "{e}");
+        assert_eq!(state_of(&d, "w1"), WakeState::Waiting, "{e}");
+        assert!(!claimed(&d, "w1"), "{e}");
+    }
+    let (turn, _) = fire(&d, "w1", &Fake::new(endless()));
+    assert_eq!(
+        turn.expect("it goes")
+            .end(Err("pi exited"), T0 + H)
+            .as_deref(),
+        Some("wake «check-build» was dropped: its turn in the chat failed · clio wakes show w1")
+    );
+    assert_eq!(
+        state_of(&d, "w1"),
+        WakeState::Dropped {
+            why: TURN_FAILED.into()
+        }
+    );
+}
+
+// S-82: a claim the chat made is never left behind. Its wake given up before its turn started
+// (no chat to run it) waits again; one whose turn started and never ended (a worker that failed)
+// is dropped: part of its work may be done.
+#[test]
+fn a_wake_the_chat_claimed_is_never_left_claimed() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    put_wake(&d, "r1", T0, None);
+    let (turn, _) = fire(&d, "w1", &Fake::new(endless()));
+    assert!(claimed(&d, "w1"));
+    drop(turn);
+    assert_eq!(state_of(&d, "w1"), WakeState::Waiting);
+    assert!(!claimed(&d, "w1"));
+    let (turn, _) = fire(&d, "w1", &Fake::new(endless()));
+    let mut turn = turn.expect("it goes");
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        turn.start();
+        panic!("a worker's bug");
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(
+        state_of(&d, "w1"),
+        WakeState::Dropped {
+            why: TURN_FAILED.into()
+        }
     );
 }
