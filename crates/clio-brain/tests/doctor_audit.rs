@@ -48,13 +48,16 @@ fn doctor_says_what_keeps_away_from_going_on() {
     );
 }
 
-// S-84: the doctor says whether the round reads the connected apps, as information, and what the
-// person's off switch (`round.connectors`) turns it into.
+// S-84: the doctor says whether the round reads the connected apps, as information (here none is
+// installed), and what the person's off switch (`round.connectors`) turns it into.
 #[test]
 fn doctor_says_whether_the_round_reads_connectors() {
     let e = Env::new();
     let (_, out) = doctor(&e);
-    assert!(out.contains("the round reads your connected apps"), "{out}");
+    assert!(
+        out.contains("the round reads no connected app: none it reads"),
+        "{out}"
+    );
     let path = e.tmp.path().join("home/.config/clio/config.json");
     let mut cfg: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
