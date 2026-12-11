@@ -859,3 +859,168 @@ fn a_run_starts_in_its_own_scope_bounded_in_time() {
         assert_eq!(AwayWhy::parse(&a).ok(), ok, "{args:?}");
     }
 }
+
+/// A mark as another boot (or this one) left it; `pid` 0 means this very process.
+fn mark(d: &Dirs, run: &str, boot: &str, pid: u32, resumes: u8) {
+    let me = std::process::id();
+    let pid = if pid == 0 { me } else { pid };
+    let m = turn_mark::TurnMark {
+        started_ms: 1,
+        boot: Some(boot.into()),
+        pid,
+        pid_start: turn_mark::pid_start(pid).unwrap_or(0),
+        by: "clio".into(),
+        resumes,
+        left: false,
+    };
+    std::fs::write(
+        d.runs.join(run).join("turn.json"),
+        serde_json::to_vec(&m).unwrap(),
+    )
+    .unwrap();
+}
+
+fn bypass(d: &Dirs) {
+    clio_toolhost::grant::bypass_on(&crate::cli::pending::state(d)).unwrap();
+}
+
+/// What the `systemd-run` double was asked, one line each.
+fn sent(tool: &Path) -> Vec<String> {
+    std::fs::read_to_string(format!("{}.log", tool.display()))
+        .map(|t| t.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+const OTHER_BOOT: &str = "not-this-boot";
+
+// S-81: a turn a restart cut is resumed under bypass: one `away run <run> resume` per look, and
+// the look counts it; a chat that holds the conversation is the one that goes on (the count is
+// raised with the session lock held, so two looks never start two runs).
+#[test]
+fn a_cut_turn_is_resumed_once_per_look_under_bypass() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    bypass(&d);
+    let lock = try_lock(&d.runs.join("r1").join("session.lock"))
+        .unwrap()
+        .unwrap();
+    assert!(resume_due(&d, Some(&tool), Path::new("/bin/clio")).is_empty());
+    assert!(sent(&tool).is_empty());
+    assert_eq!(turn_mark::read(&d.runs.join("r1")).unwrap().resumes, 0);
+    drop(lock);
+    resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+    let l = sent(&tool);
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert!(l[0].ends_with("-- /bin/clio away run r1 resume"), "{l:?}");
+    assert_eq!(turn_mark::read(&d.runs.join("r1")).unwrap().resumes, 1);
+}
+
+// S-55: without bypass nobody decides for the person: the chat resumes it when it opens.
+#[test]
+fn without_bypass_a_cut_turn_waits_for_the_chat() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+    assert!(sent(&tool).is_empty());
+    let m = turn_mark::read(&d.runs.join("r1")).unwrap();
+    assert_eq!((m.resumes, m.left), (0, false));
+}
+
+#[test]
+fn a_turn_cut_three_times_is_left_and_told_once() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    bypass(&d);
+    // Each look is a later boot's: the resumed run left the count as it was.
+    for _ in 0..5 {
+        resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+        if turn_mark::read(&d.runs.join("r1")).is_some() {
+            let n = turn_mark::read(&d.runs.join("r1")).unwrap().resumes;
+            mark(&d, "r1", OTHER_BOOT, 0, n);
+        }
+    }
+    assert_eq!(sent(&tool).len(), usize::from(MAX_RESUMES));
+    assert!(turn_mark::read(&d.runs.join("r1")).is_none());
+    let n: Vec<String> = notices(&d).into_iter().map(|n| n.text).collect();
+    assert_eq!(
+        n,
+        ["Clio did not go on with «r1» after the restart: she had already tried twice"]
+    );
+}
+
+#[test]
+fn a_mark_of_a_living_chat_is_left_alone() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+    bypass(&d);
+    let boot = clio_toolhost::grant::boot_id().unwrap_or_else(|| OTHER_BOOT.into());
+    mark(&d, "r1", &boot, 0, 0);
+    resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+    assert!(sent(&tool).is_empty());
+    let m = turn_mark::read(&d.runs.join("r1")).unwrap();
+    assert_eq!((m.resumes, m.left), (0, false));
+}
+
+// S-81: a window the person closed (this boot, its process gone) is never resumed by itself, not
+// even after a later restart.
+#[test]
+fn a_closed_window_is_never_resumed_by_itself() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+    bypass(&d);
+    let boot = clio_toolhost::grant::boot_id().unwrap_or_else(|| OTHER_BOOT.into());
+    mark(&d, "r1", &boot, u32::MAX - 1, 0);
+    resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+    assert!(sent(&tool).is_empty());
+    let m = turn_mark::read(&d.runs.join("r1")).unwrap();
+    assert!(m.left);
+    // Read after another boot: the mark says `left`, whatever the boot.
+    let later = turn_mark::TurnMark {
+        boot: Some(OTHER_BOOT.into()),
+        ..m
+    };
+    std::fs::write(
+        d.runs.join("r1").join("turn.json"),
+        serde_json::to_vec(&later).unwrap(),
+    )
+    .unwrap();
+    resume_due(&d, Some(&tool), Path::new("/bin/clio"));
+    assert!(sent(&tool).is_empty());
+    assert!(turn_mark::read(&d.runs.join("r1")).unwrap().left);
+}
+
+#[test]
+fn a_conversation_in_the_trash_is_not_resumed() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let tool = crate::cli::services::tests::fake_systemd_run(t.path(), true);
+    bypass(&d);
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    // The trash takes the whole folder, mark included.
+    std::fs::remove_dir_all(d.runs.join("r1")).unwrap();
+    assert!(resume_due(&d, Some(&tool), Path::new("/bin/clio")).is_empty());
+    assert!(sent(&tool).is_empty());
+    assert!(notices(&d).is_empty());
+}
+
+// S-72: bypass names no boot and has no end: one the person turned on is still the bypass in force
+// on another boot, a year later, with the clock since boot back at 5 s (`docs/usage.md`: «across
+// restarts»). The resume under it is the person's standing yes, not a new one.
+#[test]
+fn bypass_is_still_on_after_a_restart() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let w = clio_toolhost::grant::bypass_on(&crate::cli::pending::state(&d)).unwrap();
+    assert!(w.boot.is_none());
+    let later = now_ms() + 400 * 24 * 3_600_000;
+    assert!(w.open_at(later, Some(5), Some(OTHER_BOOT)));
+    assert_eq!(crate::cli::pending::bypass_now(&d), Some(w));
+}

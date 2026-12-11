@@ -692,7 +692,6 @@ pub fn take_notices(d: &Dirs) -> Vec<String> {
 
 /// Starts `clio away run <run> <why>` in a transient user scope of its own, stopped from outside 5
 /// minutes past `away.max_seconds`, and does not wait.
-#[allow(dead_code, reason = "run-due starts it (the next task)")]
 pub fn start(d: &Dirs, systemd_run: &Path, exe: &Path, run: &str, why: &AwayWhy) -> Res<()> {
     let max = Config::load(d)
         .map(|c| c.away)
@@ -706,6 +705,70 @@ pub fn start(d: &Dirs, systemd_run: &Path, exe: &Path, run: &str, why: &AwayWhy)
         exe,
         &args,
     )
+}
+
+/// How many times a restart's cut turn is resumed before Clio leaves it to the person.
+pub const MAX_RESUMES: u8 = 2;
+
+/// What `run-due` does about the turns a restart cut (S-81): under bypass, each one goes on in its
+/// own away run, at most `MAX_RESUMES` times, then it is told and left. A mark whose process is
+/// just gone (a closed window, a crash) is left for good; without bypass the chat resumes it when
+/// it opens. The session lock is held while the mark is read and counted: a chat or another
+/// `run-due` that holds it, or has just counted, makes this look do nothing.
+pub fn resume_due(d: &Dirs, systemd_run: Option<&Path>, exe: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(&d.runs) else {
+        return out;
+    };
+    for run in entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|r| valid_id(r))
+    {
+        let dir = d.runs.join(&run);
+        if turn_mark::read(&dir).is_none() {
+            continue;
+        }
+        let Ok(Some(lock)) = try_lock(&dir.join("session.lock")) else {
+            continue;
+        };
+        let Some(m) = turn_mark::read(&dir) else {
+            continue;
+        };
+        match turn_mark::cut(&m) {
+            turn_mark::Cut::Running | turn_mark::Cut::Left => {}
+            turn_mark::Cut::Orphan => {
+                let _ = turn_mark::set_left(&dir);
+            }
+            turn_mark::Cut::Restart if super::pending::bypass_now(d).is_none() => {}
+            turn_mark::Cut::Restart if m.resumes >= MAX_RESUMES => {
+                turn_mark::clear(&dir);
+                push(
+                    d,
+                    &format!(
+                        "Clio did not go on with «{}» after the restart: she had already tried twice",
+                        title(d, &run)
+                    ),
+                );
+            }
+            turn_mark::Cut::Restart => {
+                let Some(systemd_run) = systemd_run else {
+                    continue;
+                };
+                if let Err(e) = turn_mark::bump(&dir) {
+                    out.push(format!("away: «{}» was not resumed: {e}", title(d, &run)));
+                    continue;
+                }
+                // The run takes the lock itself.
+                drop(lock);
+                out.push(match start(d, systemd_run, exe, &run, &AwayWhy::Resume) {
+                    Ok(()) => format!("away: resumed «{}» after the restart", title(d, &run)),
+                    Err(e) => format!("away: «{}» was not resumed: {e}", title(d, &run)),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// `clio away`: whether Clio goes on by herself, the run working now, the last runs (newest
