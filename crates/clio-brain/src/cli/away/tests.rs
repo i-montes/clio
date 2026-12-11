@@ -781,6 +781,31 @@ fn away_data_the_judge_flags_never_starts_a_turn() {
     assert_eq!(notices(&d).len(), 3);
 }
 
+// S-82: the tool host failing the judge's request (no answer in time, an error) is no verdict on
+// the note: the wake is not dropped for it, it waits for its next try. A judge's own flag, or its
+// silence the host reports as withheld, drops it.
+#[test]
+fn a_judge_request_the_host_failed_does_not_drop_a_wake() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    put_wake(&d, "r1", T0, None);
+    let mut f = Fake::new(endless());
+    f.judged = Err(crate::cli::round::JUDGE_SILENT.to_owned());
+    let o = run_wake(&d, "w1", T0 + H, &Arc::new(f), &ok);
+    assert!(matches!(o, Outcome::NotRun(_)), "{o:?}");
+    assert_eq!(state_of(&d, "w1"), WakeState::Waiting);
+    assert!(!claimed(&d, "w1"));
+    let mut f = Fake::new(endless());
+    f.judged = Err("its data was withheld by the judge".into());
+    run_wake(&d, "w1", T0 + H, &Arc::new(f), &ok);
+    assert_eq!(
+        state_of(&d, "w1"),
+        WakeState::Dropped {
+            why: WITHHELD.into()
+        }
+    );
+}
+
 // S-81, S-47: a turn a limit cut hands the conversation back to the person: the run ends there.
 // The anti-loop's stop goes on another way, as in the chat.
 #[test]
@@ -2100,4 +2125,171 @@ fn a_run_with_data_leaves_a_restart_cut_turn_alone() {
     );
     assert!(turn_mark::read(&d.runs.join("r1")).is_some());
     assert!(!root(&d).join(RUNNING).exists());
+}
+
+/// Another wake of `run`, named `name`, due at `at`.
+fn put_named(d: &Dirs, run: &str, name: &str, at: i64) -> Wake {
+    let w = Wake {
+        id: String::new(),
+        name: name.into(),
+        run: run.into(),
+        session: "s1".into(),
+        at_ms: at,
+        until_ms: None,
+        note: "look again".into(),
+        created_ms: 0,
+        chain: 0,
+        state: WakeState::Waiting,
+    };
+    wakes::set(&wakes_dir(d), w, at - H).unwrap()
+}
+
+// S-82: the open chat looks only at its own conversation's wakes that are due; one the gate drops
+// (a marked conversation, `until` past) is dropped there and comes back dropped, to be said in the
+// chat; one that cannot run now (away off, a turn a restart cut) is left waiting, unclaimed.
+#[test]
+fn the_chat_looks_only_at_its_own_due_wakes() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    host_run(&d, "r2");
+    put_wake(&d, "r1", T0, None);
+    put_named(&d, "r1", "later", T0 + 2 * H);
+    put_named(&d, "r2", "other", T0);
+    let due = chat_due(&d, "r1", T0 + H, &ok);
+    assert_eq!(
+        due.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
+        ["w1"]
+    );
+    assert_eq!(due[0].state, WakeState::Waiting);
+    assert!(!claimed(&d, "w1"), "a look claims nothing");
+    // It cannot run now: not given, still waiting.
+    assert!(chat_due(&d, "r1", T0 + H, &|_| Err("off".into())).is_empty());
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    assert!(chat_due(&d, "r1", T0 + H, &ok).is_empty());
+    assert_eq!(state_of(&d, "w1"), WakeState::Waiting);
+    turn_mark::clear(&d.runs.join("r1"));
+    // Marked: dropped here, given back dropped; told in the chat, not as a notice for later.
+    marked(&d, "suspect");
+    let due = chat_due(&d, "r1", T0 + H, &ok);
+    let dropped = WakeState::Dropped { why: MARKED.into() };
+    assert_eq!(
+        due.iter()
+            .map(|w| (w.id.as_str(), &w.state))
+            .collect::<Vec<_>>(),
+        [("w1", &dropped)]
+    );
+    assert_eq!(state_of(&d, "w1"), dropped);
+    assert!(told(&d).is_empty(), "{:?}", told(&d));
+    // Past its `until`.
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    put_wake(&d, "r1", T0, Some(T0 + 60_000));
+    let due = chat_due(&d, "r1", T0 + H, &ok);
+    assert_eq!(due[0].state, WakeState::Dropped { why: PAST.into() });
+}
+
+/// What the chat's fire of wake `id` of `r1` did, with `fake` as its session.
+fn fire(d: &Dirs, id: &str, fake: &Fake) -> (bool, Vec<String>) {
+    chat_wake(d, "r1", id, T0 + H, &ok, fake)
+}
+
+// S-82, S-54: the open chat fires its due wake as Clio's own turn, in the wake's chain: it claims
+// it first (a second fire, or `run-due`, finds the claim), tells the tool host the turn is hers,
+// and queues the note as data with Clio's fixed words; only then may the turn go. When it ends the
+// wake is fired (or dropped if its turn failed), and never runs again.
+#[test]
+fn the_chat_fires_its_wake_once_as_clios_own_turn() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let w = put_wake(&d, "r1", T0, None);
+    let fake = Fake::new(endless());
+    assert_eq!(fire(&d, "w1", &fake), (true, vec![]));
+    let text = wake_text(&w, T0 + H, &|ms| {
+        i32::try_from(clio_toolhost::services::local_offset(ms)).unwrap_or(0)
+    });
+    assert_eq!(
+        fake.said(),
+        [
+            "own_turn chain 2".to_owned(),
+            format!("queued {text} Some(false) {WAKE_ASK}")
+        ]
+    );
+    assert!(claimed(&d, "w1"));
+    // Claimed: nobody fires it again, the chat neither.
+    let again = Fake::new(endless());
+    assert_eq!(fire(&d, "w1", &again), (false, vec![]));
+    assert!(again.said().is_empty());
+    assert!(wakes::due(&wakes_dir(&d), T0 + H).is_empty());
+    chat_wake_ended(&d, "w1", true, T0 + H);
+    assert_eq!(state_of(&d, "w1"), WakeState::Fired { at_ms: T0 + H });
+    assert_eq!(fire(&d, "w1", &again), (false, vec![]));
+    // Its turn failed: dropped, never tried again.
+    put_wake(&d, "r1", T0, None);
+    assert!(fire(&d, "w2", &Fake::new(endless())).0);
+    chat_wake_ended(&d, "w2", false, T0 + H);
+    assert_eq!(
+        state_of(&d, "w2"),
+        WakeState::Dropped {
+            why: TURN_FAILED.into()
+        }
+    );
+    // Another conversation's wake is not this chat's to fire.
+    host_run(&d, "r2");
+    let other = put_named(&d, "r2", "other", T0);
+    let f = Fake::new(endless());
+    assert_eq!(fire(&d, &other.id, &f), (false, vec![]));
+    assert!(f.said().is_empty());
+    assert!(!claimed(&d, &other.id));
+}
+
+// S-82, S-54: a tool host that does not take the turn as Clio's own starts none: the claim goes
+// back and the wake waits. The gate is asked again at the fire: a conversation marked since the
+// look drops it, said in the chat; a turn a restart cut that waits is left alone (claim back); one
+// the chat could only say was cut is said, its mark cleared, and the wake goes on.
+#[test]
+fn the_chat_fires_a_wake_only_when_it_may() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    put_wake(&d, "r1", T0, None);
+    let mut f = Fake::new(endless());
+    f.own_ok = false;
+    assert_eq!(fire(&d, "w1", &f), (false, vec![]));
+    assert!(!f.said().iter().any(|s| s.starts_with("queued")));
+    assert_eq!(state_of(&d, "w1"), WakeState::Waiting);
+    assert!(!claimed(&d, "w1"));
+    // A restart's cut turn waits for its resume: nothing of the wake goes.
+    mark(&d, "r1", OTHER_BOOT, 0, 0);
+    let f = Fake::new(endless());
+    assert_eq!(fire(&d, "w1", &f), (false, vec![]));
+    assert!(f.said().is_empty());
+    assert!(turn_mark::read(&d.runs.join("r1")).is_some());
+    assert!(!claimed(&d, "w1"));
+    // A closed window's: said, cleared, and the wake goes.
+    turn_mark::set_left(&d.runs.join("r1")).unwrap();
+    let f = Fake::new(endless());
+    assert_eq!(
+        fire(&d, "w1", &f),
+        (true, vec![turn_mark::CUT_NOTE.to_owned()])
+    );
+    assert!(turn_mark::read(&d.runs.join("r1")).is_none());
+    chat_wake_ended(&d, "w1", true, T0 + H);
+    // Marked since the look: dropped and said.
+    put_wake(&d, "r1", T0, None);
+    marked(&d, clio_toolhost::LATE);
+    let f = Fake::new(endless());
+    assert_eq!(
+        fire(&d, "w2", &f),
+        (
+            false,
+            vec![
+                "wake «check-build» was dropped: its conversation is marked · clio wakes show w2"
+                    .to_owned()
+            ]
+        )
+    );
+    assert!(f.said().is_empty());
+    assert_eq!(
+        state_of(&d, "w2"),
+        WakeState::Dropped { why: MARKED.into() }
+    );
 }

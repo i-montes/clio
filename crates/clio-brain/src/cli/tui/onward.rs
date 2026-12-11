@@ -239,11 +239,46 @@ fn prose(text: &str) -> String {
 /// the chat says so once. What else Clio starts by herself (the approvals', a window's summary,
 /// a review's findings) goes first; a message being typed, a box, a menu or a notice holds it.
 pub fn deliver(app: &mut App) -> Vec<Cmd> {
-    let (c, a) = (&app.chat, &app.chat.approvals);
-    let Some(why) = c.onward.armed else {
+    let Some(why) = app.chat.onward.armed else {
         return vec![];
     };
-    if app.screen != Screen::Chat
+    if !idle(app) {
+        return vec![];
+    }
+    let c = &mut app.chat;
+    c.onward.armed = None;
+    if c.onward.turns >= max_onward(c.approvals.bypass) {
+        // Said once: nothing more goes on, nor is said, until the person writes.
+        let said = stopped_text(why, c.onward.turns);
+        c.onward.turns = u8::MAX;
+        c.items.push(Item::Note(said));
+        return vec![];
+    }
+    // The note and the count wait for the runtime's yes (`started`).
+    c.onward.live = true;
+    c.start_turn(app.now_ms);
+    vec![Cmd::ChatOnward { why }]
+}
+
+/// How often the open chat looks at its conversation's due wakes.
+pub const WAKES_EVERY_MS: u64 = 20_000;
+
+/// The open chat's due wakes (S-82): the last look, what it found, the wakes whose note was said.
+#[derive(Debug, Default)]
+pub struct Wakes {
+    pub checked_ms: Option<u64>,
+    pub due: Vec<clio_toolhost::wakes::Wake>,
+    pub told: std::collections::HashSet<String>,
+    /// The name of the wake the runtime is firing (`Cmd::ChatWake`), until it answers.
+    pub firing: Option<String>,
+}
+
+/// The chat is idle and nothing waits for the person, nor goes first: what Clio starts by herself
+/// (an onward turn, a wake's) may go. On the chat's screen, nothing running, asked, answered or
+/// checked, no review or finding due, nothing typed, no menu, box or notice.
+pub fn idle(app: &App) -> bool {
+    let (c, a) = (&app.chat, &app.chat.approvals);
+    !(app.screen != Screen::Chat
         || chat_waits(app)
         || a.check
         || a.checking
@@ -260,23 +295,91 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
         || !c.input.is_empty()
         || c.menu.is_some()
         || app.modal.is_some()
-        || app.notice.is_some()
+        || app.notice.is_some())
+}
+
+/// What the chat says, once per wake, when one is due while the person types.
+pub fn wake_due_note(name: &str) -> String {
+    format!("wake «{name}» is due: it runs when you send or clear the line")
+}
+
+/// A tick: the chat open on the screen looks at its conversation's due wakes every
+/// `WAKES_EVERY_MS`, once its opening is done (a turn a restart cut goes first) and while nothing
+/// runs or asks (`chat_waits`).
+pub fn check_wakes(app: &mut App) -> Option<Cmd> {
+    if !app.pi || app.screen != Screen::Chat || chat_waits(app) {
+        return None;
+    }
+    let c = &mut app.chat;
+    if c.wakes
+        .checked_ms
+        .is_some_and(|t| app.now_ms < t.saturating_add(WAKES_EVERY_MS))
     {
+        return None;
+    }
+    c.wakes.checked_ms = Some(app.now_ms);
+    Some(Cmd::CheckWakes {
+        run: c.session_id.clone(),
+    })
+}
+
+/// What a look found: this conversation's wakes the chat may fire (what is due now), and those
+/// the look dropped, said. Another conversation's are never this chat's.
+pub fn wakes_due(app: &mut App, wakes: Vec<clio_toolhost::wakes::Wake>) {
+    let c = &mut app.chat;
+    let (waiting, dropped): (Vec<_>, Vec<_>) = wakes
+        .into_iter()
+        .filter(|w| w.run == c.session_id)
+        .partition(|w| w.state == clio_toolhost::wakes::WakeState::Waiting);
+    for w in dropped {
+        if let clio_toolhost::wakes::WakeState::Dropped { why } = &w.state {
+            c.items
+                .push(Item::Note(crate::cli::away::dropped_notice(&w, why)));
+        }
+    }
+    c.wakes.due = waiting;
+}
+
+/// The first due wake goes once the chat is idle and no cap or stop of the person's holds Clio's
+/// own turns (S-55): a turn of Clio's own until they write. Text in the composer holds it, said
+/// once per wake.
+pub fn wake(app: &mut App) -> Vec<Cmd> {
+    let c = &mut app.chat;
+    let Some(w) = c.wakes.due.first() else {
+        return vec![];
+    };
+    if !c.input.is_empty() && app.screen == Screen::Chat && c.wakes.told.insert(w.id.clone()) {
+        c.items.push(Item::Note(wake_due_note(&w.name)));
+    }
+    if !idle(app) || app.chat.onward.holds() {
         return vec![];
     }
     let c = &mut app.chat;
-    c.onward.armed = None;
-    if c.onward.turns >= max_onward(c.approvals.bypass) {
-        // Said once: nothing more goes on, nor is said, until the person writes.
-        let said = stopped_text(why, c.onward.turns);
-        c.onward.turns = u8::MAX;
-        c.items.push(Item::Note(said));
-        return vec![];
-    }
-    // The note and the count wait for the runtime's yes (`started`).
-    c.onward.live = true;
+    let w = c.wakes.due.remove(0);
     c.start_turn(app.now_ms);
-    vec![Cmd::ChatOnward { why }]
+    c.onward.own = true;
+    c.wakes.firing = Some(w.name);
+    vec![Cmd::ChatWake {
+        run: c.session_id.clone(),
+        id: w.id,
+    }]
+}
+
+/// The runtime's answer to `Cmd::ChatWake`: its notes, and, when its turn does not go, the chat
+/// idle again.
+pub fn wake_fired(app: &mut App, notes: Vec<String>, started: bool) {
+    let c = &mut app.chat;
+    c.items.extend(notes.into_iter().map(Item::Note));
+    let name = c.wakes.firing.take();
+    if started {
+        if let Some(name) = name {
+            c.items
+                .push(Item::Note(format!("Clio runs her wake «{name}»")));
+        }
+    } else {
+        c.running = false;
+        c.approvals.check = true;
+    }
 }
 
 /// Tells the tool host the turns from now on are Clio's own: a wake's, `chain` wakes into the chain

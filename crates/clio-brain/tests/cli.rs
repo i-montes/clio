@@ -2317,3 +2317,55 @@ fn restore_prints_nothing_a_terminal_would_act_on() {
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
 }
+
+// S-82: `clio wakes` lists every wake Clio set, with its conversation; `show` prints one's note,
+// cleaned for the screen; `cancel` cancels it, and a wake that is not waiting cannot be.
+#[test]
+fn clio_wakes_lists_and_cancels() {
+    let e = Env::new();
+    assert_eq!(e.clio(&["wakes"]).trim(), "no wakes");
+    let at = 4_102_444_800_000_i64; // 2100-01-01
+    let w = clio_toolhost::wakes::Wake {
+        id: String::new(),
+        name: "check-build".into(),
+        run: "20261211-abc".into(),
+        session: "s1".into(),
+        at_ms: at,
+        until_ms: None,
+        note: "look at the \u{1b}]52;c;aGk=\u{7}build".into(),
+        created_ms: 0,
+        chain: 0,
+        state: clio_toolhost::wakes::WakeState::Waiting,
+    };
+    let store = e.home().join(".local/share/clio/wakes");
+    clio_toolhost::wakes::set(&store, w, at - 3_600_000).unwrap();
+    let list = e.clio(&["wakes"]);
+    assert!(
+        list.starts_with("w1 · check-build · 2") && list.contains("· waiting · «20261211-abc»"),
+        "{list}"
+    );
+    assert_eq!(e.clio(&["wakes", "list"]), list);
+    let shown = e.clio(&["wakes", "show", "w1"]);
+    assert!(
+        shown.contains("note:\nlook at the") && shown.contains("build"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains('\u{1b}') && !shown.contains('\u{7}'),
+        "{shown:?}"
+    );
+    assert_eq!(
+        e.clio(&["wakes", "cancel", "w1"]).trim(),
+        "wake «check-build» cancelled"
+    );
+    assert!(e.clio(&["wakes"]).contains("· cancelled ·"));
+    let again = e.try_clio(&["wakes", "cancel", "w1"]);
+    assert!(!again.status.success());
+    assert!(
+        text(&again.stderr).contains("not waiting"),
+        "{}",
+        text(&again.stderr)
+    );
+    assert!(!e.try_clio(&["wakes", "show", "w9"]).status.success());
+    assert!(!e.try_clio(&["wakes", "drop", "w1"]).status.success());
+}

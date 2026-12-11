@@ -181,6 +181,29 @@ pub struct Ctx<'a> {
     pub away: Option<&'a [String]>,
 }
 
+impl Ctx<'_> {
+    /// Where a child of this session starts (`dir`, run id `id`), on `cfg`, with the session's
+    /// marks and its away: a writing child of a turn nobody is at is away too (S-81).
+    fn second<'b>(
+        &'b self,
+        cfg: &'b Config,
+        dir: &'b Path,
+        id: &'b str,
+        marked: Option<bool>,
+    ) -> Second<'b> {
+        Second {
+            dirs: self.dirs,
+            cfg,
+            dir,
+            id,
+            work: self.work,
+            host: self.host,
+            marked,
+            away: self.away,
+        }
+    }
+}
+
 /// A turn's subagent calls.
 pub struct Turn<'a> {
     ctx: Ctx<'a>,
@@ -585,19 +608,7 @@ impl<'a> Turn<'a> {
         let id = format!("{}.sub-{n}", c.run);
         let mut cc = cfg.clone();
         cc.model.model.clone_from(&t.model);
-        let started = second_agent(
-            &Second {
-                dirs: c.dirs,
-                cfg: &cc,
-                dir,
-                id: &id,
-                work: c.work,
-                host: c.host,
-                marked,
-                away: c.away,
-            },
-            Kind::Child(t.mode),
-        );
+        let started = second_agent(&c.second(&cc, dir, &id, marked), Kind::Child(t.mode));
         let mut e = Ended {
             state: "failed",
             said: String::new(),
@@ -695,6 +706,42 @@ impl<'a> Turn<'a> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    // S-81, S-54: a child starts where its parent stands: the parent's away (a turn nobody is at,
+    // or Clio's own in an open chat) is handed to it, so a writing child is away too.
+    #[test]
+    fn a_child_is_handed_its_parents_away() {
+        let t = tempfile::tempdir().unwrap();
+        let d = crate::cli::services::tests::dirs_in(t.path());
+        let cfg = Config::default_with(vec!["pi".into()]);
+        let client = RpcClient::spawn(&mut clio_core::child::command("cat")).unwrap();
+        let cancel = Cancel::new();
+        let keeps = ["send".to_owned()];
+        let ctx = |away| Ctx {
+            dirs: &d,
+            run: "r1",
+            run_dir: t.path(),
+            work: t.path(),
+            host: true,
+            socket: t.path(),
+            token: "t",
+            session: "s",
+            taint_file: t.path(),
+            day: Arc::new(Mutex::new(DayBudget::new(u64::MAX))),
+            model: cfg.model.clone(),
+            client: &client,
+            cancel: &cancel,
+            away,
+        };
+        let away = ctx(Some(&keeps));
+        let s = away.second(&cfg, t.path(), "r1.sub-1", Some(false));
+        assert_eq!(
+            (s.away, s.marked, s.id, s.host),
+            (Some(&keeps[..]), Some(false), "r1.sub-1", true)
+        );
+        let chat = ctx(None);
+        assert_eq!(chat.second(&cfg, t.path(), "x", None).away, None);
+    }
 
     fn task(name: &str, mode: &str) -> Value {
         json!({"name": name, "task": "look", "mode": mode})

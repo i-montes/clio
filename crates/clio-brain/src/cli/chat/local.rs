@@ -670,20 +670,21 @@ impl SessionSource for LocalSource {
             shared: self.looks_at_shared(),
             last_stop: Mutex::new(kept_stop(&run_dir)),
             onward: Mutex::new(None),
-            away: self.away.then(|| cfg.away.keeps.clone()),
             resumes: std::sync::atomic::AtomicU8::new(0),
-            chain: Mutex::new(None),
             // Host mode, or a chat (copy mode): what waits for the person (a secret request).
             host: (host || self.presentation).then(|| HostSide {
                 dirs: self.dirs.clone(),
                 run: id.clone(),
                 rounds: self.presentation,
                 bypass: self.presentation || self.away,
-                away_keeps: if self.away {
+                away_keeps: if self.presentation || self.away {
                     cfg.away.keeps.clone()
                 } else {
                     Vec::new()
                 },
+                away: self.away,
+                own: AtomicBool::new(self.away),
+                chain: Mutex::new(None),
                 asked: Mutex::default(),
                 approved: Mutex::default(),
                 notes: Mutex::default(),
@@ -866,14 +867,8 @@ struct ChatSession {
     last_stop: Mutex<Option<Stop>>,
     /// `Session::go_on` said yes: the next empty-text turn goes on with its fixed request.
     onward: Mutex<Option<Why>>,
-    /// A turn nobody is at the chat for (`--away`), with the person's `away.keeps`: its writing
-    /// subagents are away too (S-81).
-    away: Option<Vec<String>>,
     /// The resumes of a restart's cut turn that Clio's own turns since carry (`turn_mark::write`).
     resumes: std::sync::atomic::AtomicU8,
-    /// A wake's turns: the wakes in a row that led to them (`own_turn_chain`), kept in each turn's
-    /// mark so a restart resumes the turn at its place in the chain.
-    chain: Mutex<Option<u8>>,
 }
 
 /// Where a conversation keeps the cap that stopped its last turn until the next one starts.
@@ -1012,9 +1007,18 @@ struct HostSide {
     /// answers what bypass may after each turn as the chat does); a `clio run` has no check to
     /// act in.
     bypass: bool,
-    /// Nobody is at the chat (`away`): the classes `away.keeps` names always wait for the person,
-    /// whatever set them aside and whenever (S-81). Empty otherwise.
+    /// The person's `away.keeps` (a chat's or an away run's; empty otherwise): while the turns are
+    /// Clio's own (`own`) the classes it names always wait for the person, whatever set them aside
+    /// and whenever, and her writing subagents are away too (S-54, S-81).
     away_keeps: Vec<String>,
+    /// A turn nobody is at the chat for (`--away`): every turn is Clio's own.
+    away: bool,
+    /// The turns are Clio's own (`own_turn`): in a chat, from a turn she started by herself (a
+    /// wake's, a resume) until the person's word; always in an away run.
+    own: AtomicBool,
+    /// A wake's turns: the wakes in a row that led to them (`own_turn_chain`), kept in each turn's
+    /// mark so a restart resumes the turn at its place in the chain. The person's word ends it.
+    chain: Mutex<Option<u8>>,
     /// The pending actions already put to the person: each is asked once.
     asked: Mutex<HashSet<String>>,
     /// What the actions the person approved did, for the model's next message.
@@ -1221,6 +1225,31 @@ impl HostSide {
             .collect()
     }
 
+    /// `own_turn` (S-54): the turns are Clio's own from `on` until the person's word (`!on`), which
+    /// ends the chain of wakes too; `chain`: a wake's place in it (a turn without one keeps it). An
+    /// away run's turns are all hers.
+    fn own_turn(&self, on: bool, chain: Option<u8>) {
+        self.own.store(on || self.away, Ordering::SeqCst);
+        let mut c = locked(&self.chain);
+        if !on {
+            *c = None;
+        } else if chain.is_some() {
+            *c = chain;
+        }
+    }
+
+    /// What `away.keeps` names, while the turns are Clio's own.
+    fn keeps_now(&self) -> Option<&[String]> {
+        self.own
+            .load(Ordering::SeqCst)
+            .then_some(self.away_keeps.as_slice())
+    }
+
+    /// The chain of wakes the turns are in.
+    fn chain(&self) -> Option<u8> {
+        *locked(&self.chain)
+    }
+
     /// `Session::grant` (`suspect`: the session's mark; `answer`: the person's path of a yes, as
     /// bypass or the window): bypass or the window on now (the judge on), an item of `session` it
     /// may answer (`grant::answering`), recorded before it runs and its outcome after, in fixed
@@ -1248,9 +1277,13 @@ impl HostSide {
                 "{id}: the judge did not answer for what this session read, so it waits for you"
             ));
         }
-        // Nobody is at the chat: what `away.keeps` names is theirs, even one set aside before
-        // (in their own turn, with bypass off) that carries no stamp (S-81).
-        if self.away_keeps.contains(&p.class.to_string()) {
+        // Nobody said yes since Clio's own turns began: what `away.keeps` names is the person's,
+        // even one set aside before (in their own turn, with bypass off) that carries no stamp
+        // (S-54, S-81).
+        if self
+            .keeps_now()
+            .is_some_and(|k| k.contains(&p.class.to_string()))
+        {
             return Err(format!(
                 "{id}: bypass leaves it to you: {}",
                 clio_toolhost::grant::AWAY_KEPT
@@ -2000,6 +2033,9 @@ impl TestChat {
                 rounds: true,
                 bypass: true,
                 away_keeps: Vec::new(),
+                away: false,
+                own: AtomicBool::new(false),
+                chain: Mutex::default(),
                 asked: Mutex::default(),
                 approved: Mutex::default(),
                 notes: Mutex::default(),
@@ -2317,7 +2353,7 @@ impl Session for ChatSession {
             if text.is_empty() { "clio" } else { "person" },
             &self.resumes,
             if text.is_empty() {
-                *locked(&self.chain)
+                self.host.as_ref().and_then(HostSide::chain)
             } else {
                 None
             },
@@ -2339,7 +2375,7 @@ impl Session for ChatSession {
             model: locked(&self.model).clone(),
             client: &self.pi.client,
             cancel,
-            away: self.away.as_deref(),
+            away: self.host.as_ref().and_then(HostSide::keeps_now),
         });
         let r = std::thread::scope(|sc| {
             let mut watch = |e: &Event| {
@@ -2712,9 +2748,10 @@ impl Session for ChatSession {
     }
 
     fn own_turn(&self, on: bool) -> bool {
-        // The chain ends with Clio's own turns (the tool host's too: only `on: false` resets it).
-        if !on {
-            *locked(&self.chain) = None;
+        // Held here before the tool host is asked: if it does not take it, no turn starts. The
+        // chain ends with Clio's own turns (the tool host's too: only `on: false` resets it).
+        if let Some(h) = &self.host {
+            h.own_turn(on, None);
         }
         jev::own_turn(
             &self.toolhost.socket,
@@ -2725,16 +2762,15 @@ impl Session for ChatSession {
     }
 
     fn own_turn_chain(&self, chain: u8) -> bool {
-        let took = jev::own_turn_chain(
+        if let Some(h) = &self.host {
+            h.own_turn(true, Some(chain));
+        }
+        jev::own_turn_chain(
             &self.toolhost.socket,
             &self.pi.session_id,
             &self.toolhost.said_token,
             chain,
-        );
-        if took {
-            *locked(&self.chain) = Some(chain);
-        }
-        took
+        )
     }
 
     fn queue_summary(&self, w: &grant::Window, acts: &[grant::Act]) -> bool {
@@ -4021,6 +4057,9 @@ pub(crate) mod tests {
             rounds: true,
             bypass: true,
             away_keeps: Vec::new(),
+            away: false,
+            own: std::sync::atomic::AtomicBool::new(false),
+            chain: Mutex::default(),
             asked: Mutex::default(),
             approved: Mutex::default(),
             notes: Mutex::default(),
@@ -4467,6 +4506,8 @@ pub(crate) mod tests {
         let t = tempfile::tempdir().unwrap();
         let mut h = host_side(t.path());
         h.away_keeps = vec!["send".into(), "spend".into()];
+        h.away = true;
+        h.own_turn(false, None);
         let s = Hosted { h, fails: false };
         let now = crate::cli::now_ms();
         let send = waits(&s.h, "snd1", "send", "s1", now);
@@ -4483,6 +4524,54 @@ pub(crate) mod tests {
         };
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(s.waiting().iter().any(|p| p.id == "snd1"));
+    }
+
+    // S-54, S-81: in an open chat, after a turn Clio started by herself (a wake's, a resume) and
+    // until the person's word, what `away.keeps` names waits for the person under bypass, even one
+    // set aside before that turn with no away stamp: nobody said yes. Their word ends that, and
+    // bypass answers it as in the chat.
+    #[test]
+    fn an_own_turn_in_an_open_chat_keeps_what_was_set_aside_before() {
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        h.away_keeps = vec!["send".into(), "spend".into(), "delete".into()];
+        let s = Hosted { h, fails: false };
+        let now = crate::cli::now_ms();
+        let del = waits(&s.h, "del1", "delete", "s1", now);
+        assert!(del.reason.is_none(), "no away stamp");
+        grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
+        s.h.own_turn(true, Some(1));
+        let e = s.grant("del1").unwrap_err();
+        assert!(e.ends_with(grant::AWAY_KEPT), "{e}");
+        assert!(!pending::tried(&s.h.dirs, &del));
+        s.h.own_turn(false, None);
+        assert!(s.grant("del1").is_ok(), "the person is back");
+    }
+
+    // S-54: the person's word ends Clio's own turns and their chain of wakes, so the chat's next
+    // turns of hers carry neither; an away run's turns stay hers.
+    #[test]
+    fn the_persons_word_ends_the_own_turns_and_their_chain() {
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        h.away_keeps = vec!["send".into()];
+        assert_eq!(h.keeps_now(), None);
+        h.own_turn(true, Some(2));
+        assert_eq!(
+            (h.keeps_now(), h.chain()),
+            (Some(&h.away_keeps[..]), Some(2))
+        );
+        h.own_turn(true, None);
+        assert_eq!(
+            h.chain(),
+            Some(2),
+            "a resume or onward turn keeps the chain"
+        );
+        h.own_turn(false, None);
+        assert_eq!((h.keeps_now(), h.chain()), (None, None));
+        h.away = true;
+        h.own_turn(false, None);
+        assert_eq!(h.keeps_now(), Some(&h.away_keeps[..]));
     }
 
     // S-72: the chat's check tries what bypass may answer once, and tells what came of it as

@@ -782,8 +782,9 @@ fn runs_own(program: &str, args: &[String]) -> bool {
         ["memory", r, ..] if MEMORY_CLI_READS.contains(r) => false,
         [
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
-            | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "away" | "bypass"
-            | "toolhost" | "pi-net" | "skills" | "pi" | "sessions" | "ssh" | "close-session",
+            | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "away" | "wakes"
+            | "bypass" | "toolhost" | "pi-net" | "skills" | "pi" | "sessions" | "ssh"
+            | "close-session",
             ..,
         ] => true,
         _ => false,
@@ -3537,6 +3538,24 @@ mod tests {
         ] {
             assert_eq!(r.classify_command(c), Some(Control), "{c}");
             assert_eq!(item_reason(Control, c, false), Some(OWN_COMMAND), "{c}");
+        }
+    }
+
+    // S-82: the wakes are the person's: the model running `clio wakes …` is `control`, one of
+    // their own commands, the list and a note too (a note may hold what another conversation
+    // read; the model has `wake_list` for its own).
+    #[test]
+    fn the_wakes_commands_that_change_are_the_persons_own() {
+        let r = HostRules::factory();
+        for c in [
+            "clio wakes",
+            "clio wakes list",
+            "clio wakes cancel w1",
+            "clio wakes show w1",
+        ] {
+            assert_eq!(r.classify_command(c), Some(Control), "{c}");
+            assert_eq!(item_reason(Control, c, false), Some(OWN_COMMAND), "{c}");
+            assert!(persons_own(c), "{c}");
         }
     }
 

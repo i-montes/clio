@@ -785,3 +785,228 @@ fn what_a_stale_open_took_goes_back() {
         }]
     );
 }
+
+/// A due wake of conversation `run`.
+fn due_wake(id: &str, run: &str) -> clio_toolhost::wakes::Wake {
+    clio_toolhost::wakes::Wake {
+        id: id.into(),
+        name: "check-build".into(),
+        run: run.into(),
+        session: "s1".into(),
+        at_ms: 0,
+        until_ms: None,
+        note: "look at the build".into(),
+        created_ms: 0,
+        chain: 1,
+        state: clio_toolhost::wakes::WakeState::Waiting,
+    }
+}
+
+/// The chat open on `sid`, idle, nothing waiting.
+fn idle_chat() -> App {
+    let (a, _) = feed(
+        turn_running(),
+        vec![
+            settled(Some(1000)),
+            Input::Bg(Bg::Approvals {
+                session: "sid".into(),
+                waiting: 0,
+                n: 1,
+            }),
+        ],
+    );
+    assert!(super::onward::idle(&a), "idle");
+    a
+}
+
+fn wakes_due(ws: Vec<clio_toolhost::wakes::Wake>) -> Input {
+    Input::Bg(Bg::WakesDue(ws))
+}
+
+fn fired(cmds: &[Cmd]) -> Vec<String> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            Cmd::ChatWake { run, id } if run == "sid" => Some(id.clone()),
+            Cmd::ChatWake { .. } => panic!("{c:?}"),
+            _ => None,
+        })
+        .collect()
+}
+
+// S-82: with the chat open on the screen, the chat looks at its due wakes every 20 s (not while
+// it opens), and fires one once it is idle: a box, a turn running or text in the composer holds
+// it. One fire at a time: a second due wake waits for the first's turn.
+#[test]
+fn the_open_chat_fires_its_due_wake_when_idle() {
+    let a = idle_chat();
+    let t = a.now_ms + 1;
+    let (a, cmds) = feed(a, vec![Input::Tick(t)]);
+    let checks = |cmds: &[Cmd]| {
+        cmds.iter()
+            .filter(|c| matches!(c, Cmd::CheckWakes { run } if run == "sid"))
+            .count()
+    };
+    assert_eq!(checks(&cmds), 1, "{cmds:?}");
+    let now = a.now_ms;
+    let (a, cmds) = feed(a, vec![Input::Tick(now + 19_000)]);
+    assert_eq!(checks(&cmds), 0, "every 20 s");
+    let (a, cmds) = feed(a, vec![Input::Tick(now + 20_000)]);
+    assert_eq!(checks(&cmds), 1);
+    let (_, cmds) = feed(turn_running(), vec![Input::Tick(1)]);
+    assert_eq!(checks(&cmds), 0, "not while a turn runs");
+    let mut opening = idle_chat();
+    opening.chat.opening = true;
+    let (_, cmds) = feed(opening, vec![Input::Tick(1)]);
+    assert_eq!(checks(&cmds), 0, "not before the conversation is open");
+    let mut away = idle_chat();
+    away.screen = Screen::Sessions;
+    let (_, cmds) = feed(away, vec![Input::Tick(1)]);
+    assert_eq!(checks(&cmds), 0, "only with the chat on the screen");
+
+    let (a, cmds) = feed(
+        a,
+        vec![wakes_due(vec![
+            due_wake("w1", "sid"),
+            due_wake("w2", "sid"),
+        ])],
+    );
+    assert_eq!(fired(&cmds), ["w1"]);
+    assert!(a.chat.running && a.chat.onward.own);
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::WakeFired {
+            notes: vec![],
+            started: true,
+        })],
+    );
+    assert!(fired(&cmds).is_empty(), "one at a time");
+    assert_eq!(last_note(&a), "Clio runs her wake «check-build»");
+    // Held: a box, a turn running, text in the composer.
+    let mut boxed = idle_chat();
+    boxed.confirm = Some(super::app::Confirm::new(
+        super::app::Action::Approve,
+        "p1".into(),
+        0,
+        String::new(),
+    ));
+    let (_, cmds) = feed(boxed, vec![wakes_due(vec![due_wake("w1", "sid")])]);
+    assert!(fired(&cmds).is_empty());
+    let (_, cmds) = feed(turn_running(), vec![wakes_due(vec![due_wake("w1", "sid")])]);
+    assert!(fired(&cmds).is_empty());
+    let (_, cmds) = feed(
+        idle_chat(),
+        typed("h")
+            .into_iter()
+            .chain([wakes_due(vec![due_wake("w1", "sid")])])
+            .collect(),
+    );
+    assert!(fired(&cmds).is_empty());
+    // A stop of the person's, or a cap, holds every turn of Clio's own until they write (S-55).
+    let mut held = idle_chat();
+    held.chat.onward.capped = true;
+    let (_, cmds) = feed(held, vec![wakes_due(vec![due_wake("w1", "sid")])]);
+    assert!(fired(&cmds).is_empty());
+}
+
+// S-82: the person typing is never run over: the chat says once that the wake is due and runs
+// when they send or clear the line; clearing it fires it.
+#[test]
+fn a_due_wake_does_not_run_over_what_the_person_types() {
+    let note = "wake «check-build» is due: it runs when you send or clear the line";
+    let (a, cmds) = feed(
+        idle_chat(),
+        typed("ho")
+            .into_iter()
+            .chain([wakes_due(vec![due_wake("w1", "sid")])])
+            .collect(),
+    );
+    assert!(fired(&cmds).is_empty());
+    assert_eq!(last_note(&a), note);
+    let notes = |a: &App| {
+        a.chat
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Note(n) if n == note))
+            .count()
+    };
+    let (a, cmds) = feed(
+        a,
+        vec![ch('l'), wakes_due(vec![due_wake("w1", "sid")]), ch('a')],
+    );
+    assert!(fired(&cmds).is_empty());
+    assert_eq!(notes(&a), 1, "once");
+    assert_eq!(a.chat.input, "hola");
+    let back = || key(KeyCode::Backspace);
+    let (a, cmds) = feed(a, vec![back(), back(), back()]);
+    assert!(fired(&cmds).is_empty());
+    let (_, cmds) = feed(a, vec![back()]);
+    assert_eq!(fired(&cmds), ["w1"]);
+}
+
+// S-54: a wake's turn in the chat is Clio's own: the runtime tells the tool host so before the
+// turn (`Cmd::ChatWake`), the chat counts it so, and the person's next message ends it first.
+// A fire the runtime could not start leaves the chat idle, with what it said.
+#[test]
+fn a_wake_turn_in_the_chat_is_an_own_turn() {
+    let (a, cmds) = feed(idle_chat(), vec![wakes_due(vec![due_wake("w1", "sid")])]);
+    assert_eq!(
+        turn_cmds(cmds.clone()),
+        vec![],
+        "the runtime sends the turn"
+    );
+    assert_eq!(fired(&cmds), ["w1"]);
+    assert!(a.chat.onward.own);
+    let (a, _) = feed(
+        a,
+        vec![
+            Input::Bg(Bg::WakeFired {
+                notes: vec![],
+                started: true,
+            }),
+            settled(Some(1000)),
+        ],
+    );
+    let mut inputs = typed("sigue");
+    inputs.push(key(KeyCode::Enter));
+    let (_, cmds) = feed(a, inputs);
+    assert_eq!(
+        turn_cmds(cmds),
+        vec![
+            Cmd::OwnTurn { on: false },
+            Cmd::ChatSend {
+                text: "sigue".into()
+            }
+        ]
+    );
+    // Not started (the claim was another's, the tool host said no): idle again, its notes said.
+    let (a, _) = feed(idle_chat(), vec![wakes_due(vec![due_wake("w1", "sid")])]);
+    let dropped = "wake «check-build» was dropped: its conversation is marked · clio wakes show w1";
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::WakeFired {
+            notes: vec![dropped.into()],
+            started: false,
+        })],
+    );
+    assert!(!a.chat.running);
+    assert_eq!(last_note(&a), dropped);
+    assert!(fired(&cmds).is_empty(), "w1 is not fired again");
+}
+
+// S-82: a wake of another conversation is never this chat's to fire; one the look dropped is said.
+#[test]
+fn the_chat_does_not_fire_another_conversations_wake() {
+    let (a, cmds) = feed(idle_chat(), vec![wakes_due(vec![due_wake("w1", "other")])]);
+    assert!(fired(&cmds).is_empty() && !a.chat.running);
+    let mut w = due_wake("w2", "sid");
+    w.state = clio_toolhost::wakes::WakeState::Dropped {
+        why: crate::cli::away::PAST.into(),
+    };
+    let (a, cmds) = feed(a, vec![wakes_due(vec![w])]);
+    assert!(fired(&cmds).is_empty() && !a.chat.running);
+    assert!(
+        last_note(&a).starts_with("wake «check-build» was dropped: it was due at"),
+        "{}",
+        last_note(&a)
+    );
+}

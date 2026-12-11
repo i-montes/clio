@@ -49,6 +49,8 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
                                               services timer): the last rounds and what each told; now: one now
   clio away [stop|off|on]                     Clio going on by herself in a conversation while you are not at the chat:
                                               the last runs and what each did; stop: the one working now; off/on
+  clio wakes [list | cancel <id> | show <id>] the wakes Clio set herself, in every conversation: list them,
+                                              cancel one, read one's note
   clio mcp [list | get [--schema]|on|off|confirm|remove|logs <name> | allow|ask <name> <tool> | add [<name>]] [--yes]
   clio mcp add <name> <url> [-t http|sse] [-H \"<header>: <value>\" | --bearer] [--client-id <id> [--callback-port <port>]]
   clio mcp add <name> -- npx -y <package>@<version> [args…] | add-json <name> <json|->
@@ -164,6 +166,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             | "services"
             | "round"
             | "away"
+            | "wakes"
             | "mcp"
             | "vault"
             | "connect"
@@ -345,6 +348,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
         }
         "round" => cli::round::cmd(&dirs, &args.rest()?)?,
         "away" => cli::away::cmd(&dirs, &args.rest()?)?,
+        "wakes" => cli::wakes::cmd(&dirs, &args.rest()?)?,
         // Its own words (Claude Code's and Codex's options, `--` before a package's command).
         "mcp" => cli::mcp_servers::cmd(&dirs, &args.into_raw())?,
         "setup" => {
@@ -433,6 +437,7 @@ mod tests {
             "services",
             "round",
             "away",
+            "wakes",
             "mcp",
             "vault",
             "connect",

@@ -229,6 +229,8 @@ pub struct Chat {
     pub approvals: super::approvals::Approvals,
     /// Clio going on by herself while her checklist is open.
     pub onward: super::onward::Onward,
+    /// This conversation's due wakes, which the chat fires when it is idle (S-82).
+    pub wakes: super::onward::Wakes,
 }
 
 impl Default for Chat {
@@ -292,6 +294,7 @@ impl Chat {
             subagents: super::subagents::Subagents::default(),
             approvals: super::approvals::Approvals::default(),
             onward: super::onward::Onward::default(),
+            wakes: super::onward::Wakes::default(),
         }
     }
 

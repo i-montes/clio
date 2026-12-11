@@ -1614,6 +1614,8 @@ fn host_chat() -> App {
     a.host = true;
     a.chat = super::chat::Chat::opening(1, 0);
     a.chat.opened("sid".into(), String::new(), &[], None, 0);
+    // It looked at its wakes as it opened: the next look is 20 s on, past these tests' ticks.
+    a.chat.wakes.checked_ms = Some(0);
     let row = |title: &str, reference: &str| Row {
         kind: RowKind::Session,
         title: title.into(),

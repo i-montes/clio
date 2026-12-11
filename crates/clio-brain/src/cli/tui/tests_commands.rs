@@ -1216,3 +1216,80 @@ fn usage_reads_the_day_when_it_opens() {
     let (a, _) = feed(a, vec![Input::Bg(Bg::DayUsage(Some(line.clone())))]);
     assert_eq!(a.modal.as_ref().unwrap().lines.last().unwrap(), &line);
 }
+
+/// Two wakes, in two conversations, in a data folder of `t`: `w1` of `r1`, `w2` of `r2`.
+fn two_wakes(t: &std::path::Path) -> Dirs {
+    use clio_toolhost::wakes::{Wake, WakeState};
+    let d = crate::cli::services::tests::dirs_in(t);
+    let at = 1_797_000_000_000_i64;
+    for (name, run) in [("check-build", "r1"), ("call-back", "r2")] {
+        let w = Wake {
+            id: String::new(),
+            name: name.into(),
+            run: run.into(),
+            session: "s1".into(),
+            at_ms: at,
+            until_ms: None,
+            note: "look \u{1b}[31mat\u{1b}[0m the build".into(),
+            created_ms: 0,
+            chain: 0,
+            state: WakeState::Waiting,
+        };
+        clio_toolhost::wakes::set(&crate::cli::away::wakes_dir(&d), w, at - 3_600_000).unwrap();
+    }
+    d
+}
+
+// S-82: `/wakes` lists every wake, of every conversation, each with its name, its local time,
+// its state and its conversation; it waits for nothing.
+#[test]
+fn slash_wakes_lists_every_wake_with_its_conversation() {
+    let (_, cmds) = run(open(), "/wakes");
+    assert_eq!(cmds, vec![Cmd::Wakes(String::new())]);
+    let mut busy = open();
+    busy.chat.running = true;
+    let (_, cmds) = run(busy, "/wakes");
+    assert_eq!(cmds, vec![Cmd::Wakes(String::new())], "it only looks");
+    let t = tempfile::tempdir().unwrap();
+    let d = two_wakes(t.path());
+    let m = crate::cli::wakes::chat_command(&d, "").unwrap();
+    assert_eq!(m.title, "wakes");
+    let stamp = crate::cli::away::local_stamp(1_797_000_000_000);
+    assert_eq!(
+        m.lines,
+        [
+            format!("w1 · check-build · {stamp} · waiting · «r1»"),
+            format!("w2 · call-back · {stamp} · waiting · «r2»"),
+        ]
+    );
+    let none = tempfile::tempdir().unwrap();
+    let empty = crate::cli::services::tests::dirs_in(none.path());
+    assert_eq!(
+        crate::cli::wakes::chat_command(&empty, "").unwrap().lines,
+        ["no wakes"]
+    );
+}
+
+// S-82: `/wakes cancel <id>` cancels it: the list says so, and it never runs.
+#[test]
+fn slash_wakes_cancel_cancels() {
+    let (_, cmds) = run(open(), "/wakes cancel w2");
+    assert_eq!(cmds, vec![Cmd::Wakes("cancel w2".into())]);
+    let t = tempfile::tempdir().unwrap();
+    let d = two_wakes(t.path());
+    let m = crate::cli::wakes::chat_command(&d, "cancel w2").unwrap();
+    assert!(m.lines[1].contains("· cancelled ·"), "{:?}", m.lines);
+    assert!(m.lines[0].contains("· waiting ·"), "{:?}", m.lines);
+    let root = crate::cli::away::wakes_dir(&d);
+    assert_eq!(
+        clio_toolhost::wakes::get(&root, "w2").unwrap().state,
+        clio_toolhost::wakes::WakeState::Cancelled
+    );
+    assert!(
+        clio_toolhost::wakes::due(&root, i64::MAX)
+            .iter()
+            .all(|w| w.id != "w2")
+    );
+    assert!(crate::cli::wakes::chat_command(&d, "cancel w9").is_err());
+    assert!(crate::cli::wakes::chat_command(&d, "drop w1").is_err());
+}

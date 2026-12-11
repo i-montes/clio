@@ -1431,6 +1431,66 @@ impl Ctx {
         let _ = self.tx.send(Input::Bg(b));
     }
 
+    /// A turn of the open chat with `text` (empty: one Clio starts); `wake`: the wake it is the
+    /// turn of, settled when it ends.
+    fn chat_send(&self, text: String, wake: Option<String>) {
+        let Some(session) = self.current_chat() else {
+            self.send(Bg::Done(Err("no session is open".into())));
+            return;
+        };
+        let cancel = Cancel::new();
+        if let Ok(mut c) = self.chat_cancel.lock() {
+            *c = cancel.clone();
+        }
+        let (slot, logins) = (self.chat.clone(), self.logins.clone());
+        self.spawn(
+            move |d, tx| {
+                let mut forward = |e: &clio_brain::pi::rpc::Event| {
+                    let _ = tx.send(Input::Bg(Bg::ChatEvent(e.clone())));
+                    // What a permission window approved in that call: a quiet note.
+                    if matches!(e, clio_brain::pi::rpc::Event::ToolEnd { .. }) {
+                        for n in session.granted_news() {
+                            let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
+                        }
+                    }
+                };
+                let result = session
+                    .run_prompt(&text, &cancel, &mut forward)
+                    .map_err(|e| e.to_string());
+                // A wake's turn ended: it never runs again (dropped if its turn failed).
+                if let Some(id) = &wake {
+                    super::away::chat_wake_ended(d, id, result.is_ok(), crate::cli::now_ms());
+                }
+                // A remote server the turn called waits for the person's sign-in or key:
+                // Clio opens it on their screen.
+                open_sign_ins(d, &session, &slot, &logins, tx);
+                // What the turn changed, before it settles: the judge's review asks.
+                if let Some(w) = session.last_work() {
+                    let _ = tx.send(Input::Bg(Bg::TurnWork(Box::new(w))));
+                }
+                // What the turn set aside waits: Clio asks about it once the chat is
+                // idle, if it is time (`Cmd::CheckApprovals`).
+                // Skills: the drafts the turn wrote are reviewed; the reports counted.
+                let (drafts, notes) = session.skill_news();
+                if !drafts.is_empty() || !notes.is_empty() {
+                    let _ = tx.send(Input::Bg(Bg::SkillNews(drafts, notes)));
+                }
+                let acted = manage_news(&session, &slot, tx);
+                if !acted.is_empty() {
+                    let _ = tx.send(Input::Bg(Bg::Acted(acted)));
+                }
+                (result, session.refresh().ok())
+            },
+            |r| match r {
+                Ok((result, refresh)) => Bg::ChatSettled { result, refresh },
+                Err(e) => Bg::ChatSettled {
+                    result: Err(e),
+                    refresh: None,
+                },
+            },
+        );
+    }
+
     /// Runs `f` on its own thread; a panic inside it becomes an error message instead of
     /// a frozen screen.
     fn spawn<T: Send + 'static>(
@@ -1766,59 +1826,7 @@ impl Ctx {
                     },
                 );
             }
-            Cmd::ChatSend { text } => {
-                let Some(session) = self.current_chat() else {
-                    self.send(Bg::Done(Err("no session is open".into())));
-                    return;
-                };
-                let cancel = Cancel::new();
-                if let Ok(mut c) = self.chat_cancel.lock() {
-                    *c = cancel.clone();
-                }
-                let (slot, logins) = (self.chat.clone(), self.logins.clone());
-                self.spawn(
-                    move |d, tx| {
-                        let mut forward = |e: &clio_brain::pi::rpc::Event| {
-                            let _ = tx.send(Input::Bg(Bg::ChatEvent(e.clone())));
-                            // What a permission window approved in that call: a quiet note.
-                            if matches!(e, clio_brain::pi::rpc::Event::ToolEnd { .. }) {
-                                for n in session.granted_news() {
-                                    let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
-                                }
-                            }
-                        };
-                        let result = session
-                            .run_prompt(&text, &cancel, &mut forward)
-                            .map_err(|e| e.to_string());
-                        // A remote server the turn called waits for the person's sign-in or key:
-                        // Clio opens it on their screen.
-                        open_sign_ins(d, &session, &slot, &logins, tx);
-                        // What the turn changed, before it settles: the judge's review asks.
-                        if let Some(w) = session.last_work() {
-                            let _ = tx.send(Input::Bg(Bg::TurnWork(Box::new(w))));
-                        }
-                        // What the turn set aside waits: Clio asks about it once the chat is
-                        // idle, if it is time (`Cmd::CheckApprovals`).
-                        // Skills: the drafts the turn wrote are reviewed; the reports counted.
-                        let (drafts, notes) = session.skill_news();
-                        if !drafts.is_empty() || !notes.is_empty() {
-                            let _ = tx.send(Input::Bg(Bg::SkillNews(drafts, notes)));
-                        }
-                        let acted = manage_news(&session, &slot, tx);
-                        if !acted.is_empty() {
-                            let _ = tx.send(Input::Bg(Bg::Acted(acted)));
-                        }
-                        (result, session.refresh().ok())
-                    },
-                    |r| match r {
-                        Ok((result, refresh)) => Bg::ChatSettled { result, refresh },
-                        Err(e) => Bg::ChatSettled {
-                            result: Err(e),
-                            refresh: None,
-                        },
-                    },
-                );
-            }
+            Cmd::ChatSend { text } => self.chat_send(text, None),
             // The runtime looks again (a few files): a turn with no words of the person, or none.
             Cmd::ChatOnward { why } => {
                 let started = self.current_chat().is_some_and(|s| s.go_on(why));
@@ -1853,6 +1861,30 @@ impl Ctx {
                     });
                 }
             }
+            // This conversation's due wakes; those the gate drops are dropped there (S-82).
+            Cmd::CheckWakes { run } => self.spawn(
+                move |d, _| {
+                    let now = crate::cli::now_ms();
+                    super::away::chat_due(d, &run, now, &|r| super::away::ready(d, r))
+                },
+                |r| Bg::WakesDue(r.unwrap_or_default()),
+            ),
+            // Claimed, and the tool host told the turn is Clio's own, before the turn goes.
+            Cmd::ChatWake { run, id } => {
+                let (started, notes) = self.current_chat().map_or((false, vec![]), |s| {
+                    let d = &self.dirs;
+                    let now = crate::cli::now_ms();
+                    super::away::chat_wake(d, &run, &id, now, &|r| super::away::ready(d, r), &*s)
+                });
+                self.send(Bg::WakeFired { notes, started });
+                if started {
+                    self.chat_send(String::new(), Some(id));
+                }
+            }
+            Cmd::Wakes(args) => self.spawn(
+                move |d, _| super::wakes::chat_command(d, &args),
+                |r| Bg::Modal(r.and_then(|x| x)),
+            ),
             Cmd::ChatSteer { text } => {
                 if let Some(session) = self.current_chat() {
                     self.spawn(

@@ -141,6 +141,18 @@ pub enum Cmd {
     ChatResume {
         run: String,
     },
+    /// Conversation `run`'s due wakes (S-82): `Bg::WakesDue`.
+    CheckWakes {
+        run: String,
+    },
+    /// The chat fires wake `id` of its conversation `run` (`away::chat_wake`), then a turn with
+    /// no words of the person; its end settles the wake.
+    ChatWake {
+        run: String,
+        id: String,
+    },
+    /// `/wakes [cancel <id>]`: the person's.
+    Wakes(String),
     /// Away's notices an abandoned open took and never showed: kept for the next chat.
     GiveBack {
         news: Vec<String>,
@@ -454,6 +466,13 @@ pub enum Bg {
     /// (something of the conversation waits for the person).
     Onward {
         why: crate::cli::chat::Why,
+        started: bool,
+    },
+    /// The due wakes `Cmd::CheckWakes` found: those the chat may fire, and those dropped there.
+    WakesDue(Vec<clio_toolhost::wakes::Wake>),
+    /// What the runtime said to `Cmd::ChatWake`: its turn goes (`started`) or not, and its notes.
+    WakeFired {
+        notes: Vec<String>,
         started: bool,
     },
     /// The run ended; `refresh` is Pi's own totals if it could still give them.
@@ -922,6 +941,7 @@ pub fn update(mut app: App, input: Input) -> (App, Vec<Cmd>) {
         cmds.extend(super::review::deliver(&mut app));
         cmds.extend(super::approvals::deliver(&mut app));
         cmds.extend(super::onward::deliver(&mut app));
+        cmds.extend(super::onward::wake(&mut app));
         super::approvals::release_box(&mut app);
         cmds.extend(super::approvals::check(&mut app));
     }
@@ -939,7 +959,7 @@ fn step(app: &mut App, input: Input) -> Vec<Cmd> {
                 app.flash = Some("no answer in time: Clio goes on with her best judgment".into());
                 next_ask(app);
             }
-            vec![]
+            super::onward::check_wakes(app).into_iter().collect()
         }
         Input::Resize => vec![],
         Input::Paste(text) => {
@@ -1905,6 +1925,14 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         }
         Bg::Onward { why, started } => {
             super::onward::started(app, why, started);
+            vec![]
+        }
+        Bg::WakesDue(wakes) => {
+            super::onward::wakes_due(app, wakes);
+            vec![]
+        }
+        Bg::WakeFired { notes, started } => {
+            super::onward::wake_fired(app, notes, started);
             vec![]
         }
         Bg::ChatSettled { result, refresh } => {

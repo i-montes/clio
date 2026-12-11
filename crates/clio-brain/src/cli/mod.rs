@@ -40,6 +40,7 @@ pub mod update;
 pub mod usage;
 pub mod vault;
 pub mod vault_seal;
+pub mod wakes;
 pub mod work;
 
 use std::fs::{DirBuilder, OpenOptions};

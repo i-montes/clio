@@ -41,6 +41,7 @@ pub enum Run {
     Skills,
     Services,
     Round,
+    Wakes,
     Mcp,
     Copy,
     Memory,
@@ -225,6 +226,14 @@ pub const COMMANDS: &[Command] = &[
         "Clio's rounds: when she last looked by herself, and what she told you",
         false,
         Run::Round,
+    ),
+    c(
+        "wakes",
+        &[],
+        "[cancel <id>]",
+        "the wakes Clio set herself, in every conversation: list them, cancel one",
+        false,
+        Run::Wakes,
     ),
     c(
         "mcp",
@@ -774,6 +783,7 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
             _ => vec![Cmd::Services(args.to_owned())],
         },
         Run::Round => vec![Cmd::Round],
+        Run::Wakes => vec![Cmd::Wakes(args.trim().to_owned())],
         Run::Mcp => match args.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["remove", name] => {
                 app.confirm = Some(Confirm::new(
