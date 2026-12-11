@@ -94,8 +94,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@23";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@23.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@24";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@24.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -904,7 +904,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 31\n"));
-        assert!(HOST_PROMPT.starts_with("version: 23\n"));
+        assert!(HOST_PROMPT.starts_with("version: 24\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1662,6 +1662,32 @@ mod tests {
         ));
     }
 
+    // `clio-host@24` is `@23` plus one section, Wakes: set a wake for what has a time, prepare
+    // before a meeting and tell the person with `notify`, write the note for a future self, a wake
+    // runs once (what repeats is a service), what sends or spends in a turn Clio starts herself is
+    // left as a decision, and a notice is one short line with no link or command. Nothing else
+    // changed.
+    #[test]
+    fn the_host_prompt_24_only_adds_its_wakes_section() {
+        let (was, new) = (file("clio-host@23.md"), file("clio-host@24.md"));
+        let (w, n): (Vec<&str>, Vec<&str>) = (was.lines().collect(), new.lines().collect());
+        assert_eq!((n[0], w[0]), ("version: 24", "version: 23"));
+        assert_eq!(n.len(), w.len() + 3);
+        let at = n
+            .iter()
+            .position(|l| *l == "Wakes")
+            .expect("a Wakes section");
+        // Between Services and MCP servers, blank line after it like every section.
+        assert_eq!((n[at - 1], n[at + 2], n[at + 3]), ("", "", "MCP servers"));
+        assert_eq!(w[at], "MCP servers");
+        assert_eq!(&n[1..at], &w[1..at], "what came before is the same");
+        assert_eq!(&n[at + 3..], &w[at..], "what came after is the same");
+        assert_eq!(
+            n[at + 1],
+            "- When something has a time (a meeting, a deadline, a thing to check later), set a wake with wake_set instead of trusting the person's calendar or your memory: you wake in this same conversation at that time. Before a meeting that needs something, wake 15 minutes earlier, prepare it, and tell the person with notify. Write the note for your future self: what to do, why, what the person wants, where things are. A wake runs once; what repeats is a service. In a turn you start yourself (a wake, the round's news, after a restart) what sends something out or spends money is set aside for the person: prepare it and leave it as a decision. notify is for what the person needs to know now, in one short line; never put a link or a command in it."
+        );
+    }
+
     // `clio-agent@31` (a folder's copy) takes `@20`'s opening and its brevity, finishing, asking
     // and closed-way lines, keeps its own lines on tests, and its tool lines say what the guard
     // says; nothing else changed.
@@ -1788,7 +1814,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@23", "clio-agent@31")
+            ("clio-host@24", "clio-agent@31")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);
