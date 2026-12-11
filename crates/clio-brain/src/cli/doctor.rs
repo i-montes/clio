@@ -603,15 +603,23 @@ fn notify_line(o: &mut Report, found: Option<&Path>) {
 }
 
 /// Whether the round reads the connected apps: information either way, for off is the person's choice
-/// (`round.connectors`).
+/// (`round.connectors`, `round.every_hours`), and so is what they installed.
 fn round_connectors_line(o: &mut Report, dirs: &Dirs) {
     let Ok(cfg) = Config::load(dirs) else {
         return;
     };
-    let msg = if cfg.round.connectors {
-        "the round reads your connected apps (mail, calendar) to tell you what needs you; it never sends, writes or deletes (round.connectors)"
-    } else {
+    let root = super::mcp_servers::root(dirs);
+    let msg = if !cfg.round.connectors {
         "the round does not read your connected apps: you turned it off (round.connectors: true turns it back on)"
+    } else if cfg.round.every_hours == 0 {
+        "the round does not read your connected apps: rounds are off (round.every_hours: 0)"
+    } else if !clio_toolhost::mcp::names(&root)
+        .iter()
+        .any(|n| super::setup::steps::round_reads(&root, n).is_some())
+    {
+        "the round reads no connected app: none it reads (Gmail, Google Calendar from Clio's catalog) is installed"
+    } else {
+        "the round reads your connected apps (mail, calendar) to tell you what needs you; it never sends, writes or deletes (round.connectors)"
     };
     o.say(Level::Pass, msg.into(), None);
 }
@@ -1543,17 +1551,26 @@ mod tests {
             v["round"] = round;
             std::fs::write(dirs.config_file(), v.to_string()).unwrap();
         };
-        for (round, text) in [
+        let reads = "the round reads your connected apps (mail, calendar) to tell you what needs you; it never sends, writes or deletes (round.connectors)";
+        let none = "the round reads no connected app: none it reads (Gmail, Google Calendar from Clio's catalog) is installed";
+        for (round, gmail, text) in [
+            (serde_json::json!({}), false, none),
             (
-                serde_json::json!({}),
-                "the round reads your connected apps (mail, calendar) to tell you what needs you; it never sends, writes or deletes (round.connectors)",
+                serde_json::json!({"every_hours": 0}),
+                true,
+                "the round does not read your connected apps: rounds are off (round.every_hours: 0)",
             ),
+            (serde_json::json!({}), true, reads),
             (
                 serde_json::json!({"connectors": false}),
+                true,
                 "the round does not read your connected apps: you turned it off (round.connectors: true turns it back on)",
             ),
         ] {
             put(round);
+            if gmail {
+                super::super::setup::tests::installed_server(&dirs, "gmail", "gmail", &[]);
+            }
             let mut o = Report::default();
             round_connectors_line(&mut o, &dirs);
             assert_eq!(o.checks.len(), 1, "{:?}", o.checks);

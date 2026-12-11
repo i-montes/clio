@@ -12,7 +12,7 @@ pub mod questions;
 mod screen;
 pub mod steps;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod text;
 
 use std::io::IsTerminal;

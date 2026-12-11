@@ -677,13 +677,22 @@ fn the_connectors_line_is_told_once_and_only_while_it_is_true() {
     migrated(&d, "free");
     set_round(&d, |r| r.connectors = false);
     assert_eq!(take_told(&d), None, "off: not told and not used up");
-    set_round(&d, |r| r.connectors = true);
+    set_round(&d, |r| (r.connectors, r.every_hours) = (true, 0));
+    assert_eq!(take_told(&d), None, "rounds off: not told and not used up");
+    set_round(&d, |r| r.every_hours = 2);
     assert_eq!(take_told(&d).as_deref(), Some(TOLD_LINE));
     assert_eq!(take_told(&d), None, "once");
     crate::cli::away::give_back(&d, &[TOLD_LINE.to_owned()]);
     assert_eq!(take_told(&d).as_deref(), Some(TOLD_LINE), "given back");
     assert!(
         TOLD_LINE.ends_with("round.connectors false turns it off."),
+        "{TOLD_LINE}"
+    );
+    // True of the round, and of Clio under bypass: drafts and labels may be written, never sent.
+    assert!(
+        TOLD_LINE.contains(
+            "Her round only reads: it never sends, writes or deletes. What sends in your name always waits for your yes."
+        ),
         "{TOLD_LINE}"
     );
     assert!(!TOLD_LINE.contains('\n'));

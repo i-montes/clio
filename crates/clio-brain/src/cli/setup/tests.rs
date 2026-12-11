@@ -2505,7 +2505,7 @@ fn caps_off_says_nothing_when_no_old_value_is_there() {
 
 /// Server `name` installed as catalog entry `entry` (a profile's name is `<entry>-<profile>`),
 /// with these tools and modes as the person left them (`true`: changed since confirmed).
-fn installed_server(d: &Dirs, entry: &str, name: &str, tools: &[(&str, Mode, bool)]) {
+pub(crate) fn installed_server(d: &Dirs, entry: &str, name: &str, tools: &[(&str, Mode, bool)]) {
     use clio_toolhost::mcp as m;
     let root = crate::cli::mcp_servers::root(d);
     let e = clio_toolhost::catalog::entry(entry).unwrap();

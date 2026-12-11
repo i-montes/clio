@@ -498,7 +498,7 @@ pub fn news_for_model(lines: &[String]) -> String {
 }
 
 /// What a person's chat tells once after the update that made the round read the connected apps.
-pub const TOLD_LINE: &str = "Clio now reads what your connected apps show, such as mail and calendar, on her round, to tell you what needs you. She never sends, writes or deletes without your yes. round.connectors false turns it off.";
+pub const TOLD_LINE: &str = "Clio now reads what your connected apps show, such as mail and calendar, on her round, to tell you what needs you. Her round only reads: it never sends, writes or deletes. What sends in your name always waits for your yes. round.connectors false turns it off.";
 /// In `<data>/round/`: the update that made the round read the connected apps ran; says `free` when
 /// it found a catalog server to read (`setup::steps::connectors_free`).
 pub const MIGRATED: &str = "connectors-read";
@@ -506,11 +506,12 @@ pub const MIGRATED: &str = "connectors-read";
 const TOLD: &str = "connectors-told";
 
 /// `TOLD_LINE` the first time it is asked for, then nothing, as `away::take_told`: only when the
-/// update found a catalog server the round reads (`MIGRATED`), and not (nor
-/// used up) while the person has `round.connectors` off, for it would be untrue.
+/// update found a catalog server the round reads (`MIGRATED`), and not (nor used up) while the
+/// person has `round.connectors` off or rounds off (`round.every_hours: 0`), for it would be untrue.
 pub fn take_told(d: &Dirs) -> Option<String> {
     let found = fs::read_to_string(root(d).join(MIGRATED)).is_ok_and(|t| t == "free");
-    if !found || !super::home::connectors_read(d) {
+    let rounds = Config::load(d).is_ok_and(|c| c.round.every_hours > 0);
+    if !found || !rounds || !super::home::connectors_read(d) {
         return None;
     }
     let root = root(d);

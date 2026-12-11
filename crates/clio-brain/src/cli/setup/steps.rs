@@ -77,10 +77,7 @@ pub(crate) fn connectors_free(dirs: &Dirs) -> Res<()> {
     let root = crate::cli::mcp_servers::root(dirs);
     let mut found = false;
     for name in m::names(&root) {
-        let Some(entry) = m::current_manifest(&root, &name)
-            .and_then(|mf| clio_toolhost::catalog::of(&mf, &root))
-            .filter(|e| !e.modes.is_empty() && !e.rules.is_empty())
-        else {
+        let Some(entry) = round_reads(&root, &name) else {
             continue;
         };
         found = true;
@@ -110,6 +107,17 @@ pub(crate) fn connectors_free(dirs: &Dirs) -> Res<()> {
     }
     mkdir_private(&crate::cli::round::root(dirs))?;
     crate::cli::write_private(&done, if found { b"free" } else { b"none" })
+}
+
+/// The catalog entry installed server `name` exactly is (`catalog::of`), when the round reads it:
+/// one with `modes` and `rules` (Gmail, Calendar; the tool host's round holds the same).
+pub(crate) fn round_reads(
+    root: &std::path::Path,
+    name: &str,
+) -> Option<clio_toolhost::catalog::Entry> {
+    clio_toolhost::mcp::current_manifest(root, name)
+        .and_then(|mf| clio_toolhost::catalog::of(&mf, root))
+        .filter(|e| !e.modes.is_empty() && !e.rules.is_empty())
 }
 
 /// The catalog servers the setup's checklist ticks when they are not installed (the owner,
