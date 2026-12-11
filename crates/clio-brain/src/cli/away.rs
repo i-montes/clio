@@ -1259,7 +1259,9 @@ pub fn chat_due(
 /// The open chat fires wake `id` of its conversation `run` in its session `s`: claimed, the gate
 /// asked again, a cut turn the chat could only say was cut said (its mark cleared), the tool host
 /// told the turn is Clio's own in the wake's chain, and the wake's note queued as data with
-/// `WAKE_ASK`. Its claim, if its turn may go (`WakeTurn`), and the notes for the chat.
+/// `WAKE_ASK` (read strictly by the judge when the turn starts). A tool host that does not take the
+/// turn is a failed try (`try_failed`). Its claim, if its turn may go (`WakeTurn`), and the notes
+/// for the chat.
 pub fn chat_wake(
     d: &Dirs,
     run: &str,
@@ -1302,13 +1304,13 @@ pub fn chat_wake(
     }
     // Fail closed: what `away.keeps` names must wait in a turn nobody may be at.
     if !onward::own_turn(s, Some(w.chain)) {
-        wakes::release(&root, id);
+        notes.extend(try_failed(d, &w));
         return (None, notes);
     }
     let offset = |ms: i64| i32::try_from(clio_toolhost::services::local_offset(ms)).unwrap_or(0);
     s.queue_findings(&wake_text(&w, now_ms, &offset), Some(false), WAKE_ASK);
     let turn = WakeTurn {
-        root,
+        d: d.clone(),
         id: id.to_owned(),
         started: false,
         ended: false,
@@ -1316,15 +1318,33 @@ pub fn chat_wake(
     (Some(turn), notes)
 }
 
-/// The turn of a wake the chat fired ended: fired, or dropped when the turn failed (`ran`: it did
-/// not). Only the claimant settles it.
+/// A try of the chat's at wake `w`, which it claimed, failed for a reason that may pass: counted
+/// with the away runs' tries (`failed_try`), given back to wait, or dropped once it failed
+/// `MAX_TRIES` times. What the chat says: the drop, if any.
+fn try_failed(d: &Dirs, w: &Wake) -> Option<String> {
+    let root = wakes_dir(d);
+    if failed_try(d, &w.id) < MAX_TRIES {
+        wakes::release(&root, &w.id);
+        return None;
+    }
+    let to = WakeState::Dropped { why: TRIED.into() };
+    match wakes::settle(&root, &w.id, to) {
+        Ok(()) => Some(dropped_notice(w, TRIED)),
+        Err(e) => {
+            eprintln!("clio: {e}");
+            None
+        }
+    }
+}
+
 /// A wake the chat claimed for its turn (S-82): never left claimed. Its turn ended, it is fired,
-/// given back to wait (the tool host or the judge did not answer: nothing was said of it), or
-/// dropped (said in the chat). Let go of before that, it waits again if its turn never started (no
-/// chat ran it), and is dropped if it did (a worker that failed: part of its work may be done).
+/// given back to wait (the tool host did not answer: nothing was said of it; the third such try
+/// drops it), or dropped (said in the chat). Let go of before that, it waits again if its turn
+/// never started (no chat ran it), and is dropped if it did (a worker that failed: part of its
+/// work may be done). Only the claimant settles it.
 #[must_use]
 pub struct WakeTurn {
-    root: PathBuf,
+    d: Dirs,
     id: String,
     started: bool,
     ended: bool,
@@ -1338,22 +1358,27 @@ impl WakeTurn {
     /// Its turn's outcome (`ran`: the turn's error, if it failed). What the chat says of it.
     pub fn end(mut self, ran: Result<(), &str>, now_ms: i64) -> Option<String> {
         self.ended = true;
+        let root = wakes_dir(&self.d);
+        let w = wakes::get(&root, &self.id)?;
         let to = match ran {
             Ok(()) => WakeState::Fired { at_ms: now_ms },
-            Err(e) if transient(e) => {
-                wakes::release(&self.root, &self.id);
-                return None;
-            }
+            Err(e) if transient(e) => return try_failed(&self.d, &w),
+            // The judge's own word on the note (a flag, or its silence): as in an away run.
+            Err(super::jev::DATA_WITHHELD) => WakeState::Dropped {
+                why: WITHHELD.into(),
+            },
             Err(_) => WakeState::Dropped {
                 why: TURN_FAILED.into(),
             },
         };
-        let w = wakes::get(&self.root, &self.id)?;
-        if let Err(e) = wakes::settle(&self.root, &self.id, to) {
+        if let Err(e) = wakes::settle(&root, &self.id, to.clone()) {
             eprintln!("clio: {e}");
             return None;
         }
-        ran.err().map(|_| dropped_notice(&w, TURN_FAILED))
+        match to {
+            WakeState::Dropped { why } => Some(dropped_notice(&w, &why)),
+            _ => None,
+        }
     }
 }
 
@@ -1362,15 +1387,16 @@ impl Drop for WakeTurn {
         if self.ended {
             return;
         }
+        let root = wakes_dir(&self.d);
         if self.started {
             let to = WakeState::Dropped {
                 why: TURN_FAILED.into(),
             };
-            if let Err(e) = wakes::settle(&self.root, &self.id, to) {
+            if let Err(e) = wakes::settle(&root, &self.id, to) {
                 eprintln!("clio: {e}");
             }
         } else {
-            wakes::release(&self.root, &self.id);
+            wakes::release(&root, &self.id);
         }
     }
 }

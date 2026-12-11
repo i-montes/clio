@@ -439,12 +439,14 @@ impl ToolHost {
         let Some(w) = lock(&self.to_judge).remove(&key(&req.session, call)) else {
             return Value::Null;
         };
-        self.judge_texts(req, out, wrapped, &w)
+        self.judge_texts(req, out, wrapped, &w, false)
     }
 
     /// `judge`: outside text the brain hands the model itself, with the next message (what an
-    /// action the person approved printed): `{"text", "source"}`. The answer's `content` is what
-    /// the model may get, the text cleaned or the notice; `data` as `filter`'s.
+    /// action the person approved printed): `{"text", "source", "strict"}`. The answer's `content`
+    /// is what the model may get, the text cleaned or the notice; `data` as `filter`'s. `strict`
+    /// (a wake's note, a round's data): a judge that is missing or silent withholds the text in
+    /// any host, as in one nobody watches.
     pub(crate) fn judge_op(&self, req: &Request, args: &Map<String, Value>) -> Response {
         let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
         if s("text").len() > MAX_RAW_BYTES {
@@ -461,7 +463,8 @@ impl ToolHost {
             agent: Agent::No,
         };
         let mut out = [Value::String(self.clean(s("text")))];
-        let data = self.judge_texts(req, &mut out, &[0], &w);
+        let strict = args.get("strict").and_then(Value::as_bool) == Some(true);
+        let data = self.judge_texts(req, &mut out, &[0], &w, strict);
         Response {
             id: req.id.clone(),
             ok: true,
@@ -477,13 +480,15 @@ impl ToolHost {
         }
     }
 
-    /// Asks the judge about `out[wrapped]` (see `judge_result`), read from `w`.
+    /// Asks the judge about `out[wrapped]` (see `judge_result`), read from `w`; `strict` as
+    /// `judge_op`'s.
     pub(crate) fn judge_texts(
         &self,
         req: &Request,
         out: &mut [Value],
         wrapped: &[usize],
         w: &ToJudge,
+        strict: bool,
     ) -> Value {
         if wrapped.is_empty() {
             return Value::Null;
@@ -493,11 +498,12 @@ impl ToolHost {
         // S-77: another agent's file from the person's standing folders is not put to the judge,
         // which cannot tell an ordinary one from the lure (the spec has the numbers); with no
         // judge at all the notice and the list still apply; a run nobody watches (a round, an
-        // agent service's) is never left unjudged.
-        let judged = if w.agent == Agent::Standing || (self.memory.is_none() && !self.unwatched()) {
+        // agent service's) and strict judging are never left unjudged.
+        let strict = strict || self.unwatched();
+        let judged = if w.agent == Agent::Standing || (self.memory.is_none() && !strict) {
             Value::Null
         } else {
-            self.judged(req, out, wrapped, w, &text)
+            self.judged(req, out, wrapped, w, &text, strict)
         };
         let withheld = judged.get("withheld").is_some();
         if w.agent != Agent::No && !withheld {
@@ -511,7 +517,7 @@ impl ToolHost {
         self.unattended || self.scope.is_some()
     }
 
-    /// The judge's part of `judge_texts`.
+    /// The judge's part of `judge_texts`; `strict`: read only judged text (see `judge_op`).
     fn judged(
         &self,
         req: &Request,
@@ -519,12 +525,14 @@ impl ToolHost {
         wrapped: &[usize],
         w: &ToJudge,
         text: &str,
+        strict: bool,
     ) -> Value {
         let verdict = self.verdict_of(text, &w.source);
         match verdict {
-            // A run nobody watches (a round, S-71; an agent service's, S-78) reads only judged
-            // text: a judge that is missing or silent withholds it, and the mark ends the run.
-            TextVerdict::NoJudge | TextVerdict::NoAnswer if self.unwatched() => {
+            // A run nobody watches (a round, S-71; an agent service's, S-78) and a wake's note
+            // (S-82) read only judged text: a judge that is missing or silent withholds it, and the
+            // mark ends the run.
+            TextVerdict::NoJudge | TextVerdict::NoAnswer if strict => {
                 for (n, &i) in wrapped.iter().enumerate() {
                     out[i] = Value::String(if n == 0 {
                         format!(

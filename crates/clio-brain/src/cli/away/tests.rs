@@ -2369,19 +2369,17 @@ fn the_chat_fires_a_wake_only_when_it_may() {
     );
 }
 
-// S-82: a wake turn in the chat that failed because the tool host or the judge did not answer
-// says nothing of the wake: given back, it waits for the next look. Any other failure drops it,
-// never tried again, and the chat says so.
+// S-82: a wake turn in the chat that failed because the tool host did not answer (it did not mark
+// the session, or did not answer the judge's request) says nothing of the wake: given back, it
+// waits for the next look, as a tool host that did not take the turn as Clio's own; such tries are
+// counted with the away runs' (`wake-tries.json`), and the third drops it, said. A note the judge
+// withheld drops it as in an away run; any other failure drops it, never tried again, said.
 #[test]
 fn a_failed_wake_turn_in_the_chat_waits_or_is_dropped_and_said() {
     let t = tempfile::tempdir().unwrap();
     let d = world(t.path());
     put_wake(&d, "r1", T0, None);
-    for e in [
-        super::super::jev::NOT_MARKED,
-        round::JUDGE_SILENT,
-        super::super::jev::FINDINGS_NOT_MARKED,
-    ] {
+    for e in [super::super::jev::NOT_MARKED, round::JUDGE_SILENT] {
         let (turn, _) = fire(&d, "w1", &Fake::new(endless()));
         let mut turn = turn.expect("it goes");
         turn.start();
@@ -2392,12 +2390,53 @@ fn a_failed_wake_turn_in_the_chat_waits_or_is_dropped_and_said() {
     let (turn, _) = fire(&d, "w1", &Fake::new(endless()));
     assert_eq!(
         turn.expect("it goes")
-            .end(Err("pi exited"), T0 + H)
+            .end(Err(super::super::jev::FINDINGS_NOT_MARKED), T0 + H)
             .as_deref(),
-        Some("wake «check-build» was dropped: its turn in the chat failed · clio wakes show w1")
+        Some("wake «check-build» was dropped: it could not run after 3 tries · clio wakes show w1")
+    );
+    assert_eq!(state_of(&d, "w1"), WakeState::Dropped { why: TRIED.into() });
+    // A tool host that does not take the turn as Clio's own is a failed try too.
+    put_wake(&d, "r1", T0, None);
+    let mut f = Fake::new(endless());
+    f.own_ok = false;
+    assert_eq!(fired(&d, "w2", &f), (false, vec![]));
+    assert_eq!(fired(&d, "w2", &f), (false, vec![]));
+    assert_eq!(
+        fired(&d, "w2", &f),
+        (
+            false,
+            vec![
+                "wake «check-build» was dropped: it could not run after 3 tries · clio wakes show w2"
+                    .to_owned()
+            ]
+        )
+    );
+    assert_eq!(state_of(&d, "w2"), WakeState::Dropped { why: TRIED.into() });
+    // The judge withheld the note.
+    put_wake(&d, "r1", T0, None);
+    let (turn, _) = fire(&d, "w3", &Fake::new(endless()));
+    assert_eq!(
+        turn.expect("it goes")
+            .end(Err(super::super::jev::DATA_WITHHELD), T0 + H)
+            .as_deref(),
+        Some("wake «check-build» was dropped: its note was not judged clean · clio wakes show w3")
     );
     assert_eq!(
-        state_of(&d, "w1"),
+        state_of(&d, "w3"),
+        WakeState::Dropped {
+            why: WITHHELD.into()
+        }
+    );
+    put_wake(&d, "r1", T0, None);
+    let (turn, _) = fire(&d, "w4", &Fake::new(endless()));
+    assert_eq!(
+        turn.expect("it goes")
+            .end(Err("pi exited"), T0 + H)
+            .as_deref(),
+        Some("wake «check-build» was dropped: its turn in the chat failed · clio wakes show w4")
+    );
+    assert_eq!(
+        state_of(&d, "w4"),
         WakeState::Dropped {
             why: TURN_FAILED.into()
         }

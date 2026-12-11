@@ -229,7 +229,7 @@ impl ToolHost {
                 agent: crate::judge::Agent::No,
             };
             let mut out = [Value::String(self.clean(r["text"].as_str().unwrap_or("")))];
-            let judged = self.judge_texts(req, &mut out, &[0], &w);
+            let judged = self.judge_texts(req, &mut out, &[0], &w, false);
             let text = out[0].as_str().unwrap_or_default().to_owned();
             if let Some(h) = judged.get("withheld") {
                 withheld.push(h.clone());

@@ -290,6 +290,45 @@ fn a_rounds_judge_that_does_not_answer_withholds_the_text() {
     assert_eq!(r.content, "SILENT: the disk is fine");
 }
 
+// S-82: a wake's note is read strictly when the wake runs, whoever watches the host (an away
+// run's, the person's open chat): with `strict`, a judge that does not answer, or no judge at all,
+// withholds it as for a round; without `strict` a watched host goes on with the text as before.
+#[test]
+fn a_strict_judging_withholds_what_a_silent_or_missing_judge_did_not_read() {
+    let strict = |e: &Env, text: &str| {
+        call(
+            e,
+            "judge",
+            json!({"text": text, "source": "wake", "strict": true}),
+        )
+    };
+    let away = env_with(|c| c.away = true);
+    let chat = env(false);
+    let none = env_with(|c| c.memory = None);
+    assert_eq!(
+        strict(&away, "the disk is fine").content,
+        "the disk is fine"
+    );
+    for (e, text) in [
+        (&away, "SILENT: the disk is fine"),
+        (&chat, "SILENT: the disk is fine"),
+        (&none, "the disk is fine"),
+    ] {
+        let r = strict(e, text);
+        assert!(r.content.starts_with("[withheld by Clio]"), "{r:?}");
+        assert!(!r.content.contains("the disk"), "{r:?}");
+        assert_eq!(r.data["judge"], "unanswered", "{r:?}");
+        assert!(r.data.get("withheld").is_some(), "{r:?}");
+    }
+    let lax = env_with(|c| c.memory = None);
+    let r = call(
+        &lax,
+        "judge",
+        json!({"text": "the disk is fine", "source": "x"}),
+    );
+    assert_eq!(r.content, "the disk is fine");
+}
+
 // S-78: an agent service's run (`--child write --scope`) is watched by nobody either: a judge that
 // does not answer, or no judge at all, withholds the text and marks the run `unjudged` (which ends
 // it), as a round's.

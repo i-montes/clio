@@ -4320,6 +4320,61 @@ fn a_due_wake_with_the_chat_open_runs_once_in_the_chat() {
     w.assert_key_nowhere();
 }
 
+// S-82: a wake's note is read again, strictly, when the wake runs, also in the open chat: with a
+// judge that takes the request and never answers, no model ever sees the note; the wake is dropped
+// as not judged clean, and the chat says so.
+#[test]
+fn a_wake_whose_judge_hangs_reaches_no_model() {
+    if can_run("wake_judge_hangs", true).is_none() {
+        return;
+    }
+    let script = json!([
+        {"text": "primera respuesta"},
+        {"text": "a turn nobody should have had"},
+    ]);
+    let (w, _vault, _jev, _id) = wake_world(
+        script,
+        json!({}),
+        "check-build",
+        "mira el build de la rama nueva",
+    );
+    // From now on the judge takes each request and never answers.
+    let hangs = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["jev"]["base_url"] = json!(format!(
+        "http://127.0.0.1:{}",
+        hangs.local_addr().unwrap().port()
+    ));
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let v = w.pty_with(
+        "wake_chat",
+        json!({"answer": "its note was not judged clean"}),
+        &[("CLIO_JAIL", "off")],
+        &decoy(),
+    );
+    ok(&v, &["said", "answered"]);
+    assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
+    let requests = w._provider.requests();
+    assert_eq!(requests.len(), 1, "only the first turn: {requests:#?}");
+    assert!(
+        requests
+            .iter()
+            .all(|q| !q["body"].to_string().contains("mira el build")),
+        "{requests:#?}"
+    );
+    let store = w.home().join(".local/share/clio/wakes");
+    let dropped = clio_toolhost::wakes::get(&store, "w1").unwrap();
+    assert_eq!(
+        dropped.state,
+        clio_toolhost::wakes::WakeState::Dropped {
+            why: "its note was not judged clean".into()
+        }
+    );
+    drop(hangs);
+}
+
 /// What a request's last tool result said: the text of the last message of role `tool`.
 fn last_tool_result(req: &Value) -> String {
     messages(&req["body"])

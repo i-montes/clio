@@ -39,6 +39,7 @@ use clio_brain::pi::launch::{Launch, PiProcess, Provider, SessionTarget, start, 
 use clio_brain::pi::level::{self, Assessor, run_assessed_with};
 use clio_brain::pi::preprompt::{
     APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt, RESUME_ASK,
+    WAKE_ASK,
 };
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
@@ -2216,8 +2217,9 @@ impl Session for ChatSession {
             locked(&self.findings).take()
         };
         let findings = match queued {
-            // A round's own data: judged, or the round does not start (S-71).
-            Some((f, _, ask)) if self.round => Some((
+            // A round's own data (S-71) and a wake's note (S-82, whoever is at this chat): judged
+            // strictly, or the turn does not start.
+            Some((f, _, ask)) if self.round || ask == WAKE_ASK => Some((
                 jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, &f)
                     .map_err(PiError::Io)?,
                 ask,
