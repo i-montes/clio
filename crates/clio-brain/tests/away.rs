@@ -632,3 +632,98 @@ fn a_wake_runs_once_in_its_own_conversation() {
         "it ran, though it was cut: {w2:?}"
     );
 }
+
+// S-82: `clio services run-due` (the timer's each minute) looks at the wakes: a due wake of a
+// conversation nobody holds is started as `clio away run <run> wake <id>` in a scope of its own,
+// and the look does not claim it (the run does). `systemd-run` is the machine's own and its user
+// bus is not here (the runtime folder is a temporary one), so the start fails the same way every
+// time and the line says so: that line is the arm's call of `away::due`, which no other test
+// reaches through the binary. Nothing is started on the person's machine.
+#[test]
+fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
+    if need("run_due_wake", true).is_none() {
+        return;
+    }
+    if !["/usr/bin", "/bin", "/usr/local/bin"]
+        .iter()
+        .any(|d| Path::new(d).join("systemd-run").is_file())
+    {
+        eprintln!("SKIPPED run_due_wake: no systemd-run on this machine");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    for d in ["home", "run", "proj"] {
+        std::fs::create_dir(r.join(d)).unwrap();
+    }
+    std::fs::set_permissions(
+        r.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let home = r.join("home");
+    let model = json!([{"text": "primera respuesta"}, {"hang": true}]);
+    let _provider =
+        FakeProvider::start_with(r, &model.to_string(), Some(&decoy()), &["--log-body"]);
+    script(&r.join("notify-send"), "#!/bin/sh\nexit 0\n");
+    let clio = |args: &[&str]| {
+        let o = clio_in(r, args).output().unwrap();
+        assert!(o.status.success(), "clio {args:?}: {}", printed(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    clio(&["init"]);
+    let cfg_path = home.join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["model"]["provider"] = json!("opencode-go");
+    cfg["model"]["model"] = json!("fm");
+    cfg["model"]["base_url"] = json!(_provider.base_url);
+    cfg["mode"] = json!("host");
+    cfg["jev"] =
+        json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": judge()});
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let pi = home.join(".local/share/clio/pi");
+    std::fs::create_dir_all(&pi).unwrap();
+    let version = clio_brain::pi::install::pinned_version().unwrap();
+    std::os::unix::fs::symlink(repo().join("adapters/pi"), pi.join(version)).unwrap();
+    let _vault = vault(&home, &r.join("run"));
+    clio(&["run", "--harness", "pi", "--host", "empieza la tarea"]);
+    let v: Value = serde_json::from_str(&clio(&["pi", "sessions", "--json"])).unwrap();
+    let id = v["sessions"][0]["id"].as_str().unwrap().to_owned();
+    let store = home.join(".local/share/clio/wakes");
+    let long_ago = 1_700_000_000_000_i64;
+    for name in ["check-build", "second-look"] {
+        let w = clio_toolhost::wakes::Wake {
+            id: String::new(),
+            name: name.into(),
+            run: id.clone(),
+            session: "s".into(),
+            at_ms: long_ago,
+            until_ms: None,
+            note: "mira el build".into(),
+            created_ms: 0,
+            chain: 0,
+            state: clio_toolhost::wakes::WakeState::Waiting,
+        };
+        clio_toolhost::wakes::set(&store, w, long_ago - 3_600_000).unwrap();
+    }
+
+    let o = clio_in(r, &["services", "run-due"]).output().unwrap();
+    let said = printed(&o);
+    // One run in all, for the first wake (the lowest id): the line is the look's.
+    let starts: Vec<&str> = said
+        .lines()
+        .filter(|l| l.starts_with("away: the wake "))
+        .collect();
+    assert_eq!(starts.len(), 1, "{said}");
+    assert!(
+        starts[0]
+            .starts_with("away: the wake «check-build» did not start: its scope did not start"),
+        "{said}"
+    );
+    // The look claims nothing: the run it would have started does.
+    for w in clio_toolhost::wakes::list(&store) {
+        assert_eq!(w.state, clio_toolhost::wakes::WakeState::Waiting, "{w:?}");
+    }
+    assert!(!store.join("w1.fired").exists(), "the look took no claim");
+}

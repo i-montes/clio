@@ -249,7 +249,8 @@ def ask(fd, text, answer, timeout=60):
 
 
 out = {}
-pid, fd = spawn()
+# `wake_chat` reopens the conversation that exists: `clio` alone.
+pid, fd = spawn(() if scenario == "wake_chat" else ("--new",))
 if scenario == "new_chat":
     out["opened"] = open_new_chat(fd)
     # The sessions are a key away, and the same key puts them away again.
@@ -805,6 +806,42 @@ elif scenario == "resume_restart":
     time.sleep(0.5)
     send(fd, CTRL_C)
     out["code2"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "wake_chat":
+    # A conversation that already exists, with a wake of it due (the test made both): `clio`
+    # reopens it and the chat fires the wake itself, as Clio's own turn, once it is idle (cfg
+    # "answer": what the model says in that turn). With cfg "then" the person writes next
+    # (answered with cfg "then_answer"), after the box of what the wake's turn set aside is
+    # refused (cfg "reject": the words it must show); cfg "linger": seconds the chat stays open
+    # after, past its next look at the wakes. Then leave.
+    out["said"] = wait_screen(fd, "Clio runs her wake", 90)
+    out["answered"] = wait_screen(fd, cfg["answer"], 90) and idle(fd, 90)
+    if not out["said"] or not out["answered"]:
+        out["screen"] = screen()
+    if cfg.get("reject"):
+        # What the wake's turn set aside, in the box Clio opens once the chat is idle: refused.
+        out["box"] = wait_screen(fd, "n or Esc no", 30)
+        out["box_says"] = cfg["reject"] in screen()
+        time.sleep(1.5)  # the box hears its first key after a quiet second
+        send(fd, ESC)
+        out["box_closed"] = wait_screen(fd, IDLE, 15, absent=["n or Esc no"])
+    if cfg.get("then"):
+        out["then_answered"] = ask(fd, cfg["then"], cfg["then_answer"], 90)
+        if not out["then_answered"]:
+            out["screen"] = screen()
+        if cfg.get("reject"):
+            # The person's own turn set one aside too, and its box does not say nobody was there.
+            out["second_box"] = wait_screen(fd, "n or Esc no", 30)
+            out["second_box_says"] = cfg["reject"] in screen()
+            time.sleep(1.5)
+            send(fd, ESC)
+            out["second_box_closed"] = wait_screen(fd, IDLE, 15, absent=["n or Esc no"])
+    end = time.time() + cfg.get("linger", 0)
+    while time.time() < end:
+        pump(fd)
+    out["said_times"] = screen().count("Clio runs her wake")
+    send(fd, CTRL_C)  # idle: Ctrl-C leaves
+    out["code"] = wait_exit(fd, pid)
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "sigkill":
     out["opened"] = open_new_chat(fd) and ask(fd, "hola", "hello from the fake model")

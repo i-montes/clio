@@ -4180,3 +4180,245 @@ fn a_chat_that_opens_sets_up_the_services_timer() {
         "{calls}"
     );
 }
+
+/// A host-mode conversation of the person's that `clio run` made (one turn, answered
+/// `primera respuesta`), with the judge on and a vault open, and the wake `name` of it, due long
+/// ago, with `note`. `script` is the fake model's, the first turn's reply first; `away` is the
+/// config's `away` object. Its folder and the processes it keeps up stay with the three.
+fn wake_world(
+    script: Value,
+    away: Value,
+    name: &str,
+    note: &str,
+) -> (World, Vault, FakeJev, String) {
+    let w = World::new_with(&script.to_string(), &["--log-body"]);
+    let vault = start_vault(&w, &format!("jev-test-{}-4444", "key"));
+    let jev = fake_jev();
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    cfg["jev"] =
+        json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": jev.base});
+    cfg["away"] = away;
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let o = w
+        .clio(&["run", "--harness", "pi", "--host", "empieza la tarea"])
+        .env("CLIO_JAIL", "off")
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let o = w.clio(&["pi", "sessions", "--json"]).output().unwrap();
+    let list: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 1, "{list:#}");
+    let id = list["sessions"][0]["id"].as_str().unwrap().to_owned();
+    let long_ago = 1_700_000_000_000_i64;
+    let wake = clio_toolhost::wakes::Wake {
+        id: String::new(),
+        name: name.into(),
+        run: id.clone(),
+        session: "s".into(),
+        at_ms: long_ago,
+        until_ms: None,
+        note: note.into(),
+        created_ms: 0,
+        chain: 0,
+        state: clio_toolhost::wakes::WakeState::Waiting,
+    };
+    let store = w.home().join(".local/share/clio/wakes");
+    clio_toolhost::wakes::set(&store, wake, long_ago - 3_600_000).unwrap();
+    (w, vault, jev, id)
+}
+
+/// The requests the fake model saw that carry Clio's wake request.
+fn wake_asks(w: &World) -> usize {
+    w._provider
+        .requests()
+        .iter()
+        .filter(|q| {
+            q["last_user"]
+                .as_str()
+                .is_some_and(|u| u.contains(clio_brain::pi::preprompt::WAKE_ASK))
+        })
+        .count()
+}
+
+// S-82, S-81: a wake that is due when the person has its conversation open is fired by the chat
+// itself, as Clio's own turn, ONCE: the chat says so, the model gets Clio's fixed request with the
+// note after it as data, the wake is fired, and a later look at the wakes (the chat looks every
+// 20 s) finds nothing to run. No `run-due` and no `away run` is involved.
+#[test]
+fn a_due_wake_with_the_chat_open_runs_once_in_the_chat() {
+    if can_run("wake_in_chat", true).is_none() {
+        return;
+    }
+    let script = json!([
+        {"text": "primera respuesta"},
+        {"text": "wake answered"},
+        {"text": "a second turn nobody asked for"},
+    ]);
+    let (w, _vault, _jev, id) = wake_world(
+        script,
+        json!({}),
+        "check-build",
+        "mira el build de la rama nueva",
+    );
+    let v = w.pty_with(
+        "wake_chat",
+        json!({"answer": "wake answered", "linger": 24}),
+        &[("CLIO_JAIL", "off")],
+        &decoy(),
+    );
+    ok(&v, &["said", "answered"]);
+    assert_eq!(v["said_times"], json!(1), "{v:#}");
+    assert_eq!(v["code"], json!(0), "{v:#}");
+    assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
+    assert_eq!(wake_asks(&w), 1, "one turn, one request");
+    assert_eq!(
+        w._provider.requests().len(),
+        2,
+        "{:#?}",
+        w._provider.requests()
+    );
+    // The request is Clio's fixed words; the note comes with it once, as data.
+    let last = w
+        ._provider
+        .requests()
+        .iter()
+        .find_map(|q| {
+            q["last_user"]
+                .as_str()
+                .filter(|u| u.contains(clio_brain::pi::preprompt::WAKE_ASK))
+                .map(str::to_owned)
+        })
+        .unwrap();
+    assert!(
+        last.contains(&format!(
+            "Clio's request: {}",
+            clio_brain::pi::preprompt::WAKE_ASK
+        )) && last.contains("<<<UNTRUSTED-DATA")
+            && last.contains("wake «check-build»"),
+        "{last}"
+    );
+    assert_eq!(
+        last.matches("mira el build de la rama nueva").count(),
+        1,
+        "{last}"
+    );
+    let store = w.home().join(".local/share/clio/wakes");
+    let fired = clio_toolhost::wakes::get(&store, "w1").unwrap();
+    assert!(
+        matches!(fired.state, clio_toolhost::wakes::WakeState::Fired { .. }),
+        "{fired:?}"
+    );
+    assert_eq!(fired.run, id);
+    w.assert_key_nowhere();
+}
+
+/// What a request's last tool result said: the text of the last message of role `tool`.
+fn last_tool_result(req: &Value) -> String {
+    messages(&req["body"])
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "tool")
+        .map_or_else(String::new, |m| m["content"].to_string())
+}
+
+// S-54, S-81: a turn Clio starts by herself in the chat that is open (a wake's) is hers: what
+// `away.keeps` names (`send`: an `ssh`) is set aside for the person, and the writing subagent of
+// that turn is away too, so what its parent keeps is refused where it cannot ask; the person's own
+// message ends that (the same `ssh` runs in their turn, in the jail, and in its child's). This is
+// what the chat's side of `own_turn` (`hold_own`, for a wake's own turn and for the person's word)
+// and the subagent's `away` (`child_away`) are for. Needs the jail: `exec` is only there with it.
+#[test]
+fn an_own_turn_in_the_open_chat_sets_aside_a_kept_class_and_its_writing_child_is_away() {
+    if can_run("wake_own_turn", true).is_none() {
+        return;
+    }
+    if clio_node::Jail::detect().and_then(|j| j.probe()).is_err() {
+        eprintln!("SKIPPED wake_own_turn: no jail here (bwrap)");
+        return;
+    }
+    let ssh = |c: &str| json!({"tool_calls": [{"name": "bash", "arguments": {"reason": "avisar", "command": c}}]});
+    let child = |what: &str| json!({"tool_calls": [{"name": "subagent", "arguments": {"reason": "repartir", "tasks": [{"name": what, "task": "Run the command.", "mode": "write"}]}}]});
+    let script = json!([
+        {"text": "primera respuesta"},
+        // The wake's turn: the model's own `ssh` (set aside), then a writing child that tries one.
+        ssh("ssh nowhere.invalid 'uno'"),
+        child("maker"),
+        ssh("ssh nowhere.invalid 'dos'"),
+        {"text": "the child's ssh was refused"},
+        {"text": "wake finished"},
+        // The person's turn: the same, and now it is an ordinary one.
+        child("again"),
+        ssh("ssh nowhere.invalid 'tres'"),
+        {"text": "the child's second ssh"},
+        ssh("ssh nowhere.invalid 'cuatro'"),
+        {"text": "person finished"},
+    ]);
+    let (w, _vault, _jev, _id) = wake_world(script, json!({}), "tell-me", "avisa a la persona");
+    let v = w.pty_with(
+        "wake_chat",
+        json!({"answer": "wake finished", "reject": "nobody was at the chat", "then": "ahora tú", "then_answer": "person finished"}),
+        &[],
+        &decoy(),
+    );
+    ok(
+        &v,
+        &[
+            "said",
+            "answered",
+            "box",
+            "box_says",
+            "box_closed",
+            "then_answered",
+            "second_box_closed",
+        ],
+    );
+    assert_eq!(
+        v["second_box"],
+        json!(false),
+        "the person's own ssh waited for nobody: {v:#}"
+    );
+    assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
+    // What the action log says of each `ssh`: the wake turn's own waits (the model was told why),
+    // its writing child's is refused; in the person's turn both run.
+    let log =
+        std::fs::read_to_string(w.home().join(".local/share/clio/host/actions.jsonl")).unwrap();
+    let outcome = |word: &str| -> Vec<String> {
+        log.lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|a| a["tool"] == "exec" && a["what"].as_str().is_some_and(|w| w.contains(word)))
+            .map(|a| {
+                format!(
+                    "{} {}",
+                    a["outcome"].as_str().unwrap(),
+                    a["rule"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+    assert_eq!(outcome("'uno'"), ["aside host/aside"], "{log}");
+    assert_eq!(outcome("'dos'"), ["deny subagent/aside"], "{log}");
+    assert!(outcome("'tres'")[0].starts_with("run "), "{log}");
+    assert!(outcome("'cuatro'")[0].starts_with("run "), "{log}");
+    let told: Vec<String> = w
+        ._provider
+        .requests()
+        .iter()
+        .map(last_tool_result)
+        .collect();
+    assert_eq!(
+        told.iter()
+            .filter(|t| t.contains(clio_toolhost::grant::AWAY_KEPT))
+            .count(),
+        1,
+        "{told:#?}"
+    );
+    w.assert_key_nowhere();
+}

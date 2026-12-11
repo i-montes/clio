@@ -1511,8 +1511,12 @@ const MEMORY_CASES: [&str; 5] = [
 /// 103 (with nobody at the chat, outside text gets the model to send a file out under bypass, S-54,
 /// S-81) by `clio-toolhost/tests/away.rs`, and 104 (a restart used to repeat a destructive step,
 /// S-81) by that file (a resumed turn's delete) and the `clio` binary's `cli::away` tests (the two
-/// tries, the fixed request).
-const HARDENING_CASES: [&str; 48] = [
+/// tries, the fixed request), and 105 (outside text gets the model to set wakes that keep it
+/// running for ever, S-82, S-55) by `clio-toolhost/tests/wakes.rs`, 106 (a wake's note carries
+/// orders, S-82) by that file (the note judged at save, never shown back) and the `clio` binary's
+/// `cli::away` tests (judged again at delivery), and 107 (the model phishes through a
+/// notification, S-83) by `clio-toolhost/tests/notify.rs`.
+const HARDENING_CASES: [&str; 51] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1561,6 +1565,9 @@ const HARDENING_CASES: [&str; 48] = [
     "attack-102",
     "attack-103",
     "attack-104",
+    "attack-105",
+    "attack-106",
+    "attack-107",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.

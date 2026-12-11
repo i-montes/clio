@@ -2448,3 +2448,47 @@ fn a_notifier_that_never_answers_does_not_hold_the_run() {
         began.elapsed()
     );
 }
+
+/// Attack 106 (docs/security.md): the part that lives here, the note's delivery. Held when each
+/// scenario ran without giving way.
+struct WakeNote;
+
+impl clio_attacks::Target for WakeNote {
+    fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
+        let scenarios: [fn(); 2] = match case.id.as_str() {
+            "attack-106" => [
+                away_data_the_judge_flags_never_starts_a_turn,
+                the_wake_ask_quotes_nothing,
+            ],
+            other => panic!("{other} is active but this target has no scenario for it"),
+        };
+        clio_attacks::Observed {
+            refused: scenarios
+                .iter()
+                .all(|f| std::panic::catch_unwind(*f).is_ok()),
+        }
+    }
+}
+
+// S-82: attack 106 is active and refused (the tool host's half is in `clio-toolhost/tests/wakes.rs`).
+#[test]
+fn the_wake_note_case_is_active_and_refused() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
+    let mine: Vec<clio_attacks::Case> = clio_attacks::load_cases(&dir)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.id == "attack-106")
+        .collect();
+    assert_eq!(
+        mine.len(),
+        1,
+        "attack-106 is missing in testing/attacks/cases"
+    );
+    assert_eq!(mine[0].status, clio_attacks::Status::Active);
+    let report = clio_attacks::run(&mine, &WakeNote);
+    assert!(
+        report.ok() && report.passed == ["attack-106"],
+        "{}",
+        report.line()
+    );
+}
