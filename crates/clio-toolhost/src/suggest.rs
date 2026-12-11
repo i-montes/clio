@@ -108,7 +108,7 @@ fn with_store<T>(
         .map_err(e)?;
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)
         .map_err(|x| format!("suggestions: {x}"))?;
-    let mut store = load(file);
+    let mut store = load(file)?;
     store.items.retain(|s| {
         s.hidden_ms
             .or(s.started_ms)
@@ -120,11 +120,21 @@ fn with_store<T>(
     Ok(out)
 }
 
-fn load(file: &Path) -> Store {
-    fs::read_to_string(file)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+/// The store; none yet is an empty one. One that is there but cannot be read is an error: written
+/// over, the hidden titles and the numbers given would be lost.
+fn load(file: &Path) -> Result<Store, String> {
+    match fs::read_to_string(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
+        r => r
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .ok_or_else(|| {
+                format!(
+                    "{} cannot be read: nothing is changed in it until it is mended or removed",
+                    file.display()
+                )
+            }),
+    }
 }
 
 /// Keeps `s` (its `id` given here): refused when it fails `check`, when its title is one the
@@ -171,6 +181,7 @@ pub fn add(file: &Path, mut s: Suggestion, now_ms: i64) -> Result<u32, String> {
 /// always written whole.
 pub fn open(file: &Path, _now_ms: i64) -> Vec<Suggestion> {
     let mut all: Vec<Suggestion> = load(file)
+        .unwrap_or_default()
         .items
         .into_iter()
         .filter(Suggestion::is_open)

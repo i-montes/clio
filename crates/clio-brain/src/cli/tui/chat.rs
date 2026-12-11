@@ -1026,7 +1026,12 @@ fn send(app: &mut App) -> Vec<Cmd> {
     app.chat.set_input(String::new());
     let started = app.chat.suggestion.take();
     let mut cmds = send_text(app, text);
-    cmds.extend(started.map(Cmd::SuggestionStarted));
+    // Not ready, the text came back to the composer: nothing went out, the mark stays.
+    if app.chat.input.is_empty() {
+        cmds.extend(started.map(Cmd::SuggestionStarted));
+    } else {
+        app.chat.suggestion = started;
+    }
     cmds
 }
 

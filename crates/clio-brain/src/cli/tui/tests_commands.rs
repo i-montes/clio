@@ -1466,3 +1466,28 @@ fn hide_hides_and_start_of_a_missing_number_says_so() {
         ["no suggestions"]
     );
 }
+
+// S-85: a message that did not go out (the session is not ready) puts the prompt back and keeps
+// the suggestion open, its mark held: it is started only once it is sent.
+#[test]
+fn a_suggestion_that_did_not_go_out_is_not_started() {
+    let mut a = open();
+    a.chat.failed = Some("the session could not open".into());
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::SuggestionStart(Ok((
+            1,
+            "Tidy my downloads.".into(),
+        ))))],
+    );
+    let (mut a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
+    assert!(
+        !cmds.iter().any(|c| matches!(c, Cmd::SuggestionStarted(_))),
+        "{cmds:?}"
+    );
+    assert_eq!(a.chat.input, "Tidy my downloads.");
+    assert_eq!(a.chat.suggestion, Some(1));
+    a.chat.failed = None;
+    let (_, cmds) = feed(a, vec![key(KeyCode::Enter)]);
+    assert!(cmds.contains(&Cmd::SuggestionStarted(1)), "{cmds:?}");
+}

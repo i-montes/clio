@@ -522,3 +522,21 @@ fn suggestions_that_come_together_never_pass_six_or_share_a_number() {
     ids.dedup();
     assert_eq!(ids.len(), 6);
 }
+
+// S-85: a suggestions file that exists but cannot be read is never written over (the hidden titles
+// and the numbers would be lost): every write is refused, and a read finds nothing.
+#[test]
+fn a_broken_file_is_never_written_over() {
+    let e = env();
+    std::fs::create_dir_all(e.data()).unwrap();
+    std::fs::write(e.file(), "{ not json").unwrap();
+    let err = suggest::add(&e.file(), idea("Tidy", NOW), NOW).unwrap_err();
+    assert!(err.contains("cannot be read"), "{err}");
+    assert!(suggest::hide(&e.file(), 1, NOW).is_err());
+    assert!(suggest::started(&e.file(), 1, NOW).is_err());
+    let r = suggest_it(&chat(&e), "Tidy", "why", "Do it.");
+    assert!(!r.ok);
+    assert!(r.content.contains("cannot be read"), "{}", r.content);
+    assert_eq!(std::fs::read_to_string(e.file()).unwrap(), "{ not json");
+    assert!(e.open().is_empty());
+}
