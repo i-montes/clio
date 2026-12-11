@@ -46,6 +46,7 @@ pub mod skill_add;
 pub mod skills;
 pub mod ssh;
 pub mod subagent;
+pub mod wakes;
 pub mod walls;
 
 use std::collections::HashMap;
