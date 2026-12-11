@@ -227,18 +227,25 @@ fn save(root: &Path, w: &Wake) -> Result<(), String> {
     write_private(&json_of(root, &w.id), &text)
 }
 
+/// The name's shape and the note's length: what costs nothing to check, so a caller does it
+/// before anything dear.
+pub fn check_text(name: &str, note: &str) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err("a wake's name is 1 to 40 of a-z, 0-9 and «-»".into());
+    }
+    if note.trim().is_empty() {
+        return Err("a wake needs a note: what to do, and why".into());
+    }
+    if note.chars().count() > MAX_NOTE {
+        return Err(format!("the note is over {MAX_NOTE} characters"));
+    }
+    Ok(())
+}
+
 /// A new wake: the limits applied, an id given (`w<n>`, never one used before), kept.
 /// `w.id`, `w.created_ms` and `w.state` are set here.
 pub fn set(root: &Path, mut w: Wake, now_ms: i64) -> Result<Wake, String> {
-    if !valid_name(&w.name) {
-        return Err("a wake's name is 1 to 40 of a-z, 0-9 and «-»".into());
-    }
-    if w.note.trim().is_empty() {
-        return Err("a wake needs a note: what to do, and why".into());
-    }
-    if w.note.chars().count() > MAX_NOTE {
-        return Err(format!("the note is over {MAX_NOTE} characters"));
-    }
+    check_text(&w.name, &w.note)?;
     if w.run.is_empty() {
         return Err("a wake belongs to a conversation".into());
     }

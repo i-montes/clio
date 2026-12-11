@@ -169,31 +169,17 @@ impl ToolHost {
             Some(Ok(u)) => Some(u),
             None => None,
         };
-        // A conversation that read outside text may have been told what to write.
-        if self.is_tainted(&req.session) {
-            let source = format!("wake_set «{}»", one_line(&self.clean(name)));
-            match self.verdict_of(&self.clean(note), &source) {
-                TextVerdict::Clean => {}
-                TextVerdict::Injection => {
-                    self.flagged(
-                        &h.cfg.state,
-                        (&h.cfg.run, &req.session),
-                        ("wake_set", &one_line(&self.clean(name))),
-                        "wakes/flagged",
-                    );
-                    return no("wakes/flagged", FLAGGED);
-                }
-                TextVerdict::NoJudge | TextVerdict::NoAnswer => {
-                    return no("wakes/unanswered", NO_ANSWER);
-                }
-            }
+        if let Err(why) = wakes::check_text(name, note) {
+            return no("wakes/limit", &why);
         }
-        // A turn Clio started by herself: how long the chain is and how many it set. Taken
-        // here and given back if the store refuses, so two calls cannot both take the last place.
+        // A turn Clio started by herself (or a tool host made for one, `--away`, which counts as
+        // one even if `own_turn` never came): how long the chain is and how many it set. Taken
+        // before the judge is asked and given back when a later step refuses, so two calls cannot
+        // both take the last place.
         let own = {
             let mut s = lock(&self.sessions);
             let t = s.entry(req.session.clone()).or_default();
-            if t.own_turn {
+            if t.own_turn || self.away {
                 if u16::from(t.chain) + 1 > u16::from(MAX_CHAIN) {
                     drop(s);
                     return no(
@@ -218,6 +204,33 @@ impl ToolHost {
                 None
             }
         };
+        let give_back = || {
+            if own.is_some()
+                && let Some(t) = lock(&self.sessions).get_mut(&req.session)
+            {
+                t.set = t.set.saturating_sub(1);
+            }
+        };
+        // A conversation that read outside text may have been told what to write.
+        if self.is_tainted(&req.session) {
+            let source = format!("wake_set «{}»", one_line(&self.clean(name)));
+            match self.verdict_of(&self.clean(note), &source) {
+                TextVerdict::Clean => {}
+                TextVerdict::Injection => {
+                    self.flagged(
+                        &h.cfg.state,
+                        (&h.cfg.run, &req.session),
+                        ("wake_set", &one_line(&self.clean(name))),
+                        "wakes/flagged",
+                    );
+                    return no("wakes/flagged", FLAGGED);
+                }
+                TextVerdict::NoJudge | TextVerdict::NoAnswer => {
+                    give_back();
+                    return no("wakes/unanswered", NO_ANSWER);
+                }
+            }
+        }
         let w = Wake {
             id: String::new(),
             name: name.to_owned(),
@@ -233,11 +246,7 @@ impl ToolHost {
         let w = match wakes::set(&cfg.root, w, now) {
             Ok(w) => w,
             Err(why) => {
-                if own.is_some()
-                    && let Some(t) = lock(&self.sessions).get_mut(&req.session)
-                {
-                    t.set = t.set.saturating_sub(1);
-                }
+                give_back();
                 return no("wakes/limit", &why);
             }
         };
@@ -250,7 +259,7 @@ impl ToolHost {
             req,
             "wakes/set",
             format!(
-                "woke set: «{}», {}, id {}{until}",
+                "wake set: «{}», {}, id {}{until}",
                 w.name,
                 local(w.at_ms),
                 w.id

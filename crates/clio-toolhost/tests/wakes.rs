@@ -51,6 +51,28 @@ impl MemoryPort for Judge {
     }
 }
 
+/// A judge that counts how many texts it was asked about.
+struct Counted(Judge, Arc<std::sync::atomic::AtomicUsize>);
+
+impl MemoryPort for Counted {
+    fn propose(&self, d: &ProposalDraft, s: &str, j: &Judging) -> Result<Proposed, String> {
+        self.0.propose(d, s, j)
+    }
+    fn search(&self, q: &str, n: usize) -> Result<Found, String> {
+        self.0.search(q, n)
+    }
+    fn get(&self, id: i64) -> Result<MemoryItem, String> {
+        self.0.get(id)
+    }
+    fn judge_on(&self) -> bool {
+        self.0.judge_on()
+    }
+    fn judge_text(&self, text: &str, source: &str) -> TextVerdict {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.judge_text(text, source)
+    }
+}
+
 struct Env {
     _t: TempDir,
     r: PathBuf,
@@ -496,7 +518,7 @@ fn the_reply_names_the_wake_its_local_time_and_its_id() {
     assert!(r.ok, "{}", r.content);
     assert_eq!(
         r.content,
-        format!("woke set: «check-build», {}, id w1", at.replace('T', " "))
+        format!("wake set: «check-build», {}, id w1", at.replace('T', " "))
     );
     let w = &stored(&e)[0];
     assert_eq!(
@@ -647,4 +669,132 @@ fn the_note_is_never_written_to_the_action_log() {
         "{log}"
     );
     assert!(!log.contains("blue heron"), "{log}");
+}
+
+fn counted(
+    e: &Env,
+    judge: Judge,
+    tweak: impl FnOnce(&mut Config),
+) -> (ToolHost, Arc<std::sync::atomic::AtomicUsize>) {
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = Arc::new(Counted(judge, n.clone()));
+    (
+        host_of(e, "r1", Judge::Reads, |c| {
+            c.memory = Some(port);
+            tweak(c);
+        }),
+        n,
+    )
+}
+
+fn asked(n: &std::sync::atomic::AtomicUsize) -> usize {
+    n.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn set_tainted(h: &ToolHost, name: &str, note: &str) -> Response {
+    call(
+        h,
+        "s",
+        "wake_set",
+        json!({"name": name, "in": "90m", "note": note}),
+        true,
+    )
+}
+
+// S-82: a tool host for the turn of a conversation nobody is at (`--away`) is an own turn
+// whether or not the brain's `own_turn` reached it: the limits hold all the same.
+#[test]
+fn an_away_tool_host_holds_the_own_turn_limits_without_being_told() {
+    let e = env();
+    let h = host_of(&e, "r1", Judge::Reads, |c| c.away = true);
+    assert!(set(&h, "a", NOTE).ok);
+    assert!(set(&h, "b", NOTE).ok);
+    let r = set(&h, "c", NOTE);
+    assert!(!r.ok);
+    assert!(
+        r.content
+            .contains("a turn you started yourself sets at most 2 wakes"),
+        "{}",
+        r.content
+    );
+    assert_eq!(
+        stored(&e).iter().map(|w| w.chain).collect::<Vec<_>>(),
+        [1, 1],
+        "a wake of a wake"
+    );
+    // Told its chain, it holds that too.
+    let e = env();
+    let h = host_of(&e, "r1", Judge::Reads, |c| c.away = true);
+    own_turn(&h, true, Some(4));
+    let r = set(&h, "a", NOTE);
+    assert!(!r.ok && r.content.contains("reached 4"), "{}", r.content);
+}
+
+// S-82: what costs nothing is refused before the judge is asked: a turn at its limit, a note over
+// 2048 characters, a name that is no name.
+#[test]
+fn the_cheap_refusals_never_reach_the_judge() {
+    let e = env();
+    let (h, n) = counted(&e, Judge::Reads, |_| {});
+    own_turn(&h, true, Some(4));
+    assert!(set_tainted(&h, "a", NOTE).content.contains("reached 4"));
+    assert_eq!(
+        asked(&n),
+        0,
+        "a chain at its end is refused before the judge"
+    );
+    own_turn(&h, false, None);
+    own_turn(&h, true, Some(0));
+    assert!(set_tainted(&h, "a", NOTE).ok);
+    assert!(set_tainted(&h, "b", NOTE).ok);
+    let before = asked(&n);
+    assert!(
+        set_tainted(&h, "c", NOTE)
+            .content
+            .contains("at most 2 wakes")
+    );
+    assert!(set_tainted(&h, "Not A Name", NOTE).content.contains("name"));
+    own_turn(&h, false, None);
+    assert!(
+        set_tainted(&h, "d", &"x".repeat(2049))
+            .content
+            .contains("2048")
+    );
+    assert_eq!(asked(&n), before, "the judge was not asked");
+    assert_eq!(stored(&e).len(), 2);
+}
+
+// S-82: a wake the store refuses (eight wait already) gives back the place the own turn took.
+#[test]
+fn a_wake_the_store_refuses_after_the_place_was_taken_gives_it_back() {
+    let e = env();
+    let h = chat(&e);
+    for turn in 0..4 {
+        own_turn(&h, true, Some(0));
+        assert!(set(&h, &format!("a{turn}"), NOTE).ok);
+        assert!(set(&h, &format!("b{turn}"), NOTE).ok);
+        own_turn(&h, false, None);
+    }
+    own_turn(&h, true, Some(0));
+    for _ in 0..3 {
+        let r = set(&h, "nine", NOTE);
+        assert!(r.content.contains("8 wakes waiting"), "{}", r.content);
+    }
+}
+
+// S-82: the place an own turn takes before the judge reads is given back when the judge does not
+// answer, so a turn that could not be judged has not used its two.
+#[test]
+fn a_note_the_judge_does_not_read_gives_the_own_turns_place_back() {
+    let e = env();
+    let (h, _) = counted(&e, Judge::Silent, |_| {});
+    own_turn(&h, true, Some(0));
+    for _ in 0..3 {
+        let r = set_tainted(&h, "a", NOTE);
+        assert!(
+            r.content.contains("the judge did not answer for the note"),
+            "{}",
+            r.content
+        );
+    }
 }
