@@ -999,6 +999,15 @@ fn tail(s: &str) -> String {
     s[i..].to_owned()
 }
 
+/// What bypass does with an act it cannot answer (S-72): `Refuse` (the judge's flag: not done and
+/// not kept) or `Aside` (kept for the person, or for the judge's later reading); the words are
+/// what the model hears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    Refuse(&'static str),
+    Aside(&'static str),
+}
+
 impl ToolHost {
     /// Sets the action aside instead of running it, logs it, and gives the model the exact answer.
     pub(crate) fn aside(
@@ -1099,11 +1108,11 @@ impl ToolHost {
             granted: None,
         };
         draft.what = self.clean(shown(&draft));
-        // Under bypass nothing waits for the person: the judge answers in their place, or the
-        // act is refused (S-72).
-        let judged = match self.bypass_stands_in(state, req, &draft) {
-            Ok(j) => j,
-            Err(why) => {
+        // Under bypass the judge answers in the person's place; an act it flags is refused, and
+        // one it could not read is set aside, never answered (S-72).
+        let (judged, held) = match self.bypass_stands_in(state, req, &draft) {
+            Ok(j) => (j, None),
+            Err(Held::Refuse(why)) => {
                 return self.refuse_in_review(
                     Some((state, run)),
                     req,
@@ -1112,6 +1121,7 @@ impl ToolHost {
                     why,
                 );
             }
+            Err(Held::Aside(text)) => (false, Some(text)),
         };
         let (content, rule) = match set_aside_or_found(state, draft) {
             Ok((p, found)) => {
@@ -1128,8 +1138,16 @@ impl ToolHost {
                 ) {
                     eprintln!("clio-toolhost: the action log lost a line: {e}");
                 }
-                match self.granted(state, req, &p, judged, cancel) {
+                // Set aside for the person, or for the judge's later reading: nothing runs now.
+                let ran = match held {
+                    Some(_) => Err(None),
+                    None => self.granted(state, req, &p, judged, cancel),
+                };
+                match ran {
                     Ok(done) => return done,
+                    Err(None) if held.is_some() => {
+                        (held.unwrap_or_default().to_owned(), "host/aside")
+                    }
                     // `set_aside` gave back the same call, already waiting.
                     Err(None) if found && req.tool == "mcp_call" => {
                         (already_text(&p), "host/aside")
@@ -1182,36 +1200,32 @@ impl ToolHost {
     }
 
     /// Bypass is on here (`bypass_here`) and `session` is one the judge flagged or did not answer
-    /// for: what would wait is refused in these fixed words instead, never set aside (S-72).
-    pub(crate) fn bypass_refuses(&self, state: &Path, session: &str) -> Option<&'static str> {
+    /// for: what would wait is set aside in these fixed words, never answered (S-72).
+    pub(crate) fn bypass_refuses(&self, state: &Path, session: &str) -> Option<Held> {
         if !self.bypass_here(state) {
             return None;
         }
         // The judge may be reading what it missed at the door: its answer ends the mark.
         self.wait_reader(session);
         if self.is_suspect(session) {
-            Some(crate::grant::REFUSED_SUSPECT)
+            Some(Held::Aside(crate::grant::HELD_SUSPECT))
         } else if self.is_unjudged(session) {
-            Some(crate::grant::REFUSED_UNJUDGED)
+            Some(Held::Aside(crate::grant::HELD_UNJUDGED))
         } else {
             None
         }
     }
 
-    /// Bypass is on here (`bypass_here`) and `draft` would wait (S-72): `Err` with the fixed words of its refusal when the
-    /// conversation is `suspect` or `unjudged`, or when it is an act the judge answers for in the
-    /// person's place (`grant::bypass_judges`) and the judge did not read it clean (a flag takes
-    /// the flag path: the conversation becomes `suspect` and bypass turns off everywhere).
+    /// Bypass is on here (`bypass_here`) and `draft` would wait (S-72): `Err(Held::Aside)` with the
+    /// fixed words the model hears when the conversation is `suspect` or `unjudged`, or when it is
+    /// an act the judge answers for in the person's place (`grant::bypass_judges`) and the judge
+    /// did not answer; `Err(Held::Refuse)` when the judge flagged it (the flag path: the
+    /// conversation becomes `suspect` and bypass turns off everywhere).
     /// `Ok(true)`: the judge read it clean, and bypass answers it as the person's own yes;
     /// `Ok(false)`: bypass does not act here, or answers it with no judge asked.
-    fn bypass_stands_in(
-        &self,
-        state: &Path,
-        req: &Request,
-        draft: &Pending,
-    ) -> Result<bool, &'static str> {
-        if let Some(why) = self.bypass_refuses(state, &draft.session) {
-            return Err(why);
+    fn bypass_stands_in(&self, state: &Path, req: &Request, draft: &Pending) -> Result<bool, Held> {
+        if let Some(held) = self.bypass_refuses(state, &draft.session) {
+            return Err(held);
         }
         if !self.bypass_here(state) || !crate::grant::bypass_judges(draft) {
             return Ok(false);
@@ -1238,10 +1252,10 @@ impl ToolHost {
                 ) {
                     eprintln!("clio-toolhost: the action log lost a line: {e}");
                 }
-                Err(crate::grant::REFUSED_FLAGGED)
+                Err(Held::Refuse(crate::grant::REFUSED_FLAGGED))
             }
             crate::TextVerdict::NoJudge | crate::TextVerdict::NoAnswer => {
-                Err(crate::grant::REFUSED_SILENT)
+                Err(Held::Aside(crate::grant::HELD_SILENT))
             }
         }
     }

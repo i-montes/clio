@@ -1316,7 +1316,7 @@ fn chat_env(judge: Option<Judge>) -> Env {
 // S-72 S-68: under bypass the verdict a skill's item holds answers in the person's place. Every
 // file clean: it waits only for the chat's check, which adds it under bypass (the model is told
 // so, and not to ask the person); one flagged: nothing is set aside, the conversation becomes
-// `suspect` and bypass turns off for every conversation; not judged: refused, nothing waits.
+// `suspect` and bypass turns off for every conversation; not judged: set aside for the person.
 #[test]
 fn under_bypass_the_judges_reading_adds_a_skill_or_refuses_it() {
     let e = chat_env(None);
@@ -1360,7 +1360,8 @@ fn under_bypass_the_judges_reading_adds_a_skill_or_refuses_it() {
     assert_eq!(clio_toolhost::pending::list(&st).len(), 1, "none set aside");
     assert!(tainted(&e, "s2"));
     assert!(clio_toolhost::grant::Kind::Bypass.current(&st).is_none());
-    // Not judged (the judge silent): refused, nothing waits, bypass stays on.
+    // Not judged (the judge silent): set aside for the person, never lost, and bypass stays on
+    // and answers nothing of it.
     let e = chat_env(Some(Judge {
         flag: FLAG,
         silent: true,
@@ -1375,10 +1376,22 @@ fn under_bypass_the_judges_reading_adds_a_skill_or_refuses_it() {
         json!({"source": repo, "reason": "the person asked"}),
     );
     assert!(
-        !r.ok && r.content.contains(clio_toolhost::grant::REFUSED_SILENT),
+        r.ok && r.content.contains("set aside for the person"),
         "{r:?}"
     );
-    assert!(clio_toolhost::pending::list(&st).is_empty());
+    let items = clio_toolhost::pending::list(&st);
+    assert!(
+        !items.is_empty()
+            && items
+                .iter()
+                .all(|p| p.state == clio_toolhost::pending::State::Waiting)
+    );
+    for p in &items {
+        assert_eq!(
+            clio_toolhost::grant::bypass_keeps(p, Default::default()),
+            Some(clio_toolhost::grant::UNCLEAN_KEPT)
+        );
+    }
     assert!(clio_toolhost::grant::Kind::Bypass.current(&st).is_some());
 }
 

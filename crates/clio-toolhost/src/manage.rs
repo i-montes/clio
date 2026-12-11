@@ -628,9 +628,11 @@ impl ToolHost {
         args: Value,
         reason: Option<&str>,
     ) -> Response {
-        // Under bypass nothing waits for the person (S-72): a flagged or unjudged conversation's
-        // request is refused.
-        if let Some(why) = self.bypass_refuses(&h.cfg.state, &req.session) {
+        // Under bypass a flagged or unjudged conversation's request waits for the person (S-72);
+        // only a refusal ends it here.
+        if let Some(crate::pending::Held::Refuse(why)) =
+            self.bypass_refuses(&h.cfg.state, &req.session)
+        {
             return self.manage_answer(
                 req,
                 false,

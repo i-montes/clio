@@ -2025,9 +2025,12 @@ impl crate::ToolHost {
                 crate::SUSPECT_REASON
             ));
         }
-        // Under bypass nothing waits for the person (S-72): the judge answers in their place.
+        // Under bypass the judge answers in the person's place (S-72); an unjudged conversation's
+        // skills wait for them.
         let bypass = self.bypass_here(&h.cfg.state);
-        if let Some(why) = self.bypass_refuses(&h.cfg.state, &req.session) {
+        if let Some(crate::pending::Held::Refuse(why)) =
+            self.bypass_refuses(&h.cfg.state, &req.session)
+        {
             return fail(why);
         }
         if let Some(k) = args
@@ -2099,14 +2102,12 @@ impl crate::ToolHost {
             Err(why) => return fail(&why),
         };
         // Under bypass the verdict each item holds answers in the person's place: one flagged
-        // takes the flag path, one not judged is refused; none of them is set aside.
+        // takes the flag path and none is set aside; one not judged waits for the person
+        // (`UNCLEAN_KEPT`).
         if bypass && items.iter().any(|a| a["judge"] == "flagged") {
             self.mark(&req.session, "suspect");
             self.close_window_flagged();
             return fail(crate::grant::REFUSED_FLAGGED);
-        }
-        if bypass && items.iter().any(|a| a["judge"] != "clean") {
-            return fail(crate::grant::REFUSED_SILENT);
         }
         let origin = items
             .first()
