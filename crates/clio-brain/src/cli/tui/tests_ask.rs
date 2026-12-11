@@ -1580,3 +1580,38 @@ fn bypass_on_is_its_box_under_the_approval_timing() {
     );
     assert!(screen_text(&a, 120, 20).contains("bypass on"));
 }
+
+// S-84: the box of `mcp_manage allow` asks to let Clio use one tool without asking each time;
+// when the tool has a rule on its arguments it says what still asks. Its yes says what it does.
+#[test]
+fn the_allow_box_says_what_still_asks() {
+    let item = |still: bool| clio_toolhost::pending::Pending {
+        id: "a1b2c3d4".into(),
+        class: clio_toolhost::ask::Class::Mcp,
+        tool: "mcp_manage".into(),
+        args: serde_json::json!({"name": "google-calendar", "action": "allow",
+            "tool": "create_event", "why": "the person adds events every day", "version": 1,
+            "still_asks": still}),
+        hash: String::new(),
+        what: "google-calendar".into(),
+        run: "r1".into(),
+        session: "sid".into(),
+        created_ms: 0,
+        seq: 0,
+        expires_ms: 1,
+        state: clio_toolhost::pending::State::Waiting,
+        reason: Some(clio_toolhost::manage::ALLOW_TOOL.into()),
+        granted: None,
+    };
+    let still = "With guests or a notice to them it still asks.";
+    let b = super::ask::BlockAsk::new(&item(true), false).unwrap();
+    let text: Vec<String> = b.parts().into_iter().map(|(_, t)| t).collect();
+    assert_eq!(
+        text[0],
+        "Let Clio use «google-calendar · create_event» without asking each time?"
+    );
+    assert!(text.iter().any(|t| t == still), "{text:?}");
+    assert_eq!(b.yes(), " yes, without asking");
+    let b = super::ask::BlockAsk::new(&item(false), false).unwrap();
+    assert!(!b.parts().iter().any(|(_, t)| t == still));
+}

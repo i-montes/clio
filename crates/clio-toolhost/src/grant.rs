@@ -280,7 +280,7 @@ pub const UNLISTED_KEPT: &str = "Clio's catalog does not list this tool of a ser
 
 /// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
 /// line names each one.
-pub const KEPT_REASONS: [&str; 17] = [
+pub const KEPT_REASONS: [&str; 18] = [
     UNJUDGED_KEPT,
     SUSPECT_KEPT,
     ROUND_KEPT,
@@ -298,6 +298,7 @@ pub const KEPT_REASONS: [&str; 17] = [
     PERSON_TOOL,
     crate::mcp::ASK_ARGS,
     UNLISTED_KEPT,
+    crate::manage::ALLOW_TOOL,
 ];
 
 /// Why bypass leaves `p` (of conversation `c`) to the person, in plain words; `None`: it answers
@@ -320,10 +321,16 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
         return Some(ROUND_KEPT);
     }
     // S-84: an MCP call that sends in the person's name, reaches other people, or may be a
-    // renamed sender: its own reason says so, and it is theirs whatever the conversation.
-    if let Some(why) = [PERSON_TOOL, crate::mcp::ASK_ARGS, UNLISTED_KEPT]
-        .into_iter()
-        .find(|k| reason == Some(*k))
+    // renamed sender, and freeing a tool: its own reason says so, and it is theirs whatever the
+    // conversation.
+    if let Some(why) = [
+        PERSON_TOOL,
+        crate::mcp::ASK_ARGS,
+        UNLISTED_KEPT,
+        crate::manage::ALLOW_TOOL,
+    ]
+    .into_iter()
+    .find(|k| reason == Some(*k))
     {
         return Some(why);
     }
@@ -867,6 +874,7 @@ mod tests {
                 Some(PERSON_TOOL),
                 Some(crate::mcp::ASK_ARGS),
                 Some(UNLISTED_KEPT),
+                Some(crate::manage::ALLOW_TOOL),
                 Some("another reason"),
             ] {
                 for (tool, run, judge) in [
@@ -1014,7 +1022,12 @@ mod tests {
         p.reason = Some(crate::SUSPECT_REASON.into());
         assert!(!covers(&p));
         // S-84: what sends in the person's name, reaches other people or may be a renamed sender.
-        for why in [PERSON_TOOL, crate::mcp::ASK_ARGS, UNLISTED_KEPT] {
+        for why in [
+            PERSON_TOOL,
+            crate::mcp::ASK_ARGS,
+            UNLISTED_KEPT,
+            crate::manage::ALLOW_TOOL,
+        ] {
             p.reason = Some(why.into());
             assert!(!covers(&p), "{why}");
             assert_eq!(bypass_keeps(&p, Conversation::default()), Some(why));

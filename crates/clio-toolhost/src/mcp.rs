@@ -1098,6 +1098,14 @@ pub fn kept_now(root: &Path, p: &crate::pending::Pending) -> Option<&'static str
     persons(&t, unlisted, &p.args["arguments"])
 }
 
+/// Tool `tool` of installed server `server` as stored (its mode and flag), with the rules Clio's
+/// catalog gives it now (`ruled_now`); `None`: no such server or tool.
+pub fn tool_now(root: &Path, server: &str, tool: &str) -> Option<Tool> {
+    let st = load_state(root, server)?;
+    let t = st.tools.iter().find(|t| t.name == tool)?;
+    Some(ruled_now(root, server, t).0)
+}
+
 /// Tool `t` of installed server `server` with the rules Clio's catalog gives it now
 /// (`catalog::of`, a profile's too): a list stored before a rule existed is tightened at the call,
 /// not only at the server's next start. `true` too when the entry has rules and names the tool

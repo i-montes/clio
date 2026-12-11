@@ -76,6 +76,11 @@ struct Env {
 }
 
 fn env() -> Env {
+    env_with(false)
+}
+
+/// `env`; `unattended`: a round's tool host.
+fn env_with(unattended: bool) -> Env {
     let t = tempfile::tempdir().unwrap();
     let r = t.path().canonicalize().unwrap();
     let (home, data) = (r.join("home"), r.join("clio/data"));
@@ -93,6 +98,7 @@ fn env() -> Env {
     c.mcp = Some(port.clone() as Arc<dyn mcp::McpPort>);
     c.skills = Some(data.join("skills"));
     c.said_token = Some(TOKEN.into());
+    c.unattended = unattended;
     c.secrets = Some(pending::SecretCfg {
         state: data.join("host"),
         run: "r1".into(),
@@ -647,4 +653,129 @@ fn drafts_and_labels_stay_with_bypass_and_trash_does_not() {
     let r = call(&e, "s", "gmail", "trash_thread", json!({"threadId": "t1"}));
     let p = kept(&e, &r, grant::UNLISTED_KEPT);
     assert!(grant::answering(&e.state, &p).is_none());
+}
+
+fn allow(e: &Env, server: &str, tool: &str) -> Response {
+    e.host.handle(Request {
+        id: "i1".into(),
+        tool: "mcp_manage".into(),
+        args: json!({"name": server, "action": "allow", "tool": tool,
+            "reason": "the person adds events every day"}),
+        session: "s".into(),
+        call_id: format!(
+            "c{}",
+            CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ),
+        tainted: false,
+    })
+}
+
+// S-84: the model may ask the person, once, to free a tool (`mcp_manage allow`): it waits as
+// `mcp` with its own reason, so neither bypass nor a window answers it, and only the person's own
+// yes carries it out (`approve_manage` refuses bypass's and a window's). A tool with a rule on
+// its arguments can be freed: the box says what still asks.
+#[test]
+fn the_model_can_ask_to_free_a_tool_and_only_the_person_answers() {
+    let e = env();
+    install(
+        &e,
+        "google-calendar",
+        "google-calendar",
+        listed("google-calendar", &["list_events"]),
+    );
+    let b = grant::bypass_on(&e.state).unwrap();
+    let r = allow(&e, "google-calendar", "create_event");
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    let [p] = &waiting(&e)[..] else {
+        panic!("{:?}", waiting(&e))
+    };
+    assert_eq!(
+        (p.class, p.reason.as_deref()),
+        (Class::Mcp, Some(clio_toolhost::manage::ALLOW_TOOL))
+    );
+    assert_eq!(
+        (&p.args["tool"], &p.args["still_asks"]),
+        (&json!("create_event"), &json!(true))
+    );
+    assert!(grant::answering(&e.state, p).is_none(), "bypass");
+    assert_eq!(
+        grant::bypass_keeps(p, grant::Conversation::default()),
+        Some(clio_toolhost::manage::ALLOW_TOOL)
+    );
+    let refused = pending::approve_manage(&e.state, &p.id, (0, Some(&b.id)), |_| {
+        panic!("carried out under bypass")
+    });
+    assert!(refused.is_err(), "{refused:?}");
+    grant::Kind::Bypass.close(&e.state, "test").unwrap();
+    let w = grant::open(&e.state, 4, &["x1".into()]).unwrap().unwrap();
+    assert!(grant::answering(&e.state, p).is_none(), "a window");
+    let refused =
+        pending::approve_manage(&e.state, &p.id, (0, Some(&w.id)), |_| panic!("a window"));
+    assert!(refused.is_err(), "{refused:?}");
+    let done = pending::approve_manage(&e.state, &p.id, (0, None), |_| Ok("freed".into()));
+    assert!(done.is_ok(), "the person's own yes: {done:?}");
+    // A tool that does not exist, or runs without asking already, asks nothing.
+    for (tool, says) in [
+        ("create_events", "has no tool «create_events»"),
+        ("list_events", "already runs without asking"),
+    ] {
+        let r = allow(&e, "google-calendar", tool);
+        assert!(!r.ok && r.content.contains(says), "{r:?}");
+    }
+    let r = allow(&e, "google-calendar", "delete_event");
+    assert!(
+        r.content.contains(clio_toolhost::manage::ALLOW_PERSON),
+        "{r:?}"
+    );
+    assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
+}
+
+// S-84: a tool that sends in the person's name is theirs at every use: `allow` is refused before
+// anything is set aside, even for a list stored before the rule existed.
+#[test]
+fn a_person_tool_cannot_be_freed() {
+    let e = env();
+    install(&e, "gmail", "gmail", listed("gmail", &[]));
+    for tool in ["send_message", "create_filter"] {
+        let r = allow(&e, "gmail", tool);
+        assert!(
+            !r.ok && r.content.contains(clio_toolhost::manage::ALLOW_PERSON),
+            "{r:?}"
+        );
+    }
+    assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
+}
+
+// S-84: a tool that changed since the person confirmed the server's tools is not freed: they
+// confirm the list first.
+#[test]
+fn a_flagged_tool_cannot_be_freed() {
+    let e = env();
+    let mut tools = listed("google-calendar", &[]);
+    for t in tools.iter_mut().filter(|t| t.name == "create_event") {
+        t.flagged = true;
+    }
+    install(&e, "google-calendar", "google-calendar", tools);
+    let r = allow(&e, "google-calendar", "create_event");
+    assert!(
+        !r.ok && r.content.contains(clio_toolhost::manage::ALLOW_FLAGGED),
+        "{r:?}"
+    );
+    assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
+}
+
+// S-71: a round only reads: it never asks to free a tool (a guard: a round refuses every manage
+// act but `status` and `logs`).
+#[test]
+fn a_round_cannot_ask_to_free_a_tool() {
+    let e = env_with(true);
+    install(
+        &e,
+        "google-calendar",
+        "google-calendar",
+        listed("google-calendar", &[]),
+    );
+    let r = allow(&e, "google-calendar", "create_event");
+    assert_eq!(r.decision.rule, "round/read-only", "{r:?}");
+    assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
 }

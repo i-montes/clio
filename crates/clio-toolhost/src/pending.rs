@@ -621,6 +621,11 @@ fn approve_made(
             "{id} is an agent service: a window never answers it, and bypass only one that reaches none of the person's files (no reads, writes only a new folder that holds only what its trial wrote, web tools that only read on servers with no files) and whose draft was written in a turn the person's own message started"
         ));
     }
+    // Freeing a tool (`mcp_manage allow`, S-84) is the person's own yes: never bypass's or a
+    // window's, whatever let it here.
+    if granted.is_some() && crate::manage::is_manage(&p) && p.args["action"] == "allow" {
+        return Err(format!("{id} frees a tool: {}", crate::manage::ALLOW_TOOL));
+    }
     if hash_of(&p.tool, &p.args) != p.hash {
         return Err(format!(
             "{id} changed after it was set aside: nothing was registered"

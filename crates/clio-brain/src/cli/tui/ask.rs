@@ -779,7 +779,15 @@ impl BlockAsk {
                     None => rows.push((Part::Warn, "its manifest does not read".into())),
                 }
             }
+            // S-84: a tool freed with a rule on its arguments still asks for those calls.
+            if p.args["still_asks"] == true {
+                rows.push((
+                    Part::Text,
+                    "With guests or a notice to them it still asks.".into(),
+                ));
+            }
             let yes = match p.args["action"].as_str().unwrap_or("") {
+                "allow" => " yes, without asking",
                 "remove" => " yes, remove it",
                 "undo" => " yes, go back",
                 "on" => " yes, turn it on",

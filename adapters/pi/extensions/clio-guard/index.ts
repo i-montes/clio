@@ -97,7 +97,7 @@ export const HOST_USE_WHEN: Record<(typeof HOST_TOOL_NAMES)[number], string> = {
 	mcp_call: "call a tool of an MCP server that is on",
 	service_manage: "see, run, turn off or on, take back or remove one of Clio's services",
 	skill_manage: "see, turn off or on, take back or remove one of Clio's skills",
-	mcp_manage: "see, turn off or on or remove one of Clio's MCP servers, or have Clio open its sign-in",
+	mcp_manage: "see, turn off or on or remove one of Clio's MCP servers, have Clio open its sign-in, or ask the person to let one tool run without asking",
 	skill_add: "add skills the person wants from a GitHub repository, for the person to approve",
 	wake_set: "set a one-time wake for yourself in this conversation, at a time, with a note for your future self",
 	wake_list: "see this conversation's wakes",
@@ -1254,7 +1254,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 
 		// What Clio created, after it was approved (S-68, S-69, S-70): the host answers `status` and
 		// `logs` and records the rest; the person's Clio does it, with the person's own commands.
-		const manage = (tool: string, what: string, actions: string[], description: string, guideline = "") =>
+		const manage = (tool: string, what: string, actions: string[], description: string, guideline = "", more: Record<string, unknown> = {}) =>
 			register({
 				name: tool,
 				label: tool,
@@ -1266,6 +1266,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 					properties: {
 						name: { type: "string", maxLength: 64, description: `The name, as listed; empty only with \`status\` (all of them).` },
 						action: { type: "string", enum: actions },
+						...more,
 					},
 					required: ["name", "action"],
 					additionalProperties: false,
@@ -1292,9 +1293,10 @@ export default function clioGuard(pi: ExtensionAPI) {
 		manage(
 			"mcp_manage",
 			"MCP servers",
-			["status", "logs", "off", "on", "remove", "sign-in"],
-			`One of Clio's MCP servers: \`status\` (state, package, tools and modes), \`logs\` (its starts and calls), \`off\`, \`on\`, \`remove\`, \`sign-in\` (a remote server that waits for its sign-in or key: Clio opens it on the person's screen when the turn ends, they approve it in their browser or type the key in her box, and you are told when it is done; you never see its address, a code, a token or the key, and never tell the person to run a command for it; it needs permission as \`on\` does). \`status\`, \`logs\` and \`off\` need no permission: \`off\` happens when the turn ends. A tool's mode and confirming its tools stay the person's. ${PERMISSION}`,
+			["status", "logs", "off", "on", "remove", "sign-in", "allow"],
+			`One of Clio's MCP servers: \`status\` (state, package, tools and modes), \`logs\` (its starts and calls), \`off\`, \`on\`, \`remove\`, \`sign-in\` (a remote server that waits for its sign-in or key: Clio opens it on the person's screen when the turn ends, they approve it in their browser or type the key in her box, and you are told when it is done; you never see its address, a code, a token or the key, and never tell the person to run a command for it; it needs permission as \`on\` does), \`allow\` (with \`tool\`: asks the person, once, to let that \`ask\` tool run without asking each time; only their own yes in Clio's box frees it, never a permission window or bypass; never a tool that sends in their name, nor one that changed since they confirmed the server's tools). \`status\`, \`logs\` and \`off\` need no permission: \`off\` happens when the turn ends. Confirming a server's tools stays the person's. ${PERMISSION}`,
 			" `sign-in` is how a remote server that waits for its sign-in or key gets it: Clio opens it on the person's screen and they approve it there; never ask them for an address, a code, a token or a key, and never tell them to run a command for it.",
+			{ tool: { type: "string", maxLength: 128, description: "With `allow`: the tool's name, as `mcp_tools` lists it." } },
 		);
 	}
 

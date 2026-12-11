@@ -94,8 +94,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@25";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@25.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@26";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@26.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -904,7 +904,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 31\n"));
-        assert!(HOST_PROMPT.starts_with("version: 25\n"));
+        assert!(HOST_PROMPT.starts_with("version: 26\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1715,6 +1715,32 @@ mod tests {
         );
     }
 
+    // `clio-host@26` is `@25` plus one line after its line on what sends in the person's name
+    // (S-84): the model may ask the person, once, to free an `ask` tool (`mcp_manage`, action
+    // `allow`); only their own yes frees it, never a window or bypass, and never a tool that sends
+    // in their name or one that changed. Nothing else changed.
+    #[test]
+    fn the_host_prompt_26_only_adds_its_line_on_freeing_a_tool() {
+        let (was, new) = (file("clio-host@25.md"), file("clio-host@26.md"));
+        let (w, n): (Vec<&str>, Vec<&str>) = (was.lines().collect(), new.lines().collect());
+        assert_eq!((n[0], w[0]), ("version: 26", "version: 25"));
+        assert_eq!(n.len(), w.len() + 1);
+        let at = n
+            .iter()
+            .position(|l| l.starts_with("- When a task keeps needing an `ask` tool"))
+            .expect("the new line");
+        assert!(
+            n[at - 1].starts_with("- A tool that sends in the person's name"),
+            "right after the line on what sends in their name"
+        );
+        assert_eq!(&n[1..at], &w[1..at], "what came before is the same");
+        assert_eq!(&n[at + 1..], &w[at..], "what came after is the same");
+        assert_eq!(
+            n[at],
+            "- When a task keeps needing an `ask` tool of an MCP server, you may ask the person, once, to let Clio use it without asking each time: `mcp_manage` with action `allow`, the server's `name`, the `tool` and the reason. Only their own yes in Clio's box frees it (no permission window or bypass does): go on with the rest meanwhile. Never ask it for a tool that sends in their name, nor for one that changed since they confirmed the server's tools."
+        );
+    }
+
     // `clio-agent@31` (a folder's copy) takes `@20`'s opening and its brevity, finishing, asking
     // and closed-way lines, keeps its own lines on tests, and its tool lines say what the guard
     // says; nothing else changed.
@@ -1841,7 +1867,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@25", "clio-agent@31")
+            ("clio-host@26", "clio-agent@31")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

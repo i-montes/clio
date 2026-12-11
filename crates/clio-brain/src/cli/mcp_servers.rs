@@ -1190,7 +1190,7 @@ pub(crate) fn set_on_by(d: &Dirs, name: &str, on: bool, why: &str) -> Res<String
 }
 
 /// `allow` (free) or `ask` for one tool.
-fn set_mode(d: &Dirs, name: &str, tool: &str, mode: Mode) -> Res<String> {
+pub(crate) fn set_mode(d: &Dirs, name: &str, tool: &str, mode: Mode) -> Res<String> {
     let root = root(d);
     let _l = m::lock_root(&root)?;
     let mut st = m::load_state(&root, name)
