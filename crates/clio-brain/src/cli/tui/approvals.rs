@@ -55,6 +55,9 @@ pub struct Approvals {
     pub keeps: std::collections::HashMap<String, String>,
     /// What a check offered while bypass held the box (`holds_box`): offered when it ends.
     pub held: Vec<(String, String, Option<BlockAsk>)>,
+    /// Id and reason of what bypass leaves to the person (`Bg::BypassKeeps`), until the one note
+    /// that lists them (`decisions_note`) is written as the box for them opens.
+    pub kept: Vec<(String, String)>,
     /// A permission window ended and its record waits in the session: one turn sums it up.
     pub summary: bool,
 }
@@ -163,6 +166,7 @@ pub fn checked(app: &mut App, session: &str, waiting: usize, n: u64) {
         if waiting == 0 {
             // The runtime offers nothing then: what bypass kept no longer waits.
             app.chat.approvals.held.clear();
+            app.chat.approvals.kept.clear();
         }
     }
 }
@@ -224,7 +228,41 @@ pub fn release_box(app: &mut App) {
     open_box(app, new);
 }
 
+/// Most decisions the note lists; the rest are counted.
+const NOTE_MAX: usize = 20;
+
+/// The one note of what bypass leaves to the person (`kept`: id, what, reason), written where the
+/// box for them opens, that is, when Clio stops going on by herself.
+pub fn decisions_note(kept: &[(String, String, String)]) -> String {
+    let mut out = format!("Decisions left to you ({}):", kept.len());
+    for (id, what, why) in kept.iter().take(NOTE_MAX) {
+        let what: Vec<char> = super::app::clean(what).chars().collect();
+        let what = match what.get(80) {
+            Some(_) => format!("{}…", what[..79].iter().collect::<String>()),
+            None => what.into_iter().collect(),
+        };
+        let (id, why) = (super::app::clean(id), super::app::clean(why));
+        out += &format!("\n· {id} · {what} · {why}");
+    }
+    if kept.len() > NOTE_MAX {
+        out += &format!("\n… and {} more: /pending", kept.len() - NOTE_MAX);
+    }
+    out
+}
+
 fn open_box(app: &mut App, new: Vec<(String, String, Option<BlockAsk>)>) {
+    let kept = &mut app.chat.approvals.kept;
+    let left: Vec<_> = new
+        .iter()
+        .filter_map(|(id, what, _)| {
+            let (_, why) = kept.iter().find(|(k, _)| k == id)?;
+            Some((id.clone(), what.clone(), why.clone()))
+        })
+        .collect();
+    if !left.is_empty() {
+        kept.retain(|(k, _)| !left.iter().any(|(id, ..)| id == k));
+        app.chat.items.push(Item::Note(decisions_note(&left)));
+    }
     if let Some(c) = one_box(app, new) {
         app.asks.push_back(c);
     }
@@ -421,6 +459,7 @@ mod tests {
 
     use super::super::app::{Action, App, Bg, Cmd, Input, Screen};
     use super::super::ask::Prompt;
+    use super::super::chat::Item;
     use super::super::commands::{Modal, Pick};
     use super::super::tests::ch;
     use super::super::tests::{feed, key};
@@ -428,6 +467,7 @@ mod tests {
     use super::super::tests_continuous::settled;
     use super::super::tests_gallery::{mcp_ask, screen_text, skill_ask, skill_md};
     use super::super::tests_review::idle;
+    use super::decisions_note;
 
     fn found(waiting: usize) -> Input {
         Input::Bg(Bg::Approvals {
@@ -1334,6 +1374,67 @@ mod tests {
         let text = screen_text(&a, 120, 20);
         assert!(text.contains("permission: 1 h 6 min left"), "{text}");
         assert!(!text.contains("bypass on"), "{text}");
+    }
+
+    fn kept_rows(n: usize) -> Vec<(String, String, String)> {
+        (0..n)
+            .map(|i| {
+                (
+                    format!("p{i}"),
+                    format!("«send» mail {i}"),
+                    "a secret".into(),
+                )
+            })
+            .collect()
+    }
+
+    // S-72: the note shows 20 and says how many more, where to see them.
+    #[test]
+    fn the_decisions_note_caps_at_twenty_and_says_how_many_more() {
+        let note = decisions_note(&kept_rows(25));
+        let rows: Vec<&str> = note.lines().collect();
+        assert_eq!(rows[0], "Decisions left to you (25):");
+        assert_eq!(rows.len(), 1 + 20 + 1, "{note}");
+        assert_eq!(rows[1], "· p0 · «send» mail 0 · a secret");
+        assert_eq!(rows[20], "· p19 · «send» mail 19 · a secret");
+        assert_eq!(rows[21], "… and 5 more: /pending");
+        let note = decisions_note(&kept_rows(20));
+        assert_eq!(note.lines().count(), 21, "{note}");
+        assert!(!note.contains("more"), "{note}");
+        // What is long is cut to 80 characters.
+        let long = vec![("p".into(), "x".repeat(200), "r".into())];
+        let row = decisions_note(&long).lines().nth(1).unwrap().to_owned();
+        assert_eq!(row, format!("· p · {}… · r", "x".repeat(79)));
+    }
+
+    // S-72: no note when no item of the box was left by bypass.
+    #[test]
+    fn a_turn_with_nothing_left_writes_no_note() {
+        let mut a = idle();
+        a.chat.approvals.bypass = true;
+        let (a, _) = feed(a, vec![deletes(&["a1", "b2"])]);
+        assert!(a.confirm.is_some());
+        assert!(
+            !a.chat
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Note(n) if n.contains("Decisions"))),
+            "{:?}",
+            a.chat.items
+        );
+    }
+
+    // S-72: the note is as clean as the screen: no escape sequence of a plan, a path or a reason.
+    #[test]
+    fn the_note_is_sanitized() {
+        let rows = vec![(
+            "p\x1b[31m0".to_owned(),
+            "«send» \x1b]0;owned\x07mail\nforged · row".to_owned(),
+            "bad\x1b[2Jreason".to_owned(),
+        )];
+        let note = decisions_note(&rows);
+        assert!(!note.contains('\x1b') && !note.contains('\x07'), "{note:?}");
+        assert_eq!(note.lines().count(), 2, "one row per item: {note:?}");
     }
 
     // S-72: under bypass the box says, for each item, why bypass leaves it to the person, as the

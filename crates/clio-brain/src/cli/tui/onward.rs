@@ -1182,6 +1182,79 @@ mod tests {
         assert!(a.confirm.is_some(), "their message releases the box");
     }
 
+    /// `turn_ends_waiting`, bypass leaving `p0` and `p1` to the person (`Bg::BypassKeeps`).
+    fn turn_ends_keeping(a: App) -> App {
+        let (a, _) = feed(a, vec![settle("working", None), tick()]);
+        let keeps = vec![
+            ("p0".to_owned(), "it touches Clio's own setup".to_owned()),
+            ("p1".to_owned(), "it is a secret".to_owned()),
+        ];
+        let offered = (0..2)
+            .map(|i| (format!("p{i}"), "«delete» rm -r /srv/old".to_owned(), None))
+            .collect();
+        let a = feed(
+            a,
+            vec![
+                Input::Bg(Bg::BypassKeeps(keeps)),
+                Input::Bg(Bg::ChatAsks(offered)),
+            ],
+        )
+        .0;
+        let (mut a, cmds) = feed(a, vec![found(2)]);
+        for w in onward(&cmds) {
+            a = feed(a, vec![said(w, true)]).0;
+        }
+        a
+    }
+
+    fn decisions(a: &App) -> Vec<String> {
+        notes(a)
+            .into_iter()
+            .filter(|n| n.starts_with("Decisions left to you"))
+            .collect()
+    }
+
+    // S-72: what bypass leaves to the person is listed in ONE note when Clio stops going on by
+    // herself (the list closes, the cap, the person writes), then the box is offered: nothing is
+    // written or opened while she goes on.
+    #[test]
+    fn the_decisions_list_waits_until_clio_stops_going_on() {
+        let mut a = bypassing();
+        for _ in 0..3 {
+            a = turn_ends_keeping(a);
+            assert!(decisions(&a).is_empty(), "{:?}", notes(&a));
+            assert!(a.confirm.is_none() && a.asks.is_empty());
+            assert_eq!(a.chat.approvals.kept.len(), 2, "kept once, not per turn");
+        }
+        // The list closes.
+        a.chat.todo = vec![(Status::Done, "a".into())];
+        let a = turn_ends_keeping(a);
+        let n = decisions(&a);
+        assert_eq!(n.len(), 1, "{n:?}");
+        let rows: Vec<&str> = n[0].lines().collect();
+        assert_eq!(rows[0], "Decisions left to you (2):");
+        assert_eq!(
+            rows[1],
+            "· p0 · «delete» rm -r /srv/old · it touches Clio's own setup"
+        );
+        assert_eq!(rows[2], "· p1 · «delete» rm -r /srv/old · it is a secret");
+        assert!(a.confirm.is_some(), "then the box");
+        assert!(
+            a.chat.approvals.kept.is_empty(),
+            "{:?}",
+            a.chat.approvals.kept
+        );
+        // The cap does the same.
+        let mut b = bypassing();
+        for _ in 0..MAX_ONWARD_BYPASS {
+            b = turn_ends_keeping(b);
+        }
+        assert!(decisions(&b).is_empty());
+        let b = turn_ends_keeping(b);
+        assert_eq!(decisions(&b).len(), 1, "{:?}", notes(&b));
+        assert!(b.confirm.is_some());
+    }
+
     // S-55: the box is held only while Clio really goes on: a flag of the judge or a failure that
     // stops her releases what was kept at the next look.
     #[test]

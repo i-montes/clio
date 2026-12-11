@@ -1537,6 +1537,15 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             vec![]
         }
         Bg::BypassKeeps(keeps) => {
+            // What is in a box already was listed with it.
+            let new: Vec<_> = keeps
+                .iter()
+                .filter(|(id, _)| {
+                    !app.asking(id) && !app.chat.approvals.kept.iter().any(|(k, _)| k == id)
+                })
+                .cloned()
+                .collect();
+            app.chat.approvals.kept.extend(new);
             app.chat.approvals.keeps.extend(keeps);
             vec![]
         }
