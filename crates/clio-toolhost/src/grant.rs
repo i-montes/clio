@@ -270,9 +270,17 @@ pub const SSH_KEPT: &str =
 pub const AWAY_KEPT: &str =
     "nobody was at the chat: what sends something out or spends money waits for you";
 
+/// S-84: why an `mcp_call` of a tool Clio's catalog marks for the person (it sends in their name:
+/// mail, a mail filter, a chat message, a shared file) waits: the item's own reason, so neither
+/// bypass nor a window answers it.
+pub const PERSON_TOOL: &str = "this tool sends in your name: each use is yours to approve";
+/// S-84: … a tool Clio's catalog does not list, of a server whose entry has rules: it may be a
+/// sender Google renamed or added.
+pub const UNLISTED_KEPT: &str = "Clio's catalog does not list this tool of a server that can send in your name: it may send, so it is yours to approve";
+
 /// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
 /// line names each one.
-pub const KEPT_REASONS: [&str; 14] = [
+pub const KEPT_REASONS: [&str; 17] = [
     UNJUDGED_KEPT,
     SUSPECT_KEPT,
     ROUND_KEPT,
@@ -287,6 +295,9 @@ pub const KEPT_REASONS: [&str; 14] = [
     OUTSIDE_LIST_KEPT,
     SSH_KEPT,
     AWAY_KEPT,
+    PERSON_TOOL,
+    crate::mcp::ASK_ARGS,
+    UNLISTED_KEPT,
 ];
 
 /// Why bypass leaves `p` (of conversation `c`) to the person, in plain words; `None`: it answers
@@ -307,6 +318,14 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
     }
     if c.round || reason == Some(crate::ROUND_REACHES) {
         return Some(ROUND_KEPT);
+    }
+    // S-84: an MCP call that sends in the person's name, reaches other people, or may be a
+    // renamed sender: its own reason says so, and it is theirs whatever the conversation.
+    if let Some(why) = [PERSON_TOOL, crate::mcp::ASK_ARGS, UNLISTED_KEPT]
+        .into_iter()
+        .find(|k| reason == Some(*k))
+    {
+        return Some(why);
     }
     match p.class {
         Class::Secret => Some(SECRET_KEPT),
@@ -838,6 +857,9 @@ mod tests {
                 Some(crate::ask::BODY_LINE),
                 Some(crate::ask::SSH_DIR),
                 Some(AWAY_KEPT),
+                Some(PERSON_TOOL),
+                Some(crate::mcp::ASK_ARGS),
+                Some(UNLISTED_KEPT),
                 Some("another reason"),
             ] {
                 for (tool, run, judge) in [
@@ -984,6 +1006,12 @@ mod tests {
         assert!(!covers(&p));
         p.reason = Some(crate::SUSPECT_REASON.into());
         assert!(!covers(&p));
+        // S-84: what sends in the person's name, reaches other people or may be a renamed sender.
+        for why in [PERSON_TOOL, crate::mcp::ASK_ARGS, UNLISTED_KEPT] {
+            p.reason = Some(why.into());
+            assert!(!covers(&p), "{why}");
+            assert_eq!(bypass_keeps(&p, Conversation::default()), Some(why));
+        }
         p.reason = None;
         let x = w(p.created_ms, p.created_ms + H, None);
         assert!(may_answer(&x, &p));

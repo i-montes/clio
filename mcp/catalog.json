@@ -372,7 +372,20 @@
             "addedAttendees",
             "addedAttendeeEmails",
             "attendees"
-          ]
+          ],
+          "require_args": {
+            "notificationLevel": "NONE"
+          }
+        },
+        "delete_event": {
+          "require_args": {
+            "notificationLevel": "NONE"
+          }
+        },
+        "respond_to_event": {
+          "require_args": {
+            "notificationLevel": "NONE"
+          }
         }
       }
     },

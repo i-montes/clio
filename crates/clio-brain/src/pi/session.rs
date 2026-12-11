@@ -94,8 +94,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@24";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@24.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@25";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@25.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -904,7 +904,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 31\n"));
-        assert!(HOST_PROMPT.starts_with("version: 24\n"));
+        assert!(HOST_PROMPT.starts_with("version: 25\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1688,6 +1688,33 @@ mod tests {
         );
     }
 
+    // `clio-host@25` is `@24` plus one line after its `mcp_call` line (S-84): a tool that sends in
+    // the person's name waits for them every time (no window, bypass or turn of Clio's own runs
+    // it), a call that reaches other people (guests, a notice to them) waits too whatever the
+    // tool's mode, and a tool the catalog does not list, of a server with such a tool, waits as
+    // well. Nothing else changed.
+    #[test]
+    fn the_host_prompt_25_only_adds_its_line_on_what_reaches_other_people() {
+        let (was, new) = (file("clio-host@24.md"), file("clio-host@25.md"));
+        let (w, n): (Vec<&str>, Vec<&str>) = (was.lines().collect(), new.lines().collect());
+        assert_eq!((n[0], w[0]), ("version: 25", "version: 24"));
+        assert_eq!(n.len(), w.len() + 1);
+        let at = n
+            .iter()
+            .position(|l| l.starts_with("- A tool that sends in the person's name"))
+            .expect("the new line");
+        assert!(
+            n[at - 1].starts_with("- `mcp_tools` lists the servers"),
+            "right after mcp_call's"
+        );
+        assert_eq!(&n[1..at], &w[1..at], "what came before is the same");
+        assert_eq!(&n[at + 1..], &w[at..], "what came after is the same");
+        assert_eq!(
+            n[at],
+            "- A tool that sends in the person's name (Clio's catalog marks it: sending, replying to or forwarding mail, a mail filter, a chat message, sharing a file) waits for them every time: no permission window, bypass or turn of yours runs it, so prepare what it would send and leave it as a decision. A call that reaches other people waits for them too, whatever the tool's mode: guests on an event, or a notice to them (when you change, delete or answer an event, give `notificationLevel: \"NONE\"`; add guests only when the person asks). A tool Clio's catalog does not list, of a server with such a tool, waits for them as well."
+        );
+    }
+
     // `clio-agent@31` (a folder's copy) takes `@20`'s opening and its brevity, finishing, asking
     // and closed-way lines, keeps its own lines on tests, and its tool lines say what the guard
     // says; nothing else changed.
@@ -1814,7 +1841,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@24", "clio-agent@31")
+            ("clio-host@25", "clio-agent@31")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

@@ -1,0 +1,600 @@
+//! The catalog's rules at `mcp_call` (S-84): a tool that sends in the person's name is always
+//! theirs (no bypass, window or own turn answers it), a call that reaches other people (guests, a
+//! notice to them) waits for them, and a tool of such a server the catalog does not list waits
+//! too. Read from Clio's catalog at the call, so a tool list stored before a rule existed is
+//! tightened at once. Nothing here starts a server: a call that is not set aside tries to start
+//! one (the fake port records it and fails).
+#![allow(clippy::unwrap_used)]
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use clio_toolhost::ask::{Class, HostRules};
+use clio_toolhost::mcp::{self, Mode, Proc, State, Tool};
+use clio_toolhost::{
+    Config, Found, HostCfg, JailMode, Judging, MemoryItem, MemoryPort, ProposalDraft, Proposed,
+    Request, Response, TextVerdict, ToolHost, catalog, grant, pending,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const TOKEN: &str = "brain-token-0123456789";
+/// Each call its own id.
+static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Judge;
+
+impl MemoryPort for Judge {
+    fn propose(&self, _: &ProposalDraft, _: &str, _: &Judging) -> Result<Proposed, String> {
+        Err("no".into())
+    }
+    fn search(&self, _: &str, _: usize) -> Result<Found, String> {
+        Err("no".into())
+    }
+    fn get(&self, _: i64) -> Result<MemoryItem, String> {
+        Err("no".into())
+    }
+    fn judge_on(&self) -> bool {
+        true
+    }
+    fn judge_text(&self, _: &str, _: &str) -> TextVerdict {
+        TextVerdict::Clean
+    }
+}
+
+/// Records each start and starts nothing.
+struct Port {
+    root: PathBuf,
+    starts: Mutex<Vec<String>>,
+}
+
+impl mcp::McpPort for Port {
+    fn root(&self) -> PathBuf {
+        self.root.clone()
+    }
+    fn npm_view(&self, _: &str, _: &str, _: &str) -> Result<Value, String> {
+        Err("no npm here".into())
+    }
+    fn look(&self, _: &str, _: &str) -> Result<Value, String> {
+        Err("no network here".into())
+    }
+    fn start(&self, name: &str) -> Result<Proc, String> {
+        self.starts.lock().unwrap().push(name.to_owned());
+        Err("no server starts in these tests".into())
+    }
+    fn refresh(&self, _: &str, _: u64) -> Result<(), String> {
+        Err("no".into())
+    }
+}
+
+struct Env {
+    _t: TempDir,
+    state: PathBuf,
+    root: PathBuf,
+    port: Arc<Port>,
+    host: ToolHost,
+}
+
+fn env() -> Env {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path().canonicalize().unwrap();
+    let (home, data) = (r.join("home"), r.join("clio/data"));
+    let root = data.join("mcp");
+    for d in [&home, &root] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let port = Arc::new(Port {
+        root: root.clone(),
+        starts: Mutex::default(),
+    });
+    let mut c = Config::new(&home, &r.join("scratch"), &data.join("runs/r1"));
+    c.jail = JailMode::Off;
+    c.memory = Some(Arc::new(Judge) as Arc<dyn MemoryPort>);
+    c.mcp = Some(port.clone() as Arc<dyn mcp::McpPort>);
+    c.skills = Some(data.join("skills"));
+    c.said_token = Some(TOKEN.into());
+    c.secrets = Some(pending::SecretCfg {
+        state: data.join("host"),
+        run: "r1".into(),
+        person: r.join("vault.sock"),
+    });
+    c.host = Some(HostCfg {
+        home,
+        state: data.join("host"),
+        control: vec![data.clone()],
+        rules: HostRules::factory(),
+        run: "r1".into(),
+        launcher: Some(clio_node::Launcher::Bwrap),
+        ssh: None,
+    });
+    Env {
+        _t: t,
+        state: data.join("host"),
+        root,
+        port,
+        host: ToolHost::new(c).unwrap(),
+    }
+}
+
+/// The tools Google's server listed (`mcp/fixtures/tools-list`), with no rule: as a list saved
+/// before this version of Clio stored them. `free` names the tools the person freed.
+fn listed(server: &str, free: &[&str]) -> Vec<Tool> {
+    let text = match server {
+        "gmail" => include_str!("../../../mcp/fixtures/tools-list/gmail.json"),
+        "google-calendar" => include_str!("../../../mcp/fixtures/tools-list/google-calendar.json"),
+        _ => panic!("{server}"),
+    };
+    let v: Value = serde_json::from_str(text).unwrap();
+    v["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            let name = t["name"].as_str().unwrap();
+            Tool {
+                name: name.into(),
+                schema: t["inputSchema"].clone(),
+                read_only: t["annotations"]["readOnlyHint"] == true,
+                mode: if free.contains(&name) {
+                    Mode::Free
+                } else {
+                    Mode::Ask
+                },
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+/// Catalog server `entry` installed as `name` (a profile's too), signed in with the sign-in its
+/// entry pins, on and confirmed, its tools `tools`.
+fn install(e: &Env, entry: &str, name: &str, tools: Vec<Tool>) {
+    let mut m = catalog::manifest(&catalog::entry(entry).unwrap(), &e.root);
+    m.name = name.into();
+    let r = m.remote.as_mut().unwrap();
+    if let Some(p) = name.strip_prefix(entry).and_then(|p| p.strip_prefix('-')) {
+        r.family.as_mut().unwrap().profile = Some(p.into());
+    }
+    r.auth = mcp::RemoteAuth::Oauth;
+    r.oauth = Some(json!({
+        "issuer": "https://accounts.google.com",
+        "authorization_endpoint": "https://accounts.google.com/authorize",
+        "token_endpoint": "https://oauth2.googleapis.com/token",
+        "registration_endpoint": "https://accounts.google.com/register",
+        "scopes": ["tools"],
+        "hosts": ["accounts.google.com", "oauth2.googleapis.com"],
+        "discovery": {"authorizationServerUrl": "https://accounts.google.com"},
+    }));
+    let v = e.root.join(format!("versions/{name}/1"));
+    std::fs::create_dir_all(&v).unwrap();
+    std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
+    std::fs::create_dir_all(e.root.join("records")).unwrap();
+    std::fs::write(
+        e.root.join(format!("records/{name}.json")),
+        json!({"name": name, "description": m.description, "enabled": true, "current": 1,
+            "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let st = State {
+        name: name.into(),
+        package: String::new(),
+        version: String::new(),
+        entry: String::new(),
+        tree: String::new(),
+        integrity: String::new(),
+        packages: 0,
+        lock: String::new(),
+        confirmed: true,
+        tools,
+        credential: 0,
+        expires_ms: 0,
+    };
+    let _l = mcp::lock_root(&e.root).unwrap();
+    mcp::save_state(&e.root, &st).unwrap();
+    assert!(
+        mcp::current_manifest(&e.root, name).is_some_and(|m| catalog::of(&m, &e.root).is_some()),
+        "{name} is the catalog's"
+    );
+}
+
+fn call(e: &Env, session: &str, server: &str, tool: &str, arguments: Value) -> Response {
+    e.host.handle(Request {
+        id: "i1".into(),
+        tool: "mcp_call".into(),
+        args: json!({"server": server, "tool": tool, "arguments": arguments}),
+        session: session.into(),
+        call_id: format!(
+            "c{}",
+            CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ),
+        tainted: false,
+    })
+}
+
+fn waiting(e: &Env) -> Vec<pending::Pending> {
+    pending::list(&e.state)
+        .into_iter()
+        .filter(|p| p.state == pending::State::Waiting)
+        .collect()
+}
+
+/// The call was not set aside: it went to the server (whose start the fake refuses).
+fn ran(e: &Env, r: &Response, server: &str) {
+    assert_ne!(r.decision.outcome, "ask", "{r:?}");
+    assert!(waiting(e).is_empty(), "{:?}", waiting(e));
+    assert_eq!(e.port.starts.lock().unwrap().pop().as_deref(), Some(server));
+}
+
+fn event() -> Value {
+    json!({"summary": "Dentist", "startTime": "2026-12-14T10:00:00", "endTime": "2026-12-14T11:00:00"})
+}
+
+fn with(mut v: Value, k: &str, x: Value) -> Value {
+    v[k] = x;
+    v
+}
+
+// S-84: sending mail is the person's box every time: a list stored before the rule existed (no
+// `person`, `send_message` freed by hand) is tightened at the call, and neither bypass nor a
+// window answers the item. A changed (flagged) sender is the person's too, never "changed".
+#[test]
+fn sending_mail_is_always_the_persons_box() {
+    let e = env();
+    let mut tools = listed("gmail", &["send_message", "search_threads"]);
+    assert!(!serde_json::to_string(&tools).unwrap().contains("person"));
+    tools
+        .iter_mut()
+        .find(|t| t.name == "reply")
+        .unwrap()
+        .flagged = true;
+    install(&e, "gmail", "gmail", tools);
+    grant::bypass_on(&e.state).unwrap();
+    let mail = json!({"to": ["someone@example.com"], "subject": "Hi", "body": "Hello"});
+    let r = call(&e, "s", "gmail", "send_message", mail.clone());
+    let p = kept(&e, &r, grant::PERSON_TOOL);
+    assert!(r.content.contains(grant::PERSON_TOOL), "{r:?}");
+    assert!(grant::answering(&e.state, &p).is_none(), "bypass");
+    assert_eq!(
+        grant::bypass_keeps(&p, grant::Conversation::default()),
+        Some(grant::PERSON_TOOL)
+    );
+    let r = call(
+        &e,
+        "s",
+        "gmail",
+        "reply",
+        json!({"messageId": "m1", "body": "ok"}),
+    );
+    kept(&e, &r, grant::PERSON_TOOL);
+    grant::Kind::Bypass.close(&e.state, "test").unwrap();
+    grant::open(&e.state, 4, &["x1".into()]).unwrap().unwrap();
+    let r = call(
+        &e,
+        "s2",
+        "gmail",
+        "forward",
+        json!({"messageId": "m2", "to": ["a@example.com"]}),
+    );
+    let p = kept(&e, &r, grant::PERSON_TOOL);
+    assert!(grant::answering(&e.state, &p).is_none(), "a window");
+    assert!(!grant::covers(&p));
+    // A read still runs.
+    let r = call(
+        &e,
+        "s",
+        "gmail",
+        "search_threads",
+        json!({"query": "from:me"}),
+    );
+    assert_ne!(r.decision.outcome, "ask", "{r:?}");
+    assert_eq!(
+        e.port.starts.lock().unwrap().pop().as_deref(),
+        Some("gmail")
+    );
+}
+
+/// The call was set aside for the person with reason `why` and nothing started: the newest
+/// waiting item.
+fn kept(e: &Env, r: &Response, why: &str) -> pending::Pending {
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    let p = waiting(e)
+        .into_iter()
+        .max_by_key(|p| (p.created_ms, p.seq))
+        .unwrap();
+    assert_eq!(
+        (p.class, p.reason.as_deref()),
+        (Class::Send, Some(why)),
+        "{p:?}"
+    );
+    assert!(e.port.starts.lock().unwrap().is_empty(), "nothing started");
+    p
+}
+
+// S-84: a `create_event` the person freed, with a title and a time and no guests, runs.
+#[test]
+fn a_free_create_event_runs_without_guests() {
+    let e = env();
+    install(
+        &e,
+        "google-calendar",
+        "google-calendar",
+        listed("google-calendar", &["create_event"]),
+    );
+    grant::bypass_on(&e.state).unwrap();
+    let r = call(&e, "s", "google-calendar", "create_event", event());
+    ran(&e, &r, "google-calendar");
+}
+
+// S-84: with guests it waits for the person (inviting sends mail), whatever bypass or a window
+// would do; with an empty guest list it runs. A profile's server holds the same rule.
+#[test]
+fn a_create_event_with_guests_asks() {
+    let e = env();
+    let free = listed("google-calendar", &["create_event"]);
+    install(&e, "google-calendar", "google-calendar-trabajo", free);
+    grant::bypass_on(&e.state).unwrap();
+    let guests = with(event(), "attendees", json!([{"email": "a@example.com"}]));
+    let r = call(&e, "s", "google-calendar-trabajo", "create_event", guests);
+    let p = kept(&e, &r, mcp::ASK_ARGS);
+    assert!(grant::answering(&e.state, &p).is_none(), "bypass");
+    assert!(!grant::covers(&p), "a window");
+    let r = call(
+        &e,
+        "s",
+        "google-calendar-trabajo",
+        "create_event",
+        with(event(), "attendees", json!([])),
+    );
+    assert_ne!(r.decision.outcome, "ask", "{r:?}");
+    assert_eq!(
+        e.port.starts.lock().unwrap().pop().as_deref(),
+        Some("google-calendar-trabajo")
+    );
+    // A tool still in `ask` (bypass answers it) with guests is the person's too, not bypass's.
+    install(
+        &e,
+        "google-calendar",
+        "google-calendar",
+        listed("google-calendar", &[]),
+    );
+    let guests = with(event(), "attendees", json!([{"email": "b@example.com"}]));
+    let r = call(&e, "s", "google-calendar", "create_event", guests);
+    let p = kept(&e, &r, mcp::ASK_ARGS);
+    assert!(grant::answering(&e.state, &p).is_none(), "bypass");
+}
+
+// S-84: a guest named deeper in the arguments, or under the key's other spelling, is found.
+#[test]
+fn a_guest_hidden_deeper_is_found() {
+    let e = env();
+    install(
+        &e,
+        "google-calendar",
+        "google-calendar",
+        listed("google-calendar", &["create_event"]),
+    );
+    for (k, x) in [
+        ("event", json!({"attendees": ["a@example.com"]})),
+        ("extra", json!([{"attendeeEmails": ["a@example.com"]}])),
+        ("attendee_emails", json!(["a@example.com"])),
+        ("ATTENDEES", json!([{"email": "a@example.com"}])),
+    ] {
+        let r = call(
+            &e,
+            "s",
+            "google-calendar",
+            "create_event",
+            with(event(), k, x),
+        );
+        assert!(!r.ok && r.decision.outcome == "ask", "{k}: {r:?}");
+    }
+    assert_eq!(waiting(&e).len(), 4);
+    assert!(
+        waiting(&e)
+            .iter()
+            .all(|p| p.reason.as_deref() == Some(mcp::ASK_ARGS))
+    );
+    assert!(e.port.starts.lock().unwrap().is_empty());
+}
+
+// S-84: changing, deleting or answering an event mails its guests unless the call says
+// `notificationLevel: NONE` (any case): without it, or with any other level, it waits.
+#[test]
+fn a_notice_to_guests_asks() {
+    let e = env();
+    let free = ["update_event", "delete_event", "respond_to_event"];
+    install(
+        &e,
+        "google-calendar",
+        "google-calendar",
+        listed("google-calendar", &free),
+    );
+    grant::bypass_on(&e.state).unwrap();
+    let base = [
+        (
+            "update_event",
+            json!({"eventId": "e1", "startTime": "2026-12-14T12:00:00"}),
+        ),
+        ("delete_event", json!({"eventId": "e1"})),
+        (
+            "respond_to_event",
+            json!({"eventId": "e1", "responseStatus": "accepted"}),
+        ),
+    ];
+    let mut asked = 0;
+    for (tool, args) in &base {
+        for level in [
+            None,
+            Some("ALL"),
+            Some("EXTERNAL_ONLY"),
+            Some("NOTIFICATION_LEVEL_UNSPECIFIED"),
+            Some(""),
+        ] {
+            let a = level.map_or(args.clone(), |l| {
+                with(args.clone(), "notificationLevel", json!(l))
+            });
+            let r = call(&e, "s", "google-calendar", tool, a);
+            asked += 1;
+            assert!(
+                !r.ok && r.decision.outcome == "ask",
+                "{tool} {level:?}: {r:?}"
+            );
+        }
+        // Said twice under two spellings, one of them not NONE: it waits.
+        let twice = with(
+            with(args.clone(), "notificationLevel", json!("NONE")),
+            "notification_level",
+            json!("ALL"),
+        );
+        assert_eq!(
+            call(&e, "s", "google-calendar", tool, twice)
+                .decision
+                .outcome,
+            "ask"
+        );
+        asked += 1;
+    }
+    assert_eq!(waiting(&e).len(), asked);
+    assert!(
+        waiting(&e)
+            .iter()
+            .all(|p| p.reason.as_deref() == Some(mcp::ASK_ARGS))
+    );
+    assert!(
+        waiting(&e)
+            .iter()
+            .all(|p| grant::answering(&e.state, p).is_none())
+    );
+    for (tool, args) in &base {
+        for level in ["NONE", "none"] {
+            let r = call(
+                &e,
+                "s",
+                "google-calendar",
+                tool,
+                with(args.clone(), "notificationLevel", json!(level)),
+            );
+            assert_ne!(r.decision.outcome, "ask", "{tool} {level}: {r:?}");
+            assert_eq!(
+                e.port.starts.lock().unwrap().pop().as_deref(),
+                Some("google-calendar")
+            );
+        }
+    }
+}
+
+// S-54: in a turn Clio started by herself a call with guests waits for the person whatever the
+// tool's mode, bypass on: `AWAY_KEPT`.
+#[test]
+fn in_an_own_turn_a_call_with_guests_waits_whatever_the_mode() {
+    let e = env();
+    install(
+        &e,
+        "google-calendar",
+        "google-calendar",
+        listed("google-calendar", &["create_event"]),
+    );
+    grant::bypass_on(&e.state).unwrap();
+    let own = |on: bool| {
+        e.host.handle(Request {
+            id: "i0".into(),
+            tool: "own_turn".into(),
+            args: json!({"token": TOKEN, "on": on}),
+            session: "s".into(),
+            call_id: format!("own-{on}"),
+            tainted: false,
+        })
+    };
+    assert!(own(true).ok);
+    let guests = with(event(), "attendees", json!([{"email": "a@example.com"}]));
+    let r = call(&e, "s", "google-calendar", "create_event", guests);
+    let p = kept(&e, &r, grant::AWAY_KEPT);
+    assert!(grant::answering(&e.state, &p).is_none());
+}
+
+// S-84: a tool the catalog does not list, of a server whose entry has rules (a sender Google
+// renamed, a tool it added), waits for the person under bypass and a window: it may send.
+#[test]
+fn a_tool_the_catalog_does_not_list_waits_for_the_person() {
+    let e = env();
+    let mut tools = listed("gmail", &[]);
+    tools
+        .iter_mut()
+        .find(|t| t.name == "send_message")
+        .unwrap()
+        .name = "send_email".into();
+    tools
+        .iter_mut()
+        .find(|t| t.name == "forward")
+        .unwrap()
+        .flagged = true;
+    tools.iter_mut().find(|t| t.name == "forward").unwrap().name = "forward_mail".into();
+    install(&e, "gmail", "gmail", tools);
+    grant::bypass_on(&e.state).unwrap();
+    let mail = json!({"to": ["someone@example.com"], "subject": "Hi", "body": "Hello"});
+    let r = call(&e, "s", "gmail", "send_email", mail);
+    let p = kept(&e, &r, grant::UNLISTED_KEPT);
+    assert!(grant::answering(&e.state, &p).is_none(), "bypass");
+    assert!(!grant::covers(&p), "a window");
+    let r = call(
+        &e,
+        "s",
+        "gmail",
+        "forward_mail",
+        json!({"messageId": "m2", "to": ["a@example.com"]}),
+    );
+    kept(&e, &r, grant::UNLISTED_KEPT);
+    // A tool the catalog lists that only asks is bypass's, as before: it goes to the server.
+    call(&e, "s", "gmail", "search_threads", json!({"query": "x"}));
+    assert_eq!(
+        e.port.starts.lock().unwrap().pop().as_deref(),
+        Some("gmail")
+    );
+    // An unlisted tool the person freed (a read Drive's entry does not name) runs.
+    let search = Tool {
+        name: "search_files".into(),
+        schema: json!({"type": "object"}),
+        read_only: true,
+        mode: Mode::Free,
+        ..Default::default()
+    };
+    install(&e, "google-drive", "google-drive", vec![search]);
+    call(&e, "s", "google-drive", "search_files", json!({}));
+    assert_eq!(
+        e.port.starts.lock().unwrap().pop().as_deref(),
+        Some("google-drive")
+    );
+    // A server with no rules in the catalog keeps today's `ask`.
+    install(
+        &e,
+        "google-docs",
+        "google-docs",
+        vec![Tool {
+            name: "edit_doc".into(),
+            schema: json!({"type": "object"}),
+            ..Default::default()
+        }],
+    );
+    call(&e, "s", "google-docs", "edit_doc", json!({}));
+    assert_eq!(
+        e.port.starts.lock().unwrap().pop().as_deref(),
+        Some("google-docs")
+    );
+}
+
+// S-84: the rules reach the host's start too: a profile's stored list, looked at again, gets the
+// catalog's `person` (`observe_for`, as the start does).
+#[test]
+fn rules_reach_the_hosts_start_for_a_profile() {
+    let e = env();
+    let stored = listed("gmail", &["search_threads"]);
+    install(&e, "gmail", "gmail-trabajo", stored.clone());
+    let now = mcp::observe_for(&e.root, "gmail-trabajo", &stored, listed("gmail", &[]));
+    let get = |n: &str| now.iter().find(|t| t.name == n).unwrap();
+    assert!(get("send_message").person && get("create_filter").person);
+    assert!(!get("search_threads").person && get("search_threads").mode == Mode::Free);
+    // A server that is not installed: what it was, no rule.
+    let now = mcp::observe_for(&e.root, "nothing", &stored, listed("gmail", &[]));
+    assert!(now.iter().all(|t| !t.person));
+}

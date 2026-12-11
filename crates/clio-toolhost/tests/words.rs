@@ -68,8 +68,8 @@ const SOURCES: [(&str, &str); 25] = [
         include_str!("../../../skills/skill-creator/SKILL.md"),
     ),
     (
-        "clio-host@24",
-        include_str!("../../../prompts/system/clio-host@24.md"),
+        "clio-host@25",
+        include_str!("../../../prompts/system/clio-host@25.md"),
     ),
     (
         "clio-agent@31",

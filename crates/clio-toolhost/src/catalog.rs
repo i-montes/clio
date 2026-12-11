@@ -262,10 +262,12 @@ pub fn check_entry(e: &Entry) -> Result<(), String> {
         || e.rules.iter().any(|(tool, r)| {
             tool.is_empty()
                 || r.forbid_args.iter().any(String::is_empty)
-                || r.require_args.keys().any(String::is_empty)
+                || r.require_args
+                    .iter()
+                    .any(|(k, v)| k.is_empty() || v.is_empty())
         })
     {
-        return Err("modes and rules: names, never empty".into());
+        return Err("modes and rules: names and values, never empty".into());
     }
     // A tool for the person is never one that starts free.
     if e.rules
@@ -1406,6 +1408,15 @@ mod tests {
                 },
             );
         }));
+        assert!(bad(&|e| {
+            e.rules.insert(
+                "make".into(),
+                ToolRule {
+                    require_args: BTreeMap::from([("level".into(), String::new())]),
+                    ..Default::default()
+                },
+            );
+        }));
     }
 
     // S-84: what a new version of Clio's catalog says of a tool reaches a server already
@@ -1532,16 +1543,21 @@ mod tests {
             for (n, r) in &e.rules {
                 let t = has(n).unwrap_or_else(|| panic!("{} rules: {n}", e.name));
                 assert!(!t.read_only, "{} {n} reads", e.name);
-                // An argument a sibling tool of the server has, as `attendees` of an update.
-                let anywhere = |k: &str| tools.iter().any(|t| names_key(&t.schema, k));
                 for k in r.forbid_args.iter().chain(r.require_args.keys()) {
-                    assert!(anywhere(k), "{} {n}: no argument {k}", e.name);
+                    // Kept on purpose, though `update_event` has no `attendees` of its own: a
+                    // forbidden key only tightens, and Google may add it.
+                    let kept = (n.as_str(), k.as_str()) == ("update_event", "attendees");
+                    assert!(
+                        names_key(&t.schema, k) || kept,
+                        "{} {n}: no argument {k}",
+                        e.name
+                    );
                 }
                 ruled += 1;
             }
             assert_eq!(e.verified, "2026-12-11", "{}", e.name);
         }
-        assert_eq!(ruled, 4 + 2 + 1 + 1, "gmail, calendar, chat, drive");
+        assert_eq!(ruled, 4 + 4 + 1 + 1, "gmail, calendar, chat, drive");
         let e = entry("google-calendar").unwrap();
         for tool in ["create_event", "update_event"] {
             let r = &e.rules[tool];
@@ -1550,6 +1566,13 @@ mod tests {
                 "{tool}"
             );
         }
+        // Changing, deleting or answering an event mails its guests unless it says not to
+        // (`notificationLevel` defaults to a notice); a new event without guests mails nobody.
+        let none = BTreeMap::from([("notificationLevel".to_owned(), "NONE".to_owned())]);
+        for tool in ["update_event", "delete_event", "respond_to_event"] {
+            assert_eq!(e.rules[tool].require_args, none, "{tool}");
+        }
+        assert!(e.rules["create_event"].require_args.is_empty());
         assert!(entry("gmail").unwrap().rules["create_filter"].person);
         assert!(entry("google-chat").unwrap().rules["send_message"].person);
         assert!(entry("google-drive").unwrap().rules["share_file"].person);

@@ -46,6 +46,9 @@ pub use remote::{Remote, RemoteAuth};
 pub const MANIFEST: &str = "mcp.json";
 /// Why a call of an `ask` tool waits: the one MCP call a permission window may answer.
 pub const ASK_TOOL: &str = "this tool of the server may change something";
+/// S-84: why a call naming guests, or a notice to them, waits (Clio's catalog's `rules`): the
+/// item's own reason, so neither bypass nor a window answers it (`grant::bypass_keeps`).
+pub const ASK_ARGS: &str = "this call reaches other people (guests, or a notice to them)";
 /// The only host npm reaches, for the facts and the install.
 pub const REGISTRY: &str = "registry.npmjs.org";
 /// `network: ["*"]`: any public host on ports 443 and 80, for a server that holds nothing to take
@@ -1008,6 +1011,76 @@ pub fn first_look(root: &Path, m: &Manifest, seen: Vec<Tool>) -> Vec<Tool> {
 /// rules (`first_look`): what a new version of Clio's catalog says arrives without a question.
 pub fn next_look(root: &Path, m: &Manifest, stored: &[Tool], seen: Vec<Tool>) -> Vec<Tool> {
     with_rules(observe(stored, seen), &catalog_says(root, m).1)
+}
+
+/// The tools a start of installed server `server` found, against the stored ones: `next_look`
+/// with its approved manifest (the catalog's rules, a profile's too), else `observe`.
+pub fn observe_for(root: &Path, server: &str, stored: &[Tool], seen: Vec<Tool>) -> Vec<Tool> {
+    match current_manifest(root, server) {
+        Some(m) => next_look(root, &m, stored, seen),
+        None => observe(stored, seen),
+    }
+}
+
+/// An argument key as a server may read it: no case, no `_` or `-` (Google's servers take
+/// `attendee_emails` for `attendeeEmails`).
+fn key_form(k: &str) -> String {
+    k.chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// S-84: some key of `keys` (in any spelling, `key_form`) names something at any depth of `v`:
+/// its value is not null, `false`, `""`, `[]` or `"none"` (any case).
+pub fn names_key(v: &Value, keys: &[String]) -> bool {
+    let empty = |x: &Value| match x {
+        Value::Null | Value::Bool(false) => true,
+        Value::String(s) => s.is_empty() || s.eq_ignore_ascii_case("none"),
+        Value::Array(a) => a.is_empty(),
+        _ => false,
+    };
+    match v {
+        Value::Object(o) => o.iter().any(|(k, x)| {
+            (keys.iter().any(|f| key_form(f) == key_form(k)) && !empty(x)) || names_key(x, keys)
+        }),
+        Value::Array(a) => a.iter().any(|x| names_key(x, keys)),
+        _ => false,
+    }
+}
+
+/// S-84: each key of `req` is given at the top of `v` with its value (any case), and every
+/// spelling of it there (`key_form`) says the same: a server may read either.
+fn requires_met(v: &Value, req: &BTreeMap<String, String>) -> bool {
+    req.iter().all(|(k, want)| {
+        let given: Vec<&Value> = v
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(g, _)| key_form(g) == key_form(k))
+            .map(|(_, x)| x)
+            .collect();
+        !given.is_empty()
+            && given
+                .iter()
+                .all(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case(want)))
+    })
+}
+
+/// Tool `t` of installed server `server` with the rules Clio's catalog gives it now
+/// (`catalog::of`, a profile's too): a list stored before a rule existed is tightened at the call,
+/// not only at the server's next start. `true` too when the entry has rules and names the tool
+/// neither in `modes` nor in `rules`: it may be a sender Google renamed or added.
+fn ruled_now(root: &Path, server: &str, t: &Tool) -> (Tool, bool) {
+    match current_manifest(root, server).and_then(|m| crate::catalog::of(&m, root)) {
+        Some(e) => {
+            let unlisted =
+                !e.rules.is_empty() && !e.modes.contains(&t.name) && !e.rules.contains_key(&t.name);
+            let ruled = with_rules(vec![t.clone()], &e.rules).into_iter().next();
+            (ruled.unwrap_or_else(|| t.clone()), unlisted)
+        }
+        None => (t.clone(), false),
+    }
 }
 
 /// `server · tool {arguments}`: what a call set aside shows, and must still say when approved.
@@ -2271,6 +2344,8 @@ impl ToolHost {
                 one_line(tool)
             ));
         };
+        let (t, unlisted) = ruled_now(&root, server, t);
+        let t = &t;
         if let Err(why) = check_arguments(&t.schema, &arguments) {
             return fail(&why);
         }
@@ -2286,11 +2361,24 @@ impl ToolHost {
         }
         // An agent service's own tool needs no yes: the person gave it with the service. What
         // else would wait is refused there (`aside`: nobody can be asked).
+        // The order (S-84, a round's refusal first once rounds call tools): suspect, then the
+        // reasons only the person answers (a tool for the person, an unlisted one that would wait,
+        // a call that reaches other people), then those a window or bypass may (changed, `ask`).
+        // A changed sender or one with guests is the person's, never "changed" or `ask`.
+        let asks = t.flagged || (t.mode == Mode::Ask && self.scope.is_none());
         let why = if self.is_suspect(&req.session) {
             Some(SUSPECT_REASON)
+        } else if t.person {
+            Some(crate::grant::PERSON_TOOL)
+        } else if unlisted && asks {
+            Some(crate::grant::UNLISTED_KEPT)
+        } else if names_key(&arguments, &t.forbid_args)
+            || !requires_met(&arguments, &t.require_args)
+        {
+            Some(ASK_ARGS)
         } else if t.flagged {
             Some("the tool changed since the person confirmed it")
-        } else if t.mode == Mode::Ask && self.scope.is_none() {
+        } else if asks {
             Some(ASK_TOOL)
         } else {
             None
@@ -2557,10 +2645,7 @@ impl ToolHost {
                 let _l = lock_root(&root);
                 match load_state(&root, server) {
                     Some(mut st) => {
-                        let now = match current_manifest(&root, server) {
-                            Some(m) => next_look(&root, &m, &st.tools, s.tools.clone()),
-                            None => observe(&st.tools, s.tools.clone()),
-                        };
+                        let now = observe_for(&root, server, &st.tools, s.tools.clone());
                         let changed = now != st.tools;
                         if changed {
                             st.tools = now;
@@ -2956,5 +3041,53 @@ mod tests {
             family: None,
         });
         assert_eq!(call_seconds(&m), 300);
+    }
+
+    // S-84: a key names someone at any depth, under any spelling a server reads (case, `_`, `-`),
+    // unless its value is empty (null, false, "", [], "none" in any case); a required key is met
+    // only at the top, each spelling of it with the value (any case).
+    #[test]
+    fn a_rule_finds_its_key_at_any_depth_and_any_spelling() {
+        let keys = ["attendees".to_owned(), "attendeeEmails".to_owned()];
+        for v in [
+            json!({"attendees": [{"email": "a@b"}]}),
+            json!({"event": {"attendees": ["a@b"]}}),
+            json!({"x": [{"y": {"attendee_emails": "a@b"}}]}),
+            json!({"ATTENDEES": 1}),
+            json!({"attendees": {}}),
+            json!({"attendees": true}),
+        ] {
+            assert!(names_key(&v, &keys), "{v}");
+        }
+        for v in [
+            json!({}),
+            json!({"attendees": null}),
+            json!({"attendees": false}),
+            json!({"attendees": ""}),
+            json!({"attendees": []}),
+            json!({"attendees": "NONE"}),
+            json!({"guests": ["a@b"]}),
+            json!(["attendees"]),
+        ] {
+            assert!(!names_key(&v, &keys), "{v}");
+        }
+        let none = BTreeMap::from([("notificationLevel".to_owned(), "NONE".to_owned())]);
+        for v in [
+            json!({"notificationLevel": "NONE"}),
+            json!({"notificationLevel": "none"}),
+            json!({"notification_level": "None"}),
+        ] {
+            assert!(requires_met(&v, &none), "{v}");
+        }
+        for v in [
+            json!({}),
+            json!({"notificationLevel": "ALL"}),
+            json!({"notificationLevel": null}),
+            json!({"event": {"notificationLevel": "NONE"}}),
+            json!({"notificationLevel": "NONE", "notification_level": "ALL"}),
+        ] {
+            assert!(!requires_met(&v, &none), "{v}");
+        }
+        assert!(requires_met(&json!({}), &BTreeMap::new()));
     }
 }
