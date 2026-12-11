@@ -71,7 +71,7 @@ pub fn run(
                     println!();
                     mid_line = false;
                 }
-                let items = todo::parse(widget_lines.as_deref().unwrap_or_default());
+                let items = todo::from_lines(widget_lines.as_deref().unwrap_or_default());
                 println!("  checklist:");
                 for l in todo::plain(&items) {
                     println!("  {l}");

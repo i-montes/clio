@@ -483,6 +483,8 @@ pub(super) fn second_agent(
             secrets: None,
             review: child.is_none(),
             unattended: false,
+            away: false,
+            away_keeps: &[],
             skills: skills.as_deref(),
             show,
             mcp: None,

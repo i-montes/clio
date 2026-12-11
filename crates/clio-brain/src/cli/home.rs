@@ -297,6 +297,8 @@ pub struct Config {
     #[serde(default)]
     pub round: RoundCfg,
     #[serde(default)]
+    pub away: AwayCfg,
+    #[serde(default)]
     pub subagent: SubagentCfg,
     #[serde(default)]
     pub skills: SkillsCfg,
@@ -368,6 +370,55 @@ impl Default for RoundCfg {
             max_seconds: review_seconds(),
             max_cost_micro_usd: round_cost(),
             model: None,
+        }
+    }
+}
+
+/// A conversation Clio carries on while nobody is at the chat (`away`, S-81).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwayCfg {
+    /// Turns in a row she may start by herself in one run.
+    #[serde(default = "away_turns")]
+    pub max_turns: u8,
+    /// Seconds one run may last, from its start.
+    #[serde(default = "away_seconds")]
+    pub max_seconds: u64,
+    /// What stays for the person, bypass or not: classes of what acts (`delete`, `spend`, `send`,
+    /// `control`), set aside for them while nobody is at the chat.
+    #[serde(default = "away_keeps")]
+    pub keeps: Vec<String>,
+}
+
+fn away_turns() -> u8 {
+    12
+}
+fn away_seconds() -> u64 {
+    3600
+}
+fn away_keeps() -> Vec<String> {
+    vec!["send".into(), "spend".into()]
+}
+
+impl AwayCfg {
+    /// As `RoundCfg::clamp`; a class the tool host does not know is dropped, and a list left
+    /// empty is the factory one (the tool host cannot be told to keep nothing).
+    fn clamp(&mut self) {
+        self.max_turns = self.max_turns.clamp(1, 30);
+        self.max_seconds = self.max_seconds.clamp(60, 14_400);
+        self.keeps
+            .retain(|k| ["delete", "spend", "send", "control"].contains(&k.as_str()));
+        if self.keeps.is_empty() {
+            self.keeps = away_keeps();
+        }
+    }
+}
+
+impl Default for AwayCfg {
+    fn default() -> Self {
+        Self {
+            max_turns: away_turns(),
+            max_seconds: away_seconds(),
+            keeps: away_keeps(),
         }
     }
 }
@@ -656,6 +707,7 @@ impl Config {
             ui: UiCfg::default(),
             approvals: ApprovalsCfg::default(),
             round: RoundCfg::default(),
+            away: AwayCfg::default(),
             subagent: SubagentCfg::default(),
             skills: SkillsCfg::default(),
         }
@@ -684,6 +736,7 @@ impl Config {
         cfg.model.check(&p)?;
         cfg.review.clamp();
         cfg.round.clamp();
+        cfg.away.clamp();
         cfg.subagent.clamp();
         Ok(cfg)
     }
@@ -1040,6 +1093,49 @@ mod tests {
 
     // The `review.*` keys edited by hand are held to their ranges when read, and a bad thinking
     // level is `medium`: the config still loads.
+    // S-81: what an `away` run is held to, and what it keeps for the person.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_away_settings_have_their_factory_values_and_clamp() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: None,
+            home: t.path().to_path_buf(),
+        };
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        let load = |away: Option<serde_json::Value>| {
+            let mut v = serde_json::to_value(Config::default_with(vec![])).unwrap();
+            v.as_object_mut().unwrap().remove("away");
+            if let Some(a) = away {
+                v["away"] = a;
+            }
+            std::fs::write(dirs.config_file(), v.to_string()).unwrap();
+            Config::load(&dirs).unwrap().away
+        };
+        let a = load(None);
+        assert_eq!((a.max_turns, a.max_seconds), (12, 3600));
+        assert_eq!(a.keeps, ["send", "spend"]);
+        let a = load(Some(
+            serde_json::json!({"max_turns": 0, "max_seconds": 99_999}),
+        ));
+        assert_eq!((a.max_turns, a.max_seconds, a.keeps.len()), (1, 14_400, 2));
+        let a = load(Some(serde_json::json!({"max_turns": 99, "max_seconds": 1})));
+        assert_eq!((a.max_turns, a.max_seconds), (30, 60));
+        let a = load(Some(
+            serde_json::json!({"keeps": ["delete", "teleport", "control", "send"]}),
+        ));
+        assert_eq!(a.keeps, ["delete", "control", "send"]);
+        // Nothing the tool host knows is left: the factory list, never a run that keeps nothing.
+        assert_eq!(
+            load(Some(serde_json::json!({"keeps": ["teleport"]}))).keeps,
+            ["send", "spend"]
+        );
+    }
+
     #[test]
     #[allow(clippy::unwrap_used)]
     fn the_review_keys_are_clamped_and_a_bad_thinking_level_is_medium() {

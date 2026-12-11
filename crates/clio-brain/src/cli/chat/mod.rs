@@ -31,6 +31,10 @@ pub enum Why {
     Checklist,
     /// The anti-loop stopped the last turn (`Stop::Repeats`).
     Repeats,
+    /// The turn was cut (the machine restarted) and is taken up again: only a driver with nobody
+    /// at the chat arms it (`away`).
+    #[allow(dead_code, reason = "the away driver of the next task arms it")]
+    Resume,
 }
 
 /// Which agent runs under the interface.

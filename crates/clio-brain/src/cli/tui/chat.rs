@@ -674,7 +674,7 @@ impl Chat {
                 widget_lines,
                 ..
             } if method == "setWidget" && widget_key == super::todo::KEY => {
-                self.todo = super::todo::parse(widget_lines.as_deref().unwrap_or_default());
+                self.todo = super::todo::from_lines(widget_lines.as_deref().unwrap_or_default());
             }
             _ => {}
         }

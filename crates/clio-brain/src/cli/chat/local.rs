@@ -38,13 +38,13 @@ use clio_brain::pi::install;
 use clio_brain::pi::launch::{Launch, PiProcess, Provider, SessionTarget, start, valid_id};
 use clio_brain::pi::level::{self, Assessor, run_assessed_with};
 use clio_brain::pi::preprompt::{
-    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt,
+    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, ONWARD_RESUME_ASK,
+    PrePrompt,
 };
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
     AGENT_SERVICE_GUARD_TOOLS, CHAT_GUARD_TOOLS, GUARD_TOOLS, HOST_GUARD_TOOLS, HostOpts, McpOpts,
-    SUBAGENTS_ENV, Toolhost, ToolhostOpts, agent_service_guard_env, ensure_guard, guard_env,
-    round_guard_env,
+    Toolhost, ToolhostOpts, agent_service_guard_env, chat_guard_env, ensure_guard, round_guard_env,
 };
 use clio_brain::pi::sessions::{SessionInfo, list_sessions};
 use clio_gateway::Source;
@@ -80,6 +80,9 @@ pub struct LocalSource {
     round: bool,
     /// An agent service's run (`agent_service.rs`).
     agent: Option<AgentRun>,
+    /// A turn nobody is at the chat for (`away.rs`, S-81): the person's conversation, host mode,
+    /// with `clio toolhost --away`.
+    away: bool,
 }
 
 /// What an agent service's run is opened with: its name, the scope file its tool host is held
@@ -99,7 +102,20 @@ impl LocalSource {
             mode: None,
             round: false,
             agent: None,
+            away: false,
         }
+    }
+
+    /// A conversation Clio carries on with nobody at the chat: host mode and the person's own
+    /// tools (MCP servers, subagents), but no presentation, no secrets, and what `away.keeps`
+    /// names is set aside for the person.
+    #[must_use]
+    #[allow(dead_code, reason = "the away driver of the next task opens it")]
+    pub fn away(mut self) -> Self {
+        self.presentation = false;
+        self.mode = Some(Mode::Host);
+        self.away = true;
+        self
     }
 
     /// A round: host mode with nobody there, the prompt `clio-round@1`, the `round.*` caps and
@@ -130,18 +146,51 @@ impl LocalSource {
         // An agent service is no round's reader: its scope holds it (`--scope` refuses
         // `--unattended`).
         o.unattended = self.round && agent.is_none();
+        o.away = self.away;
+        // `away.keeps` holds in a chat's own turns too (`own_turn`), never in a run or a round.
+        o.away_keeps = if self.presentation || self.away {
+            o.away_keeps
+        } else {
+            &[]
+        };
         // Only with a person there to answer (not `clio run`, a round or an agent service).
         o.secrets = o.secrets.filter(|_| self.presentation);
         // MCP servers (S-70): a host-mode chat, with a person to approve and confirm; an agent
         // service's run, held to its `web`.
         o.mcp = o
             .mcp
-            .filter(|_| host && (self.presentation || agent.is_some()));
+            .filter(|_| host && (self.presentation || self.away || agent.is_some()));
         o.child = agent.map(|_| Child::Write);
         o.scope = agent.map(|a| a.scope.as_path());
         // A conversation's model hands tasks to subagents (S-73).
-        o.subagents = self.presentation && !self.round;
+        o.subagents = self.has_subagents();
         o
+    }
+
+    /// The caps of one turn of this kind of session.
+    fn budget(&self, cfg: &Config, host: bool) -> Budget {
+        if let Some(a) = &self.agent {
+            crate::cli::agent_service::budget(cfg, &a.limits)
+        } else if self.round {
+            crate::cli::round::budget(cfg)
+        } else if self.away {
+            away_budget(cfg)
+        } else if host {
+            host_budget(task_budget(&cfg.limits))
+        } else {
+            task_budget(&cfg.limits)
+        }
+    }
+
+    /// A person is at the chat to answer the guard's questions (`ask_person`): only in a
+    /// conversation they started, never `clio run`, a round, a service or an `away` turn.
+    fn person_answers(&self) -> bool {
+        self.presentation
+    }
+
+    /// The model hands tasks to subagents (S-73): a conversation, a person's or an `away` one.
+    fn has_subagents(&self) -> bool {
+        (self.presentation || self.away) && !self.round
     }
 
     #[must_use]
@@ -405,6 +454,7 @@ impl SessionSource for LocalSource {
                         ssh: ssh.as_deref(),
                     }),
                     secrets: Some((state.as_path(), id.as_str(), person.as_path())),
+                    away_keeps: &cfg.away.keeps,
                     skills: skills.as_deref(),
                     mcp: Some(McpOpts {
                         config: &d.config,
@@ -440,11 +490,7 @@ impl SessionSource for LocalSource {
                 GUARD_TOOLS
                     .iter()
                     .chain(HOST_GUARD_TOOLS.iter().filter(|_| host))
-                    .chain(
-                        CHAT_GUARD_TOOLS
-                            .iter()
-                            .filter(|_| self.presentation && !self.round),
-                    )
+                    .chain(CHAT_GUARD_TOOLS.iter().filter(|_| self.has_subagents()))
                     .map(|t| (*t).to_owned())
                     .collect()
             },
@@ -454,11 +500,14 @@ impl SessionSource for LocalSource {
                 round_guard_env(&paths, &toolhost)?
             } else {
                 let clean: Vec<String> = blocks.iter().map(|(_, c)| c.clone()).collect();
-                let mut env = guard_env(&paths, &toolhost, host, self.presentation, &clean)?;
-                if self.presentation {
-                    env.push((SUBAGENTS_ENV.into(), "1".into()));
-                }
-                env
+                chat_guard_env(
+                    &paths,
+                    &toolhost,
+                    host,
+                    self.person_answers(),
+                    self.has_subagents(),
+                    &clean,
+                )?
             },
             provider: provider_of(d, &cfg),
             api_key: Some(key),
@@ -473,7 +522,7 @@ impl SessionSource for LocalSource {
         };
         let pi = start(&launch).map_err(text)?;
         // A conversation: the person answers the guard's questions (`ask_person`).
-        pi.client.set_interactive(self.presentation);
+        pi.client.set_interactive(self.person_answers());
         let history = pi.client.get_messages().map_err(text)?;
         // What goes in front of every message: the time, the memories, the tools (Jev optional).
         let entries = pi
@@ -558,15 +607,7 @@ impl SessionSource for LocalSource {
             session_file,
             lock: Mutex::new(Some(lock)),
             down: Mutex::new(false),
-            budget: if let Some(a) = &self.agent {
-                crate::cli::agent_service::budget(&cfg, &a.limits)
-            } else if self.round {
-                crate::cli::round::budget(&cfg)
-            } else if host {
-                host_budget(task_budget(&cfg.limits))
-            } else {
-                task_budget(&cfg.limits)
-            },
+            budget: self.budget(&cfg, host),
             // Copy mode has no daily cap, like the builtin loop; host mode has one per day,
             // kept between sessions.
             day: Arc::new(Mutex::new(if host {
@@ -597,7 +638,7 @@ impl SessionSource for LocalSource {
             skill_handed: Mutex::default(),
             round_news: Mutex::new(round_news),
             round: self.round,
-            subagents: self.presentation && !self.round,
+            subagents: self.has_subagents(),
             shared: self.looks_at_shared(),
             last_stop: Mutex::new(kept_stop(&run_dir)),
             onward: Mutex::new(None),
@@ -671,6 +712,17 @@ pub(crate) fn task_budget(limits: &Limits) -> Budget {
 fn host_budget(mut b: Budget) -> Budget {
     b.max_steps = u32::MAX;
     b.max_ms = i64::MAX;
+    b
+}
+
+/// A turn nobody is at the chat for: host mode's no cap of steps and time per prompt does not
+/// hold (nobody could stop it), the turn keeps the person's own `limits.*` and never lasts
+/// longer than the run (`away.max_seconds`).
+fn away_budget(cfg: &Config) -> Budget {
+    let mut b = task_budget(&cfg.limits);
+    b.max_ms = b
+        .max_ms
+        .min(i64::try_from(cfg.away.max_seconds.saturating_mul(1000)).unwrap_or(i64::MAX));
     b
 }
 
@@ -869,6 +921,8 @@ fn onward_fits(why: Why, kept: Option<Stop>) -> bool {
     match why {
         Why::Checklist => kept.is_none(),
         Why::Repeats => kept == Some(Stop::Repeats),
+        // A turn cut by a restart kept no stop; one cut by a cap is the person's to continue.
+        Why::Resume => kept.is_none(),
     }
 }
 
@@ -2150,6 +2204,7 @@ impl Session for ChatSession {
         match onward {
             Some(Why::Checklist) => self.pre.reviewed(ONWARD_ASK),
             Some(Why::Repeats) => self.pre.reviewed(ONWARD_REPEATS_ASK),
+            Some(Why::Resume) => self.pre.reviewed(ONWARD_RESUME_ASK),
             None => {}
         }
         // The last turn was cut by a cap: the model hears which first, with the person's next
@@ -3493,6 +3548,98 @@ pub(crate) mod tests {
             !r.iter()
                 .any(|x| x == "--scope" || x == "--child" || x == "--mcp-config")
         );
+    }
+
+    // S-81: a run nobody is at the chat for is the person's conversation with its tools (MCP,
+    // subagents) and its own tool host flag; it is no round (`--unattended`, `--scope`), and
+    // what `away.keeps` names reaches the tool host. Its turn is bound by the away caps, not the
+    // chat's "no cap in host mode".
+    #[test]
+    fn an_away_session_gets_mcp_subagents_and_the_away_flag_and_is_no_round() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let p = Path::new("/x");
+        let keeps = ["send".to_owned(), "delete".to_owned()];
+        let all = ToolhostOpts {
+            secrets: Some((p, "run", p)),
+            mcp: Some(McpOpts {
+                config: p,
+                data: p,
+                runtime: p,
+                node: p,
+            }),
+            away_keeps: &keeps,
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, true))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let src = LocalSource::new(d.clone()).away();
+        let a = args(&src);
+        assert!(a.iter().any(|x| x == "--away"), "{a:?}");
+        assert!(a.iter().any(|x| x == "--mcp-config"), "{a:?}");
+        assert!(a.iter().any(|x| x == "--subagents"), "{a:?}");
+        assert!(
+            a.windows(2).any(|w| w == ["--away-keeps", "send,delete"]),
+            "{a:?}"
+        );
+        for no in [
+            "--unattended",
+            "--scope",
+            "--child",
+            "--review",
+            "--secret-state",
+        ] {
+            assert!(!a.iter().any(|x| x == no), "{no} in {a:?}");
+        }
+        assert!(!src.presentation && !src.round && src.mode == Some(Mode::Host));
+        // Nobody answers the guard (no `CLIO_GUARD_PERSON`, `ask_person` says so at once), and
+        // it still has `subagent` (`CLIO_GUARD_SUBAGENTS`, the tool in its list).
+        assert!(!src.person_answers() && src.has_subagents());
+        assert!(LocalSource::new(d.clone()).person_answers());
+        assert!(!LocalSource::new(d.clone()).round().has_subagents());
+        // A person's chat is not away, but its own turns follow the same keeps (`own_turn`).
+        let c = args(&LocalSource::new(d.clone()));
+        assert!(!c.iter().any(|x| x == "--away"), "{c:?}");
+        assert!(
+            c.windows(2).any(|w| w == ["--away-keeps", "send,delete"]),
+            "{c:?}"
+        );
+        // A round and a `clio run` carry neither flag.
+        for s in [
+            LocalSource::new(d.clone()).round(),
+            LocalSource::new(d.clone()).one_shot(),
+        ] {
+            let r = args(&s);
+            assert!(
+                !r.iter().any(|x| x == "--away" || x == "--away-keeps"),
+                "{r:?}"
+            );
+        }
+        // The turn's own caps hold, and the run's seconds bound it too.
+        let mut cfg = crate::cli::home::Config::default_with(vec![]);
+        cfg.limits.max_seconds = 1800;
+        cfg.limits.max_steps = 77;
+        cfg.away.max_seconds = 600;
+        let away = LocalSource::new(d.clone()).away();
+        let b = away.budget(&cfg, true);
+        assert_eq!((b.max_steps, b.max_ms), (77, 600_000));
+        cfg.away.max_seconds = 3600;
+        assert_eq!(away.budget(&cfg, true).max_ms, 1_800_000);
+        // The chat's own host mode has no such cap.
+        assert_eq!(LocalSource::new(d).budget(&cfg, true).max_ms, i64::MAX);
+    }
+
+    // A turn a restart cut goes on only when no cap cut it: that one is the person's to continue.
+    #[test]
+    fn a_resume_goes_on_only_when_no_stop_was_kept() {
+        assert!(onward_fits(Why::Resume, None));
+        for s in [Stop::Steps, Stop::Time, Stop::Cost, Stop::Repeats] {
+            assert!(!onward_fits(Why::Resume, Some(s)), "{s:?}");
+        }
     }
 
     // S-74: only a person's chat looks at the shared folder (beside it, once it is open) and gets

@@ -363,7 +363,7 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
     out.push(("Clio asks, a long description", a));
     let mut a = conversation(false);
     a.chat.start_turn(188_000);
-    a.chat.todo = super::todo::parse(
+    a.chat.todo = super::todo::from_lines(
         &[
             "[x] read the orders service config",
             "[x] find where the connection pool is built",

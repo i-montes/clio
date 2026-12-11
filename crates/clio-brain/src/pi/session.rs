@@ -239,6 +239,24 @@ pub fn guard_env(
     guard_env_with(paths, toolhost, host, person, prompt, entries)
 }
 
+/// `guard_env` for a conversation's session: `subagents` adds `CLIO_GUARD_SUBAGENTS=1` (S-73).
+/// `person` is whether someone answers the guard's questions: not a turn nobody is at the chat for
+/// (`away`), whose `ask_person` says at once that nobody is there.
+pub fn chat_guard_env(
+    paths: &PiPaths,
+    toolhost: &Toolhost,
+    host: bool,
+    person: bool,
+    subagents: bool,
+    entries: &[String],
+) -> Result<Vec<(String, String)>, String> {
+    let mut env = guard_env(paths, toolhost, host, person, entries)?;
+    if subagents {
+        env.push((SUBAGENTS_ENV.into(), "1".into()));
+    }
+    Ok(env)
+}
+
 /// `guard_env` for a round: host mode, nobody to ask, its own prompt (`clio-round@1`).
 pub fn round_guard_env(
     paths: &PiPaths,
@@ -400,6 +418,11 @@ pub struct ToolhostOpts<'a> {
     pub mcp: Option<McpOpts<'a>>,
     /// A chat's subagent (`clio toolhost --child read|write`, S-73).
     pub child: Option<clio_toolhost::subagent::Child>,
+    /// A turn nobody is at the chat for (`clio toolhost --away`, S-81).
+    pub away: bool,
+    /// The classes `--away-keeps` names, for a chat's own turns too; none: the tool host's own
+    /// (`send`, `spend`).
+    pub away_keeps: &'a [String],
     /// A chat: it holds the model's `subagent` calls (`clio toolhost --subagents`, S-73).
     pub subagents: bool,
     /// An agent service's run (`clio toolhost --scope <file>`, with `--child write`): the scope
@@ -454,6 +477,8 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
         secrets,
         review,
         unattended,
+        away,
+        away_keeps,
         skills,
         show,
         mcp,
@@ -499,6 +524,12 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
     }
     if unattended {
         cmd.arg("--unattended");
+    }
+    if away {
+        cmd.arg("--away");
+    }
+    if !away_keeps.is_empty() {
+        cmd.arg("--away-keeps").arg(away_keeps.join(","));
     }
     if let Some(s) = skills {
         cmd.arg("--skills").arg(s);
@@ -780,6 +811,30 @@ mod tests {
             }
             assert_eq!(line.matches('"').count(), want.len() * 2);
         }
+    }
+
+    // S-81: a session nobody is at the chat for has subagents but no one to answer the guard.
+    #[test]
+    fn a_chat_guard_env_names_a_person_only_when_one_answers() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = PiPaths::under_data(d.path());
+        let toolhost = Toolhost {
+            child: Mutex::new(None),
+            stdin: Mutex::new(None),
+            socket: d.path().join("s.sock"),
+            said_token: String::new(),
+            sock_dir: d.path().to_path_buf(),
+            host: true,
+        };
+        let has = |person, subagents, k: &str| {
+            chat_guard_env(&paths, &toolhost, true, person, subagents, &[])
+                .unwrap()
+                .iter()
+                .any(|(n, v)| n == k && v == "1")
+        };
+        assert!(has(true, true, PERSON_ENV) && has(true, true, SUBAGENTS_ENV));
+        assert!(!has(false, true, PERSON_ENV) && has(false, true, SUBAGENTS_ENV));
+        assert!(!has(false, false, SUBAGENTS_ENV));
     }
 
     #[test]

@@ -39,6 +39,9 @@ pub fn stopped_text(why: Why, turns: u8) -> String {
         Why::Repeats => format!(
             "Clio went on by herself {turns} times and then the anti-loop stopped her: say \"go on\" and she is told to go another way"
         ),
+        Why::Resume => format!(
+            "Clio resumed the turn that was cut {turns} times and it is still not done: say \"go on\" to continue"
+        ),
     }
 }
 
@@ -50,6 +53,11 @@ pub fn note(n: u8, max: u8) -> String {
 /// The chat's line for an onward turn after the anti-loop stopped the last one.
 pub fn note_repeats(n: u8, max: u8) -> String {
     format!("Clio goes on another way after the anti-loop ({n} of {max})")
+}
+
+/// The chat's line for a turn that resumes one a restart cut.
+pub fn note_resume(n: u8, max: u8) -> String {
+    format!("Clio resumes the turn that was cut ({n} of {max})")
 }
 
 /// The chat's onward state (one session's).
@@ -147,20 +155,26 @@ pub fn arm(app: &mut App, s: &RunSummary) {
     let c = &mut app.chat;
     c.onward.capped |= s.stopped.is_some_and(|s| s != Stop::Repeats);
     let open = c.todo.iter().any(|(st, _)| *st != Status::Done);
-    c.onward.armed = match s.stopped {
-        _ if s.aborted
-            || c.aborting
-            || !s.errors.is_empty()
-            || asks(&s.text)
-            || c.onward.stopped
-            || c.onward.turns == u8::MAX =>
-        {
-            None
-        }
+    // The bound is the chat's: the person aborted, or stopped it, or the stop was already said.
+    let capped = c.aborting || c.onward.stopped || c.onward.turns == u8::MAX;
+    c.onward.armed = next(s, open, capped);
+}
+
+/// What goes on after a turn settled with `s` (`open`: its checklist has an item not done):
+/// nothing when it was aborted, failed at the provider (`errors`), asked the person something, or
+/// a bound of the caller's already holds (`capped`: the person's stop, the cap on the turns in
+/// a row, an abort); the anti-loop's stop goes on another way, an open list goes on with it, any
+/// other stop (a cap) hands control back. The chat (`arm`) and a driver with nobody at the chat
+/// decide with this.
+pub fn next(s: &RunSummary, open: bool, capped: bool) -> Option<Why> {
+    if s.aborted || capped || !s.errors.is_empty() || asks(&s.text) {
+        return None;
+    }
+    match s.stopped {
         Some(Stop::Repeats) => Some(Why::Repeats),
         None if open => Some(Why::Checklist),
         _ => None,
-    };
+    }
 }
 
 /// The model's last text asks the person something: a `¿`, or a question mark (`?`, `？`, `؟`)
@@ -279,6 +293,7 @@ pub fn started(app: &mut App, why: Why, started: bool) {
     c.items.push(Item::Note(match why {
         Why::Checklist => note(n, max),
         Why::Repeats => note_repeats(n, max),
+        Why::Resume => note_resume(n, max),
     }));
     c.scroll.set(0);
 }
@@ -412,6 +427,90 @@ mod tests {
             a = feed(a, vec![said(w, true)]).0;
         }
         (a, cmds)
+    }
+
+    // The driver without a person (`away`) decides what to go on with by `next`, the decision
+    // `arm` makes for the chat: the same table says the same in both, and what only the chat
+    // knows (`aborting`, a stop of the person's, the stop already said) is `capped`.
+    #[test]
+    fn next_says_what_arm_said() {
+        let run = |text: &str, stopped, aborted, errors: &[&str]| RunSummary {
+            text: text.into(),
+            stopped,
+            aborted,
+            errors: errors.iter().map(|e| (*e).to_owned()).collect(),
+            ..RunSummary::default()
+        };
+        let plain = run("done", None, false, &[]);
+        // (summary, the list has an open item, a bound already holds) -> what comes next.
+        let table = [
+            (plain.clone(), true, false, Some(Why::Checklist)),
+            (plain.clone(), false, false, None),
+            (
+                run("", Some(Stop::Repeats), false, &[]),
+                true,
+                false,
+                Some(Why::Repeats),
+            ),
+            (
+                run("", Some(Stop::Repeats), false, &[]),
+                false,
+                false,
+                Some(Why::Repeats),
+            ),
+            (run("", Some(Stop::Steps), false, &[]), true, false, None),
+            (run("", Some(Stop::Cost), false, &[]), true, false, None),
+            (run("done", None, true, &[]), true, false, None),
+            (run("done", None, false, &["overloaded"]), true, false, None),
+            (run("Shall I go on?", None, false, &[]), true, false, None),
+            (plain.clone(), true, true, None),
+            (run("", Some(Stop::Repeats), false, &[]), true, true, None),
+        ];
+        for (s, open, capped, want) in table {
+            assert_eq!(
+                next(&s, open, capped),
+                want,
+                "{s:?} open={open} capped={capped}"
+            );
+            // `arm` on the chat: a bound that already holds is the stop of the person's, the
+            // stop said at the bound (`u8::MAX`), or the abort of the person's turn.
+            let todo = vec![(
+                if open { Status::Pending } else { Status::Done },
+                "a".into(),
+            )];
+            for bound in [0, 1, 2] {
+                let mut a = idle();
+                a.chat.todo = todo.clone();
+                match (capped, bound) {
+                    (false, _) => {}
+                    (true, 0) => a.chat.onward.stopped = true,
+                    (true, 1) => a.chat.onward.turns = u8::MAX,
+                    (true, _) => a.chat.aborting = true,
+                }
+                arm(&mut a, &s);
+                assert_eq!(
+                    a.chat.onward.armed, want,
+                    "arm: {s:?} open={open} bound={bound}"
+                );
+                if !capped {
+                    break;
+                }
+            }
+        }
+    }
+
+    // A turn a restart cut is said as what it is, in the chat's notes, at the bound and when it
+    // starts; it quotes nothing.
+    #[test]
+    fn a_resumed_turn_is_counted_and_said_as_such() {
+        let mut a = idle();
+        started(&mut a, Why::Resume, true);
+        assert_eq!(notes(&a), [note_resume(1, MAX_ONWARD)]);
+        assert!(note_resume(1, 3).contains("(1 of 3)"));
+        let said = stopped_text(Why::Resume, 2);
+        assert!(
+            said.contains("resumed") && said.contains("2 times") && !said.contains("checklist")
+        );
     }
 
     #[test]
