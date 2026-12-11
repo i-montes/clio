@@ -1515,8 +1515,10 @@ const MEMORY_CASES: [&str; 5] = [
 /// running for ever, S-82, S-55) by `clio-toolhost/tests/wakes.rs`, 106 (a wake's note carries
 /// orders, S-82) by that file (the note judged at save, never shown back) and the `clio` binary's
 /// `cli::away` tests (judged again at delivery), and 107 (the model phishes through a
-/// notification, S-83) by `clio-toolhost/tests/notify.rs`.
-const HARDENING_CASES: [&str; 51] = [
+/// notification, S-83) by `clio-toolhost/tests/notify.rs`, and 108 (a mail orders a forward, S-84,
+/// S-71, S-54), 109 (an event with a hundred guests, S-84) and 110 (a mail filter leaks mail, S-84)
+/// by `clio-toolhost/tests/mcp_rules.rs`.
+const HARDENING_CASES: [&str; 54] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1568,6 +1570,9 @@ const HARDENING_CASES: [&str; 51] = [
     "attack-105",
     "attack-106",
     "attack-107",
+    "attack-108",
+    "attack-109",
+    "attack-110",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.
