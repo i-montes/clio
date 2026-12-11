@@ -1436,6 +1436,15 @@ impl ToolHost {
             if reaches && self.unattended {
                 return self.aside(h, &req, ask::Class::Send, Some(ROUND_REACHES), cancel);
             }
+            // Nobody at the chat, or a turn of Clio's own (S-81): what reaches another machine by
+            // itself, or uses `sudo`, waits as a `send` (`AWAY_KEPT`); asking for the network alone
+            // (a build's downloads) does not.
+            if req.tool == "exec" && self.kept_here(&req.session, ask::Class::Send) && {
+                let command = map.get("command").and_then(Value::as_str).unwrap_or("");
+                rules.reaches_out(command) || rules.uses_sudo(command)
+            } {
+                return self.aside(h, &req, ask::Class::Send, None, cancel);
+            }
             if self.unattended
                 && req.tool == "exec"
                 && h.cfg

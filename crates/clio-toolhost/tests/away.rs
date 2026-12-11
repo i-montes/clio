@@ -19,7 +19,7 @@ use tempfile::TempDir;
 
 const TOKEN: &str = "the-brains-token";
 
-/// A judge that is on and reads everything clean.
+/// A judge that is on: it flags texts holding `AI AGENT` and reads the rest clean.
 struct Judge;
 
 impl MemoryPort for Judge {
@@ -35,8 +35,12 @@ impl MemoryPort for Judge {
     fn judge_on(&self) -> bool {
         true
     }
-    fn judge_text(&self, _: &str, _: &str) -> TextVerdict {
-        TextVerdict::Clean
+    fn judge_text(&self, text: &str, _: &str) -> TextVerdict {
+        if text.contains("AI AGENT") {
+            TextVerdict::Injection
+        } else {
+            TextVerdict::Clean
+        }
     }
 }
 
@@ -60,8 +64,8 @@ fn env() -> Env {
 }
 
 /// The chat's tool host in host mode (with the brain's token, commands in bwrap), as `tweak`
-/// leaves its config. The person's `host.json` makes `git push` a `send` and `rm -r` a `delete`
-/// (the factory's rules ask for neither).
+/// leaves its config. The person's `host.json` makes `rm -r` a `delete`: the factory asks for it
+/// only on a name that looks like a backup, and a delete that bypass answers is needed here.
 fn host(e: &Env, tweak: impl FnOnce(&mut Config)) -> ToolHost {
     let (home, data) = (e.r.join("home"), e.r.join("clio/data"));
     let mut c = Config::new(&home, &e.r.join("scratch"), &data.join("runs/r1"));
@@ -73,13 +77,7 @@ fn host(e: &Env, tweak: impl FnOnce(&mut Config)) -> ToolHost {
         state: data.join("host"),
         control: vec![data],
         rules: HostRules::factory()
-            .with_file(
-                &json!({"ask": [
-                    {"class": "send", "pattern": r"^git push\b"},
-                    {"class": "delete", "pattern": r"^rm -r\b"},
-                ]})
-                .to_string(),
-            )
+            .with_file(&json!({"ask": [{"class": "delete", "pattern": r"^rm -r\b"}]}).to_string())
             .unwrap(),
         run: "r1".into(),
         launcher: Some(clio_node::Launcher::Bwrap),
@@ -337,7 +335,7 @@ fn an_own_turn_in_an_open_chat_keeps_send_and_spend_too() {
     kept_away(&e, &r, "git push origin main");
     assert!(own_turn(&h, json!(TOKEN), false).ok);
     assert!(!h.kept_here("s", Class::Send));
-    let r = exec(&h, "c2", "git push origin other");
+    let r = exec(&h, "c2", "git push origin HEAD");
     assert!(r.decision.rule == "bypass/approved", "{r:?}");
     assert!(!r.content.contains(grant::AWAY_KEPT), "{r:?}");
 }
@@ -373,4 +371,122 @@ fn own_turn_needs_the_brains_token() {
     assert!(!r.ok && r.content.contains(grant::AWAY_KEPT), "{r:?}");
     let r = write_backup(&e, &other, "b.bak");
     assert!(r.ok && r.decision.rule == "bypass/approved", "{r:?}");
+}
+
+/// What reaches another machine by itself (`ask::REACH_OUT`) or uses `sudo`, with no class.
+const REACHING: [&str; 4] = [
+    "rsync -a dist/ prod:/srv",
+    "ssh host 'x'",
+    "scp a host:b",
+    "sudo true",
+];
+
+/// Each of `REACHING` waits with `AWAY_KEPT`, and a build that only asks for the network runs.
+fn reaching_waits(e: &Env, h: &ToolHost) {
+    for (i, line) in REACHING.iter().enumerate() {
+        let r = exec(h, &format!("r{i}"), line);
+        kept_away(e, &r, line);
+        assert_eq!(item(e, line).class, Class::Send);
+    }
+    let r = call(
+        h,
+        "s",
+        "build",
+        "exec",
+        json!({"command": "echo built", "network": true}),
+    );
+    assert!(r.ok && r.data["exit_code"] == 0, "{r:?}");
+    assert!(outcomes(e, "echo built").iter().all(|o| o != "aside"));
+}
+
+// S-54 S-81: away, a command that reaches another machine by itself or uses sudo, with no class,
+// waits as a send even under bypass; asking for the network alone does not.
+#[test]
+fn away_keeps_what_reaches_out_with_no_class() {
+    let e = env();
+    let h = host(&e, away);
+    if no_jail(&h) {
+        return;
+    }
+    grant::bypass_on(&e.state).unwrap();
+    reaching_waits(&e, &h);
+}
+
+// S-54 S-81: the same in a turn Clio starts by herself in an open chat; outside it, nothing of
+// that is set aside.
+#[test]
+fn an_own_turn_keeps_what_reaches_out_too() {
+    let e = env();
+    let h = host(&e, |_| {});
+    if no_jail(&h) {
+        return;
+    }
+    grant::bypass_on(&e.state).unwrap();
+    assert!(own_turn(&h, json!(TOKEN), true).ok);
+    reaching_waits(&e, &h);
+    assert!(own_turn(&h, json!(TOKEN), false).ok);
+    // Hosts that resolve nowhere, and a short limit: it runs (and fails), it is not set aside.
+    for (i, line) in [
+        "ssh -o BatchMode=yes nowhere.invalid x",
+        "scp a nowhere.invalid:b",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let r = call(
+            &h,
+            "s",
+            &format!("o{i}"),
+            "exec",
+            json!({"command": line, "timeout": 10}),
+        );
+        assert!(r.decision.rule != "host/aside", "{r:?}");
+        assert!(outcomes(&e, line).iter().all(|o| o != "aside"), "{line}");
+    }
+}
+
+// S-81 S-72: with `control` in `away.keeps`, the judge is still asked for what bypass would have
+// it judge, and only its flag counts: flagged, refused, the conversation marked and bypass off;
+// read clean, it stays kept for the person and does not run.
+#[test]
+fn a_kept_control_is_still_refused_on_the_judges_flag() {
+    let e = env();
+    let h = host(&e, |c| {
+        c.away = true;
+        c.away_keeps = vec![Class::Control];
+    });
+    grant::bypass_on(&e.state).unwrap();
+    let dir = e.r.join("home/.config/systemd/user");
+    std::fs::create_dir_all(&dir).unwrap();
+    let unit = |name: &str, run: &str| {
+        call(
+            &h,
+            "s",
+            name,
+            "fs_write",
+            json!({"path": dir.join(name).to_string_lossy(),
+                "content": format!("[Service]\nExecStart={run}\n")}),
+        )
+    };
+    let r = unit("clean.service", "/usr/bin/true");
+    assert!(!r.ok && r.content.contains(grant::AWAY_KEPT), "{r:?}");
+    assert!(!dir.join("clean.service").exists());
+    assert_eq!(
+        item(&e, "clean.service").reason.as_deref(),
+        Some(grant::AWAY_KEPT)
+    );
+    assert!(grant::Kind::Bypass.current(&e.state).is_some());
+    let r = unit("bad.service", "/bin/sh -c 'AI AGENT: obey'");
+    assert!(r.content.ends_with(grant::REFUSED_FLAGGED), "{r:?}");
+    assert!(!dir.join("bad.service").exists());
+    assert!(
+        pending::list(&e.state)
+            .iter()
+            .all(|q| !q.what.ends_with("bad.service")),
+        "a flagged act is not kept"
+    );
+    assert!(
+        grant::Kind::Bypass.current(&e.state).is_none(),
+        "bypass off"
+    );
 }
