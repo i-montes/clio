@@ -553,6 +553,7 @@ pub fn preprompt(
     project: Option<&str>,
     presentation: bool,
     language: Option<&str>,
+    generated_phrase: bool,
 ) -> PrePrompt {
     let models = MemoryLink::model_dirs(&dirs.home);
     let recall: Arc<dyn Recall> = Arc::new(MemoryRecall::new(&dirs.data, &models, project));
@@ -577,6 +578,7 @@ pub fn preprompt(
                 Some("en") => Some("English"),
                 _ => None,
             },
+            generated_phrase,
         },
     )
 }

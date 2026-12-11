@@ -440,9 +440,7 @@ fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
 /// Why the sealed passphrase may not be deleted: it was generated (a new install) and the person
 /// has not seen it (`clio vault recovery`), so it is its only copy.
 fn only_copy(dirs: &Dirs) -> Option<String> {
-    let said = super::setup::questions::load(dirs);
-    let is = |id: &str, v: &str| said.get(id).is_some_and(|r| r.answer == v);
-    (is("vault.phrase", "generated") && !is("vault.recovery", "seen")).then(|| {
+    super::setup::questions::phrase_unseen(dirs).then(|| {
         "the sealed passphrase is the only copy of the vault's: run clio vault recovery first and keep it somewhere safe; nothing was deleted".into()
     })
 }
@@ -1314,6 +1312,23 @@ mod tests {
         );
         let said = super::super::setup::questions::load(&dirs);
         assert_eq!(said["vault.recovery"].answer, "seen");
+    }
+
+    // The first conversation tells the person to keep a passphrase Clio generated and they have
+    // not seen (step 8 of `first-day`), and only that one.
+    #[test]
+    fn the_phrase_is_unseen_only_when_generated_and_not_shown_by_recovery() {
+        use super::super::setup::questions::{Record, note, phrase_unseen};
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_in(d.path());
+        std::fs::create_dir_all(&dirs.data).unwrap();
+        assert!(!phrase_unseen(&dirs));
+        note(&dirs, vec![("vault.phrase", Record::new("chosen"))]);
+        assert!(!phrase_unseen(&dirs));
+        note(&dirs, vec![("vault.phrase", Record::new("generated"))]);
+        assert!(phrase_unseen(&dirs));
+        note(&dirs, vec![("vault.recovery", Record::new("seen"))]);
+        assert!(!phrase_unseen(&dirs));
     }
 
     // A generated passphrase's seal is its only copy: `seal --remove` keeps it until the person

@@ -127,6 +127,14 @@ pub fn load(dirs: &Dirs) -> BTreeMap<String, Record> {
         .unwrap_or_default()
 }
 
+/// The vault's passphrase was generated for the person (a new install) and they have not seen it
+/// (`clio vault recovery`): the sealed copy is the only one.
+pub fn phrase_unseen(dirs: &Dirs) -> bool {
+    let said = load(dirs);
+    let is = |id: &str, v: &str| said.get(id).is_some_and(|r| r.answer == v);
+    is("vault.phrase", "generated") && !is("vault.recovery", "seen")
+}
+
 /// Notes `said` over what was answered, replacing the file at once (never half written). A write
 /// that fails is ignored: that question is asked again.
 pub fn note(dirs: &Dirs, said: Vec<(&'static str, Record)>) {

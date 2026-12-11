@@ -71,7 +71,12 @@ pub fn off_by_person(off: &str) -> bool {
 /// A record's `off` when Clio turned it off (`*_manage off`).
 pub const OFF_BY_CLIO: &str = "turned off by Clio";
 /// The skills Clio ships (`crates/clio-brain/src/cli/skills.rs`).
-pub const SHIPPED_SKILLS: [&str; 3] = ["skill-creator", "service-creator", "mcp-installer"];
+pub const SHIPPED_SKILLS: [&str; 4] = [
+    "skill-creator",
+    "service-creator",
+    "mcp-installer",
+    "first-day",
+];
 const MAX_REASON: usize = 300;
 
 /// What a manage tool acts on: its folder beside the skills folder, its word, its actions and the

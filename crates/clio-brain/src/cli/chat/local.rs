@@ -619,6 +619,7 @@ impl SessionSource for LocalSource {
             // Only a new session: an old one is the middle of a conversation.
             self.presentation && matches!(target, Target::New { .. }),
             cfg.ui.language.as_deref(),
+            crate::cli::setup::questions::phrase_unseen(d),
         );
         pre.set_summaries(cfg.memory.session_summary);
         // A new session's prompt holds the blocks: they are not sent again in the message. A
