@@ -530,13 +530,14 @@ impl ToolHost {
         let verdict = self.verdict_of(text, &w.source);
         match verdict {
             // A run nobody watches (a round, S-71; an agent service's, S-78) and a wake's note
-            // (S-82) read only judged text: a judge that is missing or silent withholds it, and the
-            // mark ends the run.
+            // (S-82) read only judged text: a judge that is missing or silent withholds it. The
+            // mark ends a run nobody watches; the person's conversation is not marked, as nothing
+            // of the text was read (`late` could never clear a mark with no text kept).
             TextVerdict::NoJudge | TextVerdict::NoAnswer if strict => {
                 for (n, &i) in wrapped.iter().enumerate() {
                     out[i] = Value::String(if n == 0 {
                         format!(
-                            "[withheld by Clio] {} bytes of outside text from {} `{}` were not shown to you: Clio's judge did not answer, and an unattended run reads only judged text. Stop and give your answer now.",
+                            "[withheld by Clio] {} bytes of outside text from {} `{}` were not shown to you: Clio's judge did not answer, and here only judged text is read. Stop and give your answer now.",
                             text.len(),
                             w.tool,
                             w.source
@@ -545,7 +546,9 @@ impl ToolHost {
                         String::new()
                     });
                 }
-                self.mark(&req.session, UNJUDGED);
+                if self.unwatched() {
+                    self.mark(&req.session, UNJUDGED);
+                }
                 json!({ "judge": "unanswered", "withheld": { "tool": w.tool, "source": w.source, "bytes": text.len() } })
             }
             TextVerdict::Clean => Value::Null,

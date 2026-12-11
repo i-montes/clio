@@ -316,6 +316,9 @@ pub trait Session: Send + Sync {
     /// (`Some(suspect)`), so they mark this session the same way, and are not given when the
     /// mark cannot be made. `ask` is Clio's request that goes with them.
     fn queue_findings(&self, _findings: &str, _marked: Option<bool>, _ask: &'static str) {}
+    /// `queue_findings` for what `judged` already let through (a wake's note in an away run): it
+    /// goes with the next turn as it is, not read again.
+    fn queue_judged(&self, _shown: &str, _ask: &'static str) {}
     /// Notices of what Clio did by herself (`round::for_model`), shown in this chat now: they go
     /// with the person's next message, once, judged, as those shown when it opened.
     fn add_news(&self, _news: String) {}

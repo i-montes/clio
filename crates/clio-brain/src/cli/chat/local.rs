@@ -854,7 +854,7 @@ struct ChatSession {
     /// The last turn, for what it changed (`last_work`).
     turn: Mutex<super::review::Turn>,
     /// A review's findings for the next message, and the reviewer's mark.
-    findings: Mutex<Option<(String, Option<bool>, &'static str)>>,
+    findings: Mutex<Option<Queued>>,
     /// Clio's skills folder: a chat's (S-68).
     skills: Option<PathBuf>,
     /// Failed reviews in a row of each skill's drafts, by name.
@@ -2173,6 +2173,10 @@ const SUMMARY_AFTER_PROMPTS: u64 = 4;
 const SUMMARY_STEPS: u32 = 4;
 const SUMMARY_MS: i64 = 30_000;
 
+/// Data queued for the next turn (`queue_findings`): the text, the reviewer's mark, Clio's request,
+/// and whether `judged` let it through already (`queue_judged`).
+type Queued = (String, Option<bool>, &'static str, bool);
+
 impl Session for ChatSession {
     fn run_prompt(
         &self,
@@ -2219,12 +2223,14 @@ impl Session for ChatSession {
         let findings = match queued {
             // A round's own data (S-71) and a wake's note (S-82, whoever is at this chat): judged
             // strictly, or the turn does not start.
-            Some((f, _, ask)) if self.round || ask == WAKE_ASK => Some((
+            // What `judged` let through already: read strictly once is enough.
+            Some((f, _, ask, true)) => Some((f, ask)),
+            Some((f, _, ask, false)) if self.round || ask == WAKE_ASK => Some((
                 jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, &f)
                     .map_err(PiError::Io)?,
                 ask,
             )),
-            Some((f, marked, ask)) => Some((
+            Some((f, marked, ask, false)) => Some((
                 jev::findings_for_model(&self.toolhost.socket, &self.pi.session_id, &f, marked)
                     .map_err(PiError::Io)?,
                 ask,
@@ -2511,7 +2517,11 @@ impl Session for ChatSession {
     }
 
     fn queue_findings(&self, findings: &str, marked: Option<bool>, ask: &'static str) {
-        *locked(&self.findings) = Some((findings.to_owned(), marked, ask));
+        *locked(&self.findings) = Some((findings.to_owned(), marked, ask, false));
+    }
+
+    fn queue_judged(&self, shown: &str, ask: &'static str) {
+        *locked(&self.findings) = Some((shown.to_owned(), None, ask, true));
     }
 
     fn add_news(&self, news: String) {

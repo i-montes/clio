@@ -4322,7 +4322,7 @@ fn a_due_wake_with_the_chat_open_runs_once_in_the_chat() {
 
 // S-82: a wake's note is read again, strictly, when the wake runs, also in the open chat: with a
 // judge that takes the request and never answers, no model ever sees the note; the wake is dropped
-// as not judged clean, and the chat says so.
+// as not judged clean, and the chat says so; the conversation is not marked (nothing was read).
 #[test]
 fn a_wake_whose_judge_hangs_reaches_no_model() {
     if can_run("wake_judge_hangs", true).is_none() {
@@ -4332,7 +4332,7 @@ fn a_wake_whose_judge_hangs_reaches_no_model() {
         {"text": "primera respuesta"},
         {"text": "a turn nobody should have had"},
     ]);
-    let (w, _vault, _jev, _id) = wake_world(
+    let (w, _vault, _jev, id) = wake_world(
         script,
         json!({}),
         "check-build",
@@ -4372,6 +4372,15 @@ fn a_wake_whose_judge_hangs_reaches_no_model() {
             why: "its note was not judged clean".into()
         }
     );
+    // Nothing of the note was read: the person's conversation is not marked for it.
+    let marks = std::fs::read_to_string(
+        w.home()
+            .join(".local/share/clio/runs")
+            .join(&id)
+            .join("toolhost/tainted.json"),
+    )
+    .unwrap();
+    assert!(!marks.contains("\"unjudged\""), "{marks}");
     drop(hangs);
 }
 

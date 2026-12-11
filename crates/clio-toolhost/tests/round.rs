@@ -292,7 +292,8 @@ fn a_rounds_judge_that_does_not_answer_withholds_the_text() {
 
 // S-82: a wake's note is read strictly when the wake runs, whoever watches the host (an away
 // run's, the person's open chat): with `strict`, a judge that does not answer, or no judge at all,
-// withholds it as for a round; without `strict` a watched host goes on with the text as before.
+// withholds it as for a round, but a watched host's conversation is not marked (nobody read the
+// text; a round's is, which ends it); without `strict` a watched host goes on with the text.
 #[test]
 fn a_strict_judging_withholds_what_a_silent_or_missing_judge_did_not_read() {
     let strict = |e: &Env, text: &str| {
@@ -319,7 +320,18 @@ fn a_strict_judging_withholds_what_a_silent_or_missing_judge_did_not_read() {
         assert!(!r.content.contains("the disk"), "{r:?}");
         assert_eq!(r.data["judge"], "unanswered", "{r:?}");
         assert!(r.data.get("withheld").is_some(), "{r:?}");
+        assert!(!r.tainted, "{r:?}");
+        let marks = std::fs::read_to_string(e.run.join("tainted.json")).unwrap_or_default();
+        assert!(!marks.contains("\"unjudged\""), "{marks}");
     }
+    let round = env(true);
+    assert!(
+        strict(&round, "SILENT: x")
+            .content
+            .starts_with("[withheld by Clio]")
+    );
+    let marks = std::fs::read_to_string(round.run.join("tainted.json")).unwrap();
+    assert!(marks.contains("\"unjudged\""), "{marks}");
     let lax = env_with(|c| c.memory = None);
     let r = call(
         &lax,

@@ -116,9 +116,16 @@ fn vault(home: &Path, run: &Path) -> Killed {
 
 /// A judge on loopback that reads everything clean and says no to every other question.
 fn judge() -> String {
+    judge_seen().0
+}
+
+/// `judge`, and the bodies of the requests it was sent.
+fn judge_seen() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = seen.clone();
     std::thread::spawn(move || {
         for conn in l.incoming() {
             let Ok(mut c) = conn else { return };
@@ -135,6 +142,9 @@ fn judge() -> String {
             }
             let mut body = vec![0u8; len];
             let _ = r.read_exact(&mut body);
+            kept.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&body).into_owned());
             let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let mut answers = serde_json::Map::new();
             for (q, def) in req["questions"].as_object().into_iter().flatten() {
@@ -153,7 +163,7 @@ fn judge() -> String {
             );
         }
     });
-    base
+    (base, seen)
 }
 
 fn printed(o: &std::process::Output) -> String {
@@ -491,8 +501,8 @@ fn a_wake_runs_once_in_its_own_conversation() {
     cfg["model"]["model"] = json!("fm");
     cfg["model"]["base_url"] = json!(provider.base_url);
     cfg["mode"] = json!("host");
-    cfg["jev"] =
-        json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": judge()});
+    let (jev, judged) = judge_seen();
+    cfg["jev"] = json!({"enabled": true, "memory": false, "tool_hints": false, "base_url": jev});
     std::fs::write(&cfg_path, cfg.to_string()).unwrap();
     let pi = home.join(".local/share/clio/pi");
     std::fs::create_dir_all(&pi).unwrap();
@@ -589,6 +599,14 @@ fn a_wake_runs_once_in_its_own_conversation() {
         "{last}"
     );
     assert!(!clio_brain::pi::preprompt::WAKE_ASK.contains("mira el build"));
+    // The note was read by the judge once, strictly, and not again on its way to the turn.
+    let reads = judged
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|b| b.contains("mira el build de la rama nueva"))
+        .count();
+    assert_eq!(reads, 1, "{:#?}", judged.lock().unwrap());
     let listed = clio(&["away"]);
     assert!(
         listed.contains(&format!("wake w1 · run {id} · done")),
@@ -642,6 +660,11 @@ fn a_wake_runs_once_in_its_own_conversation() {
 #[test]
 fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
     if need("run_due_wake", true).is_none() {
+        return;
+    }
+    // A release build never reads `CLIO_SYSTEMD_RUN`: it would start the machine's own.
+    if !cfg!(debug_assertions) {
+        eprintln!("SKIPPED run_due_wake: the systemd-run double only exists in debug builds");
         return;
     }
     let tmp = tempfile::tempdir().unwrap();

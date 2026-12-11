@@ -32,6 +32,10 @@ struct Fake {
     resume_only: bool,
     /// Whether the tool host takes `own_turn` (and `own_turn_chain`).
     own_ok: bool,
+    /// Each turn fails before any prompt (no event) with this error.
+    fail_before: Option<&'static str>,
+    /// Each turn fails with this error after its events.
+    fail_after: Option<&'static str>,
 }
 
 impl Fake {
@@ -49,6 +53,8 @@ impl Fake {
             word: AtomicBool::new(false),
             resume_only: false,
             own_ok: true,
+            fail_before: None,
+            fail_after: None,
         }
     }
     fn say(&self, s: String) {
@@ -81,7 +87,14 @@ impl Session for Fake {
         assert_eq!(text, "", "Clio's own turn has no words of the person");
         let n = self.turns.fetch_add(1, Ordering::SeqCst) + 1;
         self.say(format!("turn {n}"));
-        Ok((self.turn)(n, cancel, on_event))
+        if let Some(e) = self.fail_before {
+            return Err(PiError::Io(e.into()));
+        }
+        let sum = (self.turn)(n, cancel, on_event);
+        match self.fail_after {
+            Some(e) => Err(PiError::Io(e.into())),
+            None => Ok(sum),
+        }
     }
     fn steer(&self, _: &str) -> Result<(), PiError> {
         Ok(())
@@ -110,6 +123,9 @@ impl Session for Fake {
     }
     fn queue_findings(&self, findings: &str, marked: Option<bool>, ask: &'static str) {
         self.say(format!("queued {findings} {marked:?} {ask}"));
+    }
+    fn queue_judged(&self, shown: &str, ask: &'static str) {
+        self.say(format!("queued judged {shown} {ask}"));
     }
     fn manage_news(&self) -> (Vec<String>, Vec<crate::cli::manage::Request>) {
         self.say("manage_news".into());
@@ -756,7 +772,7 @@ fn away_data_the_judge_flags_never_starts_a_turn() {
     assert!(fake.said().contains(&"shutdown".to_owned()));
     assert!(!fake.said().iter().any(|s| s.starts_with("queued")));
     assert_eq!(notices(&d).len(), 1);
-    // Judged clean: what the judge let through goes as data with Clio's request, marked.
+    // Judged clean: what the judge let through goes as data with Clio's request, as judged.
     let fake = Arc::new(Fake::new(Box::new(|_, _, _| said("done"))));
     assert_eq!(
         drive_with(&d, "r1", &fake, Some("the wake's note"), |_| {}),
@@ -768,7 +784,7 @@ fn away_data_the_judge_flags_never_starts_a_turn() {
         [
             "own_turn true",
             "judged the wake's note",
-            "queued judged Some(false) ASK",
+            "queued judged judged ASK",
             "turn 1"
         ],
         "{s:?}"
@@ -1654,7 +1670,7 @@ fn the_wake_text_says_how_late() {
 }
 
 // S-82, S-55: what the turn is asked is fixed words that quote nothing; the note goes only through
-// the judge, as data, and only what the judge lets through is queued.
+// the judge, as data, and only what the judge lets through is queued, as judged (not read again).
 #[test]
 fn the_wake_ask_quotes_nothing() {
     let t = tempfile::tempdir().unwrap();
@@ -1689,7 +1705,7 @@ fn the_wake_ask_quotes_nothing() {
     assert_eq!(
         queued,
         [&format!(
-            "queued WHAT THE JUDGE LET THROUGH Some(false) {WAKE_ASK}"
+            "queued judged WHAT THE JUDGE LET THROUGH {WAKE_ASK}"
         )]
     );
     assert!(
@@ -2441,6 +2457,43 @@ fn a_failed_wake_turn_in_the_chat_waits_or_is_dropped_and_said() {
             why: TURN_FAILED.into()
         }
     );
+}
+
+// S-82: a wake's run whose turn failed before any prompt (nothing reached the model: the judge's
+// second reading, a tool host that did not answer) did not run: the wake is not fired but given
+// back and the try counted; the third drops it.
+#[test]
+fn a_wake_whose_turn_failed_before_any_prompt_is_not_fired() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    put_wake(&d, "r1", T0, None);
+    let mut f = Fake::new(endless());
+    f.fail_before = Some(round::JUDGE_SILENT);
+    let fake = Arc::new(f);
+    for n in 1..=2 {
+        let o = run_wake(&d, "w1", T0 + H, &fake, &ok);
+        assert!(matches!(o, Outcome::NotRun(_)), "{n}: {o:?}");
+        assert_eq!(state_of(&d, "w1"), WakeState::Waiting, "{n}");
+        assert!(!claimed(&d, "w1"), "{n}");
+    }
+    run_wake(&d, "w1", T0 + H, &fake, &ok);
+    assert_eq!(state_of(&d, "w1"), WakeState::Dropped { why: TRIED.into() });
+    // Said as a run that did not go on, never as one that went on; nothing in the runs' log.
+    assert!(
+        told(&d)
+            .iter()
+            .all(|t| !t.starts_with("Clio went on by herself")),
+        "{:?}",
+        told(&d)
+    );
+    assert!(log(&d).is_empty(), "{:?}", log(&d));
+    // A turn that failed after its prompt went (an event came) ran: fired, never again.
+    put_wake(&d, "r1", T0, None);
+    let mut f = Fake::new(endless());
+    f.fail_after = Some("pi exited");
+    let o = run_wake(&d, "w2", T0 + H, &Arc::new(f), &ok);
+    assert!(matches!(o, Outcome::Stopped(_)), "{o:?}");
+    assert_eq!(state_of(&d, "w2"), WakeState::Fired { at_ms: T0 + H });
 }
 
 // S-82: a claim the chat made is never left behind. Its wake given up before its turn started

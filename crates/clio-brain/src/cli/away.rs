@@ -616,7 +616,7 @@ fn run_with(
     let starts = match data {
         Some(data) => s
             .judged(data)
-            .map(|shown| s.queue_findings(&shown, Some(false), ask))
+            .map(|shown| s.queue_judged(&shown, ask))
             .map_err(|e| {
                 (
                     format!("what it was to act on was not judged clean: {e}"),
@@ -639,6 +639,12 @@ fn run_with(
     }
     let _ = with_json::<BTreeMap<String, String>, _>(&root, BLOCKED, |b| b.remove(run));
     let (outcome, turns, last) = go(d, run, &*s, c, began);
+    // Its first turn failed before any prompt: nothing ran, so nothing of it is settled as run.
+    if let Outcome::NotRun(reason) = &outcome {
+        s.shutdown();
+        clean();
+        return Ok(not_run(d, run, why, reason));
+    }
     let waiting = s.waiting().len();
     let outcome = match outcome {
         Outcome::Done if waiting > 0 => Outcome::Left(waiting),
@@ -706,6 +712,8 @@ fn first_line(d: &Dirs, text: &str) -> String {
 /// What one turn left: how it ran, and what ended it from outside.
 struct Ended {
     ran: Result<RunSummary, String>,
+    /// The turn sent anything (an event came): it reached its prompt.
+    seen: bool,
     flagged: bool,
     timed: bool,
 }
@@ -767,6 +775,13 @@ fn go(d: &Dirs, run: &str, s: &dyn Session, c: &Ctx<'_>, began: Instant) -> (Out
         }
         let sum = match t.ran {
             Ok(sum) => sum,
+            // The first turn failed before any prompt (what it carried was not given): no run.
+            Err(e) if turns == 1 && !t.seen => {
+                break Outcome::NotRun(format!(
+                    "its turn did not start: {}",
+                    clio_brain::pi::round::cap(&e, 300)
+                ));
+            }
             Err(e) => {
                 break Outcome::Stopped(format!(
                     "it failed: {}",
@@ -827,7 +842,8 @@ fn turn(
 ) -> Ended {
     let dir = d.runs.join(run);
     let cancel = Cancel::new();
-    let (flagged, timed, done) = (
+    let (flagged, timed, done, seen) = (
+        AtomicBool::new(false),
         AtomicBool::new(false),
         AtomicBool::new(false),
         AtomicBool::new(false),
@@ -856,6 +872,7 @@ fn turn(
         });
         let mut ender = round::ender(d, run, &flagged, &cancel);
         let mut watch = |e: &Event| {
+            seen.store(true, Ordering::SeqCst);
             ender(e);
             if let Some(l) = todo::parse(e) {
                 *list = l;
@@ -870,6 +887,7 @@ fn turn(
         ran,
         flagged: flagged.load(Ordering::SeqCst),
         timed: timed.load(Ordering::SeqCst),
+        seen: seen.load(Ordering::SeqCst),
     }
 }
 
