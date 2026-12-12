@@ -1258,30 +1258,27 @@ fn a_connectors_error_does_not_end_the_round() {
     assert!(r.ok && r.content.contains("threads:"), "{r:?}");
 }
 
-// S-71: a round reads only the connectors Clio's catalog rules (Gmail, Calendar): a free tool that
-// says it reads, of a server the person added or of a catalog entry with no rules (Tavily's
-// `tavily_extract` fetches any address), is refused with the round's words, logged, and nothing
-// starts or waits.
+// S-71: a round reads only the connectors Clio's catalog rules (Gmail, Calendar) or opens to rounds
+// (Tavily, Notion): a free tool that says it reads, of a server the person added or of a catalog
+// entry with neither (Playwright, which acts on pages), is refused with the round's words, logged,
+// and nothing starts or waits.
 #[test]
 fn a_round_reads_no_server_outside_the_catalogs_rules() {
     let e = round_env_with(PathBuf::from("/nonexistent/node"));
     install(&e, "time", true, true, 60);
-    install_catalog(&e, "off: turned off");
-    set_record(&e, "tavily", |r| {
+    install_catalog_as(&e, "playwright", "playwright", "off: turned off");
+    set_record(&e, "playwright", |r| {
         r["enabled"] = json!(true);
         r.as_object_mut().unwrap().remove("off");
     });
     {
         let _l = mcp::lock_root(&e.root).unwrap();
-        let mut st = mcp::load_state(&e.root, "tavily").unwrap();
-        st.tools.push(tool(
-            "tavily_extract",
-            "Fetch the pages of these addresses.",
-            true,
-        ));
+        let mut st = mcp::load_state(&e.root, "playwright").unwrap();
+        st.tools
+            .push(tool("browser_snapshot", "Read the page.", true));
         mcp::save_state(&e.root, &st).unwrap();
     }
-    for (server, tool) in [("time", "echo"), ("tavily", "tavily_extract")] {
+    for (server, tool) in [("time", "echo"), ("playwright", "browser_snapshot")] {
         let r = call(
             &e,
             "s",

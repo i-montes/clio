@@ -176,17 +176,18 @@ fn install(e: &Env, entry: &str, name: &str, tools: Vec<Tool>) {
 /// Server `m`, signed in at Google, installed on and confirmed with tools `tools`.
 fn put(e: &Env, mut m: mcp::Manifest, tools: Vec<Tool>) {
     let name = m.name.clone();
-    let r = m.remote.as_mut().unwrap();
-    r.auth = mcp::RemoteAuth::Oauth;
-    r.oauth = Some(json!({
-        "issuer": "https://accounts.google.com",
-        "authorization_endpoint": "https://accounts.google.com/authorize",
-        "token_endpoint": "https://oauth2.googleapis.com/token",
-        "registration_endpoint": "https://accounts.google.com/register",
-        "scopes": ["tools"],
-        "hosts": ["accounts.google.com", "oauth2.googleapis.com"],
-        "discovery": {"authorizationServerUrl": "https://accounts.google.com"},
-    }));
+    if let Some(r) = m.remote.as_mut() {
+        r.auth = mcp::RemoteAuth::Oauth;
+        r.oauth = Some(json!({
+            "issuer": "https://accounts.google.com",
+            "authorization_endpoint": "https://accounts.google.com/authorize",
+            "token_endpoint": "https://oauth2.googleapis.com/token",
+            "registration_endpoint": "https://accounts.google.com/register",
+            "scopes": ["tools"],
+            "hosts": ["accounts.google.com", "oauth2.googleapis.com"],
+            "discovery": {"authorizationServerUrl": "https://accounts.google.com"},
+        }));
+    }
     let v = e.root.join(format!("versions/{name}/1"));
     std::fs::create_dir_all(&v).unwrap();
     std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
@@ -1026,6 +1027,51 @@ fn a_round_reads_a_connector() {
     assert!(r.external, "a server's text: {r:?}");
     let r = call(&e, "s", "google-calendar", "list_events", json!({}));
     ran(&e, &r, "google-calendar");
+}
+
+/// Catalog npm server `entry` installed as the catalog has it, the tools it names as reading free.
+fn install_npm(e: &Env, entry: &str) {
+    let c = catalog::entry(entry).unwrap();
+    let tools = c
+        .modes
+        .iter()
+        .map(|n| Tool {
+            name: n.clone(),
+            schema: json!({"type": "object"}),
+            mode: Mode::Free,
+            ..Default::default()
+        })
+        .collect();
+    put(e, catalog::manifest(&c, &e.root), tools);
+}
+
+// S-71: a round also reads through Tavily and the local Notion package, with the tools the catalog
+// names as reading, though their entries have no rules; a catalog server the catalog does not open
+// to rounds (Playwright, which acts on pages) is still refused.
+#[test]
+fn a_round_reads_tavily_and_notion() {
+    let e = env_with(true);
+    for s in ["tavily", "notion-local", "playwright"] {
+        install_npm(&e, s);
+    }
+    for (server, tool, args) in [
+        ("tavily", "tavily_search", json!({"query": "x"})),
+        (
+            "tavily",
+            "tavily_extract",
+            json!({"urls": ["https://example.com"]}),
+        ),
+        (
+            "notion-local",
+            "API-post-search",
+            json!({"query": "Tareas"}),
+        ),
+    ] {
+        let r = call(&e, "s", server, tool, args);
+        ran(&e, &r, server);
+    }
+    let r = call(&e, "s", "playwright", "browser_snapshot", json!({}));
+    round_refused(&e, &r, clio_toolhost::ROUND_MCP_READS);
 }
 
 // S-71: a round never writes, sends or sets aside through a connector: a tool that writes (even

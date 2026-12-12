@@ -142,6 +142,10 @@ pub struct Entry {
     /// It drives Clio's own Chromium.
     #[serde(default)]
     pub browser: bool,
+    /// A round may call the tools `modes` names though it has no rules (S-71): the person chose
+    /// to have rounds read it.
+    #[serde(default)]
+    pub round: bool,
 }
 
 impl Entry {

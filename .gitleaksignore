@@ -11,3 +11,7 @@ c33c9b8b2912ec35c65536c60ccb2e6570bc62b1:mcp/bridge/test/oauth.test.mjs:generic-
 966e67fa392b4704d17117e8ec6892340260bc83:crates/clio-toolhost/tests/ssh_jail.rs:private-key:1061
 6db81364c98a451e8c39c0a59bea9362b1d7dbf4:crates/clio-toolhost/src/ssh/hosts.rs:private-key:1449
 966e67fa392b4704d17117e8ec6892340260bc83:crates/clio-toolhost/src/ssh/hosts.rs:private-key:1750
+# A made-up Google client secret ("GOCSPX-s3cr3t") in the client_file tests; not a real key.
+0510450f8a2521cb94ccd60ff416bc109e44b44b:crates/clio-brain/src/cli/mcp_client_file.rs:generic-api-key:100
+0510450f8a2521cb94ccd60ff416bc109e44b44b:crates/clio-brain/src/cli/mcp_client_file.rs:generic-api-key:110
+0510450f8a2521cb94ccd60ff416bc109e44b44b:crates/clio-brain/src/cli/mcp_client_file.rs:generic-api-key:163

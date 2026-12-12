@@ -617,9 +617,9 @@ fn round_connectors_line(o: &mut Report, dirs: &Dirs) {
         .iter()
         .any(|n| super::setup::steps::round_reads(&root, n).is_some())
     {
-        "the round reads no connected app: none it reads (Gmail, Google Calendar from Clio's catalog) is installed"
+        "the round reads no connected app: none it reads (Gmail, Google Calendar, Notion, Tavily from Clio's catalog) is installed"
     } else {
-        "the round reads your connected apps (mail, calendar) to tell you what needs you; it never sends, writes or deletes (round.connectors)"
+        "the round reads your connected apps (mail, calendar, Notion, web search) to tell you what needs you; it never sends, writes or deletes (round.connectors)"
     };
     o.say(Level::Pass, msg.into(), None);
 }
@@ -1564,8 +1564,15 @@ mod tests {
             v["round"] = round;
             std::fs::write(dirs.config_file(), v.to_string()).unwrap();
         };
-        let reads = "the round reads your connected apps (mail, calendar) to tell you what needs you; it never sends, writes or deletes (round.connectors)";
-        let none = "the round reads no connected app: none it reads (Gmail, Google Calendar from Clio's catalog) is installed";
+        let reads = "the round reads your connected apps (mail, calendar, Notion, web search) to tell you what needs you; it never sends, writes or deletes (round.connectors)";
+        let none = "the round reads no connected app: none it reads (Gmail, Google Calendar, Notion, Tavily from Clio's catalog) is installed";
+        // Tavily alone: the round reads it too.
+        put(serde_json::json!({}));
+        super::super::setup::tests::installed_server(&dirs, "tavily", "tavily", &[]);
+        let mut o = Report::default();
+        round_connectors_line(&mut o, &dirs);
+        assert_eq!(o.checks[0].msg, reads);
+        let _ = std::fs::remove_dir_all(super::super::mcp_servers::root(&dirs));
         for (round, gmail, text) in [
             (serde_json::json!({}), false, none),
             (

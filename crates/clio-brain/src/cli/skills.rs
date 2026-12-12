@@ -1853,7 +1853,7 @@ description: "The first conversation with a new person: who they are, connecting
             "Skip a step the memory already answers, and a step whose tool you do not have.",
             "to create events (create_event of `google-calendar`) without asking each time",
             "moving, cancelling or answering an event, and anything with guests, always asks",
-            "every 2 hours, on your round, you read their connected mail and calendar",
+            "every 2 hours, on your round, you read their connected mail and calendar (and Notion and the web, for what they asked you to watch)",
             "`round.connectors false` turns the reading off",
             "(/bypass, /wakes, clio away off, and Ctrl-T for the panel)",
             "If a save waits for their yes, say so.",

@@ -2489,8 +2489,8 @@ impl ToolHost {
     /// `server` with `arguments` does not run; `None`: it runs, and spends one of the round's
     /// calls (a refused one spends none). A round reads only through a tool that reads (`reads`:
     /// free, unchanged), is not the person's, has no rule on its arguments, of a catalog entry with
-    /// rules that names it as reading; with short arguments, from a session the judge cleared,
-    /// within its calls.
+    /// rules or open to rounds (`round`) that names it as reading; with short arguments, from a
+    /// session the judge cleared, within its calls.
     fn round_refuses_call(
         &self,
         root: &Path,
@@ -2506,12 +2506,12 @@ impl ToolHost {
         if self.is_marked(session) {
             return Some(SUSPECT_REASON.into());
         }
-        // Only the connectors Clio's catalog rules (mail, calendar): a server the person added, or
-        // an entry with no rules (a web fetch), could carry what the round read anywhere.
+        // Only the connectors Clio's catalog rules (mail, calendar) or opens to rounds (Tavily,
+        // Notion): a server the person added, or a browser, could carry what the round read anywhere.
         let only_reads = current_manifest(root, server).is_some_and(|m| {
             reads(root, &m, t)
                 && crate::catalog::of(&m, root)
-                    .is_some_and(|e| !e.rules.is_empty() && e.modes.contains(&t.name))
+                    .is_some_and(|e| (!e.rules.is_empty() || e.round) && e.modes.contains(&t.name))
         });
         if !only_reads || t.person || !t.forbid_args.is_empty() || !t.require_args.is_empty() {
             return Some(crate::ROUND_MCP_READS.into());
