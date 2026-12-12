@@ -1902,6 +1902,10 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     app.flash = Some("empty your message line first, then /start again".into());
                 }
                 Ok((n, prompt)) => {
+                    // The message line shows a few rows: the chat shows all of it (never sent).
+                    app.chat.items.push(super::chat::Item::Note(format!(
+                        "Suggestion {n}, as it will be sent:\n{prompt}"
+                    )));
                     app.chat.set_input(prompt);
                     app.chat.suggestion = Some(n);
                     app.chat.items.push(super::chat::Item::Note(format!(

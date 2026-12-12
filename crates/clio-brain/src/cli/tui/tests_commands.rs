@@ -1389,6 +1389,28 @@ fn start_fills_the_message_line_and_sends_nothing() {
     assert_eq!(a.chat.input, "half a thought");
 }
 
+// S-85: a prompt longer than the message line shows (6 rows) is seen whole before it is sent: the
+// chat shows every line of it, untruncated, as a note the model never gets.
+#[test]
+fn start_shows_the_whole_prompt_in_the_chat() {
+    let prompt = (1..=12)
+        .map(|i| format!("line {i} of what will be sent"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (a, _) = feed(
+        open(),
+        vec![Input::Bg(Bg::SuggestionStart(Ok((3, prompt.clone()))))],
+    );
+    assert_eq!(a.chat.input, prompt);
+    assert!(
+        a.chat.items.contains(&Item::Note(format!(
+            "Suggestion 3, as it will be sent:\n{prompt}"
+        ))),
+        "{:?}",
+        a.chat.items
+    );
+}
+
 // S-85: `/start` refuses a suggestion that is a command (written past the tool host), and one whose
 // text holds control characters shows them cleaned.
 #[test]
