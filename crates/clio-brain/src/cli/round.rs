@@ -7,7 +7,7 @@
 //!   run-timer` in a transient user scope of its own (stopped from outside past its time), as a
 //!   service is started, and does not wait; where no scope can be made, no round runs.
 //! - **What**: one unattended session of the agent in host mode (`LocalSource::round`): its own run
-//!   folder and Pi session (never in the sessions drawer), the prompt `clio-round@1`, the host
+//!   folder and Pi session (never in the sessions drawer), the prompt `clio-round@2`, the host
 //!   tools in a tool host that only reads (`--unattended`: commands read-only, no `sudo`, what
 //!   changes something refused, what reaches out set aside, no permission window), nobody to ask.
 //!   Its only message is built here: Clio's request (`ROUND_ASK`) and, as data the judge must
@@ -18,7 +18,7 @@
 //!   message, as outside text.
 //! - **Limits**: no round without the judge on, the vault open and the model's key (one notice
 //!   says why, once); a judge flag or a judge that does not answer ends it at once; its own caps
-//!   (`round.*`) and the day's budget. It never answers a box, and no window covers it.
+//!   (`round.*`) and any cap the person set on the day. It never answers a box, and no window covers it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -152,6 +152,35 @@ fn is_due(cfg: &Config, st: &St, now: i64) -> bool {
     )
 }
 
+/// When the next round comes, at the timer's cadence: `every_hours` after the last start (now when
+/// there is none, or it is overdue), moved to the end of the quiet hours when it falls in them.
+/// `None`: rounds are off, or blocked (the person was told why). Approximate: the timer looks
+/// once a minute, so the round starts within a minute of it.
+pub(crate) fn next_ms(d: &Dirs, now: i64) -> Option<i64> {
+    let cfg = Config::load(d).ok()?;
+    let st = read_state(&root(d));
+    if cfg.round.every_hours == 0 || st.blocked.is_some() {
+        return None;
+    }
+    let every = i64::try_from(cfg.round.every_hours.saturating_mul(3_600_000)).ok()?;
+    let at = match st.last_start_ms {
+        Some(l) if l <= now => l.saturating_add(every).max(now),
+        _ => now,
+    };
+    let (quiet, off) = (
+        quiet_hours(&cfg.round.quiet),
+        clio_toolhost::services::local_offset(at),
+    );
+    let Some((_, end)) = quiet.filter(|_| r::in_quiet(quiet, at, off)) else {
+        return Some(at);
+    };
+    // The window's end, from the minute `at` falls in (the end is a minute of the local day).
+    let local = at + off * 1000;
+    let m = local.div_euclid(60_000).rem_euclid(1440);
+    let wait = (i64::from(end) - m).rem_euclid(1440);
+    Some(local.div_euclid(60_000) * 60_000 + wait * 60_000 - off * 1000)
+}
+
 /// What a round needs before it may run: the judge on, the vault open, the model's key. Why not.
 fn ready(d: &Dirs, cfg: &Config) -> Res<()> {
     if !cfg.jev.enabled {
@@ -190,7 +219,7 @@ pub fn run_due(d: &Dirs, now: i64) -> Vec<String> {
         // Whether a newer Clio exists, asked at most once a day: the round may tell the person.
         super::update::refresh(d, now);
         start(
-            clio_node::host::systemd_run().as_deref(),
+            super::services::systemd_run().as_deref(),
             cfg.round.max_seconds,
             &exe,
         )
@@ -243,6 +272,19 @@ fn start(systemd_run: Option<&Path>, max_seconds: u64, exe: &Path) -> Res<()> {
 pub(crate) fn hhmm(ms: i64) -> String {
     let t = (ms / 1000 + clio_toolhost::services::local_offset(ms)).rem_euclid(86_400);
     format!("{:02}:{:02}", t / 3600, t / 60 % 60)
+}
+
+/// `YYYY-MM-DD HH:MM ±HH:MM` of `ms`: local, with its offset from UTC (as the envelope says now).
+fn stamp(ms: i64) -> String {
+    let o = clio_toolhost::services::local_offset(ms);
+    let sign = if o < 0 { '-' } else { '+' };
+    let o = o.abs();
+    format!(
+        "{} {sign}{:02}:{:02}",
+        super::away::local_stamp(ms),
+        o / 3600,
+        o / 60 % 60
+    )
 }
 
 /// The person's `vigilancia` block, each entry as it is now.
@@ -328,6 +370,14 @@ fn request(d: &Dirs, st: &St, now: i64) -> String {
     let clio = super::update::notice(d).map(|n| section("About Clio herself:", vec![n]));
     [
         section(
+            if st.last_start_ms.is_some_and(|l| l <= now) {
+                "Your last round started at (what arrived after it is new):"
+            } else {
+                "There was no round before this one (what arrived after this is new):"
+            },
+            vec![stamp(since)],
+        ),
+        section(
             "What the person asked you to watch (their block «vigilancia»):",
             watch_list(d),
         ),
@@ -348,7 +398,7 @@ fn request(d: &Dirs, st: &St, now: i64) -> String {
 
 // ---- running one -----------------------------------------------------------------------------
 
-/// A round's caps: `round.*`, with the task's anti-loop and retries; the day's budget is shared.
+/// A round's caps: `round.*`, with the task's anti-loop and retries; the day is shared (it holds only under a cap the person set).
 pub fn budget(cfg: &Config) -> Budget {
     let mut b = super::chat::local::task_budget(&cfg.limits);
     b.max_steps = cfg.round.max_steps;
@@ -417,6 +467,96 @@ pub fn take_notices(d: &Dirs) -> Vec<String> {
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// A round's finding no one took yet: what a news turn acts on (S-84). Clio's own lines (a round
+/// that failed or could not run, actions that wait) are not: they go with the person's next message.
+fn is_news(n: &Notice) -> bool {
+    !n.seen && !n.name.is_empty()
+}
+
+/// How many of the rounds' findings no chat or news turn has taken yet.
+pub fn peek_notices(d: &Dirs) -> usize {
+    fs::read_to_string(root(d).join("notices.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<Notice>>(&t).ok())
+        .map_or(0, |all| all.iter().filter(|n| is_news(n)).count())
+}
+
+/// The rounds' findings, for a news turn, now marked seen; Clio's own lines stay for the chat.
+/// Under the notices' lock: of two takers, the second gets nothing.
+pub fn take_news(d: &Dirs) -> Vec<String> {
+    let root = root(d);
+    if !root.join("notices.json").is_file() {
+        return vec![];
+    }
+    services::with_notices(&root, |all| {
+        all.iter_mut()
+            .filter(|n| is_news(n))
+            .map(|n| {
+                n.seen = true;
+                line(n)
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Findings a news turn took (`take_news`) and did not act on: not seen again, for the next one or
+/// the chat.
+pub fn put_back(d: &Dirs, lines: &[String]) {
+    let r = services::with_notices(&root(d), |all| {
+        for n in all
+            .iter_mut()
+            .filter(|n| n.seen && !n.name.is_empty() && lines.contains(&line(n)))
+        {
+            n.seen = false;
+        }
+    });
+    if let Err(e) = r {
+        eprintln!("clio round: findings were not given back: {e}");
+    }
+}
+
+/// What a news turn's model is given (inside the data markers): the rounds' findings.
+pub fn news_for_model(lines: &[String]) -> String {
+    format!(
+        "Notices from Clio's rounds (what she found by herself while the person was away); the person may not have seen them yet:\n{}",
+        lines.join("\n")
+    )
+}
+
+/// What a person's chat tells once after the update that made the round read the connected apps.
+pub const TOLD_LINE: &str = "Clio now reads what your connected apps show, such as mail and calendar, on her round, to tell you what needs you. Her round only reads: it never sends, writes or deletes. Sending mail or messages, sharing and inviting from your Google accounts always waits for your yes. round.connectors false turns it off.";
+/// In `<data>/round/`: the update that made the round read the connected apps ran; says `free` when
+/// it found a catalog server to read (`setup::steps::connectors_free`).
+pub const MIGRATED: &str = "connectors-read";
+/// In `<data>/round/`: `TOLD_LINE` was shown.
+const TOLD: &str = "connectors-told";
+
+/// `TOLD_LINE` the first time it is asked for, then nothing, as `away::take_told`: only when the
+/// update found a catalog server the round reads (`MIGRATED`), and not (nor used up) while the
+/// person has `round.connectors` off or rounds off (`round.every_hours: 0`), for it would be untrue.
+pub fn take_told(d: &Dirs) -> Option<String> {
+    let found = fs::read_to_string(root(d).join(MIGRATED)).is_ok_and(|t| t == "free");
+    let rounds = Config::load(d).is_ok_and(|c| c.round.every_hours > 0);
+    if !found || !rounds || !super::home::connectors_read(d) {
+        return None;
+    }
+    let root = root(d);
+    mkdir_private(&root).ok()?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(TOLD))
+        .ok()
+        .map(|_| TOLD_LINE.to_owned())
+}
+
+/// A chat took `TOLD_LINE` and did not show it: the next one tells it.
+pub fn untold(d: &Dirs) {
+    let _ = fs::remove_file(root(d).join(TOLD));
 }
 
 /// What the chat's model is given with the person's next message (inside the data markers):

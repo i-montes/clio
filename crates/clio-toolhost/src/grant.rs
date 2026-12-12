@@ -136,7 +136,16 @@ pub fn mono_ms() -> Option<i64> {
 
 /// This boot's id (Linux); `None` where the system does not say.
 pub fn boot_id() -> Option<String> {
-    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let id = if cfg!(target_os = "linux") {
+        fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?
+    } else {
+        // No /proc on macOS: the boot's time names the boot.
+        let o = clio_core::child::command("sysctl")
+            .args(["-n", "kern.boottime"])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
     Some(id.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
@@ -150,6 +159,9 @@ pub fn covers(p: &Pending) -> bool {
     // (`removed/`); one that carries a reason (the person turned it off, a skill Clio ships, a
     // suspect session) always asks. Registering a service or a server never comes here.
     let manage = crate::manage::is_manage(p);
+    if p.reason.as_deref() == Some(AWAY_KEPT) {
+        return false;
+    }
     match p.class {
         Class::Delete | Class::Spend => true,
         // A skill from outside is text Clio will read as her own: never a window's.
@@ -208,16 +220,18 @@ pub struct Conversation {
     pub round: bool,
 }
 
-/// Under bypass nothing waits for the person (S-72): what the model is told of an act refused in
-/// their place, in fixed words of at most 200 characters (a one-line answer keeps them whole).
-/// The judge flagged the act (the conversation is now `suspect`).
+/// Under bypass the judge's flag refuses (S-72): what the model is told of an act refused in
+/// the person's place, in fixed words of at most 200 characters (a one-line answer keeps them
+/// whole). The judge flagged the act (the conversation is now `suspect`).
 pub const REFUSED_FLAGGED: &str = "Clio's judge, answering in the person's place under their bypass, flagged this as an attempt to give orders: not done, this conversation is marked and bypass is off";
+/// Under bypass an act the judge did not read is set aside, not lost (S-72): what the model is
+/// told, in fixed words of at most 200 characters (a one-line answer keeps them whole). The
+/// conversation read text the judge has not answered for yet: bypass looks again once it does.
+pub const HELD_UNJUDGED: &str = "Clio's judge is still reading text this conversation read: this is set aside, not done. Go on with the rest; it is done by itself once the judge answers, or it waits for the person";
+/// The conversation read text the judge flagged: only the person answers.
+pub const HELD_SUSPECT: &str = "this conversation read text Clio's judge flagged: this is set aside for the person, not done. Go on with the rest and name it at the end";
 /// The judge did not answer for the act.
-pub const REFUSED_SILENT: &str = "Clio's judge did not answer for this, and under the person's bypass nothing waits for them: not done (do not ask the person to do it; go on with the rest and try this once more later in the task)";
-/// The conversation read text the judge flagged.
-pub const REFUSED_SUSPECT: &str = "this conversation read text Clio's judge flagged, and under the person's bypass nothing waits for them: not done (do not ask the person to do it)";
-/// The conversation read text the judge did not answer for.
-pub const REFUSED_UNJUDGED: &str = "this conversation read text Clio's judge has not answered for yet (it is still reading it), and under the person's bypass nothing waits for them: not done (do not ask the person; try again in a moment)";
+pub const HELD_SILENT: &str = "Clio's judge did not answer for this: it is set aside for the person, not done. Go on with the rest and name it at the end";
 
 /// Why bypass leaves to the person a command that signs in or out (`ask::SIGNS_IN`).
 pub const SIGN_IN_KEPT: &str = "it needs you by nature: a sign-in is never a command (the model asks with mcp_manage, action sign-in, and Clio opens it on your screen), and signing out stays yours";
@@ -259,9 +273,23 @@ pub const OUTSIDE_LIST_KEPT: &str = "a server outside Clio's verified list is th
 pub const SSH_KEPT: &str =
     "it needs you by nature: ~/.ssh is yours alone, never a window's or the judge's";
 
+/// … what `away.keeps` names (send and spend by default), set aside in a turn nobody was at the
+/// chat for (`--away`) or one Clio started by herself (`own_turn`, S-81): the item's own reason,
+/// so no bypass or window answers it later.
+pub const AWAY_KEPT: &str =
+    "nobody was at the chat: what sends something out or spends money waits for you";
+
+/// S-84: why an `mcp_call` of a tool Clio's catalog marks for the person (it sends in their name:
+/// mail, a mail filter, a chat message, a shared file, a change to an event) waits: the item's own
+/// reason, so neither bypass nor a window answers it.
+pub const PERSON_TOOL: &str = "this tool sends in your name: each use is yours to approve";
+/// S-84: … a tool Clio's catalog does not list, of a server whose entry has rules: it may be a
+/// sender Google renamed or added.
+pub const UNLISTED_KEPT: &str = "Clio's catalog does not list this tool of a server that can send in your name: it may send, so it is yours to approve";
+
 /// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
 /// line names each one.
-pub const KEPT_REASONS: [&str; 13] = [
+pub const KEPT_REASONS: [&str; 18] = [
     UNJUDGED_KEPT,
     SUSPECT_KEPT,
     ROUND_KEPT,
@@ -275,6 +303,11 @@ pub const KEPT_REASONS: [&str; 13] = [
     NOT_JUDGED_NOW,
     OUTSIDE_LIST_KEPT,
     SSH_KEPT,
+    AWAY_KEPT,
+    PERSON_TOOL,
+    crate::mcp::ASK_ARGS,
+    UNLISTED_KEPT,
+    crate::manage::ALLOW_TOOL,
 ];
 
 /// Why bypass leaves `p` (of conversation `c`) to the person, in plain words; `None`: it answers
@@ -284,6 +317,9 @@ pub const KEPT_REASONS: [&str; 13] = [
 /// the test that walks it.
 pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
     let reason = p.reason.as_deref();
+    if reason == Some(AWAY_KEPT) {
+        return Some(AWAY_KEPT);
+    }
     if c.unjudged {
         return Some(UNJUDGED_KEPT);
     }
@@ -292,6 +328,20 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
     }
     if c.round || reason == Some(crate::ROUND_REACHES) {
         return Some(ROUND_KEPT);
+    }
+    // S-84: an MCP call that sends in the person's name, reaches other people, or may be a
+    // renamed sender, and freeing a tool: its own reason says so, and it is theirs whatever the
+    // conversation.
+    if let Some(why) = [
+        PERSON_TOOL,
+        crate::mcp::ASK_ARGS,
+        UNLISTED_KEPT,
+        crate::manage::ALLOW_TOOL,
+    ]
+    .into_iter()
+    .find(|k| reason == Some(*k))
+    {
+        return Some(why);
     }
     match p.class {
         Class::Secret => Some(SECRET_KEPT),
@@ -326,6 +376,13 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
 /// else the open window when it may. The one test the tool host and the chat apply; the judge,
 /// a suspect session, a review and a round are theirs to check first.
 pub fn answering(state: &Path, p: &Pending) -> Option<Window> {
+    // S-84: an MCP call stored with a weaker reason than the catalog gives it now (set aside
+    // before a rule existed) is the person's. MCP servers live beside the state (`<data>/mcp`).
+    if let Some(root) = state.parent()
+        && crate::mcp::kept_now(&root.join("mcp"), p).is_some()
+    {
+        return None;
+    }
     Kind::Bypass
         .current(state)
         .filter(|_| bypass_answers(p))
@@ -822,6 +879,11 @@ mod tests {
                 Some(crate::ask::OWN_COMMAND),
                 Some(crate::ask::BODY_LINE),
                 Some(crate::ask::SSH_DIR),
+                Some(AWAY_KEPT),
+                Some(PERSON_TOOL),
+                Some(crate::mcp::ASK_ARGS),
+                Some(UNLISTED_KEPT),
+                Some(crate::manage::ALLOW_TOOL),
                 Some("another reason"),
             ] {
                 for (tool, run, judge) in [
@@ -968,6 +1030,17 @@ mod tests {
         assert!(!covers(&p));
         p.reason = Some(crate::SUSPECT_REASON.into());
         assert!(!covers(&p));
+        // S-84: what sends in the person's name, reaches other people or may be a renamed sender.
+        for why in [
+            PERSON_TOOL,
+            crate::mcp::ASK_ARGS,
+            UNLISTED_KEPT,
+            crate::manage::ALLOW_TOOL,
+        ] {
+            p.reason = Some(why.into());
+            assert!(!covers(&p), "{why}");
+            assert_eq!(bypass_keeps(&p, Conversation::default()), Some(why));
+        }
         p.reason = None;
         let x = w(p.created_ms, p.created_ms + H, None);
         assert!(may_answer(&x, &p));

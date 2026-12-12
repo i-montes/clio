@@ -572,6 +572,94 @@ fn questions_line(o: &mut Report, dirs: &Dirs) {
     }
 }
 
+/// Away is on unless the person turned it off, and it runs only while the judge is on: what keeps
+/// it from going on is said.
+fn away_line(o: &mut Report, dirs: &Dirs) {
+    if super::away::is_off(dirs) {
+        o.say(
+            Level::Warn,
+            "Clio does not go on working when you are not at the chat: you turned it off (clio away on turns it back on)".into(),
+            Some("clio away on".into()),
+        );
+    } else if Config::load(dirs).is_ok_and(|c| !c.jev.enabled) {
+        o.say(
+            Level::Warn,
+            "Clio cannot go on working when you are not at the chat: the judge is off (jev.enabled), and with nobody there she goes on only with the judge reading what she reads".into(),
+            Some("clio update".into()),
+        );
+    }
+}
+
+/// The desktop notifier Clio alerts the person with (`notify` and the notice of decisions that
+/// wait): without one the chat's notices are all there is.
+fn notify_line(o: &mut Report, found: Option<&Path>) {
+    if found.is_none() {
+        o.say(
+            Level::Warn,
+            "notify-send: not found: Clio cannot alert you on this desktop".into(),
+            Some("install notify-send (libnotify) to get her notifications".into()),
+        );
+    }
+}
+
+/// Whether the round reads the connected apps: information either way, for off is the person's choice
+/// (`round.connectors`, `round.every_hours`), and so is what they installed.
+fn round_connectors_line(o: &mut Report, dirs: &Dirs) {
+    let Ok(cfg) = Config::load(dirs) else {
+        return;
+    };
+    let root = super::mcp_servers::root(dirs);
+    let msg = if !cfg.round.connectors {
+        "the round does not read your connected apps: you turned it off (round.connectors: true turns it back on)"
+    } else if cfg.round.every_hours == 0 {
+        "the round does not read your connected apps: rounds are off (round.every_hours: 0)"
+    } else if !clio_toolhost::mcp::names(&root)
+        .iter()
+        .any(|n| super::setup::steps::round_reads(&root, n).is_some())
+    {
+        "the round reads no connected app: none it reads (Gmail, Google Calendar, Notion, Tavily from Clio's catalog) is installed"
+    } else {
+        "the round reads your connected apps (mail, calendar, Notion, web search) to tell you what needs you; it never sends, writes or deletes (round.connectors)"
+    };
+    o.say(Level::Pass, msg.into(), None);
+}
+
+/// How the vault opens after a restart: by itself when its passphrase is sealed to this machine
+/// (S-80), and then only once the person's services run, which needs lingering when nobody logs in.
+fn vault_opens_line(o: &mut Report, dirs: &Dirs, linger_off: bool, user: Option<&str>) {
+    if !super::vault_seal::sealed(dirs) {
+        return;
+    }
+    o.say(
+        Level::Pass,
+        "vault: opens by itself (sealed to this machine)".into(),
+        None,
+    );
+    if super::setup::questions::answers_unreadable(dirs) {
+        o.say(
+            Level::Warn,
+            "answers.json cannot be read: Clio cannot tell whether the vault's passphrase was generated and never seen (fix or restore the file)".into(),
+            Some("clio vault recovery".into()),
+        );
+    } else if super::setup::questions::phrase_unseen(dirs) {
+        o.say(
+            Level::Warn,
+            "the vault's passphrase was generated and only this machine can open it: run clio vault recovery and keep the phrase somewhere safe (a backup restored elsewhere needs it)".into(),
+            Some("clio vault recovery".into()),
+        );
+    }
+    if linger_off {
+        let cmd = format!("loginctl enable-linger {}", user.unwrap_or("$USER"));
+        o.say(
+            Level::Warn,
+            format!(
+                "the vault is sealed but lingering is off: nothing runs until you log in ({cmd})"
+            ),
+            Some(cmd),
+        );
+    }
+}
+
 /// A vault made before the cost of the passphrase was raised still opens, but its passphrase is
 /// cheaper to guess for whoever gets the file.
 /// The memory as the person sees it: whether it opens (an old file is upgraded on first open),
@@ -1119,6 +1207,11 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     t.next(&o, Some("the memory"));
     memory_report(&mut o, dirs);
     questions_line(&mut o, dirs);
+    away_line(&mut o, dirs);
+    round_connectors_line(&mut o, dirs);
+    notify_line(&mut o, super::away::notifier().as_deref());
+    let sys = super::setup::Sys::from_env();
+    vault_opens_line(&mut o, dirs, sys.linger_off(), sys.user.as_deref());
     t.next(&o, Some("the vault's values in what Clio wrote"));
     vault_audit(&mut o, dirs);
     t.next(&o, Some("the configuration and the model's key"));
@@ -1367,6 +1460,242 @@ mod tests {
         let mut o = Report::default();
         questions_line(&mut o, &dirs);
         assert!(o.checks.is_empty(), "{:?}", o.checks);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_says_when_away_is_off() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: Some(t.path().join("no-runtime")),
+            home: t.path().to_path_buf(),
+        };
+        let mut o = Report::default();
+        away_line(&mut o, &dirs);
+        assert!(o.checks.is_empty(), "on is the default: {:?}", o.checks);
+        crate::cli::away::cmd(&dirs, &["off".into()]).unwrap();
+        away_line(&mut o, &dirs);
+        assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
+        assert_eq!(o.checks[0].level, Level::Warn);
+        assert_eq!(
+            o.checks[0].msg,
+            "Clio does not go on working when you are not at the chat: you turned it off (clio away on turns it back on)"
+        );
+        assert_eq!(o.checks[0].hint.as_deref(), Some("clio away on"));
+    }
+
+    // S-81: away needs the judge: with it off (the code's default; `clio update` turns it on) the
+    // doctor says she cannot go on, unless the person turned away off (that is said instead).
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_says_when_away_cannot_run_because_the_judge_is_off() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: Some(t.path().join("no-runtime")),
+            home: t.path().to_path_buf(),
+        };
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        let write = |on: bool| {
+            let mut c = Config::default_with(vec!["pi".into()]);
+            c.jev.enabled = on;
+            std::fs::write(dirs.config_file(), serde_json::to_string(&c).unwrap()).unwrap();
+        };
+        write(true);
+        let mut o = Report::default();
+        away_line(&mut o, &dirs);
+        assert!(o.checks.is_empty(), "judge on: {:?}", o.checks);
+        write(false);
+        away_line(&mut o, &dirs);
+        assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
+        assert_eq!(o.checks[0].level, Level::Warn);
+        assert!(o.checks[0].msg.contains("the judge is off (jev.enabled)"));
+        assert_eq!(o.checks[0].hint.as_deref(), Some("clio update"));
+        // Turned off by the person: that is what is said, once.
+        crate::cli::away::cmd(&dirs, &["off".into()]).unwrap();
+        let mut o = Report::default();
+        away_line(&mut o, &dirs);
+        assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
+        assert!(o.checks[0].msg.contains("you turned it off"));
+    }
+
+    // S-83: Clio tells the person through the desktop; without a notifier she cannot, and the
+    // doctor says so (a warning: the notice in the chat stays).
+    #[test]
+    fn doctor_says_when_there_is_no_desktop_notifier() {
+        let mut o = Report::default();
+        notify_line(&mut o, Some(Path::new("/usr/bin/notify-send")));
+        assert!(o.checks.is_empty(), "{:?}", o.checks);
+        notify_line(&mut o, None);
+        assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
+        assert_eq!(o.checks[0].level, Level::Warn);
+        assert_eq!(
+            o.checks[0].msg,
+            "notify-send: not found: Clio cannot alert you on this desktop"
+        );
+        assert!(o.checks[0].hint.is_some());
+    }
+
+    // The round's reading of the connectors is said either way, as information: a warning would
+    // make a choice of the person's look like a fault.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_says_whether_the_round_reads_connectors() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: t.path().join("data/runs"),
+            data: t.path().join("data"),
+            runtime: None,
+            home: t.path().into(),
+        };
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        let put = |round: serde_json::Value| {
+            let mut v = serde_json::to_value(Config::default_with(vec!["pi".into()])).unwrap();
+            v["round"] = round;
+            std::fs::write(dirs.config_file(), v.to_string()).unwrap();
+        };
+        let reads = "the round reads your connected apps (mail, calendar, Notion, web search) to tell you what needs you; it never sends, writes or deletes (round.connectors)";
+        let none = "the round reads no connected app: none it reads (Gmail, Google Calendar, Notion, Tavily from Clio's catalog) is installed";
+        // Tavily alone: the round reads it too.
+        put(serde_json::json!({}));
+        super::super::setup::tests::installed_server(&dirs, "tavily", "tavily", &[]);
+        let mut o = Report::default();
+        round_connectors_line(&mut o, &dirs);
+        assert_eq!(o.checks[0].msg, reads);
+        let _ = std::fs::remove_dir_all(super::super::mcp_servers::root(&dirs));
+        for (round, gmail, text) in [
+            (serde_json::json!({}), false, none),
+            (
+                serde_json::json!({"every_hours": 0}),
+                true,
+                "the round does not read your connected apps: rounds are off (round.every_hours: 0)",
+            ),
+            (serde_json::json!({}), true, reads),
+            (
+                serde_json::json!({"connectors": false}),
+                true,
+                "the round does not read your connected apps: you turned it off (round.connectors: true turns it back on)",
+            ),
+        ] {
+            put(round);
+            if gmail {
+                super::super::setup::tests::installed_server(&dirs, "gmail", "gmail", &[]);
+            }
+            let mut o = Report::default();
+            round_connectors_line(&mut o, &dirs);
+            assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
+            assert_eq!(
+                (o.checks[0].level, o.checks[0].msg.as_str()),
+                (Level::Pass, text)
+            );
+        }
+    }
+
+    #[test] // S-80
+    #[allow(clippy::unwrap_used)]
+    fn doctor_says_how_the_vault_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: Some(t.path().join("no-runtime")),
+            home: t.path().to_path_buf(),
+        };
+        let line = |linger_off| {
+            let mut o = Report::default();
+            vault_opens_line(&mut o, &dirs, linger_off, Some("ana"));
+            o.checks
+        };
+        // Nothing sealed: nothing to say, whatever lingering is.
+        assert!(line(true).is_empty());
+        std::fs::write(dirs.vault_sealed(), b"sealed").unwrap();
+        let ok = line(false);
+        assert_eq!(ok.len(), 1, "{ok:?}");
+        assert_eq!(ok[0].level, Level::Pass);
+        assert_eq!(ok[0].msg, "vault: opens by itself (sealed to this machine)");
+        let off = line(true);
+        assert_eq!(off.len(), 2, "{off:?}");
+        assert_eq!(off[1].level, Level::Warn);
+        assert_eq!(
+            off[1].msg,
+            "the vault is sealed but lingering is off: nothing runs until you log in (loginctl enable-linger ana)"
+        );
+    }
+
+    fn sealed_dirs(t: &tempfile::TempDir) -> Dirs {
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: Some(t.path().join("no-runtime")),
+            home: t.path().to_path_buf(),
+        };
+        std::fs::write(dirs.vault_sealed(), b"sealed").unwrap();
+        dirs
+    }
+
+    fn vault_checks(dirs: &Dirs) -> Vec<Check> {
+        let mut o = Report::default();
+        vault_opens_line(&mut o, dirs, false, Some("ana"));
+        o.checks
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_warns_while_the_generated_phrase_was_never_seen() {
+        use crate::cli::setup::questions::{Record, note};
+        let t = tempfile::tempdir().unwrap();
+        let dirs = sealed_dirs(&t);
+        note(&dirs, vec![("vault.phrase", Record::new("generated"))]);
+        let c = vault_checks(&dirs);
+        assert_eq!(c.len(), 2, "{c:?}");
+        assert_eq!(c[1].level, Level::Warn);
+        assert_eq!(
+            c[1].msg,
+            "the vault's passphrase was generated and only this machine can open it: run clio vault recovery and keep the phrase somewhere safe (a backup restored elsewhere needs it)"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_is_quiet_once_recovery_was_run_or_the_phrase_is_the_persons() {
+        use crate::cli::setup::questions::{Record, note};
+        let t = tempfile::tempdir().unwrap();
+        let dirs = sealed_dirs(&t);
+        // The person's own phrase: no `vault.phrase` key at all.
+        assert_eq!(vault_checks(&dirs).len(), 1);
+        note(&dirs, vec![("vault.phrase", Record::new("generated"))]);
+        note(&dirs, vec![("vault.recovery", Record::new("seen"))]);
+        assert_eq!(vault_checks(&dirs).len(), 1);
+    }
+
+    // The guard that keeps the only copy reads `answers.json`: a file it cannot read is said, not
+    // taken for "nothing generated".
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn doctor_says_so_when_the_answers_cannot_be_read() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = sealed_dirs(&t);
+        std::fs::write(dirs.data.join("answers.json"), b"{ not json").unwrap();
+        let c = vault_checks(&dirs);
+        assert_eq!(c.len(), 2, "{c:?}");
+        assert_eq!(c[1].level, Level::Warn);
+        assert!(c[1].msg.contains("answers.json"), "{}", c[1].msg);
     }
 
     // Host mode's self-test runs in a fresh folder of its own inside Clio's folder: what is

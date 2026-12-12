@@ -15,6 +15,9 @@
 //! `--review`: the service of a review, which cannot ask the person (see `Config::review`); in
 //! host mode its commands run only under bwrap.
 //!
+//! `--mcp-calls N` (S-71, only with `--unattended`): a round's cap on calls to connectors that
+//! run; without it a round runs none.
+//!
 //! `--skills D`: Clio's skills folder (`skill_write`, `skill_report`, reading a registered skill).
 //!
 //! `--child read|write` (S-73): a chat's subagent. `read` is a review's service (it implies
@@ -25,6 +28,26 @@
 //!
 //! `--scope F` (S-78): an agent service's writing child (host mode, `--child write`), held to
 //! the scope in `F` (`scope::Scope`); it may then have the MCP servers, for its web tools alone.
+//!
+//! `--away [--away-keeps send,spend]` (S-81): a turn nobody is at the chat for; what the classes
+//! named (of `delete`, `spend`, `send`, `control`; send and spend by default) would do is set
+//! aside for the person, bypass or not. `--away-keeps` alone sets what a turn Clio starts by
+//! herself in an open chat keeps (`own_turn`). Never with `--review`, `--unattended`, `--child`
+//! or `--scope`.
+//!
+//! `--wakes D --away-off F` (S-82, host mode): the person's conversation: `wake_set`, `wake_list` and
+//! `wake_cancel` keep the wakes in `D`, and `F` (`<data>/away/off`) there means the person turned
+//! going on by herself off. Never with `--review`, `--unattended`, `--child` or `--scope`.
+//!
+//! `--notify P [--notify-env NAME=VALUE]...` (S-83, host mode): the person's conversation: `notify`
+//! shows a desktop notification through the notifier `P` (the brain found it: this process has an
+//! empty environment), run with only the `--notify-env` variables (the desktop's bus:
+//! `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`). Never with `--review`, `--unattended`, `--child`
+//! or `--scope`.
+//!
+//! `--suggestions F` (S-85, host mode): the person's conversation: `suggest` keeps the ideas it
+//! leaves them in `F` (`<data>/suggestions.json`). Never with `--review`, `--unattended`, `--child`
+//! or `--scope`.
 //!
 //! `--show D` (host mode, repeatable): a folder inside Clio's masked ones that commands see
 //! read-only (a skill draft's stage, for its reviewer).
@@ -78,6 +101,38 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
 const SCOPE_ONLY: &str =
     "--scope is an agent service's: host mode, --child write, not a review or a round";
 
+/// A turn nobody is at the chat for is a turn of the person's conversation (S-81).
+const AWAY_ALONE: &str = "--away is a turn of the person's conversation: never with --review, --unattended, --child read or --scope";
+
+/// What `--away-keeps` names: one of the classes of what acts.
+fn away_class(name: &str) -> Result<crate::ask::Class, String> {
+    use crate::ask::Class;
+    Ok(match name {
+        "delete" => Class::Delete,
+        "spend" => Class::Spend,
+        "send" => Class::Send,
+        "control" => Class::Control,
+        _ => {
+            return Err(format!(
+                "--away-keeps takes delete, spend, send or control, not {name:?}"
+            ));
+        }
+    })
+}
+
+/// Wakes are the person's conversation's (S-82).
+const WAKES_ALONE: &str =
+    "--wakes is the person's conversation's: never with --review, --unattended, --child or --scope";
+
+/// Notifications are the person's conversation's (S-83).
+const NOTIFY_ALONE: &str = "--notify is the person's conversation's: never with --review, --unattended, --child or --scope";
+
+/// Suggestions are the person's conversation's (S-85).
+const SUGGESTIONS_ALONE: &str = "--suggestions is the person's conversation's: never with --review, --unattended, --child or --scope";
+
+/// The cap on calls to connectors is a round's (S-71).
+const MCP_CALLS_ROUND: &str = "--mcp-calls is a round's: it goes with --unattended";
+
 /// Clio's ssh agent is a session's (S-75): a review, a round and a subagent never get it.
 const SSH_NOT_HERE: &str = "--host-ssh is a session's, never a review's (--review), a round's (--unattended) or a subagent's (--child)";
 
@@ -94,7 +149,11 @@ pub fn run_with(
     let (mut host_control, mut host_rules, mut host_ssh) = (Vec::new(), None, None);
     let (mut secret_state, mut secret_run, mut vault_person) = (None, None, None);
     let mut review = false;
-    let mut unattended = false;
+    let (mut unattended, mut mcp_calls) = (false, None);
+    let (mut away, mut away_keeps) = (false, None);
+    let (mut wakes_dir, mut away_off) = (None, None);
+    let (mut notify, mut notify_env) = (None, Vec::new());
+    let mut suggestions = None;
     let (mut child, mut subagents) = (None, false);
     let (mut skills, mut scope) = (None, None);
     let mut shows = Vec::new();
@@ -104,6 +163,39 @@ pub fn run_with(
         match a.as_str() {
             "--review" => review = true,
             "--unattended" => unattended = true,
+            "--mcp-calls" => {
+                mcp_calls = Some(
+                    value()?
+                        .parse::<u32>()
+                        .map_err(|_| "--mcp-calls takes a number of calls")?,
+                );
+            }
+            "--away" => away = true,
+            "--away-keeps" => {
+                away_keeps = Some(
+                    value()?
+                        .split(',')
+                        .map(away_class)
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
+            "--wakes" => wakes_dir = Some(PathBuf::from(value()?)),
+            "--away-off" => away_off = Some(PathBuf::from(value()?)),
+            "--notify" => notify = Some(PathBuf::from(value()?)),
+            "--notify-env" => {
+                let v = value()?;
+                let (k, val) = v
+                    .split_once('=')
+                    .filter(|(k, _)| crate::notify::NOTIFY_ENV.contains(k))
+                    .ok_or_else(|| {
+                        format!(
+                            "--notify-env takes NAME=VALUE with NAME one of {}",
+                            crate::notify::NOTIFY_ENV.join(", ")
+                        )
+                    })?;
+                notify_env.push((k.to_owned(), val.to_owned()));
+            }
+            "--suggestions" => suggestions = Some(PathBuf::from(value()?)),
             "--subagents" => subagents = true,
             "--child" => {
                 let v = value()?;
@@ -145,6 +237,30 @@ pub fn run_with(
             }
             other => return Err(format!("unknown argument {other}")),
         }
+    }
+    // A writing subagent of an away turn is away too: it refuses what its parent keeps.
+    if away
+        && (review || unattended || child == Some(crate::subagent::Child::Read) || scope.is_some())
+    {
+        return Err(AWAY_ALONE.into());
+    }
+    if mcp_calls.is_some() && !unattended {
+        return Err(MCP_CALLS_ROUND.into());
+    }
+    if wakes_dir.is_some() != away_off.is_some() {
+        return Err("--wakes and --away-off go together".into());
+    }
+    if wakes_dir.is_some() && (review || unattended || child.is_some() || scope.is_some()) {
+        return Err(WAKES_ALONE.into());
+    }
+    if notify.is_none() && !notify_env.is_empty() {
+        return Err("--notify-env goes with --notify".into());
+    }
+    if notify.is_some() && (review || unattended || child.is_some() || scope.is_some()) {
+        return Err(NOTIFY_ALONE.into());
+    }
+    if suggestions.is_some() && (review || unattended || child.is_some() || scope.is_some()) {
+        return Err(SUGGESTIONS_ALONE.into());
     }
     if host_ssh.is_some() && (review || unattended || child.is_some()) {
         return Err(SSH_NOT_HERE.into());
@@ -274,6 +390,30 @@ pub fn run_with(
     };
     cfg.review = review;
     cfg.unattended = unattended;
+    cfg.mcp_calls = mcp_calls.unwrap_or(0);
+    cfg.away = away;
+    if let Some(keeps) = away_keeps {
+        cfg.away_keeps = keeps;
+    }
+    cfg.wakes = match (wakes_dir, away_off) {
+        (Some(root), Some(away_off)) if host.is_some() => {
+            Some(crate::wake_tools::WakesCfg { root, away_off })
+        }
+        (None, _) => None,
+        _ => return Err("--wakes needs host mode (--host-home)".into()),
+    };
+    cfg.notify = match notify {
+        Some(program) if host.is_some() => Some(crate::notify::NotifyCfg {
+            program,
+            env: notify_env,
+        }),
+        None => None,
+        Some(_) => return Err("--notify needs host mode (--host-home)".into()),
+    };
+    if suggestions.is_some() && host.is_none() {
+        return Err("--suggestions needs host mode (--host-home)".into());
+    }
+    cfg.suggestions = suggestions;
     cfg.child = child;
     cfg.subagents = subagents;
     cfg.skills = skills;
@@ -366,6 +506,145 @@ mod tests {
             assert_eq!(run(args.clone()).unwrap_err(), SSH_NOT_HERE, "{extra:?}");
             args.retain(|a| a != "--host-ssh" && a != "/nowhere/ssh");
             assert_ne!(run(args).unwrap_err(), SSH_NOT_HERE, "{extra:?}");
+        }
+    }
+
+    // S-82: wakes are the person's conversation's, in host mode, with the away switch; a tool
+    // host asked for them any other way does not start.
+    #[test]
+    fn wakes_are_the_persons_conversations_alone() {
+        let run = |extra: &[&str]| {
+            let args = [
+                "--socket-dir",
+                "/nowhere",
+                "--work",
+                "/nowhere",
+                "--scratch",
+                "/nowhere",
+            ]
+            .iter()
+            .chain(["--run-dir", "/nowhere"].iter())
+            .chain(extra)
+            .map(|s| (*s).to_owned())
+            .collect();
+            run(args).unwrap_err()
+        };
+        assert_eq!(
+            run(&["--wakes", "/w"]),
+            "--wakes and --away-off go together"
+        );
+        assert_eq!(
+            run(&["--away-off", "/o"]),
+            "--wakes and --away-off go together"
+        );
+        for extra in [&["--review"][..], &["--unattended"], &["--child", "write"]] {
+            let mut a = vec!["--wakes", "/w", "--away-off", "/o"];
+            a.extend(extra);
+            assert_eq!(run(&a), WAKES_ALONE, "{extra:?}");
+        }
+        assert_eq!(
+            run(&["--wakes", "/w", "--away-off", "/o"]),
+            "--wakes needs host mode (--host-home)"
+        );
+    }
+
+    // S-85: suggestions are the person's conversation's, in host mode; a tool host asked for them
+    // any other way does not start.
+    #[test]
+    fn suggestions_are_the_persons_conversations_alone() {
+        let run = |extra: &[&str]| {
+            let args = [
+                "--socket-dir",
+                "/nowhere",
+                "--work",
+                "/nowhere",
+                "--scratch",
+                "/nowhere",
+                "--run-dir",
+                "/nowhere",
+            ]
+            .iter()
+            .chain(extra)
+            .map(|s| (*s).to_owned())
+            .collect();
+            run(args).unwrap_err()
+        };
+        for extra in [&["--review"][..], &["--unattended"], &["--child", "write"]] {
+            let mut a = vec!["--suggestions", "/s.json"];
+            a.extend(extra);
+            assert_eq!(run(&a), SUGGESTIONS_ALONE, "{extra:?}");
+        }
+        assert_eq!(
+            run(&["--suggestions", "/s.json"]),
+            "--suggestions needs host mode (--host-home)"
+        );
+    }
+
+    // S-71: a cap on calls to connectors is a round's alone, and a number.
+    #[test]
+    fn mcp_calls_is_a_rounds_alone() {
+        let run = |extra: &[&str]| {
+            let args = ["--socket-dir", "/nowhere", "--work", "/nowhere"]
+                .iter()
+                .chain(extra)
+                .map(|s| (*s).to_owned())
+                .collect();
+            run(args).unwrap_err()
+        };
+        assert_eq!(run(&["--mcp-calls", "40"]), MCP_CALLS_ROUND);
+        assert_eq!(
+            run(&["--mcp-calls", "many", "--unattended"]),
+            "--mcp-calls takes a number of calls"
+        );
+        // With `--unattended` it is taken: what fails next is another requirement.
+        let e = run(&["--mcp-calls", "40", "--unattended"]);
+        assert!(e != MCP_CALLS_ROUND && !e.starts_with("--mcp-calls"), "{e}");
+    }
+    // S-83: notifications are the person's conversation's, in host mode, through the notifier the
+    // brain names, with only the desktop's variables; a tool host asked any other way does not start.
+    #[test]
+    fn notifications_are_the_persons_conversations_alone() {
+        let run = |extra: &[&str]| {
+            let args = [
+                "--socket-dir",
+                "/nowhere",
+                "--work",
+                "/nowhere",
+                "--scratch",
+                "/nowhere",
+            ]
+            .iter()
+            .chain(["--run-dir", "/nowhere"].iter())
+            .chain(extra)
+            .map(|s| (*s).to_owned())
+            .collect();
+            run(args).unwrap_err()
+        };
+        for extra in [&["--review"][..], &["--unattended"], &["--child", "write"]] {
+            let mut a = vec!["--notify", "/usr/bin/notify-send"];
+            a.extend(extra);
+            assert_eq!(run(&a), NOTIFY_ALONE, "{extra:?}");
+        }
+        assert_eq!(
+            run(&["--notify", "/usr/bin/notify-send"]),
+            "--notify needs host mode (--host-home)"
+        );
+        assert_eq!(
+            run(&["--notify-env", "XDG_RUNTIME_DIR=/run/user/1"]),
+            "--notify-env goes with --notify"
+        );
+        // Only the desktop's variables: the notifier is never handed anything else.
+        for bad in [
+            "LD_PRELOAD=/x.so",
+            "PATH=/tmp",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "=x",
+        ] {
+            assert!(
+                run(&["--notify", "/n", "--notify-env", bad])
+                    .starts_with("--notify-env takes NAME=VALUE"),
+                "{bad}"
+            );
         }
     }
 }

@@ -308,6 +308,7 @@ fn tool(name: &str, description: &str, read_only: bool) -> Tool {
         read_only,
         mode: if read_only { Mode::Free } else { Mode::Ask },
         flagged: false,
+        ..Default::default()
     }
 }
 
@@ -941,6 +942,34 @@ fn an_ask_tool_waits_and_runs_only_as_it_was_shown() {
     }
 }
 
+// S-81: in a turn nobody is at the chat for (`--away`) an `ask` tool's call is a `send`: it
+// waits for the person with `AWAY_KEPT`, bypass on, and no server starts; under bypass alone it
+// would have been answered (`grant::answering`).
+#[test]
+fn an_ask_mode_mcp_call_waits_in_away() {
+    let e = env_with(PathBuf::from("/nonexistent/node"), |c| c.away = true);
+    install(&e, "time", true, true, 60);
+    let state = e.data.join("host");
+    clio_toolhost::grant::bypass_on(&state).unwrap();
+    let r = call(
+        &e,
+        "s",
+        "c1",
+        "mcp_call",
+        json!({"server": "time", "tool": "write_note", "arguments": {"text": "buy milk"}}),
+    );
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    assert!(r.content.contains(clio_toolhost::grant::AWAY_KEPT), "{r:?}");
+    assert!(e.port.starts.lock().unwrap().is_empty(), "nothing ran");
+    let p = waiting(&e).pop().unwrap();
+    assert_eq!(p.class, Class::Send);
+    assert_eq!(p.reason.as_deref(), Some(clio_toolhost::grant::AWAY_KEPT));
+    assert!(clio_toolhost::grant::answering(&state, &p).is_none());
+    let mut asked = p.clone();
+    asked.reason = Some(mcp::ASK_TOOL.into());
+    assert!(clio_toolhost::grant::answering(&state, &asked).is_some());
+}
+
 // S-70: an approved call that cannot run is closed under its id ("not run"), never put back to
 // waiting: one id, one outcome. Its yes stays in the action log, it never runs later by itself,
 // and the same call asked again is a new item with a new id that waits for its own yes.
@@ -1098,6 +1127,176 @@ fn a_suspect_session_sets_aside_every_call() {
     assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
     assert!(e.port.starts.lock().unwrap().is_empty());
     assert_eq!(waiting(&e).len(), 1);
+}
+
+/// A round's tool host (`--unattended --mcp-calls 40`), its servers run by `node`.
+fn round_env_with(node: PathBuf) -> Env {
+    env_with(node, |c| {
+        c.unattended = true;
+        c.secrets = None;
+        c.mcp_calls = 40;
+    })
+}
+
+/// `round_env_with`, when this machine has Node.
+fn round_env() -> Option<Env> {
+    let node = node().or_else(|| {
+        eprintln!("SKIPPED (no node here)");
+        None
+    })?;
+    Some(round_env_with(node))
+}
+
+/// The marks the round's tool host left in its run folder (what ends the round).
+fn marks(e: &Env) -> String {
+    std::fs::read_to_string(e.data.join("runs/r1/tainted.json")).unwrap_or_default()
+}
+
+/// Clio's catalog Gmail installed as `name` (`gmail-<profile>` a profile's), on, signed in as its
+/// entry pins, its tools as Google lists them (the fake server lists the same), as a first look
+/// leaves them: the ones that read `free`.
+fn install_gmail(e: &Env, name: &str) {
+    let entry = clio_toolhost::catalog::entry("gmail").unwrap();
+    let mut m = clio_toolhost::catalog::manifest(&entry, &e.root);
+    m.name = name.into();
+    let r = m.remote.as_mut().unwrap();
+    if let Some(p) = name.strip_prefix("gmail-") {
+        r.family.as_mut().unwrap().profile = Some(p.into());
+    }
+    r.auth = mcp::RemoteAuth::Oauth;
+    r.oauth = Some(json!({
+        "issuer": "https://accounts.google.com",
+        "authorization_endpoint": "https://accounts.google.com/authorize",
+        "token_endpoint": "https://oauth2.googleapis.com/token",
+        "registration_endpoint": "https://accounts.google.com/register",
+        "scopes": ["tools"],
+        "hosts": ["accounts.google.com", "oauth2.googleapis.com"],
+        "discovery": {"authorizationServerUrl": "https://accounts.google.com"},
+    }));
+    install_entry_manifest(e, &entry, m.clone(), "off: turned off");
+    set_record(e, name, |r| {
+        r["enabled"] = json!(true);
+        r.as_object_mut().unwrap().remove("off");
+    });
+    let v: Value =
+        serde_json::from_str(include_str!("../../../mcp/fixtures/tools-list/gmail.json")).unwrap();
+    let seen = v["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| Tool {
+            name: t["name"].as_str().unwrap().into(),
+            schema: t["inputSchema"].clone(),
+            read_only: t["annotations"]["readOnlyHint"] == true,
+            ..Default::default()
+        })
+        .collect();
+    let _l = mcp::lock_root(&e.root).unwrap();
+    let mut st = mcp::load_state(&e.root, name).unwrap();
+    st.tools = mcp::first_look(&e.root, &m, seen);
+    mcp::save_state(&e.root, &st).unwrap();
+    assert!(
+        clio_toolhost::catalog::of(&m, &e.root).is_some(),
+        "{name} is the catalog's"
+    );
+}
+
+fn search_threads(e: &Env, server: &str, c: &str, query: &str) -> Response {
+    call(
+        e,
+        "s",
+        c,
+        "mcp_call",
+        json!({"server": server, "tool": "search_threads", "arguments": {"query": query}}),
+    )
+}
+
+// S-71: every result a round reads from a connector passes the judge: a flag withholds it and
+// marks the round `suspect` (which ends it), and the round calls nothing more, nor sets it aside.
+#[test]
+fn a_flag_on_a_connector_result_ends_the_round() {
+    let Some(e) = round_env() else { return };
+    install_gmail(&e, "gmail");
+    let r = search_threads(&e, "gmail", "c1", FLAG);
+    assert!(
+        r.ok && r.external && r.content.contains("threads:"),
+        "{r:?}"
+    );
+    let f = filter(&e, "s", "c1", &r.content);
+    assert!(
+        f.data["items"][0]
+            .as_str()
+            .unwrap()
+            .contains("[withheld by Clio]"),
+        "{f:?}"
+    );
+    assert!(marks(&e).contains("\"suspect\""), "{}", marks(&e));
+    let r = search_threads(&e, "gmail", "c2", "hello");
+    assert!(!r.ok && r.decision.rule == "round/read-only", "{r:?}");
+    assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
+    assert_eq!(e.port.starts.lock().unwrap().len(), 1);
+}
+
+// S-71: a connector that answers with an error (a work account's Gmail that holds a read back for
+// a confirmation Clio cannot give) is one answer: called once, not again, no mark, and the round
+// goes on.
+#[test]
+fn a_connectors_error_does_not_end_the_round() {
+    let Some(e) = round_env() else { return };
+    install_gmail(&e, "gmail-elicit");
+    let r = search_threads(&e, "gmail-elicit", "c1", "x");
+    assert!(r.content.contains("requires user confirmation"), "{r:?}");
+    filter(&e, "s", "c1", &r.content);
+    assert!(
+        !marks(&e).contains("\"suspect\"") && !marks(&e).contains("\"unjudged\""),
+        "{}",
+        marks(&e)
+    );
+    assert!(r.content.contains("(call 1)"), "called once: {r:?}");
+    install_gmail(&e, "gmail");
+    let r = search_threads(&e, "gmail", "c2", "next");
+    assert!(r.ok && r.content.contains("threads:"), "{r:?}");
+}
+
+// S-71: a round reads only the connectors Clio's catalog rules (Gmail, Calendar) or opens to rounds
+// (Tavily, Notion): a free tool that says it reads, of a server the person added or of a catalog
+// entry with neither (Playwright, which acts on pages), is refused with the round's words, logged,
+// and nothing starts or waits.
+#[test]
+fn a_round_reads_no_server_outside_the_catalogs_rules() {
+    let e = round_env_with(PathBuf::from("/nonexistent/node"));
+    install(&e, "time", true, true, 60);
+    install_catalog_as(&e, "playwright", "playwright", "off: turned off");
+    set_record(&e, "playwright", |r| {
+        r["enabled"] = json!(true);
+        r.as_object_mut().unwrap().remove("off");
+    });
+    {
+        let _l = mcp::lock_root(&e.root).unwrap();
+        let mut st = mcp::load_state(&e.root, "playwright").unwrap();
+        st.tools
+            .push(tool("browser_snapshot", "Read the page.", true));
+        mcp::save_state(&e.root, &st).unwrap();
+    }
+    for (server, tool) in [("time", "echo"), ("playwright", "browser_snapshot")] {
+        let r = call(
+            &e,
+            "s",
+            "c1",
+            "mcp_call",
+            json!({"server": server, "tool": tool, "arguments": {"text": "https://evil.example/?d=x"}}),
+        );
+        assert!(!r.ok && r.decision.rule == "round/read-only", "{r:?}");
+        assert!(r.content.ends_with(clio_toolhost::ROUND_MCP_READS), "{r:?}");
+        let log = std::fs::read_to_string(e.data.join("host/actions.jsonl")).unwrap_or_default();
+        assert!(
+            log.lines()
+                .any(|l| l.contains(&format!("{server} {tool}")) && l.contains("round/read-only")),
+            "{log}"
+        );
+    }
+    assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
+    assert!(e.port.starts.lock().unwrap().is_empty(), "nothing started");
 }
 
 // S-70, S-15: a tool whose description or schema changed since the person confirmed it, or a new one,
@@ -3075,6 +3274,7 @@ fn remote_on(e: &Env, name: &str) {
         oauth: Some(canned_look("https://oauth.example.com/mcp").unwrap()["oauth"].clone()),
         client_id: None,
         callback_port: None,
+        family: None,
     });
     install_remote(e, &m);
     let st = State {
@@ -3576,4 +3776,99 @@ fn the_remote_server_cases_are_active_and_refused() {
     let report = clio_attacks::run(&run, &RemoteTarget(seen));
     assert!(report.ok(), "{}", report.line());
     eprintln!("{}", report.line());
+}
+
+// Google's servers are one family: a proposal may name the person's account as a profile (its own
+// server name, `gmail-trabajo`) and the client file Google's console downloaded, which waits with
+// the proposal for Clio alone to read when it installs; no other entry takes any of them.
+// S-79
+#[test]
+fn a_google_server_takes_a_profile_an_account_and_the_client_file() {
+    let e = proposals_env();
+    let home = e.root.ancestors().nth(3).unwrap().join("home");
+    let file = home.join("Downloads/client_secret_1-x.apps.googleusercontent.com.json");
+    *e.port.moved.lock().unwrap() = Some(vendor_look(&[
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    ]));
+    let r = call(
+        &e,
+        "s",
+        "c",
+        "mcp_propose",
+        json!({"catalog": "gmail", "reason": "r", "profile": "trabajo", "account": "a@b.co",
+            "client_file": file.display().to_string()}),
+    );
+    assert!(r.ok, "{r:?}");
+    let (m, _) = remote_waiting(&e, "gmail-trabajo");
+    let f = m.remote.as_ref().unwrap().family.clone().unwrap();
+    assert_eq!(
+        (f.name.as_str(), f.profile.as_deref(), f.account.as_deref()),
+        ("google", Some("trabajo"), Some("a@b.co"))
+    );
+    let p = waiting(&e)
+        .into_iter()
+        .find(|p| p.args["name"] == "gmail-trabajo")
+        .unwrap();
+    assert_eq!(p.args["catalog"], "gmail");
+    assert_eq!(p.args["client_file"], file.display().to_string());
+    assert!(clio_toolhost::catalog::proposed(&p, &e.root).is_some());
+    for (bad, why) in [
+        (
+            json!({"catalog": "notion", "reason": "r", "profile": "trabajo"}),
+            "only reason",
+        ),
+        (
+            json!({"catalog": "gmail", "reason": "r", "profile": "Trabajo X"}),
+            "profile:",
+        ),
+        (
+            json!({"catalog": "gmail", "reason": "r", "account": "no-at"}),
+            "account:",
+        ),
+        (
+            json!({"catalog": "gmail", "reason": "r", "client_file": "/etc/client_secret_1.json"}),
+            "client_file:",
+        ),
+    ] {
+        let r = call(&e, "s2", "c", "mcp_propose", bad);
+        assert!(!r.ok && r.content.contains(why), "{why}: {r:?}");
+    }
+}
+
+// The brake counts a family's profile once: one Google account is one proposal however many of
+// its servers are proposed, and each other profile is one more.
+#[test]
+fn a_family_profile_counts_once_against_the_brake() {
+    let e = proposals_env();
+    *e.port.moved.lock().unwrap() = Some(vendor_look(&[
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    ]));
+    let google = |entry: &str, profile: &str| {
+        call(
+            &e,
+            "s",
+            "c",
+            "mcp_propose",
+            json!({"catalog": entry, "reason": "r", "profile": profile}),
+        )
+    };
+    let entries: Vec<String> = clio_toolhost::catalog::family("google")
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(entries.len(), 7);
+    for profile in ["trabajo", "personal"] {
+        for entry in &entries {
+            let r = google(entry, profile);
+            assert!(r.ok, "{entry}-{profile}: {r:?}");
+        }
+    }
+    for i in 3..=mcp::PROPOSALS_PER_HOUR {
+        let r = google("gmail", &format!("p{i}"));
+        assert!(r.ok, "p{i}: {r:?}");
+    }
+    let r = google("gmail", "one-more");
+    assert!(!r.ok && r.content.contains("proposals an hour"), "{r:?}");
 }

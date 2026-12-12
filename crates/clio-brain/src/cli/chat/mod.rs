@@ -31,6 +31,9 @@ pub enum Why {
     Checklist,
     /// The anti-loop stopped the last turn (`Stop::Repeats`).
     Repeats,
+    /// The turn was cut (the machine restarted) and is taken up again: only a driver with nobody
+    /// at the chat arms it (`away`).
+    Resume,
 }
 
 /// Which agent runs under the interface.
@@ -143,6 +146,12 @@ pub struct Opened {
     /// A cap's stop is kept from its last turn (`stopped.json`): the chat starts no turn by itself
     /// until the person writes.
     pub capped: bool,
+    /// A turn a restart cut is to go on in this chat (`Why::Resume`, already allowed by the
+    /// runtime): the interface starts it, as Clio's own turn.
+    pub resume: bool,
+    /// Of `notes`, what the open took from away's notices (kept for the next chat if this one
+    /// never shows them: `away::give_back`).
+    pub news: Vec<String>,
 }
 
 /// An open session. Every method may be called from any thread: `steer` comes while another
@@ -245,6 +254,20 @@ pub trait Session: Send + Sync {
     fn go_on(&self, _why: Why) -> bool {
         false
     }
+    /// The turns from now on are Clio's own (`on`), or the person's again: the tool host keeps
+    /// what `away.keeps` names for the person in Clio's own (S-81). Whether it took it.
+    fn own_turn(&self, _on: bool) -> bool {
+        false
+    }
+    /// `own_turn(true)` for a turn a wake started: `chain` wakes in a row led to it, so a wake it
+    /// sets is the next in the chain (S-82). Whether the tool host took it.
+    fn own_turn_chain(&self, _chain: u8) -> bool {
+        self.own_turn(true)
+    }
+    /// The memory holds the first day's last entry (`FIRST_DAY_DONE`, S-72).
+    fn first_day_over(&self) -> bool {
+        false
+    }
     /// The judge flagged this session (`suspect`): a secret box says so.
     fn suspect(&self) -> bool {
         false
@@ -297,6 +320,9 @@ pub trait Session: Send + Sync {
     /// (`Some(suspect)`), so they mark this session the same way, and are not given when the
     /// mark cannot be made. `ask` is Clio's request that goes with them.
     fn queue_findings(&self, _findings: &str, _marked: Option<bool>, _ask: &'static str) {}
+    /// `queue_findings` for what `judged` already let through (a wake's note in an away run): it
+    /// goes with the next turn as it is, not read again.
+    fn queue_judged(&self, _shown: &str, _ask: &'static str) {}
     /// Notices of what Clio did by herself (`round::for_model`), shown in this chat now: they go
     /// with the person's next message, once, judged, as those shown when it opened.
     fn add_news(&self, _news: String) {}

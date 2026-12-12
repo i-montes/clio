@@ -355,6 +355,7 @@ fn started(
             work: &work,
             host: p.host,
             marked: p.marked,
+            away: None,
         },
         Kind::Review { show },
     )
@@ -419,6 +420,19 @@ pub(super) struct Second<'a> {
     pub host: bool,
     /// The marks of the session that started it (`Some(suspect)`).
     pub marked: Option<bool>,
+    /// The session that started it is a turn nobody is at the chat for, with these `away.keeps`
+    /// (S-81).
+    pub away: Option<&'a [String]>,
+}
+
+/// What a second agent's tool host takes of its parent's away (`--away`, `--away-keeps`): a
+/// writing child of a turn nobody is at the chat for is one too, and refuses what its parent
+/// keeps for the person, as it cannot ask (S-81). A reader and a reviewer reach nothing out.
+fn away_of<'a>(s: &Second<'a>, kind: Kind<'_>) -> (bool, &'a [String]) {
+    match (s.away, kind) {
+        (Some(keeps), Kind::Child(clio_toolhost::subagent::Child::Write)) => (true, keeps),
+        _ => (false, &[]),
+    }
 }
 
 /// What kind of second agent.
@@ -454,6 +468,7 @@ pub(super) fn second_agent(
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let (state, control, rules) = (d.data.join("host"), d.control(), d.host_rules());
     let service_env = jev::toolhost_env(d, &cfg.jev);
+    let (away, away_keeps) = away_of(s, kind);
     let (child, show) = match kind {
         Kind::Review { show } => (None, show),
         Kind::Child(c) => (Some(c), None),
@@ -483,12 +498,18 @@ pub(super) fn second_agent(
             secrets: None,
             review: child.is_none(),
             unattended: false,
+            mcp_calls: None,
+            away,
+            away_keeps,
             skills: skills.as_deref(),
             show,
             mcp: None,
             child,
             subagents: false,
             scope: None,
+            wakes: None,
+            notify: None,
+            suggestions: None,
         },
     )?;
     let (guard_tools, extra_env) = match child {
@@ -878,6 +899,33 @@ pub fn work_of(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    // S-81: a writing subagent of an away turn is away too, with its parent's `away.keeps`; a
+    // reader, a reviewer and a child of a chat's turn are not.
+    #[test]
+    fn a_writing_child_of_an_away_turn_is_away_too() {
+        use clio_toolhost::subagent::Child;
+        let t = tempfile::tempdir().unwrap();
+        let d = crate::cli::services::tests::dirs_in(t.path());
+        let cfg = Config::default_with(vec!["pi".into()]);
+        let keeps = ["send".to_owned(), "spend".to_owned()];
+        let second = |away| Second {
+            dirs: &d,
+            cfg: &cfg,
+            dir: t.path(),
+            id: "r1.sub-1",
+            work: t.path(),
+            host: true,
+            marked: None,
+            away,
+        };
+        let write = Kind::Child(Child::Write);
+        assert_eq!(away_of(&second(Some(&keeps)), write), (true, &keeps[..]));
+        assert_eq!(away_of(&second(None), write), (false, &[][..]));
+        for other in [Kind::Child(Child::Read), Kind::Review { show: None }] {
+            assert_eq!(away_of(&second(Some(&keeps)), other), (false, &[][..]));
+        }
+    }
 
     fn turn() -> Turn {
         Turn {

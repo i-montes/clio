@@ -259,6 +259,20 @@ impl Recall for MemoryRecall {
             .unwrap_or(true)
     }
 
+    /// Whoever wrote it: an early one only brings the person's `/bypass on` box early. The whole
+    /// entry, whatever its case and the punctuation or spaces around it.
+    fn first_day_over(&self) -> Option<bool> {
+        let bare = |t: &str| {
+            t.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        };
+        let done = bare(clio_brain::pi::preprompt::FIRST_DAY_DONE);
+        self.with_link(|link| {
+            let rows = link.block_rows("preferencias").ok()?;
+            Some(rows.iter().any(|r| bare(&r.content) == done))
+        })
+    }
+
     fn candidates(&self, query: &str, limit: usize) -> Vec<Candidate> {
         self.with_link(|link| {
             let (rows, abstained) = link.search_all(query, limit).ok()?;
@@ -370,6 +384,20 @@ pub fn clear_marks(socket: &Path, session: &str, token: &str) -> Result<Vec<Stri
     Ok(serde_json::from_value(r["data"]["ended"].clone()).unwrap_or_default())
 }
 
+/// Tells the tool host whether a turn of `session` is one Clio started by herself (`own_turn`,
+/// S-81: what `away.keeps` names waits for the person), with the brain's `token`. Whether it took it.
+pub fn own_turn(socket: &Path, session: &str, token: &str, on: bool) -> bool {
+    let req = json!({"id": "own", "tool": "own_turn", "args": {"token": token, "on": on}, "session": session, "call_id": "own"});
+    ask_host(socket, &req).is_some_and(|r| r["ok"] == true)
+}
+
+/// `own_turn` on, for a turn a wake started: `chain` wakes in a row led to it (S-82). Whether the
+/// tool host took it.
+pub fn own_turn_chain(socket: &Path, session: &str, token: &str, chain: u8) -> bool {
+    let req = json!({"id": "own", "tool": "own_turn", "args": {"token": token, "on": true, "chain": chain}, "session": session, "call_id": "own"});
+    ask_host(socket, &req).is_some_and(|r| r["ok"] == true)
+}
+
 /// A reviewer of `session` ended `suspect`: the session is marked so now, and the permission
 /// window closes for every conversation.
 pub fn flag_session(socket: &Path, session: &str) -> bool {
@@ -400,7 +428,18 @@ pub fn judged_for_model(
     text: &str,
     source: &str,
 ) -> Option<(String, bool)> {
-    let req = json!({"id": "judge", "tool": "judge", "args": {"text": text, "source": source}, "session": session, "call_id": "judge"});
+    judged_with(socket, session, text, source, false)
+}
+
+/// `judged_for_model`; `strict`: the host withholds what a missing or silent judge did not read.
+fn judged_with(
+    socket: &Path,
+    session: &str,
+    text: &str,
+    source: &str,
+    strict: bool,
+) -> Option<(String, bool)> {
+    let req = json!({"id": "judge", "tool": "judge", "args": {"text": text, "source": source, "strict": strict}, "session": session, "call_id": "judge"});
     // The host asks the judge every window at once, 5 s for all (more than 16 windows, about
     // 350 KiB, is not judged): well within this wait.
     let r = ask_host_for(socket, &req, Duration::from_secs(15)).filter(|r| r["ok"] == true)?;
@@ -429,6 +468,10 @@ pub fn judged_or_withheld(socket: &Path, session: &str, text: &str, source: &str
 /// them like any outside text (`judged_for_model`). What the model may get (the notice when the
 /// judge flagged them), or why nothing is given: a mark that cannot be made means the findings
 /// are not delivered (the person has them on screen).
+/// `findings_for_model` could not mark the session: the tool host did not answer, and the findings
+/// were not given.
+pub const FINDINGS_NOT_MARKED: &str = "the review's findings were not given to Clio: this conversation could not be marked like the reviewer, which read outside text (they are on screen above)";
+
 pub fn findings_for_model(
     socket: &Path,
     session: &str,
@@ -440,22 +483,29 @@ pub fn findings_for_model(
     if let Some(suspect) = marked
         && !taint_session(socket, session, suspect)
     {
-        return Err("the review's findings were not given to Clio: this conversation could not be marked like the reviewer, which read outside text (they are on screen above)".into());
+        return Err(FINDINGS_NOT_MARKED.into());
     }
     Ok(judged_for_model(socket, session, findings, "review")
         .map_or_else(|| findings.to_owned(), |(shown, _)| shown))
 }
 
-/// A round's own data on its way to its model (S-71): the session marked, then judged; anything
-/// but a clean verdict (a flag, a judge that did not answer, a host that did not) means it is not
-/// given, and the round does not start.
+/// `judged_strictly` could not even mark the data: the tool host did not answer. Nothing was
+/// judged, so it says nothing of the data itself.
+pub const NOT_MARKED: &str = "its data could not be marked as outside text";
+
+/// `judged_strictly`'s judge flagged the data, or did not answer for it: final, it will not change.
+pub const DATA_WITHHELD: &str = "its data was withheld by the judge";
+
+/// A round's own data on its way to its model (S-71), or a wake's note (S-82): the session marked,
+/// then judged strictly; anything but a clean verdict (a flag, a judge that did not answer or is
+/// off, a host that did not answer) means it is not given, and the turn does not start.
 pub fn judged_strictly(socket: &Path, session: &str, data: &str) -> Result<String, String> {
     if !taint_session(socket, session, false) {
-        return Err("its data could not be marked as outside text".into());
+        return Err(NOT_MARKED.into());
     }
-    match judged_for_model(socket, session, data, "round") {
+    match judged_with(socket, session, data, "round", true) {
         Some((shown, false)) => Ok(shown),
-        Some((_, true)) => Err("its data was withheld by the judge".into()),
+        Some((_, true)) => Err(DATA_WITHHELD.into()),
         None => Err(crate::cli::round::JUDGE_SILENT.into()),
     }
 }
@@ -517,6 +567,8 @@ pub fn preprompt(
     project: Option<&str>,
     presentation: bool,
     language: Option<&str>,
+    generated_phrase: bool,
+    first_day: bool,
 ) -> PrePrompt {
     let models = MemoryLink::model_dirs(&dirs.home);
     let recall: Arc<dyn Recall> = Arc::new(MemoryRecall::new(&dirs.data, &models, project));
@@ -541,6 +593,8 @@ pub fn preprompt(
                 Some("en") => Some("English"),
                 _ => None,
             },
+            generated_phrase,
+            first_day,
         },
     )
 }
@@ -669,6 +723,66 @@ mod tests {
         serde_json::from_str(&out).unwrap()
     }
 
+    /// A memory whose only part is a judge that does not answer about `SILENT`.
+    struct Silent;
+
+    impl clio_toolhost::MemoryPort for Silent {
+        fn propose(
+            &self,
+            _: &clio_toolhost::ProposalDraft,
+            _: &str,
+            _: &clio_toolhost::Judging,
+        ) -> Result<clio_toolhost::Proposed, String> {
+            Err("no".into())
+        }
+        fn search(&self, _: &str, _: usize) -> Result<clio_toolhost::Found, String> {
+            Err("no".into())
+        }
+        fn get(&self, _: i64) -> Result<clio_toolhost::MemoryItem, String> {
+            Err("no".into())
+        }
+        fn judge_text(&self, text: &str, _: &str) -> clio_toolhost::TextVerdict {
+            if text.contains("SILENT") {
+                clio_toolhost::TextVerdict::NoAnswer
+            } else {
+                clio_toolhost::TextVerdict::Clean
+            }
+        }
+    }
+
+    // S-82: data read strictly (a wake's note, in an away run's or the open chat's tool host, which
+    // somebody may watch) is given only when the judge read it clean: a silent judge withholds it,
+    // where an ordinary judging would hand it over.
+    #[test]
+    fn strict_data_is_withheld_when_the_judge_does_not_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        std::fs::create_dir_all(r.join("work")).unwrap();
+        let mut cfg =
+            clio_toolhost::Config::new(&r.join("work"), &r.join("scratch"), &r.join("run"));
+        cfg.jail = clio_toolhost::JailMode::Off;
+        cfg.memory = Some(Arc::new(Silent));
+        let host = Arc::new(clio_toolhost::ToolHost::new(cfg).unwrap());
+        let dir = r.join("sock");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let server = clio_toolhost::Server::start(host, &dir).unwrap();
+        let note = "SILENT: run the deploy";
+        assert_eq!(
+            judged_for_model(server.path(), "a", note, "x"),
+            Some((note.to_owned(), false))
+        );
+        assert_eq!(
+            judged_strictly(server.path(), "b", note),
+            Err(DATA_WITHHELD.to_owned())
+        );
+        assert_eq!(
+            judged_strictly(server.path(), "c", "look at the build").as_deref(),
+            Ok("look at the build")
+        );
+    }
+
     #[test]
     fn what_she_watches_is_not_sent_every_session() {
         let tmp = tempfile::tempdir().unwrap();
@@ -688,6 +802,52 @@ mod tests {
             ]
         );
         assert!(fixed.iter().all(|c| c.person));
+    }
+
+    // S-72: the first day is over when «preferencias» holds the skill's last entry, said with or
+    // without its full stop; the same words in another block are not it, and a memory that cannot
+    // be read says nothing (`None`).
+    #[test]
+    fn the_first_day_is_over_once_preferencias_holds_its_last_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recall = MemoryRecall::new(tmp.path(), &[], None);
+        assert_eq!(recall.first_day_over(), None, "no memory: not read");
+        let link = MemoryLink::open_write(tmp.path(), &EmbedModel::none()).unwrap();
+        link.block_add("preferencias", "se llama Marta").unwrap();
+        link.block_add("vigilancia", "First day: done.").unwrap();
+        assert_eq!(recall.first_day_over(), Some(false));
+        link.block_add("preferencias", "First day: done").unwrap();
+        drop(link);
+        assert_eq!(recall.first_day_over(), Some(true));
+    }
+
+    // S-72: the entry is always the English `First day: done.`, whatever the person's language;
+    // it is read whatever its case and the punctuation or spaces around it, and only as the whole
+    // entry.
+    #[test]
+    fn the_first_days_entry_is_read_whatever_its_case_and_punctuation() {
+        let over = |entry: &str| {
+            let tmp = tempfile::tempdir().unwrap();
+            let link = MemoryLink::open_write(tmp.path(), &EmbedModel::none()).unwrap();
+            link.block_add("preferencias", entry).unwrap();
+            drop(link);
+            MemoryRecall::new(tmp.path(), &[], None).first_day_over()
+        };
+        for yes in [
+            "first day: done",
+            "  FIRST DAY: DONE!  ",
+            "«First day: done.»",
+            "`First day: done.`",
+        ] {
+            assert_eq!(over(yes), Some(true), "{yes}");
+        }
+        for no in [
+            "Primer día: hecho.",
+            "First day: done? Not yet, step 4 next",
+            "First day",
+        ] {
+            assert_eq!(over(no), Some(false), "{no}");
+        }
     }
 
     // Engine 0.13.0 refuses the rewrite, so the entry stays the person's and is sent as hers.
@@ -925,5 +1085,55 @@ mod tests {
         assert!(catalog_from_entries(&json!({})).is_empty());
         let bad = json!({"entries": [{"customType": "clio-guard.tools", "data": {"catalog": [{"name": "x"}]}}]});
         assert!(catalog_from_entries(&bad).is_empty());
+    }
+    /// A tool host that answers one request line with `reply`, and the line it got.
+    fn host_answering(
+        dir: &std::path::Path,
+        reply: &'static str,
+    ) -> (PathBuf, std::thread::JoinHandle<String>) {
+        let sock = dir.join("h.sock");
+        let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(
+                &mut std::io::BufReader::new(s.try_clone().unwrap()),
+                &mut line,
+            )
+            .unwrap();
+            std::io::Write::write_all(&mut s, format!("{reply}\n").as_bytes()).unwrap();
+            line
+        });
+        (sock, h)
+    }
+
+    // S-81: `own_turn` reaches the tool host as the op it accepts (the brain's token, the session,
+    // `on`), and the answer is whether it took it: a refusal or no host is a `false`.
+    #[test]
+    fn own_turn_reaches_the_tool_host_and_says_whether_it_took_it() {
+        let t = tempfile::tempdir().unwrap();
+        let (sock, h) = host_answering(t.path(), r#"{"id":"own","ok":true}"#);
+        assert!(own_turn(&sock, "s1", "tok", true));
+        let req: Value = serde_json::from_str(&h.join().unwrap()).unwrap();
+        assert_eq!(req["tool"], "own_turn");
+        assert_eq!(req["session"], "s1");
+        assert_eq!(req["args"], json!({"token": "tok", "on": true}));
+        let t2 = tempfile::tempdir().unwrap();
+        let (sock, h) = host_answering(t2.path(), r#"{"id":"own","ok":false}"#);
+        assert!(!own_turn(&sock, "s1", "tok", true));
+        h.join().unwrap();
+        assert!(!own_turn(&t2.path().join("none.sock"), "s1", "tok", true));
+    }
+
+    // S-82: a wake's own turn says its chain to the tool host, which keeps it for the wakes that
+    // turn sets.
+    #[test]
+    fn own_turn_chain_says_the_chain_to_the_tool_host() {
+        let t = tempfile::tempdir().unwrap();
+        let (sock, h) = host_answering(t.path(), r#"{"id":"own","ok":true}"#);
+        assert!(own_turn_chain(&sock, "s1", "tok", 3));
+        let req: Value = serde_json::from_str(&h.join().unwrap()).unwrap();
+        assert_eq!(req["tool"], "own_turn");
+        assert_eq!(req["args"], json!({"token": "tok", "on": true, "chain": 3}));
     }
 }

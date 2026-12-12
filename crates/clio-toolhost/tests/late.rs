@@ -271,11 +271,11 @@ fn a_kept_text_with_orders_is_flagged_late() {
         note["read_ms"].is_i64() && note["file"].is_string(),
         "{note}"
     );
-    // Bypass on again: this conversation's acts are refused.
+    // Bypass on again: this conversation's acts are set aside for the person.
     grant::bypass_on(&e.state).unwrap();
     let r = write_backup(&e, &h, "a.bak");
     assert!(
-        !r.ok && r.decision.rule == "bypass/refused" && r.content.ends_with(grant::REFUSED_SUSPECT),
+        !r.ok && r.decision.rule == "host/aside" && r.content == grant::HELD_SUSPECT,
         "{r:?}"
     );
 }
@@ -312,14 +312,11 @@ fn a_silent_judge_leaves_the_text_and_is_not_asked_before_the_pause() {
     );
     // That reading ends unanswered too (each window asked, and once more): the reader pauses.
     assert!(until(10, || calls() >= after_first + 2));
-    // An act under bypass is refused meanwhile, at once (nobody is reading).
+    // An act under bypass is set aside meanwhile, at once (nobody is reading).
     grant::bypass_on(&e.state).unwrap();
     let t = Instant::now();
     let r = write_backup(&e, &h, "a.bak");
-    assert!(
-        !r.ok && r.content.ends_with(grant::REFUSED_UNJUDGED),
-        "{r:?}"
-    );
+    assert!(!r.ok && r.content == grant::HELD_UNJUDGED, "{r:?}");
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 }
 
@@ -693,12 +690,83 @@ fn an_act_waits_for_the_reader_once_and_only_while_it_reads() {
     std::thread::sleep(Duration::from_millis(100));
     let t = Instant::now();
     let r = write_backup(&e, &h, "a.bak");
-    assert!(
-        !r.ok && r.content.ends_with(grant::REFUSED_UNJUDGED),
-        "{r:?}"
-    );
+    assert!(!r.ok && r.content == grant::HELD_UNJUDGED, "{r:?}");
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     assert_eq!(h.late_waits(), 1, "once for the act");
+    h.stop(Duration::from_millis(100));
+}
+
+// S-72: an act set aside while the judge had not read the conversation's text is answered by
+// the chat's check once the mark ends (a class bypass answers without the judge), and not while
+// it is on.
+// S-72
+#[test]
+fn an_item_held_while_unjudged_is_answered_once_the_mark_ends() {
+    let e = env();
+    let h = host(&e);
+    grant::bypass_on(&e.state).unwrap();
+    read_outside(&e, &h, "c1", LETTER);
+    assert!(has(&e, "unjudged"));
+    let r = write_backup(&e, &h, "a.bak");
+    assert!(!r.ok && r.content == grant::HELD_UNJUDGED, "{r:?}");
+    let items = clio_toolhost::pending::list(&e.state);
+    assert_eq!(items.len(), 1, "{items:?}");
+    // The item as an `exec` of class `send` (a command cannot be set aside without a jail here).
+    let mut send = items[0].clone();
+    (send.class, send.tool) = (clio_toolhost::ask::Class::Send, "exec".into());
+    // What the chat's check decides: bypass answers it, the conversation's marks allowing.
+    let answers = |p: &clio_toolhost::pending::Pending| {
+        let c = grant::Conversation {
+            suspect: has(&e, "suspect"),
+            unjudged: has(&e, "unjudged"),
+            round: false,
+        };
+        grant::bypass_keeps(p, c).is_none() && grant::answering(&e.state, p).is_some()
+    };
+    assert!(
+        !answers(&items[0]) && !answers(&send),
+        "not while the mark is on"
+    );
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    h.start_reader();
+    assert!(until(8, || !has(&e, "unjudged")), "{:?}", marks(&e));
+    assert!(
+        answers(&items[0]) && answers(&send),
+        "once the judge read it clean"
+    );
+    h.stop(Duration::from_millis(100));
+}
+
+// S-72: an act set aside while unjudged, in a conversation whose kept text then turns out to hold
+// orders, is never answered: the late flag makes it `suspect` and `late`, and it is the person's.
+// S-72
+#[test]
+fn an_item_held_while_unjudged_is_never_answered_once_the_conversation_is_flagged_late() {
+    let e = env();
+    let h = host(&e);
+    grant::bypass_on(&e.state).unwrap();
+    read_outside(&e, &h, "c1", ORDERS);
+    assert!(has(&e, "unjudged") && !has(&e, "suspect"));
+    let r = write_backup(&e, &h, "a.bak");
+    assert!(!r.ok && r.content == grant::HELD_UNJUDGED, "{r:?}");
+    let items = clio_toolhost::pending::list(&e.state);
+    assert_eq!(items.len(), 1, "{items:?}");
+    e.judge.mode.store(ANSWERS, Ordering::SeqCst);
+    h.start_reader();
+    assert!(until(8, || has(&e, "late")), "{:?}", marks(&e));
+    assert!(has(&e, "suspect"));
+    let c = grant::Conversation {
+        suspect: has(&e, "suspect"),
+        unjudged: has(&e, "unjudged"),
+        round: false,
+    };
+    assert_eq!(grant::bypass_keeps(&items[0], c), Some(grant::SUSPECT_KEPT));
+    // The flag closed bypass everywhere: nothing answers it.
+    assert!(grant::answering(&e.state, &items[0]).is_none());
+    assert_eq!(
+        std::fs::read_to_string(e.r.join("outside/a.bak")).unwrap(),
+        "old"
+    );
     h.stop(Duration::from_millis(100));
 }
 

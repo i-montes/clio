@@ -12,10 +12,15 @@
 //!   permission window answers them (`grant::covers`), except `on` of what the person turned off
 //!   (`PERSON_OFF`), `remove` or `undo` of a skill Clio ships (`SHIPPED`) and `undo` of a service
 //!   (`SERVICE_UNDO`: its older version's grants are shown in the box): those always ask;
-//! - in a `suspect` session every action but `status` is set aside and always asks.
+//! - in a `suspect` session every action but `status` is set aside and always asks;
+//! - `allow` of an MCP tool (S-84): set aside with `ALLOW_TOOL`, so only the person's own yes
+//!   frees it (never a window or bypass), and never for a tool that sends in their name, that
+//!   Clio's catalog does not list on a server it rules, changed since they confirmed the list, or
+//!   runs without asking already.
 //!
-//! At most `PER_HOUR` calls an hour per session. Registering something new or a new version, a
-//! tool's mode, the services' timer and confirming a server's tools are never here: the person's.
+//! At most `PER_HOUR` calls an hour per session. Registering something new or a new version,
+//! `ask` for a tool, the services' timer and confirming a server's tools are never here: the
+//! person's.
 
 use std::fs;
 use std::io::Write;
@@ -44,6 +49,15 @@ pub const PERSON_OFF: &str = "the person turned it off: only they turn it back o
 pub const SHIPPED: &str = "a skill Clio ships: only the person removes it or takes it back";
 /// Why a service's `undo` always asks: the older version may reach other hosts and secrets.
 pub const SERVICE_UNDO: &str = "an older version of a service may reach other hosts, secrets and paths: only the person takes it back";
+/// S-84: why `mcp_manage allow` (a tool runs without asking from now on) always asks: only the
+/// person's own yes applies it, never a window or bypass.
+pub const ALLOW_TOOL: &str = "only your yes frees a tool";
+/// `allow` of a tool Clio's catalog marks for the person (it sends in their name).
+pub const ALLOW_PERSON: &str = "this tool is always yours to approve";
+/// `allow` of a tool Clio's catalog does not list, of a server it rules (`UNLISTED_KEPT`).
+pub const ALLOW_UNLISTED: &str = "Clio's catalog does not list it: it may send in the person's name; only the person frees it, with /mcp allow";
+/// `allow` of a tool that changed since the person confirmed the server's tools.
+pub const ALLOW_FLAGGED: &str = "confirm the server's changed tools first";
 /// A record's `off` when the person turned it off (`/skills off`, `/services off`, `/mcp off`).
 pub const OFF_BY_PERSON: &str = "turned off by the person";
 /// A record's `off` when its skill is gone from the shared folder (S-74): the person's doing too.
@@ -57,7 +71,12 @@ pub fn off_by_person(off: &str) -> bool {
 /// A record's `off` when Clio turned it off (`*_manage off`).
 pub const OFF_BY_CLIO: &str = "turned off by Clio";
 /// The skills Clio ships (`crates/clio-brain/src/cli/skills.rs`).
-pub const SHIPPED_SKILLS: [&str; 3] = ["skill-creator", "service-creator", "mcp-installer"];
+pub const SHIPPED_SKILLS: [&str; 4] = [
+    "skill-creator",
+    "service-creator",
+    "mcp-installer",
+    "first-day",
+];
 const MAX_REASON: usize = 300;
 
 /// What a manage tool acts on: its folder beside the skills folder, its word, its actions and the
@@ -86,7 +105,7 @@ pub fn kind(tool: &str) -> Option<Kind> {
         "mcp_manage" => (
             "mcp",
             "MCP server",
-            &["status", "logs", "off", "on", "remove", "sign-in"],
+            &["status", "logs", "off", "on", "remove", "sign-in", "allow"],
             Class::Mcp,
         ),
         _ => return None,
@@ -104,9 +123,22 @@ pub fn is_manage(p: &Pending) -> bool {
     TOOLS.contains(&p.tool.as_str())
 }
 
-/// A reason that makes an item ask the person whatever window is open.
-pub fn always_asks(reason: &str) -> bool {
-    [PERSON_OFF, SHIPPED, SERVICE_UNDO, SUSPECT_REASON].contains(&reason)
+/// S-84: why tool `t` (`mcp::tool_now`, `unlisted` too) may not be freed: it sends in the
+/// person's name, Clio's catalog does not list it, it changed since they confirmed the server's
+/// tools, or it runs without asking already. Checked when the model asks and again at the
+/// person's yes.
+pub fn allow_refused(t: &mcp::Tool, unlisted: bool) -> Option<&'static str> {
+    if t.person {
+        Some(ALLOW_PERSON)
+    } else if unlisted {
+        Some(ALLOW_UNLISTED)
+    } else if t.flagged {
+        Some(ALLOW_FLAGGED)
+    } else if t.mode == mcp::Mode::Free {
+        Some("it already runs without asking")
+    } else {
+        None
+    }
 }
 
 /// Where the free requests wait for the person's `clio`.
@@ -190,6 +222,10 @@ pub fn what(p: &Pending) -> Option<(String, String)> {
         ),
         "run" => format!("run the service «{name}» now"),
         "logs" => format!("show Clio the log of the {word} «{name}»"),
+        "allow" => format!(
+            "let Clio use «{name} · {}» without asking each time",
+            s("tool")
+        ),
         other => format!("{other} the {word} «{name}»"),
     };
     Some((does, s("why")))
@@ -322,6 +358,19 @@ impl ToolHost {
         if let Some(t) = plain {
             return self.manage_answer(req, false, "manage/plain", t);
         }
+        // S-84: freeing a tool is asked of the person alone, and only for one that may be freed.
+        let freed = if action == "allow" {
+            let tool = s("tool");
+            let Some((t, unlisted)) = mcp::tool_now(&root, name, tool) else {
+                return fail(&format!("«{name}» has no tool «{tool}»"));
+            };
+            if let Some(why) = allow_refused(&t, unlisted) {
+                return fail(why);
+            }
+            Some(t)
+        } else {
+            None
+        };
         let current = rec["current"].as_u64().unwrap_or(0);
         // A run that reaches hosts or holds secrets could send or spend: it asks, as `send`. An
         // agent service reaches the web through its tools and spends the model's cost (S-78).
@@ -377,6 +426,8 @@ impl ToolHost {
             Some(SHIPPED)
         } else if action == "undo" && k.class == Class::Service {
             Some(SERVICE_UNDO)
+        } else if freed.is_some() {
+            Some(ALLOW_TOOL)
         } else {
             None
         };
@@ -403,6 +454,11 @@ impl ToolHost {
         // had turned it off is not the one asked after the person did.
         if action == "on" {
             a["off"] = Value::from(off_why);
+        }
+        // The tool, and whether a rule on its arguments still asks once it is free (the box).
+        if let Some(t) = &freed {
+            a["tool"] = Value::from(t.name.as_str());
+            a["still_asks"] = Value::Bool(!t.forbid_args.is_empty() || !t.require_args.is_empty());
         }
         let class = if reach.is_some() {
             Class::Send
@@ -628,16 +684,9 @@ impl ToolHost {
         args: Value,
         reason: Option<&str>,
     ) -> Response {
-        // Under bypass nothing waits for the person (S-72): a flagged or unjudged conversation's
-        // request is refused.
-        if let Some(why) = self.bypass_refuses(&h.cfg.state, &req.session) {
-            return self.manage_answer(
-                req,
-                false,
-                "bypass/refused",
-                format!("{} was not done: {why}", req.tool),
-            );
-        }
+        // Under bypass the judge may be reading what it missed at the door: its answer ends the
+        // mark that would set this aside (S-72).
+        self.bypass_waits(&h.cfg.state, &req.session);
         let now = now_ms();
         let name = args["name"].as_str().unwrap_or("").to_owned();
         let p = Pending {

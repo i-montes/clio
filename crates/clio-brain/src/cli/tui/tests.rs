@@ -108,6 +108,8 @@ pub(super) fn with_runs() -> App {
         window_known: true,
         context_cap: 200_000,
         review: crate::cli::home::ReviewCfg::default(),
+        day: (0, 0),
+        day_caps: (0, 0),
     });
     a.home.doctor = Some((12, 3, 0));
     a.home.last_usage = super::tests_views::usage_with_context();
@@ -1512,10 +1514,13 @@ fn short_id_never_panics_on_a_non_ascii_name() {
 #[test]
 fn what_a_turn_set_aside_is_asked_in_one_box_and_only_s_then_enter_runs_it() {
     let asks = || {
-        Input::Bg(Bg::ChatAsks(vec![
-            ("a1".to_owned(), "«delete» rm -r datos".to_owned(), None),
-            ("b2".to_owned(), "«send» git push".to_owned(), None),
-        ]))
+        Input::Bg(Bg::ChatAsks(
+            String::new(),
+            vec![
+                ("a1".to_owned(), "«delete» rm -r datos".to_owned(), None),
+                ("b2".to_owned(), "«send» git push".to_owned(), None),
+            ],
+        ))
     };
     let (a, cmds) = feed(app(), vec![asks()]);
     assert!(cmds.is_empty());
@@ -1612,6 +1617,8 @@ fn host_chat() -> App {
     a.host = true;
     a.chat = super::chat::Chat::opening(1, 0);
     a.chat.opened("sid".into(), String::new(), &[], None, 0);
+    // It looked at its wakes as it opened: the next look is 20 s on, past these tests' ticks.
+    a.chat.wakes.checked_ms = Some(0);
     let row = |title: &str, reference: &str| Row {
         kind: RowKind::Session,
         title: title.into(),
@@ -1641,11 +1648,10 @@ fn typed_at(t0: u64, text: &str) -> Vec<Input> {
 #[test]
 fn the_tail_of_what_was_typed_never_answers_a_set_aside_question() {
     let mut inputs = typed_at(1_000, "muéstrame los permi");
-    inputs.push(Input::Bg(Bg::ChatAsks(vec![(
-        "a1".into(),
-        "«delete» rm -r x".into(),
-        None,
-    )])));
+    inputs.push(Input::Bg(Bg::ChatAsks(
+        "sid".into(),
+        vec![("a1".into(), "«delete» rm -r x".into(), None)],
+    )));
     inputs.extend(typed_at(2_000, "sos"));
     inputs.extend([Input::Tick(2_150), key(KeyCode::Enter)]);
     let (a, cmds) = feed(host_chat(), inputs);
@@ -1715,11 +1721,10 @@ fn the_tail_of_what_was_typed_never_answers_a_set_aside_question() {
 #[test]
 fn a_question_that_opens_in_a_pause_waits_its_own_quiet_second() {
     let ask = |id: &str| {
-        Input::Bg(Bg::ChatAsks(vec![(
-            id.into(),
-            "«delete» rm -r x".into(),
-            None,
-        )]))
+        Input::Bg(Bg::ChatAsks(
+            "sid".into(),
+            vec![(id.into(), "«delete» rm -r x".into(), None)],
+        ))
     };
     let mut inputs = typed_at(1_000, "x");
     inputs.extend([Input::Tick(3_500), ask("a1")]);
@@ -1808,11 +1813,10 @@ fn a_delete_never_comes_over_a_set_aside_question_nor_while_the_chat_is_busy() {
     a.screen = Screen::Sessions;
     let (a, _) = feed(
         a,
-        vec![Input::Bg(Bg::ChatAsks(vec![(
-            "a1".into(),
-            "«delete» rm -r x".into(),
-            None,
-        )]))],
+        vec![Input::Bg(Bg::ChatAsks(
+            "sid".into(),
+            vec![("a1".into(), "«delete» rm -r x".into(), None)],
+        ))],
     );
     let (a, _) = feed(a, vec![plan()]);
     assert_eq!(a.confirm.as_ref().unwrap().action, Action::Approve);
@@ -1840,11 +1844,10 @@ fn a_question_queued_behind_another_dialog_shows_when_it_closes() {
                 "otra".into(),
                 "the conversation only".into(),
             )))),
-            Input::Bg(Bg::ChatAsks(vec![(
-                "a1".into(),
-                "«delete» rm -r x".into(),
-                None,
-            )])),
+            Input::Bg(Bg::ChatAsks(
+                "sid".into(),
+                vec![("a1".into(), "«delete» rm -r x".into(), None)],
+            )),
         ],
     );
     assert_eq!(a.confirm.as_ref().unwrap().action, Action::DeleteSession);
@@ -1988,11 +1991,10 @@ fn y_and_the_old_s_both_arm_the_question_after_its_quiet_second() {
         let mut inputs = typed_at(1_000, "x");
         inputs.extend([
             Input::Tick(3_500),
-            Input::Bg(Bg::ChatAsks(vec![(
-                "a1".into(),
-                "«delete» rm -r x".into(),
-                None,
-            )])),
+            Input::Bg(Bg::ChatAsks(
+                "sid".into(),
+                vec![("a1".into(), "«delete» rm -r x".into(), None)],
+            )),
             Input::Tick(3_501),
             ch(yes),
             Input::Tick(3_502),

@@ -28,7 +28,7 @@ use clio_toolhost::subagent::Child;
 use serde_json::{Value, json};
 
 use super::review::{Kind, Second, new_folder, second_agent, session_cfg};
-use crate::cli::home::{Config, Dirs, ModelCfg, SubagentCfg};
+use crate::cli::home::{Config, Dirs, ModelCfg, SubagentCfg, cap};
 use crate::cli::{jev, usage};
 
 /// A report goes back at most this long (bytes); the whole one is kept in the child's folder.
@@ -177,6 +177,31 @@ pub struct Ctx<'a> {
     pub client: &'a RpcClient,
     /// The person's `Esc`.
     pub cancel: &'a Cancel,
+    /// A turn nobody is at the chat for, with these `away.keeps` (S-81).
+    pub away: Option<&'a [String]>,
+}
+
+impl Ctx<'_> {
+    /// Where a child of this session starts (`dir`, run id `id`), on `cfg`, with the session's
+    /// marks and its away: a writing child of a turn nobody is at is away too (S-81).
+    fn second<'b>(
+        &'b self,
+        cfg: &'b Config,
+        dir: &'b Path,
+        id: &'b str,
+        marked: Option<bool>,
+    ) -> Second<'b> {
+        Second {
+            dirs: self.dirs,
+            cfg,
+            dir,
+            id,
+            work: self.work,
+            host: self.host,
+            marked,
+            away: self.away,
+        }
+    }
 }
 
 /// A turn's subagent calls.
@@ -313,8 +338,8 @@ fn children_day(
     } else {
         Arc::new(Mutex::new(DayBudget::kept(
             file,
-            cfg.limits.day_cost_micro_usd,
-            cfg.limits.day_steps,
+            cap(cfg.limits.day_cost_micro_usd),
+            cap(cfg.limits.day_steps),
         )))
     }
 }
@@ -583,18 +608,7 @@ impl<'a> Turn<'a> {
         let id = format!("{}.sub-{n}", c.run);
         let mut cc = cfg.clone();
         cc.model.model.clone_from(&t.model);
-        let started = second_agent(
-            &Second {
-                dirs: c.dirs,
-                cfg: &cc,
-                dir,
-                id: &id,
-                work: c.work,
-                host: c.host,
-                marked,
-            },
-            Kind::Child(t.mode),
-        );
+        let started = second_agent(&c.second(&cc, dir, &id, marked), Kind::Child(t.mode));
         let mut e = Ended {
             state: "failed",
             said: String::new(),
@@ -692,6 +706,42 @@ impl<'a> Turn<'a> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    // S-81, S-54: a child starts where its parent stands: the parent's away (a turn nobody is at,
+    // or Clio's own in an open chat) is handed to it, so a writing child is away too.
+    #[test]
+    fn a_child_is_handed_its_parents_away() {
+        let t = tempfile::tempdir().unwrap();
+        let d = crate::cli::services::tests::dirs_in(t.path());
+        let cfg = Config::default_with(vec!["pi".into()]);
+        let client = RpcClient::spawn(&mut clio_core::child::command("cat")).unwrap();
+        let cancel = Cancel::new();
+        let keeps = ["send".to_owned()];
+        let ctx = |away| Ctx {
+            dirs: &d,
+            run: "r1",
+            run_dir: t.path(),
+            work: t.path(),
+            host: true,
+            socket: t.path(),
+            token: "t",
+            session: "s",
+            taint_file: t.path(),
+            day: Arc::new(Mutex::new(DayBudget::new(u64::MAX))),
+            model: cfg.model.clone(),
+            client: &client,
+            cancel: &cancel,
+            away,
+        };
+        let away = ctx(Some(&keeps));
+        let s = away.second(&cfg, t.path(), "r1.sub-1", Some(false));
+        assert_eq!(
+            (s.away, s.marked, s.id, s.host),
+            (Some(&keeps[..]), Some(false), "r1.sub-1", true)
+        );
+        let chat = ctx(None);
+        assert_eq!(chat.second(&cfg, t.path(), "x", None).away, None);
+    }
 
     fn task(name: &str, mode: &str) -> Value {
         json!({"name": name, "task": "look", "mode": mode})
@@ -888,6 +938,21 @@ mod tests {
         );
         // The chat's own (copy mode: none) is untouched.
         assert_eq!(parent.lock().unwrap().spent(now()), 0);
+    }
+
+    // S-47: in copy mode with the factory limits (0: no day cap) a child's steps and spend are
+    // counted in the kept day and stop nothing.
+    #[test]
+    fn a_copy_mode_child_runs_under_the_factory_day() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("host/day.json");
+        let cfg = Config::default_with(vec![]);
+        let parent = Arc::new(Mutex::new(DayBudget::new(u64::MAX)));
+        let day = children_day(false, &parent, &file, &cfg);
+        let mut g = RunGuard::new(Arc::new(SystemClock), "a", budget(&cfg), day);
+        assert_eq!(g.observe(&step(1)), None);
+        assert_eq!(g.observe(&step(2)), None);
+        assert_eq!(g.observe(&spend(0.1)), None);
     }
 
     #[test]

@@ -46,6 +46,11 @@ pub use remote::{Remote, RemoteAuth};
 pub const MANIFEST: &str = "mcp.json";
 /// Why a call of an `ask` tool waits: the one MCP call a permission window may answer.
 pub const ASK_TOOL: &str = "this tool of the server may change something";
+/// S-84: why a call naming guests, a notice to them or a folder waits (Clio's catalog's
+/// `rules`): the item's own reason, so neither bypass nor a window answers it
+/// (`grant::bypass_keeps`).
+pub const ASK_ARGS: &str =
+    "this call reaches other people (guests, a notice to them, or a folder that may be theirs)";
 /// The only host npm reaches, for the facts and the install.
 pub const REGISTRY: &str = "registry.npmjs.org";
 /// `network: ["*"]`: any public host on ports 443 and 80, for a server that holds nothing to take
@@ -160,18 +165,19 @@ impl Manifest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     /// Runs when the model calls it.
     Free,
     /// Waits for the person each time.
+    #[default]
     Ask,
 }
 
 /// One tool of a server, as it described itself (outside text, cleaned and capped) and as the
 /// person set it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub name: String,
     pub description: String,
@@ -183,6 +189,20 @@ pub struct Tool {
     /// New or changed since the person confirmed the list: it asks, whatever its mode.
     #[serde(default)]
     pub flagged: bool,
+    /// The catalog's rule (`catalog::ToolRule`): a call naming one of these keys waits for the
+    /// person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbid_args: Vec<String>,
+    /// The catalog's rule: a call must name each key with this value, else it waits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub require_args: BTreeMap<String, String>,
+    /// The catalog's rule: it reaches other people; only the person's yes runs it, never `free`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub person: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// `<mcp>/state/<name>.json`: what the person's `clio` installed and probed, and what the person
@@ -808,6 +828,35 @@ pub fn is_on(root: &Path, name: &str) -> bool {
         && load_state(root, name).is_some_and(|s| s.confirmed)
 }
 
+/// Tool `tool` of server `m` (installed under `root`) only reads: not changed since the person
+/// confirmed it, not set to ask by the person (`Mode::Free`), and the server says so
+/// (`read_only`) or Clio's catalog does (`modes`, for a server that is exactly its entry,
+/// `catalog::of`).
+pub fn reads(root: &Path, m: &Manifest, tool: &Tool) -> bool {
+    !tool.flagged
+        && tool.mode == Mode::Free
+        && (tool.read_only
+            || crate::catalog::of(m, root).is_some_and(|e| e.modes.contains(&tool.name)))
+}
+
+/// Every entry of an agent service's `web` is one tool (`server.tool`, never `server.*`) of a
+/// server that is on and reads and writes none of the person's files (no `reads`, no `writes`),
+/// and that tool reads (`reads`).
+pub fn web_reads_only(root: &Path, web: &[String]) -> bool {
+    web.iter().all(|w| {
+        let Some((server, name)) = w.split_once('.') else {
+            return false;
+        };
+        name != "*"
+            && is_on(root, server)
+            && current_manifest(root, server)
+                .zip(load_state(root, server))
+                // A server that reads or writes files of the person's reaches them (S-78).
+                .filter(|(m, _)| m.reads.is_empty() && m.writes.is_empty())
+                .is_some_and(|(m, s)| s.tools.iter().any(|t| t.name == name && reads(root, &m, t)))
+    })
+}
+
 /// Every registered server's name, sorted.
 pub fn names(root: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(root.join("records"))
@@ -895,12 +944,24 @@ pub fn tools_digest(tools: &[Tool]) -> String {
     skills::digest(&serde_json::to_string(tools).unwrap_or_default(), &[])
 }
 
-/// The modes a first probe gives: `free` where the server says the tool only reads, or Clio's
-/// catalog does (`also`, for exactly a catalog entry), else `ask`.
-pub fn first_modes(seen: Vec<Tool>, also: &[String]) -> Vec<Tool> {
-    seen.into_iter()
+/// The modes a first probe gives, and the catalog's `rules` on each tool. For a catalog entry
+/// that names the tools that read (`also`) the catalog decides: only those start `free`, whatever
+/// a server says of its own (a tool Google renames asks); else `free` where the server says the
+/// tool only reads. A tool for the person (`rules`) is never `free`; every other, `ask`.
+pub fn first_modes(
+    seen: Vec<Tool>,
+    also: &[String],
+    rules: &BTreeMap<String, crate::catalog::ToolRule>,
+) -> Vec<Tool> {
+    with_rules(seen, rules)
+        .into_iter()
         .map(|mut t| {
-            t.mode = if t.read_only || also.contains(&t.name) {
+            let reads = if also.is_empty() {
+                t.read_only
+            } else {
+                also.contains(&t.name)
+            };
+            t.mode = if reads && !t.person {
                 Mode::Free
             } else {
                 Mode::Ask
@@ -909,6 +970,160 @@ pub fn first_modes(seen: Vec<Tool>, also: &[String]) -> Vec<Tool> {
             t
         })
         .collect()
+}
+
+/// `tools` with the catalog's rule on each (`rules` by tool name; none for the others, so a rule
+/// the catalog dropped goes too). A tool for the person is `ask` whatever mode it had.
+pub fn with_rules(
+    tools: Vec<Tool>,
+    rules: &BTreeMap<String, crate::catalog::ToolRule>,
+) -> Vec<Tool> {
+    tools
+        .into_iter()
+        .map(|mut t| {
+            let r = rules.get(&t.name).cloned().unwrap_or_default();
+            (t.forbid_args, t.require_args, t.person) = (r.forbid_args, r.require_args, r.person);
+            if t.person {
+                t.mode = Mode::Ask;
+            }
+            t
+        })
+        .collect()
+}
+
+/// The modes of the catalog entry server `m` is (`catalog::of`: a profile's server too), and the
+/// rules of the entry at its address (`catalog::rules_for`), or none.
+fn catalog_says(
+    root: &Path,
+    m: &Manifest,
+) -> (Vec<String>, BTreeMap<String, crate::catalog::ToolRule>) {
+    let modes = crate::catalog::of(m, root).map(|e| e.modes);
+    let rules = crate::catalog::rules_for(m, root).map(|e| e.rules);
+    (modes.unwrap_or_default(), rules.unwrap_or_default())
+}
+
+/// The tools a first look of `m` saves: their first modes and, when `m` is a catalog entry,
+/// the entry's modes and rules.
+pub fn first_look(root: &Path, m: &Manifest, seen: Vec<Tool>) -> Vec<Tool> {
+    let (modes, rules) = catalog_says(root, m);
+    first_modes(seen, &modes, &rules)
+}
+
+/// The tools a later look of `m` finds, against the stored ones (`observe`), with the entry's
+/// rules (`first_look`): what a new version of Clio's catalog says arrives without a question.
+pub fn next_look(root: &Path, m: &Manifest, stored: &[Tool], seen: Vec<Tool>) -> Vec<Tool> {
+    with_rules(observe(stored, seen), &catalog_says(root, m).1)
+}
+
+/// The tools a start of installed server `server` found, against the stored ones: `next_look`
+/// with its approved manifest (the catalog's rules, a profile's too), else `observe`.
+pub fn observe_for(root: &Path, server: &str, stored: &[Tool], seen: Vec<Tool>) -> Vec<Tool> {
+    match current_manifest(root, server) {
+        Some(m) => next_look(root, &m, stored, seen),
+        None => observe(stored, seen),
+    }
+}
+
+/// An argument key as a server may read it: no case, no `_` or `-` (Google's servers take
+/// `attendee_emails` for `attendeeEmails`).
+fn key_form(k: &str) -> String {
+    k.chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// S-84: some key of `keys` (in any spelling, `key_form`) names something at any depth of `v`:
+/// its value is not null, `false`, `""`, `[]` or `"none"` (any case).
+pub fn names_key(v: &Value, keys: &[String]) -> bool {
+    let empty = |x: &Value| match x {
+        Value::Null | Value::Bool(false) => true,
+        Value::String(s) => s.is_empty() || s.eq_ignore_ascii_case("none"),
+        Value::Array(a) => a.is_empty(),
+        _ => false,
+    };
+    match v {
+        Value::Object(o) => o.iter().any(|(k, x)| {
+            (keys.iter().any(|f| key_form(f) == key_form(k)) && !empty(x)) || names_key(x, keys)
+        }),
+        Value::Array(a) => a.iter().any(|x| names_key(x, keys)),
+        _ => false,
+    }
+}
+
+/// S-84: each key of `req` is given at the top of `v` with its value (any case), and every
+/// spelling of it there (`key_form`) says the same: a server may read either.
+fn requires_met(v: &Value, req: &BTreeMap<String, String>) -> bool {
+    req.iter().all(|(k, want)| {
+        let given: Vec<&Value> = v
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(g, _)| key_form(g) == key_form(k))
+            .map(|(_, x)| x)
+            .collect();
+        !given.is_empty()
+            && given
+                .iter()
+                .all(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case(want)))
+    })
+}
+
+/// S-84: why a call of `t` (its rules applied, `ruled_now`) with `arguments` is the person's
+/// alone, whatever bypass or a window would do: a tool for the person, an unlisted one that waits
+/// (`unlisted`), or a call that reaches other people. `None`: no rule keeps it.
+fn persons(t: &Tool, unlisted: bool, arguments: &Value) -> Option<&'static str> {
+    if t.person {
+        Some(crate::grant::PERSON_TOOL)
+    } else if unlisted {
+        Some(crate::grant::UNLISTED_KEPT)
+    } else if names_key(arguments, &t.forbid_args) || !requires_met(arguments, &t.require_args) {
+        Some(ASK_ARGS)
+    } else {
+        None
+    }
+}
+
+/// S-84: why `mcp_call` item `p`, as Clio's catalog says now, is the person's alone (`persons`;
+/// an unlisted tool's item waited, so it is kept). An item set aside before a rule existed keeps
+/// the weaker reason it was stored with: bypass and a window ask this before answering it.
+pub fn kept_now(root: &Path, p: &crate::pending::Pending) -> Option<&'static str> {
+    if p.tool != "mcp_call" {
+        return None;
+    }
+    let server = p.args["server"].as_str()?;
+    let t = Tool {
+        name: p.args["tool"].as_str()?.to_owned(),
+        ..Default::default()
+    };
+    let (t, unlisted) = ruled_now(root, server, &t);
+    persons(&t, unlisted, &p.args["arguments"])
+}
+
+/// Tool `tool` of installed server `server` as stored (its mode and flag), with the rules Clio's
+/// catalog gives it now and whether the catalog leaves it unlisted (`ruled_now`); `None`: no such
+/// server or tool.
+pub fn tool_now(root: &Path, server: &str, tool: &str) -> Option<(Tool, bool)> {
+    let st = load_state(root, server)?;
+    let t = st.tools.iter().find(|t| t.name == tool)?;
+    Some(ruled_now(root, server, t))
+}
+
+/// Tool `t` of installed server `server` with the rules Clio's catalog gives it now
+/// (`catalog::rules_for`, a profile's too): a list stored before a rule existed is tightened at
+/// the call, not only at the server's next start. `true` too when the entry is ruled
+/// (`Entry::ruled`) and names the tool neither in `modes` nor in `rules`: it may be a sender
+/// Google renamed or added, or a writer into someone else's file.
+fn ruled_now(root: &Path, server: &str, t: &Tool) -> (Tool, bool) {
+    match current_manifest(root, server).and_then(|m| crate::catalog::rules_for(&m, root)) {
+        Some(e) => {
+            let unlisted =
+                e.ruled() && !e.modes.contains(&t.name) && !e.rules.contains_key(&t.name);
+            let ruled = with_rules(vec![t.clone()], &e.rules).into_iter().next();
+            (ruled.unwrap_or_else(|| t.clone()), unlisted)
+        }
+        None => (t.clone(), false),
+    }
 }
 
 /// `server · tool {arguments}`: what a call set aside shows, and must still say when approved.
@@ -1575,6 +1790,7 @@ fn tool_of(t: &Value) -> Option<Tool> {
             && t["annotations"]["openWorldHint"] != Value::Bool(true),
         mode: Mode::Ask,
         flagged: false,
+        ..Default::default()
     })
 }
 
@@ -1594,12 +1810,15 @@ pub(crate) struct Entry {
 /// calls the server, so a slow server keeps no other waiting.
 type Slot = Arc<Mutex<Option<Entry>>>;
 
+/// When a session proposed a server, and the family profile it was for, if any.
+type Proposed = (Instant, Option<String>);
+
 /// The servers a session started, each once, until it closes, they sit idle, or what they were
 /// started as changes; and when each session proposed a server (the brake on `mcp_propose`).
 #[derive(Default)]
 pub(crate) struct Pool {
     servers: Arc<Mutex<HashMap<String, Slot>>>,
-    proposals: Mutex<HashMap<String, Vec<Instant>>>,
+    proposals: Mutex<HashMap<String, Vec<Proposed>>>,
 }
 
 /// What `name` would start as now: its record's version, what it is (a server removed and added
@@ -1689,15 +1908,19 @@ impl Pool {
         }
     }
 
-    /// A proposal of `session` now, if it is under `PROPOSALS_PER_HOUR` in the last hour.
-    fn may_propose(&self, session: &str) -> bool {
+    /// A proposal of `session` now, if it is under `PROPOSALS_PER_HOUR` in the last hour; one of
+    /// a family's profile (`profile`) already counted this hour is not counted again.
+    fn may_propose(&self, session: &str, profile: Option<String>) -> bool {
         let mut all = lock(&self.proposals);
         let times = all.entry(session.to_owned()).or_default();
-        times.retain(|t| t.elapsed() < Duration::from_secs(3600));
+        times.retain(|(t, _)| t.elapsed() < Duration::from_secs(3600));
+        if profile.is_some() && times.iter().any(|(_, p)| *p == profile) {
+            return true;
+        }
         if times.len() >= PROPOSALS_PER_HOUR {
             return false;
         }
-        times.push(Instant::now());
+        times.push((Instant::now(), profile));
         true
     }
 }
@@ -1743,6 +1966,7 @@ impl ToolHost {
     fn mcp_missing(&self) -> String {
         match &self.mcp_off {
             Some(why) => format!("MCP servers are not available here: {why}"),
+            None if self.unattended => crate::ROUND_NO_MCP.into(),
             None => "MCP servers exist only in a chat on the person's machine (host mode)".into(),
         }
     }
@@ -1816,10 +2040,9 @@ impl ToolHost {
                 "{SUSPECT_REASON}: no server is proposed from this session"
             ));
         }
-        // Under bypass nothing waits for the person (S-72).
-        if let Some(why) = self.bypass_refuses(&h.cfg.state, &req.session) {
-            return fail(why);
-        }
+        // Under bypass the judge may be reading what it missed at the door: its answer ends the
+        // mark that would set this aside (S-72).
+        self.bypass_waits(&h.cfg.state, &req.session);
         let reason = args
             .get("reason")
             .and_then(Value::as_str)
@@ -1832,13 +2055,21 @@ impl ToolHost {
         }
         // A catalog server: Clio fills the rest from its catalog, exactly as verified.
         let catalog = args.get("catalog").map(|c| c.as_str().unwrap_or("").trim());
+        // A family's server (Google's) also takes the account it is for and the client file.
+        let family = catalog
+            .and_then(crate::catalog::asked)
+            .and_then(|e| e.remote)
+            .is_some_and(|r| r.family.is_some());
         // A remote server: its address, and how a fixed key goes, if it has one.
         let remote = catalog.is_none()
             && args.contains_key("url")
             && !args.contains_key("package")
             && !args.contains_key("version");
         if let Some(k) = args.keys().find(|k| match catalog {
-            Some(_) => !matches!(k.as_str(), "catalog" | "reason"),
+            Some(_) => {
+                !(matches!(k.as_str(), "catalog" | "reason")
+                    || family && matches!(k.as_str(), "client_file" | "profile" | "account"))
+            }
             None if remote => !matches!(
                 k.as_str(),
                 "name"
@@ -1885,7 +2116,14 @@ impl ToolHost {
         }
         let m = match catalog {
             Some(c) => match crate::catalog::asked(c) {
-                Some(e) => Ok(crate::catalog::manifest(&e, &port.root())),
+                Some(e) => {
+                    let mut m = crate::catalog::manifest(&e, &port.root());
+                    let text = |k: &str| args.get(k).map(|v| v.as_str().unwrap_or("").trim());
+                    match (text("profile"), text("account")) {
+                        (None, None) => Ok(m),
+                        (p, a) => remote::apply_profile(&mut m, p, a).map(|()| m),
+                    }
+                }
                 None => Err(format!(
                     "catalog: {:?} is not in Clio's catalog ({})",
                     one_line(c),
@@ -1904,7 +2142,10 @@ impl ToolHost {
         }
         // The brake, counted before npm runs.
         let brake = || {
-            if self.mcp_pool.may_propose(&req.session) {
+            let profile = m.remote.as_ref().and_then(|r| r.family.as_ref());
+            let profile =
+                profile.map(|f| format!("{}/{}", f.name, f.profile.as_deref().unwrap_or("")));
+            if self.mcp_pool.may_propose(&req.session, profile) {
                 Ok(())
             } else {
                 Err(format!(
@@ -1912,7 +2153,14 @@ impl ToolHost {
                 ))
             }
         };
-        let pending_args = match proposal(
+        let client_file = match args.get("client_file") {
+            Some(v) => match remote::client_file_path(v.as_str().unwrap_or(""), &h.cfg.home) {
+                Ok(f) => Some(f),
+                Err(why) => return fail(&why),
+            },
+            None => None,
+        };
+        let mut pending_args = match proposal(
             port.as_ref(),
             &m,
             (&h.cfg.home, &h.cfg.control),
@@ -1922,6 +2170,10 @@ impl ToolHost {
             Ok(a) => a,
             Err(why) => return fail(&why),
         };
+        // Only its path waits with the proposal: Clio reads it when it installs, never the model.
+        if let Some(f) = client_file {
+            pending_args["client_file"] = json!(f.display().to_string());
+        }
         let p = match crate::pending::set_aside_mcp(
             &h.cfg.state,
             &h.cfg.run,
@@ -2012,9 +2264,15 @@ impl ToolHost {
             } else {
                 format!("{}@{}", s.package, s.version)
             };
+            // The rules Clio's catalog gives each tool now (`ruled_now`): the mode a call will have.
+            let ruled = match current_manifest(&root, &n)
+                .and_then(|m| crate::catalog::rules_for(&m, &root))
+            {
+                Some(e) => with_rules(s.tools.clone(), &e.rules),
+                None => s.tools.clone(),
+            };
             // An agent service sees its web tools alone (S-78).
-            let tools: Vec<&Tool> = s
-                .tools
+            let tools: Vec<&Tool> = ruled
                 .iter()
                 .filter(|t| {
                     self.scope
@@ -2028,6 +2286,7 @@ impl ToolHost {
             out.push(format!("server «{n}» ({from}):"));
             for t in tools {
                 let mode = match (t.mode, t.flagged) {
+                    _ if t.person => "ask: each use is the person's",
                     (_, true) => "ask: it changed since the person confirmed it",
                     (Mode::Free, false) => "free",
                     // The person named it in the agent service they approved (S-78).
@@ -2136,6 +2395,8 @@ impl ToolHost {
                 one_line(tool)
             ));
         };
+        let (t, unlisted) = ruled_now(&root, server, t);
+        let t = &t;
         if let Err(why) = check_arguments(&t.schema, &arguments) {
             return fail(&why);
         }
@@ -2151,11 +2412,37 @@ impl ToolHost {
         }
         // An agent service's own tool needs no yes: the person gave it with the service. What
         // else would wait is refused there (`aside`: nobody can be asked).
-        let why = if self.is_suspect(&req.session) {
+        // The order (S-84): a round's refusal first (S-71: it never sets aside, nobody is there to
+        // answer), then suspect, then the reasons only the person answers (a tool for the person,
+        // an unlisted one that would wait, a call that reaches other people), then those a window
+        // or bypass may (changed, `ask`). A changed sender or one with guests is the person's,
+        // never "changed" or `ask`.
+        let asks = t.flagged || (t.mode == Mode::Ask && self.scope.is_none());
+        let why = if self.unattended {
+            if let Some(no) = self.round_refuses_call(&root, server, t, &arguments, &req.session) {
+                // `clio actions --run` shows what a round tried.
+                let what = format!("{server} {tool}");
+                if let Err(e) = h.log(
+                    &req.session,
+                    "mcp_call",
+                    &what,
+                    false,
+                    "deny",
+                    "round/read-only",
+                    None,
+                ) {
+                    eprintln!("clio-toolhost: the action log lost a line: {e}");
+                }
+                return self.refuse_in_review(None, req, &req.args, "round/read-only", &no);
+            }
+            None
+        } else if self.is_suspect(&req.session) {
             Some(SUSPECT_REASON)
+        } else if let Some(why) = persons(t, unlisted && asks, &arguments) {
+            Some(why)
         } else if t.flagged {
             Some("the tool changed since the person confirmed it")
-        } else if t.mode == Mode::Ask && self.scope.is_none() {
+        } else if asks {
             Some(ASK_TOOL)
         } else {
             None
@@ -2196,6 +2483,45 @@ impl ToolHost {
             eprintln!("clio-toolhost: the action log lost a line: {e}");
         }
         self.mcp_outside(req, ok, "mcp/call", &raw, &format!("{server} {tool}"))
+    }
+
+    /// Why a round's (`--unattended`, S-71) call of `t` (its rules applied, `ruled_now`) of
+    /// `server` with `arguments` does not run; `None`: it runs, and spends one of the round's
+    /// calls (a refused one spends none). A round reads only through a tool that reads (`reads`:
+    /// free, unchanged), is not the person's, has no rule on its arguments, of a catalog entry with
+    /// rules or open to rounds (`round`) that names it as reading; with short arguments, from a
+    /// session the judge cleared, within its calls.
+    fn round_refuses_call(
+        &self,
+        root: &Path,
+        server: &str,
+        t: &Tool,
+        arguments: &Value,
+        session: &str,
+    ) -> Option<String> {
+        let len = serde_json::to_string(arguments).map_or(usize::MAX, |s| s.len());
+        if len > crate::ROUND_MCP_MAX_ARGS {
+            return Some(crate::ROUND_MCP_ARGS.into());
+        }
+        if self.is_marked(session) {
+            return Some(SUSPECT_REASON.into());
+        }
+        // Only the connectors Clio's catalog rules (mail, calendar) or opens to rounds (Tavily,
+        // Notion): a server the person added, or a browser, could carry what the round read anywhere.
+        let only_reads = current_manifest(root, server).is_some_and(|m| {
+            reads(root, &m, t)
+                && crate::catalog::of(&m, root)
+                    .is_some_and(|e| (!e.rules.is_empty() || e.round) && e.modes.contains(&t.name))
+        });
+        if !only_reads || t.person || !t.forbid_args.is_empty() || !t.require_args.is_empty() {
+            return Some(crate::ROUND_MCP_READS.into());
+        }
+        let (max, ran) = &self.mcp_calls;
+        ran.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            (n < *max).then_some(n + 1)
+        })
+        .err()
+        .map(|_| format!("this round has used its {max} calls to connectors"))
     }
 
     /// `server` is off: when it is a catalog server installed exactly as the catalog has it and off
@@ -2422,7 +2748,7 @@ impl ToolHost {
                 let _l = lock_root(&root);
                 match load_state(&root, server) {
                     Some(mut st) => {
-                        let now = observe(&st.tools, s.tools.clone());
+                        let now = observe_for(&root, server, &st.tools, s.tools.clone());
                         let changed = now != st.tools;
                         if changed {
                             st.tools = now;
@@ -2815,7 +3141,56 @@ mod tests {
             oauth: None,
             client_id: None,
             callback_port: None,
+            family: None,
         });
         assert_eq!(call_seconds(&m), 300);
+    }
+
+    // S-84: a key names someone at any depth, under any spelling a server reads (case, `_`, `-`),
+    // unless its value is empty (null, false, "", [], "none" in any case); a required key is met
+    // only at the top, each spelling of it with the value (any case).
+    #[test]
+    fn a_rule_finds_its_key_at_any_depth_and_any_spelling() {
+        let keys = ["attendees".to_owned(), "attendeeEmails".to_owned()];
+        for v in [
+            json!({"attendees": [{"email": "a@b"}]}),
+            json!({"event": {"attendees": ["a@b"]}}),
+            json!({"x": [{"y": {"attendee_emails": "a@b"}}]}),
+            json!({"ATTENDEES": 1}),
+            json!({"attendees": {}}),
+            json!({"attendees": true}),
+        ] {
+            assert!(names_key(&v, &keys), "{v}");
+        }
+        for v in [
+            json!({}),
+            json!({"attendees": null}),
+            json!({"attendees": false}),
+            json!({"attendees": ""}),
+            json!({"attendees": []}),
+            json!({"attendees": "NONE"}),
+            json!({"guests": ["a@b"]}),
+            json!(["attendees"]),
+        ] {
+            assert!(!names_key(&v, &keys), "{v}");
+        }
+        let none = BTreeMap::from([("notificationLevel".to_owned(), "NONE".to_owned())]);
+        for v in [
+            json!({"notificationLevel": "NONE"}),
+            json!({"notificationLevel": "none"}),
+            json!({"notification_level": "None"}),
+        ] {
+            assert!(requires_met(&v, &none), "{v}");
+        }
+        for v in [
+            json!({}),
+            json!({"notificationLevel": "ALL"}),
+            json!({"notificationLevel": null}),
+            json!({"event": {"notificationLevel": "NONE"}}),
+            json!({"notificationLevel": "NONE", "notification_level": "ALL"}),
+        ] {
+            assert!(!requires_met(&v, &none), "{v}");
+        }
+        assert!(requires_met(&json!({}), &BTreeMap::new()));
     }
 }

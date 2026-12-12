@@ -12,7 +12,7 @@ pub mod questions;
 mod screen;
 pub mod steps;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod text;
 
 use std::io::IsTerminal;
@@ -99,6 +99,8 @@ pub struct Opts {
     pub reexec: bool,
     /// install.sh just installed clio and clio-vault: the binaries step looks for nothing.
     pub fresh: bool,
+    /// A new install (`screen::new_install`): only the model is asked, the rest is conversed.
+    pub new_install: bool,
     /// Not finding the release is a failure (`clio update`), not a warning.
     pub release_required: bool,
     /// The running `clio`, and the folder it and `clio-vault` live in.

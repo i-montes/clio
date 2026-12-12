@@ -1499,6 +1499,172 @@ fn all_text(o: &Output) -> String {
     format!("{}{}", text(&o.stdout), text(&o.stderr))
 }
 
+// S-80: two `clio vault start` at once (two `run-due` after a boot, one and the chat) leave one
+// server, not two with one out of reach. The server is the real one behind a gate: it announces
+// itself and waits for a file before it starts, so for as long as the gate is shut the first
+// start has not finished and the second has every chance to spawn its own. What is asserted holds
+// however the two interleave; only a missing lock fails.
+#[test]
+fn two_vault_starts_at_once_leave_one_server() {
+    use std::io::Write;
+    let e = Env::new();
+    let (started, go) = (e.path("started"), e.path("go"));
+    let gate = e.path("gate-vault");
+    std::fs::write(
+        &gate,
+        format!(
+            "#!/bin/sh\necho $$ >> '{started}'\nwhile [ ! -e '{go}' ]; do sleep 0.05; done\nexec '{}' \"$@\"\n",
+            vault_bin().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gate, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let _stop = VaultGuard(&e);
+    let launches = || std::fs::read_to_string(&started).map_or(0, |t| t.lines().count());
+    let start = || {
+        let mut child = e
+            .cmd(&["vault", "start"])
+            .env("CLIO_VAULT_BIN", &gate)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{PASS}\n").as_bytes())
+            .unwrap();
+        child
+    };
+    let first = start();
+    let t = std::time::Instant::now();
+    while launches() == 0 {
+        assert!(t.elapsed().as_secs() < 30, "the first start never spawned");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let second = start();
+    // A second server, if one is going to be spawned, is spawned at once: give it a moment.
+    let t = std::time::Instant::now();
+    while launches() < 2 && t.elapsed().as_millis() < 500 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::fs::write(&go, "").unwrap();
+    for child in [first, second] {
+        let o = child.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", all_text(&o));
+    }
+    assert_eq!(launches(), 1, "a second server was spawned");
+}
+
+impl Env {
+    /// A `systemd-creds` whose "sealed" file is the passphrase itself, and a `vault.sealed` that
+    /// holds `phrase`. Returns the double's path, for `CLIO_SYSTEMD_CREDS`.
+    fn seal_with_double(&self, phrase: &str) -> String {
+        let bin = self.tmp.path().join("script/systemd-creds");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\n[ \"$1\" = decrypt ] && exec cat \"$2\"\nexit 4\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = self.home().join(".local/share/clio");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("vault.sealed"), phrase).unwrap();
+        bin.display().to_string()
+    }
+}
+
+#[test]
+fn vault_start_sealed_exits_3_without_a_seal() {
+    let e = Env::new();
+    let o = e.with_stdin(&["vault", "start", "--sealed"], "", &[]);
+    assert_eq!(o.status.code(), Some(3), "{}", all_text(&o));
+    assert!(all_text(&o).contains("clio vault seal"), "{}", all_text(&o));
+}
+
+// S-80: the seal opens the vault with no one at a terminal; a seal that does not open it leaves it
+// as it was, with an error.
+#[test]
+fn vault_start_sealed_opens_the_vault_and_a_bad_seal_does_not() {
+    let e = Env::new();
+    drop(e.vault()); // made and stopped
+    let creds = e.seal_with_double("not the passphrase");
+    let env = [("CLIO_SYSTEMD_CREDS", creds.as_str())];
+    let o = e.with_stdin(&["vault", "start", "--sealed"], "", &env);
+    assert_eq!(o.status.code(), Some(1), "{}", all_text(&o));
+    // Said for the seal, not as a passphrase nobody typed.
+    assert!(
+        all_text(&o).contains(
+            "the sealed passphrase does not open on this machine: the vault no longer opens with it (was its passphrase changed?): clio vault seal"
+        ) && !all_text(&o).contains("wrong passphrase"),
+        "{}",
+        all_text(&o)
+    );
+    assert!(!all_text(&e.with_stdin(&["vault", "status"], "", &[])).contains(r#""locked":false"#));
+    e.seal_with_double(PASS);
+    let o = e.with_stdin(&["vault", "start", "--sealed"], "", &env);
+    assert_eq!(o.status.code(), Some(0), "{}", all_text(&o));
+    let _stop = VaultGuard(&e);
+    let o = e.with_stdin(&["vault", "status"], "", &[]);
+    assert!(
+        text(&o.stdout).contains(r#""locked":false"#),
+        "{}",
+        all_text(&o)
+    );
+    // Already open: nothing is decrypted (a broken tool is not run).
+    let o = e.with_stdin(
+        &["vault", "start", "--sealed"],
+        "",
+        &[("CLIO_SYSTEMD_CREDS", "/nonexistent")],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", all_text(&o));
+}
+
+// S-80: a seal with no vault behind it makes no vault (`start_with` would create one).
+#[test]
+fn vault_start_sealed_makes_no_vault() {
+    let e = Env::new();
+    let creds = e.seal_with_double(PASS);
+    let o = e.with_stdin(
+        &["vault", "start", "--sealed"],
+        "",
+        &[("CLIO_SYSTEMD_CREDS", &creds)],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", all_text(&o));
+    assert!(
+        all_text(&o).contains("no vault to open"),
+        "{}",
+        all_text(&o)
+    );
+    assert!(!e.home().join(".local/share/clio/vault.bin").exists());
+}
+
+// S-80: the sealed passphrase is shown, and sealed or unsealed, only to a person at a terminal.
+#[test]
+fn recovery_and_seal_need_a_terminal() {
+    let e = Env::new();
+    let creds = e.seal_with_double("the-sealed-phrase");
+    for args in [
+        &["vault", "recovery"][..],
+        &["vault", "seal"],
+        &["vault", "seal", "--remove"],
+    ] {
+        let o = e.with_stdin(
+            args,
+            &format!("{PASS}\n\n"),
+            &[("CLIO_SYSTEMD_CREDS", &creds)],
+        );
+        let said = all_text(&o);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {said}");
+        assert!(said.contains("only at a terminal"), "{args:?}: {said}");
+        assert!(!said.contains("the-sealed-phrase"), "{args:?}: {said}");
+    }
+    // Nothing changed: the seal is still there.
+    assert!(e.home().join(".local/share/clio/vault.sealed").exists());
+}
+
 impl Env {
     /// A Pi install in this Env's data folder with the Claude bridge and a fake Claude Code that
     /// writes its environment and stdin to `script/claude-seen.json` and answers `ok`. Nothing
@@ -2150,4 +2316,56 @@ fn restore_prints_nothing_a_terminal_would_act_on() {
         );
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
+}
+
+// S-82: `clio wakes` lists every wake Clio set, with its conversation; `show` prints one's note,
+// cleaned for the screen; `cancel` cancels it, and a wake that is not waiting cannot be.
+#[test]
+fn clio_wakes_lists_and_cancels() {
+    let e = Env::new();
+    assert_eq!(e.clio(&["wakes"]).trim(), "no wakes");
+    let at = 4_102_444_800_000_i64; // 2100-01-01
+    let w = clio_toolhost::wakes::Wake {
+        id: String::new(),
+        name: "check-build".into(),
+        run: "20261211-abc".into(),
+        session: "s1".into(),
+        at_ms: at,
+        until_ms: None,
+        note: "look at the \u{1b}]52;c;aGk=\u{7}build".into(),
+        created_ms: 0,
+        chain: 0,
+        state: clio_toolhost::wakes::WakeState::Waiting,
+    };
+    let store = e.home().join(".local/share/clio/wakes");
+    clio_toolhost::wakes::set(&store, w, at - 3_600_000).unwrap();
+    let list = e.clio(&["wakes"]);
+    assert!(
+        list.starts_with("w1 · check-build · 2") && list.contains("· waiting · «20261211-abc»"),
+        "{list}"
+    );
+    assert_eq!(e.clio(&["wakes", "list"]), list);
+    let shown = e.clio(&["wakes", "show", "w1"]);
+    assert!(
+        shown.contains("note:\nlook at the") && shown.contains("build"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains('\u{1b}') && !shown.contains('\u{7}'),
+        "{shown:?}"
+    );
+    assert_eq!(
+        e.clio(&["wakes", "cancel", "w1"]).trim(),
+        "wake «check-build» cancelled"
+    );
+    assert!(e.clio(&["wakes"]).contains("· cancelled ·"));
+    let again = e.try_clio(&["wakes", "cancel", "w1"]);
+    assert!(!again.status.success());
+    assert!(
+        text(&again.stderr).contains("not waiting"),
+        "{}",
+        text(&again.stderr)
+    );
+    assert!(!e.try_clio(&["wakes", "show", "w9"]).status.success());
+    assert!(!e.try_clio(&["wakes", "drop", "w1"]).status.success());
 }

@@ -5,7 +5,7 @@
 //! builds it. What stays the person's (a secret only they type, the end of a sign-in, an
 //! approval) is said without a command, and is not banned here.
 
-const SOURCES: [(&str, &str); 25] = [
+const SOURCES: [(&str, &str); 26] = [
     ("toolhost pending.rs", include_str!("../src/pending.rs")),
     // The reasons a set-aside answer gives the model ("(reason: …)").
     ("toolhost ask.rs", include_str!("../src/ask.rs")),
@@ -60,6 +60,10 @@ const SOURCES: [(&str, &str); 25] = [
         include_str!("../../../skills/mcp-installer/SKILL.md"),
     ),
     (
+        "first-day",
+        include_str!("../../../skills/first-day/SKILL.md"),
+    ),
+    (
         "service-creator",
         include_str!("../../../skills/service-creator/SKILL.md"),
     ),
@@ -68,8 +72,8 @@ const SOURCES: [(&str, &str); 25] = [
         include_str!("../../../skills/skill-creator/SKILL.md"),
     ),
     (
-        "clio-host@22",
-        include_str!("../../../prompts/system/clio-host@22.md"),
+        "clio-host@27",
+        include_str!("../../../prompts/system/clio-host@27.md"),
     ),
     (
         "clio-agent@31",

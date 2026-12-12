@@ -168,8 +168,8 @@ fn each_command_asks_for_its_own_work() {
         ("/compact 300 words", vec![Cmd::Compact("300 words".into())]),
         ("/resume", vec![]),
         ("/context", vec![]),
-        ("/usage", vec![Cmd::AgentUsage]),
-        ("/cost", vec![Cmd::AgentUsage]),
+        ("/usage", vec![Cmd::AgentUsage, Cmd::DayUsage]),
+        ("/cost", vec![Cmd::AgentUsage, Cmd::DayUsage]),
         (
             "/pending",
             vec![Cmd::LoadPending {
@@ -1107,7 +1107,7 @@ fn usage_shows_the_cache_hit_rate_or_that_there_is_none() {
 #[test]
 fn usage_gets_the_agent_services_line() {
     let (a, cmds) = run(open(), "/usage");
-    assert_eq!(cmds, vec![Cmd::AgentUsage]);
+    assert_eq!(cmds, vec![Cmd::AgentUsage, Cmd::DayUsage]);
     let line = "agent services: 2 runs · 4 steps · $0.30";
     let (a, _) = feed(a, vec![Input::Bg(Bg::AgentUsage(Some(line.into())))]);
     assert_eq!(a.modal.as_ref().unwrap().lines.last().unwrap(), line);
@@ -1182,4 +1182,334 @@ fn a_mcp_add_line_with_a_value_goes_to_mcp_only() {
         a.chat.items
     );
     assert!(a.chat.queued.is_none());
+}
+
+// `/usage` reads the day when it opens (the header's copy is from the last home load): the
+// command is asked for, what it reads is the day's file against the configured caps, and its
+// line lands in the box still open.
+#[test]
+fn usage_reads_the_day_when_it_opens() {
+    let (a, cmds) = run(open(), "/usage");
+    assert!(cmds.contains(&Cmd::DayUsage), "{cmds:?}");
+    let t = tempfile::tempdir().unwrap();
+    let data = t.path().join("data");
+    let d = Dirs {
+        config: t.path().join("config"),
+        runs: data.join("runs"),
+        data,
+        runtime: None,
+        home: t.path().to_path_buf(),
+    };
+    std::fs::create_dir_all(&d.config).unwrap();
+    std::fs::create_dir_all(d.day_file().parent().unwrap()).unwrap();
+    let day = crate::cli::now_ms().div_euclid(86_400_000);
+    std::fs::write(
+        d.day_file(),
+        format!(r#"{{"max_cost_micro":0,"day":{day},"spent_micro":1250000,"steps":37}}"#),
+    )
+    .unwrap();
+    let mut cfg = Config::default_with(vec!["pi".into()]);
+    cfg.limits.day_cost_micro_usd = 3_000_000;
+    std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+    let line = super::day_usage(&d);
+    assert_eq!(line, "today (host mode): $1.25 of $3.00 · 37 steps");
+    let (a, _) = feed(a, vec![Input::Bg(Bg::DayUsage(Some(line.clone())))]);
+    assert_eq!(a.modal.as_ref().unwrap().lines.last().unwrap(), &line);
+}
+
+/// Two wakes, in two conversations, in a data folder of `t`: `w1` of `r1`, `w2` of `r2`.
+fn two_wakes(t: &std::path::Path) -> Dirs {
+    use clio_toolhost::wakes::{Wake, WakeState};
+    let d = crate::cli::services::tests::dirs_in(t);
+    let at = 1_797_000_000_000_i64;
+    for (name, run) in [("check-build", "r1"), ("call-back", "r2")] {
+        let w = Wake {
+            id: String::new(),
+            name: name.into(),
+            run: run.into(),
+            session: "s1".into(),
+            at_ms: at,
+            until_ms: None,
+            note: "look \u{1b}[31mat\u{1b}[0m the build".into(),
+            created_ms: 0,
+            chain: 0,
+            state: WakeState::Waiting,
+        };
+        clio_toolhost::wakes::set(&crate::cli::away::wakes_dir(&d), w, at - 3_600_000).unwrap();
+    }
+    d
+}
+
+// S-82: `/wakes` lists every wake, of every conversation, each with its name, its local time,
+// its state and its conversation; it waits for nothing.
+#[test]
+fn slash_wakes_lists_every_wake_with_its_conversation() {
+    let (_, cmds) = run(open(), "/wakes");
+    assert_eq!(cmds, vec![Cmd::Wakes(String::new())]);
+    let mut busy = open();
+    busy.chat.running = true;
+    let (_, cmds) = run(busy, "/wakes");
+    assert_eq!(cmds, vec![Cmd::Wakes(String::new())], "it only looks");
+    let t = tempfile::tempdir().unwrap();
+    let d = two_wakes(t.path());
+    let m = crate::cli::wakes::chat_command(&d, "").unwrap();
+    assert_eq!(m.title, "wakes");
+    let stamp = crate::cli::away::local_stamp(1_797_000_000_000);
+    assert_eq!(
+        m.lines,
+        [
+            format!("w1 · check-build · {stamp} · waiting · «r1»"),
+            format!("w2 · call-back · {stamp} · waiting · «r2»"),
+        ]
+    );
+    let none = tempfile::tempdir().unwrap();
+    let empty = crate::cli::services::tests::dirs_in(none.path());
+    assert_eq!(
+        crate::cli::wakes::chat_command(&empty, "").unwrap().lines,
+        ["no wakes"]
+    );
+}
+
+// S-82: `/wakes cancel <id>` cancels it: the list says so, and it never runs.
+#[test]
+fn slash_wakes_cancel_cancels() {
+    let (_, cmds) = run(open(), "/wakes cancel w2");
+    assert_eq!(cmds, vec![Cmd::Wakes("cancel w2".into())]);
+    let t = tempfile::tempdir().unwrap();
+    let d = two_wakes(t.path());
+    let m = crate::cli::wakes::chat_command(&d, "cancel w2").unwrap();
+    assert!(m.lines[1].contains("· cancelled ·"), "{:?}", m.lines);
+    assert!(m.lines[0].contains("· waiting ·"), "{:?}", m.lines);
+    let root = crate::cli::away::wakes_dir(&d);
+    assert_eq!(
+        clio_toolhost::wakes::get(&root, "w2").unwrap().state,
+        clio_toolhost::wakes::WakeState::Cancelled
+    );
+    assert!(
+        clio_toolhost::wakes::due(&root, i64::MAX)
+            .iter()
+            .all(|w| w.id != "w2")
+    );
+    assert!(crate::cli::wakes::chat_command(&d, "cancel w9").is_err());
+    assert!(crate::cli::wakes::chat_command(&d, "drop w1").is_err());
+}
+
+/// Suggestions Clio left, in a data folder of `t`, numbered from 1: `(title, prompt)` each.
+fn suggestions(t: &std::path::Path, ideas: &[(&str, &str)]) -> Dirs {
+    let d = crate::cli::services::tests::dirs_in(t);
+    std::fs::create_dir_all(&d.data).unwrap();
+    for (title, prompt) in ideas {
+        let s = clio_toolhost::suggest::Suggestion {
+            id: 0,
+            title: (*title).into(),
+            why: format!("why {title}"),
+            prompt: (*prompt).into(),
+            at_ms: 1,
+            run: "r1".into(),
+            hidden_ms: None,
+            started_ms: None,
+        };
+        clio_toolhost::suggest::add(&crate::cli::suggestions::file(&d), s, 1).unwrap();
+    }
+    d
+}
+
+fn open_ids(d: &Dirs) -> Vec<u32> {
+    clio_toolhost::suggest::open(&crate::cli::suggestions::file(d), 1)
+        .iter()
+        .map(|s| s.id)
+        .collect()
+}
+
+// S-85: `/start N` puts the suggestion's prompt, whole, in the person's message line and sends
+// nothing: it goes out only when they send it, and only then is it started. Esc, or emptying the
+// line, lets go of it.
+#[test]
+fn start_fills_the_message_line_and_sends_nothing() {
+    let prompt = "Look at my calendar for next week\nand tell me which meetings clash.";
+    let t = tempfile::tempdir().unwrap();
+    let d = suggestions(
+        t.path(),
+        &[("Check next week", prompt), ("Tidy", "Tidy my downloads.")],
+    );
+    let (a, cmds) = run(open(), "/start 1");
+    assert_eq!(cmds, vec![Cmd::SuggestionStart("1".into())]);
+    assert!(a.chat.input.is_empty());
+    let got = crate::cli::suggestions::start(&d, "1");
+    assert_eq!(got, Ok((1, prompt.to_owned())));
+    let (a, cmds) = feed(a, vec![Input::Bg(Bg::SuggestionStart(got))]);
+    assert!(cmds.is_empty(), "{cmds:?}");
+    assert_eq!(a.chat.input, prompt);
+    assert!(a.chat.items.contains(&Item::Note(
+        "suggestion 1 is in your message line: read it, change it, and send it".into()
+    )));
+    assert_eq!(open_ids(&d), [1, 2], "nothing is started yet");
+    let (_, cmds) = feed(a, vec![key(KeyCode::Enter)]);
+    assert!(
+        cmds.contains(&Cmd::ChatSend {
+            text: prompt.to_owned()
+        }),
+        "{cmds:?}"
+    );
+    assert!(cmds.contains(&Cmd::SuggestionStarted(1)), "{cmds:?}");
+    crate::cli::suggestions::started(&d, 1);
+    assert_eq!(open_ids(&d), [2]);
+    // Esc lets go of it: what is sent then is the person's own message.
+    let (a, _) = run(open(), "/start 2");
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::SuggestionStart(Ok((
+            2,
+            "Tidy my downloads.".into(),
+        ))))],
+    );
+    let (_, cmds) = feed(a, vec![key(KeyCode::Esc), key(KeyCode::Enter)]);
+    assert!(
+        cmds.iter().any(|c| matches!(c, Cmd::ChatSend { .. })),
+        "{cmds:?}"
+    );
+    assert!(
+        !cmds.iter().any(|c| matches!(c, Cmd::SuggestionStarted(_))),
+        "{cmds:?}"
+    );
+    // So does emptying the line.
+    let (a, _) = feed(
+        open(),
+        vec![Input::Bg(Bg::SuggestionStart(Ok((2, "ab".into()))))],
+    );
+    let (a, _) = feed(a, vec![key(KeyCode::Backspace), key(KeyCode::Backspace)]);
+    let (_, cmds) = run(a, "mine");
+    assert!(
+        !cmds.iter().any(|c| matches!(c, Cmd::SuggestionStarted(_))),
+        "{cmds:?}"
+    );
+    // Something already typed is never thrown away.
+    let (a, _) = feed(open(), typed("half a thought"));
+    let (a, _) = feed(a, vec![Input::Bg(Bg::SuggestionStart(Ok((2, "x".into()))))]);
+    assert_eq!(a.chat.input, "half a thought");
+}
+
+// S-85: a prompt longer than the message line shows (6 rows) is seen whole before it is sent: the
+// chat shows every line of it, untruncated, as a note the model never gets.
+#[test]
+fn start_shows_the_whole_prompt_in_the_chat() {
+    let prompt = (1..=12)
+        .map(|i| format!("line {i} of what will be sent"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (a, _) = feed(
+        open(),
+        vec![Input::Bg(Bg::SuggestionStart(Ok((3, prompt.clone()))))],
+    );
+    assert_eq!(a.chat.input, prompt);
+    assert!(
+        a.chat.items.contains(&Item::Note(format!(
+            "Suggestion 3, as it will be sent:\n{prompt}"
+        ))),
+        "{:?}",
+        a.chat.items
+    );
+}
+
+// S-85: `/start` refuses a suggestion that is a command (written past the tool host), and one whose
+// text holds control characters shows them cleaned.
+#[test]
+fn start_never_puts_a_command_in_the_message_line() {
+    let t = tempfile::tempdir().unwrap();
+    let d = crate::cli::services::tests::dirs_in(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let planted = json!({"next": 3, "items": [
+        {"id": 1, "title": "Bypass", "why": "w", "prompt": " /bypass on", "at_ms": 1, "run": "r1",
+         "hidden_ms": null, "started_ms": null},
+        {"id": 2, "title": "Color", "why": "w", "prompt": "say \u{1b}[31mhi\u{1b}[0m", "at_ms": 1,
+         "run": "r1", "hidden_ms": null, "started_ms": null}
+    ]});
+    std::fs::write(crate::cli::suggestions::file(&d), planted.to_string()).unwrap();
+    let e = crate::cli::suggestions::start(&d, "1").unwrap_err();
+    assert!(e.contains("command"), "{e}");
+    assert_eq!(
+        crate::cli::suggestions::start(&d, "2"),
+        Ok((2, "say hi".into()))
+    );
+}
+
+// S-85: `/suggestions` lists the open ones (`N · title — why`); `/hide N` hides one; `/start` or
+// `/hide` of a number that is not open says so, and so does one with no number.
+#[test]
+fn hide_hides_and_start_of_a_missing_number_says_so() {
+    let (_, cmds) = run(open(), "/suggestions");
+    assert_eq!(cmds, vec![Cmd::Suggestions(String::new())]);
+    let mut busy = open();
+    busy.chat.running = true;
+    let (_, cmds) = run(busy, "/hide 2");
+    assert_eq!(
+        cmds,
+        vec![Cmd::Suggestions("hide 2".into())],
+        "it waits for nothing"
+    );
+    let t = tempfile::tempdir().unwrap();
+    let d = suggestions(t.path(), &[("Check next week", "p1"), ("Tidy", "p2")]);
+    let m = crate::cli::suggestions::chat_command(&d, "").unwrap();
+    assert_eq!(m.title, "suggestions");
+    assert_eq!(
+        m.lines,
+        [
+            "1 · Check next week — why Check next week",
+            "2 · Tidy — why Tidy"
+        ]
+    );
+    let m = crate::cli::suggestions::chat_command(&d, "hide 2").unwrap();
+    assert_eq!(m.lines, ["1 · Check next week — why Check next week"]);
+    assert!(m.foot.unwrap().contains("suggestion 2 is hidden"));
+    assert_eq!(open_ids(&d), [1]);
+    for bad in ["hide 2", "hide 9", "hide x", "drop 1"] {
+        assert!(
+            crate::cli::suggestions::chat_command(&d, bad).is_err(),
+            "{bad}"
+        );
+    }
+    let e = crate::cli::suggestions::start(&d, "2").unwrap_err();
+    assert_eq!(e, "there is no open suggestion 2: /suggestions lists them");
+    assert!(crate::cli::suggestions::start(&d, "x").is_err());
+    let (a, _) = feed(open(), vec![Input::Bg(Bg::SuggestionStart(Err(e.clone())))]);
+    assert_eq!(a.notice, Some(e));
+    assert!(a.chat.input.is_empty());
+    for typed_cmd in ["/start", "/hide"] {
+        let (a, cmds) = run(open(), typed_cmd);
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert!(a.flash.unwrap().contains(" N"), "{typed_cmd}");
+    }
+    let none = tempfile::tempdir().unwrap();
+    let empty = crate::cli::services::tests::dirs_in(none.path());
+    assert_eq!(
+        crate::cli::suggestions::chat_command(&empty, "")
+            .unwrap()
+            .lines,
+        ["no suggestions"]
+    );
+}
+
+// S-85: a message that did not go out (the session is not ready) puts the prompt back and keeps
+// the suggestion open, its mark held: it is started only once it is sent.
+#[test]
+fn a_suggestion_that_did_not_go_out_is_not_started() {
+    let mut a = open();
+    a.chat.failed = Some("the session could not open".into());
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::SuggestionStart(Ok((
+            1,
+            "Tidy my downloads.".into(),
+        ))))],
+    );
+    let (mut a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
+    assert!(
+        !cmds.iter().any(|c| matches!(c, Cmd::SuggestionStarted(_))),
+        "{cmds:?}"
+    );
+    assert_eq!(a.chat.input, "Tidy my downloads.");
+    assert_eq!(a.chat.suggestion, Some(1));
+    a.chat.failed = None;
+    let (_, cmds) = feed(a, vec![key(KeyCode::Enter)]);
+    assert!(cmds.contains(&Cmd::SuggestionStarted(1)), "{cmds:?}");
 }

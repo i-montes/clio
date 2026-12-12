@@ -229,6 +229,13 @@ pub struct Chat {
     pub approvals: super::approvals::Approvals,
     /// Clio going on by herself while her checklist is open.
     pub onward: super::onward::Onward,
+    /// This conversation's due wakes, which the chat fires when it is idle (S-82).
+    pub wakes: super::onward::Wakes,
+    /// The suggestion `/start N` put in the composer (S-85): started when the person sends it;
+    /// Esc or an emptied composer let go of it.
+    pub suggestion: Option<u32>,
+    /// The first day may end in this chat: each turn's end asks for the bypass offer (S-72).
+    pub first_day: bool,
 }
 
 impl Default for Chat {
@@ -292,6 +299,9 @@ impl Chat {
             subagents: super::subagents::Subagents::default(),
             approvals: super::approvals::Approvals::default(),
             onward: super::onward::Onward::default(),
+            wakes: super::onward::Wakes::default(),
+            suggestion: None,
+            first_day: false,
         }
     }
 
@@ -674,7 +684,7 @@ impl Chat {
                 widget_lines,
                 ..
             } if method == "setWidget" && widget_key == super::todo::KEY => {
-                self.todo = super::todo::parse(widget_lines.as_deref().unwrap_or_default());
+                self.todo = super::todo::from_lines(widget_lines.as_deref().unwrap_or_default());
             }
             _ => {}
         }
@@ -846,9 +856,15 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
     if let Some(cmds) = double_esc(app, k) {
         return cmds;
     }
+    if k.code == KeyCode::Esc {
+        app.chat.suggestion = None;
+    }
     let before = app.chat.input.clone();
     let cmds = key_composer(app, k);
     super::commands::sync(app, &before);
+    if app.chat.input.is_empty() {
+        app.chat.suggestion = None;
+    }
     cmds
 }
 
@@ -951,6 +967,14 @@ fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
             app.screen = Screen::Sessions;
             return vec![];
         }
+        Act::Panel => {
+            app.panel = !app.panel;
+            return if app.panel {
+                app.load_panel(true).into_iter().collect()
+            } else {
+                vec![]
+            };
+        }
         Act::Help => {
             app.open_help();
             return vec![];
@@ -1011,7 +1035,15 @@ fn send(app: &mut App) -> Vec<Cmd> {
         return vec![];
     }
     app.chat.set_input(String::new());
-    send_text(app, text)
+    let started = app.chat.suggestion.take();
+    let mut cmds = send_text(app, text);
+    // Not ready, the text came back to the composer: nothing went out, the mark stays.
+    if app.chat.input.is_empty() {
+        cmds.extend(started.map(Cmd::SuggestionStarted));
+    } else {
+        app.chat.suggestion = started;
+    }
+    cmds
 }
 
 /// Sends `text` as the person's message: it opens a new session, steers the turn running, or
@@ -1058,12 +1090,19 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
     c.items.push(Item::User(text.clone()));
     // The person spoke: Clio may go on by herself again (`approvals::MAX_AUTO_TURNS`).
     c.approvals.auto_turns = 0;
+    // Their words end the turns that were Clio's own (S-54), before anything of theirs goes out.
+    let own = std::mem::take(&mut c.onward.own);
     c.onward = super::onward::Onward::after(&text);
-    if c.running {
-        return vec![Cmd::ChatSteer { text }];
+    let mut cmds = if c.running {
+        vec![Cmd::ChatSteer { text }]
+    } else {
+        c.start_turn(app.now_ms);
+        vec![Cmd::ChatSend { text }]
+    };
+    if own {
+        cmds.insert(0, Cmd::OwnTurn { on: false });
     }
-    c.start_turn(app.now_ms);
-    vec![Cmd::ChatSend { text }]
+    cmds
 }
 
 /// Plain characters go in at the cursor. Nothing that could drive the terminal or hide text is
@@ -1638,6 +1677,18 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
     if rest.width < 16 {
         return;
     }
+    // The panel: beside the chat when wide; narrow, in the conversation's place (below). With
+    // the drawer open it waits. Wide, the wheel keeps `chat_area`, panel included; narrow, the
+    // conversation is not on screen and the wheel has nothing to scroll.
+    let panel_open = app.panel && app.screen == Screen::Chat;
+    let (rest, panel) = super::panel::split(rest, panel_open);
+    if panel.width > 0 {
+        super::panel::draw(f, panel, app);
+    }
+    let panel_here = panel_open && panel.width == 0;
+    if panel_here {
+        app.sessions.chat_area.set(Rect::default());
+    }
     // The whole width left, with one column of margin on each side.
     let cw = rest.width - 2;
     let col = Rect::new(rest.x + 1, rest.y, cw, rest.height);
@@ -1657,7 +1708,12 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
     let [conv, dbg, todo, status, input, foot] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(dbg_h),
-        Constraint::Length(super::todo::height(&c.todo)),
+        // The open panel shows the checklist: not twice.
+        Constraint::Length(if panel_open {
+            0
+        } else {
+            super::todo::height(&c.todo)
+        }),
         Constraint::Length(1),
         Constraint::Length(u16::try_from(shown).unwrap_or(1) + 2),
         Constraint::Length(1),
@@ -1695,7 +1751,9 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
     let h = usize::from(conv.height);
     let (shown_rows, start, max) = conversation(app, t, w, tail, h);
     c.scroll_max.set(max);
-    if c.is_draft() && c.items.is_empty() {
+    if panel_here {
+        super::panel::draw(f, conv, app);
+    } else if c.is_draft() && c.items.is_empty() {
         let lines = welcome(app);
         let y = conv.y + conv.height.saturating_sub(3) / 2;
         f.render_widget(
@@ -2473,6 +2531,9 @@ mod tests {
                 notes: vec![],
                 subagents: vec![],
                 capped: false,
+                resume: false,
+                news: vec![],
+                first_day: false,
             };
             update(
                 app,
@@ -3021,11 +3082,10 @@ mod tests {
         a.chat.running = false;
         let (a, _) = update(
             a,
-            Input::Bg(Bg::ChatAsks(vec![(
-                "a1".into(),
-                "«delete» rm -r x".into(),
-                None,
-            )])),
+            Input::Bg(Bg::ChatAsks(
+                "sid".into(),
+                vec![("a1".into(), "«delete» rm -r x".into(), None)],
+            )),
         );
         assert!(a.animating());
         let (a, _) = update(a, Input::Tick(61_000));
@@ -3161,6 +3221,9 @@ mod tests {
             notes: vec![],
             subagents: vec![],
             capped: false,
+            resume: false,
+            news: vec![],
+            first_day: false,
         };
         let (app, cmds) = update(
             app,

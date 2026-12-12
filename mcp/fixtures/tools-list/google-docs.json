@@ -1,0 +1,74 @@
+{
+ "captured": "2026-12-11",
+ "server": "google-docs",
+ "tools": [
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "commentsIncluded": {
+      "type": "boolean"
+     },
+     "documentId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "documentId"
+    ],
+    "type": "object"
+   },
+   "name": "read_doc"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "WriteControl": {
+      "properties": {
+       "requiredRevisionId": {
+        "type": "string"
+       },
+       "targetRevisionId": {
+        "type": "string"
+       },
+       "writeMode": {
+        "enum": [
+         "WRITE_MODE_UNSPECIFIED",
+         "EDIT",
+         "SUGGEST"
+        ],
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    },
+    "properties": {
+     "documentId": {
+      "type": "string"
+     },
+     "requests": {
+      "items": {
+       "additionalProperties": {},
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "writeControl": {
+      "$ref": "#/$defs/WriteControl"
+     }
+    },
+    "required": [
+     "documentId"
+    ],
+    "type": "object"
+   },
+   "name": "update_doc"
+  }
+ ]
+}

@@ -7,10 +7,18 @@ use clio_brain::pi::sessions::History;
 use crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
-use super::app::{App, Bg, ChatInfo, Cmd, Input, NOTHING_TO_REOPEN, OpenTarget, Screen};
+use clio_brain::pi::preprompt::{Candidate, Hooks, PrePrompt, Recall, Settings};
+
+use super::app::{
+    Action, App, Bg, ChatInfo, Cmd, Confirm, Input, NOTHING_TO_REOPEN, OpenTarget, Screen,
+};
 use super::chat::{EARLIER, Item, SUMMARISED};
-use super::tests::{ch, feed, key};
+use super::panel::PanelData;
+use super::tests::{ch, ctrl, feed, key};
 use super::tests_gallery::{pi, screen_text};
+use crate::cli::home::Dirs;
+use crate::cli::pending::{self, Marks};
+use crate::cli::setup::questions;
 
 pub(super) fn message(role: &str, text: &str) -> Value {
     json!({"type": "message", "message": {"role": role, "content": [{"type": "text", "text": text}]}})
@@ -34,12 +42,19 @@ pub(super) fn opened(id: &str, history: Vec<Value>) -> Box<ChatInfo> {
         notes: vec![],
         subagents: vec![],
         capped: false,
+        resume: false,
+        news: vec![],
+        first_day: false,
     })
 }
 
 /// Opens the drawer's second row (`/s/2_b.jsonl`): the command, and the chat waiting for it.
 fn open_second() -> (App, u64) {
-    let mut a = pi(true);
+    open_second_from(pi(true))
+}
+
+/// `open_second` from `a`.
+fn open_second_from(mut a: App) -> (App, u64) {
     a.screen = Screen::Sessions;
     a.sessions.sel = 2;
     let (a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
@@ -592,4 +607,1053 @@ fn check() -> Cmd {
         session: "sid".into(),
         n: 1,
     }
+}
+
+/// A session opened with the turn a restart cut still to go on with (`Opened::resume`).
+fn opened_cut(id: &str) -> Box<ChatInfo> {
+    let mut i = opened(id, vec![]);
+    i.resume = true;
+    i
+}
+
+/// What of `cmds` starts or governs a turn (the rest is the chat's own bookkeeping).
+fn turn_cmds(cmds: Vec<Cmd>) -> Vec<Cmd> {
+    cmds.into_iter()
+        .filter(|c| {
+            matches!(
+                c,
+                Cmd::OwnTurn { .. }
+                    | Cmd::ChatResume { .. }
+                    | Cmd::ChatSend { .. }
+                    | Cmd::ChatSteer { .. }
+            )
+        })
+        .collect()
+}
+
+// S-55: a conversation a restart cut goes on by itself, ONCE: the own turn is on first (its
+// `away.keeps` hold, a chat open is no proof anyone is there), then the turn the runtime checks
+// again; it is counted and said like any turn she starts, and nothing asks for another.
+#[test]
+fn opening_a_conversation_a_restart_cut_goes_on_once() {
+    let (a, seq) = open_second();
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(opened_cut("b")),
+        })],
+    );
+    // The own turn is told to the tool host by the resume itself, and only if that works
+    // (`onward::start_resume`).
+    assert_eq!(turn_cmds(cmds), vec![Cmd::ChatResume { run: "b".into() }]);
+    assert!(a.chat.running);
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::Onward {
+            why: crate::cli::chat::Why::Resume,
+            started: true,
+        })],
+    );
+    assert!(cmds.is_empty());
+    assert_eq!(
+        last_note(&a),
+        crate::cli::tui::onward::note_resume(1, crate::cli::tui::onward::MAX_ONWARD)
+    );
+    let (_, cmds) = feed(a, vec![settled(Some(1000))]);
+    assert!(
+        !cmds.iter().any(|c| matches!(c, Cmd::ChatResume { .. })),
+        "once: {cmds:?}"
+    );
+}
+
+// S-55: the runtime says no (something waits after all): the chat says the turn was cut, starts
+// nothing and the own turn is over.
+#[test]
+fn a_resume_the_runtime_refuses_says_so() {
+    let (a, seq) = open_second();
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(opened_cut("b")),
+        })],
+    );
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::Onward {
+            why: crate::cli::chat::Why::Resume,
+            started: false,
+        })],
+    );
+    assert!(turn_cmds(cmds).is_empty() && !a.chat.running && !a.chat.onward.own);
+    assert_eq!(last_note(&a), crate::cli::turn_mark::CUT_NOTE);
+}
+
+// Nothing to resume (the person closed it, a window was closed, something waits): the notes the
+// opening made are shown and no turn starts.
+#[test]
+fn opening_with_nothing_to_resume_starts_no_turn() {
+    let (a, seq) = open_second();
+    let mut info = opened("b", vec![]);
+    info.notes = vec![crate::cli::turn_mark::CUT_NOTE.into()];
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(info),
+        })],
+    );
+    assert!(
+        turn_cmds(cmds).is_empty() && !a.chat.running && !a.chat.onward.own,
+        "no turn"
+    );
+    assert_eq!(last_note(&a), crate::cli::turn_mark::CUT_NOTE);
+}
+
+// A message the person typed while the conversation opened is theirs: it goes out, not a resume.
+#[test]
+fn a_message_typed_while_opening_wins_over_the_resume() {
+    let (a, seq) = open_second();
+    let mut inputs = typed("hola");
+    inputs.push(key(KeyCode::Enter));
+    let (a, _) = feed(a, inputs);
+    let (_, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(opened_cut("b")),
+        })],
+    );
+    assert_eq!(
+        turn_cmds(cmds),
+        vec![Cmd::ChatSend {
+            text: "hola".into()
+        }]
+    );
+}
+
+// S-54: the turn she resumed is Clio's own; the person's next message ends that before its turn
+// (their turn keeps what the chat's bypass allows), once.
+#[test]
+fn a_persons_message_ends_the_own_turn() {
+    let (a, seq) = open_second();
+    let (a, _) = feed(
+        a,
+        vec![
+            Input::Bg(Bg::ChatOpened {
+                seq,
+                result: Ok(opened_cut("b")),
+            }),
+            Input::Bg(Bg::Onward {
+                why: crate::cli::chat::Why::Resume,
+                started: true,
+            }),
+            settled(Some(1000)),
+        ],
+    );
+    assert!(a.chat.onward.own);
+    let mut inputs = typed("sigue");
+    inputs.push(key(KeyCode::Enter));
+    let (a, cmds) = feed(a, inputs);
+    assert_eq!(
+        turn_cmds(cmds),
+        vec![
+            Cmd::OwnTurn { on: false },
+            Cmd::ChatSend {
+                text: "sigue".into()
+            }
+        ]
+    );
+    let mut inputs = vec![settled(Some(1000))];
+    inputs.extend(typed("otra"));
+    inputs.push(key(KeyCode::Enter));
+    let (_, cmds) = feed(a, inputs);
+    assert_eq!(
+        turn_cmds(cmds),
+        vec![Cmd::ChatSend {
+            text: "otra".into()
+        }]
+    );
+}
+
+// What an open took (notices, the one-time line) and its answer finds stale (the person already
+// went to another conversation) is given back, not lost.
+#[test]
+fn what_a_stale_open_took_goes_back() {
+    let (a, seq) = open_second();
+    let mut info = opened("b", vec![]);
+    info.news = vec!["Clio went on by herself (resume): done".into()];
+    let (_, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq: seq + 7,
+            result: Ok(info),
+        })],
+    );
+    assert_eq!(
+        cmds,
+        vec![Cmd::GiveBack {
+            news: vec!["Clio went on by herself (resume): done".into()]
+        }]
+    );
+}
+
+/// A due wake of conversation `run`.
+fn due_wake(id: &str, run: &str) -> clio_toolhost::wakes::Wake {
+    clio_toolhost::wakes::Wake {
+        id: id.into(),
+        name: "check-build".into(),
+        run: run.into(),
+        session: "s1".into(),
+        at_ms: 0,
+        until_ms: None,
+        note: "look at the build".into(),
+        created_ms: 0,
+        chain: 1,
+        state: clio_toolhost::wakes::WakeState::Waiting,
+    }
+}
+
+/// The chat open on `sid`, idle, nothing waiting.
+fn idle_chat() -> App {
+    let (a, _) = feed(
+        turn_running(),
+        vec![
+            settled(Some(1000)),
+            Input::Bg(Bg::Approvals {
+                session: "sid".into(),
+                waiting: 0,
+                n: 1,
+            }),
+        ],
+    );
+    assert!(super::onward::idle(&a), "idle");
+    a
+}
+
+fn wakes_due(ws: Vec<clio_toolhost::wakes::Wake>) -> Input {
+    Input::Bg(Bg::WakesDue(ws))
+}
+
+fn fired(cmds: &[Cmd]) -> Vec<String> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            Cmd::ChatWake { run, id } if run == "sid" => Some(id.clone()),
+            Cmd::ChatWake { .. } => panic!("{c:?}"),
+            _ => None,
+        })
+        .collect()
+}
+
+// S-82: with the chat open on the screen, the chat looks at its due wakes every 20 s (not while
+// it opens), and fires one once it is idle: a box, a turn running or text in the composer holds
+// it. One fire at a time: a second due wake waits for the first's turn.
+#[test]
+fn the_open_chat_fires_its_due_wake_when_idle() {
+    let a = idle_chat();
+    let t = a.now_ms + 1;
+    let (a, cmds) = feed(a, vec![Input::Tick(t)]);
+    let checks = |cmds: &[Cmd]| {
+        cmds.iter()
+            .filter(|c| matches!(c, Cmd::CheckWakes { run } if run == "sid"))
+            .count()
+    };
+    assert_eq!(checks(&cmds), 1, "{cmds:?}");
+    let now = a.now_ms;
+    let (a, cmds) = feed(a, vec![Input::Tick(now + 19_000)]);
+    assert_eq!(checks(&cmds), 0, "every 20 s");
+    let (a, cmds) = feed(a, vec![Input::Tick(now + 20_000)]);
+    assert_eq!(checks(&cmds), 1);
+    let (_, cmds) = feed(turn_running(), vec![Input::Tick(1)]);
+    assert_eq!(checks(&cmds), 0, "not while a turn runs");
+    let mut opening = idle_chat();
+    opening.chat.opening = true;
+    let (_, cmds) = feed(opening, vec![Input::Tick(1)]);
+    assert_eq!(checks(&cmds), 0, "not before the conversation is open");
+    let mut away = idle_chat();
+    away.screen = Screen::Sessions;
+    let (_, cmds) = feed(away, vec![Input::Tick(1)]);
+    assert_eq!(checks(&cmds), 0, "only with the chat on the screen");
+
+    let (a, cmds) = feed(
+        a,
+        vec![wakes_due(vec![
+            due_wake("w1", "sid"),
+            due_wake("w2", "sid"),
+        ])],
+    );
+    assert_eq!(fired(&cmds), ["w1"]);
+    assert!(a.chat.running && a.chat.onward.own);
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::WakeFired {
+            notes: vec![],
+            started: true,
+        })],
+    );
+    assert!(fired(&cmds).is_empty(), "one at a time");
+    assert_eq!(last_note(&a), "Clio runs her wake «check-build»");
+    // Held: a box, a turn running, text in the composer.
+    let mut boxed = idle_chat();
+    boxed.confirm = Some(super::app::Confirm::new(
+        super::app::Action::Approve,
+        "p1".into(),
+        0,
+        String::new(),
+    ));
+    let (_, cmds) = feed(boxed, vec![wakes_due(vec![due_wake("w1", "sid")])]);
+    assert!(fired(&cmds).is_empty());
+    let (_, cmds) = feed(turn_running(), vec![wakes_due(vec![due_wake("w1", "sid")])]);
+    assert!(fired(&cmds).is_empty());
+    let (_, cmds) = feed(
+        idle_chat(),
+        typed("h")
+            .into_iter()
+            .chain([wakes_due(vec![due_wake("w1", "sid")])])
+            .collect(),
+    );
+    assert!(fired(&cmds).is_empty());
+    // A stop of the person's, or a cap, holds every turn of Clio's own until they write (S-55).
+    let mut held = idle_chat();
+    held.chat.onward.capped = true;
+    let (_, cmds) = feed(held, vec![wakes_due(vec![due_wake("w1", "sid")])]);
+    assert!(fired(&cmds).is_empty());
+}
+
+// S-82: the person typing is never run over: the chat says once that the wake is due and runs
+// when they send or clear the line; clearing it fires it.
+#[test]
+fn a_due_wake_does_not_run_over_what_the_person_types() {
+    let note = "wake «check-build» is due: it runs when you send or clear the line";
+    let (a, cmds) = feed(
+        idle_chat(),
+        typed("ho")
+            .into_iter()
+            .chain([wakes_due(vec![due_wake("w1", "sid")])])
+            .collect(),
+    );
+    assert!(fired(&cmds).is_empty());
+    assert_eq!(last_note(&a), note);
+    let notes = |a: &App| {
+        a.chat
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Note(n) if n == note))
+            .count()
+    };
+    let (a, cmds) = feed(
+        a,
+        vec![ch('l'), wakes_due(vec![due_wake("w1", "sid")]), ch('a')],
+    );
+    assert!(fired(&cmds).is_empty());
+    assert_eq!(notes(&a), 1, "once");
+    assert_eq!(a.chat.input, "hola");
+    let back = || key(KeyCode::Backspace);
+    let (a, cmds) = feed(a, vec![back(), back(), back()]);
+    assert!(fired(&cmds).is_empty());
+    let (_, cmds) = feed(a, vec![back()]);
+    assert_eq!(fired(&cmds), ["w1"]);
+}
+
+// S-54: a wake's turn in the chat is Clio's own: the runtime tells the tool host so before the
+// turn (`Cmd::ChatWake`), the chat counts it so, and the person's next message ends it first.
+// A fire the runtime could not start leaves the chat idle, with what it said.
+#[test]
+fn a_wake_turn_in_the_chat_is_an_own_turn() {
+    let (a, cmds) = feed(idle_chat(), vec![wakes_due(vec![due_wake("w1", "sid")])]);
+    assert_eq!(
+        turn_cmds(cmds.clone()),
+        vec![],
+        "the runtime sends the turn"
+    );
+    assert_eq!(fired(&cmds), ["w1"]);
+    assert!(a.chat.onward.own);
+    let (a, _) = feed(
+        a,
+        vec![
+            Input::Bg(Bg::WakeFired {
+                notes: vec![],
+                started: true,
+            }),
+            settled(Some(1000)),
+        ],
+    );
+    let mut inputs = typed("sigue");
+    inputs.push(key(KeyCode::Enter));
+    let (_, cmds) = feed(a, inputs);
+    assert_eq!(
+        turn_cmds(cmds),
+        vec![
+            Cmd::OwnTurn { on: false },
+            Cmd::ChatSend {
+                text: "sigue".into()
+            }
+        ]
+    );
+    // Not started (the claim was another's, the tool host said no): idle again, its notes said.
+    let (a, _) = feed(idle_chat(), vec![wakes_due(vec![due_wake("w1", "sid")])]);
+    let dropped = "wake «check-build» was dropped: its conversation is marked · clio wakes show w1";
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::WakeFired {
+            notes: vec![dropped.into()],
+            started: false,
+        })],
+    );
+    assert!(!a.chat.running);
+    assert_eq!(last_note(&a), dropped);
+    assert!(fired(&cmds).is_empty(), "w1 is not fired again");
+}
+
+// S-82: a wake of another conversation is never this chat's to fire; one the look dropped is said.
+#[test]
+fn the_chat_does_not_fire_another_conversations_wake() {
+    let (a, cmds) = feed(idle_chat(), vec![wakes_due(vec![due_wake("w1", "other")])]);
+    assert!(fired(&cmds).is_empty() && !a.chat.running);
+    let mut w = due_wake("w2", "sid");
+    w.state = clio_toolhost::wakes::WakeState::Dropped {
+        why: crate::cli::away::PAST.into(),
+    };
+    let (a, cmds) = feed(a, vec![wakes_due(vec![w])]);
+    assert!(fired(&cmds).is_empty() && !a.chat.running);
+    assert!(
+        last_note(&a).starts_with("wake «check-build» was dropped: it was due at"),
+        "{}",
+        last_note(&a)
+    );
+}
+
+fn news_due(n: usize) -> Input {
+    Input::Bg(Bg::NewsDue {
+        run: "sid".into(),
+        n,
+    })
+}
+
+fn news_turns(cmds: &[Cmd]) -> usize {
+    cmds.iter()
+        .filter(|c| match c {
+            Cmd::ChatNews { run } if run == "sid" => true,
+            Cmd::ChatNews { .. } => panic!("{c:?}"),
+            _ => false,
+        })
+        .count()
+}
+
+/// The chat open on `sid`, idle, with the person's bypass on.
+fn idle_bypass() -> App {
+    let mut a = idle_chat();
+    a.chat.approvals.bypass = true;
+    a
+}
+
+// S-54, S-84: under bypass, what the round found starts a turn of Clio's own in the open chat once
+// it is idle (`Cmd::ChatNews`), once; the chat shows what the turn acts on, and the person's next
+// message ends the own turn first. Text in the composer, a turn running or a stop of the person's
+// holds it; one the runtime did not start leaves the chat idle.
+#[test]
+fn the_news_turn_is_an_own_turn() {
+    let (a, cmds) = feed(idle_bypass(), vec![news_due(2)]);
+    assert_eq!(news_turns(&cmds), 1, "{cmds:?}");
+    assert_eq!(turn_cmds(cmds), vec![], "the runtime sends the turn");
+    assert!(a.chat.running && a.chat.onward.own);
+    let finding = "the round at 10:00: «meeting-friday» A meeting on Friday at 10.";
+    let (a, cmds) = feed(
+        a,
+        vec![
+            Input::Bg(Bg::WakeFired {
+                notes: vec![crate::cli::away::NEWS_NOTE.into(), finding.into()],
+                started: true,
+            }),
+            settled(Some(1000)),
+            Input::Bg(Bg::Approvals {
+                session: "sid".into(),
+                waiting: 0,
+                n: 2,
+            }),
+        ],
+    );
+    assert!(super::onward::idle(&a), "idle again");
+    assert_eq!(news_turns(&cmds), 0, "once");
+    assert_eq!(last_note(&a), finding);
+    let mut inputs = typed("sigue");
+    inputs.push(key(KeyCode::Enter));
+    let (_, cmds) = feed(a, inputs);
+    assert_eq!(
+        turn_cmds(cmds),
+        vec![
+            Cmd::OwnTurn { on: false },
+            Cmd::ChatSend {
+                text: "sigue".into()
+            }
+        ]
+    );
+    // Held.
+    let (_, cmds) = feed(
+        idle_bypass(),
+        typed("h").into_iter().chain([news_due(1)]).collect(),
+    );
+    assert_eq!(news_turns(&cmds), 0, "the person types");
+    let mut running = turn_running();
+    running.chat.approvals.bypass = true;
+    let (_, cmds) = feed(running, vec![news_due(1)]);
+    assert_eq!(news_turns(&cmds), 0, "a turn runs");
+    let mut held = idle_bypass();
+    held.chat.onward.capped = true;
+    let (_, cmds) = feed(held, vec![news_due(1)]);
+    assert_eq!(news_turns(&cmds), 0, "a stop of the person's");
+    // Not started: idle again, and not asked again until the next look counts them.
+    let (a, _) = feed(idle_bypass(), vec![news_due(1)]);
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::WakeFired {
+            notes: vec![],
+            started: false,
+        })],
+    );
+    assert!(!a.chat.running);
+    assert_eq!(news_turns(&cmds), 0);
+}
+
+// S-55: without bypass the open chat starts no news turn: the findings wait for the chat's next
+// open, which shows them and gives them with the person's next message.
+#[test]
+fn without_bypass_the_open_chat_starts_no_news_turn() {
+    let (a, cmds) = feed(idle_chat(), vec![news_due(1)]);
+    assert_eq!(news_turns(&cmds), 0);
+    assert!(!a.chat.running && !a.chat.onward.own);
+}
+
+// S-84: a count of another conversation's (the person went to another one before it came) starts
+// nothing here.
+#[test]
+fn the_news_count_of_another_conversation_starts_nothing() {
+    let other = Input::Bg(Bg::NewsDue {
+        run: "other".into(),
+        n: 1,
+    });
+    let (a, cmds) = feed(idle_bypass(), vec![other]);
+    assert_eq!(news_turns(&cmds), 0);
+    assert!(!a.chat.running);
+}
+
+// ---------------------------------------------------------------- the first day's bypass offer
+
+/// A temporary install: the judge on or off, and the first day as answers.json notes it.
+fn first_day_dirs(t: &std::path::Path, judge: bool, first_day: Option<&str>) -> Dirs {
+    let d = Dirs {
+        config: t.join("config"),
+        data: t.join("data"),
+        runs: t.join("data/runs"),
+        runtime: None,
+        home: t.join("home"),
+    };
+    judge_set(&d, judge);
+    std::fs::create_dir_all(&d.data).unwrap();
+    if let Some(v) = first_day {
+        questions::note(&d, vec![("first_day", questions::Record::new(v))]);
+    }
+    d
+}
+
+fn judge_set(d: &Dirs, on: bool) {
+    let mut cfg = crate::cli::home::Config::default_with(vec!["pi".into()]);
+    cfg.jev.enabled = on;
+    std::fs::create_dir_all(&d.config).unwrap();
+    std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+}
+
+fn said(d: &Dirs, id: &str) -> Option<String> {
+    questions::load(d).get(id).map(|r| r.answer.clone())
+}
+
+/// The runtime's answer to `Cmd::BypassOffer` in a chat with no marks: `over` is whether the
+/// memory holds the first day's last entry.
+fn offer(d: &Dirs, over: bool) -> Option<Confirm> {
+    pending::bypass_offer(d, || over, &Marks::default(), None)
+}
+
+/// A turn running in a host-mode chat whose first day may still end (`ChatInfo::first_day`).
+fn first_day_turn() -> App {
+    let mut a = turn_running();
+    a.chat.first_day = true;
+    a
+}
+
+fn offers(cmds: &[Cmd]) -> usize {
+    cmds.iter().filter(|c| **c == Cmd::BypassOffer).count()
+}
+
+// S-72: the chat asks at the end of each turn while the first day may end; the runtime opens the
+// `/bypass on` box once the memory holds the skill's last entry and notes the first day done; the
+// offer is noted made once the box is on screen, and never comes again. The box comes after its
+// line.
+#[test]
+fn bypass_is_offered_once_at_the_end_of_the_first_day() {
+    let (_, cmds) = feed(turn_running(), vec![settled(Some(1000))]);
+    assert_eq!(offers(&cmds), 0, "not a first day: {cmds:?}");
+    let (a, cmds) = feed(first_day_turn(), vec![settled(Some(1000))]);
+    assert_eq!(offers(&cmds), 1, "{cmds:?}");
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    // The skill is not over: nothing, and the next turn asks again.
+    assert!(offer(&d, false).is_none());
+    assert_eq!(said(&d, "first_day").as_deref(), Some("pending"));
+    assert_eq!(said(&d, "bypass.offered"), None);
+    let c = offer(&d, true).unwrap();
+    assert_eq!(said(&d, "first_day").as_deref(), Some("done"));
+    assert_eq!(said(&d, "bypass.offered"), None, "not shown yet");
+    let (a, cmds) = feed(a, vec![Input::Bg(Bg::BypassOffer(Some(Box::new(c))))]);
+    assert_eq!(a.confirm.as_ref().unwrap().action, Action::Bypass);
+    assert_eq!(shown(&cmds), 1, "{cmds:?}");
+    pending::offer_shown(&d);
+    assert_eq!(said(&d, "bypass.offered").as_deref(), Some("yes"));
+    assert!(offer(&d, true).is_none(), "once");
+    assert_eq!(last_note(&a), pending::BYPASS_OFFER);
+    assert_eq!(
+        pending::BYPASS_OFFER,
+        "Clio can finish work without stopping at each step. This is the same switch as /bypass on:"
+    );
+    // Offered: the chat stops asking.
+    let mut a = a;
+    a.chat.running = true;
+    let (_, cmds) = feed(a, vec![settled(Some(1000))]);
+    assert_eq!(offers(&cmds), 0, "{cmds:?}");
+    // Not over yet: the chat asks again at the next turn's end.
+    let (a, _) = feed(first_day_turn(), vec![Input::Bg(Bg::BypassOffer(None))]);
+    assert!(a.confirm.is_none() && a.chat.first_day);
+}
+
+// S-72: the offer is the `/bypass on` box itself (the same value, marks and all), shown the same
+// way as the one `/bypass on` asks for.
+#[test]
+fn the_offer_is_the_bypass_box_itself() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    let m = Marks::default();
+    let asked = pending::bypass_ask(&d, &m, None).unwrap();
+    let offered = pending::bypass_offer(&d, || true, &m, None).unwrap();
+    assert_eq!(offered, asked);
+    let (by_command, _) = feed(
+        first_day_turn(),
+        vec![Input::Bg(Bg::Confirm(Ok(Box::new(asked))))],
+    );
+    let (by_offer, _) = feed(
+        first_day_turn(),
+        vec![Input::Bg(Bg::BypassOffer(Some(Box::new(offered))))],
+    );
+    assert_eq!(by_offer.confirm, by_command.confirm);
+    assert!(by_offer.confirm.is_some());
+}
+
+// S-72: a copy (the jail) is never offered bypass, nor an install that had no first day (bypass
+// on already: `bypass_already_on_at_the_first_days_end_is_never_offered`).
+#[test]
+fn bypass_is_not_offered_in_the_jail_or_without_a_first_day() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    assert!(pending::offer_due(&d, true));
+    assert!(!pending::offer_due(&d, false), "the jail");
+    let old = tempfile::tempdir().unwrap();
+    assert!(!pending::offer_due(
+        &first_day_dirs(old.path(), true, None),
+        true
+    ));
+    // Once offered, a new chat does not ask either.
+    assert!(offer(&d, true).is_some());
+    pending::offer_shown(&d);
+    assert!(!pending::offer_due(&d, true));
+}
+
+// S-72: `n` in the offered box leaves bypass off, and the offer does not come back.
+#[test]
+fn saying_no_to_the_offer_leaves_bypass_off_and_is_not_asked_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    let c = offer(&d, true).unwrap();
+    let mut a = first_day_turn();
+    a.chat.running = false;
+    let (a, cmds) = feed(a, vec![Input::Bg(Bg::BypassOffer(Some(Box::new(c))))]);
+    assert_eq!(shown(&cmds), 1);
+    pending::offer_shown(&d);
+    let (a, cmds) = feed(a, vec![Input::Tick(9_000), ch('n')]);
+    assert!(cmds.is_empty() && a.confirm.is_none(), "{cmds:?}");
+    assert!(pending::bypass_now(&d).is_none());
+    assert!(offer(&d, true).is_none());
+    assert!(!pending::offer_due(&d, true));
+}
+
+/// A memory that knows the person, with or without the first day's last entry.
+struct Known(Option<bool>);
+
+impl Recall for Known {
+    fn fixed(&self) -> Vec<Candidate> {
+        vec![]
+    }
+    fn candidates(&self, _q: &str, _l: usize) -> Vec<Candidate> {
+        vec![]
+    }
+    fn first_day_over(&self) -> Option<bool> {
+        self.0
+    }
+}
+
+fn reopened(first_day: bool, over: Option<bool>) -> PrePrompt {
+    PrePrompt::new(
+        None,
+        vec![],
+        Some(std::sync::Arc::new(Known(over))),
+        std::sync::Arc::new(|s| Ok(s.to_owned())),
+        Hooks::none(),
+        Settings {
+            memory: true,
+            tool_hints: false,
+            presentation: true,
+            language: None,
+            generated_phrase: true,
+            first_day,
+        },
+    )
+}
+
+// S-72: a chat closed in the middle of the first day: at the next open the memory knows the
+// person, but the first day is pending, so Clio goes on with the skill (the same request, with
+// the passphrase line step 8 needs); once the memory holds the last entry she does not, and the
+// turn's end brings the box.
+#[test]
+fn a_chat_closed_mid_first_day_resumes_and_gets_the_offer_at_the_end() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    assert!(questions::first_day_pending(&d));
+    let pp = reopened(true, Some(false));
+    assert!(pp.presenting());
+    let sent = pp.prepare("", "2026-12-11 10:00 -05:00").text;
+    assert!(
+        sent.contains("Then read your skill first-day and follow it"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("the vault's passphrase was generated and not yet seen by the person."),
+        "{sent}"
+    );
+    assert!(
+        !reopened(false, Some(false)).presenting(),
+        "no first day pending"
+    );
+    assert!(
+        !reopened(true, Some(true)).presenting(),
+        "the first day is over"
+    );
+    assert!(reopened(true, Some(true)).first_day_over());
+    // A memory that cannot be read does not present, and is not the first day's end.
+    assert!(!reopened(true, None).presenting());
+    assert!(!reopened(true, None).first_day_over());
+    // The reopened chat starts that turn by itself.
+    let (a, seq) = open_second();
+    let mut info = opened("b", vec![]);
+    info.presentation = true;
+    info.first_day = true;
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(info),
+        })],
+    );
+    assert_eq!(
+        cmds,
+        vec![Cmd::ChatSend {
+            text: String::new()
+        }]
+    );
+    assert!(a.chat.first_day);
+    let (_, cmds) = feed(a, vec![settled(Some(1000))]);
+    assert_eq!(offers(&cmds), 1, "{cmds:?}");
+    assert!(offer(&d, true).is_some());
+    assert!(!questions::first_day_pending(&d));
+}
+
+// S-72: a conversation with marks is not offered bypass: nothing is noted, and a later turn (one
+// without marks) offers it.
+#[test]
+fn a_conversation_with_marks_is_not_offered_bypass() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    for m in [
+        Marks {
+            silent: true,
+            unjudged: 1,
+            ..Marks::default()
+        },
+        Marks {
+            suspect: true,
+            withheld: 1,
+            ..Marks::default()
+        },
+    ] {
+        let line = Some("the judge has not answered yet for 1 text(s)".to_owned());
+        assert!(
+            pending::bypass_offer(&d, || true, &m, line).is_none(),
+            "{m:?}"
+        );
+        assert_eq!(said(&d, "first_day").as_deref(), Some("done"));
+        assert_eq!(said(&d, "bypass.offered"), None);
+    }
+    assert!(pending::offer_due(&d, true));
+    assert!(offer(&d, true).is_some());
+}
+
+// S-72: bypass already on when the first day ends: there is nothing to offer, and it is noted so
+// (`already-on`) that the box never comes later, after the person turned bypass off.
+#[test]
+fn bypass_already_on_at_the_first_days_end_is_never_offered() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    pending::bypass_on(&d, &Marks::default()).unwrap();
+    assert!(offer(&d, true).is_none());
+    assert_eq!(said(&d, "first_day").as_deref(), Some("done"));
+    assert_eq!(said(&d, "bypass.offered").as_deref(), Some("already-on"));
+    assert!(!pending::offer_due(&d, true));
+    pending::bypass_off(&d).unwrap();
+    assert!(offer(&d, true).is_none());
+}
+
+// S-72: a box `bypass_ask` refuses (the judge off, a flag found late) is not noted as offered:
+// the first day is done, and a later turn offers it.
+#[test]
+fn a_refused_box_is_not_noted_as_offered() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), false, Some("pending"));
+    assert!(offer(&d, true).is_none());
+    assert_eq!(said(&d, "first_day").as_deref(), Some("done"));
+    assert_eq!(said(&d, "bypass.offered"), None);
+    assert!(pending::offer_due(&d, true));
+    judge_set(&d, true);
+    let late = Marks {
+        suspect: true,
+        late: true,
+        ..Marks::default()
+    };
+    assert!(pending::bypass_offer(&d, || true, &late, None).is_none());
+    assert_eq!(said(&d, "bypass.offered"), None);
+    // Done already: the memory is not asked again.
+    assert!(pending::bypass_offer(&d, || panic!("asked"), &Marks::default(), None).is_some());
+}
+
+fn shown(cmds: &[Cmd]) -> usize {
+    cmds.iter().filter(|c| **c == Cmd::BypassOffered).count()
+}
+
+// S-72: the offer is noted made when its box comes on screen, not when it is queued: behind
+// another box it waits, and one the person never saw (Clio closed) is offered again at a later
+// turn. The box is the person's in any chat: one shown after a switch counts.
+#[test]
+fn the_offer_is_noted_when_its_box_is_shown() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    let c = offer(&d, true).unwrap();
+    let mut a = first_day_turn();
+    a.chat.running = false;
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::Confirm(Ok(Box::new(Confirm::new(
+            Action::Undo,
+            "u1".into(),
+            1,
+            "/w".into(),
+        )))))],
+    );
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::BypassOffer(Some(Box::new(c.clone()))))],
+    );
+    assert_eq!(shown(&cmds), 0, "behind another box");
+    assert_eq!(a.confirm.as_ref().unwrap().action, Action::Undo);
+    let (a, cmds) = feed(a, vec![ch('n')]);
+    assert_eq!(a.confirm.as_ref().unwrap().action, Action::Bypass);
+    assert_eq!(shown(&cmds), 1, "{cmds:?}");
+    let (_, cmds) = feed(a, vec![Input::Tick(9_000), ch('n')]);
+    assert_eq!(shown(&cmds), 0, "once");
+    // Queued behind another box, then another chat opened: the box that comes on screen there
+    // is noted as the offer.
+    let mut a = first_day_turn();
+    a.chat.running = false;
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::Confirm(Ok(Box::new(Confirm::new(
+            Action::Undo,
+            "u1".into(),
+            1,
+            "/w".into(),
+        )))))],
+    );
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::BypassOffer(Some(Box::new(c.clone()))))],
+    );
+    assert_eq!(shown(&cmds), 0, "behind another box");
+    // The other box goes (answered elsewhere), and the person opens another chat before the offer
+    // came on screen.
+    let mut a = a;
+    a.confirm = None;
+    let (b, seq) = open_second_from(a);
+    let (b, _) = feed(
+        b,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(opened("b", vec![])),
+        })],
+    );
+    let (b, cmds) = feed(b, vec![Input::Bg(Bg::Confirm(Ok(Box::new(c))))]);
+    assert_eq!(b.confirm.as_ref().unwrap().action, Action::Bypass);
+    assert_eq!(shown(&cmds), 1, "{cmds:?}");
+}
+
+// S-72: the first day is presented again at most `FIRST_DAY_OPENS` openings; then it is over with
+// no offer (the person still has `/bypass on`).
+#[test]
+fn the_first_day_gives_up_after_its_openings_without_an_offer() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    assert_eq!(questions::FIRST_DAY_OPENS, 5);
+    for n in 1..=5 {
+        assert!(questions::first_day_open(&d), "opening {n}");
+        assert!(questions::first_day_pending(&d));
+    }
+    assert!(!questions::first_day_open(&d));
+    assert!(!questions::first_day_pending(&d));
+    assert_eq!(said(&d, "first_day").as_deref(), Some("done"));
+    assert!(!pending::offer_due(&d, true));
+    assert!(offer(&d, true).is_none());
+}
+
+// The panel (Ctrl-T) reads its data when it opens and every five seconds while it is open on
+// the chat; closed, it reads nothing; a read still out is not doubled.
+fn loads(cmds: &[Cmd]) -> usize {
+    cmds.iter()
+        .filter(|c| matches!(c, Cmd::LoadPanel(_)))
+        .count()
+}
+
+fn panel_read(a: App) -> App {
+    feed(a, vec![Input::Bg(Bg::Panel(PanelData::default()))]).0
+}
+
+#[test]
+fn opening_the_panel_loads_at_once_and_then_every_five_seconds() {
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (a, cmds) = feed(a, vec![ctrl('t')]);
+    assert_eq!(loads(&cmds), 1);
+    let a = panel_read(a);
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 4_000)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 5_000)]);
+    assert_eq!(loads(&cmds), 1, "{cmds:?}");
+    // The next one counts from that one, not from the opening.
+    let a = panel_read(a);
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 9_999)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    let (_, cmds) = feed(a, vec![Input::Tick(t0 + 10_000)]);
+    assert_eq!(loads(&cmds), 1, "{cmds:?}");
+}
+
+#[test]
+fn a_closed_panel_loads_nothing() {
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 60_000)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    // Opened and closed again: the read that was out comes, and nothing more is asked.
+    let (a, _) = feed(a, vec![ctrl('t'), ctrl('t')]);
+    let a = panel_read(a);
+    let (_, cmds) = feed(a, vec![Input::Tick(t0 + 120_000)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+}
+
+#[test]
+fn a_read_still_out_is_not_doubled() {
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (a, cmds) = feed(a, vec![ctrl('t')]);
+    assert_eq!(loads(&cmds), 1);
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 20_000)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    // Closed and opened again while it is out: still one.
+    let (a, cmds) = feed(a, vec![ctrl('t'), ctrl('t')]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    let a = panel_read(a);
+    let (_, cmds) = feed(a, vec![Input::Tick(t0 + 20_001)]);
+    assert_eq!(loads(&cmds), 1, "{cmds:?}");
+}
+
+#[test]
+fn the_panel_only_refreshes_while_the_chat_is_on_screen() {
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (mut a, _) = feed(a, vec![ctrl('t')]);
+    a = panel_read(a);
+    a.screen = Screen::Sessions;
+    let (mut a, cmds) = feed(a, vec![Input::Tick(t0 + 6_000)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    a.screen = Screen::Chat;
+    let (_, cmds) = feed(a, vec![Input::Tick(t0 + 6_100)]);
+    assert_eq!(loads(&cmds), 1, "{cmds:?}");
+}
+
+#[test]
+fn what_the_panel_read_is_kept_and_frees_the_next_read() {
+    let a = super::tests_gallery::conversation(true);
+    let (a, _) = feed(a, vec![ctrl('t')]);
+    assert!(a.panel_data.is_none() && a.panel_busy);
+    let d = PanelData {
+        today: Some((0, 7)),
+        ..PanelData::default()
+    };
+    let (a, cmds) = feed(a, vec![Input::Bg(Bg::Panel(d.clone()))]);
+    assert!(cmds.is_empty(), "{cmds:?}");
+    assert_eq!(a.panel_data, Some(d));
+    assert!(!a.panel_busy);
+}
+
+// A refresh sends the titles the last read found, so the sessions are not listed again;
+// `Ctrl-T` sends none, so its read lists them.
+#[test]
+fn a_refresh_sends_the_titles_it_knows_and_ctrl_t_none() {
+    use std::collections::BTreeMap;
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (a, cmds) = feed(a, vec![ctrl('t')]);
+    assert_eq!(cmds, [Cmd::LoadPanel(BTreeMap::new())]);
+    let titles = BTreeMap::from([("r1".to_owned(), "the build".to_owned())]);
+    let d = PanelData {
+        titles: titles.clone(),
+        ..PanelData::default()
+    };
+    let (a, _) = feed(a, vec![Input::Bg(Bg::Panel(d.clone()))]);
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 5_000)]);
+    assert!(cmds.contains(&Cmd::LoadPanel(titles.clone())), "{cmds:?}");
+    let (a, _) = feed(a, vec![Input::Bg(Bg::Panel(d))]);
+    let (_, cmds) = feed(a, vec![ctrl('t'), ctrl('t')]);
+    assert_eq!(cmds, [Cmd::LoadPanel(BTreeMap::new())]);
+}
+
+// A read whose worker could not start comes back as an error, not as the panel's data: the
+// next read still goes.
+#[test]
+fn a_read_that_could_not_start_does_not_stop_the_next() {
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (a, _) = feed(a, vec![ctrl('t')]);
+    assert!(a.panel_busy);
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::Done(Err(
+            "could not start a thread: no room".into(),
+        )))],
+    );
+    assert!(!a.panel_busy);
+    let (_, cmds) = feed(a, vec![Input::Tick(t0 + 5_000)]);
+    assert_eq!(loads(&cmds), 1, "{cmds:?}");
 }

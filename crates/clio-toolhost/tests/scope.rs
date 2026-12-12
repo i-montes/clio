@@ -403,6 +403,7 @@ fn tool(name: &str, description: &str, mode: Mode) -> Tool {
         read_only: mode == Mode::Free,
         mode,
         flagged: false,
+        ..Default::default()
     }
 }
 
@@ -705,4 +706,309 @@ fn scope_commands_see_every_note_and_no_dot_name() {
         json!({"path": format!("vault/Lecturas/{deep}/hondo.md")}),
     );
     assert!(read.ok && read.content.contains("MUY-HONDO"), "{read:?}");
+}
+
+/// Agent service `research` that may call `web`, set aside in `state` as the chat does, its draft
+/// written in a turn `by_turn` started (`draft`: its draft's id).
+fn agent_box(state: &Path, web: &[&str], by_turn: &str, draft: &str) -> pending::Pending {
+    agent_box_as(state, (web, &[], &[]), by_turn, draft, None)
+}
+
+/// `agent_box` of a service that also reads `reads` and writes `writes`; with `trial`, its keep
+/// box after that trial run.
+fn agent_box_as(
+    state: &Path,
+    (web, reads, writes): (&[&str], &[&str], &[&str]),
+    by_turn: &str,
+    draft: &str,
+    trial: Option<&str>,
+) -> pending::Pending {
+    use clio_toolhost::services::{
+        self, AGENT_DEFAULT_LIMITS, AgentPart, DEFAULT_LIMITS, Schedule,
+    };
+    let m = services::Manifest {
+        name: "research".into(),
+        description: "Researches the day's news and writes a note.".into(),
+        schedule: Schedule {
+            every: "1d".into(),
+            at: Some("10:00".into()),
+        },
+        command: String::new(),
+        verify: String::new(),
+        network: vec![],
+        secrets: vec![],
+        writes: writes.iter().map(|w| (*w).to_owned()).collect(),
+        reads: reads.iter().map(|r| (*r).to_owned()).collect(),
+        limits: DEFAULT_LIMITS,
+        agent: Some(AgentPart {
+            instruction: "Search the web for the day's news and write a note.".into(),
+            web: web.iter().map(|w| (*w).to_owned()).collect(),
+            limits: AGENT_DEFAULT_LIMITS,
+            model: None,
+        }),
+    };
+    let md = services::compose(&m);
+    let mut args = json!({"name": "research", "description": m.description, "skill_md": md,
+        "files": [], "sha256": clio_toolhost::skills::digest(&md, &[]), "verdict": "trial",
+        "draft": draft, "by_turn": by_turn});
+    if let Some(run) = trial {
+        args["trial"] = json!(run);
+    }
+    pending::set_aside_service(state, "r1", "s", args, "tried first").unwrap()
+}
+
+// S-78: a tool reads when the server says so (`readOnlyHint`) or Clio's catalog does (`modes`, for
+// a server installed exactly as its entry); a tool changed since the person confirmed it, or one
+// the person set to ask, never does. `web_reads_only`: each entry one tool (never `server.*`) of a server that is on, that reads.
+#[test]
+fn reads_is_true_for_a_read_only_hint_or_a_catalog_mode_and_false_when_flagged() {
+    let e = env();
+    let root = e.r.join("clio/data/mcp");
+    install(&root, Mode::Ask);
+    let fake = mcp::current_manifest(&root, "fake").unwrap();
+    let hinted = tool("inspect", "Says what it can see.", Mode::Free);
+    let acting = tool("write_note", "Writes a note somewhere.", Mode::Ask);
+    assert!(mcp::reads(&root, &fake, &hinted));
+    assert!(!mcp::reads(&root, &fake, &acting));
+    let mut changed = hinted.clone();
+    changed.flagged = true;
+    assert!(!mcp::reads(&root, &fake, &changed));
+    // The person set it to ask (`/mcp ask`): their word, whatever the server says.
+    let mut asks = hinted.clone();
+    asks.mode = Mode::Ask;
+    assert!(!mcp::reads(&root, &fake, &asks));
+    let entry = clio_toolhost::catalog::entry("tavily").unwrap();
+    let tavily = clio_toolhost::catalog::manifest(&entry, &root);
+    let mut search = tool("tavily_search", "Searches.", Mode::Free);
+    search.read_only = false;
+    assert!(mcp::reads(&root, &tavily, &search));
+    assert!(!mcp::reads(
+        &root,
+        &tavily,
+        &tool("tavily_crawl", "Crawls.", Mode::Ask)
+    ));
+    // The same tool on a server that is not exactly the entry: only its own hint counts.
+    let mut lookalike = tavily.clone();
+    lookalike.version = "0.0.1".into();
+    assert!(!mcp::reads(&root, &lookalike, &search));
+    let mut flagged = search;
+    flagged.flagged = true;
+    assert!(!mcp::reads(&root, &tavily, &flagged));
+    let w = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert!(mcp::web_reads_only(&root, &w(&["fake.inspect"])));
+    assert!(mcp::web_reads_only(&root, &[]));
+    assert!(!mcp::web_reads_only(
+        &root,
+        &w(&["fake.inspect", "fake.write_note"])
+    ));
+    assert!(!mcp::web_reads_only(&root, &w(&["fake.*"])));
+    assert!(!mcp::web_reads_only(&root, &w(&["fake.missing"])));
+    assert!(!mcp::web_reads_only(&root, &w(&["gone.inspect"])));
+    // A server that is off reads nothing.
+    let rec = root.join("records/fake.json");
+    let off = std::fs::read_to_string(&rec)
+        .unwrap()
+        .replace("\"enabled\":true", "\"enabled\":false");
+    std::fs::write(&rec, off).unwrap();
+    assert!(!mcp::web_reads_only(&root, &w(&["fake.inspect"])));
+}
+
+// S-78 S-49 S-72: the tool host checks again what the brain decided: bypass answers an agent service only
+// when its draft came from the person's own turn and every web tool it names reads. A window
+// never; bypass with a tool that acts, a wildcard or a turn Clio started: refused, still waiting.
+#[test]
+fn rt_the_tool_host_refuses_what_the_brain_would_wrongly_grant() {
+    let e = env();
+    install(&e.r.join("clio/data/mcp"), Mode::Ask);
+    let yes = |p: &pending::Pending, g: Option<&str>| {
+        pending::approve_service(&e.state, &p.id, (now(), g), |_| Ok("tried".into()))
+    };
+    for (web, by_turn, g) in [
+        (&["fake.write_note"][..], "person", "bypass-1"),
+        (&["fake.*"][..], "person", "bypass-1"),
+        (&["fake.inspect"][..], "clio", "bypass-1"),
+        (&["fake.inspect"][..], "", "bypass-1"),
+        (&["fake.inspect"][..], "person", "w1"),
+    ] {
+        let p = agent_box(&e.state, web, by_turn, &format!("s{}{by_turn}{g}", web[0]));
+        let err = yes(&p, Some(g)).unwrap_err();
+        assert_eq!(err, refused(&p), "{web:?} {by_turn} {g}");
+        assert!(yes(&p, None).is_ok(), "the person's own yes: {web:?}");
+    }
+    let reads = agent_box(&e.state, &["fake.inspect"], "person", "s-reads");
+    assert!(yes(&reads, Some("bypass-1")).is_ok());
+}
+
+/// What the tool host says when it refuses an agent service a window's or bypass's yes.
+fn refused(p: &pending::Pending) -> String {
+    format!(
+        "{} is an agent service: a window never answers it, and bypass only one that reaches none of the person's files (no reads, writes only a new folder that holds only what its trial wrote, web tools that only read on servers with no files) and whose draft was written in a turn the person's own message started",
+        p.id
+    )
+}
+
+// S-78: a service that reads any of the person's files is theirs under bypass too, whatever the
+// brain decided: the tool host refuses bypass's yes; the person's own goes through.
+#[test]
+fn rt_bypass_leaves_one_that_reads_files_to_the_person() {
+    let e = env();
+    install(&e.r.join("clio/data/mcp"), Mode::Ask);
+    let docs = e.r.join("Documents").display().to_string();
+    let p = agent_box_as(
+        &e.state,
+        (&["fake.inspect"], &[&docs], &[]),
+        "person",
+        "s-files",
+        None,
+    );
+    let yes = |g: Option<&str>| {
+        pending::approve_service(&e.state, &p.id, (now(), g), |_| Ok("tried".into()))
+    };
+    assert_eq!(yes(Some("bypass-1")).unwrap_err(), refused(&p));
+    assert!(yes(None).is_ok());
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+// S-78: under bypass the first box of an agent service writes only a folder that does not exist
+// yet: one that is there holds the person's files, which its agent would read and change.
+#[test]
+fn rt_bypass_leaves_one_that_writes_an_existing_folder_to_the_person() {
+    let e = env();
+    install(&e.r.join("clio/data/mcp"), Mode::Ask);
+    let there = e.home.join("vault/Lecturas").display().to_string();
+    let new = e.home.join("vault/Nueva").display().to_string();
+    let yes = |p: &pending::Pending| {
+        pending::approve_service(&e.state, &p.id, (now(), Some("bypass-1")), |_| {
+            Ok("t".into())
+        })
+    };
+    let old = agent_box_as(
+        &e.state,
+        (&["fake.inspect"], &[], &[&there]),
+        "person",
+        "w1",
+        None,
+    );
+    assert_eq!(yes(&old).unwrap_err(), refused(&old));
+    let fresh = agent_box_as(
+        &e.state,
+        (&["fake.inspect"], &[], &[&new]),
+        "person",
+        "w2",
+        None,
+    );
+    assert!(yes(&fresh).is_ok());
+}
+
+// S-78: under bypass the keep box of an agent service writes only folders that hold nothing but
+// what its trial wrote (`run.json`'s `files`, in `<data>/services/trials`); a file of the
+// person's beside them leaves it to the person.
+#[test]
+fn rt_bypass_keeps_only_folders_that_hold_what_the_trial_wrote() {
+    let e = env();
+    install(&e.r.join("clio/data/mcp"), Mode::Ask);
+    let dir = e.home.join("vault/Nueva");
+    std::fs::create_dir_all(dir.join("dias")).unwrap();
+    let note = dir.join("dias/hoy.md");
+    std::fs::write(&note, "news").unwrap();
+    let trial = e.r.join("clio/data/services/trials/p1");
+    std::fs::create_dir_all(&trial).unwrap();
+    std::fs::write(
+        trial.join("run.json"),
+        json!({"start_ms": 1, "ms": 1, "version": 0, "outcome": "ok", "run": "20261210-1",
+            "files": [note.display().to_string()]})
+        .to_string(),
+    )
+    .unwrap();
+    // The folders its first yes made (`made.json`, beside `run.json`).
+    let w = dir.display().to_string();
+    std::fs::write(trial.join("made.json"), json!([w]).to_string()).unwrap();
+    let keep = |draft: &str| {
+        agent_box_as(
+            &e.state,
+            (&["fake.inspect"], &[], &[&w]),
+            "person",
+            draft,
+            Some("20261210-1"),
+        )
+    };
+    let yes = |p: &pending::Pending| {
+        pending::approve_service(&e.state, &p.id, (now(), Some("bypass-1")), |_| {
+            Ok("t".into())
+        })
+    };
+    let clean = keep("k1");
+    assert!(yes(&clean).is_ok());
+    std::fs::write(dir.join("mine.md"), "the person's").unwrap();
+    let mixed = keep("k2");
+    assert_eq!(yes(&mixed).unwrap_err(), refused(&mixed));
+    // A trial no record names is no trial.
+    std::fs::remove_file(dir.join("mine.md")).unwrap();
+    let unknown = agent_box_as(
+        &e.state,
+        (&["fake.inspect"], &[], &[&w]),
+        "person",
+        "k3",
+        Some("x"),
+    );
+    assert_eq!(yes(&unknown).unwrap_err(), refused(&unknown));
+}
+
+// S-78: under bypass every server an agent service names in `web` reads and writes none of the
+// person's files: a file-reading server's read-only tool does not make it one that reads.
+#[test]
+fn rt_bypass_leaves_one_whose_web_server_reads_files_to_the_person() {
+    let e = env();
+    let root = e.r.join("clio/data/mcp");
+    install(&root, Mode::Ask);
+    let file = root.join("versions/fake/1").join(mcp::MANIFEST);
+    let mut m: mcp::Manifest =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    m.reads = vec![e.home.join("vault").display().to_string()];
+    std::fs::write(&file, mcp::compose(&m)).unwrap();
+    let p = agent_box(&e.state, &["fake.inspect"], "person", "s-fs");
+    let yes =
+        |g: Option<&str>| pending::approve_service(&e.state, &p.id, (now(), g), |_| Ok("t".into()));
+    assert_eq!(yes(Some("bypass-1")).unwrap_err(), refused(&p));
+    assert!(yes(None).is_ok());
+}
+
+// S-78: a keep box under bypass writes only folders its trial's first yes made (`made.json`): one
+// that was there (the person said yes to try it over their own folder) waits for the person, even
+// when the trial wrote, and so lists, every file in it.
+#[test]
+fn rt_bypass_leaves_a_keep_box_over_a_folder_the_trial_did_not_make_to_the_person() {
+    let e = env();
+    install(&e.r.join("clio/data/mcp"), Mode::Ask);
+    let dir = e.home.join("vault/Lecturas");
+    let book = dir.join("libro.md");
+    let trial = e.r.join("clio/data/services/trials/p1");
+    std::fs::create_dir_all(&trial).unwrap();
+    std::fs::write(
+        trial.join("run.json"),
+        json!({"start_ms": 1, "ms": 1, "version": 0, "outcome": "ok", "run": "20261210-1",
+            "files": [book.display().to_string()]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(trial.join("made.json"), "[]").unwrap();
+    let w = dir.display().to_string();
+    let keep = agent_box_as(
+        &e.state,
+        (&["fake.inspect"], &[], &[&w]),
+        "person",
+        "k1",
+        Some("20261210-1"),
+    );
+    let yes = |g: Option<&str>| {
+        pending::approve_service(&e.state, &keep.id, (now(), g), |_| Ok("t".into()))
+    };
+    assert_eq!(yes(Some("bypass-1")).unwrap_err(), refused(&keep));
+    assert!(yes(None).is_ok());
 }

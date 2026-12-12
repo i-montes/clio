@@ -325,7 +325,7 @@ fn a_service_draft_that_fails_a_check_is_refused_and_nothing_is_stored() {
     assert!(skills::drafts(&off.data.join("runs/r1")).is_empty());
 }
 
-// S-69: nothing the model can call writes the services folder, approves, registers, runs or turns
+// S-69 S-49: nothing the model can call writes the services folder, approves, registers, runs or turns
 // on a service: no such tool exists, the file tools refuse Clio's folder, and an approval of a
 // service through the tool host is refused (only the person's `clio` registers one).
 #[test]
@@ -509,7 +509,7 @@ fn manage_run_of_an_agent_service_waits_for_the_person() {
     assert!(r.ok && r.decision.rule == "manage/free", "{r:?}");
 }
 
-// S-68 S-69 S-70: the manage tools never write a registry. `status` and `logs` answer at once
+// S-68 S-69 S-70 S-49: the manage tools never write a registry. `status` and `logs` answer at once
 // (a service's or a server's text is outside data that marks the session; a skill's record is
 // not); `off` and `run` are recorded for the person's `clio` and need no permission; `on`,
 // `undo` and `remove` are set aside, hash-bound, and a window may answer them except `on` of what
@@ -846,6 +846,7 @@ fn remote(e: &Env, name: &str, auth: clio_toolhost::mcp::RemoteAuth, off: Option
             auth,
             client_id: None,
             callback_port: None,
+            family: None,
         }),
     };
     let v = root.join(format!("versions/{name}/1"));
@@ -992,6 +993,7 @@ fn the_model_asks_clio_to_open_a_sign_in_and_never_sees_it() {
             oauth: None,
             client_id: None,
             callback_port: None,
+            family: None,
         }),
     };
     let mut said = vec![

@@ -47,6 +47,10 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
                                               turn one off or on, run one now; enable/disable the timer that runs them
   clio round [now]                            the round (Clio looks by herself at what she watches, from the
                                               services timer): the last rounds and what each told; now: one now
+  clio away [stop|off|on]                     Clio going on by herself in a conversation while you are not at the chat:
+                                              the last runs and what each did; stop: the one working now; off/on
+  clio wakes [list | cancel <id> | show <id>] the wakes Clio set herself, in every conversation: list them,
+                                              cancel one, read one's note
   clio mcp [list | get [--schema]|on|off|confirm|remove|logs <name> | allow|ask <name> <tool> | add [<name>]] [--yes]
   clio mcp add <name> <url> [-t http|sse] [-H \"<header>: <value>\" | --bearer] [--client-id <id> [--callback-port <port>]]
   clio mcp add <name> -- npx -y <package>@<version> [args…] | add-json <name> <json|->
@@ -161,6 +165,8 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             | "skills"
             | "services"
             | "round"
+            | "away"
+            | "wakes"
             | "mcp"
             | "vault"
             | "connect"
@@ -341,6 +347,8 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             cli::services::cmd(&dirs, &rest)?;
         }
         "round" => cli::round::cmd(&dirs, &args.rest()?)?,
+        "away" => cli::away::cmd(&dirs, &args.rest()?)?,
+        "wakes" => cli::wakes::cmd(&dirs, &args.rest()?)?,
         // Its own words (Claude Code's and Codex's options, `--` before a package's command).
         "mcp" => cli::mcp_servers::cmd(&dirs, &args.into_raw())?,
         "setup" => {
@@ -351,7 +359,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             return cli::setup::run(&dirs, args.into_raw());
         }
         "update" => return cli::update::run(&dirs, args.into_raw()),
-        "vault" => vault::run(&dirs, args.into_raw())?,
+        "vault" => return vault::run(&dirs, args.into_raw()),
         "ssh" => cli::ssh::run(&dirs, args.into_raw())?,
         "connect" => return connect::run(&dirs, args.into_raw()),
         "memory" => return memory::run(&dirs, args.into_raw()),
@@ -428,6 +436,8 @@ mod tests {
             "bypass",
             "services",
             "round",
+            "away",
+            "wakes",
             "mcp",
             "vault",
             "connect",

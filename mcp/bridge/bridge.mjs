@@ -268,6 +268,8 @@ const within = (hosts) => (u, init) => {
   return fetch(u, init);
 };
 
+const PROTOCOL_PARAMS = new Set(['client_id', 'redirect_uri', 'response_type', 'state', 'code_challenge', 'code_challenge_method', 'scope', 'resource']);
+
 async function signIn({ url, redirect_url, oauth, client }) {
   const md = approved(oauth);
   if (typeof redirect_url !== 'string') throw new Fail('bad-input', 'no redirect address');
@@ -296,7 +298,14 @@ async function signIn({ url, redirect_url, oauth, client }) {
     discoveryState: () => oauth.discovery,
     saveDiscoveryState: () => {},
   };
-  if ((await auth(provider, { serverUrl: url, fetchFn: within(oauth.hosts) })) !== 'REDIRECT') throw new Fail('refused', 'the sign-in did not start');
+  const scope = Array.isArray(oauth.scopes) && oauth.scopes.length ? oauth.scopes.join(' ') : undefined;
+  if ((await auth(provider, { serverUrl: url, scope, fetchFn: within(oauth.hosts) })) !== 'REDIRECT') throw new Fail('refused', 'the sign-in did not start');
+  // The authorization server's own parameters (Google's `access_type`, `login_hint`): never one of the protocol's.
+  const a = new URL(out.authorize_url);
+  for (const [k, v] of Object.entries(oauth.authorize_params ?? {})) {
+    if (typeof v === 'string' && !PROTOCOL_PARAMS.has(k) && !a.searchParams.has(k)) a.searchParams.set(k, v);
+  }
+  out.authorize_url = a.href;
   return { ...out, client: { id: info.client_id, ...(info.client_secret && { secret: info.client_secret }), registered: !client } };
 }
 

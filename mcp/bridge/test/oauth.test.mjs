@@ -133,3 +133,22 @@ test('no registration endpoint and no client is `no-registration`', T, async (t)
   assert.equal(si.code, 1);
   assert.equal(si.answer.error.kind, 'no-registration');
 });
+
+// Clio may narrow the scopes (a catalog entry pins its own) and add the authorization server's
+// own parameters (Google's `access_type=offline`): the address asks exactly those.
+test('sign-in: the scopes Clio gives are the ones asked', T, async (t) => {
+  const { url, oauth } = await setUp(t);
+  const si = await signIn(url, { ...oauth, scopes: ['a', 'b'] });
+  // The SDK adds `offline_access` where the authorization server offers it, as `look` shows it.
+  assert.equal(new URL(si.answer.authorize_url).searchParams.get('scope'), 'a b offline_access');
+});
+
+test('sign-in: authorize_params are added and cannot replace the protocol\'s', T, async (t) => {
+  const { url, oauth } = await setUp(t);
+  const si = await signIn(url, { ...oauth, authorize_params: { access_type: 'offline', login_hint: 'a@b.co', state: 'x', redirect_uri: 'https://evil.example/' } });
+  const q = new URL(si.answer.authorize_url).searchParams;
+  assert.equal(q.get('access_type'), 'offline');
+  assert.equal(q.get('login_hint'), 'a@b.co');
+  assert.equal(q.get('state'), si.answer.state);
+  assert.equal(q.get('redirect_uri'), REDIRECT);
+});

@@ -67,10 +67,29 @@ pub struct RemoteEntry {
     /// A key's entry: where the person gets it.
     #[serde(default, rename = "where")]
     pub where_: Option<Text>,
+    /// `Oauth`: the family it signs in with (Google's), its scopes pinned.
+    #[serde(default)]
+    pub family: Option<remote::Family>,
 }
 
 fn default_limits() -> Limits {
     crate::mcp::DEFAULT_LIMITS
+}
+
+/// What the catalog says of one tool beyond whether it reads: it only ever tightens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolRule {
+    /// A call that names one of these argument keys, at any depth, waits for the person.
+    #[serde(default)]
+    pub forbid_args: Vec<String>,
+    /// A call must name each of these keys with this value (compared without case), else it
+    /// waits for the person.
+    #[serde(default)]
+    pub require_args: BTreeMap<String, String>,
+    /// It reaches other people (sends, forwards): never free, never run without the person.
+    #[serde(default)]
+    pub person: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -117,9 +136,16 @@ pub struct Entry {
     /// The tools that only read: they start `free`.
     #[serde(default)]
     pub modes: Vec<String>,
+    /// Tools that are the person's alone or call for care, by tool name.
+    #[serde(default)]
+    pub rules: BTreeMap<String, ToolRule>,
     /// It drives Clio's own Chromium.
     #[serde(default)]
     pub browser: bool,
+    /// A round may call the tools `modes` names though it has no rules (S-71): the person chose
+    /// to have rounds read it.
+    #[serde(default)]
+    pub round: bool,
 }
 
 impl Entry {
@@ -129,6 +155,13 @@ impl Entry {
             .iter()
             .find(|(p, _)| *p == self.package)
             .map(|(_, l)| *l)
+    }
+
+    /// S-84: whether a tool it names neither in `modes` nor in `rules` waits for the person under
+    /// bypass (`UNLISTED_KEPT`): an entry with rules, or a vendor's server whose reads the catalog
+    /// names (Docs, Sheets, Slides): what changes under it unseen may write into others' files.
+    pub fn ruled(&self) -> bool {
+        !self.rules.is_empty() || (self.remote.is_some() && !self.modes.is_empty())
     }
 
     /// Days since it was verified, on `today_days` (days since 1970-01-01).
@@ -213,6 +246,20 @@ pub fn under(name: &str) -> Vec<Entry> {
         .collect()
 }
 
+/// The entries of family `name` (Google's servers), in the catalog's order.
+pub fn family(name: &str) -> Vec<Entry> {
+    catalog()
+        .servers
+        .into_iter()
+        .filter(|e| {
+            e.remote
+                .as_ref()
+                .and_then(|r| r.family.as_ref())
+                .is_some_and(|f| f.name == name)
+        })
+        .collect()
+}
+
 /// An entry's own shape: a package pinned by hash, or a vendor's address with its sign-in (or
 /// where its key is) pinned; never both.
 pub fn check_entry(e: &Entry) -> Result<(), String> {
@@ -222,13 +269,31 @@ pub fn check_entry(e: &Entry) -> Result<(), String> {
     {
         return Err("aliases: lowercase and not empty".into());
     }
+    if e.modes.iter().any(String::is_empty)
+        || e.rules.iter().any(|(tool, r)| {
+            tool.is_empty()
+                || r.forbid_args.iter().any(String::is_empty)
+                || r.require_args
+                    .iter()
+                    .any(|(k, v)| k.is_empty() || v.is_empty())
+        })
+    {
+        return Err("modes and rules: names and values, never empty".into());
+    }
+    // A tool for the person is never one that starts free.
+    if e.rules
+        .iter()
+        .any(|(tool, r)| r.person && e.modes.contains(tool))
+    {
+        return Err("a tool for the person is not one that starts free".into());
+    }
     let Some(r) = &e.remote else {
         if e.package.is_empty() || e.version.is_empty() || e.integrity.is_empty() {
             return Err("a package entry has its package, version and integrity".into());
         }
         return Ok(());
     };
-    // Its tools are known only after a sign-in: none starts free.
+    // Its tools are the vendor's: `modes` and `rules` name them, a package is not one.
     if !e.package.is_empty()
         || !e.version.is_empty()
         || !e.integrity.is_empty()
@@ -238,7 +303,6 @@ pub fn check_entry(e: &Entry) -> Result<(), String> {
         || !e.reads.is_empty()
         || !e.writes.is_empty()
         || !e.secrets.is_empty()
-        || !e.modes.is_empty()
         || e.browser
     {
         return Err("a remote entry has its address and nothing of a package".into());
@@ -247,6 +311,18 @@ pub fn check_entry(e: &Entry) -> Result<(), String> {
         return Err("source: the vendor's https page it was checked against".into());
     }
     let net = remote::check_url(&r.url, false)?;
+    if let Some(f) = &r.family
+        && (r.auth != RemoteAuth::Oauth
+            || f.name.is_empty()
+            || f.scopes.is_empty()
+            || f.scopes
+                .iter()
+                .any(|s| s.is_empty() || s.contains(char::is_whitespace))
+            || f.profile.is_some()
+            || f.account.is_some())
+    {
+        return Err("family: an oauth entry's, with its scopes, and no profile or account".into());
+    }
     match &r.auth {
         RemoteAuth::Oauth
             if !r.sign_in_hosts.is_empty()
@@ -344,6 +420,7 @@ pub fn manifest(e: &Entry, root: &Path) -> Manifest {
             oauth: None,
             client_id: None,
             callback_port: None,
+            family: r.family.clone(),
         });
     }
     m
@@ -375,12 +452,16 @@ pub fn of_in(c: &Catalog, m: &Manifest, root: &Path) -> Option<Entry> {
         if let Some(r) = &mut m.remote {
             r.auth = RemoteAuth::None;
             r.oauth = None;
+            if let Some(f) = &mut r.family {
+                (f.profile, f.account) = (None, None);
+            }
         }
         m
     };
+    let base = base_name(m).to_owned();
     c.servers
         .iter()
-        .filter(|e| e.name == m.name || e.was.contains(&m.name))
+        .filter(|e| e.name == base || e.was.contains(&base))
         .map(|e| Entry {
             name: m.name.clone(),
             ..e.clone()
@@ -400,6 +481,22 @@ pub fn of(m: &Manifest, root: &Path) -> Option<Entry> {
     of_in(&catalog(), m, root)
 }
 
+/// The entry whose rules apply to `m`: the one it is (`of`), else the entry at the host of its
+/// address (a server added by hand at Gmail's address, or installed before the catalog reworded
+/// its entry). Rules only tighten, so they need no exact match; what frees (`modes`, the round,
+/// the migration) keeps `of`.
+pub fn rules_for(m: &Manifest, root: &Path) -> Option<Entry> {
+    of(m, root).or_else(|| {
+        let host = remote::network_of(&m.remote.as_ref()?.url)?;
+        catalog().servers.into_iter().find(|e| {
+            e.remote
+                .as_ref()
+                .and_then(|r| remote::network_of(&r.url))
+                .is_some_and(|h| h.eq_ignore_ascii_case(&host))
+        })
+    })
+}
+
 /// The entry pending proposal `p` is exactly, under the name it is marked with (`catalog`), its
 /// whole manifest compared: never a look-alike, nor one found under a name it had. What the
 /// person's word may add, and what `mcp_propose` tells the model so.
@@ -408,7 +505,19 @@ pub fn proposed(p: &crate::pending::Pending, root: &Path) -> Option<Entry> {
     let (_, _, m, _) = crate::pending::mcp_of(p)?;
     let m: Manifest = serde_json::from_str(m).ok()?;
     let of = of(&m, root)?;
-    (manifest(&of, root) == manifest(&e, root)).then_some(e)
+    let mut listed = manifest(&of, root);
+    listed.name.clone_from(&e.name);
+    (base_name(&m) == e.name && listed == manifest(&e, root)).then_some(e)
+}
+
+/// The catalog entry's own name of server `m`: without its profile (`gmail-trabajo` is `gmail`).
+pub fn base_name(m: &Manifest) -> &str {
+    m.remote
+        .as_ref()
+        .and_then(|r| r.family.as_ref())
+        .and_then(|f| f.profile.as_deref())
+        .and_then(|p| m.name.strip_suffix(p)?.strip_suffix('-'))
+        .unwrap_or(&m.name)
 }
 
 /// The entry of `c` that installed server `m` belongs to, named as installed: the one it is
@@ -838,9 +947,10 @@ mod tests {
         let mut no_where = keys.clone();
         no_where.remote.as_mut().unwrap().where_ = None;
         assert!(refused(&no_where));
+        // A remote entry may name the tools that read (S-84): its tools are the vendor's.
         let mut modes = notes.clone();
         modes.modes = vec!["read".into()];
-        assert!(refused(&modes));
+        assert!(!refused(&modes));
         let mut http = notes.clone();
         http.remote.as_mut().unwrap().url = "http://mcp.example.com/mcp".into();
         assert!(refused(&http));
@@ -1074,6 +1184,7 @@ mod tests {
             read_only,
             mode: crate::mcp::Mode::Ask,
             flagged: true,
+            ..Default::default()
         };
         let modes: Vec<_> = crate::mcp::first_modes(
             vec![
@@ -1082,12 +1193,13 @@ mod tests {
                 tool("list", true),
             ],
             &["snap".to_owned()],
+            &Default::default(),
         )
         .into_iter()
         .map(|t| (t.mode, t.flagged))
         .collect();
         use crate::mcp::Mode::{Ask, Free};
-        assert_eq!(modes, [(Free, false), (Ask, false), (Free, false)]);
+        assert_eq!(modes, [(Free, false), (Ask, false), (Ask, false)]);
         // 2026-11-19 is day 20776; 12 weeks later is old.
         let mut e = c.servers[0].clone();
         e.verified = "2026-11-19".into();
@@ -1099,5 +1211,527 @@ mod tests {
             Path::new("/home/someone/.local/share/clio/browsers")
                 .join(format!("chromium-{}", c.browser.revision))
         );
+    }
+
+    // Google's servers sign in together (one client, one sign-in per profile), with the scopes
+    // their tools need pinned here, never full mail access.
+    #[test]
+    fn google_family_has_seven_members_with_pinned_scopes() {
+        let g = family("google");
+        let mut names: Vec<_> = g.iter().map(|e| e.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "gmail",
+                "google-calendar",
+                "google-chat",
+                "google-docs",
+                "google-drive",
+                "google-sheets",
+                "google-slides"
+            ]
+        );
+        for e in &g {
+            let r = e.remote.as_ref().unwrap();
+            let f = r.family.as_ref().unwrap();
+            assert_eq!(
+                r.url,
+                format!(
+                    "https://{}mcp.googleapis.com/mcp/v1",
+                    e.name.trim_start_matches("google-")
+                )
+            );
+            assert_eq!(
+                r.sign_in_hosts,
+                ["accounts.google.com", "oauth2.googleapis.com"]
+            );
+            assert!(!f.scopes.is_empty(), "{}", e.name);
+            assert!(
+                !f.scopes.iter().any(|s| s == "https://mail.google.com/"),
+                "{}",
+                e.name
+            );
+            assert_eq!(f.authorize_params["access_type"], "offline", "{}", e.name);
+            assert_eq!(f.authorize_params["prompt"], "consent", "{}", e.name);
+            assert!(f.profile.is_none() && f.account.is_none(), "{}", e.name);
+        }
+    }
+
+    #[test]
+    fn a_family_entry_manifest_carries_its_family() {
+        let e = family("google")
+            .into_iter()
+            .find(|e| e.name == "gmail")
+            .unwrap();
+        let m = manifest(&e, Path::new("/home/someone/.local/share/clio/mcp"));
+        let f = m.remote.unwrap().family.unwrap();
+        assert_eq!(f.name, "google");
+        assert!(
+            f.scopes
+                .contains(&"https://www.googleapis.com/auth/gmail.modify".to_owned())
+        );
+    }
+
+    #[test]
+    fn check_entry_refuses_a_family_without_oauth_or_scopes() {
+        let mut e = family("google").into_iter().next().unwrap();
+        e.remote
+            .as_mut()
+            .unwrap()
+            .family
+            .as_mut()
+            .unwrap()
+            .scopes
+            .clear();
+        assert!(check_entry(&e).is_err());
+        let mut e = family("google").into_iter().next().unwrap();
+        e.remote.as_mut().unwrap().family.as_mut().unwrap().profile = Some("trabajo".into());
+        assert!(check_entry(&e).is_err());
+        let c: Catalog = serde_json::from_str(TEST).unwrap();
+        let mut keyed = c
+            .servers
+            .into_iter()
+            .find(|e| {
+                e.remote
+                    .as_ref()
+                    .is_some_and(|r| r.auth != RemoteAuth::Oauth)
+            })
+            .unwrap();
+        keyed.remote.as_mut().unwrap().family = Some(remote::Family {
+            name: "x".into(),
+            scopes: vec!["s".into()],
+            ..Default::default()
+        });
+        assert!(check_entry(&keyed).is_err());
+    }
+
+    #[test]
+    fn a_remote_without_family_reads_and_writes_unchanged() {
+        let old = r#"{"url":"https://mcp.example.com/mcp","auth":{"kind":"oauth"}}"#;
+        let r: remote::Remote = serde_json::from_str(old).unwrap();
+        assert!(r.family.is_none());
+        assert_eq!(serde_json::to_string(&r).unwrap(), old);
+    }
+
+    /// A server's `tools/list` as the person's install gave it on 2026-12-11 (`mcp/fixtures`:
+    /// names, `readOnlyHint`, input schemas, no descriptions), as `Tool`s that start asking.
+    fn recorded(server: &str) -> Vec<crate::mcp::Tool> {
+        let text = match server {
+            "gmail" => include_str!("../../../mcp/fixtures/tools-list/gmail.json"),
+            "google-calendar" => {
+                include_str!("../../../mcp/fixtures/tools-list/google-calendar.json")
+            }
+            "google-chat" => include_str!("../../../mcp/fixtures/tools-list/google-chat.json"),
+            "google-drive" => include_str!("../../../mcp/fixtures/tools-list/google-drive.json"),
+            "google-docs" => include_str!("../../../mcp/fixtures/tools-list/google-docs.json"),
+            "google-sheets" => include_str!("../../../mcp/fixtures/tools-list/google-sheets.json"),
+            "google-slides" => include_str!("../../../mcp/fixtures/tools-list/google-slides.json"),
+            _ => panic!("no recording of {server}"),
+        };
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        v["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| crate::mcp::Tool {
+                name: t["name"].as_str().unwrap().into(),
+                schema: t["inputSchema"].clone(),
+                read_only: t["annotations"]["readOnlyHint"] == true,
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    /// Does `key` name a property anywhere in `v`?
+    fn names_key(v: &serde_json::Value, key: &str) -> bool {
+        match v {
+            serde_json::Value::Object(o) => {
+                o.contains_key(key) || o.values().any(|x| names_key(x, key))
+            }
+            serde_json::Value::Array(a) => a.iter().any(|x| names_key(x, key)),
+            _ => false,
+        }
+    }
+
+    fn rule(person: bool, forbid: &[&str]) -> ToolRule {
+        ToolRule {
+            person,
+            forbid_args: forbid.iter().map(|k| (*k).to_owned()).collect(),
+            ..Default::default()
+        }
+    }
+
+    // S-84: the catalog says which of Gmail's and Calendar's tools read: those start free; the
+    // ones that send or write start asking.
+    #[test]
+    fn the_catalog_names_what_reads_in_gmail_and_calendar() {
+        use crate::mcp::Mode::{Ask, Free};
+        for (server, reads, asks) in [
+            ("gmail", "search_threads", "send_message"),
+            ("google-calendar", "list_events", "create_event"),
+        ] {
+            let e = entry(server).unwrap();
+            let tools = crate::mcp::first_modes(recorded(server), &e.modes, &e.rules);
+            let mode = |n: &str| tools.iter().find(|t| t.name == n).unwrap().mode;
+            assert_eq!((mode(reads), mode(asks)), (Free, Ask), "{server}");
+            for t in &tools {
+                let free = e.modes.contains(&t.name);
+                assert_eq!(t.mode == Free, free, "{server} {}", t.name);
+            }
+            assert_eq!(
+                tools.iter().filter(|t| t.mode == Free).count(),
+                e.modes.len()
+            );
+        }
+    }
+
+    // S-84: a tool the catalog marks for the person is never free, whatever the server says of it
+    // or the mode a list stored for it.
+    #[test]
+    fn a_person_tool_is_never_free() {
+        use crate::mcp::Mode::{Ask, Free};
+        let send = |mode| crate::mcp::Tool {
+            name: "send_message".into(),
+            read_only: true,
+            mode,
+            ..Default::default()
+        };
+        let rules = BTreeMap::from([("send_message".to_owned(), rule(true, &[]))]);
+        for also in [vec![], vec!["send_message".to_owned()]] {
+            let t = &crate::mcp::first_modes(vec![send(Free)], &also, &rules)[0];
+            assert_eq!((t.mode, t.person), (Ask, true), "{also:?}");
+        }
+        let t = &crate::mcp::with_rules(vec![send(Free)], &rules)[0];
+        assert_eq!((t.mode, t.person), (Ask, true));
+    }
+
+    // S-84: a catalog entry that frees a tool it also keeps for the person, or names an empty
+    // tool or argument key, does not load.
+    #[test]
+    fn a_catalog_entry_with_a_person_tool_in_modes_does_not_load() {
+        let c = test_catalog();
+        let notes = named(&c, "notes");
+        let mut ok = notes.clone();
+        ok.modes = vec!["read".into()];
+        ok.rules = BTreeMap::from([("send".to_owned(), rule(true, &[]))]);
+        assert!(check_entry(&ok).is_ok());
+        let bad = |f: &dyn Fn(&mut Entry)| {
+            let mut e = ok.clone();
+            f(&mut e);
+            check_entry(&e).is_err()
+        };
+        assert!(bad(&|e| e.modes.push("send".into())));
+        assert!(bad(&|e| e.modes.push(String::new())));
+        assert!(bad(&|e| {
+            e.rules.insert("make".into(), rule(false, &[""]));
+        }));
+        assert!(bad(&|e| {
+            e.rules.insert(String::new(), rule(true, &[]));
+        }));
+        assert!(bad(&|e| {
+            e.rules.insert(
+                "make".into(),
+                ToolRule {
+                    require_args: BTreeMap::from([(String::new(), "NONE".into())]),
+                    ..Default::default()
+                },
+            );
+        }));
+        assert!(bad(&|e| {
+            e.rules.insert(
+                "make".into(),
+                ToolRule {
+                    require_args: BTreeMap::from([("level".into(), String::new())]),
+                    ..Default::default()
+                },
+            );
+        }));
+    }
+
+    // S-84: what a new version of Clio's catalog says of a tool reaches a server already
+    // installed, a profile's too, at its next start and with no question; the modes the person
+    // confirmed stay as they are.
+    #[test]
+    fn rules_reach_an_installed_server_at_its_next_start() {
+        use crate::mcp::Mode::{Ask, Free};
+        let root = Path::new(ROOT);
+        let gmail = entry("gmail").unwrap();
+        let seen = recorded("gmail");
+        // Saved before rules existed: the person's modes, no rule.
+        let mut stored = crate::mcp::first_modes(seen.clone(), &gmail.modes, &BTreeMap::new());
+        stored
+            .iter_mut()
+            .find(|t| t.name == "list_labels")
+            .unwrap()
+            .mode = Ask;
+        assert!(!serde_json::to_string(&stored).unwrap().contains("person"));
+        let hosts = ["accounts.google.com", "oauth2.googleapis.com"];
+        let plain = stored.clone();
+        // A rule the catalog no longer has is gone at the next start too.
+        let stale = |t: &mut crate::mcp::Tool| t.person |= t.name == "get_thread";
+        stored.iter_mut().for_each(stale);
+        let base = looked(manifest(&gmail, root), &hosts);
+        let mut work = base.clone();
+        work.name = "gmail-trabajo".into();
+        work.remote
+            .as_mut()
+            .unwrap()
+            .family
+            .as_mut()
+            .unwrap()
+            .profile = Some("trabajo".into());
+        for m in [&base, &work] {
+            let now = crate::mcp::next_look(root, m, &stored, seen.clone());
+            let get = |n: &str| now.iter().find(|t| t.name == n).unwrap();
+            for n in ["send_message", "reply", "forward", "create_filter"] {
+                assert!(
+                    get(n).person && get(n).mode == Ask && !get(n).flagged,
+                    "{} {n}",
+                    m.name
+                );
+            }
+            assert!(!get("search_threads").person && !get("get_thread").person);
+            assert_eq!(get("search_threads").mode, Free);
+            assert_eq!(get("list_labels").mode, Ask, "the person's own mode stays");
+            let modes: Vec<_> = now.iter().map(|t| t.mode).collect();
+            assert_eq!(modes, stored.iter().map(|t| t.mode).collect::<Vec<_>>());
+            assert!(now.iter().all(|t| !t.flagged));
+        }
+        // Set on a stored list directly, a rule the catalog dropped goes and a new one stays.
+        let set = crate::mcp::with_rules(stored.clone(), &gmail.rules);
+        let get = |n: &str| set.iter().find(|t| t.name == n).unwrap();
+        assert!(!get("get_thread").person && get("forward").person);
+        // Not the catalog's: nothing is added.
+        let mut other = base.clone();
+        other.remote.as_mut().unwrap().url = "https://gmailmcp.example.org/mcp/v1".into();
+        let now = crate::mcp::next_look(root, &other, &stored, seen.clone());
+        assert!(now.iter().all(|t| !t.person));
+        assert_eq!(
+            crate::mcp::tools_digest(&now),
+            crate::mcp::tools_digest(&plain)
+        );
+    }
+
+    // S-84: a tool Google renames is no tool of the catalog: it asks, and a later look flags it;
+    // what the server says of it does not free it.
+    #[test]
+    fn a_tool_google_renames_starts_asking() {
+        use crate::mcp::Mode::{Ask, Free};
+        let root = Path::new(ROOT);
+        let gmail = entry("gmail").unwrap();
+        let mut seen = recorded("gmail");
+        for t in &mut seen {
+            match t.name.as_str() {
+                "search_threads" => t.name = "search_mail".into(),
+                "send_message" => t.name = "send_email".into(),
+                _ => {}
+            }
+        }
+        let first = crate::mcp::first_modes(seen.clone(), &gmail.modes, &gmail.rules);
+        let get = |l: &[crate::mcp::Tool], n: &str| l.iter().find(|t| t.name == n).unwrap().clone();
+        let renamed = get(&first, "search_mail");
+        assert!(renamed.read_only && renamed.mode == Ask && !renamed.flagged);
+        assert_eq!(get(&first, "send_email").mode, Ask);
+        assert_eq!(get(&first, "get_thread").mode, Free);
+        // A server that is not a catalog entry keeps trusting what it says.
+        let own = crate::mcp::first_modes(seen.clone(), &[], &BTreeMap::new());
+        assert_eq!(get(&own, "search_mail").mode, Free);
+        // A later look: the old name is dropped, the new one asks and is flagged.
+        let stored = crate::mcp::first_modes(recorded("gmail"), &gmail.modes, &gmail.rules);
+        let m = looked(
+            manifest(&gmail, root),
+            &["accounts.google.com", "oauth2.googleapis.com"],
+        );
+        let now = crate::mcp::next_look(root, &m, &stored, seen);
+        assert!(now.iter().all(|t| t.name != "search_threads"));
+        let (a, b) = (get(&now, "search_mail"), get(&now, "send_email"));
+        assert!(a.mode == Ask && a.flagged && b.mode == Ask && b.flagged);
+        assert!(
+            !b.person,
+            "a name the catalog does not list inherits no rule"
+        );
+    }
+
+    // S-84 (and S-70): the catalog names only tools the vendor's server listed (the recordings in
+    // mcp/fixtures/tools-list), frees only tools the server says only read, and keys each argument
+    // rule to a key its schema has. Docs, Sheets and Slides mark no tool read-only: their reads
+    // are the ones whose listed description is a REST `get` (`documents.get`,
+    // `spreadsheets.values.get`, `spreadsheets.get`, `presentations.get`, `presentations.pages.get`,
+    // `presentations.pages.getThumbnail`), pinned here.
+    #[test]
+    fn the_catalog_names_only_tools_google_listed() {
+        let gets = [
+            "read_doc",
+            "get_values",
+            "get_spreadsheet",
+            "read_presentation",
+            "read_slide_page",
+            "read_slide_page_thumbnail",
+        ];
+        let mut ruled = 0;
+        for e in family("google") {
+            let tools = recorded(&e.name);
+            assert!(e.ruled(), "{}", e.name);
+            let has = |n: &str| tools.iter().find(|t| t.name == n);
+            let hints = tools.iter().any(|t| t.read_only);
+            for n in &e.modes {
+                assert!(
+                    has(n).is_some_and(|t| t.read_only || (!hints && gets.contains(&n.as_str()))),
+                    "{} modes: {n}",
+                    e.name
+                );
+            }
+            for (n, r) in &e.rules {
+                let t = has(n).unwrap_or_else(|| panic!("{} rules: {n}", e.name));
+                assert!(!t.read_only, "{} {n} reads", e.name);
+                for k in r.forbid_args.iter().chain(r.require_args.keys()) {
+                    // Kept on purpose, though `update_event` has no `attendees` of its own: a
+                    // forbidden key only tightens, and Google may add it.
+                    let kept = (n.as_str(), k.as_str()) == ("update_event", "attendees");
+                    assert!(
+                        names_key(&t.schema, k) || kept,
+                        "{} {n}: no argument {k}",
+                        e.name
+                    );
+                }
+                ruled += 1;
+            }
+            assert_eq!(e.verified, "2026-12-11", "{}", e.name);
+        }
+        assert_eq!(ruled, 13 + 4 + 3 + 3, "gmail, calendar, chat, drive");
+        let modes: Vec<String> = ["google-docs", "google-sheets", "google-slides"]
+            .iter()
+            .flat_map(|s| entry(s).unwrap().modes)
+            .collect();
+        assert_eq!(modes, gets);
+        // Named with an empty rule: writers that send nothing out and delete nothing, so bypass
+        // still answers them; what deletes or tells others stays unnamed (`UNLISTED_KEPT`).
+        let plain = |server: &str, tools: &[&str], kept: &[&str]| {
+            let e = entry(server).unwrap();
+            for t in tools {
+                assert_eq!(e.rules.get(*t), Some(&ToolRule::default()), "{server} {t}");
+            }
+            for t in kept {
+                assert!(
+                    !e.rules.contains_key(*t) && !e.modes.contains(&(*t).to_owned()),
+                    "{t}"
+                );
+            }
+        };
+        plain(
+            "gmail",
+            &[
+                "create_draft",
+                "update_draft",
+                "label_message",
+                "label_thread",
+                "unlabel_message",
+                "unlabel_thread",
+                "update_message_labels",
+                "create_label",
+                "update_label",
+            ],
+            &[
+                "trash_thread",
+                "trash_message",
+                "mark_thread_spam",
+                "apply_sensitive_thread_label",
+            ],
+        );
+        plain(
+            "google-chat",
+            &["mark_as_read", "mark_as_unread"],
+            &["update_notification_settings"],
+        );
+        plain(
+            "google-drive",
+            &[],
+            &[
+                "upload_file_revision",
+                "trash_file",
+                "update_file",
+                "request_access",
+                "add_comment_reply",
+                "resolve_comment_thread",
+            ],
+        );
+        // Docs, Sheets and Slides name only what reads: every writer waits under bypass.
+        for s in ["google-docs", "google-sheets", "google-slides"] {
+            let e = entry(s).unwrap();
+            assert!(e.rules.is_empty(), "{s}");
+            assert!(
+                recorded(s).iter().any(|t| !e.modes.contains(&t.name)),
+                "{s}"
+            );
+        }
+        // A package's modes only free: its other tools ask as any other (bypass answers them).
+        for p in ["playwright", "notion-local", "tavily"] {
+            let e = entry(p).unwrap();
+            assert!(!e.modes.is_empty() && !e.ruled(), "{p}");
+        }
+        // A file put in a folder (maybe someone else's, shared with the person) asks.
+        let drive = entry("google-drive").unwrap();
+        for tool in ["create_file", "copy_file"] {
+            assert_eq!(drive.rules[tool], rule(false, &["parentId"]), "{tool}");
+        }
+        let e = entry("google-calendar").unwrap();
+        for tool in ["create_event", "update_event"] {
+            let r = &e.rules[tool];
+            assert!(r.forbid_args.contains(&"attendees".to_owned()), "{tool}");
+        }
+        // Changing, deleting or answering an event reaches its guests or organizer, even with no
+        // notice: the person's; a new event without guests reaches nobody.
+        for tool in ["update_event", "delete_event", "respond_to_event"] {
+            assert!(e.rules[tool].person, "{tool}");
+        }
+        assert!(!e.rules["create_event"].person);
+        assert!(e.rules.values().all(|r| r.require_args.is_empty()));
+        assert!(entry("gmail").unwrap().rules["create_filter"].person);
+        assert!(entry("google-chat").unwrap().rules["send_message"].person);
+        assert!(entry("google-drive").unwrap().rules["share_file"].person);
+    }
+
+    // S-84: a catalog server installed remotely gets the entry's modes and rules in its first
+    // tools, as the install saves them (`first_look`, its two routes: the install itself and the
+    // sign-in's first listing), under any profile; any other server keeps what it says of itself.
+    #[test]
+    fn a_remote_catalog_install_gets_its_modes_and_rules() {
+        use crate::mcp::Mode::{Ask, Free};
+        let root = Path::new(ROOT);
+        let e = entry("google-calendar").unwrap();
+        let hosts = ["accounts.google.com", "oauth2.googleapis.com"];
+        let mut work = looked(manifest(&e, root), &hosts);
+        work.name = "google-calendar-trabajo".into();
+        work.remote
+            .as_mut()
+            .unwrap()
+            .family
+            .as_mut()
+            .unwrap()
+            .profile = Some("trabajo".into());
+        let mut elsewhere = work.clone();
+        elsewhere.remote.as_mut().unwrap().url = "https://calendarmcp.example.org/mcp/v1".into();
+        let seen = recorded("google-calendar");
+        let get = |l: &[crate::mcp::Tool], n: &str| l.iter().find(|t| t.name == n).unwrap().clone();
+        let mut renamed = seen.clone();
+        renamed[0].name = "list_all_events".into();
+        let first = crate::mcp::first_look(root, &work, renamed);
+        assert_eq!(get(&first, "list_all_events").mode, Ask, "{first:?}");
+        let first = crate::mcp::first_look(root, &work, seen.clone());
+        assert_eq!(get(&first, "list_events").mode, Free);
+        assert_eq!(get(&first, "create_event").mode, Ask);
+        assert_eq!(
+            get(&first, "update_event").forbid_args,
+            ["addedAttendees", "addedAttendeeEmails", "attendees"]
+        );
+        assert_eq!(
+            get(&first, "create_event").forbid_args,
+            ["attendees", "attendeeEmails"]
+        );
+        // Not the entry's server: what it says of itself, and no rule.
+        let own = crate::mcp::first_look(root, &elsewhere, seen);
+        assert_eq!(get(&own, "list_events").mode, Free);
+        assert!(get(&own, "create_event").forbid_args.is_empty());
     }
 }

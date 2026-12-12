@@ -13,6 +13,7 @@ fn world(t: &Path) -> Dirs {
     let d = dirs_in(t);
     let mut cfg = Config::default_with(vec!["pi".into()]);
     cfg.jev.enabled = true;
+    cfg.round.every_hours = 8;
     cfg.round.quiet = String::new();
     std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
     d
@@ -296,6 +297,50 @@ fn the_rounds_request_is_built_from_clios_records_only() {
     );
 }
 
+// S-71: the round is told, first, when the last one started (local time with its UTC offset):
+// what arrived after it is new. With no round before, it is told so, and the last day is new.
+#[test]
+fn the_rounds_request_says_when_the_last_round_started() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let now = now_ms();
+    let first = |st: &St| {
+        request(&d, st, now)
+            .lines()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let stamp = |ms: i64| {
+        let o = clio_toolhost::services::local_offset(ms);
+        format!(
+            "{} {}{:02}:{:02}",
+            super::super::away::local_stamp(ms),
+            if o < 0 { '-' } else { '+' },
+            o.abs() / 3600,
+            o.abs() / 60 % 60
+        )
+    };
+    let st = St {
+        last_start_ms: Some(now - 8 * H),
+        ..St::default()
+    };
+    assert_eq!(
+        first(&st),
+        format!(
+            "Your last round started at (what arrived after it is new):\n- {}",
+            stamp(now - 8 * H)
+        )
+    );
+    assert_eq!(
+        first(&St::default()),
+        format!(
+            "There was no round before this one (what arrived after this is new):\n- {}",
+            stamp(now - 24 * H)
+        )
+    );
+}
+
 // What a round is given is since the last round's START: a service's notice raised after it
 // began, and before this one, is given; the start of this one is recorded after.
 #[test]
@@ -413,6 +458,57 @@ fn notices_are_shown_once_and_an_empty_round_shows_nothing() {
     assert!(take_notices(&d).is_empty(), "each once");
     let m = for_model(&shown, "round");
     assert!(m.starts_with("Notices from Clio's rounds") && m.contains("«disk-root»"));
+}
+
+// S-84: a news turn takes only the rounds' findings (keyed), never Clio's own lines, which stay for
+// the chat; what it gives back is not seen again, and a chat that opens takes it then. Its data says
+// the person may not have seen them.
+#[test]
+fn news_are_the_rounds_findings_and_go_back_untaken() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    assert_eq!(peek_notices(&d), 0);
+    assert!(take_news(&d).is_empty());
+    let at = 1_800_000_000_000;
+    push(&root(&d), at, "", "it was cut short: x");
+    assert_eq!(peek_notices(&d), 0, "Clio's own line is no news");
+    push(
+        &root(&d),
+        at,
+        "meeting-friday",
+        "A meeting on Friday at 10.",
+    );
+    push(&root(&d), at, "invoice", "An invoice is due on the 20th.");
+    assert_eq!(peek_notices(&d), 2);
+    let hm = hhmm(at);
+    let news = take_news(&d);
+    assert_eq!(
+        news,
+        [
+            format!("the round at {hm}: «meeting-friday» A meeting on Friday at 10."),
+            format!("the round at {hm}: «invoice» An invoice is due on the 20th."),
+        ]
+    );
+    assert_eq!(peek_notices(&d), 0);
+    assert!(take_news(&d).is_empty(), "once");
+    put_back(&d, &news[..1]);
+    assert_eq!(peek_notices(&d), 1);
+    // The chat that opens shows what is left: Clio's own line and what was given back.
+    assert_eq!(
+        take_notices(&d),
+        [
+            format!("the round at {hm}: it was cut short: x"),
+            news[0].clone()
+        ]
+    );
+    let m = news_for_model(&news);
+    assert!(
+        m.starts_with("Notices from Clio's rounds")
+            && m.contains("the person may not have seen them yet")
+            && !m.contains("saw them")
+            && m.ends_with(&news.join("\n")),
+        "{m}"
+    );
 }
 
 // The round's caps are its own (`round.*`), with the task's anti-loop.
@@ -560,4 +656,102 @@ fn judge_silence_ends_a_round() {
     watch(&Event::TurnEnd);
     assert!(cancel.is_cancelled() && ended.load(Ordering::SeqCst));
     assert_eq!(marks(&d, &run), (false, true));
+}
+
+/// The migration's word that it found a server of the catalog that the round now reads.
+fn migrated(d: &Dirs, said: &str) {
+    std::fs::create_dir_all(root(d)).unwrap();
+    std::fs::write(root(d).join(MIGRATED), said).unwrap();
+}
+
+// S-84: the person who had Clio before is told once, when a chat opens, that she reads the
+// connectors on her round; not when the migration found none, not while the person has it off
+// (and then it is not used up), and a chat that took it and did not show it gives it back.
+#[test]
+fn the_connectors_line_is_told_once_and_only_while_it_is_true() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    assert_eq!(take_told(&d), None, "nothing migrated");
+    migrated(&d, "none");
+    assert_eq!(take_told(&d), None, "no server read");
+    migrated(&d, "free");
+    set_round(&d, |r| r.connectors = false);
+    assert_eq!(take_told(&d), None, "off: not told and not used up");
+    set_round(&d, |r| (r.connectors, r.every_hours) = (true, 0));
+    assert_eq!(take_told(&d), None, "rounds off: not told and not used up");
+    set_round(&d, |r| r.every_hours = 2);
+    assert_eq!(take_told(&d).as_deref(), Some(TOLD_LINE));
+    assert_eq!(take_told(&d), None, "once");
+    crate::cli::away::give_back(&d, &[TOLD_LINE.to_owned()]);
+    assert_eq!(take_told(&d).as_deref(), Some(TOLD_LINE), "given back");
+    assert!(
+        TOLD_LINE.ends_with("round.connectors false turns it off."),
+        "{TOLD_LINE}"
+    );
+    // True of the round, and of Clio under bypass: drafts and labels may be written, never sent.
+    // Only Google's catalog servers have that rule, so the line names them, not "what sends".
+    assert!(
+        TOLD_LINE.contains(
+            "Her round only reads: it never sends, writes or deletes. Sending mail or messages, sharing and inviting from your Google accounts always waits for your yes."
+        ),
+        "{TOLD_LINE}"
+    );
+    assert!(!TOLD_LINE.contains('\n'));
+    let mode = std::fs::metadata(root(&d).join("connectors-told"))
+        .unwrap()
+        .permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn next_ms_is_the_last_start_plus_the_cadence_and_never_in_the_past() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let now = 1_800_000_000_000;
+    assert_eq!(next_ms(&d, now), Some(now), "none yet: due now");
+    let last = |l| with_state(&root(&d), |st| st.last_start_ms = Some(l)).unwrap();
+    last(now - 2 * H);
+    assert_eq!(next_ms(&d, now), Some(now + 6 * H));
+    last(now - 20 * H);
+    assert_eq!(next_ms(&d, now), Some(now), "overdue: due now");
+    last(now + H);
+    assert_eq!(next_ms(&d, now), Some(now), "a clock put back: due now");
+}
+
+#[test]
+fn next_ms_is_none_when_rounds_are_off_or_blocked() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let now = 1_800_000_000_000;
+    with_state(&root(&d), |st| st.blocked = Some("no key".into())).unwrap();
+    assert_eq!(next_ms(&d, now), None, "blocked");
+    with_state(&root(&d), |st| st.blocked = None).unwrap();
+    assert!(next_ms(&d, now).is_some());
+    set_round(&d, |r| r.every_hours = 0);
+    assert_eq!(next_ms(&d, now), None, "off");
+}
+
+#[test]
+fn next_ms_waits_for_the_end_of_the_quiet_hours() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    // A whole local minute, whatever this machine's zone.
+    let off = clio_toolhost::services::local_offset(1_800_000_000_000);
+    let now = 1_800_000_000_000 - ((1_800_000_000 + off) % 60) * 1000;
+    let m = (now / 1000 + off).rem_euclid(86_400) / 60;
+    let at = |m: i64| format!("{:02}:{:02}", m % 1440 / 60, m % 60);
+    // Quiet from ten minutes ago to thirty from now (across midnight when it falls so).
+    set_round(&d, |r| {
+        r.quiet = format!("{}-{}", at(m + 1440 - 10), at(m + 30))
+    });
+    assert_eq!(next_ms(&d, now), Some(now + 30 * 60_000));
+    // Due after the window: not moved.
+    with_state(&root(&d), |st| {
+        st.last_start_ms = Some(now - 8 * H + 31 * 60_000)
+    })
+    .unwrap();
+    assert_eq!(next_ms(&d, now), Some(now + 31 * 60_000));
 }

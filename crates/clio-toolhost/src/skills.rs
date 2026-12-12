@@ -903,13 +903,10 @@ impl ToolHost {
         let Some(root) = self.skills.as_deref() else {
             return fail("skills are not available in this session (only in a chat)");
         };
-        // Under bypass nothing waits for the person (S-72): a flagged or unjudged conversation's
-        // draft would.
-        if let Some(why) = self
-            .grant_state()
-            .and_then(|st| self.bypass_refuses(st, &req.session))
-        {
-            return fail(why);
+        // Under bypass the judge may be reading what it missed at the door: its answer ends the
+        // mark that would set this aside (S-72).
+        if let Some(st) = self.grant_state() {
+            self.bypass_waits(st, &req.session);
         }
         let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
         let (name, description) = (s("name"), s("description").trim());

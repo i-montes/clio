@@ -118,6 +118,9 @@ pub enum Cmd {
         useful: bool,
     },
     LoadSessions,
+    /// Reads what the panel shows (`panel::load`), off the screen, with the titles already known
+    /// (none on the read `Ctrl-T` asks for).
+    LoadPanel(std::collections::BTreeMap<String, String>),
     /// Open a Pi session; `seq` says which request the answer belongs to.
     ChatOpen {
         seq: u64,
@@ -130,6 +133,43 @@ pub enum Cmd {
     /// agrees nothing waits (`Session::go_on`).
     ChatOnward {
         why: crate::cli::chat::Why,
+    },
+    /// The tool host is told the turns from now on are Clio's own (`on`), or the person's again
+    /// (S-81): what `away.keeps` names waits for the person in Clio's own.
+    OwnTurn {
+        on: bool,
+    },
+    /// The turn a restart cut, in conversation `run`, goes on: the tool host is told it is Clio's
+    /// own, the runtime looks again (`onward::start_resume`), then a turn with no words.
+    ChatResume {
+        run: String,
+    },
+    /// Conversation `run`'s due wakes (S-82): `Bg::WakesDue`.
+    CheckWakes {
+        run: String,
+    },
+    /// The chat fires wake `id` of its conversation `run` (`away::chat_wake`), then a turn with
+    /// no words of the person; its end settles the wake.
+    ChatWake {
+        run: String,
+        id: String,
+    },
+    /// The open chat's news turn (S-84, `away::chat_news`): the rounds' findings shown, given to
+    /// the model as data in a turn of Clio's own, then a turn with no words of the person.
+    ChatNews {
+        run: String,
+    },
+    /// `/wakes [cancel <id>]`: the person's.
+    Wakes(String),
+    /// `/suggestions` or `/hide N` (S-85): the person's.
+    Suggestions(String),
+    /// `/start N`: suggestion N's prompt, for the composer (`Bg::SuggestionStart`).
+    SuggestionStart(String),
+    /// The person sent the composer `/start N` filled: suggestion N is started.
+    SuggestionStarted(u32),
+    /// Away's notices an abandoned open took and never showed: kept for the next chat.
+    GiveBack {
+        news: Vec<String>,
     },
     /// A message to the run in progress.
     ChatSteer {
@@ -169,6 +209,11 @@ pub enum Cmd {
     BypassOn {
         session: String,
     },
+    /// A turn ended in a chat whose first day may end: the runtime opens the `/bypass on` box
+    /// if the first day is over (`pending::bypass_offer`, S-72).
+    BypassOffer,
+    /// The first day's `/bypass on` box came on screen: the offer is noted made (S-72).
+    BypassOffered,
     /// The person's answer to one of Pi's dialogs (a question of `ask_person`); `None` skips it.
     ChatUi {
         id: String,
@@ -253,6 +298,8 @@ pub enum Cmd {
     Round,
     /// `/usage`: the agent services' line, read from their runs.
     AgentUsage,
+    /// `/usage`: what the day has counted, read now (the header's copy is from the last home load).
+    DayUsage,
     /// `/mcp [...]`: the person's (a removal or a confirmation was confirmed already).
     Mcp(String),
     /// `/mcp confirm <name>`: its tools are read, then asked about (`Action::ConfirmMcp`).
@@ -323,6 +370,8 @@ pub enum Bg {
     Memory(Result<Box<MemoryData>, String>),
     Done(Result<String, String>),
     Sessions(Vec<Row>),
+    /// What the panel shows, read by `Cmd::LoadPanel`.
+    Panel(super::panel::PanelData),
     /// What deleting a session removes: its file, its title, one line on what goes.
     SessionPlan(Result<(String, String, String), String>),
     /// A session deleted (or why not), and the list as it is now.
@@ -336,6 +385,11 @@ pub enum Bg {
         seq: u64,
         result: Result<Box<ChatInfo>, String>,
     },
+    /// A quiet note while chat `seq` opens (away is finishing before it gives the conversation up).
+    OpenNote {
+        seq: u64,
+        note: String,
+    },
     /// A page of the history of the chat `seq`, read from its session file.
     History {
         seq: u64,
@@ -343,16 +397,17 @@ pub enum Bg {
         page: Result<clio_brain::pi::sessions::History, String>,
     },
     ChatEvent(clio_brain::pi::rpc::Event),
-    /// Host mode: what the turn set aside, one question each: (id, «class» and what, and the
-    /// change itself when it is one to the person's blocks).
-    ChatAsks(Vec<(String, String, Option<super::ask::BlockAsk>)>),
-    /// Why bypass leaves each of what waits to the person (id, why): before `ChatAsks`.
-    BypassKeeps(Vec<(String, String)>),
+    /// Host mode: what the turn of conversation `.0` set aside, one question each: (id, «class»
+    /// and what, and the change itself when it is one to the person's blocks).
+    ChatAsks(String, Vec<(String, String, Option<super::ask::BlockAsk>)>),
+    /// Why bypass leaves each of what waits in conversation `.0` to the person (id, why): before
+    /// `ChatAsks`.
+    BypassKeeps(String, Vec<(String, String)>),
     /// What came of an answer to one of them, and whether the person said yes.
     ChatAnswered(Result<String, String>, bool),
-    /// The secrets this turn asked the person for: (id, (name, destination, why)) each, and
-    /// whether the session is suspect.
-    ChatSecrets(Vec<(String, (String, String, String))>, bool),
+    /// The secrets conversation `.0` asked the person for: (id, (name, destination, why)) each,
+    /// and whether the session is suspect.
+    ChatSecrets(String, Vec<(String, (String, String, String))>, bool),
     /// The person's commands (`<config>/commands/*.md`) and the files left out.
     Commands(Vec<Custom>, Vec<String>),
     /// A command's choices and the picker's footer.
@@ -397,15 +452,20 @@ pub enum Bg {
     Modal(Result<Modal, String>),
     /// The agent services' `/usage` line: added to the usage box if it is still the one open.
     AgentUsage(Option<String>),
+    /// The day's `/usage` line: added to the usage box like the agent services' one.
+    DayUsage(Option<String>),
     /// A question that needs a `y`, built from what was read (`/mcp confirm`).
     Confirm(Result<Box<Confirm>, String>),
+    /// What `Cmd::BypassOffer` found: the `/bypass on` box the first day ends with, or nothing yet.
+    BypassOffer(Option<Box<Confirm>>),
     /// What the turn about to settle changed (it changed something).
     TurnWork(Box<crate::cli::chat::TurnWork>),
     /// Skills, after a turn: the drafts to review (id, name) and notes for the person.
     SkillNews(Vec<(String, String, bool)>, Vec<String>),
     /// Acts on what Clio created, done when a turn ended (free, or under the permission window):
-    /// their notes; once the chat is idle, a turn tells the model what came of them.
-    Acted(Vec<String>),
+    /// their notes, for conversation `.0`; once the chat is idle, a turn tells the model what came
+    /// of them.
+    Acted(String, Vec<String>),
     /// An agent service's trial this chat (`session`) started ended (S-78): what it did, then
     /// its keep box comes with the approvals' check.
     Trial {
@@ -433,6 +493,22 @@ pub enum Bg {
         why: crate::cli::chat::Why,
         started: bool,
     },
+    /// The due wakes `Cmd::CheckWakes` found: those the chat may fire, and those dropped there.
+    WakesDue(Vec<clio_toolhost::wakes::Wake>),
+    /// What `Cmd::SuggestionStart` found: the number and the prompt, cleaned, or why not.
+    SuggestionStart(Result<(u32, String), String>),
+    /// How many of the rounds' findings wait for a news turn (S-84), as `Cmd::CheckWakes` found:
+    /// none when the conversation may not go on by itself (`away::ready`).
+    NewsDue {
+        run: String,
+        n: usize,
+    },
+    /// What the runtime said to `Cmd::ChatWake`: its turn goes (`started`) or not, and its notes;
+    /// `started` too for what the end of its turn said (`WakeTurn::end`).
+    WakeFired {
+        notes: Vec<String>,
+        started: bool,
+    },
     /// The run ended; `refresh` is Pi's own totals if it could still give them.
     ChatSettled {
         result: Result<clio_brain::pi::rpc::RunSummary, String>,
@@ -454,6 +530,12 @@ pub struct ChatInfo {
     pub subagents: Vec<serde_json::Value>,
     /// A cap's stop is kept from before it was opened (`Onward::capped`).
     pub capped: bool,
+    /// A turn a restart cut goes on now (`Opened::resume`).
+    pub resume: bool,
+    /// What the open took of away's notices (`Opened::news`).
+    pub news: Vec<String>,
+    /// A host-mode chat whose first day may still end with the bypass offer (`pending::offer_due`).
+    pub first_day: bool,
 }
 
 impl From<&Opened> for ChatInfo {
@@ -467,6 +549,10 @@ impl From<&Opened> for ChatInfo {
             notes: o.notes.clone(),
             subagents: vec![],
             capped: o.capped,
+            resume: o.resume,
+            news: o.news.clone(),
+            // Set by the runtime, which reads answers.json (`pending::offer_due`).
+            first_day: false,
         }
     }
 }
@@ -551,6 +637,9 @@ pub struct Confirm {
 /// what the person was typing when it opened never answers it.
 pub const QUIET_MS: u64 = 1000;
 
+/// How often the open panel reads its data again.
+const PANEL_REFRESH_MS: u64 = 5000;
+
 impl Action {
     /// Under the approval timing rule: a quiet second, `y` arms it (only once a long box's end was
     /// shown), Enter runs it.
@@ -606,12 +695,18 @@ pub struct App {
     pub modal: Option<Modal>,
     /// Host mode: the questions waiting behind the one on screen.
     pub asks: std::collections::VecDeque<Confirm>,
+    /// The first day's box is queued, not yet on screen (`Cmd::BypassOffered` once a `/bypass on`
+    /// box is, in any chat: the box is the person's).
+    pub offer_queued: bool,
     /// What Clio asks the person (`ask.rs`): never at the same time as an approval; each waits
     /// for the other to close.
     pub prompt: Option<super::ask::Prompt>,
     pub prompts: std::collections::VecDeque<super::ask::Prompt>,
     /// Host mode: answers to set-aside actions still running (an approved one can take a while).
     pub answering: usize,
+    /// What was done by itself for a conversation that was not the open one when it was told
+    /// (`Bg::Acted`), by its id: its notes, shown when it opens.
+    pub elsewhere: std::collections::HashMap<String, Vec<String>>,
     /// When the last key (or paste) came, for the quiet rule of a set-aside question.
     pub last_key_ms: Option<u64>,
     /// The chat: the last key was a Ctrl-C that did not quit, so the next one quits.
@@ -625,6 +720,14 @@ pub struct App {
     /// An error or a longer message in a box, closed by any key.
     pub notice: Option<String>,
     pub check_seq: u64,
+    /// The panel is open (Ctrl-T). Not remembered between runs.
+    pub panel: bool,
+    /// The last read of the panel's data; none until the first one comes.
+    pub panel_data: Option<super::panel::PanelData>,
+    /// When the last `Cmd::LoadPanel` was sent (the chat's own clock).
+    pub panel_at: u64,
+    /// A `Cmd::LoadPanel` is out and its `Bg::Panel` has not come: no second one goes.
+    pub panel_busy: bool,
     /// Scroll of the context, usage and help views, and how far the last draw let it go.
     pub view_scroll: usize,
     pub view_max: std::cell::Cell<usize>,
@@ -655,9 +758,11 @@ impl App {
             confirm: None,
             modal: None,
             asks: std::collections::VecDeque::new(),
+            offer_queued: false,
             prompt: None,
             prompts: std::collections::VecDeque::new(),
             answering: 0,
+            elsewhere: std::collections::HashMap::new(),
             last_key_ms: None,
             quit_armed: false,
             mouse: false,
@@ -665,6 +770,10 @@ impl App {
             flash: None,
             notice: None,
             check_seq: 0,
+            panel: false,
+            panel_data: None,
+            panel_at: 0,
+            panel_busy: false,
             view_scroll: 0,
             view_max: std::cell::Cell::new(0),
         }
@@ -685,6 +794,21 @@ impl App {
         self.screen = Screen::Chat;
         self.chat = Chat::draft(self.now_ms);
         self.sessions.loading = true;
+    }
+
+    /// A read of the panel's data, unless one is still out. `fresh` (the one `Ctrl-T` asks for)
+    /// lists the sessions again; a refresh lists them only for a wake whose title is not known.
+    pub fn load_panel(&mut self, fresh: bool) -> Option<Cmd> {
+        if self.panel_busy {
+            return None;
+        }
+        self.panel_busy = true;
+        self.panel_at = self.now_ms;
+        let known = match &self.panel_data {
+            Some(d) if !fresh => d.titles.clone(),
+            _ => std::collections::BTreeMap::new(),
+        };
+        Some(Cmd::LoadPanel(known))
     }
 
     pub fn go_home(&mut self) -> Vec<Cmd> {
@@ -893,7 +1017,20 @@ pub fn update(mut app: App, input: Input) -> (App, Vec<Cmd>) {
         cmds.extend(super::review::deliver(&mut app));
         cmds.extend(super::approvals::deliver(&mut app));
         cmds.extend(super::onward::deliver(&mut app));
+        cmds.extend(super::onward::wake(&mut app));
+        cmds.extend(super::onward::news(&mut app));
+        super::approvals::release_box(&mut app);
         cmds.extend(super::approvals::check(&mut app));
+        // The first day's box is on screen: only now is the offer made (S-72).
+        if app.offer_queued
+            && app
+                .confirm
+                .as_ref()
+                .is_some_and(|c| c.action == Action::Bypass)
+        {
+            app.offer_queued = false;
+            cmds.push(Cmd::BypassOffered);
+        }
     }
     let cmds = super::chat::with_images(&app, cmds);
     (app, cmds)
@@ -909,7 +1046,11 @@ fn step(app: &mut App, input: Input) -> Vec<Cmd> {
                 app.flash = Some("no answer in time: Clio goes on with her best judgment".into());
                 next_ask(app);
             }
-            vec![]
+            let mut cmds: Vec<Cmd> = super::onward::check_wakes(app).into_iter().collect();
+            if app.panel && app.screen == Screen::Chat && ms >= app.panel_at + PANEL_REFRESH_MS {
+                cmds.extend(app.load_panel(false));
+            }
+            cmds
         }
         Input::Resize => vec![],
         Input::Paste(text) => {
@@ -998,6 +1139,15 @@ fn key(app: &mut App, k: KeyEvent) -> Vec<Cmd> {
         }
         Some(Act::Redraw) => return vec![Cmd::Redraw],
         _ => {}
+    }
+    // Ctrl-T over a box or a question does nothing: it neither opens the panel nor answers,
+    // cancels or closes what is on screen.
+    let boxed = app.notice.is_some()
+        || app.confirm.is_some()
+        || app.prompt.is_some()
+        || app.modal.is_some();
+    if boxed && keys::lookup(Ctx::Chat, &k) == Some(Act::Panel) {
+        return vec![];
     }
     if app.notice.take().is_some() {
         return vec![];
@@ -1377,10 +1527,17 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         }
         Bg::Done(Err(e)) => {
             app.notice = Some(e);
+            // A worker that could not start says so here: a panel read it took is not out.
+            app.panel_busy = false;
             vec![]
         }
         Bg::Sessions(rows) => {
             app.sessions.set(rows);
+            vec![]
+        }
+        Bg::Panel(d) => {
+            app.panel_data = Some(d);
+            app.panel_busy = false;
             vec![]
         }
         Bg::SessionPlan(r) => {
@@ -1426,10 +1583,19 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             });
             vec![]
         }
+        Bg::OpenNote { seq, note } => {
+            if seq == app.chat.seq {
+                app.chat.items.push(super::chat::Item::Note(note));
+            }
+            vec![]
+        }
         Bg::ChatOpened { seq, result } => {
             // An answer for a chat the person already left: the runtime has closed it.
             if seq != app.chat.seq {
-                return vec![];
+                return match result {
+                    Ok(info) if !info.news.is_empty() => vec![Cmd::GiveBack { news: info.news }],
+                    _ => vec![],
+                };
             }
             let queued = app.chat.queued.take();
             match result {
@@ -1440,14 +1606,21 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     } else {
                         &info.history[..]
                     };
+                    let told = app.elsewhere.remove(&info.id).unwrap_or_default();
                     app.chat
                         .opened(info.id, info.workspace, history, info.refresh, app.now_ms);
                     app.chat.subagents.past = info.subagents;
+                    app.chat.first_day = info.first_day;
                     // A cap's stop kept from before: nothing starts by itself until they write.
                     app.chat.onward.capped = info.capped;
                     app.chat
                         .items
                         .extend(info.notes.into_iter().map(super::chat::Item::Note));
+                    // Done by itself while another conversation was open (or while this one
+                    // opened): told now, as notes; no turn starts for it.
+                    app.chat
+                        .items
+                        .extend(told.into_iter().map(super::chat::Item::Note));
                     // What waits from before: asked about once the chat is idle, if it is time.
                     app.chat.approvals.check = true;
                     // A new session's first message: the presentation, if any, is asked in
@@ -1463,6 +1636,15 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                         app.chat.start_turn(app.now_ms);
                         return vec![Cmd::ChatSend {
                             text: String::new(),
+                        }];
+                    }
+                    // A turn a restart cut: Clio goes on, as her own turn until they write
+                    // (S-55, S-54). The runtime looks again before it runs (`Cmd::ChatResume`).
+                    if info.resume {
+                        app.chat.start_turn(app.now_ms);
+                        app.chat.onward.own = true;
+                        return vec![Cmd::ChatResume {
+                            run: app.chat.session_id.clone(),
                         }];
                     }
                 }
@@ -1525,29 +1707,42 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             vec![]
         }
-        // They come before the turn settles, so from the session open now.
-        // ONE box for everything that waits and is not in a box yet.
-        Bg::ChatAsks(asks) => {
-            let new: Vec<_> = asks
-                .into_iter()
-                .filter(|(id, ..)| !app.asking(id))
-                .collect();
-            if let Some(c) = super::approvals::one_box(app, new) {
-                app.asks.push_back(c);
-            }
-            next_ask(app);
+        // A check of another conversation that ended after the person opened this one: nothing
+        // of it here. Its items still wait in the store and its next check offers them there.
+        Bg::ChatAsks(s, _) | Bg::BypassKeeps(s, _) | Bg::ChatSecrets(s, ..)
+            if s != app.chat.session_id =>
+        {
             vec![]
         }
-        Bg::BypassKeeps(keeps) => {
+        // What was done by itself is told there when it opens.
+        Bg::Acted(s, notes) if s != app.chat.session_id => {
+            app.elsewhere.entry(s).or_default().extend(notes);
+            vec![]
+        }
+        // They come before the turn settles, so from the session open now.
+        // ONE box for everything that waits and is not in a box yet.
+        Bg::ChatAsks(_, asks) => {
+            super::approvals::offer_box(app, asks);
+            vec![]
+        }
+        Bg::BypassKeeps(_, keeps) => {
+            // What is in a box already was listed with it.
+            let new: Vec<_> = keeps
+                .iter()
+                .filter(|(id, _)| {
+                    !app.asking(id) && !app.chat.approvals.kept.iter().any(|(k, _)| k == id)
+                })
+                .cloned()
+                .collect();
+            app.chat.approvals.kept.extend(new);
             app.chat.approvals.keeps.extend(keeps);
             vec![]
         }
-        Bg::ChatSecrets(asks, suspect) => {
+        Bg::ChatSecrets(session, asks, suspect) => {
             for (id, what) in asks {
                 if app.asking(&id) {
                     continue;
                 }
-                let session = app.chat.session_id.clone();
                 let ask =
                     super::ask::SecretAsk::new(&id, &session, (&what.0, &what.1, &what.2), suspect);
                 app.offer(super::ask::Prompt::Secret(ask));
@@ -1774,11 +1969,32 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             vec![]
         }
-        Bg::AgentUsage(line) => {
+        Bg::AgentUsage(line) | Bg::DayUsage(line) => {
             if let (Some(m), Some(l)) = (app.modal.as_mut(), line)
                 && m.title == "Usage"
             {
                 m.lines.push(l);
+            }
+            vec![]
+        }
+        Bg::SuggestionStart(r) => {
+            match r {
+                // Never over what the person is typing: nothing of theirs is thrown away.
+                Ok(_) if !app.chat.input.is_empty() => {
+                    app.flash = Some("empty your message line first, then /start again".into());
+                }
+                Ok((n, prompt)) => {
+                    // The message line shows a few rows: the chat shows all of it (never sent).
+                    app.chat.items.push(super::chat::Item::Note(format!(
+                        "Suggestion {n}, as it will be sent:\n{prompt}"
+                    )));
+                    app.chat.set_input(prompt);
+                    app.chat.suggestion = Some(n);
+                    app.chat.items.push(super::chat::Item::Note(format!(
+                        "suggestion {n} is in your message line: read it, change it, and send it"
+                    )));
+                }
+                Err(e) => app.notice = Some(e),
             }
             vec![]
         }
@@ -1801,6 +2017,16 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             vec![]
         }
+        // The first day ended: its line, then the `/bypass on` box itself, as `/bypass on` gives.
+        Bg::BypassOffer(Some(c)) => {
+            app.chat.first_day = false;
+            app.offer_queued = true;
+            app.chat.items.push(super::chat::Item::Note(
+                crate::cli::pending::BYPASS_OFFER.into(),
+            ));
+            background(app, Bg::Confirm(Ok(c)))
+        }
+        Bg::BypassOffer(None) => vec![],
         Bg::SessionUndone(r) => {
             match r {
                 Ok(lines) => {
@@ -1818,7 +2044,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             app.chat.review.changed = true;
             vec![]
         }
-        Bg::Acted(notes) => {
+        Bg::Acted(_, notes) => {
             app.chat
                 .items
                 .extend(notes.into_iter().map(super::chat::Item::Note));
@@ -1857,6 +2083,21 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             super::onward::started(app, why, started);
             vec![]
         }
+        Bg::WakesDue(wakes) => {
+            super::onward::wakes_due(app, wakes);
+            vec![]
+        }
+        // Another conversation's count (the person went to another one meanwhile) is not this one's.
+        Bg::NewsDue { run, n } => {
+            if run == app.chat.session_id {
+                app.chat.wakes.news = n;
+            }
+            vec![]
+        }
+        Bg::WakeFired { notes, started } => {
+            super::onward::wake_fired(app, notes, started);
+            vec![]
+        }
         Bg::ChatSettled { result, refresh } => {
             app.chat.running = false;
             // A question lives inside its turn: Pi answered it by itself if the turn ended. A
@@ -1870,7 +2111,10 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             // Before `aborting` is cleared: an Esc arms nothing.
             match &result {
                 Ok(s) => super::onward::arm(app, s),
-                Err(_) => app.chat.onward.armed = None,
+                Err(_) => {
+                    app.chat.onward.armed = None;
+                    app.chat.onward.live = false;
+                }
             }
             app.chat.aborting = false;
             app.chat.stop_tools();
@@ -1904,6 +2148,9 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             if app.pi {
                 app.chat.approvals.check = true;
                 let mut cmds = vec![Cmd::LoadSessions];
+                if app.chat.first_day {
+                    cmds.push(Cmd::BypassOffer);
+                }
                 // Before the compaction: it would make the chat look busy.
                 cmds.extend(super::review::turn_ended(app));
                 if refreshed {

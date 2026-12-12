@@ -34,6 +34,8 @@ pub(super) fn pi(host: bool) -> App {
         window_known: true,
         context_cap: 200_000,
         review: crate::cli::home::ReviewCfg::default(),
+        day: (0, 0),
+        day_caps: (0, 0),
     });
     a.home.doctor = Some((36, 1, 0));
     a.sessions.set(rows());
@@ -312,12 +314,49 @@ fn question_with(a: &mut App, answers: &[&str], quiet: bool, typed: Option<&str>
     a.prompt = Some(super::ask::Prompt::Question(q));
 }
 
+/// The conversation with the panel open and something in each of its sections.
+pub(super) fn with_panel() -> App {
+    let mut a = conversation(true);
+    a.panel = true;
+    a.chat.todo = super::todo::from_lines(
+        &[
+            "[x] read the config",
+            "[>] move the pool size",
+            "[ ] run the tests",
+        ]
+        .map(String::from),
+    );
+    a.chat.subagents.live = Some((
+        "c1".into(),
+        vec![serde_json::json!({"name": "scout", "mode": "read", "state": "running"})],
+    ));
+    a.chat.jobs = 2;
+    a.chat.meter.context = Some(clio_brain::pi::rpc::ContextUsage {
+        tokens: Some(40_000),
+        window: 400_000,
+        percent: None,
+    });
+    a.chat.approvals.kept = vec![("a1b2".into(), "it touches Clio's own setup".into())];
+    a.chat.approvals.waiting = 1;
+    a.panel_data = Some(super::panel::PanelData {
+        today: Some((1_250_000, 37)),
+        services: vec![("backup".into(), "14:00".into())],
+        round_next: Some("15:00".into()),
+        wakes: vec![("reunion".into(), "13:45".into(), "the build".into())],
+        away: Some(("wake w3".into(), "13:30".into())),
+        suggestions: vec![(1, "Tidy the notes".into())],
+        ..super::panel::PanelData::default()
+    });
+    a
+}
+
 /// Every state, by name.
 pub(super) fn states() -> Vec<(&'static str, App)> {
     let mut out = vec![
         ("empty draft, on this server", pi(true)),
         ("empty draft, in a copy", pi(false)),
         ("conversation", conversation(true)),
+        ("chat with the panel open", with_panel()),
     ];
     let mut a = conversation(true);
     a.chat.start_turn(188_000);
@@ -361,7 +400,7 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
     out.push(("Clio asks, a long description", a));
     let mut a = conversation(false);
     a.chat.start_turn(188_000);
-    a.chat.todo = super::todo::parse(
+    a.chat.todo = super::todo::from_lines(
         &[
             "[x] read the orders service config",
             "[x] find where the connection pool is built",
@@ -948,6 +987,7 @@ fn mcp_states(out: &mut Vec<(&'static str, App)>) {
             clio_toolhost::mcp::Mode::Ask
         },
         flagged,
+        ..Default::default()
     };
     for (name, package, enabled, off, confirmed, tools) in [
         (
@@ -1298,7 +1338,7 @@ fn manage_states(out: &mut Vec<(&'static str, App)>) {
         "Clio asks to run a service that reaches out",
         manage_box(&run),
     ));
-    let note = |n: &str| Input::Bg(Bg::Acted(vec![n.into()]));
+    let note = |n: &str| Input::Bg(Bg::Acted("sid".into(), vec![n.into()]));
     let (a, _) = super::tests::feed(
         conversation(true),
         vec![note(

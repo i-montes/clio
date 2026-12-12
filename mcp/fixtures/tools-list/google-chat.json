@@ -1,0 +1,380 @@
+{
+ "captured": "2026-12-11",
+ "server": "google-chat",
+ "tools": [
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "conversationId": {
+      "type": "string"
+     },
+     "endTime": {
+      "type": "string"
+     },
+     "pageSize": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "pageToken": {
+      "type": "string"
+     },
+     "startTime": {
+      "type": "string"
+     },
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "conversationId"
+    ],
+    "type": "object"
+   },
+   "name": "list_messages"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "$defs": {
+     "SearchParameters": {
+      "properties": {
+       "conversationId": {
+        "type": "string"
+       },
+       "conversationTypes": {
+        "items": {
+         "enum": [
+          "CONVERSATION_TYPE_UNSPECIFIED",
+          "NAMED_SPACE",
+          "GROUP_CHAT",
+          "DIRECT_MESSAGE"
+         ],
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "endTime": {
+        "type": "string"
+       },
+       "hasAttachment": {
+        "type": "boolean"
+       },
+       "hasLink": {
+        "type": "boolean"
+       },
+       "isUnread": {
+        "type": "boolean"
+       },
+       "keywords": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "mentionsMe": {
+        "type": "boolean"
+       },
+       "sender": {
+        "type": "string"
+       },
+       "spaceDisplayNames": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "startTime": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    },
+    "properties": {
+     "pageSize": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "pageToken": {
+      "type": "string"
+     },
+     "searchParameters": {
+      "$ref": "#/$defs/SearchParameters"
+     }
+    },
+    "required": [
+     "searchParameters"
+    ],
+    "type": "object"
+   },
+   "name": "search_messages"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "discoverableSpaces": {
+      "type": "boolean"
+     },
+     "pageSize": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "pageToken": {
+      "type": "string"
+     },
+     "participants": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "pendingInvites": {
+      "type": "boolean"
+     },
+     "spaceNameQuery": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "search_conversations"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "Citation": {
+      "properties": {
+       "citedSources": {
+        "items": {
+         "$ref": "#/$defs/CitedSource"
+        },
+        "type": "array"
+       },
+       "id": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "citedSources"
+      ],
+      "type": "object"
+     },
+     "CitedSource": {
+      "properties": {
+       "footer": {
+        "type": "string"
+       },
+       "imageUrl": {
+        "type": "string"
+       },
+       "snippet": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "url": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "title",
+       "url"
+      ],
+      "type": "object"
+     }
+    },
+    "properties": {
+     "cards": {
+      "items": {
+       "additionalProperties": {},
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "conversationId": {
+      "type": "string"
+     },
+     "footerCitedSources": {
+      "items": {
+       "$ref": "#/$defs/CitedSource"
+      },
+      "type": "array"
+     },
+     "inlineCitations": {
+      "items": {
+       "$ref": "#/$defs/Citation"
+      },
+      "type": "array"
+     },
+     "messageText": {
+      "type": "string"
+     },
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "conversationId",
+     "messageText"
+    ],
+    "type": "object"
+   },
+   "name": "send_message"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "conversationId": {
+      "type": "string"
+     },
+     "includeGroups": {
+      "type": "boolean"
+     },
+     "membershipFilter": {
+      "enum": [
+       "MEMBERSHIP_FILTER_UNSPECIFIED",
+       "JOINED_ONLY",
+       "JOINED_AND_INVITED"
+      ],
+      "type": "string"
+     },
+     "pageSize": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "pageToken": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "conversationId"
+    ],
+    "type": "object"
+   },
+   "name": "list_memberships"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "conversationIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "threadIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "name": "mark_as_read"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "conversationId": {
+      "type": "string"
+     },
+     "lastReadTime": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "lastReadTime"
+    ],
+    "type": "object"
+   },
+   "name": "mark_as_unread"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "conversationId": {
+      "type": "string"
+     },
+     "followState": {
+      "enum": [
+       "FOLLOW_STATE_UNSPECIFIED",
+       "FOLLOWED",
+       "NOT_FOLLOWED"
+      ],
+      "type": "string"
+     },
+     "muteSetting": {
+      "enum": [
+       "MUTE_SETTING_UNSPECIFIED",
+       "UNMUTED",
+       "MUTED"
+      ],
+      "type": "string"
+     },
+     "notificationSetting": {
+      "enum": [
+       "NOTIFICATION_SETTING_UNSPECIFIED",
+       "ALL",
+       "MAIN_CONVERSATIONS",
+       "FOR_YOU",
+       "OFF"
+      ],
+      "type": "string"
+     },
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "update_notification_settings"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "conversationId": {
+      "type": "string"
+     },
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "get_notification_settings"
+  }
+ ]
+}

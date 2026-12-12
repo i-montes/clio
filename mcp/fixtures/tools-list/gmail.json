@@ -1,0 +1,1137 @@
+{
+ "captured": "2026-12-11",
+ "server": "gmail",
+ "tools": [
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "Attachment": {
+      "properties": {
+       "content": {
+        "format": "byte",
+        "type": "string"
+       },
+       "filename": {
+        "type": "string"
+       },
+       "id": {
+        "readOnly": true,
+        "type": "string"
+       },
+       "inline": {
+        "type": "boolean"
+       },
+       "mimeType": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "content"
+      ],
+      "type": "object"
+     }
+    },
+    "properties": {
+     "attachments": {
+      "items": {
+       "$ref": "#/$defs/Attachment"
+      },
+      "type": "array"
+     },
+     "bcc": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "body": {
+      "type": "string"
+     },
+     "cc": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "htmlBody": {
+      "type": "string"
+     },
+     "includeSignature": {
+      "type": "boolean"
+     },
+     "replyToMessageId": {
+      "type": "string"
+     },
+     "subject": {
+      "type": "string"
+     },
+     "to": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "name": "create_draft"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "Attachment": {
+      "properties": {
+       "content": {
+        "format": "byte",
+        "type": "string"
+       },
+       "filename": {
+        "type": "string"
+       },
+       "id": {
+        "readOnly": true,
+        "type": "string"
+       },
+       "inline": {
+        "type": "boolean"
+       },
+       "mimeType": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "content"
+      ],
+      "type": "object"
+     }
+    },
+    "properties": {
+     "attachments": {
+      "items": {
+       "$ref": "#/$defs/Attachment"
+      },
+      "type": "array"
+     },
+     "bcc": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "body": {
+      "type": "string"
+     },
+     "cc": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "draftId": {
+      "type": "string"
+     },
+     "htmlBody": {
+      "type": "string"
+     },
+     "subject": {
+      "type": "string"
+     },
+     "to": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "draftId"
+    ],
+    "type": "object"
+   },
+   "name": "update_draft"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "Attachment": {
+      "properties": {
+       "content": {
+        "format": "byte",
+        "type": "string"
+       },
+       "filename": {
+        "type": "string"
+       },
+       "id": {
+        "readOnly": true,
+        "type": "string"
+       },
+       "inline": {
+        "type": "boolean"
+       },
+       "mimeType": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "content"
+      ],
+      "type": "object"
+     }
+    },
+    "properties": {
+     "attachments": {
+      "items": {
+       "$ref": "#/$defs/Attachment"
+      },
+      "type": "array"
+     },
+     "bcc": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "body": {
+      "type": "string"
+     },
+     "cc": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "draftId": {
+      "type": "string"
+     },
+     "htmlBody": {
+      "type": "string"
+     },
+     "includeSignature": {
+      "type": "boolean"
+     },
+     "replyThreadId": {
+      "type": "string"
+     },
+     "replyToMessageId": {
+      "type": "string"
+     },
+     "subject": {
+      "type": "string"
+     },
+     "to": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "name": "send_message"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "Attachment": {
+      "properties": {
+       "content": {
+        "format": "byte",
+        "type": "string"
+       },
+       "filename": {
+        "type": "string"
+       },
+       "id": {
+        "readOnly": true,
+        "type": "string"
+       },
+       "inline": {
+        "type": "boolean"
+       },
+       "mimeType": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "content"
+      ],
+      "type": "object"
+     }
+    },
+    "properties": {
+     "attachments": {
+      "items": {
+       "$ref": "#/$defs/Attachment"
+      },
+      "type": "array"
+     },
+     "bcc": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "body": {
+      "type": "string"
+     },
+     "cc": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "htmlBody": {
+      "type": "string"
+     },
+     "includeSignature": {
+      "type": "boolean"
+     },
+     "messageId": {
+      "type": "string"
+     },
+     "replyAll": {
+      "type": "boolean"
+     },
+     "to": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "messageId"
+    ],
+    "type": "object"
+   },
+   "name": "reply"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "Attachment": {
+      "properties": {
+       "content": {
+        "format": "byte",
+        "type": "string"
+       },
+       "filename": {
+        "type": "string"
+       },
+       "id": {
+        "readOnly": true,
+        "type": "string"
+       },
+       "inline": {
+        "type": "boolean"
+       },
+       "mimeType": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "content"
+      ],
+      "type": "object"
+     }
+    },
+    "properties": {
+     "attachments": {
+      "items": {
+       "$ref": "#/$defs/Attachment"
+      },
+      "type": "array"
+     },
+     "bcc": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "cc": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "forwardText": {
+      "type": "string"
+     },
+     "htmlBody": {
+      "type": "string"
+     },
+     "includeSignature": {
+      "type": "boolean"
+     },
+     "messageId": {
+      "type": "string"
+     },
+     "to": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "messageId"
+    ],
+    "type": "object"
+   },
+   "name": "forward"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "pageSize": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "pageToken": {
+      "type": "string"
+     },
+     "query": {
+      "type": "string"
+     },
+     "view": {
+      "enum": [
+       "DRAFT_VIEW_UNSPECIFIED",
+       "DRAFT_VIEW_METADATA_ONLY",
+       "DRAFT_VIEW_FULL"
+      ],
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_drafts"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "draftId": {
+      "type": "string"
+     },
+     "messageFormat": {
+      "enum": [
+       "MESSAGE_FORMAT_UNSPECIFIED",
+       "MINIMAL",
+       "FULL_CONTENT",
+       "METADATA_ONLY",
+       "PLAIN_TEXT",
+       "RAW"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "draftId"
+    ],
+    "type": "object"
+   },
+   "name": "get_draft"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "messageFormat": {
+      "enum": [
+       "MESSAGE_FORMAT_UNSPECIFIED",
+       "MINIMAL",
+       "FULL_CONTENT",
+       "METADATA_ONLY",
+       "PLAIN_TEXT"
+      ],
+      "type": "string"
+     },
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "threadId"
+    ],
+    "type": "object"
+   },
+   "name": "get_thread"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "messageFormat": {
+      "enum": [
+       "MESSAGE_FORMAT_UNSPECIFIED",
+       "MINIMAL",
+       "FULL_CONTENT",
+       "METADATA_ONLY",
+       "PLAIN_TEXT",
+       "RAW"
+      ],
+      "type": "string"
+     },
+     "messageId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "messageId"
+    ],
+    "type": "object"
+   },
+   "name": "get_message"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "includeTrash": {
+      "type": "boolean"
+     },
+     "pageSize": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "pageToken": {
+      "type": "string"
+     },
+     "query": {
+      "type": "string"
+     },
+     "view": {
+      "enum": [
+       "THREAD_VIEW_UNSPECIFIED",
+       "THREAD_VIEW_METADATA_ONLY",
+       "THREAD_VIEW_MINIMAL",
+       "THREAD_VIEW_IDS_ONLY",
+       "THREAD_VIEW_SUMMARY"
+      ],
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "search_threads"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "labelIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "threadId",
+     "labelIds"
+    ],
+    "type": "object"
+   },
+   "name": "label_thread"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "labelIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "threadId",
+     "labelIds"
+    ],
+    "type": "object"
+   },
+   "name": "unlabel_thread"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "labelOption": {
+      "enum": [
+       "LABEL_OPTION_UNSPECIFIED",
+       "TRASH",
+       "SPAM"
+      ],
+      "type": "string"
+     },
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "threadId",
+     "labelOption"
+    ],
+    "type": "object"
+   },
+   "name": "apply_sensitive_thread_label"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "threadId"
+    ],
+    "type": "object"
+   },
+   "name": "trash_thread"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "threadId"
+    ],
+    "type": "object"
+   },
+   "name": "untrash_thread"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "threadId"
+    ],
+    "type": "object"
+   },
+   "name": "mark_thread_spam"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "threadId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "threadId"
+    ],
+    "type": "object"
+   },
+   "name": "unmark_thread_spam"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {},
+    "type": "object"
+   },
+   "name": "list_labels"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "labelIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "messageId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "messageId",
+     "labelIds"
+    ],
+    "type": "object"
+   },
+   "name": "label_message"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "addLabelIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "messageId": {
+      "type": "string"
+     },
+     "removeLabelIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "messageId"
+    ],
+    "type": "object"
+   },
+   "name": "update_message_labels"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "labelIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "messageId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "messageId",
+     "labelIds"
+    ],
+    "type": "object"
+   },
+   "name": "unlabel_message"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "labelOption": {
+      "enum": [
+       "LABEL_OPTION_UNSPECIFIED",
+       "TRASH",
+       "SPAM"
+      ],
+      "type": "string"
+     },
+     "messageId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "messageId",
+     "labelOption"
+    ],
+    "type": "object"
+   },
+   "name": "apply_sensitive_message_label"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "messageId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "messageId"
+    ],
+    "type": "object"
+   },
+   "name": "trash_message"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "messageId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "messageId"
+    ],
+    "type": "object"
+   },
+   "name": "untrash_message"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "messageId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "messageId"
+    ],
+    "type": "object"
+   },
+   "name": "mark_message_spam"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "messageId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "messageId"
+    ],
+    "type": "object"
+   },
+   "name": "unmark_message_spam"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "LabelColor": {
+      "properties": {
+       "backgroundColor": {
+        "deprecated": true,
+        "type": "string"
+       },
+       "textColor": {
+        "deprecated": true,
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    },
+    "properties": {
+     "autoCreateParentLabels": {
+      "type": "boolean"
+     },
+     "color": {
+      "$ref": "#/$defs/LabelColor",
+      "deprecated": true
+     },
+     "colorPreset": {
+      "enum": [
+       "LABEL_COLOR_PRESET_UNSPECIFIED",
+       "LABEL_COLOR_PRESET_BLACK",
+       "LABEL_COLOR_PRESET_DARK_GRAY",
+       "LABEL_COLOR_PRESET_GRAY",
+       "LABEL_COLOR_PRESET_LIGHT_GRAY",
+       "LABEL_COLOR_PRESET_WHITE",
+       "LABEL_COLOR_PRESET_RED",
+       "LABEL_COLOR_PRESET_ORANGE",
+       "LABEL_COLOR_PRESET_YELLOW",
+       "LABEL_COLOR_PRESET_GREEN",
+       "LABEL_COLOR_PRESET_MINT",
+       "LABEL_COLOR_PRESET_TEAL",
+       "LABEL_COLOR_PRESET_BLUE",
+       "LABEL_COLOR_PRESET_PURPLE",
+       "LABEL_COLOR_PRESET_PINK",
+       "LABEL_COLOR_PRESET_DARK_RED",
+       "LABEL_COLOR_PRESET_DARK_ORANGE",
+       "LABEL_COLOR_PRESET_DARK_GREEN",
+       "LABEL_COLOR_PRESET_DARK_BLUE",
+       "LABEL_COLOR_PRESET_DARK_PURPLE",
+       "LABEL_COLOR_PRESET_DARK_PINK",
+       "LABEL_COLOR_PRESET_BROWN"
+      ],
+      "type": "string"
+     },
+     "displayName": {
+      "type": "string"
+     },
+     "labelListVisibility": {
+      "enum": [
+       "LABEL_LIST_VISIBILITY_UNSPECIFIED",
+       "LABEL_SHOW",
+       "LABEL_SHOW_IF_UNREAD",
+       "LABEL_HIDE"
+      ],
+      "type": "string"
+     },
+     "messageListVisibility": {
+      "enum": [
+       "MESSAGE_LIST_VISIBILITY_UNSPECIFIED",
+       "SHOW",
+       "HIDE"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "displayName"
+    ],
+    "type": "object"
+   },
+   "name": "create_label"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "FilterAction": {
+      "properties": {
+       "addLabelIds": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "removeLabelIds": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       }
+      },
+      "type": "object"
+     },
+     "FilterCriteria": {
+      "properties": {
+       "containWords": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "doesNotContainWords": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "from": {
+        "type": "string"
+       },
+       "hasAttachment": {
+        "type": "boolean"
+       },
+       "query": {
+        "type": "string"
+       },
+       "size": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "sizeComparison": {
+        "enum": [
+         "SIZE_COMPARISON_UNSPECIFIED",
+         "SMALLER",
+         "LARGER"
+        ],
+        "type": "string"
+       },
+       "subject": {
+        "type": "string"
+       },
+       "to": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    },
+    "properties": {
+     "action": {
+      "$ref": "#/$defs/FilterAction"
+     },
+     "criteria": {
+      "$ref": "#/$defs/FilterCriteria"
+     }
+    },
+    "required": [
+     "criteria",
+     "action"
+    ],
+    "type": "object"
+   },
+   "name": "create_filter"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "LabelColor": {
+      "properties": {
+       "backgroundColor": {
+        "deprecated": true,
+        "type": "string"
+       },
+       "textColor": {
+        "deprecated": true,
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    },
+    "properties": {
+     "color": {
+      "$ref": "#/$defs/LabelColor",
+      "deprecated": true
+     },
+     "colorPreset": {
+      "enum": [
+       "LABEL_COLOR_PRESET_UNSPECIFIED",
+       "LABEL_COLOR_PRESET_BLACK",
+       "LABEL_COLOR_PRESET_DARK_GRAY",
+       "LABEL_COLOR_PRESET_GRAY",
+       "LABEL_COLOR_PRESET_LIGHT_GRAY",
+       "LABEL_COLOR_PRESET_WHITE",
+       "LABEL_COLOR_PRESET_RED",
+       "LABEL_COLOR_PRESET_ORANGE",
+       "LABEL_COLOR_PRESET_YELLOW",
+       "LABEL_COLOR_PRESET_GREEN",
+       "LABEL_COLOR_PRESET_MINT",
+       "LABEL_COLOR_PRESET_TEAL",
+       "LABEL_COLOR_PRESET_BLUE",
+       "LABEL_COLOR_PRESET_PURPLE",
+       "LABEL_COLOR_PRESET_PINK",
+       "LABEL_COLOR_PRESET_DARK_RED",
+       "LABEL_COLOR_PRESET_DARK_ORANGE",
+       "LABEL_COLOR_PRESET_DARK_GREEN",
+       "LABEL_COLOR_PRESET_DARK_BLUE",
+       "LABEL_COLOR_PRESET_DARK_PURPLE",
+       "LABEL_COLOR_PRESET_DARK_PINK",
+       "LABEL_COLOR_PRESET_BROWN"
+      ],
+      "type": "string"
+     },
+     "displayName": {
+      "type": "string"
+     },
+     "labelId": {
+      "type": "string"
+     },
+     "labelListVisibility": {
+      "enum": [
+       "LABEL_LIST_VISIBILITY_UNSPECIFIED",
+       "LABEL_SHOW",
+       "LABEL_SHOW_IF_UNREAD",
+       "LABEL_HIDE"
+      ],
+      "type": "string"
+     },
+     "messageListVisibility": {
+      "enum": [
+       "MESSAGE_LIST_VISIBILITY_UNSPECIFIED",
+       "SHOW",
+       "HIDE"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "labelId"
+    ],
+    "type": "object"
+   },
+   "name": "update_label"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "properties": {
+     "pageSize": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "pageToken": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_filters"
+  }
+ ]
+}

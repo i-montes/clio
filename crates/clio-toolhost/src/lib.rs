@@ -36,6 +36,7 @@ pub mod locks;
 pub mod manage;
 pub mod mcp;
 mod memory;
+pub mod notify;
 mod ops;
 pub mod pending;
 mod sanitize;
@@ -46,6 +47,9 @@ pub mod skill_add;
 pub mod skills;
 pub mod ssh;
 pub mod subagent;
+pub mod suggest;
+mod wake_tools;
+pub mod wakes;
 pub mod walls;
 
 use std::collections::HashMap;
@@ -79,8 +83,10 @@ pub use memory::{
     NOT_WORTH_REMEMBERING, Near, Origin, ProposalDraft, ProposalKind, Proposed, Saved, TextVerdict,
     memory_args,
 };
+pub use notify::{FIXED_NOTIFY, NotifyCfg};
 pub use sanitize::{is_deceptive, sanitize};
 pub use server::Server;
+pub use wake_tools::WakesCfg;
 
 /// The operations the host knows (`filter` is handled apart: it has no effect). Anything else is
 /// denied by the gateway (S-02). `exec` is declared only when the jail is proven.
@@ -176,12 +182,21 @@ pub const REVIEW_NO_NETWORK: &str = "a review has no network and no sudo: what n
 /// operations of the guard and of Clio (S-67). Everything else is refused, whoever sent it.
 /// What a round (`--unattended`) is told when it tries to change something (S-71).
 pub const ROUND_ONLY_READS: &str = "a round only reads: propose it in your notice";
+/// What a round is told when it calls a connector's tool that does not only read (S-71): it is
+/// refused, never set aside.
+pub const ROUND_MCP_READS: &str = "a round only reads: it cannot use this tool";
+/// What a round is told when its call's arguments are over `ROUND_MCP_MAX_ARGS` bytes.
+pub const ROUND_MCP_ARGS: &str = "a round's call takes short arguments";
+/// The largest arguments of a round's call to a connector, in bytes (as JSON).
+pub const ROUND_MCP_MAX_ARGS: usize = 2048;
+/// What a round given no connected apps is told by the MCP tools.
+pub const ROUND_NO_MCP: &str = "this round reads no connected app: leave them out of your report";
 /// Why what a round would send out waits for the person.
 pub(crate) const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
 /// Why a round's change to a unit waits for the person.
 const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
-const ROUND_REFUSED: [&str; 14] = [
+const ROUND_REFUSED: [&str; 19] = [
     "fs_write",
     "fs_mkdir",
     "skill_write",
@@ -198,6 +213,14 @@ const ROUND_REFUSED: [&str; 14] = [
     "memory_pin",
     "memory_revert",
     "request_secret",
+    // Wakes are the person's conversation's: a round has none to set, list or cancel.
+    "wake_set",
+    "wake_list",
+    "wake_cancel",
+    // A round tells the person in its notice: nothing a person is shown at once.
+    "notify",
+    // Suggestions are the person's conversation's (S-85): a round leaves what it found in its notice.
+    "suggest",
 ];
 
 /// Whether a round's call (`tool`, `args`) changes something: a refused tool, a manage act but
@@ -249,6 +272,9 @@ pub struct Config {
     /// (`ROUND_ONLY_READS`), what reaches out waits for the person, no permission window covers
     /// it, and a judge that does not answer withholds the text and ends it.
     pub unattended: bool,
+    /// A round's (`--mcp-calls`): how many calls to connectors it may run (`round.max_mcp_calls`);
+    /// 0 none.
+    pub mcp_calls: u32,
     /// Clio's skills folder (`<data>/skills`, S-68): `skill_write` and `skill_report` work, and
     /// a registered, enabled skill is read as Clio's own text. Only a chat gets it.
     pub skills: Option<PathBuf>,
@@ -273,6 +299,22 @@ pub struct Config {
     /// An agent service's (`--scope`, S-78), on a writing child: what it may read, write, run and
     /// call (`scope`).
     pub scope: Option<scope::Scope>,
+    /// A turn nobody is at the chat for (`--away`, S-81): what `away_keeps` names is set aside
+    /// for the person, bypass or not (`ToolHost::kept_here`).
+    pub away: bool,
+    /// What a turn nobody is at, or one Clio started by herself (`own_turn`), keeps for the
+    /// person (`--away-keeps`; send and spend by default).
+    pub away_keeps: Vec<ask::Class>,
+    /// The person's conversation (`--wakes`, S-82): where its wakes are kept, and the file whose
+    /// presence says the person turned going on by herself off (`--away-off`). `None`: a wake is
+    /// set only from the person's conversation, and this is not one.
+    pub wakes: Option<WakesCfg>,
+    /// The person's conversation (`--notify`, S-83): the desktop notifier the brain found and what
+    /// it needs to reach the desktop. `None`: nothing here notifies the person.
+    pub notify: Option<NotifyCfg>,
+    /// The person's conversation (`--suggestions`, S-85): `<data>/suggestions.json`, where `suggest`
+    /// keeps the ideas it leaves them. `None`: nothing here suggests.
+    pub suggestions: Option<PathBuf>,
 }
 
 impl Config {
@@ -291,6 +333,7 @@ impl Config {
             secrets: None,
             review: false,
             unattended: false,
+            mcp_calls: 0,
             skills: None,
             shows: Vec::new(),
             mcp: None,
@@ -300,6 +343,11 @@ impl Config {
             archive_get: skill_add::curl,
             system_path: walls::SYSTEM_PATH.iter().map(PathBuf::from).collect(),
             scope: None,
+            away: false,
+            away_keeps: vec![ask::Class::Send, ask::Class::Spend],
+            wakes: None,
+            notify: None,
+            suggestions: None,
         }
     }
 }
@@ -311,6 +359,13 @@ struct Taint {
     closing: bool,
     /// The person was told once that the judge did not answer.
     judge_silent: bool,
+    /// The brain said this turn is one Clio started by herself (`own_turn`, S-81).
+    own_turn: bool,
+    /// The wakes in a row since the person last wrote: the chain of the wake that started this
+    /// own turn. Only the end of an own turn (`own_turn` off) puts it back to 0.
+    chain: u8,
+    /// The wakes set in this own turn (`wake_set`); also back to 0 when it ends.
+    set: u8,
 }
 
 /// An approval for exactly the action the gateway just allowed.
@@ -369,6 +424,13 @@ pub struct ToolHost {
     scope: Option<scope::Scope>,
     /// The web calls an agent service's run made, against its scope's cap.
     web_calls: AtomicU32,
+    /// A round's cap on calls to connectors (`--mcp-calls`), and the calls that ran.
+    mcp_calls: (u32, AtomicU32),
+    away: bool,
+    away_keeps: Vec<ask::Class>,
+    wakes: Option<WakesCfg>,
+    notify: Option<NotifyCfg>,
+    suggestions: Option<PathBuf>,
 }
 
 /// The folders host-mode commands see read-only: the enabled skills (`skills::live`), beside the
@@ -586,7 +648,74 @@ impl ToolHost {
             calls: cfg.subagents.then(subagent::Calls::default),
             scope: cfg.scope,
             web_calls: AtomicU32::new(0),
+            mcp_calls: (cfg.mcp_calls, AtomicU32::new(0)),
+            away: cfg.away,
+            away_keeps: cfg.away_keeps,
+            wakes: cfg.wakes,
+            notify: cfg.notify,
+            suggestions: cfg.suggestions,
         })
+    }
+
+    /// What `class` would wait for in `session` is the person's alone, bypass or not (S-81): a
+    /// turn nobody is at the chat for (`--away`) or one Clio started by herself (`own_turn`), and a
+    /// class `away.keeps` names. The one place that decides.
+    pub fn kept_here(&self, session: &str, class: ask::Class) -> bool {
+        (self.away || self.own_turn(session)) && self.away_keeps.contains(&class)
+    }
+
+    fn own_turn(&self, session: &str) -> bool {
+        lock(&self.sessions)
+            .get(session)
+            .is_some_and(|t| t.own_turn)
+    }
+
+    /// The brain says a turn of `session` is Clio's own, or that it ended (`own_turn {token, on,
+    /// chain?}`): only with its token, which the model never has, so the model cannot take the rule
+    /// off. `chain` is how many wakes in a row led to this turn (a wake's own turn says it); an
+    /// own turn without one (a restart's resume, a reviewer's findings) keeps what was there.
+    /// Only the end of an own turn puts the chain and the wakes it set back to 0 (S-82).
+    fn own_turn_op(&self, req: &Request, args: &Map<String, Value>) -> Response {
+        let tainted = self.is_tainted(&req.session);
+        let known = self.said_token.as_deref();
+        let on = args.get("on").and_then(Value::as_bool);
+        let Some(on) =
+            on.filter(|_| known.is_some() && known == args.get("token").and_then(Value::as_str))
+        else {
+            return self.refuse(
+                &req.id,
+                "own-turn",
+                "only Clio says whose turn this is".into(),
+                tainted,
+            );
+        };
+        let chain = args
+            .get("chain")
+            .and_then(Value::as_u64)
+            .map(|c| u8::try_from(c).unwrap_or(u8::MAX));
+        {
+            let mut s = lock(&self.sessions);
+            let t = s.entry(req.session.clone()).or_default();
+            t.own_turn = on;
+            if !on {
+                (t.chain, t.set) = (0, 0);
+            } else if let Some(c) = chain {
+                t.chain = c;
+            }
+        }
+        Response {
+            id: req.id.clone(),
+            ok: true,
+            content: String::new(),
+            data: json!({ "own_turn": on }),
+            decision: DecisionOut {
+                outcome: "allow".into(),
+                rule: "own-turn".into(),
+                reason: "the brain's word".into(),
+            },
+            tainted,
+            external: false,
+        }
     }
 
     /// For tests: how long the memory has to answer (10 s by default).
@@ -978,7 +1107,16 @@ impl ToolHost {
             "filter" => return self.filter(&req, &map, tainted),
             // The person's yes is not kept waiting behind a command that runs.
             "clear_marks" => return self.clear_marks(&req, &map),
+            "own_turn" => return self.own_turn_op(&req, &map),
             "judge" => return self.judge_op(&req, &map),
+            // `wake_set` waits for the judge when the conversation read outside text: no lock held.
+            "wake_set" | "wake_list" | "wake_cancel" if !closing() => {
+                return self.wake_op(&req, &map);
+            }
+            // The judge may be asked for the text of a notification: no lock held.
+            "notify" if !closing() => return self.notify_op(&req, &map),
+            // The judge may be asked for a suggestion's texts: no lock held.
+            "suggest" if !closing() => return self.suggest_op(&req, &map),
             "jobs" => return self.job_op(&req, &map),
             "job_output" | "job_stop" if !closing() => return self.job_op(&req, &map),
             // An MCP server holds only its own place in the pool: a slow one keeps no other tool
@@ -1345,6 +1483,16 @@ impl ToolHost {
                 }
                 _ => None,
             };
+            // Nobody at the chat, or a turn of Clio's own (S-81): what reaches another machine by
+            // itself, or uses `sudo`, waits as a `send` (`AWAY_KEPT`); asking for the network alone
+            // (a build's downloads) does not. Before its class: a `delete` that also reaches out
+            // is a send too, not one bypass answers.
+            if req.tool == "exec" && self.kept_here(&req.session, ask::Class::Send) && {
+                let command = map.get("command").and_then(Value::as_str).unwrap_or("");
+                rules.reaches_out(command) || rules.uses_sudo(command)
+            } {
+                return self.aside(h, &req, ask::Class::Send, None, cancel);
+            }
             if let Some(class) = class {
                 // Marked now, as it is classified: a `control` on the machine alone, which bypass
                 // may answer; one that touches Clio's own guards carries no mark and always asks.

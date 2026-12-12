@@ -1035,6 +1035,59 @@ fn due_now(root: &Path, name: &str, now: i64) -> Res<bool> {
     ))
 }
 
+/// The services that are on, each with when it runs next (now, when it is due now; not before
+/// its retry, when it waits for the vault or a secret), soonest first: what the panel shows.
+pub(crate) fn next_runs(d: &Dirs, now: i64) -> Vec<(String, i64)> {
+    let root = root(d);
+    let mut out: Vec<(String, i64)> = skills::records(&root)
+        .into_iter()
+        .filter_map(|r| {
+            let rec = sv::record(&root, &r.name)?;
+            if rec["enabled"] != serde_json::Value::Bool(true) {
+                return None;
+            }
+            let m = sv::current_manifest(&root, &rec)?;
+            let runs = sv::runs(&root, &r.name);
+            let next = sv::next_ms(
+                &m.schedule,
+                sv::last_start(&runs),
+                sv::since_of(&rec),
+                now,
+                sv::local_offset(now),
+            );
+            let next = next.unwrap_or(now);
+            // Waiting for the vault or a secret: tried again only after `WAIT_RETRY_MS`.
+            let next = runs
+                .last()
+                .filter(|l| l.outcome == "waiting")
+                .map_or(next, |l| next.max(l.start_ms.saturating_add(WAIT_RETRY_MS)));
+            Some((r.name, next))
+        })
+        .collect();
+    out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
+/// `run-due`'s launcher of scopes: the machine's `systemd-run`. `CLIO_SYSTEMD_RUN` names the tests'
+/// double, and only a debug build (what the tests run) reads it, as `CLIO_NOTIFY_SEND`: a release
+/// build never lets the environment pick the program.
+pub(crate) fn systemd_run() -> Option<PathBuf> {
+    systemd_run_of(cfg!(debug_assertions), || {
+        std::env::var_os("CLIO_SYSTEMD_RUN")
+    })
+}
+
+fn systemd_run_of(
+    debug: bool,
+    var: impl FnOnce() -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    debug
+        .then(var)
+        .flatten()
+        .map(PathBuf::from)
+        .or_else(clio_node::host::systemd_run)
+}
+
 /// Starts `<exe> <args>` (`services run-timer <name>`, `round run-timer`) in a transient user
 /// scope of its own and does not wait for it: `Ok` once it is in its scope (out of the timer's
 /// unit, which may then end without stopping it) or already ended well. `Err`: no scope (it ran
@@ -1770,7 +1823,17 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         Some("enable") => print(enable(d, &exe()?, systemctl().as_deref())?),
         Some("disable") => print(disable(d, systemctl().as_deref())?),
         Some("run-due") => {
-            // A round first: it needs no service jail, and it is started, never waited for.
+            // The sealed vault first (S-80): the round and the services may need its keys.
+            if let Some(line) = super::vault::open_unattended(d, systemd_run().as_deref(), &exe()?)
+            {
+                println!("{line}");
+            }
+            // A turn a restart cut goes on under bypass (S-81) and a due wake runs (S-82), one
+            // run in all, before the round.
+            for line in super::away::due(d, systemd_run().as_deref(), &exe()?, now_ms()) {
+                println!("{line}");
+            }
+            // A round next: it needs no service jail, and it is started, never waited for.
             print(super::round::run_due(d, now_ms()))?;
             let jail = service_jail()?;
             let runner = Runner::new(d, &jail)?;
@@ -1867,6 +1930,24 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    // S-82: `run-due`'s scopes start through the machine's `systemd-run`; a test's double only in a
+    // debug build that is told so, and a release build never reads the variable.
+    #[test]
+    fn the_scopes_launcher_of_run_due_is_the_machines_in_a_release_build() {
+        assert_eq!(
+            systemd_run_of(true, || Some("/tmp/double".into())),
+            Some(PathBuf::from("/tmp/double"))
+        );
+        assert_eq!(
+            systemd_run_of(true, || None),
+            clio_node::host::systemd_run()
+        );
+        assert_eq!(
+            systemd_run_of(false, || panic!("a release build read CLIO_SYSTEMD_RUN")),
+            clio_node::host::systemd_run()
+        );
+    }
 
     /// Not under `/tmp`: a run's `/tmp` is its own, and what it must see (the fake forwarder) has
     /// to be outside it. Short enough for the proxy's socket path.
@@ -2819,6 +2900,83 @@ pub(crate) mod tests {
     }
 
     // S-69: `run-due` runs what is due and only that; a gap of any length gives one run.
+    #[test]
+    fn next_runs_lists_the_services_that_are_on_soonest_first() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let now = 1_800_000_000_000;
+        assert!(next_runs(&d, now).is_empty(), "no services");
+        approve(&d, &manifest("hourly", "true"), &[]);
+        let mut every2 = manifest("two-hourly", "true");
+        every2.schedule.every = "2h".into();
+        approve(&d, &every2, &[]);
+        approve(&d, &manifest("off", "true"), &[]);
+        skills::set_enabled_in(
+            &root(&d),
+            Kind::Service,
+            "off",
+            false,
+            skills::OFF_BY_PERSON,
+        )
+        .unwrap();
+        // Never run: due now. Ran 20 minutes ago: in 40 more (hourly), in 100 (two-hourly).
+        assert_eq!(
+            next_runs(&d, now),
+            [("hourly".to_owned(), now), ("two-hourly".to_owned(), now)]
+        );
+        for n in ["hourly", "two-hourly"] {
+            let run = sv::Run {
+                start_ms: now - 20 * 60_000,
+                outcome: "ok".into(),
+                ..Default::default()
+            };
+            fs::create_dir_all(root(&d).join("runs")).unwrap();
+            fs::write(
+                root(&d).join("runs").join(format!("{n}.json")),
+                serde_json::to_string(&[run]).unwrap(),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            next_runs(&d, now),
+            [
+                ("hourly".to_owned(), now + 40 * 60_000),
+                ("two-hourly".to_owned(), now + 100 * 60_000)
+            ]
+        );
+    }
+
+    // A service waiting for the vault or a secret is tried again only `WAIT_RETRY_MS` after that
+    // try (`due_now`): its next run says so, not "now".
+    #[test]
+    fn next_runs_of_a_waiting_service_is_its_retry() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let now = 1_800_000_000_000;
+        approve(&d, &manifest("keyed", "true"), &[]);
+        let waited = |ago: i64| {
+            let run = sv::Run {
+                start_ms: now - ago,
+                outcome: "waiting".into(),
+                ..Default::default()
+            };
+            fs::create_dir_all(root(&d).join("runs")).unwrap();
+            fs::write(
+                root(&d).join("runs").join("keyed.json"),
+                serde_json::to_string(&[run]).unwrap(),
+            )
+            .unwrap();
+        };
+        waited(5 * 60_000);
+        assert_eq!(
+            next_runs(&d, now),
+            [("keyed".to_owned(), now - 5 * 60_000 + WAIT_RETRY_MS)]
+        );
+        // Past the retry: due now, as `due_now` says.
+        waited(WAIT_RETRY_MS + 60_000);
+        assert_eq!(next_runs(&d, now), [("keyed".to_owned(), now)]);
+    }
+
     #[test]
     fn run_due_runs_what_is_due_once() {
         let Some(jail) = bwrap() else { return };

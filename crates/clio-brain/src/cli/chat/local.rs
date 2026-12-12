@@ -38,13 +38,13 @@ use clio_brain::pi::install;
 use clio_brain::pi::launch::{Launch, PiProcess, Provider, SessionTarget, start, valid_id};
 use clio_brain::pi::level::{self, Assessor, run_assessed_with};
 use clio_brain::pi::preprompt::{
-    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt,
+    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, NEWS_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt,
+    RESUME_ASK, WAKE_ASK,
 };
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
     AGENT_SERVICE_GUARD_TOOLS, CHAT_GUARD_TOOLS, GUARD_TOOLS, HOST_GUARD_TOOLS, HostOpts, McpOpts,
-    SUBAGENTS_ENV, Toolhost, ToolhostOpts, agent_service_guard_env, ensure_guard, guard_env,
-    round_guard_env,
+    Toolhost, ToolhostOpts, agent_service_guard_env, chat_guard_env, ensure_guard, round_guard_env,
 };
 use clio_brain::pi::sessions::{SessionInfo, list_sessions};
 use clio_gateway::Source;
@@ -52,14 +52,33 @@ use serde_json::{Value, json};
 
 use super::{Opened, Refresh, Row, RowKind, Session, SessionSource, Target, Why};
 use crate::cli::Res;
-use crate::cli::home::{Config, Dirs, Limits, Mode};
+use crate::cli::home::{Config, Dirs, Limits, Mode, cap};
 use crate::cli::jev;
 use crate::cli::pending;
 use crate::cli::runs::{self, RunOpts};
+use crate::cli::turn_mark;
 use crate::cli::usage;
 
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+/// The conversation `clio` would reopen, by its run id: in host mode, the newest host-mode one
+/// (`LocalSource::last`); in copy mode none (away needs host mode).
+pub fn last_run(d: &Dirs) -> Option<String> {
+    if Config::load(d).ok()?.mode != Mode::Host {
+        return None;
+    }
+    LocalSource::new(Arc::new(d.clone()))
+        .last_host()
+        .map(|s| s.id)
+}
+
+/// Whether outside text queued with Clio's request `ask` is read strictly by the judge (a judge
+/// that does not answer withholds it): a round's own data (S-71), a wake's note (S-82) and the
+/// round's findings of a news turn (S-84), whoever is at the chat.
+fn strict(round: bool, ask: &str) -> bool {
+    round || ask == WAKE_ASK || ask == NEWS_ASK
 }
 
 /// Can Pi run here at all: Node 22.19+ and the pinned install?
@@ -80,6 +99,12 @@ pub struct LocalSource {
     round: bool,
     /// An agent service's run (`agent_service.rs`).
     agent: Option<AgentRun>,
+    /// A turn nobody is at the chat for (`away.rs`, S-81): the person's conversation, host mode,
+    /// with `clio toolhost --away`.
+    away: bool,
+    /// `clio close-session`: it opens a conversation only to save its summary, so it takes no
+    /// notices, asks away for nothing and touches no turn mark.
+    closing: bool,
 }
 
 /// What an agent service's run is opened with: its name, the scope file its tool host is held
@@ -99,10 +124,36 @@ impl LocalSource {
             mode: None,
             round: false,
             agent: None,
+            away: false,
+            closing: false,
         }
     }
 
-    /// A round: host mode with nobody there, the prompt `clio-round@1`, the `round.*` caps and
+    /// `clio close-session`: see `closing`.
+    #[must_use]
+    fn closing(mut self) -> Self {
+        self.closing = true;
+        self
+    }
+
+    /// A person's chat: what it opens is theirs to be told (notices, a cut turn) and theirs to
+    /// ask away for.
+    fn person_chat(&self) -> bool {
+        self.presentation && !self.closing
+    }
+
+    /// A conversation Clio carries on with nobody at the chat: host mode and the person's own
+    /// tools (MCP servers, subagents), but no presentation, no secrets, and what `away.keeps`
+    /// names is set aside for the person.
+    #[must_use]
+    pub fn away(mut self) -> Self {
+        self.presentation = false;
+        self.mode = Some(Mode::Host);
+        self.away = true;
+        self
+    }
+
+    /// A round: host mode with nobody there, the prompt `clio-round@2`, the `round.*` caps and
     /// model, and its Pi session in its own run folder (never in the sessions drawer).
     #[must_use]
     pub fn round(mut self) -> Self {
@@ -130,18 +181,70 @@ impl LocalSource {
         // An agent service is no round's reader: its scope holds it (`--scope` refuses
         // `--unattended`).
         o.unattended = self.round && agent.is_none();
+        o.away = self.away;
+        // Wakes are the person's conversation's: a chat, or the turn a wake starts for it.
+        o.wakes = o.wakes.filter(|_| host && (self.presentation || self.away));
+        // And so are the notifications (S-83): it is the person who is told.
+        o.notify = o
+            .notify
+            .filter(|_| host && (self.presentation || self.away));
+        // And so are the suggestions (S-85): an away run's are judged, as it read outside text.
+        o.suggestions = o
+            .suggestions
+            .filter(|_| host && (self.presentation || self.away));
+        // `away.keeps` holds in a chat's own turns too (`own_turn`), never in a run or a round.
+        o.away_keeps = if self.presentation || self.away {
+            o.away_keeps
+        } else {
+            &[]
+        };
         // Only with a person there to answer (not `clio run`, a round or an agent service).
         o.secrets = o.secrets.filter(|_| self.presentation);
+        // A round reads the person's connected apps unless they turned that off (S-71), up to
+        // its calls (`round.max_mcp_calls`; 0: none).
+        o.mcp_calls = None;
+        if self.round && agent.is_none() && host {
+            o.mcp_calls = Config::load(&self.dirs)
+                .ok()
+                .filter(|c| c.round.connectors && c.round.max_mcp_calls > 0)
+                .map(|c| c.round.max_mcp_calls);
+        }
         // MCP servers (S-70): a host-mode chat, with a person to approve and confirm; an agent
-        // service's run, held to its `web`.
-        o.mcp = o
-            .mcp
-            .filter(|_| host && (self.presentation || agent.is_some()));
+        // service's run, held to its `web`; a round that reads them, only reading.
+        o.mcp = o.mcp.filter(|_| {
+            host && (self.presentation || self.away || agent.is_some() || o.mcp_calls.is_some())
+        });
         o.child = agent.map(|_| Child::Write);
         o.scope = agent.map(|a| a.scope.as_path());
         // A conversation's model hands tasks to subagents (S-73).
-        o.subagents = self.presentation && !self.round;
+        o.subagents = self.has_subagents();
         o
+    }
+
+    /// The caps of one turn of this kind of session.
+    fn budget(&self, cfg: &Config, host: bool) -> Budget {
+        if let Some(a) = &self.agent {
+            crate::cli::agent_service::budget(cfg, &a.limits)
+        } else if self.round {
+            crate::cli::round::budget(cfg)
+        } else if self.away {
+            away_budget(cfg)
+        } else if host {
+            host_budget(task_budget(&cfg.limits))
+        } else {
+            task_budget(&cfg.limits)
+        }
+    }
+
+    /// A person is at the chat to answer the guard's questions (`ask_person`): only in a
+    /// conversation they started, never `clio run`, a round, a service or an `away` turn.
+    fn person_answers(&self) -> bool {
+        self.presentation
+    }
+
+    /// The model hands tasks to subagents (S-73): a conversation, a person's or an `away` one.
+    fn has_subagents(&self) -> bool {
+        (self.presentation || self.away) && !self.round
     }
 
     #[must_use]
@@ -183,6 +286,14 @@ impl LocalSource {
                 .is_ok_and(|m| m.host && Path::new(&m.workspace).canonicalize().ok() == home)
             && home.is_some()
             && s.cwd_path.as_ref().and_then(|c| c.canonicalize().ok()) == home
+    }
+
+    /// The newest host-mode conversation: the one `clio` reopens in host mode, wherever it is run.
+    fn last_host(&self) -> Option<SessionInfo> {
+        list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir())
+            .sessions
+            .into_iter()
+            .find(|s| self.is_host(s))
     }
 
     fn is_copy(&self, s: &SessionInfo) -> bool {
@@ -236,14 +347,14 @@ impl SessionSource for LocalSource {
                     .and_then(|m| Path::new(&m.workspace).canonicalize().ok())
                     == project
         };
-        list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir())
-            .sessions
-            .into_iter()
-            .find(|s| match mode {
-                Mode::Host => self.is_host(s),
-                Mode::Copy => self.is_copy(s) && of_project(s),
-            })
-            .map(|s| s.path.display().to_string())
+        match mode {
+            Mode::Host => self.last_host(),
+            Mode::Copy => list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir())
+                .sessions
+                .into_iter()
+                .find(|s| self.is_copy(s) && of_project(s)),
+        }
+        .map(|s| s.path.display().to_string())
     }
 
     fn open(&self, target: &Target) -> Result<Opened, String> {
@@ -326,7 +437,12 @@ impl SessionSource for LocalSource {
             paths
         };
         // One `clio` per conversation: two would run two Pi on one file and share one run folder.
-        let lock = hold_after_closer(&run_dir)?;
+        // A person's chat asks an away run in it to give the conversation up (S-81).
+        let (lock, yielded) = if self.person_chat() {
+            hold_yielding(d, &run_dir, &id, (YIELD_STEP, YIELD_WAIT))?
+        } else {
+            (hold_after_closer(&run_dir)?, None)
+        };
         // A file Pi can write: if it is not as Clio left it, what it says is outside content.
         let session_file = match target {
             Target::Existing { reference } => Some(PathBuf::from(reference)),
@@ -382,6 +498,15 @@ impl SessionSource for LocalSource {
         let models = MemoryLink::model_dirs(&d.home);
         let memory = Some((d.data.as_path(), models.as_slice()));
         let runtime_dir = d.need_runtime()?;
+        let (wakes, away_off) = (
+            crate::cli::away::wakes_dir(d),
+            crate::cli::away::off_file(d),
+        );
+        let (notify_program, notify_env) = (
+            crate::cli::away::notify_path(),
+            crate::cli::away::notify_env(),
+        );
+        let suggestions = crate::cli::suggestions::file(d);
         let toolhost = Toolhost::start(
             &exe,
             runtime_dir,
@@ -405,6 +530,10 @@ impl SessionSource for LocalSource {
                         ssh: ssh.as_deref(),
                     }),
                     secrets: Some((state.as_path(), id.as_str(), person.as_path())),
+                    away_keeps: &cfg.away.keeps,
+                    wakes: Some((wakes.as_path(), away_off.as_path())),
+                    notify: Some((notify_program.as_path(), notify_env.as_slice())),
+                    suggestions: Some(suggestions.as_path()),
                     skills: skills.as_deref(),
                     mcp: Some(McpOpts {
                         config: &d.config,
@@ -440,11 +569,7 @@ impl SessionSource for LocalSource {
                 GUARD_TOOLS
                     .iter()
                     .chain(HOST_GUARD_TOOLS.iter().filter(|_| host))
-                    .chain(
-                        CHAT_GUARD_TOOLS
-                            .iter()
-                            .filter(|_| self.presentation && !self.round),
-                    )
+                    .chain(CHAT_GUARD_TOOLS.iter().filter(|_| self.has_subagents()))
                     .map(|t| (*t).to_owned())
                     .collect()
             },
@@ -454,11 +579,14 @@ impl SessionSource for LocalSource {
                 round_guard_env(&paths, &toolhost)?
             } else {
                 let clean: Vec<String> = blocks.iter().map(|(_, c)| c.clone()).collect();
-                let mut env = guard_env(&paths, &toolhost, host, self.presentation, &clean)?;
-                if self.presentation {
-                    env.push((SUBAGENTS_ENV.into(), "1".into()));
-                }
-                env
+                chat_guard_env(
+                    &paths,
+                    &toolhost,
+                    host,
+                    self.person_answers(),
+                    self.has_subagents(),
+                    &clean,
+                )?
             },
             provider: provider_of(d, &cfg),
             api_key: Some(key),
@@ -473,13 +601,15 @@ impl SessionSource for LocalSource {
         };
         let pi = start(&launch).map_err(text)?;
         // A conversation: the person answers the guard's questions (`ask_person`).
-        pi.client.set_interactive(self.presentation);
+        pi.client.set_interactive(self.person_answers());
         let history = pi.client.get_messages().map_err(text)?;
         // What goes in front of every message: the time, the memories, the tools (Jev optional).
         let entries = pi
             .client
             .request("get_entries", json!({}))
             .unwrap_or(Value::Null);
+        // A first day not over goes on at each opening of a host-mode chat (S-72).
+        let first_day = host && crate::cli::setup::questions::first_day_pending(d);
         let pre = jev::preprompt(
             d,
             &cfg.jev,
@@ -488,9 +618,11 @@ impl SessionSource for LocalSource {
             &pi.session_id,
             &run_dir,
             project.as_deref(),
-            // Only a new session: an old one is the middle of a conversation.
-            self.presentation && matches!(target, Target::New { .. }),
+            // Only a new session: an old one is the middle of a conversation, but for the first day.
+            self.presentation && (first_day || matches!(target, Target::New { .. })),
             cfg.ui.language.as_deref(),
+            crate::cli::setup::questions::phrase_unseen(d),
+            first_day,
         );
         pre.set_summaries(cfg.memory.session_summary);
         // A new session's prompt holds the blocks: they are not sent again in the message. A
@@ -558,22 +690,14 @@ impl SessionSource for LocalSource {
             session_file,
             lock: Mutex::new(Some(lock)),
             down: Mutex::new(false),
-            budget: if let Some(a) = &self.agent {
-                crate::cli::agent_service::budget(&cfg, &a.limits)
-            } else if self.round {
-                crate::cli::round::budget(&cfg)
-            } else if host {
-                host_budget(task_budget(&cfg.limits))
-            } else {
-                task_budget(&cfg.limits)
-            },
+            budget: self.budget(&cfg, host),
             // Copy mode has no daily cap, like the builtin loop; host mode has one per day,
             // kept between sessions.
             day: Arc::new(Mutex::new(if host {
                 DayBudget::kept(
                     &d.day_file(),
-                    cfg.limits.day_cost_micro_usd,
-                    cfg.limits.day_steps,
+                    cap(cfg.limits.day_cost_micro_usd),
+                    cap(cfg.limits.day_steps),
                 )
             } else {
                 DayBudget::new(u64::MAX)
@@ -597,15 +721,25 @@ impl SessionSource for LocalSource {
             skill_handed: Mutex::default(),
             round_news: Mutex::new(round_news),
             round: self.round,
-            subagents: self.presentation && !self.round,
+            subagents: self.has_subagents(),
             shared: self.looks_at_shared(),
             last_stop: Mutex::new(kept_stop(&run_dir)),
             onward: Mutex::new(None),
+            resumes: std::sync::atomic::AtomicU8::new(0),
             // Host mode, or a chat (copy mode): what waits for the person (a secret request).
             host: (host || self.presentation).then(|| HostSide {
                 dirs: self.dirs.clone(),
                 run: id.clone(),
                 rounds: self.presentation,
+                bypass: self.presentation || self.away,
+                away_keeps: if self.presentation || self.away {
+                    cfg.away.keeps.clone()
+                } else {
+                    Vec::new()
+                },
+                away: self.away,
+                own: AtomicBool::new(self.away),
+                chain: Mutex::new(None),
                 asked: Mutex::default(),
                 approved: Mutex::default(),
                 notes: Mutex::default(),
@@ -616,15 +750,29 @@ impl SessionSource for LocalSource {
                 sign_ins: Mutex::default(),
                 said: Mutex::default(),
                 worded: Mutex::default(),
+                by_turn: Mutex::default(),
             }),
         };
         let refresh = s.refresh().ok();
-        let presentation = s.pre.presenting();
         let capped = !s.round && cap_kept(*locked(&s.last_stop));
+        let (opening, resume, news) = if self.person_chat() {
+            on_open(d, &run_dir, yielded.as_deref(), || s.go_on(Why::Resume))
+        } else {
+            (Vec::new(), false, Vec::new())
+        };
+        notes.extend(opening);
+        let presentation = presents(s.pre.presenting(), resume, first_day, || {
+            crate::cli::setup::questions::first_day_open(d)
+        });
+        if !presentation {
+            s.pre.no_presentation();
+        }
         Ok(Opened {
             host,
             presentation,
             capped,
+            resume,
+            news,
             id: s.pi.session_id.clone(),
             workspace: work.display().to_string(),
             history,
@@ -661,15 +809,26 @@ pub(crate) fn task_budget(limits: &Limits) -> Budget {
     let mut b = AgentConfig::new("pi", "", Path::new("")).budget;
     b.max_steps = limits.max_steps;
     b.max_ms = i64::try_from(limits.max_seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
-    b.max_cost_micro = limits.max_cost_micro_usd;
+    b.max_cost_micro = cap(limits.max_cost_micro_usd);
     b
 }
 
-/// Host mode: no cap of steps or time per prompt (the day's budget holds instead); the cost per
-/// prompt and the anti-loop stay.
+/// Host mode: no cap of steps or time per prompt: only the anti-loop and a cap of money the person
+/// set (`limits.*`) hold.
 fn host_budget(mut b: Budget) -> Budget {
     b.max_steps = u32::MAX;
     b.max_ms = i64::MAX;
+    b
+}
+
+/// A turn nobody is at the chat for: host mode's no cap of steps and time per prompt does not
+/// hold (nobody could stop it), the turn keeps the person's own `limits.*` and never lasts
+/// longer than the run (`away.max_seconds`).
+fn away_budget(cfg: &Config) -> Budget {
+    let mut b = task_budget(&cfg.limits);
+    b.max_ms = b
+        .max_ms
+        .min(i64::try_from(cfg.away.max_seconds.saturating_mul(1000)).unwrap_or(i64::MAX));
     b
 }
 
@@ -745,7 +904,7 @@ struct ChatSession {
     /// The last turn, for what it changed (`last_work`).
     turn: Mutex<super::review::Turn>,
     /// A review's findings for the next message, and the reviewer's mark.
-    findings: Mutex<Option<(String, Option<bool>, &'static str)>>,
+    findings: Mutex<Option<Queued>>,
     /// Clio's skills folder: a chat's (S-68).
     skills: Option<PathBuf>,
     /// Failed reviews in a row of each skill's drafts, by name.
@@ -768,10 +927,12 @@ struct ChatSession {
     last_stop: Mutex<Option<Stop>>,
     /// `Session::go_on` said yes: the next empty-text turn goes on with its fixed request.
     onward: Mutex<Option<Why>>,
+    /// The resumes of a restart's cut turn that Clio's own turns since carry (`turn_mark::write`).
+    resumes: std::sync::atomic::AtomicU8,
 }
 
 /// Where a conversation keeps the cap that stopped its last turn until the next one starts.
-const STOPPED: &str = "stopped.json";
+pub(crate) const STOPPED: &str = "stopped.json";
 
 /// The stop a conversation's last turn left untold, if any.
 fn kept_stop(run_dir: &Path) -> Option<Stop> {
@@ -797,8 +958,44 @@ pub(crate) fn may_go_on(
     waiting: usize,
     secrets: usize,
     sign_ins: bool,
+    bypass: bool,
 ) -> bool {
-    !round && !suspect && waiting == 0 && secrets == 0 && !sign_ins
+    // Under bypass, items waiting do not hold her (what it set aside or keeps is the person's,
+    // asked at the end of the run): onward turns are bounded by `MAX_ONWARD_BYPASS`.
+    !round && !suspect && secrets == 0 && !sign_ins && (waiting == 0 || bypass)
+}
+
+/// Most bytes of what came of approvals one turn sends the model: a yes to all of a full box
+/// (`MAX_WAITING` items, each with its output's tail) would send hundreds of KB.
+const SENT_MAX: usize = 32 * 1024;
+/// What ends a part cut to `SENT_MAX`.
+const CUT: &str = "… (cut for length)";
+
+/// `parts` joined, whole ones only while within `SENT_MAX` (the first always, cut to it with
+/// `CUT`), then how many more were left out: they are dropped, and the model must not guess them.
+fn within_sent(parts: Vec<String>) -> String {
+    let mut out = String::new();
+    for (i, p) in parts.iter().enumerate() {
+        if i > 0 && out.len() + 2 + p.len() > SENT_MAX {
+            return format!(
+                "{out}\n\n… and {} more outcomes left out for length: say that some were left out and do not guess them",
+                parts.len() - i
+            );
+        }
+        if i > 0 {
+            out += "\n\n";
+        }
+        out += p;
+        if out.len() > SENT_MAX {
+            let mut end = SENT_MAX;
+            while !out.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.truncate(end);
+            out += CUT;
+        }
+    }
+    out
 }
 
 /// `Session::go_on` from the conversation's own side: what of `session` waits for the person
@@ -821,7 +1018,8 @@ fn go_on_now(
             .count();
         (w.len() - secrets, secrets, h.sign_in_waits())
     });
-    onward_fits(why, kept) && may_go_on(round, suspect, waiting, secrets, sign_ins)
+    let bypass = host.is_some_and(|h| pending::bypass_now(&h.dirs).is_some());
+    onward_fits(why, kept) && may_go_on(round, suspect, waiting, secrets, sign_ins, bypass)
 }
 
 /// Whether the stop kept from the last turn lets an onward turn for `why` run. A cap kept from
@@ -831,6 +1029,8 @@ fn onward_fits(why: Why, kept: Option<Stop>) -> bool {
     match why {
         Why::Checklist => kept.is_none(),
         Why::Repeats => kept == Some(Stop::Repeats),
+        // A turn cut by a restart kept no stop; one cut by a cap is the person's to continue.
+        Why::Resume => kept.is_none(),
     }
 }
 
@@ -861,9 +1061,24 @@ fn after_turn(last: &mut Option<Stop>, told: Option<Stop>, r: &Result<RunSummary
 struct HostSide {
     dirs: Arc<Dirs>,
     run: String,
-    /// A person's chat: what a round set aside is asked here too (`round::is_round`), and bypass
-    /// acts (a `clio run` has no check to act in).
+    /// A person's chat: what a round set aside is asked here too (`round::is_round`).
     rounds: bool,
+    /// Bypass acts here: a person's chat, or a turn nobody is at the chat for (`away`, which
+    /// answers what bypass may after each turn as the chat does); a `clio run` has no check to
+    /// act in.
+    bypass: bool,
+    /// The person's `away.keeps` (a chat's or an away run's; empty otherwise): while the turns are
+    /// Clio's own (`own`) the classes it names always wait for the person, whatever set them aside
+    /// and whenever, and her writing subagents are away too (S-54, S-81).
+    away_keeps: Vec<String>,
+    /// A turn nobody is at the chat for (`--away`): every turn is Clio's own.
+    away: bool,
+    /// The turns are Clio's own (`own_turn`): in a chat, from a turn she started by herself (a
+    /// wake's, a resume) until the person's word; always in an away run.
+    own: AtomicBool,
+    /// A wake's turns: the wakes in a row that led to them (`own_turn_chain`), kept in each turn's
+    /// mark so a restart resumes the turn at its place in the chain. The person's word ends it.
+    chain: Mutex<Option<u8>>,
     /// The pending actions already put to the person: each is asked once.
     asked: Mutex<HashSet<String>>,
     /// What the actions the person approved did, for the model's next message.
@@ -888,6 +1103,9 @@ struct HostSide {
     said: Mutex<Said>,
     /// The items tried on the person's word: each once.
     worded: Mutex<HashSet<String>>,
+    /// Who started the turn that wrote each draft of this opening (S-78): `person` or `clio`,
+    /// recorded as that turn ends; read when the draft is processed, which may be later.
+    by_turn: Mutex<std::collections::HashMap<String, &'static str>>,
 }
 
 /// The person's own words of a conversation's last turn (`HostSide::said`).
@@ -939,7 +1157,7 @@ impl HostSide {
     /// Bypass acts for this conversation now: a person's chat (nothing checks what waits in a
     /// `clio run`), not flagged, not a round, its judge answering, bypass on.
     fn bypass_acts(&self, suspect: bool, round: bool) -> bool {
-        self.rounds
+        self.bypass
             && !suspect
             && !round
             && !pending::unjudged_run(&self.dirs, &self.run)
@@ -956,6 +1174,24 @@ impl HostSide {
         s.own = text.is_empty();
     }
 
+    /// The arguments of agent draft `d`'s first box: only the draft's own fields, and `by_turn`,
+    /// who started the turn that wrote it, as recorded when that turn ended (`turn_ended`):
+    /// `person` only when it had the person's words; a draft no turn of this opening recorded
+    /// (one left unfinished before) is `clio` (S-78). Never anything the model sent.
+    fn agent_args(&self, d: &clio_toolhost::skills::Draft) -> Value {
+        json!({
+            "name": d.name,
+            "description": d.description,
+            "skill_md": d.skill_md,
+            "files": d.files,
+            "sha256": d.sha256,
+            "draft": d.id,
+            "update": d.update,
+            "verdict": "trial",
+            "by_turn": locked(&self.by_turn).get(&d.id).copied().unwrap_or("clio"),
+        })
+    }
+
     /// The person typed `text` while the turn ran: their words of this turn too, also when it
     /// reaches here before the turn has begun.
     fn person_added(&self, text: &str) {
@@ -967,6 +1203,18 @@ impl HostSide {
 
     /// A turn ended: what is typed from now on is the next turn's.
     fn turn_ended(&self) {
+        // The drafts this turn wrote (stored since it began) are its: who started it is decided
+        // now, before another turn can begin (S-78).
+        let (words, began) = self.said();
+        let who = if words.is_empty() { "clio" } else { "person" };
+        let th = self.dirs.runs.join(&self.run).join("toolhost");
+        let mut by_turn = locked(&self.by_turn);
+        for d in clio_toolhost::skills::drafts(&th) {
+            if d.created_ms >= began {
+                by_turn.entry(d.id).or_insert(who);
+            }
+        }
+        drop(by_turn);
         let mut s = locked(&self.said);
         s.next += 1;
         s.ended = s.next;
@@ -1037,6 +1285,31 @@ impl HostSide {
             .collect()
     }
 
+    /// `own_turn` (S-54): the turns are Clio's own from `on` until the person's word (`!on`), which
+    /// ends the chain of wakes too; `chain`: a wake's place in it (a turn without one keeps it). An
+    /// away run's turns are all hers.
+    fn own_turn(&self, on: bool, chain: Option<u8>) {
+        self.own.store(on || self.away, Ordering::SeqCst);
+        let mut c = locked(&self.chain);
+        if !on {
+            *c = None;
+        } else if chain.is_some() {
+            *c = chain;
+        }
+    }
+
+    /// What `away.keeps` names, while the turns are Clio's own (and what her subagents are handed).
+    fn keeps_now(&self) -> Option<&[String]> {
+        self.own
+            .load(Ordering::SeqCst)
+            .then_some(self.away_keeps.as_slice())
+    }
+
+    /// The chain of wakes the turns are in.
+    fn chain(&self) -> Option<u8> {
+        *locked(&self.chain)
+    }
+
     /// `Session::grant` (`suspect`: the session's mark; `answer`: the person's path of a yes, as
     /// bypass or the window): bypass or the window on now (the judge on), an item of `session` it
     /// may answer (`grant::answering`), recorded before it runs and its outcome after, in fixed
@@ -1064,6 +1337,18 @@ impl HostSide {
                 "{id}: the judge did not answer for what this session read, so it waits for you"
             ));
         }
+        // Nobody said yes since Clio's own turns began: what `away.keeps` names is the person's,
+        // even one set aside before (in their own turn, with bypass off) that carries no stamp
+        // (S-54, S-81).
+        if self
+            .keeps_now()
+            .is_some_and(|k| k.contains(&p.class.to_string()))
+        {
+            return Err(format!(
+                "{id}: bypass leaves it to you: {}",
+                clio_toolhost::grant::AWAY_KEPT
+            ));
+        }
         // Nor does a round, which nobody watched (S-71, S-72): only the person's yes in the box.
         if crate::cli::round::is_round(&self.dirs, &p.run) {
             return Err(format!("{id}: a round's item always asks you"));
@@ -1074,6 +1359,19 @@ impl HostSide {
                 "{id}: you set it aside yourself, so it waits for your yes"
             ));
         }
+        // An agent service: bypass's daily count is checked and its act recorded under one lock
+        // (S-78), held to the end; another Clio holding it leaves the box to the person.
+        let _counting = if clio_toolhost::pending::is_agent(&p) {
+            let root = crate::cli::services::root(&self.dirs);
+            let f = crate::cli::services::lock_file(&root, crate::cli::agent_service::BYPASS_LOCK)
+                .ok()
+                .filter(crate::cli::lock_soon);
+            Some(f.ok_or_else(|| {
+                format!("{id}: another Clio is answering an agent service, so it waits for you")
+            })?)
+        } else {
+            None
+        };
         // The judge off closes the window and bypass; what they may not answer, or what waited
         // from before a window opened, keeps its box.
         let Some(w) = pending::answering(&self.dirs, &p) else {
@@ -1090,11 +1388,15 @@ impl HostSide {
             );
         };
         let st = pending::state(&self.dirs);
+        // What bypass registers is recorded, and said in the chat, with how to undo it (S-78).
+        let recorded = crate::cli::agent_service::registered_line(&p)
+            .filter(|_| w.bypass)
+            .unwrap_or_else(|| pending::what(&p));
         // The class and the act: why it would have waited is no longer true of it.
-        let what = format!("«{}» {}", p.class, pending::what(&p));
+        let what = format!("«{}» {recorded}", p.class);
         // Recorded before anything runs; one that closed meanwhile leaves it waiting.
         let w = grant::Kind::of(&w)
-            .begin(&st, &p, &pending::what(&p))
+            .begin(&st, &p, &recorded)
             .ok_or_else(|| format!("{id}: it was turned off meanwhile, so it waits for you"))?;
         locked(&self.told).insert(id.to_owned());
         let r = answer(&w);
@@ -1265,7 +1567,7 @@ impl HostSide {
                 .iter()
                 .map(|n| crate::cli::mcp_login::not_again_words(n)),
         );
-        open
+        crate::cli::mcp_login::one_per_profile(d, open)
     }
 
     /// `Session::signed_in`: the model's fixed words, in a turn Clio starts by herself.
@@ -1669,7 +1971,8 @@ impl ChatSession {
 
     /// An agent service's draft (S-78), with no reviewer: set aside for the person's first yes,
     /// which tries it; when only its schedule, limits or model changed (`unchanged`), that yes
-    /// keeps it. Neither a window nor bypass answers it.
+    /// keeps it. A window never answers it; bypass only one that reads, from a draft of the
+    /// person's own turn (`agent_service::bypass_answers`).
     fn after_agent_draft(
         &self,
         h: &HostSide,
@@ -1677,16 +1980,7 @@ impl ChatSession {
         m: &clio_toolhost::services::Manifest,
     ) -> Result<super::SkillOutcome, String> {
         let (_, suspect) = marks(d, self.mark_file(), None);
-        let mut args = json!({
-            "name": d.name,
-            "description": d.description,
-            "skill_md": d.skill_md,
-            "files": d.files,
-            "sha256": d.sha256,
-            "draft": d.id,
-            "update": d.update,
-            "verdict": "trial",
-        });
+        let mut args = h.agent_args(d);
         if crate::cli::agent_service::unchanged(&crate::cli::services::root(&self.dirs), m) {
             args["trial"] = "unchanged".into();
         }
@@ -1797,6 +2091,11 @@ impl TestChat {
                 dirs: Arc::new(d),
                 run: "r1".into(),
                 rounds: true,
+                bypass: true,
+                away_keeps: Vec::new(),
+                away: false,
+                own: AtomicBool::new(false),
+                chain: Mutex::default(),
                 asked: Mutex::default(),
                 approved: Mutex::default(),
                 notes: Mutex::default(),
@@ -1807,6 +2106,7 @@ impl TestChat {
                 sign_ins: Mutex::default(),
                 said: Mutex::default(),
                 worded: Mutex::default(),
+                by_turn: Mutex::default(),
             },
             session: session.into(),
             marked: AtomicBool::new(false),
@@ -1824,6 +2124,14 @@ impl TestChat {
     /// A turn began now with the person's `text` (`run_prompt`).
     pub(crate) fn turn_began(&self, text: &str) {
         self.h.turn_began(text, crate::cli::now_ms());
+    }
+    /// The turn ended (`run_prompt`'s `TurnEnds`).
+    pub(crate) fn turn_ended(&self) {
+        self.h.turn_ended();
+    }
+    /// The arguments an agent draft's first box gets (`HostSide::agent_args`).
+    pub(crate) fn agent_args(&self, d: &clio_toolhost::skills::Draft) -> Value {
+        self.h.agent_args(d)
     }
     /// What the model hears with its next message, taken.
     pub(crate) fn told(&self) -> Vec<String> {
@@ -1915,6 +2223,10 @@ const SUMMARY_AFTER_PROMPTS: u64 = 4;
 const SUMMARY_STEPS: u32 = 4;
 const SUMMARY_MS: i64 = 30_000;
 
+/// Data queued for the next turn (`queue_findings`): the text, the reviewer's mark, Clio's request,
+/// and whether `judged` let it through already (`queue_judged`).
+type Queued = (String, Option<bool>, &'static str, bool);
+
 impl Session for ChatSession {
     fn run_prompt(
         &self,
@@ -1959,13 +2271,16 @@ impl Session for ChatSession {
             locked(&self.findings).take()
         };
         let findings = match queued {
-            // A round's own data: judged, or the round does not start (S-71).
-            Some((f, _, ask)) if self.round => Some((
+            // A round's own data (S-71), a wake's note (S-82, whoever is at this chat) and the
+            // round's findings of a news turn (S-84): judged strictly, or the turn does not start.
+            // What `judged` let through already: read strictly once is enough.
+            Some((f, _, ask, true)) => Some((f, ask)),
+            Some((f, _, ask, false)) if strict(self.round, ask) => Some((
                 jev::judged_strictly(&self.toolhost.socket, &self.pi.session_id, &f)
                     .map_err(PiError::Io)?,
                 ask,
             )),
-            Some((f, marked, ask)) => Some((
+            Some((f, marked, ask, false)) => Some((
                 jev::findings_for_model(&self.toolhost.socket, &self.pi.session_id, &f, marked)
                     .map_err(PiError::Io)?,
                 ask,
@@ -2030,13 +2345,14 @@ impl Session for ChatSession {
             // as its own toolhost would.
             jev::taint_session(&self.toolhost.socket, &self.pi.session_id, false);
         }
-        let data = summary
-            .iter()
-            .cloned()
-            .chain(approved)
-            .chain(notes)
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let data = within_sent(
+            summary
+                .iter()
+                .cloned()
+                .chain(approved)
+                .chain(notes)
+                .collect(),
+        );
         // An ended permission window's record goes with Clio's request to sum it up.
         if summary.is_some() {
             self.pre.reviewed(GRANT_ASK);
@@ -2060,6 +2376,7 @@ impl Session for ChatSession {
         match onward {
             Some(Why::Checklist) => self.pre.reviewed(ONWARD_ASK),
             Some(Why::Repeats) => self.pre.reviewed(ONWARD_REPEATS_ASK),
+            Some(Why::Resume) => self.pre.reviewed(RESUME_ASK),
             None => {}
         }
         // The last turn was cut by a cap: the model hears which first, with the person's next
@@ -2094,6 +2411,21 @@ impl Session for ChatSession {
                 .as_ref()
                 .is_some_and(|h| h.bypass_acts(self.suspect(), self.round)),
         );
+        // The turn's mark stays while it runs (a turn a reboot cut is resumed from it) and goes
+        // when this returns, unless the process is leaving by a signal. Best effort: no mark
+        // only means no resume. Who started the turn is read as `turn_ended` does: the person's
+        // words, or none.
+        let _ = turn_mark::write(
+            &self.run_dir,
+            if text.is_empty() { "clio" } else { "person" },
+            &self.resumes,
+            if text.is_empty() {
+                self.host.as_ref().and_then(HostSide::chain)
+            } else {
+                None
+            },
+        );
+        let _mark = turn_mark::Marked(&self.run_dir);
         // The model's `subagent` calls run on threads of this scope: every child has stopped,
         // and its Pi and tool host are gone, before the turn returns (S-73).
         let subs = super::subagent::Turn::new(super::subagent::Ctx {
@@ -2110,6 +2442,7 @@ impl Session for ChatSession {
             model: locked(&self.model).clone(),
             client: &self.pi.client,
             cancel,
+            away: child_away(self.host.as_ref()),
         });
         let r = std::thread::scope(|sc| {
             let mut watch = |e: &Event| {
@@ -2234,7 +2567,11 @@ impl Session for ChatSession {
     }
 
     fn queue_findings(&self, findings: &str, marked: Option<bool>, ask: &'static str) {
-        *locked(&self.findings) = Some((findings.to_owned(), marked, ask));
+        *locked(&self.findings) = Some((findings.to_owned(), marked, ask, false));
+    }
+
+    fn queue_judged(&self, shown: &str, ask: &'static str) {
+        *locked(&self.findings) = Some((shown.to_owned(), None, ask, true));
     }
 
     fn add_news(&self, news: String) {
@@ -2468,6 +2805,10 @@ impl Session for ChatSession {
             .is_some_and(|h| h.signed_in(name, on, clio))
     }
 
+    fn first_day_over(&self) -> bool {
+        self.pre.first_day_over()
+    }
+
     fn marks(&self) -> (pending::Marks, Option<String>) {
         let m = pending::marks_of(&self.dirs, &self.id);
         (m, pending::marks_line(&self.dirs, &self.id, &m))
@@ -2479,6 +2820,28 @@ impl Session for ChatSession {
             &self.pi.session_id,
             &self.toolhost.said_token,
         )
+    }
+
+    fn own_turn(&self, on: bool) -> bool {
+        hold_own(self.host.as_ref(), on, None, || {
+            jev::own_turn(
+                &self.toolhost.socket,
+                &self.pi.session_id,
+                &self.toolhost.said_token,
+                on,
+            )
+        })
+    }
+
+    fn own_turn_chain(&self, chain: u8) -> bool {
+        hold_own(self.host.as_ref(), true, Some(chain), || {
+            jev::own_turn_chain(
+                &self.toolhost.socket,
+                &self.pi.session_id,
+                &self.toolhost.said_token,
+                chain,
+            )
+        })
     }
 
     fn queue_summary(&self, w: &grant::Window, acts: &[grant::Act]) -> bool {
@@ -2692,6 +3055,123 @@ fn hold(run_dir: &Path) -> Result<std::fs::File, String> {
     Ok(f)
 }
 
+/// How long the person's chat waits for an away run to give its conversation up: past away's own
+/// grace (20 s), so a turn that does not end by itself is cut in time.
+const YIELD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+const YIELD_STEP: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// What opening says when away did not let go of the conversation in time.
+const YIELD_TIMEOUT: &str = "Clio is still working in that conversation by herself and did not stop in time: try again in a moment, or stop her with `clio away stop`";
+
+/// `hold_after_closer`, but a conversation an away run works in (S-81) is asked for: `person.wants`
+/// goes in its folder, asked again every `step` until `total` is up, and once the chat holds it,
+/// what away was doing is returned. Not away's own opens: the caller is a person's chat.
+fn hold_yielding(
+    d: &Dirs,
+    run_dir: &Path,
+    run: &str,
+    (step, total): (std::time::Duration, std::time::Duration),
+) -> Result<(std::fs::File, Option<String>), String> {
+    let end = std::time::Instant::now() + total;
+    let mut why = None;
+    loop {
+        match hold_after_closer(run_dir) {
+            Ok(f) => {
+                if why.is_some() {
+                    crate::cli::away::withdraw_ask(run_dir);
+                }
+                return Ok((f, why));
+            }
+            Err(e) if e == OPEN_ELSEWHERE => {
+                let working = crate::cli::away::working_in(d, run);
+                // Away takes itself out of `running.json` before it lets go of the lock (it still
+                // stops Pi and seals the session): once asked, a lock still held is waited for.
+                if working.is_none() && why.is_none() {
+                    return Err(e);
+                }
+                let still = working.is_some();
+                if let Some(w) = working {
+                    // Written each time: a run that started since cleared the one before.
+                    crate::cli::away::ask_to_yield(run_dir)?;
+                    why = Some(w);
+                }
+                if std::time::Instant::now() >= end {
+                    return Err(if still { YIELD_TIMEOUT.to_owned() } else { e });
+                }
+                std::thread::sleep(step);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Whether this opening presents (S-72), given `presenting` (`PrePrompt::presenting`): never over
+/// a cut turn that goes on now (`resume`: the next opening presents), and a pending first day only
+/// while `count` (`questions::first_day_open`) allows it.
+fn presents(presenting: bool, resume: bool, first_day: bool, count: impl FnOnce() -> bool) -> bool {
+    presenting && !resume && (!first_day || count())
+}
+
+/// What a person's chat finds when it opens conversation `run_dir`, as notes and whether to go on
+/// with a turn a restart cut: what away stopped for them (`yielded`), a turn that was cut (S-55:
+/// only a restart's, only when the runtime lets it, `go_on`; a closed window or a mark already
+/// left only says so, and what away stopped is the person's to go on from), then away's notices
+/// and, once, that she goes on working with nobody there. A mark said here is cleared; one
+/// resumed is overwritten by the turn's own.
+fn on_open(
+    d: &Dirs,
+    run_dir: &Path,
+    yielded: Option<&str>,
+    go_on: impl FnOnce() -> bool,
+) -> (Vec<String>, bool, Vec<String>) {
+    let mut notes: Vec<String> = yielded
+        .map(crate::cli::away::stopped_for_you)
+        .into_iter()
+        .collect();
+    let mut resume = false;
+    if let Some(m) = turn_mark::read(run_dir) {
+        match turn_mark::cut(&m) {
+            // A process that signalled itself away is still exiting: it holds no lock, and what it
+            // marks is its own to end. Left alone.
+            turn_mark::Cut::Running => {}
+            // Counted like `run-due`'s (we hold the lock): never a third.
+            turn_mark::Cut::Restart
+                if yielded.is_none()
+                    && m.resumes < crate::cli::away::MAX_RESUMES
+                    && go_on()
+                    && turn_mark::bump(run_dir).is_ok() =>
+            {
+                resume = true;
+            }
+            cut => {
+                turn_mark::clear(run_dir);
+                // Away's stop said it already.
+                if yielded.is_none() || cut != turn_mark::Cut::Restart {
+                    notes.push(turn_mark::CUT_NOTE.to_owned());
+                }
+            }
+        }
+    }
+    // What was taken here goes back if the open is abandoned (`news`). The yield note says that
+    // she stopped for the person: her notice does not say it again.
+    let mut news: Vec<String> = crate::cli::away::take_notices(d)
+        .into_iter()
+        .map(|n| {
+            if yielded.is_some() {
+                n.replace(crate::cli::away::STOPPED_FOR_YOU, "")
+            } else {
+                n
+            }
+        })
+        .collect();
+    news.extend(crate::cli::away::take_told(d));
+    news.extend(crate::cli::round::take_told(d));
+    notes.extend(news.iter().cloned());
+    // The person's alone: the model is never told of the suggestions (S-85).
+    notes.extend(crate::cli::suggestions::opening_note(d));
+    (notes, resume, news)
+}
+
 /// In a conversation's run folder, while a `clio close-session` saves its summary: that
 /// process's pid.
 const CLOSER: &str = "closer.pid";
@@ -2738,7 +3218,7 @@ pub fn close_handed(dirs: Arc<Dirs>, reference: &str) -> Res<()> {
         .ok_or("that session is no longer in Pi's sessions folder")?;
     let marker = dirs.runs.join(&id).join(CLOSER);
     crate::cli::write_private(&marker, std::process::id().to_string().as_bytes())?;
-    let opened = LocalSource::new(dirs).open(&Target::Existing {
+    let opened = LocalSource::new(dirs).closing().open(&Target::Existing {
         reference: reference.to_owned(),
     });
     if let Ok(o) = &opened {
@@ -2838,6 +3318,25 @@ fn withheld(entries: &[Value]) -> Vec<super::Withheld> {
             }
         })
         .collect()
+}
+
+/// `own_turn` (S-54): held on the chat's side before the tool host is told (`tell`), so a tool
+/// host that does not take it leaves the kept classes kept; what `tell` says decides the turn.
+fn hold_own(
+    h: Option<&HostSide>,
+    on: bool,
+    chain: Option<u8>,
+    tell: impl FnOnce() -> bool,
+) -> bool {
+    if let Some(h) = h {
+        h.own_turn(on, chain);
+    }
+    tell()
+}
+
+/// What a subagent of this turn is handed as its parent's away (S-54, S-73).
+fn child_away(h: Option<&HostSide>) -> Option<&[String]> {
+    h.and_then(HostSide::keeps_now)
 }
 
 fn is_taint(e: &Value) -> bool {
@@ -2985,12 +3484,37 @@ impl ChatSession {
 pub(crate) mod tests {
     use super::*;
 
+    // S-72: an opening whose cut turn goes on now does not present, so the resume runs as it
+    // always does (its own turn, its request); the next opening presents. Nor does it count
+    // against the first day's openings. A pending first day presents only within its count.
+    #[test]
+    fn a_cut_turn_goes_on_before_the_first_day() {
+        assert!(!presents(true, true, true, || panic!("counted")));
+        assert!(!presents(true, true, false, || panic!("counted")));
+        assert!(presents(true, false, true, || true));
+        assert!(!presents(true, false, true, || false), "past its openings");
+        assert!(presents(true, false, false, || panic!("counted")));
+        assert!(!presents(false, false, true, || panic!("counted")));
+    }
+
+    // S-55: under bypass items waiting do not hold the next turn (what bypass set aside or keeps
+    // is asked at the end); a secret, a sign-in, a flag or a round still do.
+    #[test]
+    fn under_bypass_set_aside_items_do_not_hold_the_next_turn() {
+        assert!(may_go_on(false, false, 3, 0, false, true));
+        assert!(!may_go_on(false, false, 3, 0, false, false));
+        assert!(!may_go_on(false, false, 3, 1, false, true), "a secret");
+        assert!(!may_go_on(false, false, 3, 0, true, true), "a sign-in");
+        assert!(!may_go_on(false, true, 0, 0, false, true), "flagged");
+        assert!(!may_go_on(true, false, 0, 0, false, true), "a round");
+    }
+
     // S-05, S-55 (attack-83): the runtime starts an onward turn only when nothing of this
     // conversation waits for the person and it is a person's chat the judge did not flag: not a
     // round, not suspect, no item, no secret, no sign-in.
     #[test]
     fn may_go_on_only_when_nothing_waits() {
-        assert!(may_go_on(false, false, 0, 0, false));
+        assert!(may_go_on(false, false, 0, 0, false, false));
         for (round, suspect, waiting, secrets, sign_ins) in [
             (true, false, 0, 0, false),
             (false, true, 0, 0, false),
@@ -3000,7 +3524,7 @@ pub(crate) mod tests {
             (true, true, 3, 2, true),
         ] {
             assert!(
-                !may_go_on(round, suspect, waiting, secrets, sign_ins),
+                !may_go_on(round, suspect, waiting, secrets, sign_ins, false),
                 "{round} {suspect} {waiting} {secrets} {sign_ins}"
             );
         }
@@ -3076,6 +3600,40 @@ pub(crate) mod tests {
         *locked(&chat.kept) = Some(Stop::Repeats);
         assert!(chat.go_on(Why::Repeats));
         assert!(!chat.go_on(Why::Checklist));
+    }
+
+    // S-55, S-05 (attack-83): under bypass an item waiting does not hold the next turn, but a flag
+    // or text the judge has not answered for still does, and a secret too; the judge off closes
+    // bypass, so the item holds again.
+    #[test]
+    pub(crate) fn a_flagged_or_unjudged_conversation_never_goes_on_even_under_bypass() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, chat) = chat_waiting(t.path());
+        let st = pending::state(&d);
+        let now = crate::cli::now_ms();
+        let v = json!({"id": "item1", "class": "delete", "tool": "exec",
+            "args": {"command": "rm -r /srv/x.bak"}, "hash": "", "what": "", "run": "r1",
+            "session": "s1", "created_ms": now, "expires_ms": now + 3_600_000,
+            "state": "waiting"});
+        std::fs::write(st.join("pending/item1.json"), v.to_string()).unwrap();
+        assert!(!chat.go_on(Why::Checklist), "an item waits, no bypass");
+        grant::bypass_on(&st).unwrap();
+        assert!(chat.go_on(Why::Checklist), "bypass: the item does not hold");
+        chat.marked.store(true, Ordering::SeqCst);
+        assert!(!chat.go_on(Why::Checklist), "flagged");
+        chat.marked.store(false, Ordering::SeqCst);
+        let marks = d.runs.join("r1/toolhost");
+        std::fs::create_dir_all(&marks).unwrap();
+        let unjudged = format!("{{\"source\": \"{}\"}}", clio_toolhost::UNJUDGED);
+        std::fs::write(marks.join("tainted.json"), unjudged).unwrap();
+        assert!(!chat.go_on(Why::Checklist), "unjudged");
+        std::fs::remove_file(marks.join("tainted.json")).unwrap();
+        assert!(chat.go_on(Why::Checklist));
+        // The judge off closes bypass at the next look: the item holds again.
+        let mut cfg = crate::cli::home::Config::load(&d).unwrap();
+        cfg.jev.enabled = false;
+        std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(!chat.go_on(Why::Checklist), "the judge is off");
     }
 
     // S-47: a cap's stop kept holds every turn Clio would start by herself; the anti-loop's stop
@@ -3347,16 +3905,322 @@ pub(crate) mod tests {
         assert!(has(["--scope", &scope.to_string_lossy()]), "{a:?}");
         assert!(a.iter().any(|x| x == "--mcp-config"), "{a:?}");
         assert!(a.iter().any(|x| x == "--memory-data"), "{a:?}");
-        for no in ["--review", "--unattended", "--subagents", "--secret-state"] {
+        for no in [
+            "--review",
+            "--unattended",
+            "--subagents",
+            "--secret-state",
+            "--mcp-calls",
+        ] {
             assert!(!a.iter().any(|x| x == no), "{no} in {a:?}");
         }
         assert!(!src.presentation && src.mode == Some(Mode::Host));
         let r = args(&LocalSource::new(d).round());
         assert!(r.iter().any(|x| x == "--unattended"), "{r:?}");
+        assert!(!r.iter().any(|x| x == "--scope" || x == "--child"));
+    }
+
+    // S-71: a round reads the person's connected apps unless they turned that off
+    // (`round.connectors`): its tool host gets the MCP servers with `--unattended` and its cap on
+    // calls (`round.max_mcp_calls`). Off, or a cap of 0, it gets none; a chat never gets the cap.
+    #[test]
+    fn a_round_gets_connectors_unless_the_person_turned_them_off() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let p = Path::new("/x");
+        let all = ToolhostOpts {
+            mcp: Some(McpOpts {
+                config: p,
+                data: p,
+                runtime: p,
+                node: p,
+            }),
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource, host: bool| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, host))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let round = |f: fn(&mut crate::cli::home::RoundCfg)| {
+            let mut cfg = crate::cli::home::Config::load(&d).unwrap();
+            f(&mut cfg.round);
+            std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+            args(&LocalSource::new(d.clone()).round(), true)
+        };
+        let a = round(|r| r.max_mcp_calls = 25);
+        assert!(a.iter().any(|x| x == "--unattended"), "{a:?}");
+        assert!(a.iter().any(|x| x == "--mcp-config"), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["--mcp-calls", "25"]), "{a:?}");
+        let off = |a: &[String]| !a.iter().any(|x| x == "--mcp-config" || x == "--mcp-calls");
         assert!(
-            !r.iter()
-                .any(|x| x == "--scope" || x == "--child" || x == "--mcp-config")
+            off(&args(&LocalSource::new(d.clone()).round(), false)),
+            "not in host mode"
         );
+        let c = args(&LocalSource::new(d.clone()), true);
+        assert!(c.iter().any(|x| x == "--mcp-config"), "{c:?}");
+        assert!(!c.iter().any(|x| x == "--mcp-calls"), "{c:?}");
+        assert!(off(&round(|r| r.connectors = false)));
+        assert!(off(&round(|r| (r.connectors, r.max_mcp_calls) = (true, 0))));
+    }
+
+    // S-81: a run nobody is at the chat for is the person's conversation with its tools (MCP,
+    // subagents) and its own tool host flag; it is no round (`--unattended`, `--scope`), and
+    // what `away.keeps` names reaches the tool host. Its turn is bound by the away caps, not the
+    // chat's "no cap in host mode".
+    #[test]
+    fn an_away_session_gets_mcp_subagents_and_the_away_flag_and_is_no_round() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let p = Path::new("/x");
+        let keeps = ["send".to_owned(), "delete".to_owned()];
+        let all = ToolhostOpts {
+            secrets: Some((p, "run", p)),
+            mcp: Some(McpOpts {
+                config: p,
+                data: p,
+                runtime: p,
+                node: p,
+            }),
+            away_keeps: &keeps,
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, true))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let src = LocalSource::new(d.clone()).away();
+        let a = args(&src);
+        assert!(a.iter().any(|x| x == "--away"), "{a:?}");
+        assert!(a.iter().any(|x| x == "--mcp-config"), "{a:?}");
+        assert!(a.iter().any(|x| x == "--subagents"), "{a:?}");
+        assert!(
+            a.windows(2).any(|w| w == ["--away-keeps", "send,delete"]),
+            "{a:?}"
+        );
+        for no in [
+            "--unattended",
+            "--scope",
+            "--child",
+            "--review",
+            "--secret-state",
+        ] {
+            assert!(!a.iter().any(|x| x == no), "{no} in {a:?}");
+        }
+        assert!(!src.presentation && !src.round && src.mode == Some(Mode::Host));
+        // Nobody answers the guard (no `CLIO_GUARD_PERSON`, `ask_person` says so at once), and
+        // it still has `subagent` (`CLIO_GUARD_SUBAGENTS`, the tool in its list).
+        assert!(!src.person_answers() && src.has_subagents());
+        assert!(LocalSource::new(d.clone()).person_answers());
+        assert!(!LocalSource::new(d.clone()).round().has_subagents());
+        // A person's chat is not away, but its own turns follow the same keeps (`own_turn`).
+        let c = args(&LocalSource::new(d.clone()));
+        assert!(!c.iter().any(|x| x == "--away"), "{c:?}");
+        assert!(
+            c.windows(2).any(|w| w == ["--away-keeps", "send,delete"]),
+            "{c:?}"
+        );
+        // A round and a `clio run` carry neither flag.
+        for s in [
+            LocalSource::new(d.clone()).round(),
+            LocalSource::new(d.clone()).one_shot(),
+        ] {
+            let r = args(&s);
+            assert!(
+                !r.iter().any(|x| x == "--away" || x == "--away-keeps"),
+                "{r:?}"
+            );
+        }
+        // The turn's own caps hold, and the run's seconds bound it too.
+        let mut cfg = crate::cli::home::Config::default_with(vec![]);
+        cfg.limits.max_seconds = 1800;
+        cfg.limits.max_steps = 77;
+        cfg.away.max_seconds = 600;
+        let away = LocalSource::new(d.clone()).away();
+        let b = away.budget(&cfg, true);
+        assert_eq!((b.max_steps, b.max_ms), (77, 600_000));
+        cfg.away.max_seconds = 3600;
+        assert_eq!(away.budget(&cfg, true).max_ms, 1_800_000);
+        // The chat's own host mode has no such cap.
+        assert_eq!(LocalSource::new(d).budget(&cfg, true).max_ms, i64::MAX);
+    }
+
+    // S-82: the wakes' folder and the away switch reach the tool host of the person's
+    // conversation (a chat's, and the turn a wake starts for it), in host mode; never a `clio
+    // run`'s, a round's or an agent service's.
+    #[test]
+    fn only_the_persons_conversations_tool_host_gets_wakes() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let (w, off) = (Path::new("/w/wakes"), Path::new("/w/away/off"));
+        let all = ToolhostOpts {
+            wakes: Some((w, off)),
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource, host: bool| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, host))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let has = |a: &[String]| {
+            a.windows(2).any(|p| p == ["--wakes", "/w/wakes"])
+                && a.windows(2).any(|p| p == ["--away-off", "/w/away/off"])
+        };
+        assert!(has(&args(&LocalSource::new(d.clone()), true)), "a chat");
+        assert!(
+            has(&args(&LocalSource::new(d.clone()).away(), true)),
+            "a wake's turn"
+        );
+        assert!(
+            !has(&args(&LocalSource::new(d.clone()), false)),
+            "not in host mode"
+        );
+        let run = LocalSource::new(d.clone())
+            .one_shot()
+            .with_mode(Some(Mode::Host));
+        assert!(!args(&run, true).iter().any(|x| x == "--wakes"), "clio run");
+        assert!(
+            !args(&LocalSource::new(d.clone()).round(), true)
+                .iter()
+                .any(|x| x == "--wakes")
+        );
+        let agent = LocalSource::new(d).agent_service(AgentRun {
+            name: "research".into(),
+            scope: t.path().join("scope.json"),
+            limits: clio_toolhost::services::AGENT_DEFAULT_LIMITS,
+            model: None,
+        });
+        assert!(
+            !args(&agent, true).iter().any(|x| x == "--wakes"),
+            "an agent service"
+        );
+    }
+
+    // S-85: the suggestions' file reaches the tool host of the person's conversation (a chat's,
+    // and an away run's, where the judge reads them), in host mode; never a `clio run`'s, a
+    // round's or an agent service's.
+    #[test]
+    fn only_the_persons_conversations_tool_host_gets_suggestions() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let all = ToolhostOpts {
+            suggestions: Some(Path::new("/d/suggestions.json")),
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource, host: bool| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, host))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let has = |a: &[String]| {
+            a.windows(2)
+                .any(|p| p == ["--suggestions", "/d/suggestions.json"])
+        };
+        assert!(has(&args(&LocalSource::new(d.clone()), true)), "a chat");
+        assert!(
+            has(&args(&LocalSource::new(d.clone()).away(), true)),
+            "away"
+        );
+        assert!(!has(&args(&LocalSource::new(d.clone()), false)), "not host");
+        let run = LocalSource::new(d.clone())
+            .one_shot()
+            .with_mode(Some(Mode::Host));
+        assert!(!has(&args(&run, true)), "clio run");
+        assert!(
+            !has(&args(&LocalSource::new(d.clone()).round(), true)),
+            "a round"
+        );
+        let agent = LocalSource::new(d).agent_service(AgentRun {
+            name: "research".into(),
+            scope: t.path().join("scope.json"),
+            limits: clio_toolhost::services::AGENT_DEFAULT_LIMITS,
+            model: None,
+        });
+        assert!(!has(&args(&agent, true)), "an agent service");
+    }
+
+    // S-83: the notifier the brain found, and the desktop's bus variables it needs, reach the tool
+    // host of the person's conversation (a chat's, and the turn a wake starts for it), in host mode;
+    // never a `clio run`'s, a round's or an agent service's.
+    #[test]
+    fn only_the_persons_conversations_tool_host_gets_the_notifier() {
+        let t = tempfile::tempdir().unwrap();
+        let d = host_side(t.path()).dirs;
+        let program = Path::new("/usr/bin/notify-send");
+        let env = [
+            (
+                "DBUS_SESSION_BUS_ADDRESS".to_owned(),
+                "unix:path=/run/user/1/bus".to_owned(),
+            ),
+            ("XDG_RUNTIME_DIR".to_owned(), "/run/user/1".to_owned()),
+        ];
+        let all = ToolhostOpts {
+            notify: Some((program, &env)),
+            ..ToolhostOpts::default()
+        };
+        let args = |src: &LocalSource, host: bool| -> Vec<String> {
+            clio_brain::pi::session::flags(&src.kind_opts(all, host))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let has = |a: &[String]| {
+            a.windows(2)
+                .any(|p| p == ["--notify", "/usr/bin/notify-send"])
+                && a.windows(2).any(|p| {
+                    p == [
+                        "--notify-env",
+                        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1/bus",
+                    ]
+                })
+                && a.windows(2)
+                    .any(|p| p == ["--notify-env", "XDG_RUNTIME_DIR=/run/user/1"])
+        };
+        assert!(has(&args(&LocalSource::new(d.clone()), true)), "a chat");
+        assert!(
+            has(&args(&LocalSource::new(d.clone()).away(), true)),
+            "a wake's turn"
+        );
+        assert!(
+            !has(&args(&LocalSource::new(d.clone()), false)),
+            "not in host mode"
+        );
+        let run = LocalSource::new(d.clone())
+            .one_shot()
+            .with_mode(Some(Mode::Host));
+        assert!(
+            !args(&run, true).iter().any(|x| x == "--notify"),
+            "clio run"
+        );
+        assert!(
+            !args(&LocalSource::new(d.clone()).round(), true)
+                .iter()
+                .any(|x| x == "--notify")
+        );
+        let agent = LocalSource::new(d).agent_service(AgentRun {
+            name: "research".into(),
+            scope: t.path().join("scope.json"),
+            limits: clio_toolhost::services::AGENT_DEFAULT_LIMITS,
+            model: None,
+        });
+        assert!(
+            !args(&agent, true).iter().any(|x| x == "--notify"),
+            "an agent service"
+        );
+    }
+
+    // A turn a restart cut goes on only when no cap cut it: that one is the person's to continue.
+    #[test]
+    fn a_resume_goes_on_only_when_no_stop_was_kept() {
+        assert!(onward_fits(Why::Resume, None));
+        for s in [Stop::Steps, Stop::Time, Stop::Cost, Stop::Repeats] {
+            assert!(!onward_fits(Why::Resume, Some(s)), "{s:?}");
+        }
     }
 
     // S-74: only a person's chat looks at the shared folder (beside it, once it is open) and gets
@@ -3467,6 +4331,11 @@ pub(crate) mod tests {
             dirs: Arc::new(d),
             run: "r1".into(),
             rounds: true,
+            bypass: true,
+            away_keeps: Vec::new(),
+            away: false,
+            own: std::sync::atomic::AtomicBool::new(false),
+            chain: Mutex::default(),
             asked: Mutex::default(),
             approved: Mutex::default(),
             notes: Mutex::default(),
@@ -3477,6 +4346,7 @@ pub(crate) mod tests {
             sign_ins: Mutex::default(),
             said: Mutex::default(),
             worded: Mutex::default(),
+            by_turn: Mutex::default(),
         }
     }
 
@@ -3603,6 +4473,7 @@ pub(crate) mod tests {
                     "token_endpoint": "https://auth.example.com/token", "hosts": ["auth.example.com"]})),
                 client_id: None,
                 callback_port: None,
+                family: None,
             }),
         };
         let v = root.join(format!("versions/{name}/1"));
@@ -3637,7 +4508,7 @@ pub(crate) mod tests {
         let session: Arc<dyn Session> = chat.clone();
         crate::cli::tui::open_sign_ins_with(
             d,
-            &session,
+            (&session, "s1"),
             (&crate::cli::mcp_login::Replies::default(), &tx),
             || true,
             Arc::new(
@@ -3816,6 +4687,7 @@ pub(crate) mod tests {
                 oauth: None,
                 client_id: None,
                 callback_port: None,
+                family: None,
             }),
         };
         let mut local = remote.clone();
@@ -3843,10 +4715,11 @@ pub(crate) mod tests {
         s.h.approved_sign_in(&proposal(&remote));
         let note = "signed in, and the tokens are in the vault: the remote MCP server «notes» (https://notes.example.com/mcp) is added and on; it offers 2 tools";
         // The person typed `/mcp login notes` and it turned on: one turn, the model told.
-        let Bg::Acted(said) = signed(Some(&s), "notes", (false, true), Ok(note.into())) else {
+        let Bg::Acted(id, said) = signed(Some((&s, "s1")), "notes", (false, true), Ok(note.into()))
+        else {
             panic!("a turn Clio starts by herself");
         };
-        assert_eq!(said, [note]);
+        assert_eq!((id.as_str(), &said[..]), ("s1", &[note.to_owned()][..]));
         let told = std::mem::take(&mut *locked(&s.h.notes));
         assert_eq!(told, [crate::cli::mcp_login::signed_words("notes")]);
         assert!(s.h.acted.swap(false, Ordering::SeqCst));
@@ -3855,7 +4728,7 @@ pub(crate) mod tests {
         }
         // Signed in again later, or a server it never waited on: the note only.
         for name in ["notes", "other"] {
-            match signed(Some(&s), name, (false, true), Ok(note.into())) {
+            match signed(Some((&s, "s1")), name, (false, true), Ok(note.into())) {
                 Bg::Granted(Ok(n)) => assert_eq!(n, note),
                 _ => panic!("only the note"),
             }
@@ -3865,7 +4738,7 @@ pub(crate) mod tests {
         // The person's own sign-in that failed: its error, nothing for the model.
         assert!(matches!(
             signed(
-                Some(&s),
+                Some((&s, "s1")),
                 "notes",
                 (false, false),
                 Err("no key was typed".into())
@@ -3874,8 +4747,8 @@ pub(crate) mod tests {
         ));
         // One Clio opened that did not finish: the person's fixed note and the model's words.
         s.h.approved_sign_in(&manage("sign-in"));
-        let Bg::Acted(said) = signed(
-            Some(&s),
+        let Bg::Acted(_, said) = signed(
+            Some((&s, "s1")),
             "keyed",
             (true, false),
             Err("no key was typed".into()),
@@ -3900,6 +4773,122 @@ pub(crate) mod tests {
         ));
     }
 
+    // S-81: nobody at the chat, what `away.keeps` names waits for the person under bypass, even
+    // one set aside before with no away stamp (in their own turn, bypass off then); the rest
+    // bypass answers as in the chat.
+    #[test]
+    fn away_never_answers_what_its_keeps_name_set_aside_before() {
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        h.away_keeps = vec!["send".into(), "spend".into()];
+        h.away = true;
+        h.own_turn(false, None);
+        let s = Hosted { h, fails: false };
+        let now = crate::cli::now_ms();
+        let send = waits(&s.h, "snd1", "send", "s1", now);
+        assert!(send.reason.is_none(), "no away stamp");
+        grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
+        let e = s.grant("snd1").unwrap_err();
+        assert!(e.ends_with(grant::AWAY_KEPT), "{e}");
+        assert!(grant_waiting(&s.h.dirs, &s).is_none());
+        assert!(s.waiting().iter().any(|p| p.id == "snd1"));
+        assert!(!pending::tried(&s.h.dirs, &send));
+        waits(&s.h, "del1", "delete", "s1", now);
+        let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
+            panic!("bypass answers a delete in away");
+        };
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(s.waiting().iter().any(|p| p.id == "snd1"));
+    }
+
+    // S-54, S-81: in an open chat, after a turn Clio started by herself (a wake's, a resume) and
+    // until the person's word, what `away.keeps` names waits for the person under bypass, even one
+    // set aside before that turn with no away stamp: nobody said yes. Their word ends that, and
+    // bypass answers it as in the chat.
+    #[test]
+    fn an_own_turn_in_an_open_chat_keeps_what_was_set_aside_before() {
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        h.away_keeps = vec!["send".into(), "spend".into(), "delete".into()];
+        let s = Hosted { h, fails: false };
+        let now = crate::cli::now_ms();
+        let del = waits(&s.h, "del1", "delete", "s1", now);
+        assert!(del.reason.is_none(), "no away stamp");
+        grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
+        s.h.own_turn(true, Some(1));
+        let e = s.grant("del1").unwrap_err();
+        assert!(e.ends_with(grant::AWAY_KEPT), "{e}");
+        assert!(!pending::tried(&s.h.dirs, &del));
+        s.h.own_turn(false, None);
+        assert!(s.grant("del1").is_ok(), "the person is back");
+    }
+
+    // S-54: the person's word ends Clio's own turns and their chain of wakes, so the chat's next
+    // turns of hers carry neither; an away run's turns stay hers.
+    #[test]
+    fn the_persons_word_ends_the_own_turns_and_their_chain() {
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        h.away_keeps = vec!["send".into()];
+        assert_eq!(h.keeps_now(), None);
+        h.own_turn(true, Some(2));
+        assert_eq!(
+            (h.keeps_now(), h.chain()),
+            (Some(&h.away_keeps[..]), Some(2))
+        );
+        h.own_turn(true, None);
+        assert_eq!(
+            h.chain(),
+            Some(2),
+            "a resume or onward turn keeps the chain"
+        );
+        h.own_turn(false, None);
+        assert_eq!((h.keeps_now(), h.chain()), (None, None));
+        h.away = true;
+        h.own_turn(false, None);
+        assert_eq!(h.keeps_now(), Some(&h.away_keeps[..]));
+    }
+
+    // S-54: the chat holds its own turn on its side before the tool host is told, so a tool
+    // host that does not take it leaves what `away.keeps` names kept all the same (fail closed);
+    // the person's word clears the own turn and its chain of wakes.
+    #[test]
+    fn an_own_turn_is_held_before_the_tool_host_is_told() {
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        h.away_keeps = vec!["delete".into()];
+        let s = Hosted { h, fails: false };
+        waits(&s.h, "del1", "delete", "s1", crate::cli::now_ms());
+        grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
+        let seen = std::cell::Cell::new(None);
+        let told = hold_own(Some(&s.h), true, Some(2), || {
+            seen.set(Some((s.h.keeps_now().is_some(), s.h.chain())));
+            false
+        });
+        assert!(!told, "what the tool host said");
+        assert_eq!(seen.get(), Some((true, Some(2))), "held before telling");
+        let e = s.grant("del1").unwrap_err();
+        assert!(e.ends_with(grant::AWAY_KEPT), "{e}");
+        assert!(hold_own(Some(&s.h), false, None, || true));
+        assert_eq!((s.h.keeps_now(), s.h.chain()), (None, None));
+        assert!(s.grant("del1").is_ok(), "the person is back");
+        assert!(!hold_own(None, true, Some(1), || false), "no host side");
+    }
+
+    // S-54, S-73: a subagent of an own turn is handed what `away.keeps` names; of the person's
+    // turn, nothing; without a host side, nothing.
+    #[test]
+    fn a_subagent_of_an_own_turn_keeps_what_away_keeps() {
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        h.away_keeps = vec!["send".into()];
+        assert_eq!(child_away(Some(&h)), None);
+        h.own_turn(true, None);
+        assert_eq!(child_away(Some(&h)), Some(&["send".to_owned()][..]));
+        assert_eq!(child_away(None), None);
+    }
+
     // S-72: the chat's check tries what bypass may answer once, and tells what came of it as
     // Clio's own news (`Bg::Acted`: one turn she starts by herself), a failure too; a failed
     // item is never tried again, and the box says bypass did not do it. Nothing tried: no news.
@@ -3917,7 +4906,7 @@ pub(crate) mod tests {
         let mcp = waits(&s.h, "mcp1", "mcp", "s1", now);
         assert!(grant_waiting(&s.h.dirs, &s).is_none(), "bypass off");
         grant::bypass_on(&st).unwrap();
-        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+        let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
             panic!("the outcome is Clio's own news");
         };
         assert_eq!(
@@ -3928,7 +4917,10 @@ pub(crate) mod tests {
         assert!(grant_waiting(&s.h.dirs, &s).is_none());
         assert!(pending::tried(&s.h.dirs, &mcp));
         assert!(pending::answers_later(&s.h.dirs, &mcp, false).is_none());
-        assert!(pending::bypass_keeps(&s.h.dirs, &mcp, false).is_none());
+        assert_eq!(
+            pending::bypass_keeps(&s.h.dirs, &mcp, false),
+            Some(pending::TRIED_KEPT)
+        );
         assert!(s.waiting().iter().any(|p| p.id == "mcp1"));
         // One that runs is told the same way.
         let ok = Hosted {
@@ -3936,7 +4928,7 @@ pub(crate) mod tests {
             fails: false,
         };
         waits(&ok.h, "del1", "delete", "s1", now);
-        let Some(Bg::Acted(notes)) = grant_waiting(&ok.h.dirs, &ok) else {
+        let Some(notes) = grant_waiting(&ok.h.dirs, &ok) else {
             panic!("the outcome is Clio's own news");
         };
         assert_eq!(notes.len(), 1);
@@ -3950,30 +4942,125 @@ pub(crate) mod tests {
             "session": "s1", "created_ms": now, "expires_ms": now + 3_600_000,
             "state": "waiting"});
         std::fs::write(st.join("pending/own1.json"), v.to_string()).unwrap();
+        // One bypass would answer and did not get to (the person set it aside themselves).
+        let mut v = v;
+        (v["id"], v["class"], v["run"]) = (json!("per1"), json!("delete"), json!("person"));
+        std::fs::write(st.join("pending/per1.json"), v.to_string()).unwrap();
         assert!(grant_waiting(&ok.h.dirs, &ok).is_none(), "never tried");
+        // One that came after the check tried what bypass answers.
+        waits(&ok.h, "new2", "delete", "s1", now);
         let (tx, rx) = std::sync::mpsc::channel();
-        offer(&ok.h.dirs, &ok.waiting(), false, &tx);
+        offer(&ok.h.dirs, "s1", &ok.waiting(), false, &tx);
         drop(tx);
         let got: Vec<Input> = rx.iter().collect();
-        let keeps: Vec<_> = got
+        let mut keeps: Vec<_> = got
             .iter()
             .filter_map(|i| match i {
-                Input::Bg(Bg::BypassKeeps(k)) => Some(k.clone()),
+                Input::Bg(Bg::BypassKeeps(sid, k)) if sid == "s1" => Some(k.clone()),
                 _ => None,
             })
+            .flatten()
             .collect();
+        keeps.sort();
+        // Every item of the box has its reason: the note's count is the box's.
+        let w = |id: &str, why: &str| (id.to_owned(), why.to_owned());
         assert_eq!(
             keeps,
-            [vec![("own1".to_owned(), grant::NOT_JUDGED_NOW.to_owned())]]
+            [
+                w("mcp1", pending::TRIED_KEPT),
+                w("new2", pending::NOT_DONE_KEPT),
+                w("own1", grant::NOT_JUDGED_NOW),
+                w("per1", pending::PERSON_KEPT),
+            ]
         );
-        assert!(matches!(got.last(), Some(Input::Bg(Bg::ChatAsks(_)))));
+        assert!(matches!(got.last(), Some(Input::Bg(Bg::ChatAsks(..)))));
+    }
+
+    // S-72 (attack-102): a yes to a hundred items sends the model at most 32 KB of what came of
+    // them, whole outcomes only, and says how many more there are and where.
+    #[test]
+    fn a_yes_to_a_hundred_items_sends_at_most_32_kb() {
+        let outcomes: Vec<String> = (0..100)
+            .map(|i| format!("approved p{i}: {}", "x".repeat(4000)))
+            .collect();
+        let sent = within_sent(outcomes.clone());
+        let (head, tail) = sent.rsplit_once("\n\n").unwrap();
+        assert!(head.len() <= SENT_MAX, "{}", head.len());
+        let shown = head.split("\n\n").count();
+        assert!(shown >= 7, "{shown}");
+        assert_eq!(
+            tail,
+            format!(
+                "… and {} more outcomes left out for length: say that some were left out and do not guess them",
+                100 - shown
+            )
+        );
+        assert!(outcomes[..shown].iter().all(|o| head.contains(o.as_str())));
+        // Within it, all of it as it was.
+        let few = outcomes[..3].to_vec();
+        assert_eq!(within_sent(few.clone()), few.join("\n\n"));
+        // A first part (a window's summary) past it is cut too, and says so.
+        let long = within_sent(vec!["é".repeat(SENT_MAX), "next".into()]);
+        assert!(long.len() <= SENT_MAX + 200, "{}", long.len());
+        assert!(long.contains(CUT), "{long}");
+        assert!(long.ends_with("… and 1 more outcomes left out for length: say that some were left out and do not guess them"));
+    }
+
+    /// The marks the tool host left for run `r1` (`toolhost/tainted.json`).
+    fn marked(d: &Dirs, marks: &[&str]) {
+        let f = d.runs.join("r1/toolhost/tainted.json");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, json!({ "sources": marks }).to_string()).unwrap();
+    }
+
+    // S-72: an item set aside while the judge had not read the conversation's text is done by
+    // the chat's check once, when the mark ends (a kind bypass answers without the judge): not
+    // while the mark is on, and not a second time; and never if the conversation was flagged
+    // meanwhile (`suspect`, `late`), where it waits for the person for good.
+    #[test]
+    fn an_item_held_while_unjudged_is_done_once_when_the_mark_ends_and_never_if_flagged() {
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
+        let now = crate::cli::now_ms();
+        // The mark ends: done exactly once.
+        marked(&s.h.dirs, &["unjudged"]);
+        let del1 = waits(&s.h, "del1", "delete", "s1", now);
+        // Each layer on its own: the check's decision, then the whole check.
+        assert!(pending::answers_later(&s.h.dirs, &del1, false).is_none());
+        assert!(grant_waiting(&s.h.dirs, &s).is_none(), "not while it is on");
+        assert_eq!(s.waiting().len(), 1);
+        marked(&s.h.dirs, &[]);
+        assert!(pending::answers_later(&s.h.dirs, &del1, false).is_some());
+        let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
+            panic!("done by itself once the mark ended");
+        };
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("approved under bypass: "), "{notes:?}");
+        assert!(grant_waiting(&s.h.dirs, &s).is_none(), "once");
+        assert!(s.waiting().is_empty());
+        // Flagged late while it waited: the mark that ends is not the one that matters.
+        marked(&s.h.dirs, &["unjudged"]);
+        let del2 = waits(&s.h, "del2", "delete", "s1", now);
+        assert!(grant_waiting(&s.h.dirs, &s).is_none());
+        marked(&s.h.dirs, &["suspect", "late"]);
+        assert!(pending::answers_later(&s.h.dirs, &del2, false).is_none());
+        assert!(grant_waiting(&s.h.dirs, &s).is_none(), "never when flagged");
+        assert_eq!(s.waiting().len(), 1);
+        assert_eq!(
+            pending::bypass_keeps(&s.h.dirs, &s.waiting()[0], false),
+            Some(grant::SUSPECT_KEPT)
+        );
     }
 
     // An MCP call bypass approved that could not run is closed: the person is told it was not
     // run, why, and that the same call again is a new one; never that it asks them now.
     #[test]
     fn a_closed_mcp_call_bypass_approved_is_told_as_not_run_not_as_asking() {
-        use crate::cli::tui::app::Bg;
         use crate::cli::tui::grant_waiting;
         let t = tempfile::tempdir().unwrap();
         let s = Hosted {
@@ -3982,7 +5069,7 @@ pub(crate) mod tests {
         };
         let p = mcp_waits(&s.h, "call1");
         grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
-        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+        let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
             panic!("the outcome is Clio's own news");
         };
         assert_eq!(notes.len(), 1, "{notes:?}");
@@ -4092,7 +5179,6 @@ pub(crate) mod tests {
     // so; one that fails is said once and then waits for the person's box.
     #[test]
     fn a_catalog_server_named_in_this_turn_is_added_on_the_persons_word() {
-        use crate::cli::tui::app::Bg;
         use crate::cli::tui::grant_waiting;
         let t = tempfile::tempdir().unwrap();
         let s = Hosted {
@@ -4103,7 +5189,7 @@ pub(crate) mod tests {
         s.h.turn_began("Instala el MCP de Notion", at);
         let p = catalog_item(&s.h, "not1", "notion", at + 1);
         assert!(s.h.on_word("s1", false, &p));
-        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+        let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
             panic!("the person's word adds it when the turn ends");
         };
         assert_eq!(notes.len(), 1, "{notes:?}");
@@ -4116,7 +5202,7 @@ pub(crate) mod tests {
         };
         f.h.turn_began("Instala el MCP de Notion", at);
         catalog_item(&f.h, "not2", "notion", at + 1);
-        let Some(Bg::Acted(notes)) = grant_waiting(&f.h.dirs, &f) else {
+        let Some(notes) = grant_waiting(&f.h.dirs, &f) else {
             panic!("a failure is told");
         };
         assert_eq!(
@@ -4270,7 +5356,6 @@ pub(crate) mod tests {
     // vendor's server is.
     #[test]
     fn a_package_entry_named_in_this_turn_is_added_on_the_persons_word() {
-        use crate::cli::tui::app::Bg;
         use crate::cli::tui::grant_waiting;
         let t = tempfile::tempdir().unwrap();
         let s = Hosted {
@@ -4285,7 +5370,7 @@ pub(crate) mod tests {
             s.h.turn_began(said, at);
             let p = catalog_item(&s.h, id, name, at);
             assert!(s.h.on_word("s1", false, &p), "{name}");
-            let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+            let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
                 panic!("{name}: added on the person's word");
             };
             assert!(notes[0].starts_with(ON_WORD), "{notes:?}");
@@ -4345,13 +5430,16 @@ pub(crate) mod tests {
         assert!(!s.h.on_word("s1", false, &p));
         assert!(grant_waiting(&s.h.dirs, &s).is_none());
         let (tx, rx) = std::sync::mpsc::channel();
-        offer(&s.h.dirs, &s.waiting(), false, &tx);
+        offer(&s.h.dirs, "s1", &s.waiting(), false, &tx);
         drop(tx);
         assert!(
-            rx.iter().any(|i| matches!(i, Input::Bg(Bg::ChatAsks(a))
-                if a.iter().any(|(id, _, _)| id == "not1"))),
-            "it is asked in the box"
+            rx.iter()
+                .any(|i| matches!(i, Input::Bg(Bg::ChatAsks(sid, a))
+                if sid == "s1" && a.iter().any(|(id, _, _)| id == "not1"))),
+            "it is asked in the box, of its own conversation"
         );
+        // Offering takes nothing out of the store: a box dropped elsewhere is offered again.
+        assert!(s.waiting().iter().any(|p| p.id == "not1"));
     }
 
     // S-70 (case D): a conversation the judge flagged adds nothing on the person's word, though
@@ -4472,7 +5560,10 @@ pub(crate) mod tests {
         assert!(h.bypass_acts(false, false));
         assert!(!h.bypass_acts(true, false), "flagged");
         assert!(!h.bypass_acts(false, true), "a round");
+        // A turn nobody is at the chat for (`away`): no round's items, bypass as in the chat.
         h.rounds = false;
+        assert!(h.bypass_acts(false, false), "away");
+        h.bypass = false;
         assert!(!h.bypass_acts(false, false), "a clio run");
     }
 
@@ -4976,6 +6067,20 @@ pub(crate) mod tests {
         );
     }
 
+    // S-47: a cost cap of 0 is no cap; a set one still cuts.
+    #[test]
+    fn a_zero_cost_cap_never_stops_a_turn() {
+        let l = |max_cost_micro_usd| Limits {
+            max_steps: 40,
+            max_seconds: 600,
+            max_cost_micro_usd,
+            day_cost_micro_usd: 0,
+            day_steps: 0,
+        };
+        assert_eq!(task_budget(&l(0)).max_cost_micro, u64::MAX);
+        assert_eq!(task_budget(&l(250_000)).max_cost_micro, 250_000);
+    }
+
     // `/effort` saves `model.thinking`: a new session starts Pi with it (`medium` when unset).
     #[test]
     fn the_thinking_level_of_the_config_reaches_pis_arguments() {
@@ -5153,6 +6258,69 @@ pub(crate) mod tests {
         assert_eq!(copy.last(&home), None);
     }
 
+    // S-71, S-82, S-84: a round's data, a wake's note and the round's findings of a news turn are
+    // read strictly (a silent judge withholds them); a review's findings are not.
+    #[test]
+    fn what_is_judged_strictly() {
+        assert!(strict(false, WAKE_ASK));
+        assert!(strict(false, NEWS_ASK));
+        assert!(strict(true, MANAGE_ASK));
+        assert!(!strict(false, MANAGE_ASK));
+        assert!(!strict(false, clio_brain::pi::preprompt::REVIEW_ASK));
+    }
+
+    // S-84: the round's news go to the conversation `clio` would reopen: in host mode the newest
+    // host-mode one (a newer copy-mode one is not it), by its run id; in copy mode none.
+    #[test]
+    fn last_run_is_the_conversation_clio_would_reopen() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        let (src, sessions) = local_source(&home);
+        let d = (*src.dirs).clone();
+        let mut cfg = Config::default_with(vec!["pi".into()]);
+        std::fs::create_dir_all(&d.config).unwrap();
+        std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(last_run(&d), None, "no conversation yet");
+        let run = |id: &str, host: bool, ws: &Path| {
+            let r = d.runs.join(id);
+            std::fs::create_dir_all(r.join("sandbox")).unwrap();
+            let meta = json!({"id": id, "workspace": ws, "instruction": "x", "created_ms": 0,
+                "host": host});
+            std::fs::write(r.join("meta.json"), meta.to_string()).unwrap();
+            r.join("sandbox")
+        };
+        run("20261101-aaaa", true, &home);
+        plant(&sessions, "a.jsonl", "20261101-aaaa", &home);
+        run("20261102-bbbb", true, &home);
+        plant(&sessions, "b.jsonl", "20261102-bbbb", &home);
+        let proj = home.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        plant(
+            &sessions,
+            "c.jsonl",
+            "20261103-cccc",
+            &run("20261103-cccc", false, &proj),
+        );
+        for (n, f) in ["a", "b", "c"].iter().enumerate() {
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 * (n as u64 + 1));
+            std::fs::File::options()
+                .write(true)
+                .open(sessions.join(format!("{f}.jsonl")))
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        let host = local_source(&home).0.with_mode(Some(Mode::Host));
+        assert_eq!(
+            host.last(&proj),
+            Some(sessions.join("b.jsonl").display().to_string())
+        );
+        assert_eq!(last_run(&d).as_deref(), Some("20261102-bbbb"));
+        cfg.mode = Mode::Copy;
+        std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(last_run(&d), None, "copy mode");
+    }
+
     // A session file is Pi's to write: reopened, it must be as Clio left it when it closed. A run
     // from before the seals, untouched since, is not a mismatch; one touched after Clio started
     // sealing is.
@@ -5311,5 +6479,407 @@ pub(crate) mod tests {
         assert!(!is_taint(
             &json!({"type":"custom","customType":"clio-guard.taint","data":{}})
         ));
+    }
+    // ---- the chat's side of away (S-81, S-55) ----
+
+    fn away_dirs(root: &Path, run: &str) -> (Dirs, PathBuf) {
+        let d = (*host_side(root).dirs).clone();
+        let dir = d.runs.join(run);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The line that tells away is on was shown already: these tests are about the rest.
+        std::fs::create_dir_all(d.data.join("away")).unwrap();
+        std::fs::write(d.data.join("away/told"), b"").unwrap();
+        (d, dir)
+    }
+
+    /// `running.json` as a live away run writes it (this process stands in for it).
+    fn away_working(d: &Dirs, run: &str, why: &str) {
+        let pid = std::process::id();
+        let root = d.data.join("away");
+        std::fs::create_dir_all(&root).unwrap();
+        let running = json!({"run": run, "why": why, "pid": pid,
+            "pid_start": turn_mark::pid_start(pid).unwrap(), "started_ms": 0});
+        std::fs::write(root.join("running.json"), running.to_string()).unwrap();
+    }
+
+    const STEP: std::time::Duration = std::time::Duration::from_millis(20);
+    const LONG: std::time::Duration = std::time::Duration::from_secs(20);
+
+    // S-81: the person opens a conversation away holds: the chat asks for it (`person.wants`),
+    // asks again while it waits, and opens once away lets go.
+    #[test]
+    fn the_chat_asks_away_to_yield_and_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        away_working(&d, "r1", "resume");
+        let held = hold(&dir).unwrap();
+        let asked = dir.join(crate::cli::away::PERSON_WANTS);
+        // Away looks for the ask, and lets go of the conversation once it is there.
+        let away = std::thread::spawn({
+            let asked = asked.clone();
+            move || {
+                let mut seen = false;
+                for _ in 0..500 {
+                    if asked.exists() {
+                        seen = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                drop(held);
+                seen
+            }
+        });
+        let (_lock, why) = hold_yielding(&d, &dir, "r1", (STEP, LONG)).unwrap();
+        assert!(away.join().unwrap(), "away saw the ask before it let go");
+        assert_eq!(why.as_deref(), Some("resume"));
+        assert!(!asked.exists(), "the ask is withdrawn once the chat has it");
+    }
+
+    // S-81: away that does not let go within the wait: the error says how to stop it, and the ask
+    // stays, so it still gives the conversation up at the end of its turn.
+    #[test]
+    fn a_conversation_away_keeps_says_how_to_stop_it() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        away_working(&d, "r1", "news");
+        let _held = hold(&dir).unwrap();
+        let e = hold_yielding(&d, &dir, "r1", (STEP, 3 * STEP)).unwrap_err();
+        assert!(e.contains("clio away stop"), "{e}");
+        assert!(dir.join(crate::cli::away::PERSON_WANTS).exists());
+    }
+
+    // A conversation another `clio` holds, with no away run in it, is not asked for.
+    #[test]
+    fn a_conversation_another_clio_holds_is_not_asked_for() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        let _held = hold(&dir).unwrap();
+        // Nothing works: the answer is at once, and no ask is left.
+        let e = hold_yielding(&d, &dir, "r1", (STEP, LONG)).unwrap_err();
+        assert_eq!(e, OPEN_ELSEWHERE);
+        // Away works in another conversation: the same.
+        away_working(&d, "r2", "resume");
+        let e = hold_yielding(&d, &dir, "r1", (STEP, LONG)).unwrap_err();
+        assert_eq!(e, OPEN_ELSEWHERE);
+        assert!(!dir.join(crate::cli::away::PERSON_WANTS).exists());
+    }
+
+    /// A mark as another boot left it (`restart`), a closed window's, or one already `left`.
+    fn cut_by(dir: &Path, kind: &str) {
+        turn_mark::write(dir, "clio", &Default::default(), None).unwrap();
+        let mut m = turn_mark::read(dir).unwrap();
+        match kind {
+            "restart" => m.boot = Some("another-boot".into()),
+            "orphan" => m.pid = u32::MAX - 1,
+            _ => m.left = true,
+        }
+        std::fs::write(dir.join("turn.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+    }
+
+    // S-55: a restart's cut turn goes on in the chat only when the runtime lets it (nothing
+    // waits, not suspect, no cap kept: `go_on`); else the chat says so and the mark is gone.
+    #[test]
+    fn a_restart_cut_turn_goes_on_only_when_the_runtime_lets_it() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        cut_by(&dir, "restart");
+        let (notes, resume, _) = on_open(&d, &dir, None, || true);
+        assert!(resume && notes.is_empty(), "{notes:?}");
+        // The resumed turn writes its own mark over this one, keeping the count.
+        assert!(turn_mark::read(&dir).is_some());
+        let (notes, resume, _) = on_open(&d, &dir, None, || false);
+        assert!(!resume);
+        assert_eq!(notes, [turn_mark::CUT_NOTE]);
+        assert!(turn_mark::read(&dir).is_none(), "said once");
+    }
+
+    // S-55: a window that was closed, or a mark already left, is only said: never a turn.
+    #[test]
+    fn a_closed_window_is_only_said_and_its_mark_goes() {
+        for kind in ["orphan", "left"] {
+            let t = tempfile::tempdir().unwrap();
+            let (d, dir) = away_dirs(t.path(), "r1");
+            cut_by(&dir, kind);
+            let (notes, resume, _) = on_open(&d, &dir, None, || panic!("{kind} asks no runtime"));
+            assert!(!resume, "{kind}");
+            assert_eq!(notes, [turn_mark::CUT_NOTE], "{kind}");
+            assert!(turn_mark::read(&dir).is_none(), "{kind}");
+        }
+    }
+
+    // A conversation the person closed (or Esc left, which leaves no mark) is not resumed.
+    #[test]
+    fn a_conversation_the_person_closed_is_not_resumed() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        let (notes, resume, _) = on_open(&d, &dir, None, || panic!("no mark, no question"));
+        assert!(!resume && notes.is_empty());
+    }
+
+    // S-85: when the person's chat opens with suggestions open, one note shows the first three
+    // (cleaned for the screen) and where the rest are; it is the person's, never the model's.
+    #[test]
+    fn the_chat_shows_three_suggestions_at_most_when_it_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert!(notes.is_empty(), "none open, no note: {notes:?}");
+        let file = crate::cli::suggestions::file(&d);
+        for title in ["One \u{1b}[31mred\u{1b}[0m", "Two", "Three", "Four", "Five"] {
+            let s = clio_toolhost::suggest::Suggestion {
+                id: 0,
+                title: title.into(),
+                why: "why".into(),
+                prompt: "Do it.".into(),
+                at_ms: 1,
+                run: "r1".into(),
+                hidden_ms: None,
+                started_ms: None,
+            };
+            clio_toolhost::suggest::add(&file, s, 1).unwrap();
+        }
+        let (notes, _, news) = on_open(&d, &dir, None, || true);
+        assert_eq!(
+            notes,
+            [
+                "Clio left you 5 suggestions: 1 · One red; 2 · Two; 3 · Three · /suggestions shows all"
+            ]
+        );
+        assert!(news.is_empty(), "the model is not told: {news:?}");
+    }
+
+    // The person came in while away worked: it stopped for them, and what it left is theirs to
+    // go on from (no turn of Clio's by herself after the one they cut).
+    #[test]
+    fn what_away_stopped_for_the_person_is_not_resumed() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        cut_by(&dir, "restart");
+        let (notes, resume, _) = on_open(&d, &dir, Some("resume"), || panic!("asks no runtime"));
+        let said = "Clio was working here by herself (resume) and stopped for you: say \"go on\"";
+        assert!(!resume);
+        assert_eq!(notes, [said]);
+        assert!(turn_mark::read(&dir).is_none());
+    }
+
+    // What away did while no chat was open is shown once, as a quiet note.
+    #[test]
+    fn away_notices_show_once_when_a_chat_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        crate::cli::services::with_notices_in(&d.data.join("away"), "notices.json", |all| {
+            all.push(crate::cli::services::Notice {
+                at_ms: 1,
+                name: String::new(),
+                text: "Clio went on by herself (resume): done".into(),
+                seen: false,
+            });
+        })
+        .unwrap();
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert_eq!(notes, ["Clio went on by herself (resume): done"]);
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    // The line that tells an existing install that away is on comes with the notices of the first
+    // person's chat, once; away's own opens and `close-session` are not that chat.
+    #[test]
+    fn the_away_line_shows_once_when_a_chat_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        std::fs::remove_file(d.data.join("away/told")).unwrap();
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert_eq!(notes, [crate::cli::away::TOLD_LINE]);
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert!(notes.is_empty(), "{notes:?}");
+        let dirs = Arc::new(d);
+        assert!(LocalSource::new(dirs.clone()).person_chat());
+        assert!(!LocalSource::new(dirs.clone()).away().person_chat());
+        assert!(!LocalSource::new(dirs).closing().person_chat());
+    }
+    // The connectors line comes with the notices of the first person's chat, once, and an
+    // abandoned open gives it back.
+    #[test]
+    fn the_connectors_line_shows_once_when_a_chat_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        std::fs::create_dir_all(crate::cli::round::root(&d)).unwrap();
+        std::fs::write(
+            crate::cli::round::root(&d).join(crate::cli::round::MIGRATED),
+            "free",
+        )
+        .unwrap();
+        let (notes, _, news) = on_open(&d, &dir, None, || true);
+        assert_eq!(notes, [crate::cli::round::TOLD_LINE]);
+        crate::cli::away::give_back(&d, &news);
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert_eq!(notes, [crate::cli::round::TOLD_LINE], "given back");
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    // S-81: away takes `running.json` away before it lets go of the lock (it still stops Pi and
+    // seals the session): once the chat asked, a lock still held with nothing working is waited
+    // for, not an error. The person always gets in.
+    #[test]
+    fn the_chat_keeps_waiting_while_away_finishes_letting_go() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        away_working(&d, "r1", "resume");
+        let held = hold(&dir).unwrap();
+        let asked = dir.join(crate::cli::away::PERSON_WANTS);
+        let away = std::thread::spawn({
+            let (asked, running) = (asked.clone(), d.data.join("away/running.json"));
+            move || {
+                for _ in 0..500 {
+                    if asked.exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                // The gap: the run is gone from the record, the lock is still held.
+                std::fs::remove_file(running).unwrap();
+                std::fs::remove_file(asked).unwrap();
+                std::thread::sleep(8 * STEP);
+                drop(held);
+            }
+        });
+        let (_lock, why) = hold_yielding(&d, &dir, "r1", (STEP, LONG)).unwrap();
+        away.join().unwrap();
+        assert_eq!(why.as_deref(), Some("resume"));
+    }
+
+    // The same gap, but away never lets go and nothing works: it ends at the deadline and says the
+    // conversation is open elsewhere (it is no away run any more).
+    #[test]
+    fn a_lock_nobody_works_behind_ends_at_the_deadline() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        away_working(&d, "r1", "resume");
+        let _held = hold(&dir).unwrap();
+        let (running, asked) = (
+            d.data.join("away/running.json"),
+            dir.join(crate::cli::away::PERSON_WANTS),
+        );
+        // Away takes itself out of the record once it saw the ask, and never lets go of the lock.
+        let gone = std::thread::spawn(move || {
+            for _ in 0..500 {
+                if asked.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::fs::remove_file(running).unwrap();
+        });
+        let e = hold_yielding(&d, &dir, "r1", (STEP, 15 * STEP)).unwrap_err();
+        gone.join().unwrap();
+        assert_eq!(e, OPEN_ELSEWHERE);
+    }
+
+    // S-81: a chat that resumes a restart's turn counts it, and never makes a third: the cut turn
+    // that has been resumed `MAX_RESUMES` times is said and left to the person.
+    #[test]
+    fn the_chat_never_resumes_a_cut_turn_a_third_time() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        cut_by(&dir, "restart");
+        for n in 1..=crate::cli::away::MAX_RESUMES {
+            let (notes, resume, _) = on_open(&d, &dir, None, || true);
+            assert!(resume && notes.is_empty(), "resume {n}: {notes:?}");
+            assert_eq!(turn_mark::read(&dir).unwrap().resumes, n);
+        }
+        let (notes, resume, _) = on_open(&d, &dir, None, || panic!("a third asks nothing"));
+        assert!(!resume);
+        assert_eq!(notes, [turn_mark::CUT_NOTE]);
+        assert!(turn_mark::read(&dir).is_none());
+    }
+
+    // A restart's cut turn that a person's own turn since has not reset: the count is the mark's.
+    #[test]
+    fn a_mark_that_was_resumed_twice_by_away_is_not_resumed_by_the_chat() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        cut_by(&dir, "restart");
+        let mut m = turn_mark::read(&dir).unwrap();
+        m.resumes = crate::cli::away::MAX_RESUMES;
+        std::fs::write(dir.join("turn.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        let (notes, resume, _) = on_open(&d, &dir, None, || true);
+        assert!(!resume);
+        assert_eq!(notes, [turn_mark::CUT_NOTE]);
+    }
+
+    // What an open took and its chat never showed (the open was abandoned) is given back: the
+    // notices and the one-time line come again to the next chat.
+    #[test]
+    fn what_an_abandoned_open_took_comes_back() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        std::fs::remove_file(d.data.join("away/told")).unwrap();
+        crate::cli::services::with_notices_in(&d.data.join("away"), "notices.json", |all| {
+            all.push(crate::cli::services::Notice {
+                at_ms: 1,
+                name: String::new(),
+                text: "Clio went on by herself (resume): done".into(),
+                seen: false,
+            });
+        })
+        .unwrap();
+        let (notes, _, news) = on_open(&d, &dir, None, || true);
+        assert_eq!(news, notes, "both are away's");
+        assert_eq!(notes.len(), 2);
+        crate::cli::away::give_back(&d, &news);
+        let (again, _, _) = on_open(&d, &dir, None, || true);
+        assert_eq!(again.len(), 2, "{again:?}");
+        assert!(again.contains(&crate::cli::away::TOLD_LINE.to_owned()));
+        assert!(again.contains(&"Clio went on by herself (resume): done".to_owned()));
+        let (none, _, _) = on_open(&d, &dir, None, || true);
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    // The yield note says it: away's own notice does not say "she stopped for you" again, and
+    // keeps the rest (what she did, what waits).
+    #[test]
+    fn the_yield_is_said_once() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, dir) = away_dirs(t.path(), "r1");
+        let text = format!(
+            "Clio went on by herself (resume): first line{} · 2 decisions wait for you",
+            crate::cli::away::STOPPED_FOR_YOU
+        );
+        crate::cli::services::with_notices_in(&d.data.join("away"), "notices.json", |all| {
+            all.push(crate::cli::services::Notice {
+                at_ms: 1,
+                name: String::new(),
+                text,
+                seen: false,
+            });
+        })
+        .unwrap();
+        let (notes, _, _) = on_open(&d, &dir, Some("resume"), || true);
+        assert_eq!(
+            notes,
+            [
+                crate::cli::away::stopped_for_you("resume"),
+                "Clio went on by herself (resume): first line · 2 decisions wait for you".into()
+            ]
+        );
+        // Nobody yielded: her notice is as she wrote it.
+        let text = format!(
+            "Clio went on by herself (resume): x{}",
+            crate::cli::away::STOPPED_FOR_YOU
+        );
+        crate::cli::services::with_notices_in(&d.data.join("away"), "notices.json", |all| {
+            all.push(crate::cli::services::Notice {
+                at_ms: 2,
+                name: String::new(),
+                text: text.clone(),
+                seen: false,
+            });
+        })
+        .unwrap();
+        let (notes, _, _) = on_open(&d, &dir, None, || true);
+        assert_eq!(notes, [text]);
     }
 }

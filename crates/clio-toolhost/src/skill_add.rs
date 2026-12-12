@@ -2025,11 +2025,10 @@ impl crate::ToolHost {
                 crate::SUSPECT_REASON
             ));
         }
-        // Under bypass nothing waits for the person (S-72): the judge answers in their place.
+        // Under bypass the judge answers in the person's place (S-72); an unjudged conversation's
+        // skills wait for them.
         let bypass = self.bypass_here(&h.cfg.state);
-        if let Some(why) = self.bypass_refuses(&h.cfg.state, &req.session) {
-            return fail(why);
-        }
+        self.bypass_waits(&h.cfg.state, &req.session);
         if let Some(k) = args
             .keys()
             .find(|k| !matches!(k.as_str(), "source" | "names" | "reason"))
@@ -2099,15 +2098,15 @@ impl crate::ToolHost {
             Err(why) => return fail(&why),
         };
         // Under bypass the verdict each item holds answers in the person's place: one flagged
-        // takes the flag path, one not judged is refused; none of them is set aside.
+        // takes the flag path and none is set aside; one not judged waits for the person
+        // (`UNCLEAN_KEPT`).
         if bypass && items.iter().any(|a| a["judge"] == "flagged") {
             self.mark(&req.session, "suspect");
             self.close_window_flagged();
             return fail(crate::grant::REFUSED_FLAGGED);
         }
-        if bypass && items.iter().any(|a| a["judge"] != "clean") {
-            return fail(crate::grant::REFUSED_SILENT);
-        }
+        // Every file read clean: what bypass would add by itself were the conversation not marked.
+        let all_clean = items.iter().all(|a| a["judge"] == "clean");
         let origin = items
             .first()
             .and_then(|a| a["origin"].as_str())
@@ -2142,6 +2141,11 @@ impl crate::ToolHost {
         let text = if later {
             format!(
                 "set aside from {origin}: {}. The judge read every file clean in the person's place, so Clio adds each by herself when this turn ends, under the person's bypass; then it is available from the next session, and you hear what came of it in a turn she starts by herself. Nothing is installed yet. Do not ask the person for it, and do not add them again meanwhile; go on with the rest.",
+                set.join(", ")
+            )
+        } else if bypass && all_clean && self.is_unjudged(&req.session) {
+            format!(
+                "set aside from {origin}: {}. The judge has not finished reading what this conversation read, so nothing is added yet: once it does, Clio adds each by herself under the person's bypass (you hear what came of it in a turn she starts by herself), and if that reading does not end clean each waits for the person's yes. Nothing is installed yet. Do not add them again meanwhile; go on with the rest and say so at the end.",
                 set.join(", ")
             )
         } else {

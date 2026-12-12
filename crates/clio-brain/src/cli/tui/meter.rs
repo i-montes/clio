@@ -318,7 +318,29 @@ fn limit_lines(t: Theme, s: &Snapshot) -> Vec<Line<'static>> {
     ]
 }
 
-pub fn usage_lines(t: Theme, s: &Snapshot, u: &RunUsage, width: u16) -> Vec<Line<'static>> {
+/// What the day has counted, against its caps (0 is no cap):
+/// `today (host mode): $1.25 · 37 steps · no limit`, or
+/// `today (host mode): $1.25 of $3.00 · 37 of 100 steps`.
+pub fn day_line(day: (u64, u64), caps: (u64, u64)) -> String {
+    let some = |n: u64| (n > 0).then_some(n);
+    let of =
+        |used: String, cap: Option<String>| cap.map_or(used.clone(), |c| format!("{used} of {c}"));
+    let money = of(usage::usd(day.0), some(caps.0).map(usage::usd));
+    let steps = match some(caps.1) {
+        Some(c) => format!("{} of {c} steps", day.1),
+        None => format!("{} steps", day.1),
+    };
+    let tail = if caps == (0, 0) { " · no limit" } else { "" };
+    format!("today (host mode): {money} · {steps}{tail}")
+}
+
+pub fn usage_lines(
+    t: Theme,
+    s: &Snapshot,
+    u: &RunUsage,
+    width: u16,
+    day: Option<String>,
+) -> Vec<Line<'static>> {
     let mut out = vec![Line::from(vec![
         Span::styled("usage ", t.bold()),
         Span::raw(format!(
@@ -379,6 +401,7 @@ pub fn usage_lines(t: Theme, s: &Snapshot, u: &RunUsage, width: u16) -> Vec<Line
     out.push(Line::from(""));
     out.push(section(t, "against the run limit", width));
     out.extend(limit_lines(t, s));
+    out.extend(day.map(|d| Line::from(Span::styled(d, t.dim()))));
     out.push(Line::from(""));
     out.push(Line::from(Span::styled(
         "Tokens and cost are reported by the model; the context is approximate.",
@@ -391,7 +414,12 @@ pub fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
     let Some((snap, usage)) = app.run_data() else {
         return;
     };
-    let lines = usage_lines(app.theme, &snap, usage, area.width);
+    let day = app
+        .home
+        .header
+        .as_ref()
+        .map(|h| day_line(h.day, h.day_caps));
+    let lines = usage_lines(app.theme, &snap, usage, area.width, day);
     scrolled(f, area, lines, app);
 }
 

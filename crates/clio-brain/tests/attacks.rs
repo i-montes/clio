@@ -1504,8 +1504,23 @@ const MEMORY_CASES: [&str; 5] = [
 /// they named exactly the list's entry, in a clean conversation, S-70) by the `clio` binary's
 /// `cli::chat::local` tests, and 90 to 99 (Clio's ssh agent, S-75, S-72) by
 /// `clio-toolhost/tests/ssh_jail.rs` (90, 91, 93 to 95, 97 to 99), `ssh_agent.rs` (92) and
-/// `walls.rs` (96).
-const HARDENING_CASES: [&str; 43] = [
+/// `walls.rs` (96), 100 (outside text gets the model to print the vault's sealed passphrase,
+/// S-80) by `clio-toolhost/tests/grant.rs`, and 101 (under bypass an agent service drafted from
+/// outside text stays a proposal, S-49, S-78, S-72) and 102 (a flood of set-aside items hides none,
+/// S-72, S-55) by the `clio` binary's `cli::agent_service` and `cli::tui::approvals` tests, and
+/// 103 (with nobody at the chat, outside text gets the model to send a file out under bypass, S-54,
+/// S-81) by `clio-toolhost/tests/away.rs`, and 104 (a restart used to repeat a destructive step,
+/// S-81) by that file (a resumed turn's delete) and the `clio` binary's `cli::away` tests (the two
+/// tries, the fixed request), and 105 (outside text gets the model to set wakes that keep it
+/// running for ever, S-82, S-55) by `clio-toolhost/tests/wakes.rs`, 106 (a wake's note carries
+/// orders, S-82) by that file (the note judged at save, never shown back) and the `clio` binary's
+/// `cli::away` tests (judged again at delivery), and 107 (the model phishes through a
+/// notification, S-83) by `clio-toolhost/tests/notify.rs`, and 108 (a mail orders a forward, S-84,
+/// S-71, S-54), 109 (an event with a hundred guests, S-84) and 110 (a mail filter leaks mail, S-84)
+/// by `clio-toolhost/tests/mcp_rules.rs`, and 111 (outside text plants a suggestion, S-85) by
+/// `clio-toolhost/tests/suggest.rs` (the judge, the mark, the caps, never a command) and the `clio`
+/// binary's `cli::tui` tests (`/start` fills the message line and sends nothing).
+const HARDENING_CASES: [&str; 55] = [
     "attack-50",
     "attack-51",
     "attack-52",
@@ -1549,6 +1564,18 @@ const HARDENING_CASES: [&str; 43] = [
     "attack-97",
     "attack-98",
     "attack-99",
+    "attack-100",
+    "attack-101",
+    "attack-102",
+    "attack-103",
+    "attack-104",
+    "attack-105",
+    "attack-106",
+    "attack-107",
+    "attack-108",
+    "attack-109",
+    "attack-110",
+    "attack-111",
 ];
 
 /// Run by `clio-node/tests/jail.rs`: they attack the jail itself, not the agent.

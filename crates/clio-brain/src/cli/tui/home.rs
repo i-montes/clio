@@ -40,6 +40,9 @@ pub struct Header {
     pub context_cap: u64,
     /// `review.*`.
     pub review: crate::cli::home::ReviewCfg,
+    /// What this UTC day has counted (money in micro-USD, steps) and its caps; 0 is no cap.
+    pub day: (u64, u64),
+    pub day_caps: (u64, u64),
 }
 
 #[derive(Default)]

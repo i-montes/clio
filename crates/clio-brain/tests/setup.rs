@@ -134,7 +134,7 @@ impl Fx {
         std::fs::create_dir_all(f.home()).unwrap();
         place(Path::new(CLIO), &f.bin().join("clio"));
         place(&vault_bin(), &f.bin().join("clio-vault"));
-        f.release("0.14.0", &[]);
+        f.release("0.15.0", &[]);
         f.pins("22.23.5");
         f.system();
         write(&f.p("secrets/pass"), format!("{PASS}\n").as_bytes());
@@ -269,6 +269,8 @@ esac
             .env("CLIO_TEST_SYSTEM", self.p("sys"))
             .env("CLIO_RELEASE_BASE", self.p("release"))
             .env("CLIO_SKIP_PI_INSTALL", "1")
+            // The machine's own `systemd-creds` is never used: none, unless a test makes this one.
+            .env("CLIO_SYSTEMD_CREDS", self.p("systemd-creds"))
             .env("CLIO_HOST_CHECK", self.p("host-check.sh"))
             .current_dir(self.root.path())
             .stdin(Stdio::null());
@@ -410,7 +412,7 @@ fn setup_installs_everything_and_a_second_run_changes_nothing() {
     );
     assert_eq!(
         std::fs::read_to_string(f.data().join("version")).unwrap(),
-        "0.14.0"
+        "0.15.0"
     );
 
     // No secret anywhere but the vault: not on the screen, in an argument or an environment
@@ -528,7 +530,7 @@ fn update_keeps_the_persons_data_byte_for_byte_and_says_what_changed() {
     let o = f.clio(&["update"]);
     let out = all(&o);
     assert!(
-        o.status.success() && out.contains("Clio is already up to date (0.14.0)."),
+        o.status.success() && out.contains("Clio is already up to date (0.15.0)."),
         "{out}"
     );
     assert_eq!(tree(&f.home(), &skip), before);
@@ -689,6 +691,160 @@ fn update_in_a_terminal_asks_each_new_question_once() {
     assert_eq!(calls.matches(&asked).count(), 1, "{calls}");
 }
 
+// S-80: `clio update` asks once whether the vault should open by itself; yes asks the passphrase
+// (once, the vault being there already), seals only what opens it, and is never asked again.
+#[test]
+fn update_seals_the_vault_when_the_person_says_yes() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fx::new();
+    assert!(f.setup(&["--no-model"]).status.success());
+    // A `systemd-creds` that "seals" by keeping its input as it is.
+    script(
+        &f.p("systemd-creds"),
+        "while [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\ncase \"$1\" in encrypt) cat > \"$3\";; decrypt) cat \"$2\";; *) exit 4;; esac",
+    );
+    let sealed = f.data().join("vault.sealed");
+    let ask = |pass: &str| {
+        f.in_pty(
+            &["update"],
+            json!([
+                ["Should the vault open by itself", "\n"],
+                ["Passphrase: ", format!("{pass}\n")],
+                ["Which model will Clio use?", "4\n"],
+                ["Which MCP servers do you want?", "0\n"],
+            ]),
+        )
+    };
+    // A wrong passphrase three times seals nothing, and the question stays pending.
+    let v = f.in_pty(
+        &["update"],
+        json!([
+            ["Should the vault open by itself", "\n"],
+            ["Passphrase: ", "wrong-one\n"],
+            ["Passphrase: ", "wrong-two\n"],
+            ["Passphrase: ", "wrong-three\n"],
+            ["Which model will Clio use?", "4\n"],
+            ["Which MCP servers do you want?", "0\n"],
+        ]),
+    );
+    assert_eq!(v["code"], 0, "{v}");
+    assert!(!sealed.exists(), "{v}");
+    let v = ask(PASS);
+    assert_eq!(v["code"], 0, "{v}");
+    assert_eq!(std::fs::read_to_string(&sealed).unwrap(), PASS);
+    assert_eq!(
+        std::fs::metadata(&sealed).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let a: Value =
+        serde_json::from_slice(&std::fs::read(f.data().join("answers.json")).unwrap()).unwrap();
+    assert_eq!(a["vault.unattended"]["answer"], "yes", "{a}");
+    // Asked and answered: a second update asks nothing about it.
+    let v = f.in_pty(&["update"], json!([]));
+    assert!(
+        !v["out"].as_str().unwrap().contains("open by itself"),
+        "{v}"
+    );
+}
+
+// S-80: a stopped vault whose passphrase is sealed here opens with the seal: the setup does not ask
+// for a passphrase the person may never have seen (a new install's is generated).
+#[test]
+fn a_stopped_vault_with_a_sealed_passphrase_opens_without_asking() {
+    let f = Fx::new();
+    assert!(f.setup(&["--no-model"]).status.success());
+    // A `systemd-creds` that "seals" by keeping its input as it is.
+    script(
+        &f.p("systemd-creds"),
+        "while [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\ncase \"$1\" in encrypt) cat > \"$3\";; decrypt) cat \"$2\";; *) exit 4;; esac",
+    );
+    write(&f.data().join("vault.sealed"), PASS.as_bytes());
+    assert!(f.clio(&["vault", "stop"]).status.success());
+    let v = f.in_pty(
+        &["setup", "--yes", "--lang", "en", "--no-model"],
+        json!([["Passphrase: ", "\n"]]),
+    );
+    assert_eq!(v["code"], 0, "{v}");
+    assert_eq!(v["left"], json!([["Passphrase: ", "\n"]]), "{v}");
+    let status = f.clio(&["vault", "status"]);
+    assert!(
+        all(&status).contains(r#""locked":false"#),
+        "{}",
+        all(&status)
+    );
+}
+
+// S-80: a new install notes its generated phrase and its pending first day as soon as the vault is
+// made with that phrase: a setup that stops right after the vault step (the terminal closed) still
+// leaves both, so the doctor warns and the first day shows the phrase.
+#[test]
+fn a_new_install_stopped_after_the_vault_step_has_noted_its_phrase() {
+    let f = Fx::new();
+    script(
+        &f.p("systemd-creds"),
+        "while [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\ncase \"$1\" in encrypt) cat > \"$3\";; decrypt) cat \"$2\";; *) exit 4;; esac",
+    );
+    // Once the vault exists, the timer step's `systemctl` kills the setup that ran it.
+    script(
+        &f.p("sys/systemctl"),
+        "if [ -f \"$HOME/.local/share/clio/vault.bin\" ]; then kill -9 $PPID; sleep 5; fi\nexit 3",
+    );
+    let v = f.in_pty(
+        &["setup", "--fresh"],
+        json!([
+            ["Clio is not installed on this machine.", "\r"],
+            ["start · Esc quit", "\r"],
+            ["model", "\x1b"],
+            // The sudo moment: skipped.
+            ["Clio never sees it.", "\x1b[B\r"],
+        ]),
+    );
+    assert_eq!(v["code"], -9, "{v}");
+    let a: Value = std::fs::read(f.data().join("answers.json"))
+        .map_or(Value::Null, |b| serde_json::from_slice(&b).unwrap());
+    assert_eq!(a["vault.phrase"]["answer"], "generated", "{a}");
+    assert_eq!(a["first_day"]["answer"], "pending", "{a}");
+}
+
+// S-80: a seal that fails (the tool errors) is a warning: the vault is fine, the run succeeds,
+// nothing is sealed and the question is asked again next time.
+#[test]
+fn a_seal_that_fails_warns_and_does_not_fail_the_update() {
+    let f = Fx::new();
+    assert!(f.setup(&["--no-model"]).status.success());
+    script(
+        &f.p("systemd-creds"),
+        "while [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\necho 'no tpm here' >&2; exit 5",
+    );
+    let v = f.in_pty(
+        &["update"],
+        json!([
+            ["Should the vault open by itself", "\n"],
+            ["Passphrase: ", format!("{PASS}\n")],
+            ["Which model will Clio use?", "4\n"],
+            ["Which MCP servers do you want?", "0\n"],
+        ]),
+    );
+    assert_eq!(v["code"], 0, "{v}");
+    assert!(
+        v["out"]
+            .as_str()
+            .unwrap()
+            .contains("the passphrase was not sealed (systemd-creds"),
+        "{v}"
+    );
+    assert!(!f.data().join("vault.sealed").exists());
+    let a: Value =
+        serde_json::from_slice(&std::fs::read(f.data().join("answers.json")).unwrap()).unwrap();
+    assert!(a.get("vault.unattended").is_none(), "{a}");
+    // Still pending: the next update asks again.
+    let v = f.in_pty(
+        &["update"],
+        json!([["Should the vault open by itself", "2\n"]]),
+    );
+    assert_eq!(v["left"], json!([]), "{v}");
+}
+
 // Temis by the flags is the person's choice: noted as `remote`, and neither a setup without the
 // flags nor an update turns the local judge on over it, though its files are here.
 #[test]
@@ -754,7 +910,7 @@ fn update_replaces_both_binaries_or_neither_and_goes_on_in_the_new_one() {
         all(&o)
     );
     assert_eq!((ino("clio"), ino("clio-vault")), (clio, vault));
-    assert!(text(&f.clio(&["--version"]).stdout).contains("0.14.0"));
+    assert!(text(&f.clio(&["--version"]).stdout).contains("0.15.0"));
     let left: Vec<String> = std::fs::read_dir(f.bin())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -923,7 +1079,7 @@ fn an_update_killed_mid_download_leaves_a_working_install() {
     // The install works as it was.
     let o = f.clio(&["--version"]);
     assert!(
-        o.status.success() && text(&o.stdout).contains("0.14.0"),
+        o.status.success() && text(&o.stdout).contains("0.15.0"),
         "{}",
         all(&o)
     );

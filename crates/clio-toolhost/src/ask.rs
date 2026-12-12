@@ -190,7 +190,101 @@ fn only_readers(text: &str) -> bool {
         .all(|raw| raw.is_empty() || only_reads_or_stores(raw, lifted))
 }
 
+/// The line reads back the passphrase sealed to this machine (S-80), so it is the person's alone:
+/// it names `systemd-creds` and `decrypt` anywhere (any argument of any program, a `$(…)`, `xargs`,
+/// `sh -c`, a launcher's command), or the service manager's own way of decrypting a credential
+/// (`LoadCredentialEncrypted`, `SetCredentialEncrypted`, `ImportCredential`), or the varlink
+/// service `systemd-creds` itself calls (`io.systemd.Credentials`, the socket and the method:
+/// `varlinkctl call /run/systemd/io.systemd.Credentials io.systemd.Credentials.Decrypt …`). The words are looked
+/// for as written, without quotes and backslashes, without a `\`-new line (an inner shell joins
+/// it inside single quotes), with bash's `$'…'` decoded, and without any white space. It fails
+/// closed, with no exemption for readers. Not seen: a name or option built at run time (a
+/// variable, a substitution, a glob in the tool's name).
+fn opens_the_seal(text: &str) -> bool {
+    let written = squash(&joined(text));
+    let unwrapped = text.replace("\\\n", "");
+    let forms = [written, squash(&unwrapped), squash(&ansi_c(&unwrapped))];
+    forms.iter().any(|f| {
+        [f.clone(), bare(f)].iter().any(|t| {
+            let spaced = t.to_lowercase();
+            // Without white space only the pair of words (a continuation or a new line inside a
+            // word): the properties' names read as words of a sentence (`import credentials`).
+            let packed: String = spaced.chars().filter(|c| !c.is_whitespace()).collect();
+            [spaced.as_str(), packed.as_str()]
+                .iter()
+                .any(|t| t.contains("systemd-creds") && t.contains("decrypt"))
+                || [
+                    "loadcredentialencrypted",
+                    "setcredentialencrypted",
+                    "importcredential",
+                    "io.systemd.credentials",
+                ]
+                .iter()
+                .any(|k| spaced.contains(k))
+        })
+    })
+}
+
+/// `text` with each bash `$'…'` span decoded (`\xHH`, `\NNN`, `\uHHHH`, `\UHHHHHHHH`, `\e`, `\n`,
+/// `\t`, `\\`, `\'`, `\"`; any other escape is its character) and its quotes taken out.
+fn ansi_c(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.find("$'") {
+        out.push_str(&rest[..i]);
+        let mut chars = rest[i + 2..].chars().peekable();
+        let mut used = i + 2;
+        while let Some(c) = chars.next() {
+            used += c.len_utf8();
+            if c == '\'' {
+                break;
+            }
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            let Some(e) = chars.next() else { break };
+            used += e.len_utf8();
+            // How a number escape reads: its base, how many more digits it takes, its first.
+            let (radix, more, mut n) = match e {
+                'x' => (16, 2, None),
+                'u' => (16, 4, None),
+                'U' => (16, 8, None),
+                '0'..='7' => (8, 2, e.to_digit(8)),
+                _ => (0, 0, None),
+            };
+            if radix != 0 {
+                for _ in 0..more {
+                    let Some(d) = chars.peek().and_then(|c| c.to_digit(radix)) else {
+                        break;
+                    };
+                    n = Some(n.unwrap_or(0) * radix + d);
+                    used += 1;
+                    chars.next();
+                }
+                // Bash keeps a byte of an octal escape: `\544` is `\144`.
+                out.extend(
+                    n.map(|n| if radix == 8 { n & 0xFF } else { n })
+                        .and_then(char::from_u32),
+                );
+                continue;
+            }
+            out.push(match e {
+                'e' | 'E' => '\u{1b}',
+                'n' => '\n',
+                't' => '\t',
+                other => other,
+            });
+        }
+        rest = &rest[used.min(rest.len())..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn own_in_text(text: &str) -> bool {
+    if opens_the_seal(text) {
+        return true;
+    }
     let text = squash(&joined(text));
     let lifted = runs_what_it_prints(&text);
     let text = without_data_heredocs(&text, lifted);
@@ -202,6 +296,12 @@ fn own_in_text(text: &str) -> bool {
 /// and names Clio anywhere, in any path, quoting or renamed form: the jail's mask does not reach
 /// what it starts. A launcher whose words do not hold Clio's name is not seen here.
 pub fn launches_clio(text: &str) -> bool {
+    launches(text, names_clio)
+}
+
+/// `launches_clio`'s test with the way a line names Clio given (`named`): the plain name, or also
+/// Clio's folders written with a glob (`HostRules::reason`).
+fn launches(text: &str, named: impl Fn(&str) -> bool) -> bool {
     let launcher = std::iter::once(text).chain(lines(text)).any(|t| {
         split(&squash(&joined(t))).iter().any(|raw| {
             unwrap(raw)
@@ -210,7 +310,7 @@ pub fn launches_clio(text: &str) -> bool {
         })
     });
     let text = squash(&joined(text));
-    names_clio(&text)
+    named(&text)
         && (launcher
             || [text.as_str(), bare(&text).as_str()].iter().any(|t| {
                 LAUNCH_PATHS.is_match(t) || (t.contains("systemctl") && t.contains("--user"))
@@ -682,8 +782,9 @@ fn runs_own(program: &str, args: &[String]) -> bool {
         ["memory", r, ..] if MEMORY_CLI_READS.contains(r) => false,
         [
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
-            | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "bypass" | "toolhost"
-            | "pi-net" | "skills" | "pi" | "sessions" | "ssh" | "close-session",
+            | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "away" | "wakes"
+            | "bypass" | "toolhost" | "pi-net" | "skills" | "pi" | "sessions" | "ssh"
+            | "close-session",
             ..,
         ] => true,
         _ => false,
@@ -1024,6 +1125,9 @@ const FACTORY: &[(Class, &str)] = &[
     // The person's service manager (and the system's) reached over D-Bus runs things outside
     // the launcher, unmasked: `systemd-run --user clio approve …`.
     (Control, r"^(systemd-run|gdbus|dbus-send|busctl)\b"),
+    // Reading back the passphrase sealed to this machine (`<data>/vault.sealed`) is the person's:
+    // `opens_the_seal` gives it its reason wherever the words stand; this row keeps its class.
+    (Control, r"^systemd-creds\b.*\bdecrypt\b"),
     // A scheduler runs a job later, outside the launcher and outside any permission window.
     (Control, r"^(crontab|at|batch)( |$)"),
     // The person's own service manager loading or starting what may be new (a unit file a
@@ -1759,7 +1863,18 @@ impl HostRules {
         {
             return Some(BODY_LINE);
         }
-        item_reason(class, what, machine)
+        item_reason(class, what, machine).or_else(|| {
+            // A launched line that names Clio's folder with a glob (`c?io`) is a launcher line
+            // naming Clio too: `item_reason` cannot see it without the folders.
+            (class == Control
+                && launches(what, |t| {
+                    names_clio(t)
+                        || [t.to_owned(), bare(t)]
+                            .iter()
+                            .any(|t| self.names_by_glob(t))
+                }))
+            .then_some(OWN_COMMAND)
+        })
     }
 
     /// The strictest class of the whole command and of each of its physical lines read alone
@@ -2600,6 +2715,19 @@ mod tests {
         )
     }
 
+    // S-80: bash's `$'…'` is read as bash reads it (it hides a name from a match on the text).
+    #[test]
+    fn ansi_c_spans_are_decoded() {
+        assert_eq!(ansi_c(r"a $'\x64e\143\162\u0079p\164' b"), "a decrypt b");
+        assert_eq!(ansi_c(r"$'it\'s\\ \e\n' $'x'y"), "it's\\ \u{1b}\n xy");
+        // No closing quote, a bad number, a lone `$'`: nothing panics, the text goes on.
+        assert_eq!(ansi_c("$'abc"), "abc");
+        assert_eq!(ansi_c(r"$'\xzz'"), "zz");
+        // An octal escape is one byte, as in bash: `\544` is `d`.
+        assert_eq!(ansi_c(r"$'\544'"), "d");
+        assert_eq!(ansi_c("plain $ 'x'"), "plain $ 'x'");
+    }
+
     // S-72: of what is `control`, the list marks as the machine's alone (which bypass may answer)
     // only what names none of Clio's paths (wherever they are), nothing called `clio` (her
     // commands, units, a `clio …` a scheduler or `systemd-run` would run), and no keys; one that
@@ -3393,6 +3521,42 @@ mod tests {
             assert_eq!(r.classify_command(c), Some(Control), "{c}");
         }
         assert_eq!(r.classify_command("systemctl status nginx"), None);
+    }
+
+    // S-81: going on with nobody at the chat is the person's to stop, turn off or start: the
+    // model running `clio away …` is `control`, one of their own commands.
+    #[test]
+    fn the_away_commands_are_the_persons_own() {
+        let r = HostRules::factory();
+        for c in [
+            "clio away stop",
+            "clio away off",
+            "clio away on",
+            "clio away run 20261210-abc resume",
+            "clio away run r1 wake w1",
+            "clio away run r1 news",
+        ] {
+            assert_eq!(r.classify_command(c), Some(Control), "{c}");
+            assert_eq!(item_reason(Control, c, false), Some(OWN_COMMAND), "{c}");
+        }
+    }
+
+    // S-82: the wakes are the person's: the model running `clio wakes …` is `control`, one of
+    // their own commands, the list and a note too (a note may hold what another conversation
+    // read; the model has `wake_list` for its own).
+    #[test]
+    fn the_wakes_commands_that_change_are_the_persons_own() {
+        let r = HostRules::factory();
+        for c in [
+            "clio wakes",
+            "clio wakes list",
+            "clio wakes cancel w1",
+            "clio wakes show w1",
+        ] {
+            assert_eq!(r.classify_command(c), Some(Control), "{c}");
+            assert_eq!(item_reason(Control, c, false), Some(OWN_COMMAND), "{c}");
+            assert!(persons_own(c), "{c}");
+        }
     }
 
     // S-70: signing in to a remote MCP server, out of it, and the vault that keeps its tokens are

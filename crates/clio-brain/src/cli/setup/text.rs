@@ -173,6 +173,7 @@ table! {
     NoteMcpLibsFailed: "Playwright queda fuera: no se pudieron instalar las bibliotecas de Chromium (clio mcp add playwright después)", "Playwright is left out: Chromium's libraries could not be installed (clio mcp add playwright later)";
     NoteNoSudoLibs: "no tienes sudo: faltan las bibliotecas de Chromium (Playwright)", "no sudo: Chromium's libraries (Playwright) are missing";
     NoteDoctorIssues: "hay avisos: ejecuta «clio doctor»", "there are warnings: run `clio doctor`";
+    NoteAnswersUnreadable: "answers.json no se puede leer, así que no se guardan las respuestas del instalador: arréglalo o restáuralo", "answers.json cannot be read, so setup's answers are not kept: fix or restore it";
 
     FailNet: "No se pudo descargar {}.", "Could not download {}.";
     FixNet: "Revisa la conexión y ejecuta «clio setup» otra vez.", "Check the connection and run `clio setup` again.";
@@ -196,6 +197,11 @@ table! {
     AskEmptyLater: "Enter vacío: después", "Empty Enter: later";
     ErrEmpty: "Está vacía.", "It is empty.";
     ErrWrongPass: "No abre el baúl: ¿la escribiste bien?", "It does not open the vault: did you type it right?";
+    UnattendedTitle: "¿Debe abrirse el baúl solo cuando esta máquina arranque?", "Should the vault open by itself when this machine starts?";
+    UnattendedHint: "Su contraseña se guarda sellada a esta máquina, así el trabajo programado sigue tras un reinicio. «clio vault seal --remove» lo deshace.", "Its passphrase is kept sealed to this machine, so scheduled work goes on after a restart. clio vault seal --remove undoes it.";
+    NoteSealFailed: "la contraseña no se selló ({})", "the passphrase was not sealed ({})";
+    UnattendedYes: "Sí", "Yes";
+    UnattendedNo: "No", "No";
 
     ModelTitle: "¿Qué modelo usará Clio?", "Which model will Clio use?";
     ModelHint: "Su clave va directamente al baúl.", "Its key goes straight into the vault.";

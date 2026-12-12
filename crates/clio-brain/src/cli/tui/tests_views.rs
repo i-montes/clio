@@ -541,6 +541,27 @@ fn u_shows_a_compact_table_per_step_with_running_totals_and_the_limits() {
 }
 
 #[test]
+fn usage_shows_the_day_and_says_when_there_is_no_cap() {
+    let mut a = live_app();
+    let h = a.home.header.as_mut().unwrap();
+    h.day = (1_250_000, 37);
+    h.day_caps = (0, 0);
+    let (a, _) = feed(a, vec![ch('U')]);
+    let t = screen_text(&a, 100, 30);
+    assert!(
+        t.contains("today (host mode): $1.25 · 37 steps · no limit"),
+        "{t}"
+    );
+    let mut a = a;
+    a.home.header.as_mut().unwrap().day_caps = (3_000_000, 100);
+    let t = screen_text(&a, 100, 30);
+    assert!(
+        t.contains("today (host mode): $1.25 of $3.00 · 37 of 100 steps"),
+        "{t}"
+    );
+}
+
+#[test]
 fn usage_costs_are_exact_and_accumulate_as_integers() {
     let mut a = live_app();
     a.live.usage.calls = vec![

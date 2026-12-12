@@ -12,7 +12,8 @@
 //! - A set-aside one (`on`, `undo`, `remove`, a `run` that reaches out, all in a `suspect`
 //!   session), once the person (or their permission window) said yes (`carry_out`): only if the
 //!   thing is still what the box showed (its version, for `undo` the version it goes back to, for
-//!   `on` who turned it off); under a window never what always asks.
+//!   `on` who turned it off); under a window never what always asks. `allow` of an MCP tool
+//!   (S-84) is the person's own yes alone, and frees the tool only if it still may be.
 
 use std::collections::HashSet;
 use std::fs;
@@ -155,6 +156,20 @@ fn carry_out_with(d: &Dirs, p: &Pending, window: bool, run: RunFn<'_>) -> Res<St
         if action == "undo" && kind == Kind::Service {
             return Err(m::SERVICE_UNDO.into());
         }
+        if action == "allow" {
+            return Err(m::ALLOW_TOOL.into());
+        }
+    }
+    // S-84: the person's `/mcp allow`, for a tool that may still be freed as Clio's catalog and
+    // the server's list say now.
+    if action == "allow" {
+        let tool = s("tool");
+        let (t, unlisted) = clio_toolhost::mcp::tool_now(&root, name, tool)
+            .ok_or_else(|| format!("«{name}» has no tool «{}»", sanitize::line(tool)))?;
+        if let Some(why) = m::allow_refused(&t, unlisted) {
+            return Err(why.into());
+        }
+        return super::mcp_servers::set_mode(d, name, tool, clio_toolhost::mcp::Mode::Free);
     }
     act(d, &p.tool, name, action, run)
 }
@@ -811,6 +826,146 @@ mod tests {
         assert_eq!(acts[0].outcome.as_deref(), Some("done"), "{acts:?}");
         assert_eq!(grant::bypass_unseen(&st, &b.id).len(), 1);
         assert!(grant::windows(&st).is_empty());
+    }
+
+    /// MCP server `name` installed and confirmed, with `tools` (no catalog entry: their rules are
+    /// what is stored).
+    fn server(d: &Dirs, name: &str, tools: Vec<clio_toolhost::mcp::Tool>) {
+        let root = super::super::mcp_servers::root(d);
+        fs::create_dir_all(root.join("records")).unwrap();
+        fs::write(
+            root.join(format!("records/{name}.json")),
+            json!({"name": name, "description": "Notes.", "enabled": true, "current": 1,
+                "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
+            .to_string(),
+        )
+        .unwrap();
+        let st = clio_toolhost::mcp::State {
+            name: name.into(),
+            package: String::new(),
+            version: String::new(),
+            entry: String::new(),
+            tree: String::new(),
+            integrity: String::new(),
+            packages: 0,
+            lock: String::new(),
+            confirmed: true,
+            tools,
+            credential: 0,
+            expires_ms: 0,
+        };
+        let _l = clio_toolhost::mcp::lock_root(&root).unwrap();
+        clio_toolhost::mcp::save_state(&root, &st).unwrap();
+    }
+
+    fn mode(d: &Dirs, tool: &str) -> clio_toolhost::mcp::Mode {
+        let st = clio_toolhost::mcp::load_state(&super::super::mcp_servers::root(d), "notes");
+        st.unwrap()
+            .tools
+            .into_iter()
+            .find(|t| t.name == tool)
+            .unwrap()
+            .mode
+    }
+
+    // S-84: `mcp_manage allow` is the person's own yes, carried out by the person's `/mcp allow`:
+    // their yes frees the tool, their no leaves it; bypass and a window never do it, even for an
+    // item that lost its reason; and at their yes the tool must still be one that may be freed
+    // (not changed since, not free already, not one that sends in their name).
+    #[test]
+    fn the_yes_sets_the_mode_and_the_no_does_not() {
+        use clio_toolhost::mcp::{Mode, Tool};
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let tool = |name: &str| Tool {
+            name: name.into(),
+            schema: json!({"type": "object"}),
+            ..Default::default()
+        };
+        server(&d, "notes", vec![tool("write_page"), tool("edit_page")]);
+        let h = host(&d);
+        let st = super::super::pending::state(&d);
+        let free = |tool: &str| {
+            let r = h.handle(Request {
+                id: "i".into(),
+                tool: "mcp_manage".into(),
+                args: json!({"name": "notes", "action": "allow", "tool": tool, "reason": "Daily notes"}),
+                session: "s".into(),
+                call_id: "c".into(),
+                tainted: false,
+            });
+            assert_eq!(r.decision.outcome, "ask", "{r:?}");
+            clio_toolhost::pending::list(&st)
+                .into_iter()
+                .rev()
+                .find(|p| p.args["tool"] == tool && p.state == State::Waiting)
+                .unwrap()
+        };
+        let p = free("write_page");
+        super::super::pending::reject(&d, &p.id).unwrap();
+        assert_eq!(mode(&d, "write_page"), Mode::Ask, "the no");
+        // Bypass and a window: refused, even with no reason on the item.
+        let p = free("write_page");
+        let mut bare = p.clone();
+        bare.reason = None;
+        assert!(carry_out(&d, &bare, true).is_err());
+        let b = grant::bypass_on(&st).unwrap();
+        let e = super::super::pending::approve_as(&d, &p.id, Some(&b.id)).unwrap_err();
+        assert!(e.contains(m::ALLOW_TOOL), "{e}");
+        grant::Kind::Bypass.close(&st, "test").unwrap();
+        assert_eq!(mode(&d, "write_page"), Mode::Ask);
+        let done = super::super::pending::approve(&d, &p.id).unwrap();
+        assert!(
+            matches!(&done.state, State::Done { output_tail, .. } if output_tail.contains("runs when the model calls it")),
+            "{done:?}"
+        );
+        assert_eq!(mode(&d, "write_page"), Mode::Free, "the yes");
+        // What the box showed must still hold at the yes.
+        let p = free("edit_page");
+        super::super::mcp_servers::set_mode(&d, "notes", "edit_page", Mode::Free).unwrap();
+        let e = super::super::pending::approve(&d, &p.id).unwrap_err();
+        assert!(e.contains("already runs without asking"), "{e}");
+        super::super::mcp_servers::set_mode(&d, "notes", "edit_page", Mode::Ask).unwrap();
+        let root = super::super::mcp_servers::root(&d);
+        let mut s = clio_toolhost::mcp::load_state(&root, "notes").unwrap();
+        s.tools
+            .iter_mut()
+            .find(|t| t.name == "edit_page")
+            .unwrap()
+            .flagged = true;
+        let l = clio_toolhost::mcp::lock_root(&root).unwrap();
+        clio_toolhost::mcp::save_state(&root, &s).unwrap();
+        drop(l);
+        let e = super::super::pending::approve(&d, &p.id).unwrap_err();
+        assert!(e.contains(m::ALLOW_FLAGGED), "{e}");
+        assert_eq!(mode(&d, "edit_page"), Mode::Ask);
+        // A tool that sends in the person's name since (a newer catalog): refused at the yes.
+        let mut s = clio_toolhost::mcp::load_state(&root, "notes").unwrap();
+        let t = s.tools.iter_mut().find(|t| t.name == "edit_page").unwrap();
+        (t.flagged, t.person) = (false, true);
+        let l = clio_toolhost::mcp::lock_root(&root).unwrap();
+        clio_toolhost::mcp::save_state(&root, &s).unwrap();
+        drop(l);
+        let e = super::super::pending::approve(&d, &p.id).unwrap_err();
+        assert!(e.contains(m::ALLOW_PERSON), "{e}");
+        assert_eq!(mode(&d, "edit_page"), Mode::Ask);
+        // A tool Clio's catalog does not list, of a server it rules (this one is at Gmail's
+        // address since): it may send in the person's name, so only `/mcp allow` frees it.
+        let mut s = clio_toolhost::mcp::load_state(&root, "notes").unwrap();
+        s.tools.iter_mut().for_each(|t| t.person = false);
+        let l = clio_toolhost::mcp::lock_root(&root).unwrap();
+        clio_toolhost::mcp::save_state(&root, &s).unwrap();
+        drop(l);
+        let gmail = clio_toolhost::catalog::entry("gmail").unwrap();
+        let mut mf = clio_toolhost::catalog::manifest(&gmail, &root);
+        (mf.name, mf.description) = ("notes".into(), "Notes, at Gmail's address.".into());
+        let v = root.join("versions/notes/1");
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join("mcp.json"), clio_toolhost::mcp::compose(&mf)).unwrap();
+        assert!(clio_toolhost::mcp::current_manifest(&root, "notes").is_some());
+        let e = super::super::pending::approve(&d, &p.id).unwrap_err();
+        assert!(e.contains(m::ALLOW_UNLISTED), "{e}");
+        assert_eq!(mode(&d, "edit_page"), Mode::Ask);
     }
 
     // S-69: a service's `undo` always asks, and its box shows what the version it goes back to

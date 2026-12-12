@@ -11,7 +11,7 @@ use super::steps::{Run, Step, connected};
 use super::text::{Lang, M, say};
 use super::{Opts, Plain, Sys, run_with};
 use crate::cli::home::Dirs;
-use crate::cli::{mcp_servers, vault};
+use crate::cli::{mcp_servers, vault, vault_seal};
 
 /// What the person answered, and the version of Clio that asked.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -41,7 +41,7 @@ pub struct Question {
     pub ask: fn(&mut Run<'_>) -> Option<Record>,
 }
 
-pub const QUESTIONS: [Question; 3] = [
+pub const QUESTIONS: [Question; 4] = [
     Question {
         id: "vault",
         step: Step::Vault,
@@ -51,6 +51,17 @@ pub const QUESTIONS: [Question; 3] = [
                 && vault::state(d) == vault::State::Missing
         },
         ask: |r| r.ask_vault().map(Record::new),
+    },
+    Question {
+        id: "vault.unattended",
+        step: Step::Vault,
+        pending: |d| {
+            unanswered(d, "vault.unattended")
+                && vault::state(d) != vault::State::Missing
+                && vault_seal::available()
+                && !vault_seal::sealed(d)
+        },
+        ask: |r| r.ask_sealed().map(Record::new),
     },
     Question {
         id: "model",
@@ -66,18 +77,7 @@ pub const QUESTIONS: [Question; 3] = [
             cfg!(target_os = "linux") && offered(d).iter().any(|n| !seen.contains(n))
         },
         ask: |r| {
-            // What was seen before, and every package server of the catalog: the ones offered
-            // now and the ones installed (which `offered` leaves out), so a server installed and
-            // later removed is not asked about again.
-            let mut seen = load(&r.dirs)
-                .remove("mcp")
-                .map(|r| r.seen)
-                .unwrap_or_default();
-            for e in clio_toolhost::catalog::catalog().servers {
-                if e.remote.is_none() && !seen.contains(&e.name) {
-                    seen.push(e.name);
-                }
-            }
+            let seen = catalog_seen(&r.dirs);
             r.ask_mcp().map(|a| Record {
                 seen,
                 ..Record::new(a)
@@ -85,6 +85,19 @@ pub const QUESTIONS: [Question; 3] = [
         },
     },
 ];
+
+/// What the `mcp` question has seen once it is answered: what was seen before, and every package
+/// server of the catalog (the ones offered now and the ones installed, which `offered` leaves out),
+/// so a server installed and later removed is not asked about again.
+pub fn catalog_seen(d: &Dirs) -> Vec<String> {
+    let mut seen = load(d).remove("mcp").map(|r| r.seen).unwrap_or_default();
+    for e in clio_toolhost::catalog::catalog().servers {
+        if e.remote.is_none() && !seen.contains(&e.name) {
+            seen.push(e.name);
+        }
+    }
+    seen
+}
 
 fn unanswered(d: &Dirs, id: &str) -> bool {
     !load(d).contains_key(id)
@@ -114,11 +127,77 @@ pub fn load(dirs: &Dirs) -> BTreeMap<String, Record> {
         .unwrap_or_default()
 }
 
+/// The vault's passphrase was generated for the person (a new install) and they have not seen it
+/// (`clio vault recovery`): the sealed copy is the only one.
+pub fn phrase_unseen(dirs: &Dirs) -> bool {
+    let said = load(dirs);
+    let is = |id: &str, v: &str| said.get(id).is_some_and(|r| r.answer == v);
+    is("vault.phrase", "generated") && !is("vault.recovery", "seen")
+}
+
+/// `answers.json` exists but cannot be read: what it says (a generated passphrase not yet seen)
+/// is unknown, so whoever guards the only copy must not take that for "nothing generated".
+pub fn answers_unreadable(dirs: &Dirs) -> bool {
+    match std::fs::read_to_string(path(dirs)) {
+        Ok(t) => serde_json::from_str::<BTreeMap<String, Record>>(&t).is_err(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// A new install's first day is not over (`first_day = "pending"`, set by `clio setup --fresh`).
+pub fn first_day_pending(dirs: &Dirs) -> bool {
+    load(dirs)
+        .get("first_day")
+        .is_some_and(|r| r.answer == "pending")
+}
+
+/// Most openings a pending first day is presented at (S-72): past them it is over, with no offer.
+pub const FIRST_DAY_OPENS: u32 = 5;
+
+/// answers.json's note that the first day's offer was shown (`yes`), or will not come (`skipped`,
+/// or `already-on`: bypass was on when the first day ended).
+pub const BYPASS_OFFERED: &str = "bypass.offered";
+
+/// An opening about to present the pending first day: counted, and whether it may. Past
+/// `FIRST_DAY_OPENS` the first day is over with no offer (the person still has `/bypass on`);
+/// a count that cannot be noted does not present.
+pub fn first_day_open(dirs: &Dirs) -> bool {
+    const OPENS: &str = "first_day.opens";
+    let n = load(dirs)
+        .get(OPENS)
+        .and_then(|r| r.answer.parse::<u32>().ok())
+        .unwrap_or(0)
+        + 1;
+    if n > FIRST_DAY_OPENS {
+        note(
+            dirs,
+            vec![
+                ("first_day", Record::new("done")),
+                (BYPASS_OFFERED, Record::new("skipped")),
+            ],
+        );
+        return false;
+    }
+    try_note(dirs, vec![(OPENS, Record::new(n.to_string()))]).is_ok()
+}
+
 /// Notes `said` over what was answered, replacing the file at once (never half written). A write
 /// that fails is ignored: that question is asked again.
 pub fn note(dirs: &Dirs, said: Vec<(&'static str, Record)>) {
+    let _ = try_note(dirs, said);
+}
+
+/// `note`, saying why nothing was written when the file is there and cannot be read: replacing it
+/// would lose what the guards read (a generated passphrase not yet seen).
+pub fn try_note(dirs: &Dirs, said: Vec<(&'static str, Record)>) -> Result<(), String> {
     if said.is_empty() || !dirs.data.is_dir() {
-        return;
+        return Ok(());
+    }
+    if answers_unreadable(dirs) {
+        return Err(format!(
+            "{} cannot be read, so nothing was noted in it: fix or restore it",
+            path(dirs).display()
+        ));
     }
     let mut all = load(dirs);
     all.extend(said.into_iter().map(|(id, r)| (id.to_owned(), r)));
@@ -129,6 +208,7 @@ pub fn note(dirs: &Dirs, said: Vec<(&'static str, Record)>) {
     {
         let _ = std::fs::remove_file(&tmp);
     }
+    Ok(())
 }
 
 /// Clio's own pending ids, in the registry's order.

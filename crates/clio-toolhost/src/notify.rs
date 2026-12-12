@@ -1,0 +1,262 @@
+//! The model's `notify` tool (S-83): a short, clean desktop notification, for the person's
+//! conversation only. The text is the model's, so it is outside text on its way to a place that
+//! draws it with no jail around it: the vault's cleaner first (a secret, a hidden character), one
+//! line, links replaced, markup escaped, at most `MAX_NOTIFY` characters; after `--` so it can
+//! never be an option; six an hour for the machine; and, in a conversation that read outside text,
+//! read by the judge, with only `FIXED_NOTIFY` going out when it flags the text or is silent.
+//!
+//! The desktop notifier is the brain's to choose (`--notify`, with the bus variables it needs in
+//! `--notify-env`): this host runs with an empty environment, and the model picks neither the
+//! program nor what it runs with.
+
+use std::fs;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::host::{now_ms, private_dir};
+use crate::{DecisionOut, Request, Response, TextVerdict, ToolHost};
+
+/// The longest notification, in characters.
+pub const MAX_NOTIFY: usize = 120;
+/// How many notifications an hour the machine shows.
+pub const MAX_NOTIFY_PER_HOUR: usize = 6;
+/// What goes out instead of a text the judge flagged or did not answer for.
+pub const FIXED_NOTIFY: &str = "something waits for you";
+/// How long the notifier is waited for.
+const WAIT: Duration = Duration::from_secs(3);
+const HOUR_MS: i64 = 3_600_000;
+/// In the host's state folder: when each of the last notifications went out.
+const COUNTS: &str = "notify.json";
+
+const NOT_HERE: &str = "only the person's conversation notifies them";
+const MARKED: &str = "this conversation is marked: no notification is sent";
+const NO_DESKTOP: &str = "this machine shows no desktop notifications: say it in your message";
+const NO_VAULT: &str = "the vault could not filter the text: no notification is sent";
+const EMPTY: &str = "there is nothing to say: give the text of the notification";
+
+/// What a conversation's tool host needs to notify (`--notify`, `--notify-env`).
+#[derive(Debug, Clone)]
+pub struct NotifyCfg {
+    /// The notifier (`notify-send`), as the brain found it. It may not be there.
+    pub program: PathBuf,
+    /// What it runs with, and nothing else: the desktop's bus (`DBUS_SESSION_BUS_ADDRESS`,
+    /// `XDG_RUNTIME_DIR`).
+    pub env: Vec<(String, String)>,
+}
+
+/// The variables a notifier may be given (`--notify-env`): where the desktop's bus is.
+pub const NOTIFY_ENV: [&str; 2] = ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
+
+#[derive(Serialize, Deserialize, Default)]
+struct Counts {
+    sent_ms: Vec<i64>,
+}
+
+/// A place in the hour, taken under the machine's lock: every conversation and every process
+/// counts in the same file. A time in the future (the clock was put back) counts too, so the
+/// budget opens only with time. A file that cannot be read starts again.
+fn reserve(state: &Path, now: i64) -> Result<(), String> {
+    private_dir(state).map_err(|e| format!("notifications: {e}"))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(state.join("notify.lock"))
+        .map_err(|e| format!("notifications: {e}"))?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|e| format!("notifications: {e}"))?;
+    let file = state.join(COUNTS);
+    let mut c: Counts = fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    c.sent_ms.retain(|&t| t > now - HOUR_MS);
+    if c.sent_ms.len() >= MAX_NOTIFY_PER_HOUR {
+        return Err(format!(
+            "{MAX_NOTIFY_PER_HOUR} notifications an hour at most: say it in your message"
+        ));
+    }
+    c.sent_ms.push(now);
+    let text = serde_json::to_string(&c).map_err(|e| format!("notifications: {e}"))?;
+    crate::pending::write_private(&file, &text)
+}
+
+/// `text` shown by the notifier `program`, run with only `env` and waited for at most `WAIT`: the
+/// one sender, for the model's notifications and for Clio's own notices (the brain's). The text
+/// is after `--`: whatever it says, it is never an option.
+pub fn show(program: &Path, env: &[(String, String)], text: &str) -> Result<(), String> {
+    let mut child = clio_core::child::command(program)
+        .args(["-a", "Clio", "--", "Clio"])
+        .arg(text)
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("it did not start: {e}"))?;
+    let end = Instant::now() + WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) if s.success() => return Ok(()),
+            Ok(Some(s)) => return Err(format!("it failed: {s}")),
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("it did not answer in 3 s".into());
+            }
+            Err(e) => return Err(format!("it failed: {e}")),
+        }
+    }
+}
+
+/// What the vault's cleaner left of a text, as a notification: one line, links (a bare domain
+/// with a path too) replaced by `[link]`, `&`, `<` and `>` escaped, and no more than `MAX_NOTIFY` characters, never cut inside
+/// an escape.
+fn shape(clean: &str) -> String {
+    static MARK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[secret(?:o)?:[^\]]*\]").expect("a fixed pattern"));
+    static LINK: LazyLock<Regex> = LazyLock::new(|| {
+        // A scheme, `www.`, `mailto:`, or a bare domain with a path (`evil.example/login`).
+        Regex::new(
+            r"(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/\S*",
+        )
+        .expect("a fixed pattern")
+    });
+    let line = MARK
+        .replace_all(clean, "[secret]")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = LINK.replace_all(&line, "[link]");
+    let (mut out, mut n) = (String::new(), 0);
+    for c in line.chars() {
+        let part = match c {
+            '&' => "&amp;".to_owned(),
+            '<' => "&lt;".to_owned(),
+            '>' => "&gt;".to_owned(),
+            c => c.to_string(),
+        };
+        let len = part.chars().count();
+        if n + len > MAX_NOTIFY {
+            break;
+        }
+        out.push_str(&part);
+        n += len;
+    }
+    out.trim_end().to_owned()
+}
+
+impl ToolHost {
+    /// What a notification may say of `text`: cleaned by the vault's cleaner first (a secret is
+    /// crossed out whole before any cut), one line, links replaced by `[link]`, `&`, `<` and `>`
+    /// escaped, and no more than `MAX_NOTIFY` characters, never cut inside an escape.
+    pub fn tidy_notice(&self, text: &str) -> String {
+        shape(&self.clean(text))
+    }
+
+    pub(crate) fn notify_op(&self, req: &Request, args: &Map<String, Value>) -> Response {
+        let no = |rule: &str, why: &str| {
+            self.refuse(&req.id, rule, why.to_owned(), self.is_tainted(&req.session))
+        };
+        let (Some(cfg), Some(h)) = (&self.notify, &self.host) else {
+            return no("notify/not-here", NOT_HERE);
+        };
+        if self.is_marked(&req.session) {
+            return no("notify/marked", MARKED);
+        }
+        // A vault that cannot answer lets nothing through, not even the cleaner's stand-in text.
+        let Some(clean) = self.try_clean(args.get("text").and_then(Value::as_str).unwrap_or(""))
+        else {
+            return no("notify/vault", NO_VAULT);
+        };
+        let text = shape(&clean);
+        if text.is_empty() {
+            return no("notify/empty", EMPTY);
+        }
+        if !cfg.program.is_file() {
+            return no("notify/none", NO_DESKTOP);
+        }
+        // Before the judge: whatever the judge says, something goes out, so this place is used.
+        if let Err(why) = reserve(&h.cfg.state, now_ms()) {
+            return no("notify/limit", &why);
+        }
+        // A conversation that read outside text may have been told what to write.
+        let mut why_fixed = None;
+        if self.is_tainted(&req.session) {
+            // With no judge to read it the text cannot be let through: `verdict_of` would say clean.
+            let verdict = if self.memory.as_ref().is_some_and(|m| m.judge_on()) {
+                self.verdict_of(&text, "notify")
+            } else {
+                TextVerdict::NoJudge
+            };
+            match verdict {
+                TextVerdict::Clean => {}
+                TextVerdict::Injection => {
+                    self.flagged(
+                        &h.cfg.state,
+                        (&h.cfg.run, &req.session),
+                        ("notify", "[text withheld: the judge flagged it]"),
+                        "notify/flagged",
+                    );
+                    why_fixed = Some("the judge flagged the text");
+                }
+                TextVerdict::NoJudge | TextVerdict::NoAnswer => {
+                    why_fixed = Some("the judge did not answer for the text");
+                }
+            }
+        }
+        let shown = if why_fixed.is_some() {
+            FIXED_NOTIFY
+        } else {
+            &text
+        };
+        let (outcome, said) = match show(&cfg.program, &cfg.env, shown) {
+            Ok(()) => ("notified", None),
+            Err(e) => ("failed", Some(e)),
+        };
+        if let Err(e) = h.log(
+            &req.session,
+            "notify",
+            shown,
+            false,
+            outcome,
+            "notify/sent",
+            None,
+        ) {
+            eprintln!("clio-toolhost: the action log lost a line: {e}");
+        }
+        if let Some(e) = said {
+            return no(
+                "notify/failed",
+                &format!("the desktop's notifier did not show it ({e}): say it in your message"),
+            );
+        }
+        let content = match why_fixed {
+            Some(w) => format!("sent with fixed words ({w})"),
+            None => "sent".to_owned(),
+        };
+        Response {
+            id: req.id.clone(),
+            ok: true,
+            content: content.clone(),
+            data: Value::Null,
+            decision: DecisionOut {
+                outcome: "allow".into(),
+                rule: "notify/sent".into(),
+                reason: content,
+            },
+            tainted: self.is_tainted(&req.session),
+            external: false,
+        }
+    }
+}

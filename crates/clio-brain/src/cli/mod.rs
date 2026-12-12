@@ -5,6 +5,7 @@
 
 pub mod agent_service;
 pub mod apply;
+pub mod away;
 pub mod chat;
 pub mod connect;
 pub mod debug;
@@ -17,6 +18,7 @@ pub mod manage;
 pub mod mcp;
 pub mod mcp_args;
 pub mod mcp_bridge;
+pub mod mcp_client_file;
 pub mod mcp_login;
 pub mod mcp_look;
 pub mod mcp_servers;
@@ -31,11 +33,15 @@ pub mod setup;
 pub mod skills;
 pub mod sleep;
 pub mod ssh;
+pub mod suggestions;
 pub mod tui;
+pub mod turn_mark;
 pub mod ui;
 pub mod update;
 pub mod usage;
 pub mod vault;
+pub mod vault_seal;
+pub mod wakes;
 pub mod work;
 
 use std::fs::{DirBuilder, OpenOptions};

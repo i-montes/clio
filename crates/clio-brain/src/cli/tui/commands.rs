@@ -41,6 +41,10 @@ pub enum Run {
     Skills,
     Services,
     Round,
+    Wakes,
+    Suggestions,
+    Start,
+    Hide,
     Mcp,
     Copy,
     Memory,
@@ -225,6 +229,38 @@ pub const COMMANDS: &[Command] = &[
         "Clio's rounds: when she last looked by herself, and what she told you",
         false,
         Run::Round,
+    ),
+    c(
+        "wakes",
+        &[],
+        "[cancel <id>]",
+        "the wakes Clio set herself, in every conversation: list them, cancel one",
+        false,
+        Run::Wakes,
+    ),
+    c(
+        "suggestions",
+        &[],
+        "",
+        "the ideas Clio left you: /start N puts one in your message line, /hide N hides it",
+        false,
+        Run::Suggestions,
+    ),
+    c(
+        "start",
+        &[],
+        "<N>",
+        "put suggestion N in your message line, to read, change and send",
+        false,
+        Run::Start,
+    ),
+    c(
+        "hide",
+        &[],
+        "<N>",
+        "hide suggestion N: Clio does not suggest it again for 30 days",
+        false,
+        Run::Hide,
     ),
     c(
         "mcp",
@@ -687,6 +723,10 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
             app.flash = Some("type the title: /name <title>".into());
             return vec![];
         }
+        Run::Start | Run::Hide if args.is_empty() => {
+            app.flash = Some(format!("type the number: /{} N", command(run).name));
+            return vec![];
+        }
         Run::Name | Run::Compact | Run::Actions | Run::Undo if draft => {
             app.flash =
                 Some("the session starts with your first message: there is nothing yet".into());
@@ -715,7 +755,7 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
         Run::Context | Run::Usage => {
             app.modal = Some(numbers(app, run == Run::Context));
             if run == Run::Usage {
-                vec![Cmd::AgentUsage]
+                vec![Cmd::AgentUsage, Cmd::DayUsage]
             } else {
                 vec![]
             }
@@ -774,6 +814,10 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
             _ => vec![Cmd::Services(args.to_owned())],
         },
         Run::Round => vec![Cmd::Round],
+        Run::Wakes => vec![Cmd::Wakes(args.trim().to_owned())],
+        Run::Suggestions => vec![Cmd::Suggestions(String::new())],
+        Run::Hide => vec![Cmd::Suggestions(format!("hide {args}"))],
+        Run::Start => vec![Cmd::SuggestionStart(args.to_owned())],
         Run::Mcp => match args.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["remove", name] => {
                 app.confirm = Some(Confirm::new(

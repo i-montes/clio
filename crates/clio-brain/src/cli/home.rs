@@ -70,6 +70,11 @@ impl Dirs {
         self.config.join("config.json")
     }
 
+    /// The vault's passphrase sealed to this machine (`vault_seal`).
+    pub fn vault_sealed(&self) -> PathBuf {
+        self.data.join("vault.sealed")
+    }
+
     /// Clio's own folders (canonical when they exist): in host mode the file tools refuse them and
     /// commands see them empty. clio-memory's folder is Clio's too when it lives elsewhere.
     pub fn control(&self) -> Vec<PathBuf> {
@@ -94,8 +99,8 @@ impl Dirs {
         v
     }
 
-    /// The day's budget host mode keeps between sessions, which subagents and agent services
-    /// spend from too.
+    /// The day host mode keeps between sessions (always counted; it stops anything only under a
+    /// `limits.day_*` cap the person set), which subagents and agent services spend from too.
     pub fn day_file(&self) -> PathBuf {
         self.data.join("host/day.json")
     }
@@ -178,6 +183,7 @@ fn factory_thinking() -> String {
 pub struct Limits {
     pub max_steps: u32,
     pub max_seconds: u64,
+    /// 0 is no cap, the factory value for the money caps and the day's steps.
     pub max_cost_micro_usd: u64,
     /// Host mode: what all sessions of one UTC day may spend and do together.
     #[serde(default = "day_cost")]
@@ -187,11 +193,16 @@ pub struct Limits {
 }
 
 fn day_cost() -> u64 {
-    3_000_000
+    0
 }
 
 fn day_steps() -> u64 {
-    1000
+    0
+}
+
+/// A configured cap as the controller reads it: 0 is no cap.
+pub(crate) fn cap(v: u64) -> u64 {
+    if v == 0 { u64::MAX } else { v }
 }
 
 /// Where the tools act: on the real machine (the factory one since 2026-11-18, ADR 0012), or on
@@ -286,6 +297,8 @@ pub struct Config {
     #[serde(default)]
     pub round: RoundCfg,
     #[serde(default)]
+    pub away: AwayCfg,
+    #[serde(default)]
     pub subagent: SubagentCfg,
     #[serde(default)]
     pub skills: SkillsCfg,
@@ -323,10 +336,20 @@ pub struct RoundCfg {
     /// Its model; unset: the session's default (`model.model`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// She reads the person's connected apps on her round; `false` is the person's off switch (as
+    /// `clio away off` is for away).
+    #[serde(default = "yes")]
+    pub connectors: bool,
+    /// Calls to connected apps in one round (0: none); at most 200.
+    #[serde(default = "round_mcp_calls")]
+    pub max_mcp_calls: u32,
 }
 
 fn round_every() -> u64 {
-    8
+    2
+}
+fn round_mcp_calls() -> u32 {
+    40
 }
 fn round_quiet() -> String {
     "23:00-07:00".into()
@@ -342,6 +365,7 @@ impl RoundCfg {
         self.every_hours = self.every_hours.min(24 * 7);
         self.max_seconds = self.max_seconds.clamp(30, 3600);
         self.max_steps = self.max_steps.clamp(1, 200);
+        self.max_mcp_calls = self.max_mcp_calls.min(200);
         if !self.quiet.trim().is_empty() && super::round::quiet_hours(&self.quiet).is_none() {
             self.quiet = round_quiet();
         }
@@ -357,6 +381,63 @@ impl Default for RoundCfg {
             max_seconds: review_seconds(),
             max_cost_micro_usd: round_cost(),
             model: None,
+            connectors: true,
+            max_mcp_calls: round_mcp_calls(),
+        }
+    }
+}
+
+/// Whether the round reads the person's connected apps (`round.connectors`, on unless the person
+/// turned it off). No config to read: no.
+pub fn connectors_read(d: &Dirs) -> bool {
+    Config::load(d).is_ok_and(|c| c.round.connectors)
+}
+
+/// A conversation Clio carries on while nobody is at the chat (`away`, S-81).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwayCfg {
+    /// Turns in a row she may start by herself in one run.
+    #[serde(default = "away_turns")]
+    pub max_turns: u8,
+    /// Seconds one run may last, from its start.
+    #[serde(default = "away_seconds")]
+    pub max_seconds: u64,
+    /// What stays for the person, bypass or not: classes of what acts (`delete`, `spend`, `send`,
+    /// `control`), set aside for them while nobody is at the chat.
+    #[serde(default = "away_keeps")]
+    pub keeps: Vec<String>,
+}
+
+fn away_turns() -> u8 {
+    12
+}
+fn away_seconds() -> u64 {
+    3600
+}
+fn away_keeps() -> Vec<String> {
+    vec!["send".into(), "spend".into()]
+}
+
+impl AwayCfg {
+    /// As `RoundCfg::clamp`; a class the tool host does not know is dropped, and a list left
+    /// empty is the factory one (the tool host cannot be told to keep nothing).
+    fn clamp(&mut self) {
+        self.max_turns = self.max_turns.clamp(1, 30);
+        self.max_seconds = self.max_seconds.clamp(60, 14_400);
+        self.keeps
+            .retain(|k| ["delete", "spend", "send", "control"].contains(&k.as_str()));
+        if self.keeps.is_empty() {
+            self.keeps = away_keeps();
+        }
+    }
+}
+
+impl Default for AwayCfg {
+    fn default() -> Self {
+        Self {
+            max_turns: away_turns(),
+            max_seconds: away_seconds(),
+            keeps: away_keeps(),
         }
     }
 }
@@ -630,7 +711,7 @@ impl Config {
             limits: Limits {
                 max_steps: 40,
                 max_seconds: 600,
-                max_cost_micro_usd: 100_000,
+                max_cost_micro_usd: 0,
                 day_cost_micro_usd: day_cost(),
                 day_steps: day_steps(),
             },
@@ -645,6 +726,7 @@ impl Config {
             ui: UiCfg::default(),
             approvals: ApprovalsCfg::default(),
             round: RoundCfg::default(),
+            away: AwayCfg::default(),
             subagent: SubagentCfg::default(),
             skills: SkillsCfg::default(),
         }
@@ -673,6 +755,7 @@ impl Config {
         cfg.model.check(&p)?;
         cfg.review.clamp();
         cfg.round.clamp();
+        cfg.away.clamp();
         cfg.subagent.clamp();
         Ok(cfg)
     }
@@ -1029,6 +1112,49 @@ mod tests {
 
     // The `review.*` keys edited by hand are held to their ranges when read, and a bad thinking
     // level is `medium`: the config still loads.
+    // S-81: what an `away` run is held to, and what it keeps for the person.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_away_settings_have_their_factory_values_and_clamp() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: None,
+            home: t.path().to_path_buf(),
+        };
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        let load = |away: Option<serde_json::Value>| {
+            let mut v = serde_json::to_value(Config::default_with(vec![])).unwrap();
+            v.as_object_mut().unwrap().remove("away");
+            if let Some(a) = away {
+                v["away"] = a;
+            }
+            std::fs::write(dirs.config_file(), v.to_string()).unwrap();
+            Config::load(&dirs).unwrap().away
+        };
+        let a = load(None);
+        assert_eq!((a.max_turns, a.max_seconds), (12, 3600));
+        assert_eq!(a.keeps, ["send", "spend"]);
+        let a = load(Some(
+            serde_json::json!({"max_turns": 0, "max_seconds": 99_999}),
+        ));
+        assert_eq!((a.max_turns, a.max_seconds, a.keeps.len()), (1, 14_400, 2));
+        let a = load(Some(serde_json::json!({"max_turns": 99, "max_seconds": 1})));
+        assert_eq!((a.max_turns, a.max_seconds), (30, 60));
+        let a = load(Some(
+            serde_json::json!({"keeps": ["delete", "teleport", "control", "send"]}),
+        ));
+        assert_eq!(a.keeps, ["delete", "control", "send"]);
+        // Nothing the tool host knows is left: the factory list, never a run that keeps nothing.
+        assert_eq!(
+            load(Some(serde_json::json!({"keeps": ["teleport"]}))).keeps,
+            ["send", "spend"]
+        );
+    }
+
     #[test]
     #[allow(clippy::unwrap_used)]
     fn the_review_keys_are_clamped_and_a_bad_thinking_level_is_medium() {
@@ -1093,6 +1219,40 @@ mod tests {
         assert!(a.join("notas.txt").exists() && a.join("mine.py").exists());
     }
 
+    // S-47: the factory caps of money and of the day's steps stop nothing (0 is no cap).
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_factory_limits_stop_nothing_for_money_or_day_steps() {
+        let l = Config::default_with(vec![]).limits;
+        assert_eq!(
+            (
+                l.max_cost_micro_usd,
+                l.day_cost_micro_usd,
+                l.day_steps,
+                l.max_steps,
+                l.max_seconds
+            ),
+            (0, 0, 0, 40, 600)
+        );
+        let mut v = serde_json::to_value(Config::default_with(vec![])).unwrap();
+        v["limits"].as_object_mut().unwrap().remove("day_steps");
+        v["limits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("day_cost_micro_usd");
+        let old: Config = serde_json::from_value(v).unwrap();
+        assert_eq!(
+            (old.limits.day_cost_micro_usd, old.limits.day_steps),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn cap_reads_zero_as_no_cap() {
+        assert_eq!(cap(0), u64::MAX);
+        assert_eq!(cap(7), 7);
+    }
+
     #[test]
     #[allow(clippy::unwrap_used)]
     fn the_mode_is_host_by_default_and_the_flags_decide_over_the_file() {
@@ -1109,7 +1269,7 @@ mod tests {
         assert_eq!(old.mode, Mode::Host);
         assert_eq!(
             (old.limits.day_cost_micro_usd, old.limits.day_steps),
-            (3_000_000, 1000)
+            (0, 0)
         );
         v["mode"] = serde_json::json!("copy");
         let copy: Config = serde_json::from_value(v).unwrap();
@@ -1275,5 +1435,55 @@ mod tests {
         assert!(names_builtin_adapter(&got));
         let x64 = put("@anthropic-ai/claude-agent-sdk-linux-x64/claude", "", 0o700);
         assert_eq!(c.model_command(&dirs).unwrap(), want(&x64));
+    }
+
+    /// A config whose `round` is `round`, loaded the way every command loads it.
+    fn with_round(round: serde_json::Value) -> (tempfile::TempDir, Dirs, Config) {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: t.path().join("data/runs"),
+            data: t.path().join("data"),
+            runtime: None,
+            home: t.path().into(),
+        };
+        let mut v = serde_json::to_value(Config::default_with(vec!["pi".into()])).unwrap();
+        v["round"] = round;
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        std::fs::write(dirs.config_file(), v.to_string()).unwrap();
+        let cfg = Config::load(&dirs).unwrap();
+        (t, dirs, cfg)
+    }
+
+    // S-84: the round reads connectors unless the person says no (`round.connectors`), the way
+    // `clio away off` stops away: a config written before the key has it on.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_round_reads_connectors_until_the_person_turns_it_off() {
+        let (_t, d, cfg) = with_round(serde_json::json!({}));
+        assert!(cfg.round.connectors && connectors_read(&d));
+        let (_t, d, cfg) = with_round(serde_json::json!({"connectors": false}));
+        assert!(!cfg.round.connectors && !connectors_read(&d));
+        // No config to read: nothing is read.
+        let t = tempfile::tempdir().unwrap();
+        let none = Dirs {
+            config: t.path().join("none"),
+            ..d.clone()
+        };
+        assert!(!connectors_read(&none));
+    }
+
+    // The round's factory settings: a round every 2 hours (a config without the key follows), 40
+    // connector calls, and a person's value held to 200.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_round_settings_keep_forty_mcp_calls_and_clamp() {
+        let (_t, _, cfg) = with_round(serde_json::json!({}));
+        assert_eq!((cfg.round.every_hours, cfg.round.max_mcp_calls), (2, 40));
+        assert_eq!(RoundCfg::default().max_mcp_calls, 40);
+        for (said, kept) in [(0, 0), (7, 7), (200, 200), (201, 200), (9999, 200)] {
+            let (_t, _, cfg) = with_round(serde_json::json!({"max_mcp_calls": said}));
+            assert_eq!(cfg.round.max_mcp_calls, kept, "{said}");
+        }
     }
 }

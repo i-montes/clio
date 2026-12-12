@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use clio_toolhost::mcp::Mode;
 use clio_vault::SecretValue;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -944,7 +945,29 @@ fn a_config_that_does_not_load_leaves_the_judge_and_says_why() {
 #[test]
 fn the_judge_is_no_longer_a_question() {
     let ids: Vec<&str> = super::questions::QUESTIONS.iter().map(|q| q.id).collect();
-    assert_eq!(ids, ["vault", "model", "mcp"]);
+    assert_eq!(ids, ["vault", "vault.unattended", "model", "mcp"]);
+}
+
+// Away is always on: neither a fresh install nor an update asks about it, and none waits for it.
+#[test]
+fn setup_asks_nothing_about_away() {
+    use super::questions::{self, Record};
+    assert!(questions::QUESTIONS.iter().all(|q| q.id != "away"));
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    assert!(!questions::pending(&d).contains(&"away"));
+    // Everything answered: nothing is left to ask, away included.
+    let answers: Vec<_> = questions::QUESTIONS
+        .iter()
+        .map(|q| (q.id, Record::new("later")))
+        .collect();
+    questions::note(&d, answers);
+    assert!(
+        questions::pending(&d).iter().all(|id| *id != "away"),
+        "{:?}",
+        questions::pending(&d)
+    );
 }
 
 // No systemd user session: the timer is a warning, and its unit files do not stay behind.
@@ -1845,6 +1868,602 @@ fn a_question_is_pending_only_while_it_could_be_asked() {
     assert_eq!(questions::pending(&d), fresh);
 }
 
+// `answers.json` keeps what the guards read (a generated passphrase not yet seen): a file that
+// exists and cannot be read is never replaced by a write, whatever notes it.
+#[test]
+fn an_answers_file_it_cannot_read_is_not_replaced() {
+    use super::questions::{self, Record};
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let file = d.data.join("answers.json");
+    write(&file, b"{\"vault.phrase\": {not json");
+    questions::note(&d, vec![("first_day", Record::new("done"))]);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        b"{\"vault.phrase\": {not json"
+    );
+    assert!(!d.data.join("answers.json.tmp").exists());
+    let e = questions::try_note(&d, vec![("first_day", Record::new("done"))]).unwrap_err();
+    assert!(e.contains("answers.json"), "{e}");
+    // A missing file is the normal start, and a readable one is still written.
+    std::fs::remove_file(&file).unwrap();
+    questions::try_note(&d, vec![("first_day", Record::new("done"))]).unwrap();
+    assert_eq!(questions::load(&d)["first_day"].answer, "done");
+}
+
+#[test]
+fn setup_says_so_when_its_answers_cannot_be_read() {
+    let (t, d) = caps_setup("{}");
+    let file = d.data.join("answers.json");
+    let row = |t: &tempfile::TempDir| {
+        let mut ui = FakeUi::default();
+        run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui).all(&[Step::Doctor]);
+        ui.rows[&0].clone()
+    };
+    write(&file, b"{not json");
+    match row(&t) {
+        St::Warn(n) => assert!(n.contains("answers.json cannot be read"), "{n}"),
+        other => panic!("{other:?}"),
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert!(
+        !matches!(row(&t), St::Warn(_)),
+        "a missing file is no warning"
+    );
+}
+
+// ---- the vault that opens by itself ------------------------------------------------------------
+
+/// A `systemd-creds` that "seals" by keeping its input as it is, for this thread's tests; its
+/// arguments go to `creds.log` beside it.
+fn creds_double(dir: &Path) {
+    creds_double_with(dir, "cat > \"$3\"", "cat \"$2\"");
+}
+
+/// `creds_double` whose `encrypt` and `decrypt` run `enc` and `dec`.
+fn creds_double_with(dir: &Path, enc: &str, dec: &str) {
+    let bin = dir.join("systemd-creds");
+    script(
+        &bin,
+        &format!(
+            "echo \"$@\" >> \"$(dirname \"$0\")/creds.log\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\ncase \"$1\" in encrypt) {enc};; decrypt) {dec};; *) exit 4;; esac"
+        ),
+    );
+    crate::cli::vault_seal::use_double(&bin);
+}
+
+const UNATTENDED: &str = "vault.unattended";
+
+/// An existing vault, and the catalog already seen: the sealing question is the only one pending.
+fn existing_vault(t: &Path) -> Dirs {
+    let d = dirs(t);
+    write(&d.data.join("vault.bin"), b"not a vault");
+    let seen = clio_toolhost::catalog::catalog()
+        .servers
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    super::questions::note(
+        &d,
+        vec![(
+            "mcp",
+            super::questions::Record {
+                seen,
+                ..super::questions::Record::new("no")
+            },
+        )],
+    );
+    d
+}
+
+// S-80: asked only when it can be answered: a vault, a machine that can seal, nothing sealed yet
+// and the question never answered.
+#[test]
+fn the_unattended_question_is_pending_only_when_it_can_be_answered() {
+    use super::questions::{self, Record};
+    let pending = |d: &Dirs| questions::pending(d).contains(&UNATTENDED);
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    creds_double(t.path());
+    // No vault.
+    assert!(!pending(&d));
+    write(&d.data.join("vault.bin"), b"x");
+    assert!(pending(&d));
+    // Already sealed.
+    write(&d.vault_sealed(), b"x");
+    assert!(!pending(&d));
+    std::fs::remove_file(d.vault_sealed()).unwrap();
+    assert!(pending(&d));
+    // Already answered.
+    questions::note(&d, vec![(UNATTENDED, Record::new("no"))]);
+    assert!(!pending(&d));
+    // A machine that cannot seal (here: no tool at all).
+    let t2 = tempfile::tempdir().unwrap();
+    let d2 = dirs(t2.path());
+    write(&d2.data.join("vault.bin"), b"x");
+    crate::cli::vault_seal::use_double(Path::new("/nonexistent/systemd-creds"));
+    assert!(!pending(&d2));
+}
+
+fn sealing_run<'a>(
+    t: &Path,
+    ui: &'a mut FakeUi,
+    with: impl Fn(&mut Opts),
+) -> super::steps::Run<'a> {
+    let mut r = run_on(t, fake_sys(&t.join("sys")), ui);
+    with(&mut r.opts);
+    r
+}
+
+// S-80: a new vault's passphrase, just given, is the one sealed: nothing asks for it again.
+#[test]
+fn yes_seals_with_the_passphrase_just_given() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let mut ui = FakeUi {
+        answers: [
+            Answer::Secret(SecretValue::new(PASS.into())),
+            Answer::Choice(0),
+        ]
+        .into(),
+        ..FakeUi::default()
+    };
+    let mut r = sealing_run(t.path(), &mut ui, |_| {});
+    r.ask_all(&[Step::Vault]);
+    let sealed = r.answers.seal.take().map(|p| p.expose().to_owned());
+    let said: Vec<_> = r
+        .answers
+        .said
+        .iter()
+        .map(|(id, a)| (*id, a.answer.clone()))
+        .collect();
+    drop(r);
+    assert_eq!(sealed.as_deref(), Some(PASS));
+    assert_eq!(said, [("vault", "yes".into()), (UNATTENDED, "yes".into())]);
+    let en = |m: M| m.get(Lang::En).to_owned();
+    assert_eq!(ui.asked, [en(M::VaultNewTitle), en(M::UnattendedTitle)]);
+}
+
+// S-80: on `clio update` of an existing vault the passphrase is asked once, with the existing
+// vault's words; the vault step then seals only a passphrase that opens the vault.
+#[test]
+fn an_update_asks_an_existing_vaults_passphrase_once_and_seals_only_what_opens_it() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let d = existing_vault(t.path());
+    let mut ui = FakeUi {
+        answers: [
+            Answer::Choice(0),
+            Answer::Secret(SecretValue::new(PASS.into())),
+        ]
+        .into(),
+        ..FakeUi::default()
+    };
+    let mut r = sealing_run(t.path(), &mut ui, |_| {});
+    // Here nothing can start a vault: the passphrase cannot be checked, so nothing is kept to seal.
+    assert!(r.ask_pending().iter().all(|s| *s == Step::Vault) && r.answers.seal.is_none());
+    drop(r);
+    let en = |m: M| m.get(Lang::En).to_owned();
+    assert_eq!(ui.asked, [en(M::UnattendedTitle), en(M::VaultOpenTitle)]);
+    assert!(!d.vault_sealed().exists());
+}
+
+// S-80: the existing vault's passphrase `ask_vault` just checked (`clio setup` again) is the one
+// sealed: it is not asked a second time.
+#[test]
+fn a_passphrase_just_checked_is_not_asked_again() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    existing_vault(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(0)].into(),
+        ..FakeUi::default()
+    };
+    let mut r = sealing_run(t.path(), &mut ui, |_| {});
+    r.answers.known = Some(SecretValue::new(PASS.into()));
+    assert_eq!(r.ask_sealed().as_deref(), Some("yes"));
+    assert_eq!(r.answers.seal.take().unwrap().expose(), PASS);
+    drop(r);
+    assert_eq!(ui.asked, [M::UnattendedTitle.get(Lang::En)]);
+}
+
+// S-80: a vault that will fail anyway is not asked to open itself, and a passphrase the question
+// does not use (No) is not kept.
+#[test]
+fn a_failed_vault_is_not_asked_and_an_unused_passphrase_is_dropped() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    existing_vault(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(1)].into(),
+        ..FakeUi::default()
+    };
+    let mut r = sealing_run(t.path(), &mut ui, |_| {});
+    r.answers.vault = Some(Fail::Other("it failed".into()));
+    r.answers.known = Some(SecretValue::new(PASS.into()));
+    assert_eq!(r.ask_sealed(), None);
+    assert!(r.answers.known.is_none());
+    r.answers.vault = None;
+    r.answers.known = Some(SecretValue::new(PASS.into()));
+    assert_eq!(r.ask_sealed().as_deref(), Some("no"));
+    assert!(r.answers.known.is_none() && r.answers.seal.is_none());
+    drop(r);
+    assert_eq!(ui.asked, [M::UnattendedTitle.get(Lang::En)]);
+}
+
+// S-80: No is an answer: noted, nothing sealed, no passphrase asked, never asked again.
+#[test]
+fn no_is_remembered_and_never_asked_again() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let d = existing_vault(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(1)].into(),
+        ..FakeUi::default()
+    };
+    {
+        let mut r = sealing_run(t.path(), &mut ui, |_| {});
+        assert_eq!(r.ask_pending(), [Step::Vault]);
+        r.all(&[Step::Vault]);
+    }
+    let en = |m: M| m.get(Lang::En).to_owned();
+    assert_eq!(ui.asked, [en(M::UnattendedTitle)]);
+    assert_eq!(questions::load(&d)[UNATTENDED].answer, "no");
+    assert!(!d.vault_sealed().exists());
+    assert!(!questions::pending(&d).contains(&UNATTENDED));
+}
+
+// S-80: without a terminal nothing is asked and nothing is sealed: the question only counts.
+#[test]
+fn without_a_terminal_nothing_is_asked_or_sealed() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let d = existing_vault(t.path());
+    let mut out = Vec::new();
+    super::questions::tell_rest(&d, Lang::En, false, None, &mut out);
+    let said = String::from_utf8(out).unwrap();
+    assert!(said.contains("There are new questions (1)"), "{said}");
+    assert!(!d.vault_sealed().exists());
+    assert!(!super::questions::load(&d).contains_key(UNATTENDED));
+    // Nor does `--yes` (what the installer is told, not asked): the answer stays pending.
+    let mut ui = FakeUi::default();
+    let mut r = sealing_run(t.path(), &mut ui, |o| o.yes = true);
+    r.ask_all(&[Step::Vault]);
+    assert!(r.answers.seal.is_none() && r.answers.said.is_empty());
+    drop(r);
+    assert!(
+        !ui.asked
+            .contains(&M::UnattendedTitle.get(Lang::En).to_owned())
+    );
+}
+
+// S-80: a vault left for later has no passphrase to seal: the question is not asked.
+#[test]
+fn a_vault_left_for_later_is_not_asked_to_open_itself() {
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Secret(SecretValue::new(String::new()))].into(),
+        ..FakeUi::default()
+    };
+    let mut r = sealing_run(t.path(), &mut ui, |_| {});
+    r.ask_all(&[Step::Vault]);
+    assert!(r.answers.seal.is_none());
+    drop(r);
+    assert_eq!(ui.asked, [M::VaultNewTitle.get(Lang::En)]);
+}
+
+// ---- a new install ---------------------------------------------------------------------------
+
+/// A new install of `home`: install.sh's `--fresh` on a machine with nothing of Clio's.
+fn fresh_run<'a>(home: &Path, sys: Sys, ui: &'a mut FakeUi) -> super::steps::Run<'a> {
+    let mut r = run_on(home, sys, ui);
+    r.opts.fresh = true;
+    r.opts.new_install = true;
+    r
+}
+
+// A new install asks Clio's one question, the model: the vault's passphrase is generated and
+// sealed (nothing asks whether it opens by itself), and there is no catalog checklist. The sudo
+// moment stays where it is, asked only when it has commands to run.
+#[test]
+fn a_fresh_install_asks_only_for_the_model() {
+    let en = |m: M| m.get(Lang::En).to_owned();
+    // `fake_sys`: no package manager and no sudo, so the moment has nothing to run or ask.
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(3)].into(),
+        ..FakeUi::default()
+    };
+    fresh_run(t.path(), fake_sys(&t.path().join("sys")), &mut ui)
+        .ask_all(&Action::Install.plan(true));
+    assert_eq!(ui.asked, [en(M::ModelTitle)]);
+    // `jail_sys` with systemd: bubblewrap to install and lingering to turn on, so the moment asks.
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let sys_dir = t.path().join("sys");
+    let ok = t.path().join("ok");
+    std::fs::write(&ok, "").unwrap();
+    script(&sys_dir.join("systemctl"), "exit 0");
+    script(&sys_dir.join("loginctl"), "exit 0");
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(3), Answer::Choice(0)].into(),
+        ..FakeUi::default()
+    };
+    fresh_run(t.path(), jail_sys(&sys_dir, &ok, false), &mut ui)
+        .ask_all(&Action::Install.plan(true));
+    assert_eq!(ui.asked, [en(M::ModelTitle), en(M::SudoTitle)]);
+}
+
+// S-80: a new install's passphrase is generated, sealed to this machine and read back before any
+// vault is made with it; the vault step makes the vault with it. It never goes through a question,
+// a row, the answers or the tool's arguments.
+#[test]
+fn a_fresh_install_seals_a_generated_phrase() {
+    use super::questions;
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let d = dirs(t.path());
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(3)].into(),
+        ..FakeUi::default()
+    };
+    let kept;
+    {
+        let mut r = fresh_run(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.ask_all(&[Step::Vault, Step::Model]);
+        // Sealed already: the vault step has nothing to seal.
+        assert!(r.answers.seal.is_none());
+        kept = r.answers.pass.as_ref().map(|p| p.expose().to_owned());
+        r.all(&[]);
+    }
+    // The double seals by keeping its input: what it holds is the phrase.
+    let phrase = std::fs::read_to_string(d.vault_sealed()).unwrap();
+    assert_eq!(phrase.len(), 43);
+    assert!(kept.as_deref() == Some(phrase.as_str()), "not the vault's");
+    assert_eq!(crate::cli::mode(&d.vault_sealed()), Some(0o600));
+    let a = questions::load(&d);
+    assert_eq!(a["vault"].answer, "yes");
+    assert_eq!(a["vault.unattended"].answer, "yes");
+    assert_eq!(a["vault.phrase"].answer, "generated");
+    assert!(!ui.asked.iter().any(|q| q.contains(&phrase)));
+    assert!(!format!("{:?}", ui.rows).contains(&phrase));
+    // No other file has it: not the answers, not the tool's arguments (`creds.log`).
+    let sealed = d.vault_sealed();
+    let sealed = sealed.strip_prefix(t.path()).unwrap();
+    let files = tree(t.path());
+    assert!(files.contains_key(Path::new("creds.log")));
+    for (p, bytes) in files {
+        assert!(
+            p == sealed || !String::from_utf8_lossy(&bytes).contains(&phrase),
+            "{}",
+            p.display()
+        );
+    }
+}
+
+// Review focus 1: a machine that cannot seal (no tool), or whose seal does not give the phrase
+// back, asks for the passphrase as today, and nothing is left sealed that no vault opens with.
+#[test]
+fn without_sealing_a_fresh_install_asks_for_the_phrase_as_before() {
+    use super::questions;
+    let en = |m: M| m.get(Lang::En).to_owned();
+    let pass = || Answer::Secret(SecretValue::new(PASS.into()));
+    let ask = |home: &Path, answers: Vec<Answer>| {
+        let mut ui = FakeUi {
+            answers: answers.into(),
+            ..FakeUi::default()
+        };
+        let kept;
+        {
+            let mut r = fresh_run(home, fake_sys(&home.join("sys")), &mut ui);
+            r.ask_all(&[Step::Vault, Step::Model]);
+            kept = r.answers.pass.as_ref().map(|p| p.expose().to_owned());
+            r.all(&[]);
+        }
+        let d = dirs(home);
+        assert!(!d.vault_sealed().exists());
+        assert!(!questions::load(&d).contains_key("vault.phrase"));
+        assert_eq!(kept.as_deref(), Some(PASS));
+        ui.asked
+    };
+    let t = tempfile::tempdir().unwrap();
+    crate::cli::vault_seal::use_double(Path::new("/nonexistent/systemd-creds"));
+    assert_eq!(
+        ask(t.path(), vec![pass(), Answer::Choice(3)]),
+        [en(M::VaultNewTitle), en(M::ModelTitle)]
+    );
+    // A tool that is there but does not encrypt, and one that opens to something else: the
+    // passphrase is the person's, and whether it opens by itself is asked as for any vault.
+    for (enc, dec) in [("exit 1", "cat \"$2\""), ("cat > \"$3\"", "echo other")] {
+        let t = tempfile::tempdir().unwrap();
+        creds_double_with(t.path(), enc, dec);
+        assert_eq!(
+            ask(t.path(), vec![pass(), Answer::Choice(1), Answer::Choice(3)]),
+            [
+                en(M::VaultNewTitle),
+                en(M::UnattendedTitle),
+                en(M::ModelTitle)
+            ],
+            "{enc} / {dec}"
+        );
+    }
+}
+
+// B1: the vault could not be made with the generated phrase: the seal opens nothing, so it goes,
+// and nothing says the phrase was generated (the next run asks as today). Once a vault file was
+// made with it, the seal is its only copy and stays.
+#[test]
+fn a_generated_phrase_whose_vault_was_not_made_is_not_kept() {
+    use super::questions;
+    for made in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        creds_double(t.path());
+        let d = dirs(t.path());
+        let mut ui = FakeUi::default();
+        {
+            let mut r = fresh_run(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+            r.ask_all(&[Step::Vault]);
+            assert!(d.vault_sealed().exists());
+            if made {
+                write(&d.data.join("vault.bin"), b"made with it");
+            }
+            // Nothing can start a vault here.
+            r.all(&[Step::Vault]);
+            assert!(r.failed);
+        }
+        let a = questions::load(&d);
+        assert_eq!(d.vault_sealed().exists(), made);
+        assert_eq!(a.contains_key("vault.phrase"), made, "{a:?}");
+        assert!(!a.contains_key("vault") && !a.contains_key("vault.unattended"));
+    }
+}
+
+// A new install notes what it decided for the person: the catalog for later (every package server
+// seen, so `clio update` does not bring the checklist back), the vault, the first day pending; no
+// away or connectors question. The chat's one-time lines about going on alone and reading
+// connected apps are not said above the first conversation, which says them itself. An ordinary
+// install notes and marks none of it.
+#[test]
+fn a_fresh_install_notes_only_what_it_decided() {
+    use super::questions;
+    let run = |new: bool| {
+        let t = tempfile::tempdir().unwrap();
+        creds_double(t.path());
+        let mut ui = FakeUi {
+            answers: [Answer::Choice(3)].into(),
+            ..FakeUi::default()
+        };
+        {
+            let mut r = fresh_run(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+            r.opts.new_install = new;
+            r.ask_all(&[Step::Folders, Step::Vault, Step::Model]);
+            r.all(&[Step::Folders]);
+            assert!(!r.failed);
+        }
+        t
+    };
+    let t = run(true);
+    let d = dirs(t.path());
+    let a = questions::load(&d);
+    assert_eq!(
+        a.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "first_day",
+            "mcp",
+            "model",
+            "vault",
+            "vault.phrase",
+            "vault.unattended"
+        ]
+    );
+    assert_eq!(a["first_day"].answer, "pending");
+    assert_eq!(a["mcp"].answer, "later");
+    let packages: Vec<String> = clio_toolhost::catalog::catalog()
+        .servers
+        .into_iter()
+        .filter(|e| e.remote.is_none())
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(a["mcp"].seen, packages);
+    assert!(
+        questions::pending(&d).is_empty(),
+        "{:?}",
+        questions::pending(&d)
+    );
+    let told = d.data.join("away/told");
+    assert_eq!(crate::cli::mode(&told), Some(0o600));
+    assert_eq!(crate::cli::away::take_told(&d), None);
+    let migrated = crate::cli::round::root(&d).join(crate::cli::round::MIGRATED);
+    assert_eq!(std::fs::read_to_string(migrated).unwrap(), "none");
+    // An ordinary install (`--fresh` too: install.sh says it on every run).
+    let t = run(false);
+    let d = dirs(t.path());
+    let a = questions::load(&d);
+    assert!(
+        !a.contains_key("first_day") && !a.contains_key("vault.phrase") && !a.contains_key("mcp"),
+        "{a:?}"
+    );
+    assert!(!d.data.join("away/told").exists() && !d.vault_sealed().exists());
+}
+
+// A new install's plan has no catalog step (no server is installed: the first conversation offers
+// them) and keeps the bridge; every other plan is as it was.
+#[test]
+fn a_fresh_install_installs_no_mcp_server_and_keeps_the_bridge() {
+    let new = Action::Install.plan(true);
+    assert!(!new.contains(&Step::Mcp) && new.contains(&Step::Bridge));
+    let mut all = Action::Install.steps();
+    all.retain(|s| *s != Step::Mcp);
+    assert_eq!(new, all);
+    for a in [Action::Install, Action::Update, Action::Repair] {
+        assert_eq!(a.plan(false), a.steps());
+    }
+}
+
+// Review focus 5: `--fresh` over an existing install (a config, or a data folder) is not a new
+// install: nothing is generated or noted for it, and what was answered stays as it was.
+#[test]
+fn fresh_over_an_existing_install_overwrites_no_answer() {
+    use super::questions::{self, Record};
+    let t = tempfile::tempdir().unwrap();
+    creds_double(t.path());
+    let sys = fake_sys(&t.path().join("sys"));
+    let d = dirs(t.path());
+    let fresh = Opts {
+        fresh: true,
+        ..Opts::default()
+    };
+    assert!(screen::new_install(&d, &sys, &fresh));
+    assert!(!screen::new_install(&d, &sys, &Opts::default()));
+    let t2 = tempfile::tempdir().unwrap();
+    write(&dirs(t2.path()).config_file(), b"{}");
+    assert!(!screen::new_install(&dirs(t2.path()), &sys, &fresh));
+    std::fs::create_dir_all(&d.data).unwrap();
+    questions::note(
+        &d,
+        vec![(UNATTENDED, Record::new("no")), ("mcp", Record::new("no"))],
+    );
+    assert!(!screen::new_install(&d, &sys, &fresh));
+    let before = std::fs::read(d.data.join("answers.json")).unwrap();
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), sys.clone(), &mut ui);
+        r.opts.fresh = true;
+        r.opts.new_install = screen::new_install(&d, &sys, &r.opts);
+        r.ask_all(&[Step::Folders, Step::Vault, Step::Model]);
+        r.all(&[Step::Folders]);
+    }
+    assert_eq!(std::fs::read(d.data.join("answers.json")).unwrap(), before);
+    assert!(!d.vault_sealed().exists() && !d.data.join("away/told").exists());
+}
+
+// A new install that ends well opens the chat with no last screen, unless that screen has
+// something to say: the one thing left, or that a new terminal finds clio.
+#[test]
+fn a_new_install_opens_the_chat_unless_the_last_screen_has_something_to_say() {
+    let end = |failed, blocked, left, new_path| screen::End {
+        failed,
+        blocked,
+        left,
+        new_path,
+    };
+    assert!(!screen::done_shown(true, &end(false, None, None, false)));
+    for e in [
+        end(false, None, Some(M::LeftModel), false),
+        end(false, None, None, true),
+        end(true, None, None, false),
+        end(false, Some(M::LeftJailBwrap), None, false),
+    ] {
+        assert!(screen::done_shown(true, &e));
+    }
+    assert!(screen::done_shown(false, &end(false, None, None, false)));
+}
+
 // A server seen once stays seen: installed (so no longer offered) and answered again, it is still
 // in `seen`, and removing it later does not ask about it again.
 #[test]
@@ -2144,4 +2763,368 @@ fn a_secret_asked_line_by_line_says_how_to_leave_it() {
     }
     assert_eq!(M::AskEmptyLater.get(Lang::Es), "Enter vacío: después");
     assert_eq!(M::AskEmptyLater.get(Lang::En), "Empty Enter: later");
+}
+
+// ---- the old factory spending caps, turned off once ---------------------------------------------
+
+fn caps_setup(config: &str) -> (tempfile::TempDir, Dirs) {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    write(&d.config_file(), config.as_bytes());
+    std::fs::create_dir_all(&d.data).unwrap();
+    (t, d)
+}
+
+fn config_of(d: &Dirs) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(d.config_file()).unwrap()).unwrap()
+}
+
+#[test]
+fn caps_off_moves_only_the_old_factory_values() {
+    let (_t, d) =
+        caps_setup(r#"{"limits":{"max_steps":40,"max_seconds":600,"max_cost_micro_usd":100000}}"#);
+    assert_eq!(
+        super::steps::caps_off(&d).unwrap(),
+        Some(super::steps::CAPS_OFF_LINE)
+    );
+    assert_eq!(
+        config_of(&d)["limits"],
+        serde_json::json!({"max_steps":40,"max_seconds":600,"max_cost_micro_usd":0})
+    );
+    assert_eq!(super::questions::load(&d)["limits.caps"].answer, "off");
+}
+
+#[test]
+fn caps_off_leaves_a_value_the_person_chose() {
+    let (_t, d) = caps_setup(
+        r#"{"limits":{"max_cost_micro_usd":250000,"day_cost_micro_usd":3000000,"day_steps":1000}}"#,
+    );
+    assert!(super::steps::caps_off(&d).unwrap().is_some());
+    let l = &config_of(&d)["limits"];
+    assert_eq!(l["max_cost_micro_usd"], 250_000);
+    assert_eq!(l["day_cost_micro_usd"], 0);
+    assert_eq!(l["day_steps"], 0);
+}
+
+#[test]
+fn caps_off_runs_once() {
+    let (_t, d) = caps_setup(r#"{"limits":{"max_cost_micro_usd":100000}}"#);
+    assert!(super::steps::caps_off(&d).unwrap().is_some());
+    // The person puts the old value back on purpose: it stays.
+    write(
+        &d.config_file(),
+        br#"{"limits":{"max_cost_micro_usd":100000}}"#,
+    );
+    assert_eq!(super::steps::caps_off(&d).unwrap(), None);
+    assert_eq!(config_of(&d)["limits"]["max_cost_micro_usd"], 100_000);
+}
+
+#[test]
+fn caps_off_writes_nothing_without_limits() {
+    for body in [&br#"{"model":{"model":"m"}}"#[..], b"{not json"] {
+        let (_t, d) = caps_setup("");
+        write(&d.config_file(), body);
+        assert_eq!(super::steps::caps_off(&d).unwrap(), None);
+        assert_eq!(std::fs::read(d.config_file()).unwrap(), body);
+        assert!(!d.data.join("answers.json").exists());
+    }
+}
+
+#[test]
+fn caps_off_keeps_the_other_keys() {
+    let (_t, d) = caps_setup(
+        r#"{"jev":{"a":1},"model":{"model":"m"},"workspace":"/w","limits":{"day_steps":1000}}"#,
+    );
+    let before = config_of(&d);
+    assert!(super::steps::caps_off(&d).unwrap().is_some());
+    let mut after = config_of(&d);
+    assert_eq!(after["limits"]["day_steps"], 0);
+    after["limits"] = before["limits"].clone();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn an_update_turns_the_caps_off_before_the_doctor_and_says_so() {
+    let (t, d) = caps_setup(r#"{"limits":{"day_cost_micro_usd":3000000}}"#);
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.all(&[Step::Doctor]);
+        assert!(r.changes.contains(&super::steps::CAPS_OFF_LINE.to_owned()));
+    }
+    assert_eq!(config_of(&d)["limits"]["day_cost_micro_usd"], 0);
+}
+
+#[test]
+fn caps_off_says_nothing_when_no_old_value_is_there() {
+    let (_t, d) = caps_setup(r#"{"limits":{"max_steps":40,"max_cost_micro_usd":0}}"#);
+    assert_eq!(super::steps::caps_off(&d).unwrap(), None);
+    assert!(!d.data.join("answers.json").exists());
+}
+
+// ---- the round reads connectors (S-84) -----------------------------------------------------
+
+/// Server `name` installed as catalog entry `entry` (a profile's name is `<entry>-<profile>`),
+/// with these tools and modes as the person left them (`true`: changed since confirmed).
+pub(crate) fn installed_server(d: &Dirs, entry: &str, name: &str, tools: &[(&str, Mode, bool)]) {
+    use clio_toolhost::mcp as m;
+    let root = crate::cli::mcp_servers::root(d);
+    let e = clio_toolhost::catalog::entry(entry).unwrap();
+    let mut mf = clio_toolhost::catalog::manifest(&e, &root);
+    mf.name = name.into();
+    if let Some(r) = mf.remote.as_mut() {
+        r.auth = m::RemoteAuth::Oauth;
+        r.oauth = Some(serde_json::json!({
+            "issuer": "https://accounts.google.com",
+            "authorization_endpoint": "https://accounts.google.com/authorize",
+            "token_endpoint": "https://oauth2.googleapis.com/token",
+            "registration_endpoint": "https://accounts.google.com/register",
+            "scopes": ["tools"],
+            "hosts": ["accounts.google.com", "oauth2.googleapis.com"],
+            "discovery": {"authorizationServerUrl": "https://accounts.google.com"},
+        }));
+        if let Some(f) = r.family.as_mut() {
+            f.profile = name
+                .strip_prefix(entry)
+                .and_then(|p| p.strip_prefix('-'))
+                .map(Into::into);
+        }
+    }
+    let text = m::compose(&mf);
+    write(
+        &root.join(format!("versions/{name}/1/mcp.json")),
+        text.as_bytes(),
+    );
+    write(
+        &root.join(format!("records/{name}.json")),
+        serde_json::json!({"name": name, "description": "d", "enabled": true, "current": 1,
+            "versions": [{"n": 1, "sha256": "x", "at_ms": 1, "by": "person", "verdict": "approved"}]})
+        .to_string()
+        .as_bytes(),
+    );
+    let st = m::State {
+        name: name.into(),
+        package: String::new(),
+        version: String::new(),
+        entry: String::new(),
+        tree: String::new(),
+        integrity: String::new(),
+        packages: 0,
+        lock: String::new(),
+        confirmed: true,
+        tools: tools
+            .iter()
+            .map(|(n, mode, flagged)| m::Tool {
+                name: (*n).into(),
+                mode: *mode,
+                flagged: *flagged,
+                ..Default::default()
+            })
+            .collect(),
+        credential: 0,
+        expires_ms: 0,
+    };
+    let _l = m::lock_root(&root).unwrap();
+    m::save_state(&root, &st).unwrap();
+}
+
+fn migrated(d: &Dirs) -> String {
+    std::fs::read_to_string(d.data.join("round/connectors-read")).unwrap()
+}
+
+fn modes_of(d: &Dirs, name: &str) -> Vec<(String, Mode)> {
+    let root = crate::cli::mcp_servers::root(d);
+    let st = clio_toolhost::mcp::load_state(&root, name).unwrap();
+    st.tools.into_iter().map(|t| (t.name, t.mode)).collect()
+}
+
+fn mode_in(d: &Dirs, name: &str, tool: &str) -> Mode {
+    modes_of(d, name)
+        .into_iter()
+        .find(|(n, _)| n == tool)
+        .unwrap()
+        .1
+}
+
+// S-84: what the catalog says reads goes free for every installed catalog server, a profile's too,
+// and nothing else moves: what sends or writes, what changed since the person confirmed, and a
+// server the catalog does not know stay as they were.
+#[test]
+fn the_migration_frees_what_reads_and_nothing_else() {
+    let (_t, d) = caps_setup(r#"{"round":{"every_hours":8}}"#);
+    installed_server(
+        &d,
+        "gmail",
+        "gmail-trabajo",
+        &[
+            ("search_threads", Mode::Ask, false),
+            ("get_thread", Mode::Ask, true),
+            ("create_draft", Mode::Ask, false),
+            ("send_message", Mode::Ask, false),
+            ("not_in_the_catalog", Mode::Ask, false),
+        ],
+    );
+    installed_server(
+        &d,
+        "tavily",
+        "tavily",
+        &[("tavily_search", Mode::Ask, false)],
+    );
+    super::steps::connectors_free(&d).unwrap();
+    let work: Vec<_> = modes_of(&d, "gmail-trabajo");
+    let free: Vec<_> = work
+        .iter()
+        .filter(|(_, m)| *m == Mode::Free)
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(free, ["search_threads"], "{work:?}");
+    assert_eq!(
+        mode_in(&d, "tavily", "tavily_search"),
+        Mode::Ask,
+        "an entry with no rules keeps what the person set"
+    );
+    let st = clio_toolhost::mcp::load_state(&crate::cli::mcp_servers::root(&d), "gmail-trabajo")
+        .unwrap();
+    assert!(
+        st.tools
+            .iter()
+            .find(|t| t.name == "get_thread")
+            .unwrap()
+            .flagged,
+        "still flagged"
+    );
+    assert_eq!(migrated(&d), "free");
+    assert!(!d.data.join("answers.json").exists(), "no answer is left");
+}
+
+// S-84: with no catalog server that has rules and reads (Tavily has modes only; Docs names its
+// reads, which the round does not take), the migration says so (the chat tells nothing) and is
+// done all the same.
+#[test]
+fn the_migration_with_no_server_that_reads_says_none() {
+    let (_t, d) = caps_setup("{}");
+    installed_server(
+        &d,
+        "google-docs",
+        "google-docs",
+        &[("read_doc", Mode::Ask, false)],
+    );
+    installed_server(
+        &d,
+        "tavily",
+        "tavily",
+        &[("tavily_search", Mode::Ask, false)],
+    );
+    super::steps::connectors_free(&d).unwrap();
+    assert_eq!(mode_in(&d, "google-docs", "read_doc"), Mode::Ask);
+    assert_eq!(
+        mode_in(&d, "tavily", "tavily_search"),
+        Mode::Ask,
+        "modes, no rules"
+    );
+    assert_eq!(migrated(&d), "none");
+}
+
+// S-84: a tool marked for the person is never freed, whatever the catalog's modes say of it.
+#[test]
+fn the_migration_never_frees_a_person_tool() {
+    let (_t, d) = caps_setup("{}");
+    installed_server(
+        &d,
+        "gmail",
+        "gmail",
+        &[
+            ("search_threads", Mode::Ask, false),
+            ("get_thread", Mode::Ask, false),
+        ],
+    );
+    let root = crate::cli::mcp_servers::root(&d);
+    let mut st = clio_toolhost::mcp::load_state(&root, "gmail").unwrap();
+    st.tools[0].person = true;
+    clio_toolhost::mcp::save_state(&root, &st).unwrap();
+    super::steps::connectors_free(&d).unwrap();
+    assert_eq!(mode_in(&d, "gmail", "search_threads"), Mode::Ask);
+    assert_eq!(mode_in(&d, "gmail", "get_thread"), Mode::Free);
+}
+
+// S-84: it runs once: a tool the person sets back to ask afterwards stays so.
+#[test]
+fn the_migration_runs_once() {
+    let (_t, d) = caps_setup("{}");
+    installed_server(
+        &d,
+        "gmail",
+        "gmail",
+        &[("search_threads", Mode::Ask, false)],
+    );
+    super::steps::connectors_free(&d).unwrap();
+    assert_eq!(mode_in(&d, "gmail", "search_threads"), Mode::Free);
+    crate::cli::mcp_servers::set_mode(&d, "gmail", "search_threads", Mode::Ask).unwrap();
+    super::steps::connectors_free(&d).unwrap();
+    assert_eq!(mode_in(&d, "gmail", "search_threads"), Mode::Ask);
+}
+
+// S-84: a stored 8 hours becomes 2, and only an 8: another value is the person's, 0 stays off,
+// and a config without the key follows the new default.
+#[test]
+fn the_round_goes_from_eight_to_two_hours_only_from_eight() {
+    for (before, after) in [
+        (Some(8), Some(2)),
+        (Some(4), Some(4)),
+        (Some(0), Some(0)),
+        (Some(12), Some(12)),
+        (None, None),
+    ] {
+        let body = match before {
+            Some(h) => format!(r#"{{"round":{{"every_hours":{h},"quiet":"01:00-02:00"}}}}"#),
+            None => r#"{"round":{"quiet":"01:00-02:00"}}"#.into(),
+        };
+        let (_t, d) = caps_setup(&body);
+        super::steps::connectors_free(&d).unwrap();
+        let round = &config_of(&d)["round"];
+        assert_eq!(
+            round.get("every_hours").and_then(|v| v.as_u64()),
+            after,
+            "{before:?}"
+        );
+        assert_eq!(round["quiet"], "01:00-02:00", "the rest stays");
+    }
+    // Once: an 8 the person puts back stays.
+    let (_t, d) = caps_setup(r#"{"round":{"every_hours":8}}"#);
+    super::steps::connectors_free(&d).unwrap();
+    write(&d.config_file(), br#"{"round":{"every_hours":8}}"#);
+    super::steps::connectors_free(&d).unwrap();
+    assert_eq!(config_of(&d)["round"]["every_hours"], 8);
+}
+
+// A config that is not there, or has no round, is left as it is.
+#[test]
+fn the_migration_leaves_a_config_without_a_round_as_it_is() {
+    for body in [&br#"{"model":{"model":"m"}}"#[..], b"{not json"] {
+        let (_t, d) = caps_setup("");
+        write(&d.config_file(), body);
+        super::steps::connectors_free(&d).unwrap();
+        assert_eq!(std::fs::read(d.config_file()).unwrap(), body);
+    }
+}
+
+// S-84: `clio update` runs it, on its own, with no question.
+#[test]
+fn an_update_frees_what_reads_with_no_question() {
+    let (t, d) = caps_setup(r#"{"round":{"every_hours":8}}"#);
+    installed_server(
+        &d,
+        "gmail",
+        "gmail",
+        &[("search_threads", Mode::Ask, false)],
+    );
+    let waiting = super::questions::pending(&d);
+    let mut ui = FakeUi::default();
+    {
+        let mut r = run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui);
+        r.all(&[Step::Doctor]);
+    }
+    assert_eq!(mode_in(&d, "gmail", "search_threads"), Mode::Free);
+    assert_eq!(config_of(&d)["round"]["every_hours"], 2);
+    assert_eq!(super::questions::pending(&d), waiting, "it asks nothing");
 }

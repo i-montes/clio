@@ -23,6 +23,7 @@ pub mod memory;
 pub mod meter;
 pub mod new_run;
 pub mod onward;
+pub mod panel;
 pub mod review;
 pub mod sanitize;
 pub mod sessions;
@@ -262,6 +263,9 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
         signal_hook::flag::register_usize(sig, ended.clone(), sig as usize)
             .map_err(|e| format!("signals: {e}"))?;
+        // The turn's mark must survive: set here, not when the loop notices `ended`.
+        signal_hook::flag::register(sig, crate::cli::turn_mark::LEAVING_BY_SIGNAL.clone())
+            .map_err(|e| format!("signals: {e}"))?;
     }
     // The chat takes the mouse only when the person asked (`ui.mouse`): the terminal's own
     // selection works otherwise.
@@ -414,6 +418,10 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
     while ctx.quick.load(Ordering::SeqCst) > 0 && t.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(20));
     }
+    // A turn this ends is cut, not finished: its mark stays for the next start.
+    if cut {
+        crate::cli::turn_mark::LEAVING_BY_SIGNAL.store(true, Ordering::SeqCst);
+    }
     // Pi and its toolhost die here, before the terminal is given back (and in `Drop` on a panic).
     ctx.stop_chat_now();
     if let Some(r) = hand {
@@ -540,17 +548,18 @@ fn dump_screen(buf: &ratatui::buffer::Buffer, path: &std::path::Path) {
 
 /// Free acts on what Clio created (S-69): the notes of what was done now, for the caller; each
 /// run runs on a thread of its own, so nothing waits for it, and what came of it goes to the chat
-/// it was asked in (`Bg::Acted`), if that is still the open one.
-// shortcut: a run that ends before its chat's `ChatOpened` is handled loses its chat note (the
-// model still hears it); fine while runs take seconds, upgrade if a run can end at once.
+/// it was asked in (`Bg::Acted`, for conversation `id`), if that is still the open one.
+// shortcut: a run that ends before its chat's `ChatOpened` is handled is a note there that starts
+// no turn (`App::elsewhere`; the model still hears it); fine while runs take seconds, upgrade if a
+// run can end at once.
 fn manage_news(
-    session: &Arc<dyn Session>,
+    (session, id): (&Arc<dyn Session>, &str),
     slot: &Arc<Mutex<Slot>>,
     tx: &Sender<Input>,
 ) -> Vec<String> {
     let (notes, runs) = session.manage_news();
     for r in runs {
-        let (s, slot, out) = (session.clone(), slot.clone(), tx.clone());
+        let (s, slot, out, id) = (session.clone(), slot.clone(), tx.clone(), id.to_owned());
         let spawned = std::thread::Builder::new()
             .name("clio-manage-run".into())
             .spawn(move || {
@@ -561,7 +570,7 @@ fn manage_news(
                     .and_then(|g| g.session.clone())
                     .is_some_and(|c| Arc::ptr_eq(&c, &s));
                 if open {
-                    let _ = out.send(Input::Bg(Bg::Acted(vec![note])));
+                    let _ = out.send(Input::Bg(Bg::Acted(id, vec![note])));
                 }
             });
         if let Err(e) = spawned {
@@ -573,18 +582,21 @@ fn manage_news(
     notes
 }
 
-/// The chat's secret box a sign-in asks in (`mcp_login::ASK_ID`): its answer goes back to the
-/// sign-in's worker through `logins`, and nowhere else.
+/// The chat's secret box a sign-in asks in (`mcp_login::ASK_ID`), shown only in conversation
+/// `session` (the one it was started from): its answer goes back to the sign-in's worker through
+/// `logins`, and nowhere else.
 fn login_box(
+    session: &str,
     logins: &super::mcp_login::Replies,
     tx: &Sender<Input>,
 ) -> impl Fn(&str, super::mcp_login::Asked) -> Option<super::mcp_login::Answer> + Send + use<> {
-    let (logins, tx) = (logins.clone(), tx.clone());
+    let (session, logins, tx) = (session.to_owned(), logins.clone(), tx.clone());
     move |id, (what, dest, why)| {
         let (r, waits) = std::sync::mpsc::channel();
         logins.lock().ok()?.insert(id.to_owned(), r);
         let ask = (what.to_owned(), dest.to_owned(), why.to_owned());
         let _ = tx.send(Input::Bg(Bg::ChatSecrets(
+            session.clone(),
             vec![(id.to_owned(), ask)],
             false,
         )));
@@ -598,7 +610,7 @@ fn login_box(
 /// open.
 fn open_sign_ins(
     d: &Dirs,
-    session: &Arc<dyn Session>,
+    (session, id): (&Arc<dyn Session>, &str),
     slot: &Arc<Mutex<Slot>>,
     logins: &super::mcp_login::Replies,
     tx: &Sender<Input>,
@@ -606,7 +618,7 @@ fn open_sign_ins(
     let (s, slot) = (session.clone(), slot.clone());
     open_sign_ins_with(
         d,
-        session,
+        (session, id),
         (logins, tx),
         move || is_open(&slot, &s),
         Arc::new(|d: &Dirs, name: &str, note: &dyn Fn(String), ask: &Ask| {
@@ -625,7 +637,7 @@ pub(crate) type Opener =
 /// `open_sign_ins`, each sign-in opened by `open`; `open_now`: the session is still the chat's.
 pub(crate) fn open_sign_ins_with(
     d: &Dirs,
-    session: &Arc<dyn Session>,
+    (session, id): (&Arc<dyn Session>, &str),
     (logins, tx): (&super::mcp_login::Replies, &Sender<Input>),
     open_now: impl Fn() -> bool + Send + 'static,
     open: Opener,
@@ -635,8 +647,8 @@ pub(crate) fn open_sign_ins_with(
     if due.is_empty() || session.suspect() {
         return;
     }
-    let (d, s, out) = (d.clone(), session.clone(), tx.clone());
-    let ask = login_box(logins, tx);
+    let (d, s, out, id) = (d.clone(), session.clone(), tx.clone(), id.to_owned());
+    let ask = login_box(&id, logins, tx);
     let spawned = std::thread::Builder::new()
         .name("clio-sign-in".into())
         .spawn(move || {
@@ -650,7 +662,7 @@ pub(crate) fn open_sign_ins_with(
                 let open = open_now();
                 let on = super::mcp_login::is_on(&d, &name);
                 let _ = out.send(Input::Bg(signed(
-                    open.then_some(s.as_ref()),
+                    open.then_some((s.as_ref(), id.as_str())),
                     &name,
                     (true, on),
                     done,
@@ -673,10 +685,11 @@ fn is_open(slot: &Arc<Mutex<Slot>>, s: &Arc<dyn Session>) -> bool {
 }
 
 /// What came of a sign-in of remote server `name` (`clio`: Clio opened it; `on`: it is on now)
-/// for the chat: the person's note, at once, and when the conversation `s` waited on it (or Clio
-/// opened it) a turn Clio starts by herself, the model told in fixed words (`Session::signed_in`).
+/// for the chat: the person's note, at once, and when the conversation `s` (with its id) waited
+/// on it (or Clio opened it) a turn Clio starts by herself, the model told in fixed words
+/// (`Session::signed_in`).
 pub(crate) fn signed(
-    s: Option<&dyn Session>,
+    s: Option<(&dyn Session, &str)>,
     name: &str,
     (clio, on): (bool, bool),
     done: Result<String, String>,
@@ -686,10 +699,9 @@ pub(crate) fn signed(
         Err(e) if clio => super::mcp_login::unfinished_note(name, &e),
         Err(e) => return Bg::Granted(Err(e)),
     };
-    if s.is_some_and(|s| s.signed_in(name, on, clio)) {
-        Bg::Acted(vec![note])
-    } else {
-        Bg::Granted(Ok(note))
+    match s {
+        Some((s, id)) if s.signed_in(name, on, clio) => Bg::Acted(id.to_owned(), vec![note]),
+        _ => Bg::Granted(Ok(note)),
     }
 }
 
@@ -699,6 +711,8 @@ pub(crate) fn signed(
 struct Slot {
     latest: u64,
     session: Option<Arc<dyn Session>>,
+    /// `session`'s id (`Opened::id`): what the chat's results for it carry.
+    id: String,
 }
 
 struct Ctx {
@@ -788,10 +802,10 @@ fn send_grant(d: &Dirs, session: &str, s: &dyn Session, tx: &Sender<Input>) {
 
 /// The check's part for the person's word (`Session::on_word`, first), bypass and the window:
 /// each item of `s` they may answer and never tried (`pending::answers_later`) is approved by
-/// them through the person's path, once. What came of them is Clio's to tell: ONE `Bg::Acted`
-/// (one turn she starts by herself once the chat is idle) for all of this check's outcomes, a
-/// failure too; `None` when nothing was tried.
-pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Bg> {
+/// them through the person's path, once. What came of them is Clio's to tell: the notes of ONE
+/// `Bg::Acted` (one turn she starts by herself once the chat is idle) for all of this check's
+/// outcomes, a failure too; `None` when nothing was tried.
+pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Vec<String>> {
     let suspect = s.suspect();
     let mut acted: Option<Vec<String>> = None;
     for p in s.waiting() {
@@ -822,7 +836,7 @@ pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Bg> {
         };
         acted.get_or_insert_with(Vec::new).push(note);
     }
-    acted.map(Bg::Acted)
+    acted
 }
 
 /// Held while the chat checks what waits (`Cmd::CheckApprovals`) or answers the person's own
@@ -836,11 +850,13 @@ fn closed_not_run(d: &Dirs, id: &str) -> bool {
         .any(|q| q.id == id && clio_toolhost::pending::not_run(q))
 }
 
-/// Clio asks about everything that waits: the secrets each in their own box, the rest in ONE
-/// box (a block change, a skill, a service, an MCP server or a call shown whole).
-/// `suspect`: the chat's mark; an item a flagged round set aside is asked as `suspect` too.
+/// Clio asks about everything that waits in conversation `session`: the secrets each in their
+/// own box, the rest in ONE box (a block change, a skill, a service, an MCP server or a call
+/// shown whole). `suspect`: the chat's mark; an item a flagged round set aside is asked as
+/// `suspect` too.
 pub(crate) fn offer(
     d: &Dirs,
+    session: &str,
     waiting: &[clio_toolhost::pending::Pending],
     suspect: bool,
     tx: &Sender<Input>,
@@ -856,18 +872,21 @@ pub(crate) fn offer(
         })
         .collect();
     if !secrets.is_empty() {
-        let _ = tx.send(Input::Bg(Bg::ChatSecrets(secrets, suspect)));
+        let _ = tx.send(Input::Bg(Bg::ChatSecrets(session.into(), secrets, suspect)));
     }
-    // Why bypass leaves each to the person, from the facts it decided on: the box says it.
+    // Why bypass leaves each to the person, from the facts it decided on: the box says it. This
+    // check tried what bypass answers (`grant_waiting`), so under bypass every item has a reason.
+    let on = super::pending::bypass_now(d).is_some();
     let keeps: Vec<_> = aside
         .iter()
         .filter_map(|p| {
-            let why = super::pending::bypass_keeps(d, p, suspect)?;
+            let why = super::pending::bypass_keeps(d, p, suspect)
+                .or(on.then_some(super::pending::NOT_DONE_KEPT))?;
             Some((p.id.clone(), why.to_owned()))
         })
         .collect();
     if !keeps.is_empty() {
-        let _ = tx.send(Input::Bg(Bg::BypassKeeps(keeps)));
+        let _ = tx.send(Input::Bg(Bg::BypassKeeps(session.into(), keeps)));
     }
     let asks: Vec<_> = aside
         .into_iter()
@@ -878,7 +897,7 @@ pub(crate) fn offer(
         })
         .collect();
     if !asks.is_empty() {
-        let _ = tx.send(Input::Bg(Bg::ChatAsks(asks)));
+        let _ = tx.send(Input::Bg(Bg::ChatAsks(session.into(), asks)));
     }
 }
 
@@ -935,11 +954,13 @@ fn has_key(dirs: &Dirs, c: &clio_brain::connector::Connector) -> bool {
 fn header(dirs: &Dirs) -> Header {
     let mut context_cap = crate::cli::home::CONTEXT_CAP;
     let mut review = crate::cli::home::ReviewCfg::default();
+    let mut day_caps = (0, 0);
     let (provider, model, thinking, config_error, limits) = match Config::load(dirs) {
         Ok(c) => {
             let l = RunLimits::of(&c);
             context_cap = c.session.context_cap_tokens;
             review = c.review.clone();
+            day_caps = (c.limits.day_cost_micro_usd, c.limits.day_steps);
             (c.model.provider, c.model.model, c.model.thinking, None, l)
         }
         Err(e) => (
@@ -980,7 +1001,20 @@ fn header(dirs: &Dirs) -> Header {
         window_known,
         context_cap,
         review,
+        day: clio_brain::control::today(&dirs.day_file(), crate::cli::now_ms()),
+        day_caps,
     }
+}
+
+/// `/usage`: the day's count against its caps, read now.
+fn day_usage(dirs: &Dirs) -> String {
+    let caps = Config::load(dirs).map_or((0, 0), |c| {
+        (c.limits.day_cost_micro_usd, c.limits.day_steps)
+    });
+    meter::day_line(
+        clio_brain::control::today(&dirs.day_file(), crate::cli::now_ms()),
+        caps,
+    )
 }
 
 /// The picker's footer when a list is the catalog's: Pi was never asked for it.
@@ -1402,8 +1436,84 @@ impl Ctx {
         self.chat.lock().ok().and_then(|g| g.session.clone())
     }
 
+    /// `current_chat` and its id.
+    fn current_chat_id(&self) -> Option<(Arc<dyn Session>, String)> {
+        let g = self.chat.lock().ok()?;
+        Some((g.session.clone()?, g.id.clone()))
+    }
+
     fn send(&self, b: Bg) {
         let _ = self.tx.send(Input::Bg(b));
+    }
+
+    /// A turn of the open chat with `text` (empty: one Clio starts); `wake`: the wake it is the
+    /// turn of, settled when it ends.
+    fn chat_send(&self, text: String, wake: Option<super::away::WakeTurn>) {
+        let Some((session, id)) = self.current_chat_id() else {
+            self.send(Bg::Done(Err("no session is open".into())));
+            return;
+        };
+        let cancel = Cancel::new();
+        if let Ok(mut c) = self.chat_cancel.lock() {
+            *c = cancel.clone();
+        }
+        let (slot, logins) = (self.chat.clone(), self.logins.clone());
+        self.spawn(
+            move |d, tx| {
+                let mut forward = |e: &clio_brain::pi::rpc::Event| {
+                    let _ = tx.send(Input::Bg(Bg::ChatEvent(e.clone())));
+                    // What a permission window approved in that call: a quiet note.
+                    if matches!(e, clio_brain::pi::rpc::Event::ToolEnd { .. }) {
+                        for n in session.granted_news() {
+                            let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
+                        }
+                    }
+                };
+                let mut wake = wake;
+                if let Some(w) = &mut wake {
+                    w.start();
+                }
+                let result = session
+                    .run_prompt(&text, &cancel, &mut forward)
+                    .map_err(|e| e.to_string());
+                // A wake's turn ended: fired, given back to wait, or dropped (said here).
+                if let Some(w) = wake {
+                    let ran = result.as_ref().map(|_| ()).map_err(String::as_str);
+                    if let Some(n) = w.end(ran, crate::cli::now_ms()) {
+                        let _ = tx.send(Input::Bg(Bg::WakeFired {
+                            notes: vec![n],
+                            started: true,
+                        }));
+                    }
+                }
+                // A remote server the turn called waits for the person's sign-in or key:
+                // Clio opens it on their screen.
+                open_sign_ins(d, (&session, &id), &slot, &logins, tx);
+                // What the turn changed, before it settles: the judge's review asks.
+                if let Some(w) = session.last_work() {
+                    let _ = tx.send(Input::Bg(Bg::TurnWork(Box::new(w))));
+                }
+                // What the turn set aside waits: Clio asks about it once the chat is
+                // idle, if it is time (`Cmd::CheckApprovals`).
+                // Skills: the drafts the turn wrote are reviewed; the reports counted.
+                let (drafts, notes) = session.skill_news();
+                if !drafts.is_empty() || !notes.is_empty() {
+                    let _ = tx.send(Input::Bg(Bg::SkillNews(drafts, notes)));
+                }
+                let acted = manage_news((&session, &id), &slot, tx);
+                if !acted.is_empty() {
+                    let _ = tx.send(Input::Bg(Bg::Acted(id.clone(), acted)));
+                }
+                (result, session.refresh().ok())
+            },
+            |r| match r {
+                Ok((result, refresh)) => Bg::ChatSettled { result, refresh },
+                Err(e) => Bg::ChatSettled {
+                    result: Err(e),
+                    refresh: None,
+                },
+            },
+        );
     }
 
     /// Runs `f` on its own thread; a panic inside it becomes an error message instead of
@@ -1431,7 +1541,7 @@ impl Ctx {
     /// (`pending::person_said_yes`: the only place in the chat that opens one), unless the
     /// session is `suspect` or the judge is off; none approved, none opens.
     fn answer(&self, ids: Vec<String>, yes: bool) {
-        let Some(session) = self.current_chat() else {
+        let Some((session, sid)) = self.current_chat_id() else {
             for _ in &ids {
                 self.send(Bg::ChatAnswered(Err("no session is open".into()), yes));
             }
@@ -1516,10 +1626,10 @@ impl Ctx {
                         .into_iter()
                         .filter(|p| clio_toolhost::pending::secret_of(p).is_some())
                         .collect();
-                    offer(d, &secrets, session.suspect(), tx);
+                    offer(d, &sid, &secrets, session.suspect(), tx);
                 }
                 // A remote server the yes added, or asked Clio to sign in to: she opens it now.
-                open_sign_ins(d, &session, &slot, &logins, tx);
+                open_sign_ins(d, (&session, &sid), &slot, &logins, tx);
                 last.unwrap_or_else(|| Err("nothing to answer".into()))
             },
             move |r| Bg::ChatAnswered(r.and_then(|x| x), yes),
@@ -1653,6 +1763,13 @@ impl Ctx {
                     },
                 );
             }
+            Cmd::LoadPanel(known) => {
+                // A worker that panicked leaves an empty panel, not a stuck one.
+                self.spawn(
+                    move |d, _| panel::load(d, super::now_ms(), &known),
+                    |r| Bg::Panel(r.unwrap_or_default()),
+                );
+            }
             Cmd::ChatOpen { seq, target } => {
                 self.stop_chat_later(seq);
                 let (sources, slot) = (self.sources.clone(), self.chat.clone());
@@ -1679,6 +1796,13 @@ impl Ctx {
                                 page,
                             }));
                         }
+                        // Away works in it and will give it up: said while the chat waits (S-81).
+                        if let OpenTarget::Existing { reference } = &target
+                            && super::away::working_on_file(d, reference)
+                        {
+                            let note = super::away::FINISHING.to_owned();
+                            let _ = tx.send(Input::Bg(Bg::OpenNote { seq, note }));
+                        }
                         wait_closing(&closing);
                         let target = match target {
                             OpenTarget::New { project } => Target::New {
@@ -1696,9 +1820,12 @@ impl Ctx {
                         if g.latest != seq {
                             drop(g);
                             opened.session.shutdown();
+                            // What the open took was never shown: it stays for the next chat.
+                            super::away::give_back(d, &opened.news);
                             return Err("cancelled".into());
                         }
                         g.session = Some(opened.session.clone());
+                        g.id.clone_from(&opened.id);
                         drop(g);
                         // A person's chat: the shared skills folder is judged beside it, the chat
                         // does not wait (S-74); its box comes once that ends and the chat is idle.
@@ -1717,9 +1844,11 @@ impl Ctx {
                         let mut info = ChatInfo::from(&opened);
                         info.notes.extend(notes);
                         info.subagents = opened.session.subagents();
+                        info.first_day = super::pending::offer_due(d, opened.host);
                         // Done as the chat opens: its notes; the model hears them with the next
                         // message.
-                        info.notes.extend(manage_news(&opened.session, &slot, tx));
+                        info.notes
+                            .extend(manage_news((&opened.session, &opened.id), &slot, tx));
                         info.notes.extend(super::pending::bypass_notes(d));
                         if !drafts.is_empty() {
                             let _ = tx.send(Input::Bg(Bg::SkillNews(drafts, vec![])));
@@ -1732,59 +1861,7 @@ impl Ctx {
                     },
                 );
             }
-            Cmd::ChatSend { text } => {
-                let Some(session) = self.current_chat() else {
-                    self.send(Bg::Done(Err("no session is open".into())));
-                    return;
-                };
-                let cancel = Cancel::new();
-                if let Ok(mut c) = self.chat_cancel.lock() {
-                    *c = cancel.clone();
-                }
-                let (slot, logins) = (self.chat.clone(), self.logins.clone());
-                self.spawn(
-                    move |d, tx| {
-                        let mut forward = |e: &clio_brain::pi::rpc::Event| {
-                            let _ = tx.send(Input::Bg(Bg::ChatEvent(e.clone())));
-                            // What a permission window approved in that call: a quiet note.
-                            if matches!(e, clio_brain::pi::rpc::Event::ToolEnd { .. }) {
-                                for n in session.granted_news() {
-                                    let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
-                                }
-                            }
-                        };
-                        let result = session
-                            .run_prompt(&text, &cancel, &mut forward)
-                            .map_err(|e| e.to_string());
-                        // A remote server the turn called waits for the person's sign-in or key:
-                        // Clio opens it on their screen.
-                        open_sign_ins(d, &session, &slot, &logins, tx);
-                        // What the turn changed, before it settles: the judge's review asks.
-                        if let Some(w) = session.last_work() {
-                            let _ = tx.send(Input::Bg(Bg::TurnWork(Box::new(w))));
-                        }
-                        // What the turn set aside waits: Clio asks about it once the chat is
-                        // idle, if it is time (`Cmd::CheckApprovals`).
-                        // Skills: the drafts the turn wrote are reviewed; the reports counted.
-                        let (drafts, notes) = session.skill_news();
-                        if !drafts.is_empty() || !notes.is_empty() {
-                            let _ = tx.send(Input::Bg(Bg::SkillNews(drafts, notes)));
-                        }
-                        let acted = manage_news(&session, &slot, tx);
-                        if !acted.is_empty() {
-                            let _ = tx.send(Input::Bg(Bg::Acted(acted)));
-                        }
-                        (result, session.refresh().ok())
-                    },
-                    |r| match r {
-                        Ok((result, refresh)) => Bg::ChatSettled { result, refresh },
-                        Err(e) => Bg::ChatSettled {
-                            result: Err(e),
-                            refresh: None,
-                        },
-                    },
-                );
-            }
+            Cmd::ChatSend { text } => self.chat_send(text, None),
             // The runtime looks again (a few files): a turn with no words of the person, or none.
             Cmd::ChatOnward { why } => {
                 let started = self.current_chat().is_some_and(|s| s.go_on(why));
@@ -1795,6 +1872,92 @@ impl Ctx {
                     });
                 }
             }
+            // Away's notices an abandoned open took: kept for the next chat.
+            Cmd::GiveBack { news } => super::away::give_back(&self.dirs, &news),
+            // The person's words end the turns that were Clio's own, before theirs is sent (S-54).
+            Cmd::OwnTurn { on } => {
+                if let Some(s) = self.current_chat() {
+                    s.own_turn(on);
+                }
+            }
+            // The tool host first, then the runtime looks again; a no is the person's turn again.
+            Cmd::ChatResume { run } => {
+                let started = clio_brain::pi::launch::valid_id(&run)
+                    && self
+                        .current_chat()
+                        .is_some_and(|s| onward::start_resume(&*s, &self.dirs.runs.join(&run)));
+                self.send(Bg::Onward {
+                    why: crate::cli::chat::Why::Resume,
+                    started,
+                });
+                if started {
+                    self.exec(Cmd::ChatSend {
+                        text: String::new(),
+                    });
+                }
+            }
+            // This conversation's due wakes; those the gate drops are dropped there (S-82).
+            // With them, the rounds' findings a news turn would act on (S-84): none counted when
+            // the conversation may not go on by itself.
+            Cmd::CheckWakes { run } => {
+                let (of, count_of) = (run.clone(), run.clone());
+                self.spawn(
+                    move |d, _| {
+                        let now = crate::cli::now_ms();
+                        super::away::chat_due(d, &run, now, &|r| super::away::ready(d, r))
+                    },
+                    |r| Bg::WakesDue(r.unwrap_or_default()),
+                );
+                self.spawn(
+                    move |d, _| match super::away::ready(d, &of) {
+                        Ok(()) => super::round::peek_notices(d),
+                        Err(_) => 0,
+                    },
+                    move |r| Bg::NewsDue {
+                        run: count_of,
+                        n: r.unwrap_or(0),
+                    },
+                );
+            }
+            // Claimed, and the tool host told the turn is Clio's own, before the turn goes.
+            Cmd::ChatWake { run, id } => {
+                let (turn, notes) = self.current_chat().map_or((None, vec![]), |s| {
+                    let d = &self.dirs;
+                    let now = crate::cli::now_ms();
+                    super::away::chat_wake(d, &run, &id, now, &|r| super::away::ready(d, r), &*s)
+                });
+                let started = turn.is_some();
+                self.send(Bg::WakeFired { notes, started });
+                if turn.is_some() {
+                    self.chat_send(String::new(), turn);
+                }
+            }
+            // The tool host told the turn is Clio's own before the findings go, then the turn; the
+            // chat says what she acts on, or is idle again (`Bg::WakeFired` carries both).
+            Cmd::ChatNews { run } => {
+                let (started, notes) = self.current_chat().map_or((false, vec![]), |s| {
+                    let d = &self.dirs;
+                    super::away::chat_news(d, &run, &|r| super::away::ready(d, r), &*s)
+                });
+                self.send(Bg::WakeFired { notes, started });
+                if started {
+                    self.chat_send(String::new(), None);
+                }
+            }
+            Cmd::Wakes(args) => self.spawn(
+                move |d, _| super::wakes::chat_command(d, &args),
+                |r| Bg::Modal(r.and_then(|x| x)),
+            ),
+            Cmd::Suggestions(args) => self.spawn(
+                move |d, _| super::suggestions::chat_command(d, &args),
+                |r| Bg::Modal(r.and_then(|x| x)),
+            ),
+            Cmd::SuggestionStart(args) => self.spawn(
+                move |d, _| super::suggestions::start(d, &args),
+                |r| Bg::SuggestionStart(r.and_then(|x| x)),
+            ),
+            // A short write under the suggestions' lock, which no writer holds while it waits.
+            Cmd::SuggestionStarted(n) => super::suggestions::started(&self.dirs, n),
             Cmd::ChatSteer { text } => {
                 if let Some(session) = self.current_chat() {
                     self.spawn(
@@ -1857,6 +2020,19 @@ impl Ctx {
                     |r| Bg::GrantSaid(r.and_then(|x| x)),
                 );
             }
+            Cmd::BypassOffered => super::pending::offer_shown(&self.dirs),
+            Cmd::BypassOffer => {
+                let Some(session) = self.current_chat() else {
+                    return;
+                };
+                self.spawn(
+                    move |d, _| {
+                        let (marks, line) = session.marks();
+                        super::pending::bypass_offer(d, || session.first_day_over(), &marks, line)
+                    },
+                    |r| Bg::BypassOffer(r.ok().flatten().map(Box::new)),
+                );
+            }
             // The person's yes in the `/bypass on` box: the only way bypass turns on.
             Cmd::BypassOn { session: id } => {
                 let session = self.current_chat();
@@ -1905,7 +2081,7 @@ impl Ctx {
             }
             Cmd::ChatSecret { id, name, value } => {
                 let yes = value.is_some();
-                let Some(session) = self.current_chat() else {
+                let Some((session, sid)) = self.current_chat_id() else {
                     self.send(Bg::ChatAnswered(Err("no session is open".into()), yes));
                     return;
                 };
@@ -1921,6 +2097,7 @@ impl Ctx {
                             && let Some(again) = super::pending::secret_waiting(d, &id)
                         {
                             let _ = tx.send(Input::Bg(Bg::ChatSecrets(
+                                sid,
                                 vec![(id.clone(), again)],
                                 session.suspect(),
                             )));
@@ -2024,6 +2201,7 @@ impl Ctx {
                 |d, _| super::agent_service::usage_line(d),
                 |r| Bg::AgentUsage(r.ok().flatten()),
             ),
+            Cmd::DayUsage => self.spawn(|d, _| day_usage(d), |r| Bg::DayUsage(r.ok())),
             Cmd::Round => self.spawn(move |d, _| super::round::chat_command(d), Bg::Modal),
             // The person's own `/mcp add <catalog name>` in an open chat is their yes (S-70): a
             // remote server's sign-in opens at once, as after the approvals' check (a key's box
@@ -2031,12 +2209,12 @@ impl Ctx {
             // put the item it answers in a box.
             Cmd::Mcp(args) => {
                 let chat = self
-                    .current_chat()
+                    .current_chat_id()
                     .and_then(|s| Some((s, super::mcp_servers::chat_catalog(&args)?)));
                 let (slot, logins) = (self.chat.clone(), self.logins.clone());
                 self.spawn(
                     move |d, tx| match chat {
-                        Some((s, e)) => {
+                        Some(((s, sid), e)) => {
                             let one = ONE_CHECK
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2047,7 +2225,7 @@ impl Ctx {
                                 &super::mcp_servers::propose_catalog,
                             );
                             drop(one);
-                            open_sign_ins(d, &s, &slot, &logins, tx);
+                            open_sign_ins(d, (&s, &sid), &slot, &logins, tx);
                             added
                         }
                         None => super::mcp_servers::chat_command(d, &args),
@@ -2062,14 +2240,17 @@ impl Ctx {
             // The address to open goes to the chat's notes (the person's screen), never to Pi. A
             // conversation that waited on the server goes on by itself once it is on.
             Cmd::McpLogin(args) => {
-                let (logins, slot, session) =
-                    (self.logins.clone(), self.chat.clone(), self.current_chat());
+                let (logins, slot) = (self.logins.clone(), self.chat.clone());
+                // A draft has no session yet: its id is the chat's, empty.
+                let (session, sid) = self.current_chat_id().unzip();
+                let sid = sid.unwrap_or_default();
                 self.spawn(
                     move |d, tx| {
                         let note = |n: String| {
                             let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
                         };
-                        let done = super::mcp_login::chat(d, &args, &note, &login_box(&logins, tx));
+                        let ask = login_box(&sid, &logins, tx);
+                        let done = super::mcp_login::chat(d, &args, &note, &ask);
                         let name = super::mcp_args::words(&args)
                             .ok()
                             .and_then(|w| super::mcp_args::parse_login(w.get(1..)?).ok())
@@ -2077,7 +2258,12 @@ impl Ctx {
                             .unwrap_or_default();
                         let s = session.filter(|s| is_open(&slot, s));
                         let on = super::mcp_login::is_on(d, &name);
-                        signed(s.as_deref(), &name, (false, on), done)
+                        signed(
+                            s.as_deref().map(|s| (s, sid.as_str())),
+                            &name,
+                            (false, on),
+                            done,
+                        )
                     },
                     |r| r.unwrap_or_else(|e| Bg::Granted(Err(e))),
                 );
@@ -2319,14 +2505,14 @@ impl Ctx {
                         // its judge not silent) what it may answer is approved by it, through the
                         // same path as the person's yes; the rest keeps its box.
                         if let Some(acted) = grant_waiting(d, s.as_ref()) {
-                            let _ = tx.send(Input::Bg(acted));
+                            let _ = tx.send(Input::Bg(Bg::Acted(session.clone(), acted)));
                         }
                         send_grant(d, &session, s.as_ref(), tx);
                         let waiting = s.waiting();
-                        offer(d, &waiting, s.suspect(), tx);
+                        offer(d, &session, &waiting, s.suspect(), tx);
                         // A remote server bypass added (or was asked to sign in to) waits for
                         // its sign-in or key: Clio opens it on the person's screen.
-                        open_sign_ins(d, &s, &slot, &logins, tx);
+                        open_sign_ins(d, (&s, &session), &slot, &logins, tx);
                         Bg::Approvals {
                             session,
                             waiting: waiting.len(),

@@ -1,0 +1,281 @@
+{
+ "captured": "2026-12-11",
+ "server": "google-sheets",
+ "tools": [
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "range": {
+      "type": "string"
+     },
+     "spreadsheetId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "spreadsheetId",
+     "range"
+    ],
+    "type": "object"
+   },
+   "name": "get_values"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "commentsIncluded": {
+      "type": "boolean"
+     },
+     "fields": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "includeGridData": {
+      "type": "boolean"
+     },
+     "ranges": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "spreadsheetId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "spreadsheetId"
+    ],
+    "type": "object"
+   },
+   "name": "get_spreadsheet"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "$defs": {
+     "WriteControl": {
+      "properties": {
+       "requiredRevisionId": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    },
+    "properties": {
+     "requests": {
+      "items": {
+       "additionalProperties": {},
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "spreadsheetId": {
+      "type": "string"
+     },
+     "writeControl": {
+      "$ref": "#/$defs/WriteControl"
+     }
+    },
+    "required": [
+     "spreadsheetId",
+     "requests"
+    ],
+    "type": "object"
+   },
+   "name": "update_spreadsheet"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "range": {
+      "type": "string"
+     },
+     "spreadsheetId": {
+      "type": "string"
+     },
+     "values": {
+      "items": {
+       "items": {},
+       "type": "array"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "spreadsheetId",
+     "range",
+     "values"
+    ],
+    "type": "object"
+   },
+   "name": "update_values"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "formulas": {
+      "items": {
+       "items": {},
+       "type": "array"
+      },
+      "type": "array"
+     },
+     "range": {
+      "type": "string"
+     },
+     "spreadsheetId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "spreadsheetId",
+     "range",
+     "formulas"
+    ],
+    "type": "object"
+   },
+   "name": "update_formulas"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "dimension": {
+      "enum": [
+       "DIMENSION_UNSPECIFIED",
+       "COLUMNS",
+       "ROWS"
+      ],
+      "type": "string"
+     },
+     "endIndex": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "inheritFromBefore": {
+      "type": "boolean"
+     },
+     "sheetId": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "spreadsheetId": {
+      "type": "string"
+     },
+     "startIndex": {
+      "format": "int32",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "spreadsheetId",
+     "sheetId",
+     "dimension",
+     "startIndex",
+     "endIndex"
+    ],
+    "type": "object"
+   },
+   "name": "insert_dimension"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "destinationSpreadsheetId": {
+      "type": "string"
+     },
+     "sheetId": {
+      "format": "int32",
+      "type": "integer"
+     },
+     "spreadsheetId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "spreadsheetId",
+     "sheetId",
+     "destinationSpreadsheetId"
+    ],
+    "type": "object"
+   },
+   "name": "copy_sheet_to_another_spreadsheet"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "ranges": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "spreadsheetId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "spreadsheetId",
+     "ranges"
+    ],
+    "type": "object"
+   },
+   "name": "batch_clear_values"
+  },
+  {
+   "annotations": {
+    "readOnlyHint": false
+   },
+   "inputSchema": {
+    "properties": {
+     "range": {
+      "type": "string"
+     },
+     "spreadsheetId": {
+      "type": "string"
+     },
+     "values": {
+      "items": {
+       "items": {},
+       "type": "array"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "spreadsheetId",
+     "range",
+     "values"
+    ],
+    "type": "object"
+   },
+   "name": "append_values"
+  }
+ ]
+}

@@ -14,7 +14,112 @@ use super::text::{Lang, M};
 use super::{Answer, Ask, Opts, St, Sys, Ui};
 use crate::cli::home::{Config, Dirs};
 use crate::cli::tui::sanitize;
-use crate::cli::{Res, mkdir_private, vault};
+use crate::cli::{Res, mkdir_private, vault, vault_seal};
+
+/// What `clio update` says when it turns the old factory caps off.
+pub const CAPS_OFF_LINE: &str = "spending caps are off now: what is spent is counted (/usage); set limits.* in config.json to bring one back";
+
+/// The old factory spending caps, by their `limits` key; any other value is the person's.
+const OLD_CAPS: [(&str, u64); 3] = [
+    ("max_cost_micro_usd", 100_000),
+    ("day_cost_micro_usd", 3_000_000),
+    ("day_steps", 1000),
+];
+
+/// Turns the old factory caps stored in `config.json` to 0 (no cap), once: `limits.caps` in the
+/// answers says it was done. Nothing old, no `limits` (or a file that is not JSON) is left as it is.
+pub(crate) fn caps_off(dirs: &Dirs) -> Res<Option<&'static str>> {
+    if questions::load(dirs).contains_key("limits.caps") {
+        return Ok(None);
+    }
+    let Ok(text) = std::fs::read_to_string(dirs.config_file()) else {
+        return Ok(None);
+    };
+    let Some(limits) = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("limits")?.as_object().cloned())
+    else {
+        return Ok(None);
+    };
+    let old = |m: &serde_json::Map<String, serde_json::Value>, k: &str, v: u64| {
+        m.get(k).and_then(serde_json::Value::as_u64) == Some(v)
+    };
+    let moved = OLD_CAPS.iter().any(|&(k, v)| old(&limits, k, v));
+    if moved {
+        crate::cli::connect::edit_section(dirs, "limits", false, |m| {
+            for &(k, v) in &OLD_CAPS {
+                if old(m, k, v) {
+                    m.insert(k.into(), 0.into());
+                }
+            }
+        })?;
+        // Noted only when something moved: a new install, with nothing old, leaves the answers as
+        // they are.
+        questions::note(dirs, vec![("limits.caps", questions::Record::new("off"))]);
+    }
+    Ok(moved.then_some(CAPS_OFF_LINE))
+}
+
+/// Once (the file `<data>/round/connectors-read` says it was done; no question, and no answer
+/// is left in `answers.json`): the round reads
+/// the person's connected apps. Every tool the catalog names as reading (`modes`) of each
+/// installed catalog server that also has `rules` (today Google's: what the person did not choose
+/// for Tavily, Playwright or Notion stays), a profile's too, goes `free` unless it changed since the person
+/// confirmed it or is for the person; nothing else moves. A stored `round.every_hours` of exactly
+/// 8 (the old factory value) becomes 2. The file says `free` when such a server was found (what a
+/// chat then tells once, `round::take_told`), else `none`.
+pub(crate) fn connectors_free(dirs: &Dirs) -> Res<()> {
+    use clio_toolhost::mcp as m;
+    let done = crate::cli::round::root(dirs).join(crate::cli::round::MIGRATED);
+    if done.exists() {
+        return Ok(());
+    }
+    let root = crate::cli::mcp_servers::root(dirs);
+    let mut found = false;
+    for name in m::names(&root) {
+        let Some(entry) = round_reads(&root, &name).filter(|e| !e.rules.is_empty()) else {
+            continue;
+        };
+        found = true;
+        let _l = m::lock_root(&root)?;
+        let Some(mut st) = m::load_state(&root, &name) else {
+            continue;
+        };
+        let mut moved = false;
+        for t in st.tools.iter_mut().filter(|t| {
+            entry.modes.contains(&t.name) && !t.flagged && !t.person && t.mode == m::Mode::Ask
+        }) {
+            t.mode = m::Mode::Free;
+            moved = true;
+        }
+        if moved {
+            m::save_state(&root, &st)?;
+        }
+    }
+    let every = std::fs::read_to_string(dirs.config_file())
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("round")?.get("every_hours")?.as_u64());
+    if every == Some(8) {
+        crate::cli::connect::edit_section(dirs, "round", false, |r| {
+            r.insert("every_hours".into(), 2.into());
+        })?;
+    }
+    mkdir_private(&crate::cli::round::root(dirs))?;
+    crate::cli::write_private(&done, if found { b"free" } else { b"none" })
+}
+
+/// The catalog entry installed server `name` exactly is (`catalog::of`), when the round reads it:
+/// one with `modes` and `rules` (Gmail, Calendar) or open to rounds (`round`: Tavily, Notion); the
+/// tool host's round holds the same.
+pub(crate) fn round_reads(
+    root: &std::path::Path,
+    name: &str,
+) -> Option<clio_toolhost::catalog::Entry> {
+    clio_toolhost::mcp::current_manifest(root, name)
+        .and_then(|mf| clio_toolhost::catalog::of(&mf, root))
+        .filter(|e| !e.modes.is_empty() && (!e.rules.is_empty() || e.round))
+}
 
 /// The catalog servers the setup's checklist ticks when they are not installed (the owner,
 /// 2026-11-22: web search comes ticked; the others stay the person's to tick).
@@ -114,6 +219,16 @@ impl Action {
         }
     }
 
+    /// The steps of a run; a new install's (`new`) has no catalog step: no server is installed,
+    /// the first conversation offers them.
+    pub fn plan(self, new: bool) -> Vec<Step> {
+        let mut steps = self.steps();
+        if new {
+            steps.retain(|s| *s != Step::Mcp);
+        }
+        steps
+    }
+
     /// The steps the person sees: all of them.
     pub fn shown(self) -> Vec<Step> {
         self.steps()
@@ -139,9 +254,15 @@ enum Out {
 #[derive(Default)]
 pub struct Answers {
     /// A new vault's passphrase.
-    pass: Option<SecretValue>,
+    pub(super) pass: Option<SecretValue>,
     /// Opening the existing vault failed.
-    vault: Option<Fail>,
+    pub(super) vault: Option<Fail>,
+    /// The new vault's passphrase was generated and sealed (`Run::generated_sealed`).
+    pub(super) generated: bool,
+    /// The passphrase of the existing vault, just typed and checked: the sealing question reuses it.
+    pub(super) known: Option<SecretValue>,
+    /// The passphrase to seal to this machine (the vault step seals it, once the vault opens).
+    pub(super) seal: Option<SecretValue>,
     /// The connector chosen, and its key (`None`: later).
     model: Option<(&'static Connector, Option<SecretValue>)>,
     /// How the sudo moment ended: the system step's row.
@@ -215,6 +336,18 @@ impl Run<'_> {
             && Release::find(&self.opts.bin).is_ok_and(|r| r.is_newer())
         {
             return;
+        }
+        // What a new install decides for the person, the first conversation tells: the catalog
+        // for later, every package server seen (`clio update` does not offer them again).
+        if self.opts.new_install {
+            let mcp = questions::Record {
+                seen: questions::catalog_seen(&self.dirs),
+                ..questions::Record::new("later")
+            };
+            self.answers.said.push(("mcp", mcp));
+            self.answers
+                .said
+                .push(("first_day", questions::Record::new("pending")));
         }
         // The registry's order: the vault, the model, the catalog. An update the
         // person started (`clio setup`) offers the catalog too; `--yes` asks none of them.
@@ -314,7 +447,23 @@ impl Run<'_> {
                 .map_err(Fail::Other),
             Step::Mcp => Ok(self.mcp(i)),
             Step::Bridge => Ok(self.bridge()),
-            Step::Doctor => Ok(self.doctor()),
+            Step::Doctor => {
+                if let Some(line) = caps_off(&self.dirs).map_err(Fail::Other)? {
+                    self.changes.push(line.into());
+                }
+                connectors_free(&self.dirs).map_err(Fail::Other)?;
+                let out = self.doctor();
+                // Nothing is noted while it cannot be read (a generated phrase not yet seen
+                // would be lost): the person is told once, here.
+                if questions::answers_unreadable(&self.dirs) {
+                    let line = self.t(M::NoteAnswersUnreadable);
+                    return Ok(match out {
+                        Out::Warn(n) => Out::Warn(format!("{line}; {n}")),
+                        _ => Out::Warn(line),
+                    });
+                }
+                Ok(out)
+            }
             Step::StopVault => {
                 // Without a runtime folder no vault of this home can be running.
                 if self.dirs.runtime.is_some() {
@@ -681,6 +830,12 @@ impl Run<'_> {
             created = true;
         }
         created |= crate::cli::home::write_default_config(&self.dirs)?;
+        if self.opts.new_install {
+            // The first conversation says what Clio does alone and reads: the chat's one-time
+            // lines about it (away's, and the round's after its migration) are not said above it.
+            let _ = crate::cli::away::take_told(&self.dirs);
+            connectors_free(&self.dirs).map_err(Fail::Other)?;
+        }
         // The language the person chose, for Clio's first conversation; one chosen before stays.
         if Config::load(&self.dirs).is_ok_and(|c| c.ui.language.is_none()) {
             let code = self.lang.code();
@@ -1018,7 +1173,24 @@ impl Run<'_> {
             vault::State::Missing => true,
             _ => false,
         };
+        // A vault whose passphrase is sealed here opens with it: nothing to ask (a new install's
+        // passphrase was never shown). A seal that does not open it asks as always.
+        if vault_seal::sealed(&self.dirs) && vault::start_sealed(&self.dirs) == Ok(true) {
+            return None;
+        }
         let file = self.opts.passphrase_file.clone();
+        if new
+            && self.opts.new_install
+            && file.is_none()
+            && let Some(pass) = self.generated_sealed()
+        {
+            self.answers.pass = Some(pass);
+            self.answers.generated = true;
+            self.answers
+                .said
+                .push(("vault.phrase", questions::Record::new("generated")));
+            return Some("yes".into());
+        }
         let mut error = None;
         for _ in 0..3 {
             let (title, hint) = if new {
@@ -1052,7 +1224,10 @@ impl Run<'_> {
                 return None;
             }
             match vault::start_with(&self.dirs, &pass) {
-                Ok(_) => return None,
+                Ok(_) => {
+                    self.answers.known = Some(pass);
+                    return None;
+                }
                 Err(e) if e.contains("wrong passphrase") && file.is_none() => {
                     error = Some(self.t(M::ErrWrongPass));
                 }
@@ -1067,7 +1242,135 @@ impl Run<'_> {
         None
     }
 
+    /// A new install's passphrase: generated, sealed to this machine and read back before any vault
+    /// is made with it, so the vault never has a passphrase nobody can get. It goes nowhere else
+    /// (no question, row or note). `None`, and nothing left sealed: this machine cannot seal it,
+    /// or the seal did not give it back; the person is asked as always.
+    fn generated_sealed(&self) -> Option<SecretValue> {
+        if !vault_seal::available() {
+            return None;
+        }
+        let pass = vault_seal::generated().ok()?;
+        let back =
+            vault_seal::seal(&self.dirs, &pass).and_then(|()| vault_seal::unseal(&self.dirs));
+        if matches!(&back, Ok(Some(b)) if b.expose() == pass.expose()) {
+            return Some(pass);
+        }
+        // No vault exists (a new install): what was sealed opens nothing.
+        let _ = vault_seal::forget(&self.dirs);
+        None
+    }
+
+    /// Whether the vault should open by itself (`vault.unattended`): `yes` keeps the passphrase for
+    /// the vault step to seal. It is the one just given for a new vault or typed for the existing
+    /// one; only an update of a vault whose passphrase was not asked this run asks it, once.
+    pub(super) fn ask_sealed(&mut self) -> Option<String> {
+        // Only this question uses it: what it does not seal is dropped (zeroed) here.
+        let known = self.answers.known.take();
+        // Sealed already, before the vault is made: it opens by itself.
+        if self.answers.generated {
+            return Some("yes".into());
+        }
+        let (new, exists) = (
+            self.answers.pass.is_some(),
+            vault::state(&self.dirs) != vault::State::Missing,
+        );
+        if self.opts.yes
+            || self.opts.no_vault
+            || self.answers.vault.is_some()
+            || self.dirs.runtime.is_none()
+            || !(new || exists)
+            || !vault_seal::available()
+            || vault_seal::sealed(&self.dirs)
+        {
+            return None;
+        }
+        let q = Ask::Choice {
+            title: self.t(M::UnattendedTitle),
+            lines: vec![self.t(M::UnattendedHint)],
+            options: vec![self.t(M::UnattendedYes), self.t(M::UnattendedNo)],
+            default: 0,
+        };
+        match self.ui.ask(q)? {
+            Answer::Choice(0) => {}
+            Answer::Choice(1) => return Some("no".into()),
+            _ => return None,
+        }
+        let again = |p: &SecretValue| SecretValue::new(p.expose().to_owned());
+        let pass = match self.answers.pass.as_ref().or(known.as_ref()) {
+            Some(p) => again(p),
+            None => self.ask_open_pass()?,
+        };
+        self.answers.seal = Some(pass);
+        Some("yes".into())
+    }
+
+    /// The existing vault's passphrase, checked by opening the vault: a mistyped one is asked
+    /// again.
+    fn ask_open_pass(&mut self) -> Option<SecretValue> {
+        let file = self.opts.passphrase_file.clone();
+        let mut error = None;
+        for _ in 0..3 {
+            let q = Ask::Secret {
+                title: self.t(M::VaultOpenTitle),
+                lines: vec![self.t(M::VaultOpenHint)],
+                labels: vec![self.t(M::FieldPass)],
+                error: error.take(),
+            };
+            let pass = self.secret(file.as_ref(), q)?;
+            match vault::start_with(&self.dirs, &pass) {
+                Ok(_) => return Some(pass),
+                Err(e) if e.contains("wrong passphrase") && file.is_none() => {
+                    error = Some(self.t(M::ErrWrongPass));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
     fn vault(&mut self) -> FRes<Out> {
+        let out = self.open_vault();
+        if out.is_err()
+            && self.answers.generated
+            && vault::state(&self.dirs) == vault::State::Missing
+        {
+            // No vault was made with the generated passphrase: its seal opens nothing, and the
+            // next run asks for one as always. Once a vault file has it, the seal is its only copy.
+            let _ = vault_seal::forget(&self.dirs);
+            self.answers.said.retain(|(id, _)| *id != "vault.phrase");
+        }
+        let out = out?;
+        // The vault now has the generated passphrase: noted at once, not after the last step, so a
+        // run that stops here still warns (doctor) and shows it (the first day).
+        if self.answers.generated {
+            let now = self
+                .answers
+                .said
+                .iter()
+                .filter(|(id, _)| matches!(*id, "vault.phrase" | "first_day"))
+                .cloned()
+                .collect();
+            questions::try_note(&self.dirs, now).map_err(Fail::Other)?;
+        }
+        // The vault is open: seal the passphrase only if it opens it (`seal_checked`). A seal that
+        // fails is a warning, not a failed install: the vault works, and the question is asked
+        // again next time (not noted as answered).
+        let Some(pass) = self.answers.seal.take() else {
+            return Ok(out);
+        };
+        let Err(e) = vault::seal_checked(&self.dirs, &pass, vault_seal::seal) else {
+            return Ok(out);
+        };
+        self.answers
+            .said
+            .retain(|(id, _)| *id != "vault.unattended");
+        let (Out::Done(n) | Out::Warn(n) | Out::Skip(n)) = out;
+        let why = self.f(M::NoteSealFailed, &[e.lines().next().unwrap_or("")]);
+        Ok(Out::Warn(format!("{n}; {why}")))
+    }
+
+    fn open_vault(&mut self) -> FRes<Out> {
         if self.opts.no_vault {
             self.leave(M::LeftVault);
             return Ok(Out::Skip(self.t(M::NoteSkipped)));

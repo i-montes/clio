@@ -249,7 +249,8 @@ def ask(fd, text, answer, timeout=60):
 
 
 out = {}
-pid, fd = spawn()
+# `wake_chat` reopens the conversation that exists: `clio` alone.
+pid, fd = spawn(() if scenario == "wake_chat" else ("--new",))
 if scenario == "new_chat":
     out["opened"] = open_new_chat(fd)
     # The sessions are a key away, and the same key puts them away again.
@@ -722,6 +723,124 @@ elif scenario == "present":
         out["screen"] = screen()
     out["screen_after"] = screen()
     send(fd, CTRL_C)
+    out["code"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario in ("mark_sigterm", "mark_esc", "mark_group_term"):
+    # A turn that hangs: its mark (`turn.json` in the run's folder) is there while it runs. A
+    # SIGTERM in the middle leaves it (a later start can resume the turn); Esc, which the person
+    # does, takes it away.
+    def marks():
+        # `os.walk`: `glob` skips the hidden folders (`.local`) the data folder is in.
+        return [r for r, _, files in os.walk(cfg["root"]) if "turn.json" in files]
+
+    out["opened"] = open_new_chat(fd)
+    type_text(fd, "algo lento")
+    send(fd, ENTER)
+    out["working"] = wait_screen(fd, "working", 30)
+    end = time.time() + 15
+    while time.time() < end and not marks():
+        pump(fd)
+    out["mark_while_running"] = bool(marks())
+    if marks():
+        out["mark_by"] = json.load(open(marks()[0] + "/turn.json")).get("by")
+    if scenario == "mark_esc":
+        send(fd, ESC)
+        out["idle_again"] = idle(fd)
+        end = time.time() + 5
+        while time.time() < end and marks():
+            pump(fd)
+        out["mark_after"] = bool(marks())
+        time.sleep(0.5)
+        send(fd, CTRL_C)
+        out["code"] = wait_exit(fd, pid)
+    else:
+        if scenario == "mark_group_term":
+            # A shutdown that signals every process at once (reboot, logout): Pi and the tool
+            # host die first, then the SIGTERM reaches `clio`. It is stopped meanwhile so the
+            # turn's thread cannot see Pi gone before the signal is there.
+            os.kill(pid, signal.SIGSTOP)
+            for p, _ in pi_procs():
+                os.kill(p, signal.SIGKILL)
+            os.kill(pid, signal.SIGTERM)
+            os.kill(pid, signal.SIGCONT)
+        else:
+            os.kill(pid, signal.SIGTERM)
+        out["code"] = wait_exit(fd, pid, 15)
+        out["mark_after"] = bool(marks())
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "resume_restart":
+    # A turn the machine's restart cut (every process signalled at once, and the mark says another
+    # boot) goes on when the person opens the conversation again: Clio's own turn, said in the
+    # chat, with the fixed request. The mark is gone once it ends.
+    def marks():
+        return [r for r, _, files in os.walk(cfg["root"]) if "turn.json" in files]
+
+    out["opened"] = open_new_chat(fd) and ask(fd, "primera pregunta", "first answer")
+    type_text(fd, "algo lento")
+    send(fd, ENTER)
+    out["working"] = wait_screen(fd, "working", 30)
+    end = time.time() + 15
+    while time.time() < end and not marks():
+        pump(fd)
+    os.kill(pid, signal.SIGSTOP)
+    for p, _ in pi_procs():
+        os.kill(p, signal.SIGKILL)
+    os.kill(pid, signal.SIGTERM)
+    os.kill(pid, signal.SIGCONT)
+    out["code1"] = wait_exit(fd, pid, 15)
+    out["mark_left"] = bool(marks())
+    if marks():
+        path = marks()[0] + "/turn.json"
+        mark = json.load(open(path))
+        mark["boot"] = "another-boot"
+        json.dump(mark, open(path, "w"))
+    pid, fd = spawn(())
+    out["said"] = wait_screen(fd, "Clio resumes the turn that was cut", 60)
+    out["resumed"] = wait_screen(fd, cfg["answer"], 60) and idle(fd, 60)
+    if not out["said"] or not out["resumed"]:
+        out["screen"] = screen()
+    end = time.time() + 5
+    while time.time() < end and marks():
+        pump(fd)
+    out["mark_after"] = bool(marks())
+    time.sleep(0.5)
+    send(fd, CTRL_C)
+    out["code2"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "wake_chat":
+    # A conversation that already exists, with a wake of it due (the test made both): `clio`
+    # reopens it and the chat fires the wake itself, as Clio's own turn, once it is idle (cfg
+    # "answer": what the model says in that turn). With cfg "then" the person writes next
+    # (answered with cfg "then_answer"), after the box of what the wake's turn set aside is
+    # refused (cfg "reject": the words it must show); cfg "linger": seconds the chat stays open
+    # after, past its next look at the wakes. Then leave.
+    out["said"] = wait_screen(fd, "Clio runs her wake", 90)
+    out["answered"] = wait_screen(fd, cfg["answer"], 90) and idle(fd, 90)
+    if not out["said"] or not out["answered"]:
+        out["screen"] = screen()
+    if cfg.get("reject"):
+        # What the wake's turn set aside, in the box Clio opens once the chat is idle: refused.
+        out["box"] = wait_screen(fd, "n or Esc no", 30)
+        out["box_says"] = cfg["reject"] in screen()
+        time.sleep(1.5)  # the box hears its first key after a quiet second
+        send(fd, ESC)
+        out["box_closed"] = wait_screen(fd, IDLE, 15, absent=["n or Esc no"])
+    if cfg.get("then"):
+        out["then_answered"] = ask(fd, cfg["then"], cfg["then_answer"], 90)
+        if not out["then_answered"]:
+            out["screen"] = screen()
+        if cfg.get("reject"):
+            # The person's own turn set one aside too, and its box does not say nobody was there.
+            out["second_box"] = wait_screen(fd, "n or Esc no", 30)
+            out["second_box_says"] = cfg["reject"] in screen()
+            time.sleep(1.5)
+            send(fd, ESC)
+            out["second_box_closed"] = wait_screen(fd, IDLE, 15, absent=["n or Esc no"])
+    end = time.time() + cfg.get("linger", 0)
+    while time.time() < end:
+        pump(fd)
+    out["said_times"] = screen().count("Clio runs her wake")
+    send(fd, CTRL_C)  # idle: Ctrl-C leaves
     out["code"] = wait_exit(fd, pid)
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "sigkill":

@@ -224,6 +224,27 @@ fn a_round_only_reads_and_what_reaches_out_waits() {
     assert_eq!(sends, 3, "{waiting:?}");
 }
 
+// S-71: a round given no connected apps (the person turned `round.connectors` off) is told so in
+// Clio's words, not that MCP servers exist only in a chat.
+#[test]
+fn a_round_without_connectors_is_told_it_reads_none() {
+    let e = env(true);
+    for tool in ["mcp_tools", "mcp_call"] {
+        let r = call(
+            &e,
+            tool,
+            json!({"server": "gmail", "tool": "search_threads"}),
+        );
+        assert!(
+            !r.ok && r.content.contains(clio_toolhost::ROUND_NO_MCP),
+            "{r:?}"
+        );
+    }
+    let chat = env(false);
+    let r = call(&chat, "mcp_call", json!({"server": "gmail", "tool": "x"}));
+    assert!(!r.content.contains(clio_toolhost::ROUND_NO_MCP), "{r:?}");
+}
+
 // S-71: no permission window covers a round: with one open and the judge on, what a round sets
 // aside waits for the person, the window's record stays empty and the window is not extended.
 #[test]
@@ -288,6 +309,57 @@ fn a_rounds_judge_that_does_not_answer_withholds_the_text() {
     let chat = env(false);
     let r = judge(&chat, "SILENT: the disk is fine");
     assert_eq!(r.content, "SILENT: the disk is fine");
+}
+
+// S-82: a wake's note is read strictly when the wake runs, whoever watches the host (an away
+// run's, the person's open chat): with `strict`, a judge that does not answer, or no judge at all,
+// withholds it as for a round, but a watched host's conversation is not marked (nobody read the
+// text; a round's is, which ends it); without `strict` a watched host goes on with the text.
+#[test]
+fn a_strict_judging_withholds_what_a_silent_or_missing_judge_did_not_read() {
+    let strict = |e: &Env, text: &str| {
+        call(
+            e,
+            "judge",
+            json!({"text": text, "source": "wake", "strict": true}),
+        )
+    };
+    let away = env_with(|c| c.away = true);
+    let chat = env(false);
+    let none = env_with(|c| c.memory = None);
+    assert_eq!(
+        strict(&away, "the disk is fine").content,
+        "the disk is fine"
+    );
+    for (e, text) in [
+        (&away, "SILENT: the disk is fine"),
+        (&chat, "SILENT: the disk is fine"),
+        (&none, "the disk is fine"),
+    ] {
+        let r = strict(e, text);
+        assert!(r.content.starts_with("[withheld by Clio]"), "{r:?}");
+        assert!(!r.content.contains("the disk"), "{r:?}");
+        assert_eq!(r.data["judge"], "unanswered", "{r:?}");
+        assert!(r.data.get("withheld").is_some(), "{r:?}");
+        assert!(!r.tainted, "{r:?}");
+        let marks = std::fs::read_to_string(e.run.join("tainted.json")).unwrap_or_default();
+        assert!(!marks.contains("\"unjudged\""), "{marks}");
+    }
+    let round = env(true);
+    assert!(
+        strict(&round, "SILENT: x")
+            .content
+            .starts_with("[withheld by Clio]")
+    );
+    let marks = std::fs::read_to_string(round.run.join("tainted.json")).unwrap();
+    assert!(marks.contains("\"unjudged\""), "{marks}");
+    let lax = env_with(|c| c.memory = None);
+    let r = call(
+        &lax,
+        "judge",
+        json!({"text": "the disk is fine", "source": "x"}),
+    );
+    assert_eq!(r.content, "the disk is fine");
 }
 
 // S-78: an agent service's run (`--child write --scope`) is watched by nobody either: a judge that

@@ -25,6 +25,74 @@ fn doctor(e: &Env) -> (bool, String) {
     )
 }
 
+// Away is on from the start: the doctor says only what keeps it from going on (S-81): the judge
+// off (this Env's file has it off), or that the person turned it off.
+#[test]
+fn doctor_says_what_keeps_away_from_going_on() {
+    let e = Env::new();
+    let (_, out) = doctor(&e);
+    assert!(!out.contains("you turned it off"), "{out}");
+    assert!(
+        out.contains("the judge is off (jev.enabled), and with nobody there"),
+        "{out}"
+    );
+    assert!(e.try_clio(&["away", "off"]).status.success());
+    let (_, out) = doctor(&e);
+    assert!(
+        out.contains("you turned it off (clio away on turns it back on)"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("the judge is off (jev.enabled), and with nobody there"),
+        "{out}"
+    );
+}
+
+// S-84: the doctor says whether the round reads the connected apps, as information (here none is
+// installed), and what the person's off switch (`round.connectors`) turns it into.
+#[test]
+fn doctor_says_whether_the_round_reads_connectors() {
+    let e = Env::new();
+    let (_, out) = doctor(&e);
+    assert!(
+        out.contains("the round reads no connected app: none it reads"),
+        "{out}"
+    );
+    let path = e.tmp.path().join("home/.config/clio/config.json");
+    let mut cfg: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    cfg["round"] = serde_json::json!({"connectors": false});
+    std::fs::write(&path, cfg.to_string()).unwrap();
+    let (_, out) = doctor(&e);
+    assert!(
+        out.contains("the round does not read your connected apps"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("the round reads your connected apps"),
+        "{out}"
+    );
+}
+
+// S-83: a machine with no desktop notifier is told, as a warning that fails nothing.
+#[test]
+fn doctor_says_when_clio_cannot_alert_the_desktop() {
+    let e = Env::new();
+    let run = |notifier: &std::path::Path| {
+        let o = e.try_clio_with(&["doctor"], &[("CLIO_NOTIFY_SEND", notifier.as_os_str())]);
+        String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()
+    };
+    let out = run(&e.tmp.path().join("no-such-notify-send"));
+    assert!(
+        out.contains("notify-send: not found: Clio cannot alert you on this desktop"),
+        "{out}"
+    );
+    let double = e.tmp.path().join("notify-send");
+    std::fs::write(&double, "#!/bin/sh\n").unwrap();
+    let out = run(&double);
+    assert!(!out.contains("notify-send: not found"), "{out}");
+}
+
 // S-58
 #[test]
 fn doctor_flags_a_key_shaped_value_in_what_clio_wrote_and_never_prints_it() {

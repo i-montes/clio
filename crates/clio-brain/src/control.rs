@@ -122,7 +122,8 @@ impl DayBudget {
 
     /// The day as `file` keeps it, with these caps, saved there by `save`. No file starts the day
     /// at zero; a file that is there but cannot be read starts it spent (a broken file must not
-    /// hand out a fresh budget).
+    /// hand out a fresh budget), but only for a cap that is set: `u64::MAX` is no cap and a broken
+    /// file cannot cut it.
     /// shortcut: two sessions open at once each keep their own count and the last save wins; a
     /// lock around load-add-save if they ever run side by side for long.
     pub fn kept(file: &Path, max_cost_micro: u64, max_steps: u64) -> Self {
@@ -133,8 +134,12 @@ impl DayBudget {
                 .and_then(|t| serde_json::from_str::<Self>(&t).ok())
                 .unwrap_or(Self {
                     day: UNREADABLE,
-                    spent_micro: max_cost_micro,
-                    steps: max_steps,
+                    spent_micro: if max_cost_micro == u64::MAX {
+                        0
+                    } else {
+                        max_cost_micro
+                    },
+                    steps: if max_steps == u64::MAX { 0 } else { max_steps },
                     ..Self::new(0)
                 }),
         };
@@ -186,6 +191,14 @@ impl DayBudget {
     pub fn steps(&self) -> u64 {
         self.steps
     }
+}
+
+/// What the day in `file` has counted at `now_ms`: micro-USD and steps. Nothing for a day with
+/// no file, another day's file, or one that cannot be read.
+pub fn today(file: &Path, now_ms: i64) -> (u64, u64) {
+    // Caps of 0: a file that cannot be read counts as nothing spent, and nothing is saved.
+    let mut d = DayBudget::kept(file, 0, 0);
+    (d.spent(now_ms), d.steps())
 }
 
 /// The state that survives a restart; plain data, so a reload is identical.
