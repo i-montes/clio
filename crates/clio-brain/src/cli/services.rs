@@ -1035,8 +1035,8 @@ fn due_now(root: &Path, name: &str, now: i64) -> Res<bool> {
     ))
 }
 
-/// The services that are on, each with when it runs next (now, when it is due now), soonest
-/// first: what the panel shows.
+/// The services that are on, each with when it runs next (now, when it is due now; not before
+/// its retry, when it waits for the vault or a secret), soonest first: what the panel shows.
 pub(crate) fn next_runs(d: &Dirs, now: i64) -> Vec<(String, i64)> {
     let root = root(d);
     let mut out: Vec<(String, i64)> = skills::records(&root)
@@ -1055,7 +1055,13 @@ pub(crate) fn next_runs(d: &Dirs, now: i64) -> Vec<(String, i64)> {
                 now,
                 sv::local_offset(now),
             );
-            Some((r.name, next.unwrap_or(now)))
+            let next = next.unwrap_or(now);
+            // Waiting for the vault or a secret: tried again only after `WAIT_RETRY_MS`.
+            let next = runs
+                .last()
+                .filter(|l| l.outcome == "waiting")
+                .map_or(next, |l| next.max(l.start_ms.saturating_add(WAIT_RETRY_MS)));
+            Some((r.name, next))
         })
         .collect();
     out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
@@ -2938,6 +2944,37 @@ pub(crate) mod tests {
                 ("two-hourly".to_owned(), now + 100 * 60_000)
             ]
         );
+    }
+
+    // A service waiting for the vault or a secret is tried again only `WAIT_RETRY_MS` after that
+    // try (`due_now`): its next run says so, not "now".
+    #[test]
+    fn next_runs_of_a_waiting_service_is_its_retry() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let now = 1_800_000_000_000;
+        approve(&d, &manifest("keyed", "true"), &[]);
+        let waited = |ago: i64| {
+            let run = sv::Run {
+                start_ms: now - ago,
+                outcome: "waiting".into(),
+                ..Default::default()
+            };
+            fs::create_dir_all(root(&d).join("runs")).unwrap();
+            fs::write(
+                root(&d).join("runs").join("keyed.json"),
+                serde_json::to_string(&[run]).unwrap(),
+            )
+            .unwrap();
+        };
+        waited(5 * 60_000);
+        assert_eq!(
+            next_runs(&d, now),
+            [("keyed".to_owned(), now - 5 * 60_000 + WAIT_RETRY_MS)]
+        );
+        // Past the retry: due now, as `due_now` says.
+        waited(WAIT_RETRY_MS + 60_000);
+        assert_eq!(next_runs(&d, now), [("keyed".to_owned(), now)]);
     }
 
     #[test]

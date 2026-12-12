@@ -154,7 +154,8 @@ fn is_due(cfg: &Config, st: &St, now: i64) -> bool {
 
 /// When the next round comes, at the timer's cadence: `every_hours` after the last start (now when
 /// there is none, or it is overdue), moved to the end of the quiet hours when it falls in them.
-/// `None`: rounds are off, or blocked (the person was told why).
+/// `None`: rounds are off, or blocked (the person was told why). Approximate: the timer looks
+/// once a minute, so the round starts within a minute of it.
 pub(crate) fn next_ms(d: &Dirs, now: i64) -> Option<i64> {
     let cfg = Config::load(d).ok()?;
     let st = read_state(&root(d));
