@@ -23,7 +23,7 @@
 
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1257,16 +1257,6 @@ fn units(exe: &Path) -> Res<[(&'static str, String); 2]> {
     ])
 }
 
-pub(crate) fn user_name() -> Option<String> {
-    let uid = fs::metadata("/proc/self").ok()?.uid().to_string();
-    fs::read_to_string("/etc/passwd")
-        .ok()?
-        .lines()
-        .map(|l| l.split(':').collect::<Vec<_>>())
-        .find(|f| f.get(2) == Some(&uid.as_str()))
-        .map(|f| f[0].to_owned())
-}
-
 pub(crate) fn systemctl() -> Option<PathBuf> {
     if let Some(d) = super::setup::test_system() {
         return Some(d.join("systemctl")).filter(|p| p.is_file());
@@ -1325,7 +1315,7 @@ pub fn enable_in(home: &Path, exe: &Path, systemctl: Option<&Path>) -> Res<Vec<S
         "the timer runs `{} services run-due` every minute",
         exe.display()
     ));
-    if let Some(u) = user_name()
+    if let Some(u) = clio_core::sys::user_name()
         && !Path::new("/var/lib/systemd/linger").join(&u).exists()
     {
         out.push(format!(
@@ -1919,7 +1909,7 @@ fn say(r: Res<String>) -> Res<()> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::sync::Arc;
     use std::time::Instant;
 

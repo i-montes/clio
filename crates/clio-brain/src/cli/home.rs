@@ -45,7 +45,7 @@ impl Dirs {
             data,
             runtime: runtime_dir(
                 std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()),
-                Path::new("/run/user"),
+                clio_core::sys::runtime_parent(),
                 &std::env::temp_dir(),
             ),
             home,
@@ -125,7 +125,7 @@ impl Dirs {
 /// else's or open to others: nothing of Clio's goes there.
 pub fn runtime_dir(
     xdg: Option<std::ffi::OsString>,
-    run_user: &Path,
+    run_user: Option<&Path>,
     tmp: &Path,
 ) -> Option<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -137,8 +137,9 @@ pub fn runtime_dir(
         std::fs::symlink_metadata(p)
             .is_ok_and(|m| m.is_dir() && m.uid() == uid && (!private || m.mode() & 0o077 == 0))
     };
-    let run = run_user.join(uid.to_string());
-    if ours(&run, false) {
+    if let Some(run) = run_user.map(|r| r.join(uid.to_string()))
+        && ours(&run, false)
+    {
         return Some(run.join("clio"));
     }
     let p = tmp.join(format!("clio-{uid}"));
@@ -1040,26 +1041,29 @@ mod tests {
         let (run, tmp) = (t.path().join("run"), t.path().join("tmp"));
         std::fs::create_dir_all(&tmp).unwrap();
         let xdg = Some(std::ffi::OsString::from("/x"));
-        assert_eq!(runtime_dir(xdg, &run, &tmp), Some(PathBuf::from("/x/clio")));
+        assert_eq!(
+            runtime_dir(xdg, Some(&run), &tmp),
+            Some(PathBuf::from("/x/clio"))
+        );
         // No /run/user/<uid>: a 0700 folder in the temporary one.
-        let p = runtime_dir(None, &run, &tmp).unwrap();
+        let p = runtime_dir(None, Some(&run), &tmp).unwrap();
         assert_eq!(p, tmp.join(format!("clio-{uid}")));
         let mode = std::fs::metadata(&p).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
         // Open to others: refused.
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(runtime_dir(None, &run, &tmp), None);
+        assert_eq!(runtime_dir(None, Some(&run), &tmp), None);
         // A symlink in its place (to a folder of ours, even): refused, never followed.
         std::fs::remove_dir(&p).unwrap();
         let elsewhere = t.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
         std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &p).unwrap();
-        assert_eq!(runtime_dir(None, &run, &tmp), None);
+        assert_eq!(runtime_dir(None, Some(&run), &tmp), None);
         // `/run/user/<uid>` of ours wins.
         std::fs::create_dir_all(run.join(uid.to_string())).unwrap();
         assert_eq!(
-            runtime_dir(None, &run, &tmp),
+            runtime_dir(None, Some(&run), &tmp),
             Some(run.join(uid.to_string()).join("clio"))
         );
     }

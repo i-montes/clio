@@ -171,65 +171,27 @@ fn check_tree(o: &mut Report, data: &Path, dir: &Path, depth: usize) {
     }
 }
 
-/// Clio processes listening on a TCP address that is not loopback or tailscale (100.x).
-fn public_listeners() -> Vec<String> {
-    let mut inode_addr: Vec<(String, String)> = Vec::new();
-    for (file, v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        for line in text.lines().skip(1) {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            if f.len() < 10 || f[3] != "0A" {
-                continue;
-            }
-            let Some((ip, port)) = f[1].split_once(':') else {
-                continue;
-            };
-            let local = if v6 {
-                ip == "00000000000000000000000001000000"
-                    || ip.starts_with("0000000000000000FFFF00007F") // ::ffff:127.x
-            } else {
-                ip.ends_with("7F") || ip.ends_with("64")
-            };
-            if !local {
-                let port = u16::from_str_radix(port, 16).unwrap_or(0);
-                inode_addr.push((f[9].to_owned(), format!("{ip}:{port}")));
-            }
+/// Clio processes listening on a TCP address that is not loopback or tailscale (100.x);
+/// `None`: this system cannot tell.
+fn public_listeners() -> Option<Vec<String>> {
+    let found = clio_core::sys::tcp_listeners("clio")?;
+    Some(
+        found
+            .into_iter()
+            .filter(|l| !private_listen(l.addr.ip()))
+            .map(|l| format!("{} (pid {}) on {}", l.name, l.pid, l.addr))
+            .collect(),
+    )
+}
+
+/// Loopback, or tailscale's 100.x: where a Clio process may listen (S-38).
+fn private_listen(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.octets()[0] == 100,
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
         }
     }
-    let mut out = Vec::new();
-    let Ok(procs) = std::fs::read_dir("/proc") else {
-        return out;
-    };
-    for p in procs.filter_map(Result::ok) {
-        let path = p.path();
-        let Ok(comm) = std::fs::read_to_string(path.join("comm")) else {
-            continue;
-        };
-        if !comm.trim().starts_with("clio") {
-            continue;
-        }
-        let Ok(fds) = std::fs::read_dir(path.join("fd")) else {
-            continue;
-        };
-        for fd in fds.filter_map(Result::ok) {
-            let Ok(t) = std::fs::read_link(fd.path()) else {
-                continue;
-            };
-            let t = t.to_string_lossy().into_owned();
-            for (inode, addr) in &inode_addr {
-                if t == format!("socket:[{inode}]") {
-                    out.push(format!(
-                        "{} (pid {}) on {addr}",
-                        comm.trim(),
-                        p.file_name().to_string_lossy()
-                    ));
-                }
-            }
-        }
-    }
-    out
 }
 
 /// A file bigger than this is not read.
@@ -1284,19 +1246,23 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
             }
         }
     }
-    let l = public_listeners();
-    if l.is_empty() {
-        o.say(
+    match public_listeners() {
+        None => o.say(
+            Level::Warn,
+            "could not tell whether a clio process listens outside loopback on this system (S-38)"
+                .into(),
+            None,
+        ),
+        Some(l) if l.is_empty() => o.say(
             Level::Pass,
             "no clio process listens outside loopback (S-38)".into(),
             None,
-        );
-    } else {
-        o.say(
+        ),
+        Some(l) => o.say(
             Level::Fail,
             format!("clio listens outside loopback: {}", l.join(", ")),
             Some("Stop that process: Clio must not listen on a public address.".into()),
-        );
+        ),
     }
     t.next(&o, Some("Clio's ssh agent"));
     ssh_lines(&mut o, dirs);
@@ -1415,6 +1381,32 @@ pub fn doctor(dirs: &Dirs, json: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // S-38: loopback and tailscale's 100.x are where Clio may listen; anything else is public,
+    // a v4 address written as IPv6 included.
+    #[test]
+    fn only_loopback_and_tailscale_are_private_listening_addresses() {
+        let p = |a: &str| private_listen(a.parse().unwrap());
+        for a in [
+            "127.0.0.1",
+            "127.9.9.9",
+            "100.101.102.103",
+            "::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(p(a), "{a}");
+        }
+        for a in [
+            "0.0.0.0",
+            "10.0.0.1",
+            "192.168.1.5",
+            "::",
+            "::ffff:10.0.0.1",
+            "fe80::1",
+        ] {
+            assert!(!p(a), "{a}");
+        }
+    }
 
     #[test]
     #[allow(clippy::unwrap_used)]

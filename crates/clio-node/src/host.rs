@@ -7,7 +7,7 @@
 //! The masks are not a wall against the command: with `Systemd` it has `sudo`. They keep Clio's
 //! folders out of an ordinary command's sight, not out of root's reach.
 
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -417,8 +417,8 @@ pub fn stop_leftover_units() {
         .stdout(Stdio::piped())
         .output();
         let Ok(o) = listed else { return };
-        let alive = |pid: u32| Path::new(&format!("/proc/{pid}")).exists();
-        for pid in dead_unit_pids(&String::from_utf8_lossy(&o.stdout), alive) {
+        let out = String::from_utf8_lossy(&o.stdout);
+        for pid in dead_unit_pids(&out, clio_core::sys::process_alive) {
             stop_units_of(pid);
         }
     });
@@ -473,14 +473,8 @@ impl HostJail {
                 Tools::Bwrap(bwrap)
             }
         };
-        let me = std::fs::metadata("/proc/self").map_err(|e| format!("/proc/self: {e}"))?;
-        let (uid, gid) = (me.uid(), me.gid());
-        let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-        let user = passwd
-            .lines()
-            .map(|l| l.split(':').collect::<Vec<_>>())
-            .find(|f| f.get(2) == Some(&uid.to_string().as_str()))
-            .map(|f| f[0].to_owned())
+        let (uid, gid) = (clio_core::sys::uid(), clio_core::sys::gid());
+        let user = clio_core::sys::user_name()
             .ok_or_else(|| format!("uid {uid} is not in /etc/passwd"))?;
         Ok(Self {
             tools,

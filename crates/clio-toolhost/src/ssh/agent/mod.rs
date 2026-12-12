@@ -27,6 +27,15 @@ use serde::{Deserialize, Serialize};
 use super::filter;
 use crate::locks::try_lock;
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as os;
+
 /// Set (to the relay's socket) only in the environment of the askpass `ssh-add` runs.
 pub const ASKPASS_ENV: &str = "CLIO_SSH_ASKPASS";
 /// The oldest OpenSSH with destination limits on agent keys (`ssh-add -h`).
@@ -276,56 +285,10 @@ pub fn stop(dir: &Path) -> bool {
     if !try_lock(&lock, false, LOCK_PATIENCE) {
         return false;
     }
-    let stopped = read(dir).is_some_and(|b| signal(&b, dir));
+    let stopped = read(dir).is_some_and(|b| os::signal(b.pid, dir));
     let _ = unlink(&filter_socket(dir));
     let _ = unlink(&record(dir));
     stopped
-}
-
-#[cfg(target_os = "linux")]
-fn signal(b: &Broker, dir: &Path) -> bool {
-    use rustix::process::{PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
-    if b.pid <= 1 || b.pid == std::process::id() {
-        return false;
-    }
-    let Some(pid) = i32::try_from(b.pid).ok().and_then(Pid::from_raw) else {
-        return false;
-    };
-    // The process is held first: the one checked is the one signalled, even if the pid is
-    // reused in between.
-    let Ok(fd) = pidfd_open(pid, PidfdFlags::empty()) else {
-        return false;
-    };
-    is_broker(b.pid, dir) && holds(&fd, b.pid) && pidfd_send_signal(&fd, Signal::TERM).is_ok()
-}
-
-/// The pidfd `fd` holds a live process that `/proc` numbers `pid` (its `fdinfo` says so): the
-/// `/proc` read above was of the process held.
-#[cfg(target_os = "linux")]
-fn holds(fd: &std::os::fd::OwnedFd, pid: u32) -> bool {
-    use std::os::fd::AsRawFd;
-    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()));
-    info.is_ok_and(|t| {
-        t.lines()
-            .any(|l| l.strip_prefix("Pid:").map(str::trim) == Some(&pid.to_string()))
-    })
-}
-
-/// shortcut: no `/proc` to check the pid against, so nothing is signalled; the broker sees its
-/// record gone within 30 s and ends. Upgrade if Clio's ssh agent runs on macOS.
-#[cfg(not(target_os = "linux"))]
-fn signal(_: &Broker, _: &Path) -> bool {
-    false
-}
-
-/// Process `pid` is the broker of `dir`: a `clio…` program run as `… ssh serve <dir>`.
-#[cfg(target_os = "linux")]
-fn is_broker(pid: u32, dir: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-    let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-    let args: Vec<&[u8]> = line.split(|c| *c == 0).collect();
-    comm.starts_with("clio") && args.ends_with(&[b"ssh", b"serve", dir.as_os_str().as_bytes(), b""])
 }
 
 /// `ssh-add -H <known_hosts> -h <host>… <key>` on the raw agent; `pass`: through the askpass
