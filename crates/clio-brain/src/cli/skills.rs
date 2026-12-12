@@ -1855,7 +1855,7 @@ description: "The first conversation with a new person: who they are, connecting
             "moving, cancelling or answering an event, and anything with guests, always asks",
             "every 2 hours, on your round, you read their connected mail and calendar",
             "`round.connectors false` turns the reading off",
-            "(/bypass, /wakes, clio away off)",
+            "(/bypass, /wakes, clio away off, and Ctrl-T for the panel)",
             "If a save waits for their yes, say so.",
             "go on after a restart, which needs bypass and the judge on",
         ] {
@@ -1881,8 +1881,8 @@ description: "The first conversation with a new person: who they are, connecting
         assert!(
             clio_brain::pi::preprompt::PRESENTATION_ASK.contains(&format!("the entry `{done}`"))
         );
-        // Not yet: the panel that Ctrl-T opens is a later plan's; nothing is promised before it.
-        assert!(!flat.contains("Ctrl-T"));
+        // Step 7 names the panel's key (plan 8 built the panel).
+        assert!(flat.contains("Ctrl-T for the panel"));
         assert!(!flat.contains("update_event"));
     }
 

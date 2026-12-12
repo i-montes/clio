@@ -31,10 +31,10 @@ answers, and a step whose tool you do not have.
    after a restart, which needs bypass and the judge on); what always waits for them (sending,
    sharing, inviting, deleting, spending, and what you were not sure of); that bypass lets you
    finish work without stopping at each step, and that they will be offered it at the end; where
-   the controls are (/bypass, /wakes, clio away off). Then one line: every 2 hours, on your round,
-   you read their connected mail and calendar to tell them what needs them; the round never sends;
-   with bypass on, its news comes into the conversation; `round.connectors false` turns the
-   reading off.
+   the controls are (/bypass, /wakes, clio away off, and Ctrl-T for the panel). Then one line:
+   every 2 hours, on your round, you read their connected mail and calendar to tell them what
+   needs them; the round never sends; with bypass on, its news comes into the conversation;
+   `round.connectors false` turns the reading off.
 8. **The vault.** Only if your context says its passphrase was generated: tell them once to run
    clio vault recovery and keep the phrase somewhere safe, because a restore on another machine
    needs it.
