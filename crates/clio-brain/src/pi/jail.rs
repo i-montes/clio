@@ -67,7 +67,7 @@ pub fn status() -> Status {
     if !cfg!(target_os = "linux") {
         return Status::Unsupported;
     }
-    match Jail::detect().and_then(|j| j.probe().map(|()| j.bwrap_version())) {
+    match Jail::detect().and_then(|j| j.probe().map(|()| j.describe())) {
         Ok(v) => Status::Ready(v),
         Err(why) => Status::Unavailable(why),
     }
@@ -111,7 +111,7 @@ pub fn prepare(l: &Launch) -> Result<Option<PiJail>, PiError> {
     let allow = allow_of(&l.provider.base_url).map_err(&refuse)?;
     let proxy = EgressProxy::start(&egress_parent(l), &allow).map_err(&refuse)?;
     let j = PiJail {
-        bwrap: jail.bwrap().to_path_buf(),
+        bwrap: jail.program().to_path_buf(),
         proxy,
     };
     j.selftest(l).map_err(refuse)?;
