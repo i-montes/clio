@@ -152,6 +152,34 @@ fn is_due(cfg: &Config, st: &St, now: i64) -> bool {
     )
 }
 
+/// When the next round comes, at the timer's cadence: `every_hours` after the last start (now when
+/// there is none, or it is overdue), moved to the end of the quiet hours when it falls in them.
+/// `None`: rounds are off, or blocked (the person was told why).
+pub(crate) fn next_ms(d: &Dirs, now: i64) -> Option<i64> {
+    let cfg = Config::load(d).ok()?;
+    let st = read_state(&root(d));
+    if cfg.round.every_hours == 0 || st.blocked.is_some() {
+        return None;
+    }
+    let every = i64::try_from(cfg.round.every_hours.saturating_mul(3_600_000)).ok()?;
+    let at = match st.last_start_ms {
+        Some(l) if l <= now => l.saturating_add(every).max(now),
+        _ => now,
+    };
+    let (quiet, off) = (
+        quiet_hours(&cfg.round.quiet),
+        clio_toolhost::services::local_offset(at),
+    );
+    let Some((_, end)) = quiet.filter(|_| r::in_quiet(quiet, at, off)) else {
+        return Some(at);
+    };
+    // The window's end, from the minute `at` falls in (the end is a minute of the local day).
+    let local = at + off * 1000;
+    let m = local.div_euclid(60_000).rem_euclid(1440);
+    let wait = (i64::from(end) - m).rem_euclid(1440);
+    Some(local.div_euclid(60_000) * 60_000 + wait * 60_000 - off * 1000)
+}
+
 /// What a round needs before it may run: the judge on, the vault open, the model's key. Why not.
 fn ready(d: &Dirs, cfg: &Config) -> Res<()> {
     if !cfg.jev.enabled {

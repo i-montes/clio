@@ -2947,3 +2947,25 @@ fn new_findings_have_their_own_tries() {
     assert_eq!(round::peek_notices(&d), 0);
     assert_eq!(told(&d), [NEWS_DROPPED]);
 }
+
+#[test]
+fn working_now_gives_the_live_run_and_nothing_for_a_dead_or_broken_file() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let file = root(&d).join(RUNNING);
+    assert_eq!(working_now(&d), None, "no file");
+    mkdir_private(&root(&d)).unwrap();
+    let pid = std::process::id();
+    let put = |pid: u32, start: u64| {
+        let r = json!({"run": "r1", "why": "wake w3", "pid": pid, "pid_start": start, "started_ms": 1234});
+        fs::write(&file, r.to_string()).unwrap();
+    };
+    put(pid, turn_mark::pid_start(pid).unwrap());
+    assert_eq!(working_now(&d), Some(("wake w3".to_owned(), 1234)));
+    put(pid, turn_mark::pid_start(pid).unwrap() + 1);
+    assert_eq!(working_now(&d), None, "a reused pid is not this run");
+    fs::write(&file, "").unwrap();
+    assert_eq!(working_now(&d), None, "empty");
+    fs::write(&file, r#"{"run":"r1","why":"wa"#).unwrap();
+    assert_eq!(working_now(&d), None, "half written");
+}

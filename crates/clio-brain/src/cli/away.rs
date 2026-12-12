@@ -354,6 +354,12 @@ pub fn working_in(d: &Dirs, run: &str) -> Option<String> {
     working(&root(d)).filter(|r| r.run == run).map(|r| r.why)
 }
 
+/// The away run working now, as (why, started at ms): what the panel shows. Not a run whose
+/// process is gone.
+pub fn working_now(d: &Dirs) -> Option<(String, i64)> {
+    working(&root(d)).map(|r| (r.why, r.started_ms))
+}
+
 /// Whether an away run works in the conversation whose Pi file is `reference` now.
 pub fn working_on_file(d: &Dirs, reference: &str) -> bool {
     working(&root(d)).is_some_and(|r| {

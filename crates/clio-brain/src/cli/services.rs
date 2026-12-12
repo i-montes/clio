@@ -1035,6 +1035,33 @@ fn due_now(root: &Path, name: &str, now: i64) -> Res<bool> {
     ))
 }
 
+/// The services that are on, each with when it runs next (now, when it is due now), soonest
+/// first: what the panel shows.
+pub(crate) fn next_runs(d: &Dirs, now: i64) -> Vec<(String, i64)> {
+    let root = root(d);
+    let mut out: Vec<(String, i64)> = skills::records(&root)
+        .into_iter()
+        .filter_map(|r| {
+            let rec = sv::record(&root, &r.name)?;
+            if rec["enabled"] != serde_json::Value::Bool(true) {
+                return None;
+            }
+            let m = sv::current_manifest(&root, &rec)?;
+            let runs = sv::runs(&root, &r.name);
+            let next = sv::next_ms(
+                &m.schedule,
+                sv::last_start(&runs),
+                sv::since_of(&rec),
+                now,
+                sv::local_offset(now),
+            );
+            Some((r.name, next.unwrap_or(now)))
+        })
+        .collect();
+    out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
 /// `run-due`'s launcher of scopes: the machine's `systemd-run`. `CLIO_SYSTEMD_RUN` names the tests'
 /// double, and only a debug build (what the tests run) reads it, as `CLIO_NOTIFY_SEND`: a release
 /// build never lets the environment pick the program.
@@ -2867,6 +2894,52 @@ pub(crate) mod tests {
     }
 
     // S-69: `run-due` runs what is due and only that; a gap of any length gives one run.
+    #[test]
+    fn next_runs_lists_the_services_that_are_on_soonest_first() {
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let now = 1_800_000_000_000;
+        assert!(next_runs(&d, now).is_empty(), "no services");
+        approve(&d, &manifest("hourly", "true"), &[]);
+        let mut every2 = manifest("two-hourly", "true");
+        every2.schedule.every = "2h".into();
+        approve(&d, &every2, &[]);
+        approve(&d, &manifest("off", "true"), &[]);
+        skills::set_enabled_in(
+            &root(&d),
+            Kind::Service,
+            "off",
+            false,
+            skills::OFF_BY_PERSON,
+        )
+        .unwrap();
+        // Never run: due now. Ran 20 minutes ago: in 40 more (hourly), in 100 (two-hourly).
+        assert_eq!(
+            next_runs(&d, now),
+            [("hourly".to_owned(), now), ("two-hourly".to_owned(), now)]
+        );
+        for n in ["hourly", "two-hourly"] {
+            let run = sv::Run {
+                start_ms: now - 20 * 60_000,
+                outcome: "ok".into(),
+                ..Default::default()
+            };
+            fs::create_dir_all(root(&d).join("runs")).unwrap();
+            fs::write(
+                root(&d).join("runs").join(format!("{n}.json")),
+                serde_json::to_string(&[run]).unwrap(),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            next_runs(&d, now),
+            [
+                ("hourly".to_owned(), now + 40 * 60_000),
+                ("two-hourly".to_owned(), now + 100 * 60_000)
+            ]
+        );
+    }
+
     #[test]
     fn run_due_runs_what_is_due_once() {
         let Some(jail) = bwrap() else { return };

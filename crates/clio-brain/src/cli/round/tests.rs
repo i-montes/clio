@@ -705,3 +705,53 @@ fn the_connectors_line_is_told_once_and_only_while_it_is_true() {
         0o600
     );
 }
+
+#[test]
+fn next_ms_is_the_last_start_plus_the_cadence_and_never_in_the_past() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let now = 1_800_000_000_000;
+    assert_eq!(next_ms(&d, now), Some(now), "none yet: due now");
+    let last = |l| with_state(&root(&d), |st| st.last_start_ms = Some(l)).unwrap();
+    last(now - 2 * H);
+    assert_eq!(next_ms(&d, now), Some(now + 6 * H));
+    last(now - 20 * H);
+    assert_eq!(next_ms(&d, now), Some(now), "overdue: due now");
+    last(now + H);
+    assert_eq!(next_ms(&d, now), Some(now), "a clock put back: due now");
+}
+
+#[test]
+fn next_ms_is_none_when_rounds_are_off_or_blocked() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    let now = 1_800_000_000_000;
+    with_state(&root(&d), |st| st.blocked = Some("no key".into())).unwrap();
+    assert_eq!(next_ms(&d, now), None, "blocked");
+    with_state(&root(&d), |st| st.blocked = None).unwrap();
+    assert!(next_ms(&d, now).is_some());
+    set_round(&d, |r| r.every_hours = 0);
+    assert_eq!(next_ms(&d, now), None, "off");
+}
+
+#[test]
+fn next_ms_waits_for_the_end_of_the_quiet_hours() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    // A whole local minute, whatever this machine's zone.
+    let off = clio_toolhost::services::local_offset(1_800_000_000_000);
+    let now = 1_800_000_000_000 - ((1_800_000_000 + off) % 60) * 1000;
+    let m = (now / 1000 + off).rem_euclid(86_400) / 60;
+    let at = |m: i64| format!("{:02}:{:02}", m % 1440 / 60, m % 60);
+    // Quiet from ten minutes ago to thirty from now (across midnight when it falls so).
+    set_round(&d, |r| {
+        r.quiet = format!("{}-{}", at(m + 1440 - 10), at(m + 30))
+    });
+    assert_eq!(next_ms(&d, now), Some(now + 30 * 60_000));
+    // Due after the window: not moved.
+    with_state(&root(&d), |st| {
+        st.last_start_ms = Some(now - 8 * H + 31 * 60_000)
+    })
+    .unwrap();
+    assert_eq!(next_ms(&d, now), Some(now + 31 * 60_000));
+}

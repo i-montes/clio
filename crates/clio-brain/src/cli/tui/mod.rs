@@ -23,6 +23,7 @@ pub mod memory;
 pub mod meter;
 pub mod new_run;
 pub mod onward;
+pub mod panel;
 pub mod review;
 pub mod sanitize;
 pub mod sessions;
