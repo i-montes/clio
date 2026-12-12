@@ -4508,7 +4508,7 @@ pub(crate) mod tests {
         let session: Arc<dyn Session> = chat.clone();
         crate::cli::tui::open_sign_ins_with(
             d,
-            &session,
+            (&session, "s1"),
             (&crate::cli::mcp_login::Replies::default(), &tx),
             || true,
             Arc::new(
@@ -4715,10 +4715,11 @@ pub(crate) mod tests {
         s.h.approved_sign_in(&proposal(&remote));
         let note = "signed in, and the tokens are in the vault: the remote MCP server «notes» (https://notes.example.com/mcp) is added and on; it offers 2 tools";
         // The person typed `/mcp login notes` and it turned on: one turn, the model told.
-        let Bg::Acted(said) = signed(Some(&s), "notes", (false, true), Ok(note.into())) else {
+        let Bg::Acted(id, said) = signed(Some((&s, "s1")), "notes", (false, true), Ok(note.into()))
+        else {
             panic!("a turn Clio starts by herself");
         };
-        assert_eq!(said, [note]);
+        assert_eq!((id.as_str(), &said[..]), ("s1", &[note.to_owned()][..]));
         let told = std::mem::take(&mut *locked(&s.h.notes));
         assert_eq!(told, [crate::cli::mcp_login::signed_words("notes")]);
         assert!(s.h.acted.swap(false, Ordering::SeqCst));
@@ -4727,7 +4728,7 @@ pub(crate) mod tests {
         }
         // Signed in again later, or a server it never waited on: the note only.
         for name in ["notes", "other"] {
-            match signed(Some(&s), name, (false, true), Ok(note.into())) {
+            match signed(Some((&s, "s1")), name, (false, true), Ok(note.into())) {
                 Bg::Granted(Ok(n)) => assert_eq!(n, note),
                 _ => panic!("only the note"),
             }
@@ -4737,7 +4738,7 @@ pub(crate) mod tests {
         // The person's own sign-in that failed: its error, nothing for the model.
         assert!(matches!(
             signed(
-                Some(&s),
+                Some((&s, "s1")),
                 "notes",
                 (false, false),
                 Err("no key was typed".into())
@@ -4746,8 +4747,8 @@ pub(crate) mod tests {
         ));
         // One Clio opened that did not finish: the person's fixed note and the model's words.
         s.h.approved_sign_in(&manage("sign-in"));
-        let Bg::Acted(said) = signed(
-            Some(&s),
+        let Bg::Acted(_, said) = signed(
+            Some((&s, "s1")),
             "keyed",
             (true, false),
             Err("no key was typed".into()),
@@ -4777,7 +4778,6 @@ pub(crate) mod tests {
     // bypass answers as in the chat.
     #[test]
     fn away_never_answers_what_its_keeps_name_set_aside_before() {
-        use crate::cli::tui::app::Bg;
         use crate::cli::tui::grant_waiting;
         let t = tempfile::tempdir().unwrap();
         let mut h = host_side(t.path());
@@ -4795,7 +4795,7 @@ pub(crate) mod tests {
         assert!(s.waiting().iter().any(|p| p.id == "snd1"));
         assert!(!pending::tried(&s.h.dirs, &send));
         waits(&s.h, "del1", "delete", "s1", now);
-        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+        let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
             panic!("bypass answers a delete in away");
         };
         assert_eq!(notes.len(), 1, "{notes:?}");
@@ -4906,7 +4906,7 @@ pub(crate) mod tests {
         let mcp = waits(&s.h, "mcp1", "mcp", "s1", now);
         assert!(grant_waiting(&s.h.dirs, &s).is_none(), "bypass off");
         grant::bypass_on(&st).unwrap();
-        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+        let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
             panic!("the outcome is Clio's own news");
         };
         assert_eq!(
@@ -4928,7 +4928,7 @@ pub(crate) mod tests {
             fails: false,
         };
         waits(&ok.h, "del1", "delete", "s1", now);
-        let Some(Bg::Acted(notes)) = grant_waiting(&ok.h.dirs, &ok) else {
+        let Some(notes) = grant_waiting(&ok.h.dirs, &ok) else {
             panic!("the outcome is Clio's own news");
         };
         assert_eq!(notes.len(), 1);
@@ -4950,13 +4950,13 @@ pub(crate) mod tests {
         // One that came after the check tried what bypass answers.
         waits(&ok.h, "new2", "delete", "s1", now);
         let (tx, rx) = std::sync::mpsc::channel();
-        offer(&ok.h.dirs, &ok.waiting(), false, &tx);
+        offer(&ok.h.dirs, "s1", &ok.waiting(), false, &tx);
         drop(tx);
         let got: Vec<Input> = rx.iter().collect();
         let mut keeps: Vec<_> = got
             .iter()
             .filter_map(|i| match i {
-                Input::Bg(Bg::BypassKeeps(k)) => Some(k.clone()),
+                Input::Bg(Bg::BypassKeeps(sid, k)) if sid == "s1" => Some(k.clone()),
                 _ => None,
             })
             .flatten()
@@ -4973,7 +4973,7 @@ pub(crate) mod tests {
                 w("per1", pending::PERSON_KEPT),
             ]
         );
-        assert!(matches!(got.last(), Some(Input::Bg(Bg::ChatAsks(_)))));
+        assert!(matches!(got.last(), Some(Input::Bg(Bg::ChatAsks(..)))));
     }
 
     // S-72 (attack-102): a yes to a hundred items sends the model at most 32 KB of what came of
@@ -5019,7 +5019,6 @@ pub(crate) mod tests {
     // meanwhile (`suspect`, `late`), where it waits for the person for good.
     #[test]
     fn an_item_held_while_unjudged_is_done_once_when_the_mark_ends_and_never_if_flagged() {
-        use crate::cli::tui::app::Bg;
         use crate::cli::tui::grant_waiting;
         let t = tempfile::tempdir().unwrap();
         let s = Hosted {
@@ -5037,7 +5036,7 @@ pub(crate) mod tests {
         assert_eq!(s.waiting().len(), 1);
         marked(&s.h.dirs, &[]);
         assert!(pending::answers_later(&s.h.dirs, &del1, false).is_some());
-        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+        let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
             panic!("done by itself once the mark ended");
         };
         assert_eq!(notes.len(), 1, "{notes:?}");
@@ -5062,7 +5061,6 @@ pub(crate) mod tests {
     // run, why, and that the same call again is a new one; never that it asks them now.
     #[test]
     fn a_closed_mcp_call_bypass_approved_is_told_as_not_run_not_as_asking() {
-        use crate::cli::tui::app::Bg;
         use crate::cli::tui::grant_waiting;
         let t = tempfile::tempdir().unwrap();
         let s = Hosted {
@@ -5071,7 +5069,7 @@ pub(crate) mod tests {
         };
         let p = mcp_waits(&s.h, "call1");
         grant::bypass_on(&pending::state(&s.h.dirs)).unwrap();
-        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+        let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
             panic!("the outcome is Clio's own news");
         };
         assert_eq!(notes.len(), 1, "{notes:?}");
@@ -5181,7 +5179,6 @@ pub(crate) mod tests {
     // so; one that fails is said once and then waits for the person's box.
     #[test]
     fn a_catalog_server_named_in_this_turn_is_added_on_the_persons_word() {
-        use crate::cli::tui::app::Bg;
         use crate::cli::tui::grant_waiting;
         let t = tempfile::tempdir().unwrap();
         let s = Hosted {
@@ -5192,7 +5189,7 @@ pub(crate) mod tests {
         s.h.turn_began("Instala el MCP de Notion", at);
         let p = catalog_item(&s.h, "not1", "notion", at + 1);
         assert!(s.h.on_word("s1", false, &p));
-        let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+        let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
             panic!("the person's word adds it when the turn ends");
         };
         assert_eq!(notes.len(), 1, "{notes:?}");
@@ -5205,7 +5202,7 @@ pub(crate) mod tests {
         };
         f.h.turn_began("Instala el MCP de Notion", at);
         catalog_item(&f.h, "not2", "notion", at + 1);
-        let Some(Bg::Acted(notes)) = grant_waiting(&f.h.dirs, &f) else {
+        let Some(notes) = grant_waiting(&f.h.dirs, &f) else {
             panic!("a failure is told");
         };
         assert_eq!(
@@ -5359,7 +5356,6 @@ pub(crate) mod tests {
     // vendor's server is.
     #[test]
     fn a_package_entry_named_in_this_turn_is_added_on_the_persons_word() {
-        use crate::cli::tui::app::Bg;
         use crate::cli::tui::grant_waiting;
         let t = tempfile::tempdir().unwrap();
         let s = Hosted {
@@ -5374,7 +5370,7 @@ pub(crate) mod tests {
             s.h.turn_began(said, at);
             let p = catalog_item(&s.h, id, name, at);
             assert!(s.h.on_word("s1", false, &p), "{name}");
-            let Some(Bg::Acted(notes)) = grant_waiting(&s.h.dirs, &s) else {
+            let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
                 panic!("{name}: added on the person's word");
             };
             assert!(notes[0].starts_with(ON_WORD), "{notes:?}");
@@ -5434,13 +5430,16 @@ pub(crate) mod tests {
         assert!(!s.h.on_word("s1", false, &p));
         assert!(grant_waiting(&s.h.dirs, &s).is_none());
         let (tx, rx) = std::sync::mpsc::channel();
-        offer(&s.h.dirs, &s.waiting(), false, &tx);
+        offer(&s.h.dirs, "s1", &s.waiting(), false, &tx);
         drop(tx);
         assert!(
-            rx.iter().any(|i| matches!(i, Input::Bg(Bg::ChatAsks(a))
-                if a.iter().any(|(id, _, _)| id == "not1"))),
-            "it is asked in the box"
+            rx.iter()
+                .any(|i| matches!(i, Input::Bg(Bg::ChatAsks(sid, a))
+                if sid == "s1" && a.iter().any(|(id, _, _)| id == "not1"))),
+            "it is asked in the box, of its own conversation"
         );
+        // Offering takes nothing out of the store: a box dropped elsewhere is offered again.
+        assert!(s.waiting().iter().any(|p| p.id == "not1"));
     }
 
     // S-70 (case D): a conversation the judge flagged adds nothing on the person's word, though

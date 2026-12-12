@@ -392,16 +392,17 @@ pub enum Bg {
         page: Result<clio_brain::pi::sessions::History, String>,
     },
     ChatEvent(clio_brain::pi::rpc::Event),
-    /// Host mode: what the turn set aside, one question each: (id, «class» and what, and the
-    /// change itself when it is one to the person's blocks).
-    ChatAsks(Vec<(String, String, Option<super::ask::BlockAsk>)>),
-    /// Why bypass leaves each of what waits to the person (id, why): before `ChatAsks`.
-    BypassKeeps(Vec<(String, String)>),
+    /// Host mode: what the turn of conversation `.0` set aside, one question each: (id, «class»
+    /// and what, and the change itself when it is one to the person's blocks).
+    ChatAsks(String, Vec<(String, String, Option<super::ask::BlockAsk>)>),
+    /// Why bypass leaves each of what waits in conversation `.0` to the person (id, why): before
+    /// `ChatAsks`.
+    BypassKeeps(String, Vec<(String, String)>),
     /// What came of an answer to one of them, and whether the person said yes.
     ChatAnswered(Result<String, String>, bool),
-    /// The secrets this turn asked the person for: (id, (name, destination, why)) each, and
-    /// whether the session is suspect.
-    ChatSecrets(Vec<(String, (String, String, String))>, bool),
+    /// The secrets conversation `.0` asked the person for: (id, (name, destination, why)) each,
+    /// and whether the session is suspect.
+    ChatSecrets(String, Vec<(String, (String, String, String))>, bool),
     /// The person's commands (`<config>/commands/*.md`) and the files left out.
     Commands(Vec<Custom>, Vec<String>),
     /// A command's choices and the picker's footer.
@@ -457,8 +458,9 @@ pub enum Bg {
     /// Skills, after a turn: the drafts to review (id, name) and notes for the person.
     SkillNews(Vec<(String, String, bool)>, Vec<String>),
     /// Acts on what Clio created, done when a turn ended (free, or under the permission window):
-    /// their notes; once the chat is idle, a turn tells the model what came of them.
-    Acted(Vec<String>),
+    /// their notes, for conversation `.0`; once the chat is idle, a turn tells the model what came
+    /// of them.
+    Acted(String, Vec<String>),
     /// An agent service's trial this chat (`session`) started ended (S-78): what it did, then
     /// its keep box comes with the approvals' check.
     Trial {
@@ -694,6 +696,9 @@ pub struct App {
     pub prompts: std::collections::VecDeque<super::ask::Prompt>,
     /// Host mode: answers to set-aside actions still running (an approved one can take a while).
     pub answering: usize,
+    /// What was done by itself for a conversation that was not the open one when it was told
+    /// (`Bg::Acted`), by its id: its notes, shown when it opens.
+    pub elsewhere: std::collections::HashMap<String, Vec<String>>,
     /// When the last key (or paste) came, for the quiet rule of a set-aside question.
     pub last_key_ms: Option<u64>,
     /// The chat: the last key was a Ctrl-C that did not quit, so the next one quits.
@@ -741,6 +746,7 @@ impl App {
             prompt: None,
             prompts: std::collections::VecDeque::new(),
             answering: 0,
+            elsewhere: std::collections::HashMap::new(),
             last_key_ms: None,
             quit_armed: false,
             mouse: false,
@@ -1545,6 +1551,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     } else {
                         &info.history[..]
                     };
+                    let told = app.elsewhere.remove(&info.id).unwrap_or_default();
                     app.chat
                         .opened(info.id, info.workspace, history, info.refresh, app.now_ms);
                     app.chat.subagents.past = info.subagents;
@@ -1554,6 +1561,11 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     app.chat
                         .items
                         .extend(info.notes.into_iter().map(super::chat::Item::Note));
+                    // Done by itself while another conversation was open (or while this one
+                    // opened): told now, as notes; no turn starts for it.
+                    app.chat
+                        .items
+                        .extend(told.into_iter().map(super::chat::Item::Note));
                     // What waits from before: asked about once the chat is idle, if it is time.
                     app.chat.approvals.check = true;
                     // A new session's first message: the presentation, if any, is asked in
@@ -1640,13 +1652,25 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             vec![]
         }
+        // A check of another conversation that ended after the person opened this one: nothing
+        // of it here. Its items still wait in the store and its next check offers them there.
+        Bg::ChatAsks(s, _) | Bg::BypassKeeps(s, _) | Bg::ChatSecrets(s, ..)
+            if s != app.chat.session_id =>
+        {
+            vec![]
+        }
+        // What was done by itself is told there when it opens.
+        Bg::Acted(s, notes) if s != app.chat.session_id => {
+            app.elsewhere.entry(s).or_default().extend(notes);
+            vec![]
+        }
         // They come before the turn settles, so from the session open now.
         // ONE box for everything that waits and is not in a box yet.
-        Bg::ChatAsks(asks) => {
+        Bg::ChatAsks(_, asks) => {
             super::approvals::offer_box(app, asks);
             vec![]
         }
-        Bg::BypassKeeps(keeps) => {
+        Bg::BypassKeeps(_, keeps) => {
             // What is in a box already was listed with it.
             let new: Vec<_> = keeps
                 .iter()
@@ -1659,12 +1683,11 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             app.chat.approvals.keeps.extend(keeps);
             vec![]
         }
-        Bg::ChatSecrets(asks, suspect) => {
+        Bg::ChatSecrets(session, asks, suspect) => {
             for (id, what) in asks {
                 if app.asking(&id) {
                     continue;
                 }
-                let session = app.chat.session_id.clone();
                 let ask =
                     super::ask::SecretAsk::new(&id, &session, (&what.0, &what.1, &what.2), suspect);
                 app.offer(super::ask::Prompt::Secret(ask));
@@ -1966,7 +1989,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             app.chat.review.changed = true;
             vec![]
         }
-        Bg::Acted(notes) => {
+        Bg::Acted(_, notes) => {
             app.chat
                 .items
                 .extend(notes.into_iter().map(super::chat::Item::Note));

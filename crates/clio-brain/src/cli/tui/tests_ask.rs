@@ -183,11 +183,10 @@ fn a_question_and_an_approval_wait_for_each_other_and_a_turn_end_drops_the_quest
         a,
         vec![
             select("q1", "Which?", &OPTIONS),
-            Input::Bg(Bg::ChatAsks(vec![(
-                "a1".into(),
-                "«delete» rm x".into(),
-                None,
-            )])),
+            Input::Bg(Bg::ChatAsks(
+                "sid".into(),
+                vec![("a1".into(), "«delete» rm x".into(), None)],
+            )),
         ],
     );
     assert!(a.confirm.is_none() && a.asks.len() == 1);
@@ -237,7 +236,7 @@ fn a_question_past_its_time_closes_and_one_of_another_session_is_never_shown() {
         x.session = "sid".into();
     }
     a.prompts.push_back(b.prompt.unwrap());
-    let (a, _) = feed(a, vec![Input::Bg(Bg::ChatAsks(vec![]))]);
+    let (a, _) = feed(a, vec![Input::Bg(Bg::ChatAsks("otra".into(), vec![]))]);
     assert!(a.prompt.is_none() && a.prompts.is_empty());
 }
 
@@ -372,6 +371,7 @@ const VALUE: &str = "lin_api_Zq8vX2mN4pR7tY1wK9sB3dF6";
 
 pub(super) fn secrets(suspect: bool) -> Input {
     Input::Bg(Bg::ChatSecrets(
+        "sid".into(),
         vec![(
             "ab12cd34".into(),
             (
@@ -397,6 +397,7 @@ fn none_of_the_value(hay: &str) -> bool {
 #[test]
 fn the_unlock_box_asks_for_a_passphrase_and_stores_nothing() {
     let ask = Input::Bg(Bg::ChatSecrets(
+        "sid".into(),
         vec![(
             "ab12cd34".into(),
             (
@@ -492,6 +493,7 @@ fn the_secret_box_says_where_the_value_may_go_and_shows_only_dots() {
 fn a_sign_ins_box_answers_the_sign_in_and_nothing_else() {
     let id = format!("{}7", crate::cli::mcp_login::ASK_ID);
     let ask = Input::Bg(Bg::ChatSecrets(
+        "sid".into(),
         vec![(
             id.clone(),
             (
@@ -766,11 +768,10 @@ fn a_block_change_box_shows_the_whole_change_in_order_and_clean() {
         a.host = true;
         let (a, _) = feed(
             a,
-            vec![Input::Bg(Bg::ChatAsks(vec![(
-                "c3d4".into(),
-                "«memory» replace m12".into(),
-                Some(b),
-            )]))],
+            vec![Input::Bg(Bg::ChatAsks(
+                "sid".into(),
+                vec![("c3d4".into(), "«memory» replace m12".into(), Some(b))],
+            ))],
         );
         let screen = screen_text(&a, 100, 30);
         super::tests::assert_clean(&screen);
@@ -815,11 +816,10 @@ fn a_long_block_change_scrolls_whole_and_is_approved_only_after_its_end() {
     a.host = true;
     let (mut a, _) = feed(
         a,
-        vec![Input::Bg(Bg::ChatAsks(vec![(
-            "c3d4".into(),
-            "«memory» add".into(),
-            Some(b),
-        )]))],
+        vec![Input::Bg(Bg::ChatAsks(
+            "sid".into(),
+            vec![("c3d4".into(), "«memory» add".into(), Some(b))],
+        ))],
     );
     let mut seen = String::new();
     let mut t = 2_000;
@@ -897,6 +897,7 @@ fn a_block_change_queues_with_the_commands_and_the_secrets() {
         a,
         vec![
             Input::Bg(Bg::ChatSecrets(
+                "sid".into(),
                 vec![(
                     "s1".into(),
                     (
@@ -907,11 +908,14 @@ fn a_block_change_queues_with_the_commands_and_the_secrets() {
                 )],
                 false,
             )),
-            Input::Bg(Bg::ChatAsks(vec![
-                ("a1".into(), "«delete» rm -r x".into(), None),
-                ("c3d4".into(), "«memory» add".into(), Some(b)),
-                ("b2".into(), "«send» git push".into(), None),
-            ])),
+            Input::Bg(Bg::ChatAsks(
+                "sid".into(),
+                vec![
+                    ("a1".into(), "«delete» rm -r x".into(), None),
+                    ("c3d4".into(), "«memory» add".into(), Some(b)),
+                    ("b2".into(), "«send» git push".into(), None),
+                ],
+            )),
         ],
     );
     assert!(matches!(a.prompt, Some(Prompt::Secret(_))));
@@ -966,11 +970,10 @@ fn a_skill_box_shows_the_whole_skill_and_is_approved_only_after_its_end() {
         a.host = true;
         let (mut a, _) = feed(
             a,
-            vec![Input::Bg(Bg::ChatAsks(vec![(
-                "e5f6".into(),
-                "«skill» register".into(),
-                Some(b),
-            )]))],
+            vec![Input::Bg(Bg::ChatAsks(
+                "sid".into(),
+                vec![("e5f6".into(), "«skill» register".into(), Some(b))],
+            ))],
         );
         let mut seen = String::new();
         let mut t = 2_000;
@@ -1068,11 +1071,10 @@ fn a_service_box_shows_everything_it_grants_and_is_approved_only_after_its_end()
     a.host = true;
     let (mut a, _) = feed(
         a,
-        vec![Input::Bg(Bg::ChatAsks(vec![(
-            "s1a2".into(),
-            "«service» register".into(),
-            Some(b),
-        )]))],
+        vec![Input::Bg(Bg::ChatAsks(
+            "sid".into(),
+            vec![("s1a2".into(), "«service» register".into(), Some(b))],
+        ))],
     );
     let wheel = |kind| {
         Input::Mouse(MouseEvent {
@@ -1205,11 +1207,10 @@ fn an_mcp_server_box_shows_what_it_grants_and_is_approved_only_after_its_end() {
     a.host = true;
     let (mut a, _) = feed(
         a,
-        vec![Input::Bg(Bg::ChatAsks(vec![(
-            "m1a2".into(),
-            "«mcp» install".into(),
-            Some(b),
-        )]))],
+        vec![Input::Bg(Bg::ChatAsks(
+            "sid".into(),
+            vec![("m1a2".into(), "«mcp» install".into(), Some(b))],
+        ))],
     );
     let (n, c) = feed(
         a,
@@ -1358,11 +1359,14 @@ fn an_mcp_call_shows_its_whole_arguments_and_is_approved_only_after_its_end() {
     let b = mcp_call_ask(&serde_json::Value::Object(args));
     let (a, cmds) = feed(
         chat(),
-        vec![Input::Bg(Bg::ChatAsks(vec![(
-            "c1d2e3f4".into(),
-            "«send» MCP server «github»".into(),
-            Some(b),
-        )]))],
+        vec![Input::Bg(Bg::ChatAsks(
+            "sid".into(),
+            vec![(
+                "c1d2e3f4".into(),
+                "«send» MCP server «github»".into(),
+                Some(b),
+            )],
+        ))],
     );
     assert!(cmds.is_empty());
     let (a, seen, t) = read_to_the_end(a, 70, 16, 2_000);

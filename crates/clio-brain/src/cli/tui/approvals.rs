@@ -494,6 +494,7 @@ mod tests {
 
     fn asks(items: Vec<(&str, &str, Option<super::BlockAsk>)>) -> Input {
         Input::Bg(Bg::ChatAsks(
+            "sid".into(),
             items
                 .into_iter()
                 .map(|(i, w, b)| (i.to_owned(), w.to_owned(), b))
@@ -585,6 +586,7 @@ mod tests {
 
     fn secrets_of(ids: &[&str]) -> Input {
         Input::Bg(Bg::ChatSecrets(
+            "sid".into(),
             ids.iter()
                 .map(|i| {
                     (
@@ -1019,7 +1021,12 @@ mod tests {
     #[test]
     fn acts_done_after_a_turn_go_on_by_themselves_six_times_at_most() {
         assert_eq!(super::MAX_AUTO_TURNS, 6);
-        let acted = || Input::Bg(Bg::Acted(vec!["Clio did this by herself: x".into()]));
+        let acted = || {
+            Input::Bg(Bg::Acted(
+                "sid".into(),
+                vec!["Clio did this by herself: x".into()],
+            ))
+        };
         let mut a = idle();
         for n in 1..=super::MAX_AUTO_TURNS {
             let (b, cmds) = feed(a, vec![acted()]);
@@ -1458,17 +1465,20 @@ mod tests {
     fn under_bypass_the_box_says_why_each_item_still_asks() {
         let mut a = idle();
         a.chat.approvals.bypass = true;
-        let keeps = Input::Bg(Bg::BypassKeeps(vec![
-            (
-                "a1".into(),
-                "it would start new code outside the jail".into(),
-            ),
-            ("b2".into(), "it touches Clio's own setup".into()),
-            (
-                "c3".into(),
-                "this conversation read text the judge did not answer for".into(),
-            ),
-        ]));
+        let keeps = Input::Bg(Bg::BypassKeeps(
+            "sid".into(),
+            vec![
+                (
+                    "a1".into(),
+                    "it would start new code outside the jail".into(),
+                ),
+                ("b2".into(), "it touches Clio's own setup".into()),
+                (
+                    "c3".into(),
+                    "this conversation read text the judge did not answer for".into(),
+                ),
+            ],
+        ));
         let (a, _) = feed(
             a,
             vec![
@@ -1532,8 +1542,8 @@ mod tests {
         let (a, _) = feed(
             a,
             vec![
-                Input::Bg(Bg::BypassKeeps(keeps)),
-                Input::Bg(Bg::ChatAsks(offered)),
+                Input::Bg(Bg::BypassKeeps("sid".into(), keeps)),
+                Input::Bg(Bg::ChatAsks("sid".into(), offered)),
             ],
         );
         let n: Vec<String> = notes(&a)
@@ -1618,5 +1628,139 @@ mod tests {
             "{}",
             report.line()
         );
+    }
+
+    /// What one check of conversation `session` sends the chat, one of each (`mod.rs`'s `offer`,
+    /// `grant_waiting`): a box, bypass's reason, a secret box and an outcome.
+    fn check_results(session: &str) -> [(&'static str, Input); 4] {
+        let s = || session.to_owned();
+        [
+            (
+                "secrets",
+                Input::Bg(Bg::ChatSecrets(
+                    s(),
+                    vec![(
+                        "k1".into(),
+                        ("T".into(), "http_fetch:a.example.com".into(), "why".into()),
+                    )],
+                    false,
+                )),
+            ),
+            (
+                "keeps",
+                Input::Bg(Bg::BypassKeeps(s(), vec![("a1".into(), "why".into())])),
+            ),
+            (
+                "asks",
+                Input::Bg(Bg::ChatAsks(
+                    s(),
+                    vec![("a1".into(), "«delete» rm -r /srv/old".into(), None)],
+                )),
+            ),
+            (
+                "acted",
+                Input::Bg(Bg::Acted(s(), vec!["Clio did this by herself: x".into()])),
+            ),
+        ]
+    }
+
+    /// Anything a check's result put in the open chat (`B`'s own secret box `k0` on screen): a
+    /// box, a secret box in line, a decision left to the person, a note or a turn.
+    fn touched(a: &App, before: &[String], cmds: &[Cmd]) -> bool {
+        let p = &a.chat.approvals;
+        a.confirm.is_some()
+            || !a.asks.is_empty()
+            || !a.prompts.is_empty()
+            || p.kept.len() + p.keeps.len() + p.held.len() > 0
+            || p.acted
+            || notes(a) != before
+            || !cmds.is_empty()
+    }
+
+    /// An open conversation (`sid`) with its own secret box on screen: what comes waits in line.
+    fn asking_own() -> App {
+        let (a, _) = feed(idle(), vec![secrets_of(&["k0"])]);
+        assert!(matches!(&a.prompt, Some(Prompt::Secret(s)) if s.id == "k0"));
+        a
+    }
+
+    // B3: a check started in conversation A that ends after the person opened B puts nothing of
+    // A's in B: no box, no secret box (never built with B's id), no "Decisions left to you", no
+    // note, no turn. The same results for B do.
+    #[test]
+    fn a_check_that_ends_after_another_conversation_opened_offers_nothing_there() {
+        for (i, (what, input)) in check_results("a-sid").into_iter().enumerate() {
+            let a = asking_own();
+            let before = notes(&a);
+            let (a, cmds) = feed(a, vec![input]);
+            assert!(!touched(&a, &before, &cmds), "{what}: {cmds:?}");
+            let (_, own) = check_results("sid").into_iter().nth(i).unwrap();
+            let (b, cmds) = feed(asking_own(), vec![own]);
+            assert!(
+                touched(&b, &before, &cmds),
+                "{what}: its own conversation shows it"
+            );
+        }
+    }
+
+    // What was not shown in B is not lost: the items still wait in the store, and A's next check
+    // offers them in A once it is open (`ChatOpened` asks for one); what was done by itself is
+    // told in A when it opens, as a note.
+    #[test]
+    fn results_dropped_for_another_conversation_come_back_in_their_own() {
+        use super::super::app::ChatInfo;
+        use super::super::chat::Chat;
+        let inputs = check_results("a-sid").into_iter().map(|(_, i)| i).collect();
+        let (mut a, _) = feed(idle(), inputs);
+        assert!(!notes(&a).iter().any(|n| n.contains("by herself: x")));
+        // The person opens A again.
+        a.chat_seq += 1;
+        a.chat = Chat::opening(a.chat_seq, a.now_ms);
+        let info = ChatInfo {
+            id: "a-sid".into(),
+            workspace: "/w".into(),
+            history: vec![],
+            refresh: None,
+            presentation: false,
+            notes: vec![],
+            subagents: vec![],
+            capped: false,
+            resume: false,
+            news: vec![],
+            first_day: false,
+        };
+        let seq = a.chat_seq;
+        let (a, cmds) = feed(
+            a,
+            vec![Input::Bg(Bg::ChatOpened {
+                seq,
+                result: Ok(Box::new(info)),
+            })],
+        );
+        assert!(
+            notes(&a).iter().any(|n| n == "Clio did this by herself: x"),
+            "{:?}",
+            notes(&a)
+        );
+        assert!(
+            cmds.contains(&Cmd::CheckApprovals {
+                session: "a-sid".into(),
+                n: 1
+            }),
+            "{cmds:?}"
+        );
+        // Its check finds them again in the store: offered here now.
+        let found = check_results("a-sid").into_iter().take(3).map(|(_, i)| i);
+        let (a, _) = feed(a, found.collect());
+        let p = a.prompt.as_ref().unwrap();
+        assert_eq!(p.session(), "a-sid");
+        assert!(a.asks.iter().any(|c| c.id == "a1" && c.session == "a-sid"));
+        assert!(
+            notes(&a)
+                .iter()
+                .any(|n| n.starts_with("Decisions left to you (1):"))
+        );
+        // Told once: opening A again says it no more.
+        assert!(a.elsewhere.is_empty());
     }
 }

@@ -1301,7 +1301,7 @@ fn manage_states(out: &mut Vec<(&'static str, App)>) {
         "Clio asks to run a service that reaches out",
         manage_box(&run),
     ));
-    let note = |n: &str| Input::Bg(Bg::Acted(vec![n.into()]));
+    let note = |n: &str| Input::Bg(Bg::Acted("sid".into(), vec![n.into()]));
     let (a, _) = super::tests::feed(
         conversation(true),
         vec![note(

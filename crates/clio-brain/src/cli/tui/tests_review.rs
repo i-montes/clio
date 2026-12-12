@@ -765,11 +765,10 @@ fn a_skill_draft_is_reviewed_and_its_outcome_reaches_the_person_and_the_model() 
     let what = "«skill · this session read content from outside» register the skill «disk-report» (1 file)";
     let (a, _) = feed(
         a,
-        vec![Input::Bg(Bg::ChatAsks(vec![(
-            "e5f6".into(),
-            what.into(),
-            Some(b),
-        )]))],
+        vec![Input::Bg(Bg::ChatAsks(
+            "sid".into(),
+            vec![("e5f6".into(), what.into(), Some(b))],
+        ))],
     );
     let c = a.confirm.as_ref().unwrap();
     assert_eq!((c.action, c.id.as_str()), (Action::Approve, "e5f6"));
@@ -896,7 +895,10 @@ fn a_service_registered_under_bypass_is_said_so_and_the_model_gets_one_turn() {
     assert!(cmds.iter().any(|c| matches!(c, Cmd::CheckApprovals { .. })));
     // The check: bypass registered it; ONE turn tells the model.
     let outcome = "approved under bypass: «service» register the service «prueba-bypass»: x\nthe service «prueba-bypass» is registered (version 1): it runs every 6h";
-    let (a, cmds) = feed(a, vec![Input::Bg(Bg::Acted(vec![outcome.into()]))]);
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::Acted("sid".into(), vec![outcome.into()]))],
+    );
     assert_eq!(own_turns(&cmds), 1, "{cmds:?}");
     assert_eq!(said(&a).last().map(String::as_str), Some(MANAGE_TURN));
     assert!(said(&a).iter().any(|n| n == outcome));

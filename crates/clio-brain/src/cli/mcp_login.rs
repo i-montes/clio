@@ -3085,8 +3085,8 @@ mod tests {
             "{shown:?}"
         );
         // The conversation goes on: one turn, the model told in fixed words.
-        let crate::cli::tui::app::Bg::Acted(chat) =
-            crate::cli::tui::signed(Some(&conv), "notes", (true, true), done)
+        let crate::cli::tui::app::Bg::Acted(_, chat) =
+            crate::cli::tui::signed(Some((&conv, "s1")), "notes", (true, true), done)
         else {
             panic!("a turn Clio starts by herself");
         };
@@ -3231,8 +3231,8 @@ mod tests {
         assert!(is_on(d, "notes"));
         let shown = notes.lock().unwrap().clone();
         assert!(shown[0].contains("paste in the box"), "{shown:?}");
-        let crate::cli::tui::app::Bg::Acted(_) =
-            crate::cli::tui::signed(Some(&conv), "notes", (true, true), signed)
+        let crate::cli::tui::app::Bg::Acted(..) =
+            crate::cli::tui::signed(Some((&conv, "s1")), "notes", (true, true), signed)
         else {
             panic!("a turn Clio starts by herself");
         };
@@ -3298,8 +3298,8 @@ mod tests {
         BROWSER.with(|b| b.set(None));
         let why = done.clone().unwrap_err();
         assert!(why.contains("did not come back"), "{why}");
-        let crate::cli::tui::app::Bg::Acted(chat) =
-            crate::cli::tui::signed(Some(&conv), "notes", (true, false), done)
+        let crate::cli::tui::app::Bg::Acted(_, chat) =
+            crate::cli::tui::signed(Some((&conv, "s1")), "notes", (true, false), done)
         else {
             panic!("a turn Clio starts by herself");
         };
@@ -3419,9 +3419,12 @@ mod tests {
         .expect("it waited");
         let said = done.clone().unwrap();
         assert!(said.contains("is added and on"), "{said}");
-        let crate::cli::tui::app::Bg::Acted(_) =
-            crate::cli::tui::signed(Some(&conv), "hdr", (true, is_on(e.d(), "hdr")), done)
-        else {
+        let crate::cli::tui::app::Bg::Acted(..) = crate::cli::tui::signed(
+            Some((&conv, "s1")),
+            "hdr",
+            (true, is_on(e.d(), "hdr")),
+            done,
+        ) else {
             panic!("a turn Clio starts by herself");
         };
         let told = conv.told();
@@ -3468,7 +3471,7 @@ mod tests {
         let session: std::sync::Arc<dyn crate::cli::chat::Session> = chat.clone();
         crate::cli::tui::open_sign_ins_with(
             e.d(),
-            &session,
+            (&session, "s1"),
             (&Replies::default(), &tx),
             || true,
             std::sync::Arc::new(
@@ -3484,7 +3487,7 @@ mod tests {
         let mut sent = vec![];
         loop {
             let said = match rx.recv_timeout(Duration::from_secs(180)) {
-                Ok(Input::Bg(Bg::Acted(n))) => format!("acted: {}", n.join(" | ")),
+                Ok(Input::Bg(Bg::Acted(_, n))) => format!("acted: {}", n.join(" | ")),
                 Ok(Input::Bg(Bg::Granted(Ok(n)))) => {
                     follow(&n);
                     format!("note: {n}")
@@ -3566,7 +3569,6 @@ mod tests {
     fn the_persons_word_adds_a_catalog_server_in_one_turn_and_its_sign_in_is_due() {
         use crate::cli::chat::Session;
         use crate::cli::chat::local::tests::{listed, proposal_args};
-        use crate::cli::tui::app::Bg;
         let Some(e) = env() else { return };
         vault_up(&e);
         let st = super::super::pending::state(e.d());
@@ -3583,7 +3585,7 @@ mod tests {
         let chat = crate::cli::chat::local::TestChat::new(e.d().clone(), "s1");
         chat.turn_began("install the Notion MCP");
         set_aside("notion");
-        let Some(Bg::Acted(notes)) = crate::cli::tui::grant_waiting(e.d(), chat.as_ref()) else {
+        let Some(notes) = crate::cli::tui::grant_waiting(e.d(), chat.as_ref()) else {
             panic!("added on the person's word when the turn ends");
         };
         assert_eq!(notes.len(), 1, "{notes:?}");
@@ -3597,7 +3599,7 @@ mod tests {
         let key = "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz";
         chat.turn_began(&format!("conecta GitHub, mi token es {key}"));
         set_aside("github");
-        let Some(Bg::Acted(notes)) = crate::cli::tui::grant_waiting(e.d(), chat.as_ref()) else {
+        let Some(notes) = crate::cli::tui::grant_waiting(e.d(), chat.as_ref()) else {
             panic!("added on the person's word when the turn ends");
         };
         assert!(

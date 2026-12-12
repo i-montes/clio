@@ -578,7 +578,7 @@ mod tests {
         let a = if waiting == 0 {
             a
         } else {
-            feed(a, vec![Input::Bg(Bg::ChatAsks(offered))]).0
+            feed(a, vec![Input::Bg(Bg::ChatAsks("sid".into(), offered))]).0
         };
         let (mut a, more) = feed(a, vec![found(waiting)]);
         cmds.extend(more);
@@ -801,7 +801,10 @@ mod tests {
             Input::Bg(Bg::GrantSummary {
                 session: "sid".into(),
             }),
-            Input::Bg(Bg::Acted(vec!["Clio did this by herself: x".into()])),
+            Input::Bg(Bg::Acted(
+                "sid".into(),
+                vec!["Clio did this by herself: x".into()],
+            )),
         ] {
             let (a, _) = feed(listed(idle()), vec![settle("working", None), tick()]);
             let (_, cmds) = feed(a, vec![news, tick(), found(0)]);
@@ -1127,9 +1130,10 @@ mod tests {
             (
                 "acts done",
                 capped(),
-                vec![Input::Bg(Bg::Acted(vec![
-                    "Clio did this by herself: x".into(),
-                ]))],
+                vec![Input::Bg(Bg::Acted(
+                    "sid".into(),
+                    vec!["Clio did this by herself: x".into()],
+                ))],
             ),
             ("an answer", answered(), vec![]),
             (
@@ -1219,7 +1223,12 @@ mod tests {
     // goes alone and carries them, once.
     #[test]
     fn after_the_persons_stop_no_manage_turn_starts() {
-        let acted = || Input::Bg(Bg::Acted(vec!["Clio did this by herself: x".into()]));
+        let acted = || {
+            Input::Bg(Bg::Acted(
+                "sid".into(),
+                vec!["Clio did this by herself: x".into()],
+            ))
+        };
         let (a, cmds) = feed(
             stopped_by_the_person(),
             vec![acted(), tick(), found(0), tick(), acted(), tick()],
@@ -1283,7 +1292,12 @@ mod tests {
             result: Ok(info),
         });
         let (a, _) = feed(a, vec![open, tick(), found(0)]);
-        let acted = || Input::Bg(Bg::Acted(vec!["Clio did this by herself: x".into()]));
+        let acted = || {
+            Input::Bg(Bg::Acted(
+                "sid".into(),
+                vec!["Clio did this by herself: x".into()],
+            ))
+        };
         let (mut a, cmds) = feed(a, vec![acted(), tick(), found(0), tick(), acted(), tick()]);
         assert!(self_started(&cmds).is_empty(), "{cmds:?}");
         a.chat.review.running = Some(a.now_ms);
@@ -1455,8 +1469,8 @@ mod tests {
         let a = feed(
             a,
             vec![
-                Input::Bg(Bg::BypassKeeps(keeps)),
-                Input::Bg(Bg::ChatAsks(offered)),
+                Input::Bg(Bg::BypassKeeps("sid".into(), keeps)),
+                Input::Bg(Bg::ChatAsks("sid".into(), offered)),
             ],
         )
         .0;
