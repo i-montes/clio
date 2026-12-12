@@ -1,0 +1,413 @@
+# macOS fase 0 — separar lo de Linux — plan de implementación
+
+> **Para quien lo ejecute:** lee primero `2026-12-12-macos-paridad.md` (restricciones y cómo se
+> trabaja). Una tarea, una rama, un PR. Marca las casillas al terminar.
+
+**Goal:** todo lo que es de Linux queda detrás de siete interfaces, cada una con su `linux.rs` y un
+`macos.rs` que hace exactamente lo que hoy pasa en macOS (rechazar, o nada). Ninguna prueba cambia
+de resultado y ningún usuario nota nada.
+
+**Architecture:** cada interfaz es un módulo con tres archivos: `mod.rs` (los tipos comunes y la
+fachada que llama el resto del código), `linux.rs` y `macos.rs`. El `mod.rs` elige con:
+
+```rust
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as os;
+```
+
+Un sistema sin módulo no resuelve `os` y no compila: eso es lo que pide ADR 0002 y lo que hará que
+Windows sea añadir `windows.rs`. No se usan traits con objetos dinámicos: funciones y tipos con el
+mismo nombre en cada módulo bastan, y el compilador comprueba que coinciden.
+
+**Tech Stack:** Rust (clio-core, clio-node, clio-toolhost, clio-brain), bash (`scripts/`).
+
+## Global Constraints
+
+- **Mover, no reescribir.** El código de Linux se corta y se pega en `linux.rs`. Un cambio de
+  lógica en esta fase es un error: si algo parece mal, se anota y se le cuenta a Iván.
+- El `macos.rs` de esta fase devuelve los mismos errores y los mismos valores que hoy da la rama
+  `not(target_os = "linux")` o `cfg!(target_os = "linux") == false`, con los mismos textos.
+- Los nombres públicos que dicen `bwrap` o `systemd` se quedan en `linux.rs`. La fachada usa
+  nombres neutros (abajo, en cada tarea). Quien los llamaba pasa a la fachada.
+- Ninguna prueba se borra ni se debilita. Una prueba que mira argumentos de `bwrap` se va con el
+  código a `linux.rs` (o queda marcada `#[cfg(target_os = "linux")]` en `tests/`).
+- En cada PR: los comandos de «Cómo se trabaja» de la hoja de ruta en Linux, y el CI de
+  `rust (macos-latest)` en verde.
+- Al final de la fase sale una versión normal de Linux (parche), para ver cualquier rotura antes
+  de tocar macOS.
+
+## Review Focus
+
+1. Un `cfg!(target_os = "linux")` que queda en código común después de su tarea.
+2. Una rama de macOS que antes fallaba cerrada (`Err`) y ahora devuelve algo que deja seguir.
+3. Un texto de error que cambió: `doctor`, setup y varias pruebas los comparan letra por letra.
+4. Un `pub` nuevo que no hacía falta: lo de `linux.rs` es `pub(super)` salvo lo que la fachada
+   reexporta.
+5. `Jail::bwrap_args` o `HostJail::args` usados desde fuera de `clio-node` después de la tarea 3 o 4.
+
+---
+
+### Task 1: El vigilante de las costuras (`scripts/platform-seams.sh`)
+
+Un trinquete: lista dónde aparece código de un sistema fuera de su módulo, y falla si aparece en un
+archivo que no está en la lista de permitidos. Cada tarea siguiente saca sus archivos de la lista.
+
+**Files:**
+- Create: `scripts/platform-seams.sh`, `scripts/platform-seams.allow`
+- Modify: `justfile` (receta `check`), `.github/workflows/ci.yml` (un paso junto a `rule-coverage`)
+
+- [ ] **Paso 1.** El guion busca, en `crates/*/src` y `testing/*/src`, las líneas con `target_os`
+  y las rutas o programas de un solo sistema (`"/proc/`, `"/run/`, `systemctl`, `systemd-`,
+  `loginctl`, `bwrap`, `prlimit`, `notify-send`, `wl-paste`, `xclip`). Se permiten sin lista:
+  archivos llamados `linux.rs`, `macos.rs`, `unix.rs`, las líneas de selección de un `mod.rs`
+  (`#[cfg(target_os = …)]` seguido de `mod` o `use … as os`), y lo que esté dentro de
+  `#[cfg(test)]` o en `tests/`.
+- [ ] **Paso 2.** `scripts/platform-seams.allow`: un archivo por línea con su razón, como
+  `rule-coverage.exempt`. Se llena con lo que el guion encuentra hoy. Un archivo de la lista que ya
+  no tiene nada falla también (la lista no se queda vieja).
+- [ ] **Paso 3.** Una prueba del propio guion sobre un árbol de mentira (como hace
+  `rule-coverage.sh` con `RULE_COVERAGE_ROOT`): un `cfg!(target_os = "linux")` en un archivo fuera
+  de la lista falla; el mismo en `linux.rs` pasa.
+- [ ] **Paso 4.** Añadirlo a `just check` y al CI. Verificar: `just check` pasa.
+- [ ] **Paso 5.** Commit: `chore(ci): un vigilante dice dónde queda código de un solo sistema`.
+
+---
+
+### Task 2: Datos del sistema (`clio_core::sys`)
+
+Lo que hoy se lee de `/proc` y `/etc/passwd`.
+
+**Files:**
+- Create: `crates/clio-core/src/sys/{mod.rs,linux.rs,macos.rs}`
+- Modify (cada uno pasa a llamar a `clio_core::sys`):
+  - `crates/clio-brain/src/cli/services.rs` (`user_name`, la comparación de `/proc/<pid>/cgroup`)
+  - `crates/clio-brain/src/cli/vault.rs` (el nombre del proceso, `/proc/<pid>/comm`)
+  - `crates/clio-brain/src/cli/doctor.rs` (quién escucha en un puerto, `/proc/net/tcp*`, y el
+    recorrido de `/proc`)
+  - `crates/clio-brain/src/pi/net.rs` (las direcciones de esta máquina, `/proc/net/fib_trie` e
+    `if_inet6`)
+  - `crates/clio-node/src/host.rs` (`/proc/self` para el uid, `/proc/<pid>` para saber si vive)
+  - `crates/clio-toolhost/src/walls.rs` (`uid()`), `grant.rs` (`boot_id` y el reloj),
+    `wakes.rs` (cuándo arrancó un proceso), `ssh/agent.rs` (quién está al otro lado de un socket)
+
+**Interface** (`sys/mod.rs` reexporta de `os`):
+
+```rust
+pub fn uid() -> u32;
+pub fn user_name() -> Option<String>;
+pub fn process_alive(pid: u32) -> bool;
+pub fn process_name(pid: u32) -> Option<String>;
+/// Opaque: two calls for the same live process give the same value.
+pub fn process_start(pid: u32) -> Option<String>;
+pub fn boot_id() -> Option<String>;
+pub fn local_addrs() -> Vec<std::net::IpAddr>;
+pub fn tcp_listeners() -> Vec<(std::net::SocketAddr, Option<u32>)>;
+```
+
+- [ ] **Paso 1.** Leer cada sitio de la lista y anotar qué devuelve hoy fuera de Linux (casi todos
+  `None` o un valor de reserva). Eso es lo que devuelve `macos.rs` en esta fase.
+- [ ] **Paso 2.** Mover el cuerpo de Linux a `sys/linux.rs`. Una prueba por función en
+  `linux.rs`, sobre este mismo proceso (`process_alive(std::process::id())`, etc.).
+- [ ] **Paso 3.** Si un sitio necesita algo que la interfaz de arriba no da (por ejemplo el par de
+  un socket Unix en `ssh/agent.rs`), añadir la función a la interfaz con el mismo patrón; no dejar
+  la lectura de `/proc` donde estaba.
+- [ ] **Paso 4.** Sacar esos archivos de `platform-seams.allow` (los que queden limpios).
+- [ ] **Paso 5.** Commit: `refactor(core): los datos del sistema se leen en un solo sitio`.
+
+---
+
+### Task 3: La jaula de `run_tests` (`clio_node::jail`)
+
+**Files:**
+- Move: `crates/clio-node/src/jail.rs` → `crates/clio-node/src/jail/mod.rs`
+- Create: `crates/clio-node/src/jail/{linux.rs,macos.rs}`
+- Modify: `crates/clio-node/src/{run_tests.rs,selftest.rs,selftest.py,lib.rs}`,
+  `crates/clio-brain/src/cli/{jail.rs,doctor.rs}`, `crates/clio-node/tests/jail.rs`
+
+**Qué queda en `mod.rs`:** `Limits`, `Job`, `JailOutput`, `Sink`, `run_command`, `Reaper`, `Tail`,
+`ScratchDir`, `find_in_trusted`, y la fachada `Jail`.
+
+**Qué va a `linux.rs`:** `MIN_BWRAP`, `SIZE_BWRAP`, `FIXED_PATH`, `parse_version`,
+`bwrap_version`, la detección de `bwrap` y `prlimit`, y la construcción de argumentos.
+
+**Fachada** (nombres neutros; los de hoy entre paréntesis):
+
+```rust
+impl Jail {
+    pub fn detect() -> Result<Self, String>;
+    pub fn probe(&self) -> Result<(), String>;
+    /// The program and its argv (was `bwrap()` + `bwrap_args()`).
+    pub fn args(&self, job: &Job) -> Result<(PathBuf, Vec<String>), String>;
+    /// One line for `doctor`: "bwrap 0.9.0" (was `bwrap_version()`).
+    pub fn describe(&self) -> String;
+    /// Where the job sees its working folder: `/work` on Linux.
+    pub fn work_inside(&self, job: &Job) -> PathBuf;
+    pub fn run(&self, job: &Job) -> Result<JailOutput, String>;
+}
+```
+
+`work_inside` existe porque Seatbelt no puede cambiar una ruta de sitio: en macOS la carpeta de
+trabajo se verá en su ruta real. En esta fase devuelve `/work` en Linux, y quien escribía `"/work"`
+a mano pasa a llamarla.
+
+- [ ] **Paso 1.** `grep -rn '"/work' crates` y cambiar cada uso fuera de `jail/linux.rs` por
+  `work_inside`. Ojo: `selftest.py` recibe la ruta como argumento, no la da por sabida.
+- [ ] **Paso 2.** `CHECKS` de `selftest.rs` pasa a ser por sistema (`os::CHECKS`): en Linux, las 14
+  de hoy. `network_abstract_socket` y `no_nested_user_namespace` solo existen en Linux.
+- [ ] **Paso 3.** `jail/macos.rs`: `detect` devuelve
+  `Err("the jail exists only on Linux (it needs bubblewrap)")`, el texto de hoy.
+- [ ] **Paso 4.** `pi/jail.rs` usa `clio_node::jail::Jail` para encontrar `bwrap`: en esta tarea
+  solo se cambia el nombre de lo que llama; su separación es la tarea 5.
+- [ ] **Paso 5.** Verificar: `CLIO_REQUIRE_JAIL=1 cargo test --locked -p clio-node` y
+  `just attacks`. Commit: `refactor(node): la jaula de run_tests tiene su módulo por sistema`.
+
+---
+
+### Task 4: El lanzador del modo host (`clio_node::host`)
+
+Es el archivo más grande (1.587 líneas) y el más delicado. Va solo.
+
+**Files:**
+- Move: `crates/clio-node/src/host.rs` → `crates/clio-node/src/host/mod.rs`
+- Create: `crates/clio-node/src/host/{linux.rs,macos.rs}`
+- Modify: quien llama a `HostJail` (`grep -rln 'HostJail\|Launcher::' crates`):
+  `clio-toolhost/src/{host.rs,jobs.rs,ops.rs,ask.rs,walls.rs,ssh/mod.rs,ssh/hosts.rs}`,
+  `clio-brain/src/cli/{services.rs,mcp_servers.rs,ssh.rs,doctor.rs,chat/review.rs}`
+
+**Qué queda en `mod.rs`:** `HostJob`, `ServiceRun`, `JOB_ENV_KEYS`, `SERVICE_TASKS`, `Launcher`,
+la fachada `HostJail` (`detect`, `with`, `launcher`, `args`, `service_args`, `run`, `run_until`,
+`run_streaming`, `run_service`, `spawn_service`, `self_test`), `holders`, `multiplexer_dirs`,
+`spawn_kept`.
+
+**Qué va a `linux.rs`:** `Tools`, `build` (los argumentos de `systemd-run` y de `bwrap`), `Watch`
+con inotify, `unit_name`, `stop_units_*`, `dead_unit_pids`, `stop_leftover_units`, `scope_prefix`,
+`scope_starts`, `with_scope`, `no_unix_sockets` y `seccomp_fd`.
+
+- [ ] **Paso 1.** `Launcher` gana la variante de macOS ya en esta fase, para que los `match` de
+  fuera queden completos de una vez:
+
+  ```rust
+  pub enum Launcher { Systemd, Bwrap, Seatbelt }
+  ```
+
+  Nadie construye `Seatbelt` todavía. Cada `match` sobre `Launcher` fuera de `clio-node`
+  (`walls::unmapped`, `ssh/hosts.rs`, `doctor.rs`) trata `Seatbelt` como `Bwrap` y lleva un
+  comentario `// macOS: se decide en la fase 1`.
+- [ ] **Paso 2.** Lo que hoy es de systemd en la fachada pasa a nombres neutros:
+  - `stop_leftover_units()` → `clean_up_leftovers()` (en macOS, nada);
+  - `stop_units_of(pid)` → `stop_started_by(pid)`;
+  - `with_user_scopes()`, `scope()`, `scope_prefix()` → se quedan, pero viven en `linux.rs` y la
+    fachada los reexporta; su versión neutra es de la tarea 6.
+- [ ] **Paso 3.** `host/macos.rs`: `with` devuelve `Err("the host launcher exists only on Linux")`
+  y `Watch::new` el texto de hoy. `seccomp_fd` deja de existir fuera de `linux.rs`.
+- [ ] **Paso 4.** Verificar: `CLIO_REQUIRE_JAIL=1 cargo test --locked -p clio-node -p clio-toolhost`,
+  `cargo test --locked -p clio-brain --test host_cli`, `just attacks`.
+- [ ] **Paso 5.** Commit: `refactor(node): el lanzador del modo host tiene su módulo por sistema`.
+
+---
+
+### Task 5: La jaula de Pi (`clio_brain::pi::jail`)
+
+**Files:**
+- Move: `crates/clio-brain/src/pi/jail.rs` → `crates/clio-brain/src/pi/jail/mod.rs`
+- Create: `crates/clio-brain/src/pi/jail/{linux.rs,macos.rs}`
+- Modify: `crates/clio-brain/src/pi/net.rs`, `crates/clio-brain/src/cli/doctor.rs`,
+  `crates/clio-brain/tests/pi_jail.rs`
+
+**Qué queda en `mod.rs`:** `Status`, `status()`, `switched_off`, la política (`prepare`,
+`unjailed`, `host_mode`, `refuse_odd_claude_paths`), `decoys`, `PROBE`, `selftest`, `proxy_env`.
+
+**Qué va a `linux.rs`:** los argumentos de `bwrap`, `claude_masks`, `CLAUDE_POLICY_IN_JAIL`
+(`/etc/claude-code/managed-settings.json`), `abstract_listener`, y de `net.rs` lo que solo vale
+con una red propia: `FORWARD_ADDR` y `PROXY_URL` fijos, y `abstract_reachable`.
+
+- [ ] **Paso 1.** `unjailed(l, off, linux: bool)` pasa a `unjailed(l, off, supported: bool)`, y el
+  valor viene de `os::SUPPORTED` (`true` en Linux, `false` en macOS por ahora). Así la fase 1
+  cambia una constante.
+- [ ] **Paso 2.** La dirección del reenviador deja de ser una constante pública: `net::forward_addr()`
+  la da el sistema (`127.0.0.1:18080` en Linux). En macOS el loopback se comparte con la máquina y
+  el puerto tendrá que ser uno libre; la fase 1 lo cambia sin tocar a quien llama.
+- [ ] **Paso 3.** Verificar: `CLIO_REQUIRE_JAIL=1 CLIO_REQUIRE_PI=1 cargo test --locked -p clio-brain
+  --test pi_jail --test pi_chat`.
+- [ ] **Paso 4.** Commit: `refactor(pi): la jaula de Pi tiene su módulo por sistema`.
+
+---
+
+### Task 6: El programador y el tope desde fuera
+
+**Files:**
+- Create: `crates/clio-brain/src/cli/timer/{mod.rs,linux.rs,macos.rs}`,
+  `crates/clio-brain/src/cli/outside/{mod.rs,linux.rs,macos.rs}` (no `scope`: ese nombre ya es de
+  `clio-toolhost/src/scope.rs`, que es otra cosa)
+- Modify: `crates/clio-brain/src/cli/{services.rs,round.rs,agent_service.rs,vault.rs,doctor.rs}`,
+  `crates/clio-brain/src/cli/setup/{mod.rs,steps.rs,questions.rs}`
+
+**Timer** (sale de `services.rs`: `UNITS`, `units`, `unit_dir`, `write_unit`, `systemctl`, `call`,
+`enable_in`, `disable_in`, `timer_files_exist`, `timer_active`, `timer_on`, y la parte de
+`ensure_timer` y de `timer_warning` que habla con systemd). Las firmas de hoy llevan un
+`systemctl: Option<&Path>`; la fachada lo cambia por un «programa del sistema» opaco, que las
+pruebas siguen dando con `CLIO_TEST_SYSTEM`:
+
+```rust
+/// The system's scheduler program, if this machine has one (`systemctl`; the tests' double).
+pub fn tool() -> Option<PathBuf>;
+pub fn enable_in(home: &Path, exe: &Path, tool: Option<&Path>) -> Res<Vec<String>>;
+pub fn disable_in(home: &Path, tool: Option<&Path>) -> Res<Vec<String>>;
+pub fn files_exist(home: &Path) -> bool;
+pub fn on(home: &Path, tool: Option<&Path>) -> bool;
+/// Whether what is scheduled keeps running with nobody logged in (lingering on Linux).
+pub fn runs_without_a_session() -> Option<bool>;
+/// The command the person runs to make it so, if there is one.
+pub fn keep_running_hint() -> Option<String>;
+```
+
+`timer_kept_off`, `timer_lock`, `timer_off_words` y el resto de `ensure_timer` son comunes y se
+quedan en `services.rs`.
+
+**Tope desde fuera** (`outside`; sale de `services.rs`, `round.rs`, `agent_service.rs` y
+`vault.rs`: cada sitio que recibe un `systemd_run: Option<PathBuf>` y arma un
+`systemd-run --user --scope`, y las constantes `NO_SCOPE`):
+
+```rust
+/// The program that puts a command where it is stopped from outside, if this machine has one.
+pub fn tool() -> Option<PathBuf>;
+/// The program and arguments that go before a command to run it with these limits.
+pub fn prefix(tool: &Path, limits: &Limits) -> (PathBuf, Vec<String>);
+```
+
+Antes de mover, leer los cuatro sitios y escribir en el PR qué propiedades arma cada uno
+(`RuntimeMaxSec`, `MemoryMax`, `TasksMax`…): `Limits` es la unión de lo que piden.
+
+- [ ] **Paso 1.** Mover. Los tres textos `NO_SCOPE` (servicios, ronda, baúl) se quedan como están:
+  hay pruebas que los comparan.
+- [ ] **Paso 2.** `setup/steps.rs::sudo_moment` y las preguntas de linger pasan a preguntar a
+  `timer::runs_without_a_session()` en vez de mirar `sys.linux` y `/var/lib/systemd/linger`. El
+  campo `Sys::linger` se queda (lo usan las pruebas con `CLIO_TEST_SYSTEM`).
+- [ ] **Paso 3.** `macos.rs`: `timer::tool()` y `outside::tool()` devuelven `None`, que es lo que
+  hoy pasa en macOS: el timer no se monta y quien pide un tope desde fuera recibe su `NO_SCOPE`.
+- [ ] **Paso 4.** Verificar: `cargo test --locked -p clio-brain services round away agent_service`.
+- [ ] **Paso 5.** Commit: `refactor(services): el timer y el tope desde fuera tienen su módulo por sistema`.
+
+---
+
+### Task 7: El sello del baúl
+
+**Files:**
+- Move: `crates/clio-brain/src/cli/vault_seal.rs` → `crates/clio-brain/src/cli/vault_seal/mod.rs`
+- Create: `crates/clio-brain/src/cli/vault_seal/{linux.rs,macos.rs}`
+
+**Fachada** (las firmas de hoy, sin cambiarlas):
+
+```rust
+pub fn available() -> bool;
+pub fn sealed(dirs: &Dirs) -> bool;
+pub fn seal(dirs: &Dirs, pass: &SecretValue) -> Res<()>;
+pub fn unseal(dirs: &Dirs) -> Res<Option<SecretValue>>;
+pub fn forget(dirs: &Dirs) -> Res<bool>;
+pub fn generated() -> Res<SecretValue>;
+pub fn use_double(bin: &Path);
+```
+
+- [ ] **Paso 1.** Mover a `linux.rs` todo lo de `systemd-creds` (`SYSTEMD_CREDS`, `CREDENTIAL`,
+  `MIN_SYSTEMD`, `tool`, `available_at`, `seal_with`, `unseal_with`, `run`, y `CLIO_SYSTEMD_CREDS`
+  para las pruebas). `UNSEAL_FAILED`, `generated` y `base64url` se quedan en `mod.rs`.
+- [ ] **Paso 2.** `macos.rs`: `available` devuelve `false`, como hoy (no hay `systemd-creds`).
+- [ ] **Paso 3.** Verificar: `cargo test --locked -p clio-brain vault`. Commit:
+  `refactor(vault): el sello tiene su módulo por sistema`.
+
+---
+
+### Task 8: Avisos, portapapeles y abrir el navegador
+
+**Files:**
+- Move: `crates/clio-toolhost/src/notify.rs` → `notify/mod.rs`; Create: `notify/{linux.rs,macos.rs}`
+- Create: `crates/clio-brain/src/cli/desktop/{mod.rs,linux.rs,macos.rs}`
+- Modify: `crates/clio-brain/src/cli/away.rs` (`notify_path_of`), `cli/tui/mod.rs`
+  (`clipboard_image`), `cli/mcp_login.rs` (`open` o `xdg-open`), `cli/doctor.rs` (`notify_line`)
+
+**Aviso** (`clio_toolhost::notify`): lo que es del sistema son tres cosas, y pasan a `os`:
+
+```rust
+/// The system's notifier, never searched in the PATH (`/usr/bin/notify-send`).
+pub const PROGRAM: &str;
+/// The variables the notifier needs and the tool host's empty environment lacks.
+pub const NOTIFY_ENV: &[&str];
+/// The notifier's arguments for this text, the text where it can never be an option.
+pub fn argv(text: &str) -> Vec<String>;
+```
+
+El resto de `notify.rs` (el tope por hora, el juez, el recorte, `shape`, `show`) es común y se
+queda. Ojo: `shape` escapa el marcado que `notify-send` entiende; ese escape es de Linux y va con
+`argv`.
+
+**Escritorio** (`clio_brain::cli::desktop`):
+
+```rust
+/// The PNG on the clipboard, as the system's own tool gives it.
+pub fn clipboard_png() -> Result<Vec<u8>, String>;
+pub fn open_url(url: &str) -> Res<()>;
+pub fn has_desktop() -> bool;
+```
+
+- [ ] **Paso 1.** Mover. `CLIO_NOTIFY_SEND` sigue nombrando el doble de las pruebas, y sigue
+  leyéndose solo en una compilación de depuración (`notify_path_of`).
+- [ ] **Paso 2.** De `clipboard_image` solo se mueve la elección del programa y sus argumentos; la
+  comprobación de los bytes PNG y el tope de tamaño son comunes y se quedan en `tui/mod.rs`.
+- [ ] **Paso 3.** `mcp_login.rs` ya tiene la rama de macOS (`open`): se mueve tal cual a
+  `desktop/macos.rs`. El resto de lo de macOS devuelve lo de hoy: sin notificador (`PROGRAM`
+  apunta a una ruta que no existe y `doctor` lo dice) y sin imagen.
+- [ ] **Paso 4.** Verificar: `cargo test --locked -p clio-toolhost notify` y
+  `cargo test --locked -p clio-brain away tui mcp_login`. Commit:
+  `refactor(cli): avisos, portapapeles y navegador tienen su módulo por sistema`.
+
+---
+
+### Task 9: La política: muros, clasificadores y setup
+
+**Files:**
+- Move: `crates/clio-toolhost/src/walls.rs` → `walls/mod.rs`; Create: `walls/{linux.rs,macos.rs}`
+- Create: `crates/clio-toolhost/src/ask/{linux.rs,macos.rs}` (si `ask.rs` es un archivo, pasa a
+  `ask/mod.rs`)
+- Modify: `crates/clio-brain/src/cli/setup/{mod.rs,steps.rs}`
+
+- [ ] **Paso 1.** La tabla de muros se parte en dos: las filas bajo `~/` que valen en cualquier
+  Unix se quedan en `mod.rs` (`~/.ssh`, `~/.gnupg`, `~/.aws`, las de otros agentes…); las de
+  `/run/…` y los almacenes del escritorio Linux van a `linux.rs`. `macos.rs` empieza con cero
+  filas propias. La tabla que ve el resto del código es `COMMON` más `os::WALLS`.
+- [ ] **Paso 2.** En `ask.rs`, las listas que nombran programas de un sistema (los lanzadores:
+  `systemd-run`, `busctl`, `gdbus`, `dbus-send`; el gestor de servicios `systemctl --user`; las
+  carpetas de unidades; leer el sello con `systemd-creds decrypt` o `varlinkctl`; las órdenes
+  `systemctl … clio`) pasan a `ask/linux.rs`. Lo que es de cualquier shell (`crontab`, `at`,
+  `tmux`, `screen`, los archivos `.bashrc`, `.zshrc`…) se queda común. `ask/macos.rs` empieza vacío.
+- [ ] **Paso 3.** En setup, lo que hoy está tras `self.sys.linux` (el momento de `sudo`: bubblewrap,
+  linger, el perfil de AppArmor; los paquetes del navegador) pasa a `setup/os/{linux.rs,macos.rs}`
+  con una función `system_steps()`. En macOS devuelve lo de hoy: nada.
+- [ ] **Paso 4.** Verificar: `cargo test --locked -p clio-toolhost` entera (son las pruebas de los
+  muros y del clasificador) y `just attacks`. Ninguna fila ni ningún patrón cambia: comparar el
+  número de filas y de patrones antes y después.
+- [ ] **Paso 5.** Commit: `refactor(toolhost): los muros y los clasificadores tienen su tabla por sistema`.
+
+---
+
+### Task 10: Cerrar el trinquete y publicar
+
+**Files:**
+- Modify: `scripts/platform-seams.allow`, `docs/decisions/0002-platform-compatibility.md`,
+  `Cargo.toml`, `crates/clio-vault/Cargo.toml`, `crates/clio-brain/tests/setup.rs`, `Cargo.lock`
+
+- [ ] **Paso 1.** `scripts/platform-seams.allow` queda vacío, o con las pocas líneas que tengan una
+  razón escrita (un `cfg` de reloj en `grant.rs` puede ser una). Lo que quede se le enseña a Iván.
+- [ ] **Paso 2.** ADR 0002: una sección «Cómo se añade un sistema» con la lista de los módulos
+  `os` que hay que escribir (los de las tareas 2 a 9) y la mención del vigilante.
+- [ ] **Paso 3.** Contar otra vez: `grep -rn 'cfg(target_os = "linux")' crates testing | wc -l` en
+  las pruebas, y dejar el número en la hoja de ruta («Qué es igual», punto 2). Es la medida con la
+  que arranca la fase 1.
+- [ ] **Paso 4.** Subir la versión de parche como dice `CONTRIBUTING.md` («Cutting a release»),
+  incluidos los cinco sitios de `crates/clio-brain/tests/setup.rs`. El PR de versión lo une y lo
+  etiqueta Iván.
