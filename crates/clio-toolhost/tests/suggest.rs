@@ -541,11 +541,12 @@ fn a_broken_file_is_never_written_over() {
     assert!(e.open().is_empty());
 }
 
-// S-85: an empty file (nothing written yet, or a crash that left none) is an empty store, not a
-// broken one: the first suggestion is kept, and the file is a store afterwards.
+// S-85: an empty file (nothing written yet, or a crash that left none), and a store with no fields
+// (`{}`) or only some, is an empty store, not a broken one: the first suggestion is kept, and the
+// file is a store afterwards.
 #[test]
 fn an_empty_file_is_an_empty_store() {
-    for body in ["", "  \n\t\n"] {
+    for body in ["", "  \n\t\n", "{}", "{\"items\": []}", "{\"next\": 1}"] {
         let e = env();
         std::fs::create_dir_all(e.data()).unwrap();
         std::fs::write(e.file(), body).unwrap();

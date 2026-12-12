@@ -57,6 +57,7 @@ impl Suggestion {
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Store {
     next: u32,
     items: Vec<Suggestion>,
@@ -89,7 +90,8 @@ pub fn check(s: &Suggestion) -> Result<(), String> {
 }
 
 /// The store, changed by `f` under the lock and written back when `f` succeeds. Hidden and
-/// started suggestions older than `HIDDEN_MS` are dropped. An unreadable file starts again.
+/// started suggestions older than `HIDDEN_MS` are dropped. A file that cannot be read is never
+/// written over: the call fails (`load`).
 fn with_store<T>(
     file: &Path,
     now_ms: i64,
@@ -120,8 +122,9 @@ fn with_store<T>(
     Ok(out)
 }
 
-/// The store; none yet, or an empty file, is an empty one. One that is there but cannot be read is an error: written
-/// over, the hidden titles and the numbers given would be lost.
+/// The store; none yet, an empty file or one with no fields, is an empty one. One that is there
+/// but cannot be read is an error: written over, the hidden titles and the numbers given would be
+/// lost.
 fn load(file: &Path) -> Result<Store, String> {
     match fs::read_to_string(file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
