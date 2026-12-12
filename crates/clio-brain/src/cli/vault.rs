@@ -154,23 +154,7 @@ fn call(args: &[String], stdin: Option<&str>) -> Res<()> {
 
 fn running(p: &Paths) -> Option<u32> {
     let pid: u32 = std::fs::read_to_string(&p.pid).ok()?.trim().parse().ok()?;
-    (comm(pid)? == "clio-vault").then_some(pid)
-}
-
-/// The command name of process `pid`, `None` when there is no such process.
-fn comm(pid: u32) -> Option<String> {
-    if cfg!(target_os = "linux") {
-        let c = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
-        return Some(c.trim().to_owned());
-    }
-    // No /proc on macOS: ps gives the command's path.
-    let o = clio_core::child::command("ps")
-        .args(["-o", "comm=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    let c = String::from_utf8_lossy(&o.stdout);
-    let name = c.trim().rsplit('/').next()?;
-    (!name.is_empty()).then(|| name.to_owned())
+    (clio_core::sys::process_name(pid)? == "clio-vault").then_some(pid)
 }
 
 /// Where the vault is: `clio setup` decides from this whether to ask for a new passphrase or the
@@ -647,7 +631,7 @@ pub fn stop_server(dirs: &Dirs) -> Res<bool> {
         .stderr(Stdio::null())
         .status();
     let t = Instant::now();
-    while comm(pid).is_some() && t.elapsed() < Duration::from_secs(5) {
+    while clio_core::sys::process_name(pid).is_some() && t.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(50));
     }
     for f in [&p.gateway, &p.person, &p.pid] {
@@ -953,8 +937,12 @@ mod tests {
             // name is still the forking thread's, and a pid that is not `clio-vault` is no vault.
             // The stand-in is up once it is named so, as `start_with` waits for its server's socket.
             let t = Instant::now();
-            while comm(pid).as_deref() != Some("clio-vault") {
-                assert!(t.elapsed() < Duration::from_secs(10), "{:?}", comm(pid));
+            while clio_core::sys::process_name(pid).as_deref() != Some("clio-vault") {
+                assert!(
+                    t.elapsed() < Duration::from_secs(10),
+                    "{:?}",
+                    clio_core::sys::process_name(pid)
+                );
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(stop_server(&dirs).unwrap());

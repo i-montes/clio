@@ -4,6 +4,7 @@
 //! clio-memory and clio-trace keep their own clocks on purpose: they depend on no other Clio crate.
 
 pub mod child;
+pub mod sys;
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

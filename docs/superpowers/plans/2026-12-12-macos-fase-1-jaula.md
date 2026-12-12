@@ -324,6 +324,10 @@ Cada campo de `HostJob` y de `ServiceRun` tiene que tener su efecto o su `Err`: 
   (`clio pi-net`) escucha en un puerto libre que elige al arrancar, y `net::forward_addr()` y las
   variables de proxy llevan ese puerto. El perfil permite solo ese puerto del loopback y el socket
   Unix del proxy. El proxy sigue dejando salir a un único `host:puerto`.
+- [ ] **Paso 2b.** `clio_core::sys::local_addrs` en macOS (hoy vacío): las direcciones de cada
+  interfaz, de `/sbin/ifconfig` o de `getifaddrs` si rustix lo da sin `unsafe`. Sin ellas el proxy
+  no rechaza una dirección pública de la propia máquina. Prueba: la dirección de una interfaz del
+  runner está en la lista.
 - [ ] **Paso 3.** El entorno de Pi (lleva la llave del proveedor) se pone en el proceso, nunca en
   argumentos ni en el perfil, como hoy.
 - [ ] **Paso 4.** La autoprueba de siempre, dos mitades: archivos (`PROBE` con los señuelos; ojo,
@@ -427,5 +431,26 @@ Cada campo de `HostJob` y de `ServiceRun` tiene que tener su efecto o su `Err`: 
   (`grep -rn 'bwrap\|systemctl\|apt ' crates/*/src --include=*.md --include=*.txt` y los textos de
   prompt en el código), darle su texto por sistema y subir su versión.
 - [ ] **Paso 5.** Commit: `docs: la jaula en macOS`.
+
+---
+
+### Task 13: Una sesión propia para cada hijo en macOS
+
+**Files:**
+- Modify: `crates/clio-core/src/sys/macos.rs` (`session_program`), `crates/clio-core/src/child.rs`
+- Create: un subcomando oculto de `clio` que abre la sesión y ejecuta el programa
+
+Hoy `child::command` le da a cada hijo una sesión propia con `setsid(1)` en Linux; en macOS no
+hay ese programa y el hijo solo tiene su grupo de procesos: no puede leer el terminal del chat,
+pero uno que ignora `SIGTTOU` puede cambiarlo (lo que provocó el fallo del CI del 2026-11-29).
+
+- [ ] **Paso 1 (prueba primero).** La prueba de `child.rs`
+  `a_child_cannot_open_the_terminal_its_parent_controls` corre en macOS (hoy se salta).
+- [ ] **Paso 2.** Un subcomando de `clio` (`clio __session -- <programa> <args…>`) que llama a
+  `rustix::process::setsid()` y ejecuta el programa con `CommandExt::exec`, sin `unsafe`.
+- [ ] **Paso 3.** `session_program()` en macOS devuelve el `clio` en uso. Ojo: `clio-vault` y
+  otros binarios también usan `child::command`; o reciben la ruta de `clio`, o el mismo
+  subcomando vive en una biblioteca que cada binario expone.
+- [ ] **Paso 4.** Commit: `feat(core): en macOS cada hijo tiene su propia sesión`.
 
 Al terminar esta fase macOS sigue sin publicarse: `install.sh` lo sigue rechazando.

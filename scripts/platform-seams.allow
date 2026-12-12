@@ -1,11 +1,6 @@
 # Files that still hold code of one system outside its module (scripts/platform-seams.sh).
 # One per line: the path, then why it is still here (the task of the macOS plan that moves it,
 # docs/superpowers/plans/2026-12-12-macos-fase-0-separar.md). This list only shrinks.
-crates/clio-core/src/child.rs                  setsid and process groups; fase 0, tarea 2
-crates/clio-toolhost/src/grant.rs              boot id and the boot clock; fase 0, tarea 2
-crates/clio-toolhost/src/wakes.rs              a process's start time from /proc; fase 0, tarea 2
-crates/clio-toolhost/src/ssh/agent.rs          a socket's peer from /proc; fase 0, tarea 2
-crates/clio-brain/src/cli/home.rs              /run/user as the runtime folder; fase 0, tarea 2
 crates/clio-node/src/jail.rs                   run_tests's jail on bwrap; fase 0, tarea 3
 crates/clio-node/src/selftest.rs               the jail's self-test, abstract sockets; fase 0, tarea 3
 crates/clio-brain/src/cli/jail.rs              `clio jail` reports bwrap; fase 0, tarea 3
@@ -14,10 +9,10 @@ crates/clio-toolhost/src/ssh/hosts.rs          ssh -G under bwrap or systemd; fa
 crates/clio-brain/src/cli/ssh.rs               Clio's ssh folder only on Linux; fase 0, tarea 4
 crates/clio-brain/src/cli/chat/review.rs       a review's launcher; fase 0, tarea 4
 crates/clio-brain/src/pi/jail.rs               Pi's jail on bwrap; fase 0, tarea 5
-crates/clio-brain/src/pi/net.rs                Pi's network, abstract sockets and /proc/net; fase 0, tarea 5
+crates/clio-brain/src/pi/net.rs                Pi's network, abstract sockets; fase 0, tarea 5
 crates/clio-brain/src/cli/services.rs          the systemd timer and systemd-run scopes; fase 0, tarea 6
 crates/clio-brain/src/cli/round.rs             a round's systemd-run scope; fase 0, tarea 6
-crates/clio-brain/src/cli/vault.rs             the vault's systemd-run scope, /proc; fase 0, tarea 6
+crates/clio-brain/src/cli/vault.rs             the vault's systemd-run scope; fase 0, tarea 6
 crates/clio-brain/src/cli/vault_seal.rs        the seal on systemd-creds; fase 0, tarea 7
 crates/clio-brain/src/cli/away.rs              notify-send; fase 0, tarea 8
 crates/clio-brain/src/cli/tui/mod.rs           the clipboard with wl-paste or xclip; fase 0, tarea 8

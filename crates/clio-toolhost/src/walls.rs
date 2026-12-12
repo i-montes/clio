@@ -13,7 +13,6 @@
 //! an unknown program, an option that names another program or config, a path that holds an
 //! opened store. A permission window, a review, a subagent, a round or a service never open one.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::ask::split;
@@ -603,7 +602,7 @@ fn trusted_in(program: &str, system: &[PathBuf]) -> bool {
 
 /// The command's user, for `/run/user/<uid>`.
 fn uid() -> u32 {
-    std::fs::metadata("/proc/self").map_or(u32::MAX, |m| m.uid())
+    clio_core::sys::uid()
 }
 
 /// A row's paths on this machine: one, or for `$SSH_AUTH_SOCK` each value the person's

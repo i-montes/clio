@@ -13,7 +13,7 @@
 //! port, a host abstract socket and a `CONNECT` to another host must all fail.
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -300,7 +300,7 @@ fn handle(mut c: UnixStream, allow: &[String], log: &Mutex<Vec<String>>, public:
         return refuse(&mut c, "403 Forbidden");
     };
     let up = if public {
-        match connect_public(allow, &resolve, &own_addrs()) {
+        match connect_public(allow, &resolve, &clio_core::sys::local_addrs()) {
             Ok(up) => Some(up),
             Err(Refused(why)) => {
                 remember(log, why.chars().take(160).collect());
@@ -410,32 +410,6 @@ pub fn is_public(ip: IpAddr) -> bool {
                 && s[0] != 0x2002
         }
     }
-}
-
-/// This machine's own addresses (`/proc/net/fib_trie`'s local ones, `/proc/net/if_inet6`): a
-/// public address on one of its interfaces is still the machine.
-fn own_addrs() -> Vec<IpAddr> {
-    let mut out = Vec::new();
-    if let Ok(t) = std::fs::read_to_string("/proc/net/fib_trie") {
-        let mut last = None;
-        for l in t.lines().map(str::trim) {
-            if let Some(a) = l.strip_prefix("|-- ").or_else(|| l.strip_prefix("+-- ")) {
-                last = a.split('/').next().and_then(|a| a.parse::<Ipv4Addr>().ok());
-            } else if l == "/32 host LOCAL"
-                && let Some(a) = last
-            {
-                out.push(IpAddr::V4(a));
-            }
-        }
-    }
-    if let Ok(t) = std::fs::read_to_string("/proc/net/if_inet6") {
-        out.extend(
-            t.lines()
-                .filter_map(|l| u128::from_str_radix(l.split_whitespace().next()?, 16).ok())
-                .map(|n| IpAddr::V6(Ipv6Addr::from(n))),
-        );
-    }
-    out
 }
 
 fn connect_upstream(allow: &str) -> Option<TcpStream> {

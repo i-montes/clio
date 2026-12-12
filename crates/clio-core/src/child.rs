@@ -9,9 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Where `setsid(1)` (util-linux) is looked for; never the `PATH`.
-const SETSID: [&str; 2] = ["/usr/bin/setsid", "/bin/setsid"];
-
 /// Whether a terminal interface of Clio (the chat, the installer's screens) holds the terminal.
 static HELD: AtomicBool = AtomicBool::new(false);
 
@@ -87,9 +84,8 @@ pub struct Command {
 #[allow(clippy::disallowed_methods)]
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let program = program.as_ref().to_owned();
-    let setsid = SETSID.iter().map(Path::new).find(|p| p.is_file());
-    let (mut inner, setsid) = match setsid {
-        Some(s) if cfg!(target_os = "linux") => {
+    let (mut inner, setsid) = match crate::sys::session_program() {
+        Some(s) => {
             let mut c = std::process::Command::new(s);
             c.arg("--").arg(&program);
             (c, true)
@@ -405,7 +401,7 @@ mod tests {
     /// Whether [`command`] gives a session here (Linux, `setsid(1)` found); if not, a SKIPPED
     /// line saying that `what` was not tested.
     fn sessions(what: &str) -> bool {
-        let yes = cfg!(target_os = "linux") && SETSID.iter().any(|p| Path::new(p).is_file());
+        let yes = crate::sys::session_program().is_some();
         if !yes {
             eprintln!(
                 "SKIPPED ({what}: not tested, a child here gets only a process group of its own, not a session: not Linux, or no setsid(1))"

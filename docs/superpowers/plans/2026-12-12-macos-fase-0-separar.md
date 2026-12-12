@@ -62,20 +62,20 @@ archivo que no está en la lista de permitidos. Cada tarea siguiente saca sus ar
 - Create: `scripts/platform-seams.sh`, `scripts/platform-seams.allow`
 - Modify: `justfile` (receta `check`), `.github/workflows/ci.yml` (un paso junto a `rule-coverage`)
 
-- [ ] **Paso 1.** El guion busca, en `crates/*/src` y `testing/*/src`, las líneas con `target_os`
+- [x] **Paso 1.** El guion busca, en `crates/*/src` y `testing/*/src`, las líneas con `target_os`
   y las rutas o programas de un solo sistema (`"/proc/`, `"/run/`, `systemctl`, `systemd-`,
   `loginctl`, `bwrap`, `prlimit`, `notify-send`, `wl-paste`, `xclip`). Se permiten sin lista:
   archivos llamados `linux.rs`, `macos.rs`, `unix.rs`, las líneas de selección de un `mod.rs`
   (`#[cfg(target_os = …)]` seguido de `mod` o `use … as os`), y lo que esté dentro de
   `#[cfg(test)]` o en `tests/`.
-- [ ] **Paso 2.** `scripts/platform-seams.allow`: un archivo por línea con su razón, como
+- [x] **Paso 2.** `scripts/platform-seams.allow`: un archivo por línea con su razón, como
   `rule-coverage.exempt`. Se llena con lo que el guion encuentra hoy. Un archivo de la lista que ya
   no tiene nada falla también (la lista no se queda vieja).
-- [ ] **Paso 3.** Una prueba del propio guion sobre un árbol de mentira (como hace
+- [x] **Paso 3.** Una prueba del propio guion sobre un árbol de mentira (como hace
   `rule-coverage.sh` con `RULE_COVERAGE_ROOT`): un `cfg!(target_os = "linux")` en un archivo fuera
   de la lista falla; el mismo en `linux.rs` pasa.
-- [ ] **Paso 4.** Añadirlo a `just check` y al CI. Verificar: `just check` pasa.
-- [ ] **Paso 5.** Commit: `chore(ci): un vigilante dice dónde queda código de un solo sistema`.
+- [x] **Paso 4.** Añadirlo a `just check` y al CI. Verificar: `just check` pasa.
+- [x] **Paso 5.** Commit: `chore(ci): un vigilante dice dónde queda código de un solo sistema`.
 
 ---
 
@@ -96,29 +96,46 @@ Lo que hoy se lee de `/proc` y `/etc/passwd`.
   - `crates/clio-toolhost/src/walls.rs` (`uid()`), `grant.rs` (`boot_id` y el reloj),
     `wakes.rs` (cuándo arrancó un proceso), `ssh/agent.rs` (quién está al otro lado de un socket)
 
-**Interface** (`sys/mod.rs` reexporta de `os`):
+**Interface** (hecha; `sys/mod.rs` llama a `os`):
 
 ```rust
-pub fn uid() -> u32;
+pub fn uid() -> u32;                 // geteuid, común
+pub fn gid() -> u32;                 // getegid, común
 pub fn user_name() -> Option<String>;
-pub fn process_alive(pid: u32) -> bool;
 pub fn process_name(pid: u32) -> Option<String>;
-/// Opaque: two calls for the same live process give the same value.
-pub fn process_start(pid: u32) -> Option<String>;
+pub fn process_start(pid: u32) -> Option<u64>;
+pub fn process_alive(pid: u32) -> bool;
 pub fn boot_id() -> Option<String>;
-pub fn local_addrs() -> Vec<std::net::IpAddr>;
-pub fn tcp_listeners() -> Vec<(std::net::SocketAddr, Option<u32>)>;
+pub fn boot_clock_ms() -> Option<i64>;
+pub fn local_addrs() -> Vec<IpAddr>;
+/// None: this system cannot tell.
+pub fn tcp_listeners(name_prefix: &str) -> Option<Vec<Listener>>;
+pub fn session_program() -> Option<&'static Path>;   // setsid
+pub fn runtime_parent() -> Option<&'static Path>;    // /run/user
 ```
 
-- [ ] **Paso 1.** Leer cada sitio de la lista y anotar qué devuelve hoy fuera de Linux (casi todos
-  `None` o un valor de reserva). Eso es lo que devuelve `macos.rs` en esta fase.
-- [ ] **Paso 2.** Mover el cuerpo de Linux a `sys/linux.rs`. Una prueba por función en
-  `linux.rs`, sobre este mismo proceso (`process_alive(std::process::id())`, etc.).
-- [ ] **Paso 3.** Si un sitio necesita algo que la interfaz de arriba no da (por ejemplo el par de
-  un socket Unix en `ssh/agent.rs`), añadir la función a la interfaz con el mismo patrón; no dejar
-  la lectura de `/proc` donde estaba.
-- [ ] **Paso 4.** Sacar esos archivos de `platform-seams.allow` (los que queden limpios).
-- [ ] **Paso 5.** Commit: `refactor(core): los datos del sistema se leen en un solo sitio`.
+- [x] **Paso 1.** Leer cada sitio y anotar qué devuelve hoy fuera de Linux. Además de la lista de
+  arriba salieron `clio-core/src/child.rs` (`setsid`) y `clio-brain/src/cli/home.rs`
+  (`/run/user`). La comparación de `/proc/<pid>/cgroup` de `services.rs` es del tope desde fuera
+  y se queda para la tarea 6.
+- [x] **Paso 2.** Mover el cuerpo de Linux a `sys/linux.rs`, con sus pruebas. Lo de macOS que ya
+  existía (`ps`, `sysctl`) pasó a `sys/macos.rs` con rutas fijas (`/bin/ps`, `/usr/sbin/sysctl`)
+  en vez del `PATH`.
+- [x] **Paso 3.** `ssh/agent.rs` no necesitaba un dato sino señalar al broker con un pidfd: pasó a
+  `ssh/agent/{mod.rs,linux.rs,macos.rs}`.
+- [x] **Paso 4.** Salieron de `platform-seams.allow` `child.rs`, `grant.rs`, `wakes.rs`,
+  `ssh/agent.rs` y `home.rs`.
+- [x] **Paso 5.** Commit: `refactor(core): los datos del sistema se leen en un solo sitio`.
+
+**Lo que salió al mover (2026-12-12):**
+- `doctor` (S-38) decía PASS en macOS sin poder mirar quién escucha. Ahora `tcp_listeners`
+  devuelve `None` allí y `doctor` dice WARN hasta la fase 2.
+- El mismo chequeo leía mal en Linux una dirección IPv4 escrita como IPv6 (`::ffff:127.0.0.1`).
+  Al pasar a direcciones tipadas quedó bien, con su prueba.
+- En macOS `local_addrs` está vacío, así que el proxy de salida de Pi no reconoce las direcciones
+  públicas de la propia máquina. Se cierra en la fase 1, tarea 8.
+- En macOS un hijo tiene grupo de procesos pero no sesión propia (no hay `setsid(1)`). Se cierra
+  en la fase 1, tarea 13.
 
 ---
 

@@ -183,11 +183,10 @@ Casi todo es común y debería funcionar sin tocarlo. Esta tarea es comprobarlo.
 - [ ] **Paso 2.** La prueba «run-due con un systemd-run doble y sin red» tiene su par con el
   guardián.
 - [ ] **Paso 3.** `wakes.rs` identifica un proceso por cuándo arrancó: en macOS viene de
-  `clio_core::sys::process_start` (fase 0). Llenar su `macos.rs` (`/bin/ps -o lstart= -p <pid>`),
-  igual que `process_name` (`/bin/ps -o comm= -p <pid>`), `user_name` (`/usr/bin/id -un`),
-  `boot_id` (`/usr/sbin/sysctl -n kern.boottime`), `local_addrs` (`/sbin/ifconfig`) y
-  `tcp_listeners` (`/usr/sbin/lsof -nP -iTCP -sTCP:LISTEN`). Cada una con su prueba sobre el
-  propio proceso.
+  `clio_core::sys::process_start` (fase 0), que en macOS ya usa `/bin/ps`. Faltan en su
+  `macos.rs`: `user_name` (`/usr/bin/id -un`) y `tcp_listeners`
+  (`/usr/sbin/lsof -nP -iTCP -sTCP:LISTEN`; con eso `doctor` vuelve a decir PASS o FAIL en S-38).
+  `local_addrs` es de la fase 1, tarea 8. Cada una con su prueba sobre el propio proceso.
 - [ ] **Paso 4.** Commit: `feat(away): los turnos sin nadie y los despertares corren en macOS`.
 
 ---

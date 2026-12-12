@@ -160,7 +160,7 @@ pub const BWRAP_PROFILE: &str = "abi <abi/4.0>,\ninclude <tunables/global>\n\npr
 
 impl Sys {
     pub fn from_env() -> Self {
-        let user = super::services::user_name();
+        let user = clio_core::sys::user_name();
         let linux = cfg!(target_os = "linux");
         if let Some(d) = test_system() {
             return Self {

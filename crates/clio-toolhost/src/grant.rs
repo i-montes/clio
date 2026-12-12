@@ -123,30 +123,14 @@ impl Window {
     }
 }
 
-/// The time since boot, in ms: Linux counts suspend too (`CLOCK_BOOTTIME`), as macOS's
-/// `CLOCK_MONOTONIC` does.
+/// The time since boot, in ms, suspend included (`clio_core::sys::boot_clock_ms`).
 pub fn mono_ms() -> Option<i64> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let id = rustix::time::ClockId::Boottime;
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let id = rustix::time::ClockId::Monotonic;
-    let t = rustix::time::clock_gettime(id);
-    Some(t.tv_sec.checked_mul(1000)? + (t.tv_nsec / 1_000_000))
+    clio_core::sys::boot_clock_ms()
 }
 
-/// This boot's id (Linux); `None` where the system does not say.
+/// This boot's id; `None` where the system does not say (`clio_core::sys::boot_id`).
 pub fn boot_id() -> Option<String> {
-    let id = if cfg!(target_os = "linux") {
-        fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?
-    } else {
-        // No /proc on macOS: the boot's time names the boot.
-        let o = clio_core::child::command("sysctl")
-            .args(["-n", "kern.boottime"])
-            .output()
-            .ok()?;
-        String::from_utf8_lossy(&o.stdout).into_owned()
-    };
-    Some(id.trim().to_owned()).filter(|s| !s.is_empty())
+    clio_core::sys::boot_id()
 }
 
 /// May a window answer `p` by itself: only an act whose effect ends with the act (a command of

@@ -1,0 +1,87 @@
+//! macOS: no `/proc`; `ps` and `sysctl` from the system's folders.
+
+use std::net::IpAddr;
+use std::path::Path;
+
+use super::Listener;
+
+const PS: &str = "/bin/ps";
+const SYSCTL: &str = "/usr/sbin/sysctl";
+
+/// macOS's `CLOCK_MONOTONIC` counts suspend.
+pub(super) const BOOT_CLOCK: rustix::time::ClockId = rustix::time::ClockId::Monotonic;
+
+/// The output of a system program, trimmed; `None` if it failed or said nothing.
+fn said(program: &str, args: &[&str]) -> Option<String> {
+    let o = crate::child::command(program).args(args).output().ok()?;
+    let s = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+    (o.status.success() && !s.is_empty()).then_some(s)
+}
+
+// shortcut: macOS lists its users in Directory Services, not in /etc/passwd, so the name is not
+// known yet; fase 2 of the macOS plan reads it with `id -un`.
+pub(super) fn user_name(_uid: u32) -> Option<String> {
+    None
+}
+
+/// `ps` gives the command's path: its last part is the name.
+pub(super) fn process_name(pid: u32) -> Option<String> {
+    let c = said(PS, &["-o", "comm=", "-p", &pid.to_string()])?;
+    let name = c.rsplit('/').next()?;
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Its start as `ps` writes it, hashed.
+pub(super) fn process_start(pid: u32) -> Option<u64> {
+    said(PS, &["-o", "lstart=", "-p", &pid.to_string()]).map(|s| fnv(&s))
+}
+
+/// FNV-1a: a hash that stays the same across builds, for a value kept on disk.
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+pub(super) fn process_alive(pid: u32) -> bool {
+    process_start(pid).is_some()
+}
+
+/// The boot's time names the boot.
+pub(super) fn boot_id() -> Option<String> {
+    said(SYSCTL, &["-n", "kern.boottime"])
+}
+
+// shortcut: no addresses yet, so the egress proxy does not know this machine's public ones;
+// fase 2 of the macOS plan reads them with `ifconfig`.
+pub(super) fn local_addrs() -> Vec<IpAddr> {
+    Vec::new()
+}
+
+// shortcut: not known yet (`doctor` says it could not check); fase 2 of the macOS plan reads them
+// with `lsof`.
+pub(super) fn tcp_listeners(_name_prefix: &str) -> Option<Vec<Listener>> {
+    None
+}
+
+pub(super) fn session_program() -> Option<&'static Path> {
+    None
+}
+
+pub(super) fn runtime_parent() -> Option<&'static Path> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // S-82: with no /proc (macOS) `ps` tells a living process, the same each time, from a gone one.
+    #[test]
+    fn ps_tells_a_living_process_from_a_gone_one() {
+        let me = process_start(std::process::id());
+        assert!(me.is_some());
+        assert_eq!(process_start(std::process::id()), me);
+        assert_eq!(process_start(u32::MAX), None);
+    }
+}
