@@ -314,12 +314,50 @@ fn question_with(a: &mut App, answers: &[&str], quiet: bool, typed: Option<&str>
     a.prompt = Some(super::ask::Prompt::Question(q));
 }
 
+/// The conversation with the panel open and something in each of its sections.
+pub(super) fn with_panel() -> App {
+    let mut a = conversation(true);
+    a.panel = true;
+    a.chat.todo = super::todo::from_lines(
+        &[
+            "[x] read the config",
+            "[>] move the pool size",
+            "[ ] run the tests",
+        ]
+        .map(String::from),
+    );
+    a.chat.subagents.live = Some((
+        "c1".into(),
+        vec![serde_json::json!({"name": "scout", "mode": "read", "state": "running"})],
+    ));
+    a.chat.jobs = 2;
+    a.chat.meter.context = Some(clio_brain::pi::rpc::ContextUsage {
+        tokens: Some(40_000),
+        window: 400_000,
+        percent: None,
+    });
+    a.chat.approvals.kept = vec![("a1b2".into(), "it touches Clio's own setup".into())];
+    a.chat.approvals.waiting = 1;
+    a.panel_data = Some(super::panel::PanelData {
+        day_cost_micro_usd: 1_250_000,
+        day_steps: 37,
+        services: vec![("backup".into(), "14:00".into())],
+        round_next: Some("15:00".into()),
+        wakes: vec![("reunion".into(), "13:45".into(), "the build".into())],
+        away: Some(("wake w3".into(), "13:30".into())),
+        suggestions: vec![(1, "Tidy the notes".into())],
+        at_ms: 0,
+    });
+    a
+}
+
 /// Every state, by name.
 pub(super) fn states() -> Vec<(&'static str, App)> {
     let mut out = vec![
         ("empty draft, on this server", pi(true)),
         ("empty draft, in a copy", pi(false)),
         ("conversation", conversation(true)),
+        ("chat with the panel open", with_panel()),
     ];
     let mut a = conversation(true);
     a.chat.start_turn(188_000);

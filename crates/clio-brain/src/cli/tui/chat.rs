@@ -1677,6 +1677,14 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
     if rest.width < 16 {
         return;
     }
+    // The panel: beside the chat when wide; narrow, in the conversation's place (below). With
+    // the drawer open it waits. The wheel keeps `chat_area`, panel included.
+    let panel_open = app.panel && app.screen == Screen::Chat;
+    let (rest, panel) = super::panel::split(rest, panel_open);
+    if panel.width > 0 {
+        super::panel::draw(f, panel, app);
+    }
+    let panel_here = panel_open && panel.width == 0;
     // The whole width left, with one column of margin on each side.
     let cw = rest.width - 2;
     let col = Rect::new(rest.x + 1, rest.y, cw, rest.height);
@@ -1696,7 +1704,12 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
     let [conv, dbg, todo, status, input, foot] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(dbg_h),
-        Constraint::Length(super::todo::height(&c.todo)),
+        // The open panel shows the checklist: not twice.
+        Constraint::Length(if panel_open {
+            0
+        } else {
+            super::todo::height(&c.todo)
+        }),
         Constraint::Length(1),
         Constraint::Length(u16::try_from(shown).unwrap_or(1) + 2),
         Constraint::Length(1),
@@ -1734,7 +1747,9 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
     let h = usize::from(conv.height);
     let (shown_rows, start, max) = conversation(app, t, w, tail, h);
     c.scroll_max.set(max);
-    if c.is_draft() && c.items.is_empty() {
+    if panel_here {
+        super::panel::draw(f, conv, app);
+    } else if c.is_draft() && c.items.is_empty() {
         let lines = welcome(app);
         let y = conv.y + conv.height.saturating_sub(3) / 2;
         f.render_widget(

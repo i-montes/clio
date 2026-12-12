@@ -1027,7 +1027,7 @@ pub fn wake_gate(
 }
 
 /// `YYYY-MM-DD HH:MM` of `ms` in a local time `offset_s` seconds from UTC.
-fn stamp(ms: i64, offset_s: i32) -> String {
+pub(crate) fn stamp(ms: i64, offset_s: i32) -> String {
     let t = ms.div_euclid(1000) + i64::from(offset_s);
     let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
     // Civil date of a day count (Hinnant's algorithm).
