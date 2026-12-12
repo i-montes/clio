@@ -120,11 +120,13 @@ fn with_store<T>(
     Ok(out)
 }
 
-/// The store; none yet is an empty one. One that is there but cannot be read is an error: written
+/// The store; none yet, or an empty file, is an empty one. One that is there but cannot be read is an error: written
 /// over, the hidden titles and the numbers given would be lost.
 fn load(file: &Path) -> Result<Store, String> {
     match fs::read_to_string(file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
+        // Nothing written is nothing kept (the file made by hand, or cut empty): an empty store.
+        Ok(t) if t.trim().is_empty() => Ok(Store::default()),
         r => r
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())

@@ -451,7 +451,17 @@ impl Run<'_> {
                     self.changes.push(line.into());
                 }
                 connectors_free(&self.dirs).map_err(Fail::Other)?;
-                Ok(self.doctor())
+                let out = self.doctor();
+                // Nothing is noted while it cannot be read (a generated phrase not yet seen
+                // would be lost): the person is told once, here.
+                if questions::answers_unreadable(&self.dirs) {
+                    let line = self.t(M::NoteAnswersUnreadable);
+                    return Ok(match out {
+                        Out::Warn(n) => Out::Warn(format!("{line}; {n}")),
+                        _ => Out::Warn(line),
+                    });
+                }
+                Ok(out)
             }
             Step::StopVault => {
                 // Without a runtime folder no vault of this home can be running.

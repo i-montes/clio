@@ -540,3 +540,18 @@ fn a_broken_file_is_never_written_over() {
     assert_eq!(std::fs::read_to_string(e.file()).unwrap(), "{ not json");
     assert!(e.open().is_empty());
 }
+
+// S-85: an empty file (nothing written yet, or a crash that left none) is an empty store, not a
+// broken one: the first suggestion is kept, and the file is a store afterwards.
+#[test]
+fn an_empty_file_is_an_empty_store() {
+    for body in ["", "  \n\t\n"] {
+        let e = env();
+        std::fs::create_dir_all(e.data()).unwrap();
+        std::fs::write(e.file(), body).unwrap();
+        assert!(suggest::open(&e.file(), NOW).is_empty());
+        let r = suggest_it(&chat(&e), "Tidy", "why", "Do it.");
+        assert!(r.ok, "{}", r.content);
+        assert_eq!(e.open().len(), 1);
+    }
+}

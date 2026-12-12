@@ -1856,6 +1856,8 @@ description: "The first conversation with a new person: who they are, connecting
             "every 2 hours, on your round, you read their connected mail and calendar",
             "`round.connectors false` turns the reading off",
             "(/bypass, /wakes, clio away off)",
+            "If a save waits for their yes, say so.",
+            "go on after a restart, which needs bypass and the judge on",
         ] {
             assert!(flat.contains(said), "{said}");
         }

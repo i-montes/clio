@@ -22,15 +22,16 @@ answers, and a step whose tool you do not have.
 4. **Three suggestions.** With suggest, leave three things you could do for them now, each one small
    and concrete. Tell them /start 1 puts one in their message line.
 5. **What to watch.** Propose two or three things for your round to watch (a sender, a kind of
-   deadline, a folder). Save each one they accept in «vigilancia», one per entry.
+   deadline, a folder). Save each one they accept in «vigilancia», one per entry. If a save waits
+   for their yes, say so.
 6. **The calendar.** Ask once, with mcp_manage allow, to create events (create_event of
    `google-calendar`) without asking each time. Say that moving, cancelling or answering an event,
    and anything with guests, always asks.
 7. **How you work.** Four lines: what you do by yourself (read, prepare, set your own wakes, go on
-   after a restart); what always waits for them (sending, sharing, inviting, deleting, spending,
-   and what you were not sure of); that bypass lets you finish work without stopping at each step,
-   and that they will be offered it at the end; where the controls are (/bypass, /wakes, clio away
-   off). Then one line: every 2 hours, on your round, you read their connected mail and calendar
+   after a restart, which needs bypass and the judge on); what always waits for them (sending,
+   sharing, inviting, deleting, spending, and what you were not sure of); that bypass lets you
+   finish work without stopping at each step, and that they will be offered it at the end; where
+   the controls are (/bypass, /wakes, clio away off). Then one line: every 2 hours, on your round, you read their connected mail and calendar
    to tell them what needs them; the round never sends; with bypass on, its news comes into the
    conversation; `round.connectors false` turns the reading off.
 8. **The vault.** Only if your context says its passphrase was generated: tell them once to run

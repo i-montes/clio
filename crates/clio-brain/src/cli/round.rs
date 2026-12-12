@@ -498,7 +498,7 @@ pub fn news_for_model(lines: &[String]) -> String {
 }
 
 /// What a person's chat tells once after the update that made the round read the connected apps.
-pub const TOLD_LINE: &str = "Clio now reads what your connected apps show, such as mail and calendar, on her round, to tell you what needs you. Her round only reads: it never sends, writes or deletes. What sends in your name always waits for your yes. round.connectors false turns it off.";
+pub const TOLD_LINE: &str = "Clio now reads what your connected apps show, such as mail and calendar, on her round, to tell you what needs you. Her round only reads: it never sends, writes or deletes. Sending mail or messages, sharing and inviting from your Google accounts always waits for your yes. round.connectors false turns it off.";
 /// In `<data>/round/`: the update that made the round read the connected apps ran; says `free` when
 /// it found a catalog server to read (`setup::steps::connectors_free`).
 pub const MIGRATED: &str = "connectors-read";

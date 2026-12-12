@@ -689,9 +689,10 @@ fn the_connectors_line_is_told_once_and_only_while_it_is_true() {
         "{TOLD_LINE}"
     );
     // True of the round, and of Clio under bypass: drafts and labels may be written, never sent.
+    // Only Google's catalog servers have that rule, so the line names them, not "what sends".
     assert!(
         TOLD_LINE.contains(
-            "Her round only reads: it never sends, writes or deletes. What sends in your name always waits for your yes."
+            "Her round only reads: it never sends, writes or deletes. Sending mail or messages, sharing and inviting from your Google accounts always waits for your yes."
         ),
         "{TOLD_LINE}"
     );

@@ -1892,6 +1892,27 @@ fn an_answers_file_it_cannot_read_is_not_replaced() {
     assert_eq!(questions::load(&d)["first_day"].answer, "done");
 }
 
+#[test]
+fn setup_says_so_when_its_answers_cannot_be_read() {
+    let (t, d) = caps_setup("{}");
+    let file = d.data.join("answers.json");
+    let row = |t: &tempfile::TempDir| {
+        let mut ui = FakeUi::default();
+        run_on(t.path(), fake_sys(&t.path().join("sys")), &mut ui).all(&[Step::Doctor]);
+        ui.rows[&0].clone()
+    };
+    write(&file, b"{not json");
+    match row(&t) {
+        St::Warn(n) => assert!(n.contains("answers.json cannot be read"), "{n}"),
+        other => panic!("{other:?}"),
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert!(
+        !matches!(row(&t), St::Warn(_)),
+        "a missing file is no warning"
+    );
+}
+
 // ---- the vault that opens by itself ------------------------------------------------------------
 
 /// A `systemd-creds` that "seals" by keeping its input as it is, for this thread's tests; its

@@ -173,6 +173,7 @@ table! {
     NoteMcpLibsFailed: "Playwright queda fuera: no se pudieron instalar las bibliotecas de Chromium (clio mcp add playwright después)", "Playwright is left out: Chromium's libraries could not be installed (clio mcp add playwright later)";
     NoteNoSudoLibs: "no tienes sudo: faltan las bibliotecas de Chromium (Playwright)", "no sudo: Chromium's libraries (Playwright) are missing";
     NoteDoctorIssues: "hay avisos: ejecuta «clio doctor»", "there are warnings: run `clio doctor`";
+    NoteAnswersUnreadable: "answers.json no se puede leer, así que no se guardan las respuestas del instalador: arréglalo o restáuralo", "answers.json cannot be read, so setup's answers are not kept: fix or restore it";
 
     FailNet: "No se pudo descargar {}.", "Could not download {}.";
     FixNet: "Revisa la conexión y ejecuta «clio setup» otra vez.", "Check the connection and run `clio setup` again.";
