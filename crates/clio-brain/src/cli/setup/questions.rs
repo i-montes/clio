@@ -154,7 +154,8 @@ pub fn first_day_pending(dirs: &Dirs) -> bool {
 /// Most openings a pending first day is presented at (S-72): past them it is over, with no offer.
 pub const FIRST_DAY_OPENS: u32 = 5;
 
-/// answers.json's note that the first day's offer was shown (`yes`), or will not come (`skipped`).
+/// answers.json's note that the first day's offer was shown (`yes`), or will not come (`skipped`,
+/// or `already-on`: bypass was on when the first day ended).
 pub const BYPASS_OFFERED: &str = "bypass.offered";
 
 /// An opening about to present the pending first day: counted, and whether it may. Past

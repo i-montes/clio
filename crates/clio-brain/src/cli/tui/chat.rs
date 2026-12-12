@@ -236,8 +236,6 @@ pub struct Chat {
     pub suggestion: Option<u32>,
     /// The first day may end in this chat: each turn's end asks for the bypass offer (S-72).
     pub first_day: bool,
-    /// The first day's box is queued, not yet on screen (`Cmd::BypassOffered` once it is).
-    pub offer_queued: bool,
 }
 
 impl Default for Chat {
@@ -304,7 +302,6 @@ impl Chat {
             wakes: super::onward::Wakes::default(),
             suggestion: None,
             first_day: false,
-            offer_queued: false,
         }
     }
 

@@ -347,9 +347,10 @@ pub fn offer_shown(dirs: &Dirs) {
 
 /// At the end of a turn of the person's chat (S-72): once the first day is over (`over`: the
 /// memory holds its last entry, asked only while it is pending), it is noted done, and the
-/// `/bypass on` box itself is given, once. A box `bypass_ask` refuses (the judge off, a late flag,
-/// bypass on already) is not noted as offered: a later turn tries again. The box only asks: the
-/// person's yes in it is what turns bypass on.
+/// `/bypass on` box itself is given, once. Bypass on already is noted (`already-on`): nothing is
+/// ever offered. A conversation with marks, and a box `bypass_ask` refuses (the judge off, a late
+/// flag), is not noted as offered: a later turn tries again. The box only asks: the person's yes
+/// in it is what turns bypass on.
 pub fn bypass_offer(
     dirs: &Dirs,
     over: impl FnOnce() -> bool,
@@ -365,6 +366,13 @@ pub fn bypass_offer(
         Some("pending") if over() => note(dirs, vec![("first_day", Record::new("done"))]),
         Some("done") => {}
         _ => return None,
+    }
+    if bypass_now(dirs).is_some() {
+        note(dirs, vec![(OFFERED, Record::new("already-on"))]);
+        return None;
+    }
+    if marks.suspect || marks.silent {
+        return None;
     }
     // Noted made only once it is on screen (`offer_shown`): one never shown comes again.
     bypass_ask(dirs, marks, marks_line).ok()

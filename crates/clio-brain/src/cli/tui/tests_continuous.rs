@@ -49,7 +49,11 @@ pub(super) fn opened(id: &str, history: Vec<Value>) -> Box<ChatInfo> {
 
 /// Opens the drawer's second row (`/s/2_b.jsonl`): the command, and the chat waiting for it.
 fn open_second() -> (App, u64) {
-    let mut a = pi(true);
+    open_second_from(pi(true))
+}
+
+/// `open_second` from `a`.
+fn open_second_from(mut a: App) -> (App, u64) {
     a.screen = Screen::Sessions;
     a.sessions.sel = 2;
     let (a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
@@ -1226,13 +1230,9 @@ fn bypass_is_offered_once_at_the_end_of_the_first_day() {
 fn the_offer_is_the_bypass_box_itself() {
     let t = tempfile::tempdir().unwrap();
     let d = first_day_dirs(t.path(), true, Some("pending"));
-    let m = Marks {
-        unjudged: 1,
-        ..Marks::default()
-    };
-    let line = Some("the judge has not answered yet for 1 text(s)".to_owned());
-    let asked = pending::bypass_ask(&d, &m, line.clone()).unwrap();
-    let offered = pending::bypass_offer(&d, || true, &m, line).unwrap();
+    let m = Marks::default();
+    let asked = pending::bypass_ask(&d, &m, None).unwrap();
+    let offered = pending::bypass_offer(&d, || true, &m, None).unwrap();
     assert_eq!(offered, asked);
     let (by_command, _) = feed(
         first_day_turn(),
@@ -1246,10 +1246,10 @@ fn the_offer_is_the_bypass_box_itself() {
     assert!(by_offer.confirm.is_some());
 }
 
-// S-72: a copy (the jail) is never offered bypass, nor an install that had no first day; with
-// bypass on already there is no box and nothing is noted.
+// S-72: a copy (the jail) is never offered bypass, nor an install that had no first day (bypass
+// on already: `bypass_already_on_at_the_first_days_end_is_never_offered`).
 #[test]
-fn bypass_is_not_offered_in_the_jail_or_when_it_is_already_on() {
+fn bypass_is_not_offered_in_the_jail_or_without_a_first_day() {
     let t = tempfile::tempdir().unwrap();
     let d = first_day_dirs(t.path(), true, Some("pending"));
     assert!(pending::offer_due(&d, true));
@@ -1259,11 +1259,7 @@ fn bypass_is_not_offered_in_the_jail_or_when_it_is_already_on() {
         &first_day_dirs(old.path(), true, None),
         true
     ));
-    pending::bypass_on(&d, &Marks::default()).unwrap();
-    assert!(offer(&d, true).is_none());
-    assert_eq!(said(&d, "bypass.offered"), None);
     // Once offered, a new chat does not ask either.
-    pending::bypass_off(&d).unwrap();
     assert!(offer(&d, true).is_some());
     pending::offer_shown(&d);
     assert!(!pending::offer_due(&d, true));
@@ -1377,6 +1373,51 @@ fn a_chat_closed_mid_first_day_resumes_and_gets_the_offer_at_the_end() {
     assert!(!questions::first_day_pending(&d));
 }
 
+// S-72: a conversation with marks is not offered bypass: nothing is noted, and a later turn (one
+// without marks) offers it.
+#[test]
+fn a_conversation_with_marks_is_not_offered_bypass() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    for m in [
+        Marks {
+            silent: true,
+            unjudged: 1,
+            ..Marks::default()
+        },
+        Marks {
+            suspect: true,
+            withheld: 1,
+            ..Marks::default()
+        },
+    ] {
+        let line = Some("the judge has not answered yet for 1 text(s)".to_owned());
+        assert!(
+            pending::bypass_offer(&d, || true, &m, line).is_none(),
+            "{m:?}"
+        );
+        assert_eq!(said(&d, "first_day").as_deref(), Some("done"));
+        assert_eq!(said(&d, "bypass.offered"), None);
+    }
+    assert!(pending::offer_due(&d, true));
+    assert!(offer(&d, true).is_some());
+}
+
+// S-72: bypass already on when the first day ends: there is nothing to offer, and it is noted so
+// (`already-on`) that the box never comes later, after the person turned bypass off.
+#[test]
+fn bypass_already_on_at_the_first_days_end_is_never_offered() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, Some("pending"));
+    pending::bypass_on(&d, &Marks::default()).unwrap();
+    assert!(offer(&d, true).is_none());
+    assert_eq!(said(&d, "first_day").as_deref(), Some("done"));
+    assert_eq!(said(&d, "bypass.offered").as_deref(), Some("already-on"));
+    assert!(!pending::offer_due(&d, true));
+    pending::bypass_off(&d).unwrap();
+    assert!(offer(&d, true).is_none());
+}
+
 // S-72: a box `bypass_ask` refuses (the judge off, a flag found late) is not noted as offered:
 // the first day is done, and a later turn offers it.
 #[test]
@@ -1404,8 +1445,8 @@ fn shown(cmds: &[Cmd]) -> usize {
 }
 
 // S-72: the offer is noted made when its box comes on screen, not when it is queued: behind
-// another box it waits, and one the person never saw (another chat opened, Clio closed) is
-// offered again at a later turn.
+// another box it waits, and one the person never saw (Clio closed) is offered again at a later
+// turn. The box is the person's in any chat: one shown after a switch counts.
 #[test]
 fn the_offer_is_noted_when_its_box_is_shown() {
     let t = tempfile::tempdir().unwrap();
@@ -1433,9 +1474,29 @@ fn the_offer_is_noted_when_its_box_is_shown() {
     assert_eq!(shown(&cmds), 1, "{cmds:?}");
     let (_, cmds) = feed(a, vec![Input::Tick(9_000), ch('n')]);
     assert_eq!(shown(&cmds), 0, "once");
-    // Never shown (another chat opened): nothing noted there either, not even by a `/bypass on`
-    // box of the person's own, and the next chat's turn offers it again.
-    let (b, seq) = open_second();
+    // Queued behind another box, then another chat opened: the box that comes on screen there
+    // is noted as the offer.
+    let mut a = first_day_turn();
+    a.chat.running = false;
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::Confirm(Ok(Box::new(Confirm::new(
+            Action::Undo,
+            "u1".into(),
+            1,
+            "/w".into(),
+        )))))],
+    );
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::BypassOffer(Some(Box::new(c.clone()))))],
+    );
+    assert_eq!(shown(&cmds), 0, "behind another box");
+    // The other box goes (answered elsewhere), and the person opens another chat before the offer
+    // came on screen.
+    let mut a = a;
+    a.confirm = None;
+    let (b, seq) = open_second_from(a);
     let (b, _) = feed(
         b,
         vec![Input::Bg(Bg::ChatOpened {
@@ -1445,10 +1506,7 @@ fn the_offer_is_noted_when_its_box_is_shown() {
     );
     let (b, cmds) = feed(b, vec![Input::Bg(Bg::Confirm(Ok(Box::new(c))))]);
     assert_eq!(b.confirm.as_ref().unwrap().action, Action::Bypass);
-    assert_eq!(shown(&cmds), 0);
-    assert_eq!(said(&d, "bypass.offered"), None);
-    assert!(pending::offer_due(&d, true));
-    assert!(offer(&d, true).is_some());
+    assert_eq!(shown(&cmds), 1, "{cmds:?}");
 }
 
 // S-72: the first day is presented again at most `FIRST_DAY_OPENS` openings; then it is over with

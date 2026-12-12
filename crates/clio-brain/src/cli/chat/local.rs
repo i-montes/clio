@@ -3105,11 +3105,6 @@ fn hold_yielding(
     }
 }
 
-/// What a person's chat finds when it opens conversation `run_dir`, as notes and whether to go on
-/// with a turn a restart cut: what away stopped for them (`yielded`), a turn that was cut (S-55:
-/// only a restart's, only when the runtime lets it, `go_on`; a closed window or a mark already
-/// left only says so, and what away stopped is the person's to go on from), then away's notices and, once, that she goes on working with nobody there.
-/// A mark said here is cleared; one resumed is overwritten by the turn's own.
 /// Whether this opening presents (S-72), given `presenting` (`PrePrompt::presenting`): never over
 /// a cut turn that goes on now (`resume`: the next opening presents), and a pending first day only
 /// while `count` (`questions::first_day_open`) allows it.
@@ -3117,6 +3112,12 @@ fn presents(presenting: bool, resume: bool, first_day: bool, count: impl FnOnce(
     presenting && !resume && (!first_day || count())
 }
 
+/// What a person's chat finds when it opens conversation `run_dir`, as notes and whether to go on
+/// with a turn a restart cut: what away stopped for them (`yielded`), a turn that was cut (S-55:
+/// only a restart's, only when the runtime lets it, `go_on`; a closed window or a mark already
+/// left only says so, and what away stopped is the person's to go on from), then away's notices
+/// and, once, that she goes on working with nobody there. A mark said here is cleared; one
+/// resumed is overwritten by the turn's own.
 fn on_open(
     d: &Dirs,
     run_dir: &Path,

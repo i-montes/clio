@@ -262,7 +262,10 @@ impl Recall for MemoryRecall {
     /// Whoever wrote it: an early one only brings the person's `/bypass on` box early. The whole
     /// entry, whatever its case and the punctuation or spaces around it.
     fn first_day_over(&self) -> Option<bool> {
-        let bare = |t: &str| t.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        let bare = |t: &str| {
+            t.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        };
         let done = bare(clio_brain::pi::preprompt::FIRST_DAY_DONE);
         self.with_link(|link| {
             let rows = link.block_rows("preferencias").ok()?;

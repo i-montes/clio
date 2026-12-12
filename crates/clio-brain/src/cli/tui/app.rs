@@ -685,6 +685,9 @@ pub struct App {
     pub modal: Option<Modal>,
     /// Host mode: the questions waiting behind the one on screen.
     pub asks: std::collections::VecDeque<Confirm>,
+    /// The first day's box is queued, not yet on screen (`Cmd::BypassOffered` once a `/bypass on`
+    /// box is, in any chat: the box is the person's).
+    pub offer_queued: bool,
     /// What Clio asks the person (`ask.rs`): never at the same time as an approval; each waits
     /// for the other to close.
     pub prompt: Option<super::ask::Prompt>,
@@ -734,6 +737,7 @@ impl App {
             confirm: None,
             modal: None,
             asks: std::collections::VecDeque::new(),
+            offer_queued: false,
             prompt: None,
             prompts: std::collections::VecDeque::new(),
             answering: 0,
@@ -977,13 +981,13 @@ pub fn update(mut app: App, input: Input) -> (App, Vec<Cmd>) {
         super::approvals::release_box(&mut app);
         cmds.extend(super::approvals::check(&mut app));
         // The first day's box is on screen: only now is the offer made (S-72).
-        if app.chat.offer_queued
+        if app.offer_queued
             && app
                 .confirm
                 .as_ref()
                 .is_some_and(|c| c.action == Action::Bypass)
         {
-            app.chat.offer_queued = false;
+            app.offer_queued = false;
             cmds.push(Cmd::BypassOffered);
         }
     }
@@ -1938,7 +1942,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         // The first day ended: its line, then the `/bypass on` box itself, as `/bypass on` gives.
         Bg::BypassOffer(Some(c)) => {
             app.chat.first_day = false;
-            app.chat.offer_queued = true;
+            app.offer_queued = true;
             app.chat.items.push(super::chat::Item::Note(
                 crate::cli::pending::BYPASS_OFFER.into(),
             ));

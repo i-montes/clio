@@ -535,7 +535,7 @@ The first time you talk to Clio and her memory does not know who you are, your f
 
 You can stop at any step: if you do not want to go on she saves that, and the same entry, and does not insist. If you close the chat first, Clio presents again the next time it opens (the memory already holds what you answered, so those steps are skipped), at most five openings; after that the first conversation is over and nothing is offered, and `/bypass on` stays yours. A turn a restart cut is resumed first, and the first conversation goes on at the opening after it. Without memory (`jev.memory` off) there is no first conversation.
 
-**The offer of bypass.** On a new install, when the entry `First day: done.` is saved and the turn ends, the chat puts the same box as `/bypass on` on screen, once, after one line that says so (the judge has to be on; never in the jail). Only your yes in it turns bypass on, under the same approval timing; a no leaves it off and is not asked again. An existing installation is never offered it. What bypass means is in "Host mode" below.
+**The offer of bypass.** On a new install, when the entry `First day: done.` is saved and the turn ends, the chat puts the same box as `/bypass on` on screen, once, after one line that says so (the judge has to be on; never in the jail, nor in a conversation with marks, where a later turn offers it; not at all if bypass is on already). Only your yes in it turns bypass on, under the same approval timing; a no leaves it off and is not asked again. An existing installation is never offered it. What bypass means is in "Host mode" below.
 
 ## A job from start to end (copy mode)
 
