@@ -424,9 +424,31 @@ fn alive(c: &Claimant) -> bool {
     (c.boot.is_none() || c.boot == crate::grant::boot_id()) && pid_start(c.pid) == Some(c.pid_start)
 }
 
-/// The start time of `pid` (field 22 of its stat, read after the last `)`).
-fn pid_start(pid: u32) -> Option<u64> {
-    start_of(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+/// The start time of `pid`: on Linux field 22 of its stat, read after the last `)`; with no
+/// /proc (macOS) its start as `ps` writes it, hashed. `None`: no such process.
+pub fn pid_start(pid: u32) -> Option<u64> {
+    if cfg!(target_os = "linux") {
+        return start_of(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?);
+    }
+    ps_start(pid)
+}
+
+/// The start of `pid` as `ps` writes it (macOS has no /proc), hashed.
+fn ps_start(pid: u32) -> Option<u64> {
+    let o = clio_core::child::command("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&o.stdout);
+    let s = s.trim();
+    (o.status.success() && !s.is_empty()).then(|| fnv(s))
+}
+
+/// FNV-1a: a hash that stays the same across builds, for a value kept on disk.
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 fn start_of(stat: &str) -> Option<u64> {
@@ -884,6 +906,15 @@ mod tests {
         release(&root, "w1");
         assert!(!claim(&root, "w1"));
         assert!(due(&root, NOW + 10 * H).is_empty());
+    }
+
+    // S-82: with no /proc (macOS) `ps` tells a living process, the same each time, from a gone one.
+    #[test]
+    fn ps_tells_a_living_process_from_a_gone_one() {
+        let me = ps_start(std::process::id());
+        assert!(me.is_some());
+        assert_eq!(ps_start(std::process::id()), me);
+        assert_eq!(ps_start(u32::MAX), None);
     }
 
     // S-82

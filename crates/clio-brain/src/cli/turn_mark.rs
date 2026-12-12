@@ -52,19 +52,9 @@ pub enum Cut {
     Left,
 }
 
-/// The start time of `pid` (field 22 of its stat), read after the last `)`: the name before it
-/// may hold spaces and parentheses.
+/// The start time of `pid` (`wakes::pid_start`: /proc on Linux, `ps` on macOS).
 pub fn pid_start(pid: u32) -> Option<u64> {
-    start_of(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
-}
-
-fn start_of(stat: &str) -> Option<u64> {
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()
+    clio_toolhost::wakes::pid_start(pid)
 }
 
 /// Writes the mark of a turn that begins now. A turn of the person's is a new start; Clio's own
@@ -211,12 +201,14 @@ mod tests {
         assert_eq!(cut(&left), Cut::Left);
     }
 
+    // The parsing of /proc/<pid>/stat is tested where it lives
+    // (`wakes::tests::the_start_time_is_read_after_the_names_last_paren`).
     #[test]
-    fn pid_start_survives_a_name_with_spaces_and_parens() {
-        // The shape of /proc/<pid>/stat: field 22 is the 20th after the name's last ')'.
-        let rest = "S 1 1 1 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 777 1 2";
-        assert_eq!(start_of(&format!("42 (a b) c) {rest}")), Some(777));
-        assert_eq!(start_of("garbage"), None);
+    fn pid_start_knows_this_process_and_not_a_gone_one() {
+        let me = pid_start(std::process::id());
+        assert!(me.is_some());
+        assert_eq!(pid_start(std::process::id()), me, "the same each time");
+        assert_eq!(pid_start(u32::MAX), None);
     }
 
     #[test]

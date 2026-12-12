@@ -136,7 +136,16 @@ pub fn mono_ms() -> Option<i64> {
 
 /// This boot's id (Linux); `None` where the system does not say.
 pub fn boot_id() -> Option<String> {
-    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let id = if cfg!(target_os = "linux") {
+        fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?
+    } else {
+        // No /proc on macOS: the boot's time names the boot.
+        let o = clio_core::child::command("sysctl")
+            .args(["-n", "kern.boottime"])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
     Some(id.trim().to_owned()).filter(|s| !s.is_empty())
 }
 

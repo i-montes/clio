@@ -162,11 +162,12 @@ fn own_turn(h: &ToolHost, on: bool, chain: Option<u8>) {
 
 /// Local time `n` days from now, as `at` writes it.
 fn days_ahead(n: u8) -> String {
-    let o = clio_core::child::command("/bin/date")
-        .args(["-d", &format!("+{n} days"), "+%Y-%m-%dT%H:%M"])
-        .output()
-        .unwrap();
-    String::from_utf8(o.stdout).unwrap().trim().to_owned()
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    // `pending::local` runs GNU `date` (Linux) and BSD's (macOS) alike.
+    clio_toolhost::pending::local(now + i64::from(n) * 86_400_000, "%Y-%m-%dT%H:%M").unwrap()
 }
 
 fn stored(e: &Env) -> Vec<wakes::Wake> {
