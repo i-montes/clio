@@ -14,6 +14,7 @@ check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     scripts/rule-coverage.sh
+    scripts/platform-seams.sh
     python3 scripts/check-mcp-list.py --self-test
 
 # By hand, before a release (never in CI): it reaches the vendors of the catalog's remote entries,
