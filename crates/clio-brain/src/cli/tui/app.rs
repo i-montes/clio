@@ -118,6 +118,8 @@ pub enum Cmd {
         useful: bool,
     },
     LoadSessions,
+    /// Reads what the panel shows (`panel::load`), off the screen.
+    LoadPanel,
     /// Open a Pi session; `seq` says which request the answer belongs to.
     ChatOpen {
         seq: u64,
@@ -367,6 +369,8 @@ pub enum Bg {
     Memory(Result<Box<MemoryData>, String>),
     Done(Result<String, String>),
     Sessions(Vec<Row>),
+    /// What the panel shows, read by `Cmd::LoadPanel`.
+    Panel(super::panel::PanelData),
     /// What deleting a session removes: its file, its title, one line on what goes.
     SessionPlan(Result<(String, String, String), String>),
     /// A session deleted (or why not), and the list as it is now.
@@ -632,6 +636,9 @@ pub struct Confirm {
 /// what the person was typing when it opened never answers it.
 pub const QUIET_MS: u64 = 1000;
 
+/// How often the open panel reads its data again.
+const PANEL_REFRESH_MS: u64 = 5000;
+
 impl Action {
     /// Under the approval timing rule: a quiet second, `y` arms it (only once a long box's end was
     /// shown), Enter runs it.
@@ -712,6 +719,14 @@ pub struct App {
     /// An error or a longer message in a box, closed by any key.
     pub notice: Option<String>,
     pub check_seq: u64,
+    /// The panel is open (Ctrl-T). Not remembered between runs.
+    pub panel: bool,
+    /// The last read of the panel's data; none until the first one comes.
+    pub panel_data: Option<super::panel::PanelData>,
+    /// When the last `Cmd::LoadPanel` was sent (the chat's own clock).
+    pub panel_at: u64,
+    /// A `Cmd::LoadPanel` is out and its `Bg::Panel` has not come: no second one goes.
+    pub panel_busy: bool,
     /// Scroll of the context, usage and help views, and how far the last draw let it go.
     pub view_scroll: usize,
     pub view_max: std::cell::Cell<usize>,
@@ -754,6 +769,10 @@ impl App {
             flash: None,
             notice: None,
             check_seq: 0,
+            panel: false,
+            panel_data: None,
+            panel_at: 0,
+            panel_busy: false,
             view_scroll: 0,
             view_max: std::cell::Cell::new(0),
         }
@@ -774,6 +793,16 @@ impl App {
         self.screen = Screen::Chat;
         self.chat = Chat::draft(self.now_ms);
         self.sessions.loading = true;
+    }
+
+    /// A read of the panel's data, unless one is still out.
+    pub fn load_panel(&mut self) -> Option<Cmd> {
+        if self.panel_busy {
+            return None;
+        }
+        self.panel_busy = true;
+        self.panel_at = self.now_ms;
+        Some(Cmd::LoadPanel)
     }
 
     pub fn go_home(&mut self) -> Vec<Cmd> {
@@ -1011,7 +1040,11 @@ fn step(app: &mut App, input: Input) -> Vec<Cmd> {
                 app.flash = Some("no answer in time: Clio goes on with her best judgment".into());
                 next_ask(app);
             }
-            super::onward::check_wakes(app).into_iter().collect()
+            let mut cmds: Vec<Cmd> = super::onward::check_wakes(app).into_iter().collect();
+            if app.panel && app.screen == Screen::Chat && ms >= app.panel_at + PANEL_REFRESH_MS {
+                cmds.extend(app.load_panel());
+            }
+            cmds
         }
         Input::Resize => vec![],
         Input::Paste(text) => {
@@ -1483,6 +1516,11 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         }
         Bg::Sessions(rows) => {
             app.sessions.set(rows);
+            vec![]
+        }
+        Bg::Panel(d) => {
+            app.panel_data = Some(d);
+            app.panel_busy = false;
             vec![]
         }
         Bg::SessionPlan(r) => {

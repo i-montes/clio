@@ -14,7 +14,6 @@ use super::super::{away, pi, round, services, suggestions};
 
 /// The panel's data at `at_ms`. Times are local `HH:MM`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // its reader is Task 3's drawing
 pub struct PanelData {
     pub day_cost_micro_usd: u64,
     pub day_steps: u64,
@@ -30,7 +29,6 @@ pub struct PanelData {
     pub at_ms: i64,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // its caller is Task 2's worker
 pub fn load(d: &Dirs, now_ms: i64) -> PanelData {
     let (day_cost_micro_usd, day_steps) = clio_brain::control::today(&d.day_file(), now_ms);
     let mut waiting: Vec<_> = wakes::list(&away::wakes_dir(d))

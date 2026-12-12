@@ -1763,6 +1763,13 @@ impl Ctx {
                     },
                 );
             }
+            Cmd::LoadPanel => {
+                // A worker that panicked leaves an empty panel, not a stuck one.
+                self.spawn(
+                    move |d, _| panel::load(d, super::now_ms()),
+                    |r| Bg::Panel(r.unwrap_or_default()),
+                );
+            }
             Cmd::ChatOpen { seq, target } => {
                 self.stop_chat_later(seq);
                 let (sources, slot) = (self.sources.clone(), self.chat.clone());

@@ -106,6 +106,8 @@ pub enum Act {
     Wrong,
     /// Opens or closes the drawer of sessions.
     Sessions,
+    /// Opens or closes the panel.
+    Panel,
     // Editing the chat's message.
     Left,
     Right,
@@ -906,6 +908,7 @@ const CHAT: &[Bind] = &{
     [
         b(&[ENTER], Act::Open, "Enter", "send", true),
         b(&[CTRL_S, F2], Act::Sessions, "Ctrl-S", "sessions", true),
+        b(&[Ctrl('t')], Act::Panel, "Ctrl-T", "panel", false),
         nl,
         l,
         r,
@@ -959,6 +962,7 @@ const CHAT_RUN: &[Bind] = &{
         b(&[ESC, Ctrl('c')], Act::Cancel, "Esc", "stops", true),
         b(&[ENTER], Act::Open, "Enter", "steers the agent", true),
         b(&[CTRL_S, F2], Act::Sessions, "Ctrl-S", "sessions", true),
+        b(&[Ctrl('t')], Act::Panel, "Ctrl-T", "panel", false),
         nl,
         l,
         r,
@@ -1225,5 +1229,67 @@ mod tests {
                 .last()
                 .is_some_and(|h| h.act == Act::Quit || h.act == Act::Help)
         );
+    }
+
+    // The panel (Ctrl-T): in the chat, idle or mid-turn; opening reads its data at once.
+    #[test]
+    fn ctrl_t_opens_and_closes_the_panel_idle_and_mid_turn() {
+        use super::super::app::Cmd;
+        use super::super::tests::{ctrl, feed};
+        use super::super::tests_gallery::conversation;
+        for (running, ctx) in [(false, Ctx::Chat), (true, Ctx::ChatRun)] {
+            let mut a = conversation(true);
+            a.chat.running = running;
+            assert_eq!(a.ctx(), ctx);
+            let (a, cmds) = feed(a, vec![ctrl('t')]);
+            assert!(a.panel, "{ctx:?}");
+            assert_eq!(cmds, vec![Cmd::LoadPanel], "{ctx:?}");
+            let (a, cmds) = feed(a, vec![ctrl('t')]);
+            assert!(!a.panel && cmds.is_empty(), "{ctx:?}: {cmds:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_t_is_free_everywhere_else() {
+        let ev = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
+        for ctx in ALL {
+            let want = matches!(ctx, Ctx::Chat | Ctx::ChatRun).then_some(Act::Panel);
+            assert_eq!(lookup(ctx, &ev), want, "{ctx:?}");
+        }
+        // Not in a hint line (the footer is full): the help lists it from the table.
+        for ctx in [Ctx::Chat, Ctx::ChatRun] {
+            let bind = table(ctx).iter().find(|b| b.act == Act::Panel).unwrap();
+            assert_eq!((bind.shown, bind.hint), ("Ctrl-T", false), "{ctx:?}");
+        }
+        let mut a = super::super::tests_gallery::conversation(true);
+        a.open_help();
+        let help = super::super::tests_gallery::screen_text(&a, 100, 60);
+        assert!(help.contains("Ctrl-T"), "{help}");
+    }
+
+    // A question on screen is the person's to answer: Ctrl-T neither answers it nor opens the panel.
+    #[test]
+    fn ctrl_t_does_not_touch_an_open_box() {
+        use super::super::app::{Action, Confirm};
+        use super::super::tests::{ctrl, feed};
+        let mut a = super::super::tests_gallery::conversation(true);
+        let mut c = Confirm::new(Action::Approve, "a1b2".into(), 0, "x".into());
+        c.session = "sid".into();
+        a.confirm = Some(c);
+        let (a, cmds) = feed(a, vec![ctrl('t')]);
+        let c = a.confirm.as_ref().expect("the box stays");
+        assert_eq!((c.id.as_str(), c.armed), ("a1b2", false));
+        assert!(!a.panel && a.answering == 0 && cmds.is_empty(), "{cmds:?}");
+    }
+
+    #[test]
+    fn the_composer_keeps_the_keyboard_with_the_panel_open() {
+        use super::super::tests::{ch, ctrl, feed};
+        let (a, _) = feed(
+            super::super::tests_gallery::conversation(true),
+            vec![ctrl('t'), ch('h'), ch('i')],
+        );
+        assert!(a.panel);
+        assert_eq!(a.chat.input, "hi");
     }
 }

@@ -967,6 +967,14 @@ fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
             app.screen = Screen::Sessions;
             return vec![];
         }
+        Act::Panel => {
+            app.panel = !app.panel;
+            return if app.panel {
+                app.load_panel().into_iter().collect()
+            } else {
+                vec![]
+            };
+        }
         Act::Help => {
             app.open_help();
             return vec![];

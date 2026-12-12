@@ -13,7 +13,8 @@ use super::app::{
     Action, App, Bg, ChatInfo, Cmd, Confirm, Input, NOTHING_TO_REOPEN, OpenTarget, Screen,
 };
 use super::chat::{EARLIER, Item, SUMMARISED};
-use super::tests::{ch, feed, key};
+use super::panel::PanelData;
+use super::tests::{ch, ctrl, feed, key};
 use super::tests_gallery::{pi, screen_text};
 use crate::cli::home::Dirs;
 use crate::cli::pending::{self, Marks};
@@ -1525,4 +1526,91 @@ fn the_first_day_gives_up_after_its_openings_without_an_offer() {
     assert_eq!(said(&d, "first_day").as_deref(), Some("done"));
     assert!(!pending::offer_due(&d, true));
     assert!(offer(&d, true).is_none());
+}
+
+// The panel (Ctrl-T) reads its data when it opens and every five seconds while it is open on
+// the chat; closed, it reads nothing; a read still out is not doubled.
+fn loads(cmds: &[Cmd]) -> usize {
+    cmds.iter().filter(|c| **c == Cmd::LoadPanel).count()
+}
+
+fn panel_read(a: App) -> App {
+    feed(a, vec![Input::Bg(Bg::Panel(PanelData::default()))]).0
+}
+
+#[test]
+fn opening_the_panel_loads_at_once_and_then_every_five_seconds() {
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (a, cmds) = feed(a, vec![ctrl('t')]);
+    assert_eq!(loads(&cmds), 1);
+    let a = panel_read(a);
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 4_000)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 5_000)]);
+    assert_eq!(loads(&cmds), 1, "{cmds:?}");
+    // The next one counts from that one, not from the opening.
+    let a = panel_read(a);
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 9_999)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    let (_, cmds) = feed(a, vec![Input::Tick(t0 + 10_000)]);
+    assert_eq!(loads(&cmds), 1, "{cmds:?}");
+}
+
+#[test]
+fn a_closed_panel_loads_nothing() {
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 60_000)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    // Opened and closed again: the read that was out comes, and nothing more is asked.
+    let (a, _) = feed(a, vec![ctrl('t'), ctrl('t')]);
+    let a = panel_read(a);
+    let (_, cmds) = feed(a, vec![Input::Tick(t0 + 120_000)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+}
+
+#[test]
+fn a_read_still_out_is_not_doubled() {
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (a, cmds) = feed(a, vec![ctrl('t')]);
+    assert_eq!(loads(&cmds), 1);
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 20_000)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    // Closed and opened again while it is out: still one.
+    let (a, cmds) = feed(a, vec![ctrl('t'), ctrl('t')]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    let a = panel_read(a);
+    let (_, cmds) = feed(a, vec![Input::Tick(t0 + 20_001)]);
+    assert_eq!(loads(&cmds), 1, "{cmds:?}");
+}
+
+#[test]
+fn the_panel_only_refreshes_while_the_chat_is_on_screen() {
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (mut a, _) = feed(a, vec![ctrl('t')]);
+    a = panel_read(a);
+    a.screen = Screen::Sessions;
+    let (mut a, cmds) = feed(a, vec![Input::Tick(t0 + 6_000)]);
+    assert_eq!(loads(&cmds), 0, "{cmds:?}");
+    a.screen = Screen::Chat;
+    let (_, cmds) = feed(a, vec![Input::Tick(t0 + 6_100)]);
+    assert_eq!(loads(&cmds), 1, "{cmds:?}");
+}
+
+#[test]
+fn what_the_panel_read_is_kept_and_frees_the_next_read() {
+    let a = super::tests_gallery::conversation(true);
+    let (a, _) = feed(a, vec![ctrl('t')]);
+    assert!(a.panel_data.is_none() && a.panel_busy);
+    let d = PanelData {
+        day_steps: 7,
+        ..PanelData::default()
+    };
+    let (a, cmds) = feed(a, vec![Input::Bg(Bg::Panel(d.clone()))]);
+    assert!(cmds.is_empty(), "{cmds:?}");
+    assert_eq!(a.panel_data, Some(d));
+    assert!(!a.panel_busy);
 }
