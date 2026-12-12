@@ -153,36 +153,40 @@ pub fn runtime_parent() -> Option<&'static Path>;    // /run/user
 **Qué va a `linux.rs`:** `MIN_BWRAP`, `SIZE_BWRAP`, `FIXED_PATH`, `parse_version`,
 `bwrap_version`, la detección de `bwrap` y `prlimit`, y la construcción de argumentos.
 
-**Fachada** (nombres neutros; los de hoy entre paréntesis):
+**Fachada** (hecha; los nombres de antes entre paréntesis):
 
 ```rust
 impl Jail {
     pub fn detect() -> Result<Self, String>;
     pub fn probe(&self) -> Result<(), String>;
-    /// The program and its argv (was `bwrap()` + `bwrap_args()`).
-    pub fn args(&self, job: &Job) -> Result<(PathBuf, Vec<String>), String>;
-    /// One line for `doctor`: "bwrap 0.9.0" (was `bwrap_version()`).
+    /// The program that builds the jail (was `bwrap()`).
+    pub fn program(&self) -> &Path;
+    /// The exact arguments (was `bwrap_args()`); argv[0] absolute is checked here, for every system.
+    pub fn args(&self, job: &Job) -> Result<Vec<String>, String>;
+    /// "bwrap 0.9.0" (was `bwrap_version()`, which gave "0.9.0").
     pub fn describe(&self) -> String;
-    /// Where the job sees its working folder: `/work` on Linux.
-    pub fn work_inside(&self, job: &Job) -> PathBuf;
+    /// Where a job sees its working folder: `/work` on Linux.
+    pub fn work_inside(&self, work: &Path) -> PathBuf;
     pub fn run(&self, job: &Job) -> Result<JailOutput, String>;
 }
 ```
 
 `work_inside` existe porque Seatbelt no puede cambiar una ruta de sitio: en macOS la carpeta de
-trabajo se verá en su ruta real. En esta fase devuelve `/work` en Linux, y quien escribía `"/work"`
-a mano pasa a llamarla.
+trabajo se verá en su ruta real.
 
-- [ ] **Paso 1.** `grep -rn '"/work' crates` y cambiar cada uso fuera de `jail/linux.rs` por
-  `work_inside`. Ojo: `selftest.py` recibe la ruta como argumento, no la da por sabida.
-- [ ] **Paso 2.** `CHECKS` de `selftest.rs` pasa a ser por sistema (`os::CHECKS`): en Linux, las 14
-  de hoy. `network_abstract_socket` y `no_nested_user_namespace` solo existen en Linux.
-- [ ] **Paso 3.** `jail/macos.rs`: `detect` devuelve
-  `Err("the jail exists only on Linux (it needs bubblewrap)")`, el texto de hoy.
-- [ ] **Paso 4.** `pi/jail.rs` usa `clio_node::jail::Jail` para encontrar `bwrap`: en esta tarea
-  solo se cambia el nombre de lo que llama; su separación es la tarea 5.
-- [ ] **Paso 5.** Verificar: `CLIO_REQUIRE_JAIL=1 cargo test --locked -p clio-node` y
-  `just attacks`. Commit: `refactor(node): la jaula de run_tests tiene su módulo por sistema`.
+- [x] **Paso 1.** El único que daba `/work` por sabido fuera de la jaula era `selftest.py`: ahora
+  recibe la ruta (`P["work"]`). Las pruebas de `tests/jail.rs` siguen escribiendo `/work`: miran
+  la jaula de Linux.
+- [ ] **Paso 2.** `CHECKS` por sistema: se deja para la fase 1, tarea 5, que es cuando macOS tiene
+  autoprueba. Hoy solo la de Linux corre.
+- [x] **Paso 3.** `jail/macos.rs`: `Launcher` es un tipo vacío (no se puede construir) y `detect`
+  devuelve el texto de hoy. Mientras `host.rs` siga nombrando `bwrap_version`, `macos.rs` le da
+  una versión que falla (se quita en la tarea 4).
+- [x] **Paso 4.** `pi/jail.rs` llama a `program()` y `describe()`.
+- [x] **Paso 5.** Commit: `refactor(node): la jaula de run_tests tiene su módulo por sistema`.
+
+Visible: `doctor --json` da `jail.launcher` (`"bwrap 0.9.0"`) donde daba `jail.bwrap`
+(`"0.9.0"`); los textos de `doctor` y `clio run` son los mismos.
 
 ---
 

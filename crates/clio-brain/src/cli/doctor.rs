@@ -278,7 +278,7 @@ fn data_audit(o: &mut Report, data: &Path) {
 fn jail_lines(o: &mut Report) {
     use super::jail::{Status, describe};
     let st = super::jail::check_fresh();
-    let (bwrap, test) = match &st {
+    let (launcher, test) = match &st {
         Status::Unavailable(why) => {
             o.say(
                 Level::Warn,
@@ -290,11 +290,11 @@ fn jail_lines(o: &mut Report) {
             o.jail = Some(json!({"available": false, "reason": why, "checks": []}));
             return;
         }
-        Status::Ready { bwrap, test } | Status::Failed { bwrap, test } => (bwrap, test),
+        Status::Ready { launcher, test } | Status::Failed { launcher, test } => (launcher, test),
     };
     o.say(
         Level::Pass,
-        format!("jail: bwrap {bwrap} starts with unprivileged namespaces"),
+        format!("jail: {launcher} starts with unprivileged namespaces"),
         None,
     );
     for c in &test.checks {
@@ -322,7 +322,7 @@ fn jail_lines(o: &mut Report) {
         .iter()
         .map(|c| json!({"name": c.name, "passed": c.passed, "detail": c.detail}))
         .collect();
-    o.jail = Some(json!({"available": st.ready(), "bwrap": bwrap, "checks": checks}));
+    o.jail = Some(json!({"available": st.ready(), "launcher": launcher, "checks": checks}));
 }
 
 /// The Claude bridge, for a connector that runs through it: the chat and the single calls both
@@ -901,7 +901,7 @@ fn pi_jail_line(o: &mut Report, dirs: &Dirs) {
     match status() {
         Status::Ready(v) => o.say(
             Level::Pass,
-            format!("Pi jail: bwrap {v} starts; Pi runs without seeing the vault or your files and reaches only the model provider, and the self-test runs on every start (ADR 0009)"),
+            format!("Pi jail: {v} starts; Pi runs without seeing the vault or your files and reaches only the model provider, and the self-test runs on every start (ADR 0009)"),
             None,
         ),
         Status::Off => o.say(
