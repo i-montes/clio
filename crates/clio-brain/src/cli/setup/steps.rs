@@ -1340,6 +1340,18 @@ impl Run<'_> {
             self.answers.said.retain(|(id, _)| *id != "vault.phrase");
         }
         let out = out?;
+        // The vault now has the generated passphrase: noted at once, not after the last step, so a
+        // run that stops here still warns (doctor) and shows it (the first day).
+        if self.answers.generated {
+            let now = self
+                .answers
+                .said
+                .iter()
+                .filter(|(id, _)| matches!(*id, "vault.phrase" | "first_day"))
+                .cloned()
+                .collect();
+            questions::try_note(&self.dirs, now).map_err(Fail::Other)?;
+        }
         // The vault is open: seal the passphrase only if it opens it (`seal_checked`). A seal that
         // fails is a warning, not a failed install: the vault works, and the question is asked
         // again next time (not noted as answered).

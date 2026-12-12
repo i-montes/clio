@@ -774,6 +774,38 @@ fn a_stopped_vault_with_a_sealed_passphrase_opens_without_asking() {
     );
 }
 
+// S-80: a new install notes its generated phrase and its pending first day as soon as the vault is
+// made with that phrase: a setup that stops right after the vault step (the terminal closed) still
+// leaves both, so the doctor warns and the first day shows the phrase.
+#[test]
+fn a_new_install_stopped_after_the_vault_step_has_noted_its_phrase() {
+    let f = Fx::new();
+    script(
+        &f.p("systemd-creds"),
+        "while [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\ncase \"$1\" in encrypt) cat > \"$3\";; decrypt) cat \"$2\";; *) exit 4;; esac",
+    );
+    // Once the vault exists, the timer step's `systemctl` kills the setup that ran it.
+    script(
+        &f.p("sys/systemctl"),
+        "if [ -f \"$HOME/.local/share/clio/vault.bin\" ]; then kill -9 $PPID; sleep 5; fi\nexit 3",
+    );
+    let v = f.in_pty(
+        &["setup", "--fresh"],
+        json!([
+            ["Clio is not installed on this machine.", "\r"],
+            ["start · Esc quit", "\r"],
+            ["model", "\x1b"],
+            // The sudo moment: skipped.
+            ["Clio never sees it.", "\x1b[B\r"],
+        ]),
+    );
+    assert_eq!(v["code"], -9, "{v}");
+    let a: Value = std::fs::read(f.data().join("answers.json"))
+        .map_or(Value::Null, |b| serde_json::from_slice(&b).unwrap());
+    assert_eq!(a["vault.phrase"]["answer"], "generated", "{a}");
+    assert_eq!(a["first_day"]["answer"], "pending", "{a}");
+}
+
 // S-80: a seal that fails (the tool errors) is a warning: the vault is fine, the run succeeds,
 // nothing is sealed and the question is asked again next time.
 #[test]
