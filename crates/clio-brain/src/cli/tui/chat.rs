@@ -970,7 +970,7 @@ fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
         Act::Panel => {
             app.panel = !app.panel;
             return if app.panel {
-                app.load_panel().into_iter().collect()
+                app.load_panel(true).into_iter().collect()
             } else {
                 vec![]
             };
@@ -1678,13 +1678,17 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
     // The panel: beside the chat when wide; narrow, in the conversation's place (below). With
-    // the drawer open it waits. The wheel keeps `chat_area`, panel included.
+    // the drawer open it waits. Wide, the wheel keeps `chat_area`, panel included; narrow, the
+    // conversation is not on screen and the wheel has nothing to scroll.
     let panel_open = app.panel && app.screen == Screen::Chat;
     let (rest, panel) = super::panel::split(rest, panel_open);
     if panel.width > 0 {
         super::panel::draw(f, panel, app);
     }
     let panel_here = panel_open && panel.width == 0;
+    if panel_here {
+        app.sessions.chat_area.set(Rect::default());
+    }
     // The whole width left, with one column of margin on each side.
     let cw = rest.width - 2;
     let col = Rect::new(rest.x + 1, rest.y, cw, rest.height);

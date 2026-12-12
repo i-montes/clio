@@ -118,8 +118,9 @@ pub enum Cmd {
         useful: bool,
     },
     LoadSessions,
-    /// Reads what the panel shows (`panel::load`), off the screen.
-    LoadPanel,
+    /// Reads what the panel shows (`panel::load`), off the screen, with the titles already known
+    /// (none on the read `Ctrl-T` asks for).
+    LoadPanel(std::collections::BTreeMap<String, String>),
     /// Open a Pi session; `seq` says which request the answer belongs to.
     ChatOpen {
         seq: u64,
@@ -795,14 +796,19 @@ impl App {
         self.sessions.loading = true;
     }
 
-    /// A read of the panel's data, unless one is still out.
-    pub fn load_panel(&mut self) -> Option<Cmd> {
+    /// A read of the panel's data, unless one is still out. `fresh` (the one `Ctrl-T` asks for)
+    /// lists the sessions again; a refresh lists them only for a wake whose title is not known.
+    pub fn load_panel(&mut self, fresh: bool) -> Option<Cmd> {
         if self.panel_busy {
             return None;
         }
         self.panel_busy = true;
         self.panel_at = self.now_ms;
-        Some(Cmd::LoadPanel)
+        let known = match &self.panel_data {
+            Some(d) if !fresh => d.titles.clone(),
+            _ => std::collections::BTreeMap::new(),
+        };
+        Some(Cmd::LoadPanel(known))
     }
 
     pub fn go_home(&mut self) -> Vec<Cmd> {
@@ -1042,7 +1048,7 @@ fn step(app: &mut App, input: Input) -> Vec<Cmd> {
             }
             let mut cmds: Vec<Cmd> = super::onward::check_wakes(app).into_iter().collect();
             if app.panel && app.screen == Screen::Chat && ms >= app.panel_at + PANEL_REFRESH_MS {
-                cmds.extend(app.load_panel());
+                cmds.extend(app.load_panel(false));
             }
             cmds
         }
@@ -1133,6 +1139,15 @@ fn key(app: &mut App, k: KeyEvent) -> Vec<Cmd> {
         }
         Some(Act::Redraw) => return vec![Cmd::Redraw],
         _ => {}
+    }
+    // Ctrl-T over a box or a question does nothing: it neither opens the panel nor answers,
+    // cancels or closes what is on screen.
+    let boxed = app.notice.is_some()
+        || app.confirm.is_some()
+        || app.prompt.is_some()
+        || app.modal.is_some();
+    if boxed && keys::lookup(Ctx::Chat, &k) == Some(Act::Panel) {
+        return vec![];
     }
     if app.notice.take().is_some() {
         return vec![];
@@ -1512,6 +1527,8 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         }
         Bg::Done(Err(e)) => {
             app.notice = Some(e);
+            // A worker that could not start says so here: a panel read it took is not out.
+            app.panel_busy = false;
             vec![]
         }
         Bg::Sessions(rows) => {

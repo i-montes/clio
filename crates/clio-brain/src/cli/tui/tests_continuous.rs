@@ -1531,7 +1531,9 @@ fn the_first_day_gives_up_after_its_openings_without_an_offer() {
 // The panel (Ctrl-T) reads its data when it opens and every five seconds while it is open on
 // the chat; closed, it reads nothing; a read still out is not doubled.
 fn loads(cmds: &[Cmd]) -> usize {
-    cmds.iter().filter(|c| **c == Cmd::LoadPanel).count()
+    cmds.iter()
+        .filter(|c| matches!(c, Cmd::LoadPanel(_)))
+        .count()
 }
 
 fn panel_read(a: App) -> App {
@@ -1606,11 +1608,52 @@ fn what_the_panel_read_is_kept_and_frees_the_next_read() {
     let (a, _) = feed(a, vec![ctrl('t')]);
     assert!(a.panel_data.is_none() && a.panel_busy);
     let d = PanelData {
-        day_steps: 7,
+        today: Some((0, 7)),
         ..PanelData::default()
     };
     let (a, cmds) = feed(a, vec![Input::Bg(Bg::Panel(d.clone()))]);
     assert!(cmds.is_empty(), "{cmds:?}");
     assert_eq!(a.panel_data, Some(d));
     assert!(!a.panel_busy);
+}
+
+// A refresh sends the titles the last read found, so the sessions are not listed again;
+// `Ctrl-T` sends none, so its read lists them.
+#[test]
+fn a_refresh_sends_the_titles_it_knows_and_ctrl_t_none() {
+    use std::collections::BTreeMap;
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (a, cmds) = feed(a, vec![ctrl('t')]);
+    assert_eq!(cmds, [Cmd::LoadPanel(BTreeMap::new())]);
+    let titles = BTreeMap::from([("r1".to_owned(), "the build".to_owned())]);
+    let d = PanelData {
+        titles: titles.clone(),
+        ..PanelData::default()
+    };
+    let (a, _) = feed(a, vec![Input::Bg(Bg::Panel(d.clone()))]);
+    let (a, cmds) = feed(a, vec![Input::Tick(t0 + 5_000)]);
+    assert!(cmds.contains(&Cmd::LoadPanel(titles.clone())), "{cmds:?}");
+    let (a, _) = feed(a, vec![Input::Bg(Bg::Panel(d))]);
+    let (_, cmds) = feed(a, vec![ctrl('t'), ctrl('t')]);
+    assert_eq!(cmds, [Cmd::LoadPanel(BTreeMap::new())]);
+}
+
+// A read whose worker could not start comes back as an error, not as the panel's data: the
+// next read still goes.
+#[test]
+fn a_read_that_could_not_start_does_not_stop_the_next() {
+    let a = super::tests_gallery::conversation(true);
+    let t0 = a.now_ms;
+    let (a, _) = feed(a, vec![ctrl('t')]);
+    assert!(a.panel_busy);
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::Done(Err(
+            "could not start a thread: no room".into(),
+        )))],
+    );
+    assert!(!a.panel_busy);
+    let (_, cmds) = feed(a, vec![Input::Tick(t0 + 5_000)]);
+    assert_eq!(loads(&cmds), 1, "{cmds:?}");
 }

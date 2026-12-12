@@ -5,6 +5,9 @@
 //! Text that did not come from Clio (wake names, conversation titles, service names, suggestion
 //! titles) is kept raw here: the drawing cleans it (`sanitize::line`) and cuts it to the width.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
 use clio_toolhost::services::local_offset;
 use clio_toolhost::suggest;
 use clio_toolhost::wakes::{self, WakeState};
@@ -24,8 +27,9 @@ use super::{sanitize, text};
 /// The panel's data at `at_ms`. Times are local `HH:MM`, with the day when it is not today.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PanelData {
-    pub day_cost_micro_usd: u64,
-    pub day_steps: u64,
+    /// Today's spend (micro-USD) and steps; `None` when the day's file is there and does not
+    /// read, or nothing was read: not the zero of a day with nothing spent.
+    pub today: Option<(u64, u64)>,
     /// (name, next run).
     pub services: Vec<(String, String)>,
     pub round_next: Option<String>,
@@ -36,34 +40,46 @@ pub struct PanelData {
     /// Open ones: (number, title).
     pub suggestions: Vec<(u32, String)>,
     pub at_ms: i64,
+    /// The titles of the waiting wakes' conversations, by run: the next read lists the sessions
+    /// only for a run that is not here.
+    pub titles: BTreeMap<String, String>,
 }
 
-pub fn load(d: &Dirs, now_ms: i64) -> PanelData {
-    let (day_cost_micro_usd, day_steps) = clio_brain::control::today(&d.day_file(), now_ms);
+/// The panel's data. `known`: the titles of the last read (empty on the read `Ctrl-T` asks for);
+/// the sessions are listed only when a waiting wake's run is not in it.
+pub fn load(d: &Dirs, now_ms: i64, known: &BTreeMap<String, String>) -> PanelData {
     let mut waiting: Vec<_> = wakes::list(&away::wakes_dir(d))
         .into_iter()
         .filter(|w| w.state == WakeState::Waiting)
         .collect();
     waiting.sort_by_key(|w| w.at_ms);
-    // The sessions are listed once, and only when a wake needs a title.
-    let titles = if waiting.is_empty() {
+    // Listing reads every conversation's file: once, and only when a wake's title is not known.
+    let listed = if waiting.iter().all(|w| known.contains_key(&w.run)) {
         vec![]
     } else {
         clio_brain::pi::sessions::list_sessions(&pi::paths(d).sessions_dir()).sessions
     };
+    let titles: BTreeMap<String, String> = waiting
+        .iter()
+        .map(|w| {
+            let title = listed
+                .iter()
+                .find(|s| s.id == w.run)
+                .map(|s| s.title.clone())
+                .or_else(|| known.get(&w.run).cloned())
+                .unwrap_or_else(|| w.run.clone());
+            (w.run.clone(), title)
+        })
+        .collect();
     let wakes = waiting
         .into_iter()
         .map(|w| {
-            let title = titles
-                .iter()
-                .find(|s| s.id == w.run)
-                .map_or(w.run, |s| s.title.clone());
+            let title = titles[&w.run].clone();
             (w.name, when(w.at_ms, now_ms, local_offset), title)
         })
         .collect();
     PanelData {
-        day_cost_micro_usd,
-        day_steps,
+        today: today(&d.day_file(), now_ms),
         services: services::next_runs(d, now_ms)
             .into_iter()
             .map(|(n, at)| (n, when(at, now_ms, local_offset)))
@@ -76,7 +92,20 @@ pub fn load(d: &Dirs, now_ms: i64) -> PanelData {
             .map(|s| (s.id, s.title))
             .collect(),
         at_ms: now_ms,
+        titles,
     }
+}
+
+/// Today's spend and steps: zero with no file (nothing spent yet); `None` for a file that is
+/// there and does not read.
+fn today(file: &Path, now_ms: i64) -> Option<(u64, u64)> {
+    use clio_brain::control::DayBudget;
+    match std::fs::read(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(b) if serde_json::from_slice::<DayBudget>(&b).is_ok() => {}
+        _ => return None,
+    }
+    Some(clio_brain::control::today(file, now_ms))
 }
 
 /// The panel's columns on a wide terminal.
@@ -134,7 +163,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         || format!("{} / {} tokens", t.rule(), usage::tokens(cap)),
         |u| {
             format!(
-                "{} / {} tokens ({}%)",
+                "{} / {} tokens ({}% of cap)",
                 usage::tokens(u),
                 usage::tokens(cap),
                 usage::percent(u, cap)
@@ -143,10 +172,9 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     );
     let context = vec![
         plain(used),
-        plain(format!(
-            "today {} {dot} {} steps",
-            usage::usd(p.day_cost_micro_usd),
-            p.day_steps
+        plain(p.today.map_or_else(
+            || format!("today {}", dash(t)),
+            |(cost, steps)| format!("today {} {dot} {steps} steps", usage::usd(cost)),
         )),
         plain(format!("session {}", usage::usd(snap.cost_micro))),
     ];
@@ -235,8 +263,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
 /// A section's rows, cleaned and cut to `w`: `ROWS` at most, then `+N more`; a dash for none.
 fn section_rows(t: Theme, w: usize, rows: Vec<(String, Style)>) -> Vec<Line<'static>> {
     if rows.is_empty() {
-        let dash = if t.unicode { "—" } else { "-" };
-        return vec![Line::from(Span::styled(dash, t.dim()))];
+        return vec![Line::from(Span::styled(dash(t), t.dim()))];
     }
     let more = rows.len().saturating_sub(ROWS);
     let mut out: Vec<Line> = rows
@@ -253,6 +280,11 @@ fn section_rows(t: Theme, w: usize, rows: Vec<(String, Style)>) -> Vec<Line<'sta
         out.push(Line::from(Span::styled(format!("+{more} more"), t.dim())));
     }
     out
+}
+
+/// What the panel says for nothing, or for what could not be read.
+fn dash(t: Theme) -> &'static str {
+    if t.unicode { "—" } else { "-" }
 }
 
 /// Local `HH:MM` of `ms`; another day's with its day: `tomorrow 09:00`, `Fri 09:00` within the
@@ -441,7 +473,7 @@ mod draw_tests {
         assert_eq!(cell.fg, a.theme.accent().fg.unwrap());
         // The context: used of the cap (the footer says of the window), the session's cost.
         let ctx = under(&s, "Context");
-        assert!(ctx[0].ends_with("/ 200k tokens (20%)"), "{ctx:?}");
+        assert!(ctx[0].ends_with("/ 200k tokens (20% of cap)"), "{ctx:?}");
         assert!(ctx.iter().any(|l| l.starts_with("session $")), "{ctx:?}");
     }
 
@@ -471,6 +503,25 @@ mod draw_tests {
         a.theme.unicode = false;
         let s = panel_text(&a, 42, 40);
         assert_eq!(under(&s, "Suggestions"), ["-"], "{s}");
+    }
+
+    // Nothing read yet, a worker that panicked, or a day file that does not read: a dash, not
+    // the zero of a day with nothing spent.
+    #[test]
+    fn a_day_not_read_shows_a_dash_not_zero() {
+        let mut a = with_panel();
+        for data in [None, Some(PanelData::default())] {
+            a.panel_data = data;
+            let s = panel_text(&a, 42, 40);
+            assert_eq!(under(&s, "Context")[1], "today —", "{s}");
+            assert!(!s.contains("$0 · 0 steps"), "{s}");
+        }
+        a.panel_data = Some(PanelData {
+            today: Some((0, 0)),
+            ..PanelData::default()
+        });
+        let s = panel_text(&a, 42, 40);
+        assert_eq!(under(&s, "Context")[1], "today $0 · 0 steps", "{s}");
     }
 
     // Review Focus 4: a long list is cut at eight lines, the last one says how many more.
@@ -563,6 +614,39 @@ mod draw_tests {
             })],
         );
         assert_eq!(a.chat.scroll.get(), 3);
+    }
+
+    // Narrow, the panel is where the conversation was: the wheel neither scrolls nor loads the
+    // conversation no one sees.
+    #[test]
+    fn on_a_narrow_terminal_the_wheel_leaves_the_hidden_conversation_alone() {
+        use crossterm::event::MouseEventKind::{ScrollDown, ScrollUp};
+        let mut a = with_panel();
+        for i in 0..60 {
+            a.chat
+                .items
+                .push(super::super::chat::Item::Note(format!("nota {i}")));
+        }
+        let wheel = |kind| {
+            Input::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column: 40,
+                row: 10,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            })
+        };
+        let _ = screen_text(&a, 90, 30);
+        let (a, cmds) = feed(a, vec![wheel(ScrollUp)]);
+        assert_eq!(a.chat.scroll.get(), 0);
+        assert!(cmds.is_empty(), "{cmds:?}");
+        a.chat.scroll.set(6);
+        let (mut a, _) = feed(a, vec![wheel(ScrollDown)]);
+        assert_eq!(a.chat.scroll.get(), 6);
+        // Closed, the wheel is the conversation's again.
+        a.panel = false;
+        let _ = screen_text(&a, 90, 30);
+        let (a, _) = feed(a, vec![wheel(ScrollUp)]);
+        assert_eq!(a.chat.scroll.get(), 9);
     }
 
     // Review Focus 5: a box open with the panel open is drawn whole, over it.
@@ -743,12 +827,54 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let d = dirs_in(t.path());
         assert_eq!(
-            load(&d, NOW),
+            load(&d, NOW, &BTreeMap::new()),
             PanelData {
+                today: Some((0, 0)),
                 at_ms: NOW,
                 ..PanelData::default()
             }
         );
+    }
+
+    // A day file that does not read is not a day with nothing spent: no number at all.
+    #[test]
+    fn an_unreadable_day_file_is_no_spend_not_zero() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        std::fs::create_dir_all(d.day_file().parent().unwrap()).unwrap();
+        for text in ["", "}{ not json", r#"{"day":"#] {
+            std::fs::write(d.day_file(), text).unwrap();
+            assert_eq!(load(&d, NOW, &BTreeMap::new()).today, None, "{text:?}");
+        }
+        spent_today(&d);
+        assert_eq!(load(&d, NOW, &BTreeMap::new()).today, Some((1_250_000, 37)));
+    }
+
+    // Listing reads every conversation's file: a refresh that knows its wakes' titles does not.
+    #[test]
+    fn a_refresh_with_known_titles_does_not_list_the_sessions() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        session(&d, "r1", "on disk");
+        session(&d, "r2", "second");
+        wake(&d, "a", "r1", NOW + 10 * MIN);
+        let known = BTreeMap::from([("r1".to_owned(), "known".to_owned())]);
+        let p = load(&d, NOW, &known);
+        assert_eq!(p.wakes[0].2, "known");
+        assert_eq!(p.titles, known);
+        // Ctrl-T's read knows nothing: it lists.
+        let p = load(&d, NOW, &BTreeMap::new());
+        assert_eq!(p.wakes[0].2, "on disk");
+        // A wake whose run is not known: listed, and what the list says wins.
+        wake(&d, "b", "r2", NOW + 20 * MIN);
+        let p = load(&d, NOW, &known);
+        let titles: Vec<_> = p.wakes.iter().map(|w| w.2.as_str()).collect();
+        assert_eq!(titles, ["on disk", "second"]);
+        // A run Pi does not list is kept by its id, so the next refresh does not list for it.
+        wake(&d, "c", "r9", NOW + 30 * MIN);
+        let p = load(&d, NOW, &BTreeMap::new());
+        assert_eq!(p.titles.get("r9").map(String::as_str), Some("r9"));
+        assert_eq!(p.titles.len(), 3);
     }
 
     #[test]
@@ -761,8 +887,8 @@ mod tests {
         suggest_one(&d, "Tidy the notes");
         me_running(&d);
         approve(&d, &manifest("hourly", "true"), &[]);
-        let p = load(&d, NOW);
-        assert_eq!((p.day_cost_micro_usd, p.day_steps), (1_250_000, 37));
+        let p = load(&d, NOW, &BTreeMap::new());
+        assert_eq!(p.today, Some((1_250_000, 37)));
         assert_eq!(
             p.wakes,
             [(
@@ -782,7 +908,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let d = dirs_in(t.path());
         wake(&d, "standup", "r1", NOW + 24 * 60 * MIN);
-        let p = load(&d, NOW);
+        let p = load(&d, NOW, &BTreeMap::new());
         assert!(p.wakes[0].1.starts_with("tomorrow "), "{:?}", p.wakes);
     }
 
@@ -791,12 +917,12 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let d = dirs_in(t.path());
         // No config: nothing is read from one, no round is told.
-        assert_eq!(load(&d, NOW).round_next, None);
+        assert_eq!(load(&d, NOW, &BTreeMap::new()).round_next, None);
         let mut cfg = crate::cli::home::Config::default_with(vec!["pi".into()]);
         cfg.round.every_hours = 8;
         cfg.round.quiet = String::new();
         std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(load(&d, NOW).round_next, Some(hhmm(NOW)));
+        assert_eq!(load(&d, NOW, &BTreeMap::new()).round_next, Some(hhmm(NOW)));
     }
 
     #[test]
@@ -807,10 +933,10 @@ mod tests {
         suggest_one(&d, "Tidy the notes");
         spent_today(&d);
         std::fs::write(suggestions::file(&d), "}{ not json").unwrap();
-        let p = load(&d, NOW);
+        let p = load(&d, NOW, &BTreeMap::new());
         assert!(p.suggestions.is_empty());
         assert_eq!(p.wakes.len(), 1);
-        assert_eq!(p.day_steps, 37);
+        assert_eq!(p.today, Some((1_250_000, 37)));
     }
 
     #[test]
@@ -823,13 +949,13 @@ mod tests {
         for text in ["", r#"{"run":"r1","why":"wa"#, "[]"] {
             std::fs::create_dir_all(d.data.join("away")).unwrap();
             std::fs::write(&file, text).unwrap();
-            let p = load(&d, NOW);
+            let p = load(&d, NOW, &BTreeMap::new());
             assert_eq!(p.away, None, "{text:?}");
             assert_eq!((p.wakes.len(), p.suggestions.len()), (1, 1), "{text:?}");
         }
         // A run whose process is gone (a crash left the file): not shown as working.
         running(&d, std::process::id(), 1);
-        assert_eq!(load(&d, NOW).away, None);
+        assert_eq!(load(&d, NOW, &BTreeMap::new()).away, None);
     }
 
     #[test]
@@ -840,7 +966,7 @@ mod tests {
         wake(&d, "second", "r1", NOW + 20 * MIN);
         std::fs::write(away::wakes_dir(&d).join("w1.json"), "{\"id\":\"w1\",").unwrap();
         suggest_one(&d, "Tidy the notes");
-        let p = load(&d, NOW);
+        let p = load(&d, NOW, &BTreeMap::new());
         let names: Vec<_> = p.wakes.iter().map(|w| w.0.as_str()).collect();
         assert_eq!(names, ["second"]);
         assert_eq!(p.suggestions.len(), 1);
@@ -851,9 +977,9 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let d = dirs_in(t.path());
         session(&d, "r1", "the build");
-        let late = wake(&d, "late", "r1", NOW + 300 * MIN);
-        let soon = wake(&d, "soon", "r2", NOW + 5 * MIN);
-        let mid = wake(&d, "mid", "r1", NOW + 60 * MIN);
+        wake(&d, "late", "r1", NOW + 300 * MIN);
+        wake(&d, "soon", "r2", NOW + 5 * MIN);
+        wake(&d, "mid", "r1", NOW + 60 * MIN);
         let gone = wake(&d, "cancelled", "r1", NOW + 2 * MIN);
         let fired = wake(&d, "fired", "r1", NOW + 3 * MIN);
         wakes::cancel(&away::wakes_dir(&d), &gone.id).unwrap();
@@ -863,8 +989,7 @@ mod tests {
             WakeState::Fired { at_ms: NOW },
         )
         .unwrap();
-        let _ = (late, soon, mid);
-        let p = load(&d, NOW);
+        let p = load(&d, NOW, &BTreeMap::new());
         let rows: Vec<_> = p
             .wakes
             .iter()
@@ -883,7 +1008,19 @@ mod tests {
         let d = dirs_in(t.path());
         session(&d, "r1", "a title");
         suggest_one(&d, "Tidy \u{1b}[31mthe\u{1b}[0m notes");
-        let p = load(&d, NOW);
+        // `wakes::set` refuses such a name: one written by hand is still read as it is.
+        let mut w = wake(&d, "check-build", "r1", NOW + 10 * MIN);
+        w.name = "check\u{1b}[31m-build".into();
+        std::fs::write(
+            away::wakes_dir(&d).join(format!("{}.json", w.id)),
+            serde_json::to_string(&w).unwrap(),
+        )
+        .unwrap();
+        approve(&d, &manifest("hourly", "true"), &[]);
+        let p = load(&d, NOW, &BTreeMap::new());
         assert!(p.suggestions[0].1.contains('\u{1b}'));
+        assert!(p.wakes[0].0.contains('\u{1b}'), "{:?}", p.wakes);
+        // A service's name is read only when it is a valid name, and then as it is.
+        assert_eq!(p.services[0].0, "hourly");
     }
 }

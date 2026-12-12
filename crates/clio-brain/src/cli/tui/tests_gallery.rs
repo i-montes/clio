@@ -339,14 +339,13 @@ pub(super) fn with_panel() -> App {
     a.chat.approvals.kept = vec![("a1b2".into(), "it touches Clio's own setup".into())];
     a.chat.approvals.waiting = 1;
     a.panel_data = Some(super::panel::PanelData {
-        day_cost_micro_usd: 1_250_000,
-        day_steps: 37,
+        today: Some((1_250_000, 37)),
         services: vec![("backup".into(), "14:00".into())],
         round_next: Some("15:00".into()),
         wakes: vec![("reunion".into(), "13:45".into(), "the build".into())],
         away: Some(("wake w3".into(), "13:30".into())),
         suggestions: vec![(1, "Tidy the notes".into())],
-        at_ms: 0,
+        ..super::panel::PanelData::default()
     });
     a
 }

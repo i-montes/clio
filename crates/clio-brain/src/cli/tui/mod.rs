@@ -1763,10 +1763,10 @@ impl Ctx {
                     },
                 );
             }
-            Cmd::LoadPanel => {
+            Cmd::LoadPanel(known) => {
                 // A worker that panicked leaves an empty panel, not a stuck one.
                 self.spawn(
-                    move |d, _| panel::load(d, super::now_ms()),
+                    move |d, _| panel::load(d, super::now_ms(), &known),
                     |r| Bg::Panel(r.unwrap_or_default()),
                 );
             }

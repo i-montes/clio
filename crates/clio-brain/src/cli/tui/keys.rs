@@ -1243,7 +1243,7 @@ mod tests {
             assert_eq!(a.ctx(), ctx);
             let (a, cmds) = feed(a, vec![ctrl('t')]);
             assert!(a.panel, "{ctx:?}");
-            assert_eq!(cmds, vec![Cmd::LoadPanel], "{ctx:?}");
+            assert_eq!(cmds, vec![Cmd::LoadPanel(Default::default())], "{ctx:?}");
             let (a, cmds) = feed(a, vec![ctrl('t')]);
             assert!(!a.panel && cmds.is_empty(), "{ctx:?}: {cmds:?}");
         }
@@ -1280,6 +1280,45 @@ mod tests {
         let c = a.confirm.as_ref().expect("the box stays");
         assert_eq!((c.id.as_str(), c.armed), ("a1b2", false));
         assert!(!a.panel && a.answering == 0 && cmds.is_empty(), "{cmds:?}");
+    }
+
+    // A box that any other key cancels (a lone `y`) and a question of Clio's: Ctrl-T leaves
+    // both as they are, and does not open the panel either.
+    #[test]
+    fn ctrl_t_neither_cancels_an_untimed_box_nor_touches_a_question() {
+        use super::super::app::Input;
+        use super::super::app::{Action, Confirm};
+        use super::super::ask::Prompt;
+        use super::super::tests::{ctrl, feed};
+        use super::super::tests_ask::{OPTIONS, chat, select};
+        for action in [Action::Promote, Action::Archive, Action::DeleteSession] {
+            assert!(!action.timed());
+            let mut a = super::super::tests_gallery::conversation(true);
+            a.confirm = Some(Confirm::new(action, "12".into(), 0, "x".into()));
+            let (a, cmds) = feed(a, vec![ctrl('t')]);
+            assert_eq!(a.confirm.as_ref().map(|c| c.action), Some(action));
+            assert!(!a.panel && cmds.is_empty() && a.flash.is_none(), "{cmds:?}");
+        }
+        let (a, _) = feed(
+            chat(),
+            vec![
+                Input::Tick(100),
+                select("q1", "Which database?", &OPTIONS),
+                Input::Tick(2_000),
+            ],
+        );
+        let (a, cmds) = feed(a, vec![ctrl('t')]);
+        // Not even the first key that counts: the question is not made ready by it.
+        let Some(Prompt::Question(q)) = &a.prompt else {
+            panic!("the question went")
+        };
+        assert!(!q.ready);
+        assert!(!a.panel && cmds.is_empty(), "{cmds:?}");
+        // Gone the question, Ctrl-T opens the panel again.
+        let mut a = a;
+        a.prompt = None;
+        let (a, _) = feed(a, vec![ctrl('t')]);
+        assert!(a.panel);
     }
 
     #[test]
