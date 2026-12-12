@@ -531,7 +531,7 @@ The first time you talk to Clio and her memory does not know who you are, your f
 6. **The calendar.** She asks once to create events without asking each time; that is your yes in its box. Moving, cancelling or answering an event, and anything with guests, always asks.
 7. **How she works.** What she does by herself, what always waits for you, what bypass is and where the controls are (`/bypass`, `/wakes`, `clio away off`), and that every two hours her round reads your connected mail and calendar and never sends (`round.connectors false` turns it off).
 8. **The vault.** Only when the setup generated its passphrase and you have not seen it: she tells you once to run `clio vault recovery` and keep the phrase somewhere safe, because a restore on another machine needs it.
-9. **The end.** She saves the entry `First day: done.` in `preferencias`, and says Clio may offer you bypass now.
+9. **The end.** She saves the entry `First day: done.` in `preferencias` (always in English, whatever language you speak; read whatever its case or punctuation), and says Clio may offer you bypass now.
 
 You can stop at any step: if you do not want to go on she saves that, and the same entry, and does not insist. If you close the chat first, Clio presents again the next time it opens (the memory already holds what you answered, so those steps are skipped), at most five openings; after that the first conversation is over and nothing is offered, and `/bypass on` stays yours. A turn a restart cut is resumed first, and the first conversation goes on at the opening after it. Without memory (`jev.memory` off) there is no first conversation.
 

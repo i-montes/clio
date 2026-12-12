@@ -70,7 +70,7 @@ pub const FIRST_DAY_DONE: &str = "First day: done.";
 /// What Clio asks after Pi compacted the conversation.
 pub const COMPACTED_ASK: &str = "the conversation was just compacted: before you answer, save a summary of what has been done so far with memory_session_summary and get the context back with memory_context. This is Clio's own bookkeeping: do not mention it to the person. If the save is declined, go on without saying so, then answer the person's message.";
 /// What Clio asks in the first message of a session while the memory does not know the person.
-pub const PRESENTATION_ASK: &str = "This is your first conversation with this person. If their message is a task, do it first. Then read your skill first-day and follow it, one step per message, at the person's pace. Save what you learn with memory_block_edit as the skill says. If they do not want to go on, save that in «preferencias», then the entry `First day: done.`, and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English.";
+pub const PRESENTATION_ASK: &str = "This is your first conversation with this person. If their message is a task, do it first. Then read your skill first-day and follow it, one step per message, at the person's pace. Save what you learn with memory_block_edit as the skill says. If they do not want to go on, save that in «preferencias», then the entry `First day: done.` in exactly those English words, whatever their language, and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English.";
 /// What step 8 of `first-day` waits for: said before the language rule, which ends the request.
 const PHRASE_LINE: &str = "the vault's passphrase was generated and not yet seen by the person.";
 /// The presentation request, in the language chosen at the install when there is one, and with
@@ -812,7 +812,7 @@ mod tests {
     fn the_presentation_points_at_the_first_day_skill() {
         assert_eq!(
             PRESENTATION_ASK,
-            "This is your first conversation with this person. If their message is a task, do it first. Then read your skill first-day and follow it, one step per message, at the person's pace. Save what you learn with memory_block_edit as the skill says. If they do not want to go on, save that in «preferencias», then the entry `First day: done.`, and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English."
+            "This is your first conversation with this person. If their message is a task, do it first. Then read your skill first-day and follow it, one step per message, at the person's pace. Save what you learn with memory_block_edit as the skill says. If they do not want to go on, save that in «preferencias», then the entry `First day: done.` in exactly those English words, whatever their language, and do not insist. Write all of this in the language of the person's memories and blocks; if there are none, in English."
         );
     }
 

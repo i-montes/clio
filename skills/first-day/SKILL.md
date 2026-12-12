@@ -38,6 +38,6 @@ answers, and a step whose tool you do not have.
    clio vault recovery and keep the phrase somewhere safe, because a restore on another machine
    needs it.
 9. **The end.** Save the entry `First day: done.` in «preferencias» with memory_block_edit, in
-   these exact words. Do the same at any step when they do not want to go on. Tell them Clio
-   may offer them bypass now, in the same box as /bypass on: they can say no, and turn it on later
-   with /bypass on.
+   these exact English words, whatever language you speak with them. Do the same at any step when
+   they do not want to go on. Tell them Clio may offer them bypass now, in the same box as
+   /bypass on: they can say no, and turn it on later with /bypass on.

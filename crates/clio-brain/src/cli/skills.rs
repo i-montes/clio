@@ -1870,6 +1870,11 @@ description: "The first conversation with a new person: who they are, connecting
             )),
             "{flat}"
         );
+        // In English whatever the conversation's language: the chat reads only these words.
+        assert!(
+            flat.contains(&format!("`{done}` in «preferencias» with memory_block_edit, in these exact English words, whatever language you speak with them.")),
+            "{flat}"
+        );
         assert!(flat.contains("Do the same at any step when they do not want to go on."));
         assert!(flat.contains("Clio may offer them bypass now, in the same box as /bypass on"));
         assert!(!flat.contains("offered it now"));

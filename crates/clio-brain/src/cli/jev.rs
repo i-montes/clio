@@ -259,12 +259,14 @@ impl Recall for MemoryRecall {
             .unwrap_or(true)
     }
 
-    /// Whoever wrote it: an early one only brings the person's `/bypass on` box early.
+    /// Whoever wrote it: an early one only brings the person's `/bypass on` box early. The whole
+    /// entry, whatever its case and the punctuation or spaces around it.
     fn first_day_over(&self) -> Option<bool> {
-        let done = clio_brain::pi::preprompt::FIRST_DAY_DONE.trim_end_matches('.');
+        let bare = |t: &str| t.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        let done = bare(clio_brain::pi::preprompt::FIRST_DAY_DONE);
         self.with_link(|link| {
             let rows = link.block_rows("preferencias").ok()?;
-            Some(rows.iter().any(|r| r.content.contains(done)))
+            Some(rows.iter().any(|r| bare(&r.content) == done))
         })
     }
 
@@ -814,6 +816,35 @@ mod tests {
         link.block_add("preferencias", "First day: done").unwrap();
         drop(link);
         assert_eq!(recall.first_day_over(), Some(true));
+    }
+
+    // S-72: the entry is always the English `First day: done.`, whatever the person's language;
+    // it is read whatever its case and the punctuation or spaces around it, and only as the whole
+    // entry.
+    #[test]
+    fn the_first_days_entry_is_read_whatever_its_case_and_punctuation() {
+        let over = |entry: &str| {
+            let tmp = tempfile::tempdir().unwrap();
+            let link = MemoryLink::open_write(tmp.path(), &EmbedModel::none()).unwrap();
+            link.block_add("preferencias", entry).unwrap();
+            drop(link);
+            MemoryRecall::new(tmp.path(), &[], None).first_day_over()
+        };
+        for yes in [
+            "first day: done",
+            "  FIRST DAY: DONE!  ",
+            "«First day: done.»",
+            "`First day: done.`",
+        ] {
+            assert_eq!(over(yes), Some(true), "{yes}");
+        }
+        for no in [
+            "Primer día: hecho.",
+            "First day: done? Not yet, step 4 next",
+            "First day",
+        ] {
+            assert_eq!(over(no), Some(false), "{no}");
+        }
     }
 
     // Engine 0.13.0 refuses the rewrite, so the entry stays the person's and is sent as hers.
