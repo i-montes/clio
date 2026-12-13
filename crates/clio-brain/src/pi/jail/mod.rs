@@ -23,7 +23,6 @@
 //! from inside passes. `CLIO_PI_JAIL=off` is the only way around it, and `clio doctor` shows it
 //! as a FAIL. With the claude connector there is no way around it: no jail, no Claude Code.
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -35,6 +34,18 @@ use clio_node::jail::Jail;
 use super::PiError;
 use super::launch::{Launch, hardened_env};
 use super::net::{EgressProxy, FORWARD_ADDR, PROXY_URL, allow_of};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as os;
+
+use os::abstract_listener;
+pub(crate) use os::abstract_reachable;
 
 const SELFTEST_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -64,7 +75,7 @@ pub fn status() -> Status {
     if switched_off() {
         return Status::Off;
     }
-    if !cfg!(target_os = "linux") {
+    if !os::SUPPORTED {
         return Status::Unsupported;
     }
     match Jail::detect().and_then(|j| j.probe().map(|()| j.describe())) {
@@ -80,14 +91,14 @@ fn switched_off() -> bool {
 /// A jail that passed its self-test for one launch. It owns the session's egress proxy: keep it
 /// alive as long as Pi runs.
 pub struct PiJail {
-    bwrap: PathBuf,
+    program: PathBuf,
     proxy: EgressProxy,
 }
 
 /// The policy. `Ok(None)`: Pi runs without a jail (switched off, or a system that cannot have
 /// one). `Err`: it must not start.
 pub fn prepare(l: &Launch) -> Result<Option<PiJail>, PiError> {
-    if unjailed(l, switched_off(), cfg!(target_os = "linux"))? {
+    if unjailed(l, switched_off(), os::SUPPORTED)? {
         return Ok(None);
     }
     let bridge = l.provider.extension.is_some();
@@ -103,7 +114,8 @@ pub fn prepare(l: &Launch) -> Result<Option<PiJail>, PiError> {
             ", or set CLIO_PI_JAIL=off at your own risk"
         };
         PiError::Spawn(format!(
-            "Pi does not start: the Pi jail could not be set up ({why}). Without the jail Pi would have your own permissions; install bubblewrap (bwrap) and enable user namespaces{off} (ADR 0009)"
+            "Pi does not start: the Pi jail could not be set up ({why}). Without the jail Pi would have your own permissions; {}{off} (ADR 0009)",
+            os::NEEDS
         ))
     };
     let jail = Jail::detect().map_err(&refuse)?;
@@ -111,7 +123,7 @@ pub fn prepare(l: &Launch) -> Result<Option<PiJail>, PiError> {
     let allow = allow_of(&l.provider.base_url).map_err(&refuse)?;
     let proxy = EgressProxy::start(&egress_parent(l), &allow).map_err(&refuse)?;
     let j = PiJail {
-        bwrap: jail.program().to_path_buf(),
+        program: jail.program().to_path_buf(),
         proxy,
     };
     j.selftest(l).map_err(refuse)?;
@@ -122,8 +134,8 @@ pub fn prepare(l: &Launch) -> Result<Option<PiJail>, PiError> {
 /// Whether Pi runs without a jail: only when it is switched off or the system cannot have one,
 /// and never with the Claude bridge, whose Claude Code would then run as the person on the
 /// working copy's settings (ADR 0009).
-fn unjailed(l: &Launch, off: bool, linux: bool) -> Result<bool, PiError> {
-    if !off && linux {
+fn unjailed(l: &Launch, off: bool, supported: bool) -> Result<bool, PiError> {
+    if !off && supported {
         return Ok(false);
     }
     if l.provider.extension.is_none() {
@@ -194,7 +206,7 @@ impl PiJail {
         session_id: &str,
         argv: &[OsString],
     ) -> clio_core::child::Command {
-        let mut c = clio_core::child::command(&self.bwrap);
+        let mut c = clio_core::child::command(&self.program);
         // `current_dir` is for whoever looks at this process from outside (`bwrap` keeps it);
         // inside, `--chdir` puts Pi in the same folder.
         // Inside, the forwarder comes first: it listens on the jail's loopback, sends each
@@ -224,111 +236,10 @@ impl PiJail {
         self.proxy.denied()
     }
 
-    /// The exact arguments of `bwrap`, public so a test (and a reviewer) can read what Pi sees.
+    /// The exact arguments of the jail's program, public so a test (and a reviewer) can read
+    /// what Pi sees.
     pub fn args(&self, l: &Launch) -> Vec<String> {
-        let mut a = strings(&[
-            // `--unshare-all` includes the network: a namespace of its own, with a loopback
-            // that nobody listens on. The way out is the forwarder and the proxy (see `net`).
-            "--unshare-all",
-            // No `--die-with-parent`: it is tied to the THREAD that started `bwrap`, and a
-            // session is opened from a worker thread that ends right after. Pi (and so the jail)
-            // ends by itself when its input closes, also if `clio` is killed.
-            "--new-session",
-            "--cap-drop",
-            "ALL",
-            "--ro-bind",
-            "/usr",
-            "/usr",
-        ]);
-        for top in ["/bin", "/sbin", "/lib", "/lib32", "/lib64"] {
-            match std::fs::symlink_metadata(top) {
-                Ok(m) if m.is_symlink() => {
-                    if let Ok(t) = std::fs::read_link(top) {
-                        a.extend(["--symlink".into(), t.display().to_string(), top.into()]);
-                    }
-                }
-                Ok(m) if m.is_dir() => a.extend(["--ro-bind".into(), top.into(), top.into()]),
-                _ => {}
-            }
-        }
-        // The loader's cache and the certificates TLS needs, and nothing else of /etc: no DNS
-        // files, the proxy resolves the provider's name on the host.
-        for f in ["/etc/ld.so.cache", "/etc/ssl", "/etc/ca-certificates"] {
-            if Path::new(f).exists() {
-                a.extend(["--ro-bind".into(), f.into(), f.into()]);
-            }
-        }
-        a.extend(strings(&[
-            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-        ]));
-        let host = host_mode(l);
-        let cwd = l.cwd.display().to_string();
-        if host {
-            // Before anything that may sit under the home (Node, Pi, Clio's data): those are
-            // mounted on top; the empty folder is made read-only at the end.
-            a.extend(["--tmpfs".into(), cwd.clone()]);
-        }
-        // From here on, mounts that may sit under /tmp (the tmpfs above comes first).
-        let mut seen = BTreeSet::new();
-        let mut bind = |a: &mut Vec<String>, flag: &str, p: &Path| {
-            let s = p.display().to_string();
-            if seen.insert((flag.to_owned(), s.clone())) {
-                a.extend([flag.to_owned(), s.clone(), s]);
-            }
-        };
-        let node_root = l.node.path.parent().and_then(Path::parent);
-        if let Some(root) = node_root.filter(|r| r.parent().is_some() && !r.starts_with("/usr")) {
-            bind(&mut a, "--ro-bind", root);
-        }
-        bind(&mut a, "--ro-bind", &l.install.dir);
-        // The guard lives inside the install folder, already mounted. One that does not (a
-        // symlinked checkout) is mounted too: an extension is a folder with an `index.ts` and
-        // its siblings, and that folder is its own; a loose file is mounted alone, because the
-        // folder around it holds other things.
-        if let Some(g) = l
-            .guard
-            .as_deref()
-            .filter(|g| !g.starts_with(&l.install.dir))
-        {
-            let own = g.file_name().is_some_and(|n| n == "index.ts");
-            bind(&mut a, "--ro-bind", g.parent().filter(|_| own).unwrap_or(g));
-        }
-        for (k, v) in &l.extra_env {
-            let p = Path::new(v);
-            match k.as_str() {
-                // The prompt: that one file. The socket: its own folder (made for it alone).
-                "CLIO_GUARD_PROMPT_FILE" => bind(&mut a, "--ro-bind", p),
-                "CLIO_TOOLHOST_SOCKET" => {
-                    if let Some(d) = p.parent() {
-                        bind(&mut a, "--bind", d);
-                    }
-                }
-                _ => {}
-            }
-        }
-        bind(&mut a, "--ro-bind", &l.helper);
-        bind(&mut a, "--bind", self.proxy.dir());
-        for rw in [
-            l.paths.agent_dir(),
-            l.paths.sessions_dir(),
-            l.paths.home_dir(),
-        ] {
-            bind(&mut a, "--bind", &rw);
-        }
-        // Clio's enabled skills, read-only: Pi lists them, and nothing in here writes them (S-68).
-        if let Some(s) = &l.skills {
-            bind(&mut a, "--ro-bind", s);
-        }
-        if host {
-            a.extend(["--remount-ro".into(), cwd.clone()]);
-        } else {
-            bind(&mut a, "--ro-bind", &l.cwd);
-        }
-        if l.provider.extension.is_some() {
-            claude_masks(&mut a, l, host);
-        }
-        a.extend(["--chdir".into(), cwd]);
-        a
+        os::args(self, l)
     }
 
     /// Files placed where the jail must not show them: every folder above Pi's own (Clio's data
@@ -418,7 +329,7 @@ impl PiJail {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("could not start bwrap: {e}"))?;
+            .map_err(|e| format!("could not start the jail: {e}"))?;
         let t = Instant::now();
         let status = loop {
             if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
@@ -448,66 +359,6 @@ impl PiJail {
                 .map_or("by signal".to_owned(), |c| c.to_string())
         ))
     }
-}
-
-/// The bridge runs Claude Code in the working copy, and Claude Code (and the bridge) load code
-/// and settings from there: `.claude/` (hooks, `env`, `apiKeyHelper`), `.pi/claude-bridge.json`
-/// (another Claude Code binary, MCP turned back on) and `.mcp.json`. The copy is hostile content
-/// (ADR 0009): they are covered with an empty, read-only folder or `/dev/null`. A link is never
-/// followed (`prepare` refuses a copy that has one, and a `.mcp.json` that is not a plain file). One that does not exist cannot be covered
-/// (`bwrap` would have to create it in the read-only copy); the copy is read-only in here and
-/// the toolhost does not write `.claude` or `.pi` (S-16). Claude Code also gets Clio's managed
-/// settings, read-only: no hook runs, whatever any other source says.
-fn claude_masks(a: &mut Vec<String>, l: &Launch, host: bool) {
-    // Host mode: the folder is empty in here, there is nothing of it to cover.
-    let kind = |name: &str| {
-        std::fs::symlink_metadata(l.cwd.join(name))
-            .ok()
-            .filter(|_| !host)
-            .map(|m| m.file_type())
-    };
-    for d in [".claude", ".pi"] {
-        if kind(d).is_some_and(|t| t.is_dir()) {
-            let p = l.cwd.join(d).display().to_string();
-            a.extend(["--tmpfs".into(), p.clone(), "--remount-ro".into(), p]);
-        }
-    }
-    if kind(".mcp.json").is_some_and(|t| t.is_file()) {
-        a.extend([
-            "--ro-bind".into(),
-            "/dev/null".into(),
-            l.cwd.join(".mcp.json").display().to_string(),
-        ]);
-    }
-    a.extend([
-        "--ro-bind".into(),
-        l.paths.claude_policy().display().to_string(),
-        CLAUDE_POLICY_IN_JAIL.into(),
-    ]);
-}
-
-/// Where Claude Code 2.1 reads managed settings on Linux.
-pub const CLAUDE_POLICY_IN_JAIL: &str = "/etc/claude-code/managed-settings.json";
-
-/// An abstract unix socket on the host (Linux only): the jail must not be able to connect to it.
-#[cfg(target_os = "linux")]
-fn abstract_listener() -> Option<(String, std::os::unix::net::UnixListener)> {
-    use std::os::linux::net::SocketAddrExt;
-    let name = format!(
-        "clio-jail-probe-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos())
-    );
-    let addr = std::os::unix::net::SocketAddr::from_abstract_name(&name).ok()?;
-    let l = std::os::unix::net::UnixListener::bind_addr(&addr).ok()?;
-    Some((name, l))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn abstract_listener() -> Option<(String, std::os::unix::net::UnixListener)> {
-    None
 }
 
 /// Pi's proxy variables: everything it sends over the network goes to the forwarder, none of it is
@@ -558,16 +409,18 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn args_for(connector: &str, cwd: &Path, data: &Path) -> Vec<String> {
         let l = launch_for(connector, cwd, data);
         let j = PiJail {
-            bwrap: "/usr/bin/bwrap".into(),
+            program: "/usr/bin/bwrap".into(),
             proxy: EgressProxy::start(data, "api.anthropic.com:443").unwrap(),
         };
         j.args(&l)
     }
 
     // S-68: Pi sees Clio's enabled skills read-only, and nothing else of the skills folder.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_skills_are_mounted_read_only_and_only_the_live_ones() {
         let t = tempfile::tempdir().unwrap();
@@ -577,7 +430,7 @@ mod tests {
         std::fs::create_dir_all(&live).unwrap();
         let mut l = launch_for("opencode", &cwd, t.path());
         let j = PiJail {
-            bwrap: "/usr/bin/bwrap".into(),
+            program: "/usr/bin/bwrap".into(),
             proxy: EgressProxy::start(t.path(), "api.anthropic.com:443").unwrap(),
         };
         let s = live.display().to_string();
@@ -592,6 +445,7 @@ mod tests {
 
     // Finding 1 of the claude-bridge review: a working copy's `.claude/settings.json` hooks ran in
     // the jail and read the token. With the bridge they are covered, and the policy is mounted.
+    #[cfg(target_os = "linux")]
     #[test]
     fn with_the_bridge_the_copys_claude_settings_are_masked_and_the_policy_is_mounted() {
         let t = tempfile::tempdir().unwrap();
@@ -745,7 +599,7 @@ mod tests {
             root: review.clone(),
         };
         let j = PiJail {
-            bwrap: "/usr/bin/bwrap".into(),
+            program: "/usr/bin/bwrap".into(),
             proxy: EgressProxy::start(t.path(), "api.anthropic.com:443").unwrap(),
         };
         let name = format!(".pi-jail-decoy-{}", std::process::id());
@@ -767,6 +621,7 @@ mod tests {
 
     // Host mode: Pi's working folder is the person's home, and in the jail it is an empty,
     // read-only folder: nothing of the person is mounted (the toolhost does every file call).
+    #[cfg(target_os = "linux")]
     #[test]
     fn in_host_mode_the_jail_mounts_nothing_of_the_home() {
         let t = tempfile::tempdir().unwrap();
@@ -780,7 +635,7 @@ mod tests {
             let mut l = launch_for(connector, &home, &data);
             l.extra_env = vec![(crate::pi::session::HOST_ENV.into(), "1".into())];
             let j = PiJail {
-                bwrap: "/usr/bin/bwrap".into(),
+                program: "/usr/bin/bwrap".into(),
                 proxy: EgressProxy::start(t.path(), "api.anthropic.com:443").unwrap(),
             };
             let a = j.args(&l);
@@ -809,7 +664,7 @@ mod tests {
                 "{connector}: {a:?}"
             );
             assert_eq!(
-                a.iter().any(|x| x == CLAUDE_POLICY_IN_JAIL),
+                a.iter().any(|x| x == os::CLAUDE_POLICY_IN_JAIL),
                 connector == "claude"
             );
         }

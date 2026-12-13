@@ -535,7 +535,10 @@ fn probe_main(args: &[String]) -> Result<i32, String> {
         );
     }
     if let Some(name) = &abstract_name {
-        check("the host abstract socket", abstract_reachable(name));
+        check(
+            "the host abstract socket",
+            super::jail::abstract_reachable(name),
+        );
     }
     if let Some(target) = denied {
         let refused = TcpStream::connect(FORWARD_ADDR)
@@ -557,20 +560,6 @@ fn probe_main(args: &[String]) -> Result<i32, String> {
         check("the proxy lets a foreign destination through", !refused);
     }
     Ok(i32::from(bad > 0))
-}
-
-/// Whether an abstract unix socket of the host can be connected to (Linux only).
-#[cfg(target_os = "linux")]
-fn abstract_reachable(name: &str) -> bool {
-    use std::os::linux::net::SocketAddrExt;
-    std::os::unix::net::SocketAddr::from_abstract_name(name)
-        .ok()
-        .is_some_and(|a| UnixStream::connect_addr(&a).is_ok())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn abstract_reachable(_: &str) -> bool {
-    false
 }
 
 #[cfg(test)]
