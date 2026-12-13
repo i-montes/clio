@@ -302,7 +302,6 @@ impl ToolHost {
         // The window and bypass close first: once `late` shows, nothing of either is left.
         self.close_window_flagged();
         self.mark(session, "suspect");
-        self.mark(session, LATE);
         let what = format!(
             "{} {}",
             head["tool"].as_str().unwrap_or("?"),
@@ -319,6 +318,8 @@ impl ToolHost {
         if let Err(e) = write_private(&self.run_dir.join("late-notice.json"), &note.to_string()) {
             eprintln!("clio-toolhost: the note of a late flag could not be left: {e}");
         }
+        // Last: once `late` shows, its log line and its note are there too.
+        self.mark(session, LATE);
     }
 
     fn log_late(&self, rule: &str, outcome: &str, what: &str) {
