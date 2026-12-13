@@ -92,8 +92,11 @@ que pide ADR 0002. Cada pieza pasa a una interfaz con un módulo por sistema.
   ```
 
   Sin `npm ci` y `CLIO_REQUIRE_PI=1` las pruebas con el Pi real se saltan sin avisar.
-- **macOS solo se prueba en el CI.** El VPS es Linux y compilar para macOS desde él no sirve (hay
-  dependencias en C). El ciclo es: empujar la rama y leer `rust (macos-latest)`. Para iterar rápido
+- **macOS se prueba en el CI.** Desde Linux sí se puede revisar que compile lo que no tiene
+  dependencias en C: `rustup target add aarch64-apple-darwin` y luego
+  `cargo clippy --locked -p clio-core -p clio-node -p clio-toolhost --all-targets --all-features
+  --target aarch64-apple-darwin -- -D warnings` (`clio-brain` no: sqlite y otras piden el SDK de
+  Apple). Para correr las pruebas, el ciclo es: empujar la rama y leer `rust (macos-latest)`. Para iterar rápido
   en algo de macOS, un flujo temporal con `workflow_dispatch` que corra solo esas pruebas; se borra
   antes de unir.
 - Una regla nueva o cambiada va en `docs/security.md` con su prueba (`// S-xx` encima del

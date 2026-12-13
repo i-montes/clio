@@ -1,31 +1,20 @@
-//! The host launcher: ONE shell command on the person's real machine (`/` as it is, the network
-//! only when asked), with Clio's own folders shown empty and read-only. Two ways, picked by
-//! `detect`: `Systemd` runs it in a transient unit through `sudo -n systemd-run`, where `sudo`
-//! works; `Bwrap` binds `/` onto itself, where `sudo` does not (`bwrap` sets `no_new_privs`).
-//! Everything fails closed: if the launcher cannot be built, nothing runs, never unmasked.
-//!
-//! The masks are not a wall against the command: with `Systemd` it has `sudo`. They keep Clio's
-//! folders out of an ordinary command's sight, not out of root's reach.
+//! Linux: two launchers. `Systemd` runs the command in a transient unit through
+//! `sudo -n systemd-run`, where `sudo` works; `Bwrap` binds `/` onto itself, where `sudo` does not
+//! (`bwrap` sets `no_new_privs`). A review's command under `Bwrap` also gets a seccomp filter that
+//! refuses Unix sockets; the walled files are watched with inotify.
 
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
-use crate::jail::{JailOutput, Sink, bwrap_version, find_in_trusted, run_command};
+use super::{HostJob, JOB_ENV_KEYS, Launcher, SERVICE_TASKS, ServiceRun};
+use crate::jail::find_in_trusted;
+use crate::jail::linux::bwrap_version;
 
 /// systemd's own default for services; without it `bash` falls back to a `PATH` ending in `.`.
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Launcher {
-    Systemd,
-    Bwrap,
-}
-
 #[derive(Debug, Clone)]
-enum Tools {
+pub(super) enum Tools {
     Systemd {
         sudo: PathBuf,
         run: PathBuf,
@@ -36,14 +25,21 @@ enum Tools {
 
 #[derive(Debug, Clone)]
 pub struct HostJail {
-    tools: Tools,
+    pub(super) tools: Tools,
     bash: PathBuf,
-    kill: Option<PathBuf>,
+    pub(super) kill: Option<PathBuf>,
     uid: u32,
     gid: u32,
     user: String,
     /// `systemd-run`, for a service's run in a transient user scope (`with_scope`); `None`: never.
-    scope: Option<PathBuf>,
+    pub(super) scope: Option<PathBuf>,
+}
+
+fn quiet(cmd: &mut clio_core::child::Command) -> &mut clio_core::child::Command {
+    cmd.env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
 }
 
 /// A terminal multiplexer's socket folders: tmux's (`/tmp/tmux-<uid>`, and the one `$TMUX`
@@ -98,20 +94,18 @@ fn holders(masks: &[String], shows: &[String], also: &[String]) -> Vec<String> {
 /// A job's walled files, watched from outside its jail while it runs (S-75, S-76): when another
 /// program (the person's own, or a job where that file is open) replaces, creates or removes one,
 /// the job is stopped. Folders are not watched: none is replaced while it holds anything.
-#[cfg(target_os = "linux")]
-struct Watch {
+pub(super) struct Watch {
     fd: rustix::fd::OwnedFd,
     /// Each watched folder and the name of a walled file in it.
     names: Vec<(i32, std::ffi::OsString)>,
-    fired: std::cell::Cell<bool>,
+    pub(super) fired: std::cell::Cell<bool>,
 }
 
-#[cfg(target_os = "linux")]
 impl Watch {
     /// A watch on the folder of each of `paths` that is a file (or a socket) now, and on the
     /// name of each one that is not there yet in such a folder. `None`: no file among them.
     /// `Err`: it cannot be set up, so the job does not run.
-    fn new(paths: &[PathBuf]) -> Result<Option<Self>, String> {
+    pub(super) fn new(paths: &[PathBuf]) -> Result<Option<Self>, String> {
         use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
         let files: Vec<PathBuf> = paths
             .iter()
@@ -171,7 +165,7 @@ impl Watch {
 
     /// Whether a walled file changed under its name, or the watch can no longer tell (its
     /// folder went, events were lost): once true, always.
-    fn fired(&self) -> bool {
+    pub(super) fn fired(&self) -> bool {
         use std::os::unix::ffi::OsStrExt;
         let mut buf = [std::mem::MaybeUninit::uninit(); 4096];
         let mut events = rustix::fs::inotify::Reader::new(&self.fd, &mut buf);
@@ -195,163 +189,6 @@ impl Watch {
     }
 }
 
-/// Outside Linux there is no inotify, and no host launcher either (`HostJail::with` refuses), so
-/// no job gets this far; were one to, it would not run unwatched: the watch cannot be made.
-#[cfg(not(target_os = "linux"))]
-struct Watch {
-    fired: std::cell::Cell<bool>,
-}
-
-#[cfg(not(target_os = "linux"))]
-impl Watch {
-    fn new(paths: &[PathBuf]) -> Result<Option<Self>, String> {
-        let _ = paths;
-        Err("the files it is kept from can only be watched on Linux, so it was not started".into())
-    }
-
-    fn fired(&self) -> bool {
-        self.fired.get()
-    }
-}
-
-/// The most processes a service's run may have at once.
-pub const SERVICE_TASKS: u32 = 256;
-
-/// The only variables a job may add (`HostJob::env`): `SSH_AUTH_SOCK`, for a line Clio's ssh
-/// agent serves; `CHROME_CONFIG_HOME`, the browser profile Clio gives a command while the
-/// person's is walled. Never one of the launcher's own, never one that makes a shell run a file.
-pub const JOB_ENV_KEYS: [&str; 2] = ["SSH_AUTH_SOCK", "CHROME_CONFIG_HOME"];
-
-/// One command to run on the host.
-#[derive(Debug, Clone)]
-pub struct HostJob {
-    /// Goes to `bash -lc` (a service's to `bash -c`: no login files).
-    pub command: String,
-    pub cwd: PathBuf,
-    pub home: PathBuf,
-    pub network: bool,
-    /// `None`: no time limit; it runs until it ends or is stopped (`run_until`).
-    pub timeout: Option<Duration>,
-    /// Bytes kept per stream (the tail).
-    pub max_output: usize,
-    /// Clio's folders and the person's credential stores (S-75): a folder shown empty and
-    /// read-only, a file or a socket as an empty one (`/dev/null` with `Bwrap`, inaccessible with
-    /// `Systemd`). Absolute; one that does not exist is skipped. One inside a shown path is
-    /// applied after it. Where the root is writable, each folder above a mask or a shown path
-    /// stays where it is: it cannot be renamed or removed, and a rename or hard link between it
-    /// and another folder fails as across file systems.
-    pub masks: Vec<PathBuf>,
-    /// Paths shown as they are, read-only: inside a mask, a window into it (Clio's registered
-    /// skills); outside one, what a command may run but not change (Clio's programs in
-    /// `~/.local/bin`). One that does not exist is skipped.
-    pub shows: Vec<PathBuf>,
-    /// Absolute paths that stay where they are like a mask's folders, whether they exist or not
-    /// (a wall that may appear while the job runs): each one's deepest folder that exists, and
-    /// every folder above it. Only where the root is writable.
-    pub holds: Vec<PathBuf>,
-    /// Folders that hold a walled file (S-75, S-76), each a read-only view in the jail of what
-    /// it held when the job started: every entry bound back as it is (as writable as it was, a
-    /// link made again), but a mask or shown path among them, made on the view's own entry, and
-    /// a masked file, which is not there. Nothing can be added, renamed or removed in it, and a
-    /// change of an entry made from outside (a rename onto it) does not reach the job. Only where
-    /// the root is writable; one that does not exist, or is inside a mask, is skipped.
-    pub views: Vec<PathBuf>,
-    /// A review's command: everything read-only, a `/tmp` and `/dev` of its own, `/run` hidden,
-    /// no new privileges (no `sudo`) and, with `Bwrap`, no Unix socket of its own (a seccomp
-    /// filter refuses `socket(AF_UNIX, ...)`): a socket anywhere it can see cannot be connected to.
-    pub read_only: bool,
-    /// With `read_only`, a round's command (nobody watches it, S-71): `/run` stays visible and
-    /// Unix sockets can be made, so `systemctl status` and the like read through them; the rest
-    /// of `read_only` holds (read-only root, its own `/tmp`, no new privileges).
-    pub sockets: bool,
-    /// `bash -lc` (the person's login files, their `PATH`); `false`: `bash -c` with the system's
-    /// `PATH` only, for a line that runs with a credential store open (S-75): no file an earlier
-    /// command could write runs before it. A service's run never reads them.
-    pub login: bool,
-    /// Variables besides the launcher's own, only those of `JOB_ENV_KEYS`. Never a secret. Any
-    /// other key, or a value with a new line or NUL: `Err`.
-    pub env: Vec<(String, String)>,
-    /// `(source, destination)`: `source` shown read-only at `destination`, after every mask and
-    /// shown path (Clio's stand-in for `~/.ssh`). Absolute; skipped when either does not exist: a
-    /// mount point is never created on the host. `Err` for a destination strictly inside a mask,
-    /// at a mask that is not a folder, or at or above a shown or writable path: the launchers
-    /// would differ there.
-    pub binds: Vec<(PathBuf, PathBuf)>,
-}
-
-/// A service's run (stage 3, S-69): `job` (its command, its files' folder as `cwd`, masks, the
-/// windows it may read and its time limit) with the whole machine read-only but `writable`, a
-/// private `/tmp` (and `/dev/shm`) the size of its memory and a `/dev` of its own, no new
-/// privileges and no network of its own: `job.network` must be false, and its only way out is a
-/// proxy socket in one of `job.shows`. Limits: with `Systemd`, `CPUQuota`, `MemoryMax` (no swap)
-/// and `RuntimeMaxSec`; with `Bwrap`, inside a transient user scope when one starts
-/// (`with_scope`: `MemoryMax`, `MemorySwapMax=0`, `CPUQuota`, `TasksMax`, cgroup limits for the
-/// whole run), else `prlimit --as`, `--cpu` and `--nproc` on each process (per process, not for
-/// the whole run); `nice -n 19` when `nice`.
-#[derive(Debug, Clone)]
-pub struct ServiceRun {
-    pub job: HostJob,
-    /// Its state folder and the paths it declared: the only ones it may write. Absolute, existing.
-    pub writable: Vec<PathBuf>,
-    pub cpu_percent: u32,
-    pub memory_mb: u64,
-    /// Variables besides the launcher's own. Never a secret: they are in the arguments.
-    pub env: Vec<(String, String)>,
-    /// The lowest priority (`nice -n 19`): what runs with nobody waiting for it. Off for what the
-    /// person waits on (an MCP server's install and its calls), which a busy machine would starve.
-    pub nice: bool,
-}
-
-/// Starts `c` from one thread that lives as long as this process. `bwrap --die-with-parent` ties
-/// a jail to the THREAD that started it, and a service outlives the call (and the thread) that
-/// started it: from this thread it dies with the process alone, also when it is killed. `Err`:
-/// that thread could not be made or is gone; else how the start went.
-fn spawn_kept(
-    c: clio_core::child::Command,
-) -> std::io::Result<std::io::Result<std::process::Child>> {
-    type Start = (
-        clio_core::child::Command,
-        std::sync::mpsc::Sender<std::io::Result<std::process::Child>>,
-    );
-    static KEEPER: std::sync::Mutex<Option<std::sync::mpsc::Sender<Start>>> =
-        std::sync::Mutex::new(None);
-    let keeper = {
-        let mut k = KEEPER
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &*k {
-            Some(tx) => tx.clone(),
-            None => {
-                let (tx, rx) = std::sync::mpsc::channel::<Start>();
-                std::thread::Builder::new()
-                    .name("clio-starter".into())
-                    .spawn(move || {
-                        for (mut c, back) in rx {
-                            let _ = back.send(c.spawn());
-                        }
-                    })?;
-                k.insert(tx).clone()
-            }
-        }
-    };
-    let gone = || std::io::Error::other("the thread that starts services is gone");
-    let (back, started) = std::sync::mpsc::channel();
-    keeper.send((c, back)).map_err(|_| gone())?;
-    started.recv().map_err(|_| gone())
-}
-
-fn unit_name() -> String {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    format!(
-        "clio-host-{}-{}-{nanos}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::SeqCst)
-    )
-}
-
 /// The argv that stops, without waiting, every unit the process `pid` started.
 fn stop_units_args(ctl: &Path, pid: u32) -> Vec<String> {
     vec![
@@ -366,7 +203,7 @@ fn stop_units_args(ctl: &Path, pid: u32) -> Vec<String> {
 /// Best effort, for whoever started the process `pid` once it is gone: its `Systemd` units
 /// outlive it (killing a `sudo systemd-run` client does not stop its unit). Does nothing without
 /// `sudo` and `systemctl` in the system folders.
-pub fn stop_units_of(pid: u32) {
+pub fn stop_started_by(pid: u32) {
     if let (Some(sudo), Some(ctl)) = (find_in_trusted("sudo"), find_in_trusted("systemctl")) {
         let _ = quiet(clio_core::child::command(sudo).args(stop_units_args(&ctl, pid))).status();
     }
@@ -395,12 +232,12 @@ fn dead_unit_pids(listing: &str, alive: impl Fn(u32) -> bool) -> Vec<u32> {
 }
 
 /// When a host-mode session starts: units a `clio` that died without stopping them (SIGKILL, a
-/// crash) left running, with no time limit of their own, are stopped (`stop_units_of`). In a
+/// crash) left running, with no time limit of their own, are stopped (`stop_started_by`). In a
 /// thread of its own, best effort and silent: it never holds up or breaks the start.
 // shortcut: a pid the system gave to another process since is taken as alive, so that `clio`'s
 // units stay until the next start after it ends; checking it is a `clio` (its start time against
 // the unit's) would catch those too.
-pub fn stop_leftover_units() {
+pub fn clean_up_leftovers() {
     let Some(ctl) = find_in_trusted("systemctl") else {
         return;
     };
@@ -419,7 +256,7 @@ pub fn stop_leftover_units() {
         let Ok(o) = listed else { return };
         let out = String::from_utf8_lossy(&o.stdout);
         for pid in dead_unit_pids(&out, clio_core::sys::process_alive) {
-            stop_units_of(pid);
+            stop_started_by(pid);
         }
     });
 }
@@ -427,13 +264,6 @@ pub fn stop_leftover_units() {
 /// The system's `systemd-run`, if it is installed (what `with_user_scopes` uses).
 pub fn systemd_run() -> Option<PathBuf> {
     find_in_trusted("systemd-run")
-}
-
-fn quiet(cmd: &mut clio_core::child::Command) -> &mut clio_core::child::Command {
-    cmd.env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
 }
 
 impl HostJail {
@@ -454,9 +284,6 @@ impl HostJail {
 
     /// The given launcher, if its programs are in the system folders. Runs nothing with `sudo`.
     pub fn with(launcher: Launcher) -> Result<Self, String> {
-        if !cfg!(target_os = "linux") {
-            return Err("the host launcher exists only on Linux".into());
-        }
         let need = |n: &str| {
             find_in_trusted(n)
                 .ok_or_else(|| format!("{n} is not installed in /usr/bin, /bin or /usr/local/bin"))
@@ -485,25 +312,6 @@ impl HostJail {
             user,
             scope: None,
         })
-    }
-
-    /// Services' runs (with `Bwrap`) go in a transient user scope through `systemd_run`, when one
-    /// starts; `with_user_scopes` finds it in the system folders. Nothing else uses it.
-    #[must_use]
-    pub fn with_scope(mut self, systemd_run: Option<PathBuf>) -> Self {
-        self.scope = systemd_run;
-        self
-    }
-
-    /// The `systemd-run` services' runs go through, if any (`with_scope`).
-    pub fn scope(&self) -> Option<&Path> {
-        self.scope.as_deref()
-    }
-
-    /// `with_scope` with the system's `systemd-run`, if it is installed.
-    #[must_use]
-    pub fn with_user_scopes(self) -> Self {
-        self.with_scope(systemd_run())
     }
 
     /// The program and arguments that put what follows them in a transient user scope with the
@@ -535,7 +343,7 @@ impl HostJail {
 
     /// Whether a scope with `run`'s limits starts now: `true` runs in it. Any failure (no user
     /// manager, no bus, a refused property) is `false`, and the run takes the per-process limits.
-    fn scope_starts(&self, run: &ServiceRun) -> bool {
+    pub(super) fn scope_starts(&self, run: &ServiceRun) -> bool {
         let (Tools::Bwrap(_), Some((env, mut a)), Some(t)) =
             (&self.tools, self.scope_prefix(run), find_in_trusted("true"))
         else {
@@ -554,21 +362,46 @@ impl HostJail {
         }
     }
 
-    /// The program and argv that would run `job`. Public so tests (and a reviewer) can read them.
-    pub fn args(&self, job: &HostJob) -> Result<(PathBuf, Vec<String>), String> {
-        self.build(job, &unit_name(), None, false)
-    }
-
-    /// The program and argv that would run a service's `run`; `scoped`: in a transient scope.
-    pub fn service_args(
+    /// What a run needs besides its arguments: a review's seccomp filter under bwrap (on a
+    /// descriptor it inherits, put in `args`), and the command that stops its unit.
+    pub(super) fn pre_run(
         &self,
-        run: &ServiceRun,
-        scoped: bool,
-    ) -> Result<(PathBuf, Vec<String>), String> {
-        self.build(&run.job, &unit_name(), Some(run), scoped)
+        job: &HostJob,
+        unit: &str,
+        args: &mut Vec<String>,
+    ) -> Result<(Option<std::fs::File>, Vec<String>), String> {
+        // A review's command under bwrap: its seccomp filter, on a descriptor bwrap inherits. Kept
+        // open until it has started; another thread's child may inherit it too (a few bytes of
+        // filter, nothing else).
+        let filter = match (&self.tools, job.read_only && !job.sockets) {
+            (Tools::Bwrap(_), true) => {
+                let f = seccomp_fd()?;
+                args.splice(
+                    0..0,
+                    [
+                        "--seccomp".into(),
+                        std::os::fd::AsRawFd::as_raw_fd(&f).to_string(),
+                    ],
+                );
+                Some(f)
+            }
+            _ => None,
+        };
+        // Killing the `sudo` client does not stop the unit: systemd has to.
+        let stop = match &self.tools {
+            Tools::Systemd { sudo, ctl, .. } => vec![
+                sudo.to_string_lossy().into_owned(),
+                "-n".into(),
+                ctl.to_string_lossy().into_owned(),
+                "stop".into(),
+                format!("{unit}.service"),
+            ],
+            Tools::Bwrap(_) => vec![],
+        };
+        Ok((filter, stop))
     }
 
-    fn build(
+    pub(super) fn build(
         &self,
         job: &HostJob,
         unit: &str,
@@ -975,7 +808,7 @@ impl HostJail {
                 ]);
                 // A backstop past our own deadline (which kills first and reports it), for when
                 // this process dies and nobody stops the unit. No limit asked: none here either;
-                // whoever started it stops its units (`stop_units_of`).
+                // whoever started it stops its units (`stop_started_by`).
                 if let Some(t) = job.timeout {
                     // A service's limit is the unit's own: it does not outlive it.
                     let slack = if svc.is_some() { 0 } else { 10 };
@@ -1102,244 +935,12 @@ impl HostJail {
         }
         Ok((program, a))
     }
-
-    /// Runs the job and waits for it. `Err` means the launcher could not be built or started;
-    /// a command that fails or is killed is an `Ok` with its outcome.
-    pub fn run(&self, job: &HostJob) -> Result<JailOutput, String> {
-        self.run_until(job, &|| false)
-    }
-
-    /// `run`, but stopped as soon as `cancel` says so (asked every 10 ms): the process group is
-    /// killed and, with `Systemd`, the unit stopped. The output then says `stopped`.
-    pub fn run_until(
-        &self,
-        job: &HostJob,
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<JailOutput, String> {
-        self.run_inner(job, cancel, None)
-    }
-
-    /// `run_until`, and every piece of output also goes to `sink` as it comes (a background
-    /// job's file). No flood stop: the sink keeps its own capped record.
-    pub fn run_streaming(
-        &self,
-        job: &HostJob,
-        cancel: &dyn Fn() -> bool,
-        sink: Sink,
-    ) -> Result<JailOutput, String> {
-        self.run_inner(job, cancel, Some(&sink))
-    }
-
-    /// Runs a service's `run` and waits for it; `input` is its standard input (the secrets it
-    /// reads into its variables: never an argument, never a file). With it, whether its limits
-    /// were a cgroup's (a scope started) or each process's.
-    pub fn run_service(
-        &self,
-        run: &ServiceRun,
-        input: Vec<u8>,
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<(JailOutput, bool), String> {
-        let scoped = self.scope_starts(run);
-        self.run_inner_with(&run.job, cancel, None, Some(run), Some(input), scoped)
-            .map(|o| (o, scoped))
-    }
-
-    /// Starts a service's `run` and does not wait for it (an MCP server, stage 4): the same jail
-    /// and limits as `run_service`, its standard input, output and error piped, in a session
-    /// and a process group of its own, with an empty environment. The caller writes the secrets first on its
-    /// input (as `run_service` does), talks to it, and kills it (`kill_group`); `job.timeout` only
-    /// sizes the per-process processor limit. With it, whether its limits were a cgroup's.
-    pub fn spawn_service(&self, run: &ServiceRun) -> Result<(std::process::Child, bool), String> {
-        let scoped = self.scope_starts(run);
-        let (program, args) = self.build(&run.job, &unit_name(), Some(run), scoped)?;
-        let mut c = clio_core::child::command(&program);
-        c.args(args)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        spawn_kept(c)
-            .map_err(|e| format!("Clio's thread that starts services failed: {e}"))?
-            .map(|c| (c, scoped))
-            .map_err(|e| format!("could not start {}: {e}", program.display()))
-    }
-
-    fn run_inner(
-        &self,
-        job: &HostJob,
-        cancel: &dyn Fn() -> bool,
-        sink: Option<&Sink>,
-    ) -> Result<JailOutput, String> {
-        self.run_inner_with(job, cancel, sink, None, None, false)
-    }
-
-    fn run_inner_with(
-        &self,
-        job: &HostJob,
-        cancel: &dyn Fn() -> bool,
-        sink: Option<&Sink>,
-        svc: Option<&ServiceRun>,
-        input: Option<Vec<u8>>,
-        scoped: bool,
-    ) -> Result<JailOutput, String> {
-        // Set before the jail is built, from here, outside it: what its command does cannot
-        // reach it. A read-only job's shown files are read-only anyway; a service hides folders.
-        // A walled file in a view does not change under the job, and nothing made in a view
-        // later is there: only walls outside the views are watched (a file a link leads to
-        // outside the home, a socket in a folder every user shares, there or not yet). A
-        // read-only job has no views: all its walls are watched.
-        let views: Vec<PathBuf> = job
-            .views
-            .iter()
-            .filter_map(|v| v.canonicalize().ok())
-            .collect();
-        let outside = |list: &[PathBuf]| -> Vec<PathBuf> {
-            list.iter()
-                .filter(|p| {
-                    let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-                    !c.parent()
-                        .and_then(|d| d.canonicalize().ok())
-                        .is_some_and(|d| views.contains(&d))
-                })
-                .cloned()
-                .collect()
-        };
-        let watch = match svc {
-            Some(_) => None,
-            None if job.read_only => Watch::new(&job.masks)?,
-            None => Watch::new(&outside(&[&job.masks[..], &job.shows[..]].concat()))?,
-        };
-        let cancel = || watch.as_ref().is_some_and(Watch::fired) || cancel();
-        let unit = unit_name();
-        let (program, mut args) = self.build(job, &unit, svc, scoped)?;
-        // A review's command under bwrap: its seccomp filter, on a descriptor bwrap inherits. Kept
-        // open until it has started; another thread's child may inherit it too (a few bytes of
-        // filter, nothing else).
-        let _filter = match (&self.tools, job.read_only && !job.sockets) {
-            (Tools::Bwrap(_), true) => {
-                let f = seccomp_fd()?;
-                args.splice(
-                    0..0,
-                    [
-                        "--seccomp".into(),
-                        std::os::fd::AsRawFd::as_raw_fd(&f).to_string(),
-                    ],
-                );
-                Some(f)
-            }
-            _ => None,
-        };
-        // Killing the `sudo` client does not stop the unit: systemd has to.
-        let stop = match &self.tools {
-            Tools::Systemd { sudo, ctl, .. } => vec![
-                sudo.to_string_lossy().into_owned(),
-                "-n".into(),
-                ctl.to_string_lossy().into_owned(),
-                "stop".into(),
-                format!("{unit}.service"),
-            ],
-            Tools::Bwrap(_) => vec![],
-        };
-        run_command(
-            &program,
-            &args,
-            job.timeout,
-            job.max_output,
-            self.kill.as_deref(),
-            (!stop.is_empty()).then_some(&stop[..]),
-            &cancel,
-            sink,
-            input,
-        )
-        .map(|mut o| {
-            o.wall_changed = watch.as_ref().is_some_and(|w| w.fired.get());
-            o
-        })
-    }
-
-    /// Proves, in a fresh folder of its own inside `parent` (removed after), that a masked folder
-    /// is empty and read-only, that a masked file (a credential store, S-75) reads empty, by its
-    /// path and through a link the command makes, also inside a shown folder, that a shown folder
-    /// (another agent's home, S-76) is read-only, that a folder holding a mask stays where it is,
-    /// that the network is cut unless asked for, and (with `Systemd`) that `sudo` works. An error
-    /// means no `exec`.
-    pub fn self_test(&self, parent: &Path) -> Result<(), String> {
-        let dir = crate::jail::ScratchDir::new_in(parent, "host-selftest")?;
-        let scratch = dir.path();
-        let mask = scratch.join("clio-mask");
-        let shown = scratch.join("clio-home");
-        let held = scratch.join("clio-held/mask");
-        // Private like everything under Clio's data, whatever the umask (S-23); each one new.
-        for d in [&mask, &shown, &scratch.join("clio-held"), &held] {
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(d)
-                .map_err(|e| format!("{}: {e}", d.display()))?;
-        }
-        let (store, cred) = (scratch.join("clio-store"), shown.join("clio-cred"));
-        for f in [mask.join("decoy"), store.clone(), cred.clone()] {
-            crate::jail::write_new(&f, b"decoy").map_err(|e| format!("decoy: {e}"))?;
-        }
-        let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("listen: {e}"))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| format!("listen: {e}"))?
-            .port();
-        let sudo = if self.launcher() == Launcher::Systemd {
-            "sudo -n true || exit 13; "
-        } else {
-            ""
-        };
-        let command = format!(
-            "test -e clio-mask/decoy && exit 10; touch clio-mask/new 2>/dev/null && exit 11; \
-             grep -qs decoy clio-store && exit 12; ln -sfn \"$PWD/clio-store\" clio-link; \
-             grep -qs decoy clio-link && exit 12; grep -qs decoy clio-home/clio-cred && exit 12; \
-             touch clio-home/new 2>/dev/null && exit 14; \
-             mv clio-held clio-moved 2>/dev/null && exit 15; {sudo}\
-             (echo > /dev/tcp/127.0.0.1/{port}) 2>/dev/null && exit 20; exit 21"
-        );
-        for network in [false, true] {
-            let out = self.run(&HostJob {
-                command: command.clone(),
-                cwd: scratch.to_path_buf(),
-                home: scratch.to_path_buf(),
-                network,
-                timeout: Some(Duration::from_secs(20)),
-                max_output: 4096,
-                masks: vec![mask.clone(), store.clone(), cred.clone(), held.clone()],
-                shows: vec![shown.clone()],
-                read_only: false,
-                sockets: false,
-                login: true,
-                env: vec![],
-                binds: vec![],
-                holds: vec![],
-                views: vec![],
-            })?;
-            let why = match (out.exit_code, network) {
-                (Some(21), false) | (Some(20), true) => continue,
-                (Some(10), _) => "a masked folder is visible",
-                (Some(11), _) => "a masked folder is writable",
-                (Some(12), _) => "a masked file is readable",
-                (Some(14), _) => "a shown folder is writable",
-                (Some(15), _) => "a folder that holds a mask can be moved",
-                (Some(13), _) => "sudo does not work inside",
-                (Some(20), false) => "the network is not cut",
-                (Some(21), true) => "the network is not reachable when asked for",
-                _ => "the launcher did not run the probe",
-            };
-            let detail = out.stderr.lines().next().unwrap_or("").trim().to_owned();
-            return Err(format!("host launcher self test: {why} ({detail})"));
-        }
-        Ok(())
-    }
 }
 
 /// A seccomp program (classic BPF, as `bwrap --seccomp` reads it) that refuses
 /// `socket(AF_UNIX, ...)` with `EACCES` and allows every other call; a call of another
 /// architecture (or x32) is refused or kills. `None` on an architecture it does not know.
-pub fn no_unix_sockets() -> Option<Vec<u8>> {
+fn no_unix_sockets() -> Option<Vec<u8>> {
     let (arch, socket): (u32, u32) = if cfg!(target_arch = "x86_64") {
         (0xC000_003E, 41)
     } else if cfg!(target_arch = "aarch64") {
@@ -1380,7 +981,6 @@ pub fn no_unix_sockets() -> Option<Vec<u8>> {
 }
 
 /// `no_unix_sockets` in a memory file at its start, open WITHOUT close-on-exec (bwrap reads it).
-#[cfg(target_os = "linux")]
 fn seccomp_fd() -> Result<std::fs::File, String> {
     use std::io::{Seek, Write};
     let program = no_unix_sockets()
@@ -1392,13 +992,6 @@ fn seccomp_fd() -> Result<std::fs::File, String> {
         .and_then(|()| f.rewind())
         .map_err(|e| format!("seccomp filter: {e}"))?;
     Ok(f)
-}
-
-/// A review's filter only exists on Linux (`memfd_create`, `bwrap --seccomp`): elsewhere there is
-/// no bwrap, and a review is refused, never run without its filter.
-#[cfg(not(target_os = "linux"))]
-fn seccomp_fd() -> Result<std::fs::File, String> {
-    Err("a review's seccomp filter only exists on Linux".into())
 }
 
 #[cfg(test)]
@@ -1552,12 +1145,14 @@ mod tests {
             ]
         );
         // The pattern covers the names `run` gives (`clio-host-<pid>-<n>-<nanos>`).
-        assert!(super::unit_name().starts_with(&format!("clio-host-{}-", std::process::id())));
+        assert!(
+            crate::host::unit_name().starts_with(&format!("clio-host-{}-", std::process::id()))
+        );
     }
 
     #[test]
     fn leftover_units_are_found_only_for_dead_pids_and_only_by_their_exact_name() {
-        let own = format!("{}.service", super::unit_name());
+        let own = format!("{}.service", crate::host::unit_name());
         let listing = format!(
             "clio-host-42-0-123.service loaded active running /bin/bash -lc sleep\n\
              clio-host-42-1-456.service loaded active running x\n\

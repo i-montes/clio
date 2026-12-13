@@ -210,26 +210,23 @@ la fachada `HostJail` (`detect`, `with`, `launcher`, `args`, `service_args`, `ru
 con inotify, `unit_name`, `stop_units_*`, `dead_unit_pids`, `stop_leftover_units`, `scope_prefix`,
 `scope_starts`, `with_scope`, `no_unix_sockets` y `seccomp_fd`.
 
-- [ ] **Paso 1.** `Launcher` gana la variante de macOS ya en esta fase, para que los `match` de
-  fuera queden completos de una vez:
-
-  ```rust
-  pub enum Launcher { Systemd, Bwrap, Seatbelt }
-  ```
-
-  Nadie construye `Seatbelt` todavía. Cada `match` sobre `Launcher` fuera de `clio-node`
-  (`walls::unmapped`, `ssh/hosts.rs`, `doctor.rs`) trata `Seatbelt` como `Bwrap` y lleva un
-  comentario `// macOS: se decide en la fase 1`.
-- [ ] **Paso 2.** Lo que hoy es de systemd en la fachada pasa a nombres neutros:
-  - `stop_leftover_units()` → `clean_up_leftovers()` (en macOS, nada);
-  - `stop_units_of(pid)` → `stop_started_by(pid)`;
-  - `with_user_scopes()`, `scope()`, `scope_prefix()` → se quedan, pero viven en `linux.rs` y la
-    fachada los reexporta; su versión neutra es de la tarea 6.
-- [ ] **Paso 3.** `host/macos.rs`: `with` devuelve `Err("the host launcher exists only on Linux")`
-  y `Watch::new` el texto de hoy. `seccomp_fd` deja de existir fuera de `linux.rs`.
-- [ ] **Paso 4.** Verificar: `CLIO_REQUIRE_JAIL=1 cargo test --locked -p clio-node -p clio-toolhost`,
-  `cargo test --locked -p clio-brain --test host_cli`, `just attacks`.
-- [ ] **Paso 5.** Commit: `refactor(node): el lanzador del modo host tiene su módulo por sistema`.
+- [x] **Paso 1.** `Launcher` NO gana todavía la variante `Seatbelt`: fuera de `clio-node` nadie
+  hace un `match` completo sobre `Launcher`, solo comparaciones con `Bwrap`. La fase 1 añade la
+  variante cuando exista el lanzador y revisa esas comparaciones, que tratarían `Seatbelt` como
+  `Systemd`: `walls.rs:139` (`launcher != Some(Bwrap)`), `services.rs:816`
+  (`launcher() != Bwrap`), `doctor.rs:1082` y `subagent.rs:53`.
+- [x] **Paso 2.** `stop_leftover_units()` → `clean_up_leftovers()`, `stop_units_of(pid)` →
+  `stop_started_by(pid)`; en macOS no hacen nada. `with_scope`, `scope`, `with_user_scopes` quedan
+  en la fachada; `scope_prefix` y `systemd_run` viven en `linux.rs` (en macOS, `systemd_run` da
+  `None`); su nombre neutro es de la tarea 6.
+- [x] **Paso 3.** El `struct HostJail` es de cada sistema (sus campos, salvo `kill` y `scope`, solo
+  los usa Linux). `host/macos.rs`: `Tools` es un tipo vacío, `with` y `detect` se niegan,
+  `Watch::new` da el texto de hoy. `multiplexer_dirs`, `holders`, `quiet`, `no_unix_sockets` y
+  `seccomp_fd` viven en `linux.rs`; la fase 1 sube a `mod.rs` lo que Seatbelt comparta.
+- [x] **Paso 4.** Verificado, y además `cargo clippy -p clio-core -p clio-node -p clio-toolhost
+  --target aarch64-apple-darwin` desde Linux (`rustup target add aarch64-apple-darwin`; `clio-brain`
+  no, porque sus dependencias en C necesitan el SDK de Apple).
+- [x] **Paso 5.** Commit: `refactor(node): el lanzador del modo host tiene su módulo por sistema`.
 
 ---
 

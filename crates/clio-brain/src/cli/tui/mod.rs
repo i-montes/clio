@@ -430,7 +430,7 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
     // An approval runs in this process, with its own host launcher: its units carry this pid and
     // outlive it (a signal can come while one runs).
     if ctx.answered.load(Ordering::SeqCst) {
-        clio_node::host::stop_units_of(std::process::id());
+        clio_node::host::stop_started_by(std::process::id());
     }
     // The shell convention for a process ended by a signal; a terminal that hung up is SIGHUP.
     Ok(match ended.load(Ordering::SeqCst) {
