@@ -641,7 +641,7 @@ impl Toolhost {
         // Units a `clio` killed before it could stop them do not run forever as the person.
         // `CLIO_JAIL=off` has no commands: no launcher, and systemd is not asked either.
         if host.is_some() && !std::env::var("CLIO_JAIL").is_ok_and(|v| v == "off") {
-            clio_node::host::stop_leftover_units();
+            clio_node::host::clean_up_leftovers();
         }
         private_dir(runtime).map_err(text)?;
         let sock_dir = runtime.join(format!(
@@ -751,7 +751,7 @@ impl Toolhost {
             }
             let _ = c.wait();
             if self.host {
-                clio_node::host::stop_units_of(c.id());
+                clio_node::host::stop_started_by(c.id());
             }
         }
         let _ = std::fs::remove_dir_all(&self.sock_dir);

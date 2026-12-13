@@ -35,11 +35,6 @@ pub(super) fn probe_failed(why: &str) -> String {
     format!("the jail cannot start here ({why})")
 }
 
-// shortcut: the host launcher (host.rs) still names bwrap until fase 0, tarea 4 moves it.
-pub(crate) fn bwrap_version(_bwrap: &Path) -> Result<(u32, u32, u32), String> {
-    Err("bwrap exists only on Linux".into())
-}
-
 pub(crate) fn bind_abstract(_name: &str) -> Result<UnixListener, String> {
     Err("abstract unix sockets exist only on Linux".into())
 }

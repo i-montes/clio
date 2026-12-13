@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
 #[cfg(target_os = "linux")]
 use linux as os;
 #[cfg(target_os = "macos")]
@@ -21,7 +21,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
 
-pub(crate) use os::{bind_abstract, bwrap_version};
+pub(crate) use os::bind_abstract;
 
 const TRUSTED_DIRS: [&str; 3] = ["/usr/bin", "/bin", "/usr/local/bin"];
 
