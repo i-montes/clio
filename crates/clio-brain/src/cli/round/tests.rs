@@ -169,7 +169,7 @@ fn run_due_never_waits_for_a_round() {
         )
     );
     let e = start(None, 600, &slow).unwrap_err();
-    assert!(e.starts_with("systemd-run is not here"), "{e}");
+    assert!(e.starts_with(crate::cli::outside::MISSING), "{e}");
 }
 
 /// An item waiting for the person, set aside by run `run`.

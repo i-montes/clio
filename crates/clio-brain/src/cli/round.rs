@@ -54,7 +54,12 @@ pub const JUDGE_SILENT: &str = "the judge did not answer";
 /// Clio's own notices (a failure, a cut) are cut at this many characters.
 const OWN_MAX: usize = 300;
 /// Why no round runs where no scope of its own can be made.
-const NO_SCOPE: &str = "systemd-run is not here, so a round cannot run in a scope of its own, stopped from outside past its time";
+fn no_scope() -> String {
+    format!(
+        "{}, so a round cannot run in a scope of its own, stopped from outside past its time",
+        super::outside::MISSING
+    )
+}
 
 pub fn root(d: &Dirs) -> PathBuf {
     d.data.join("round")
@@ -219,7 +224,7 @@ pub fn run_due(d: &Dirs, now: i64) -> Vec<String> {
         // Whether a newer Clio exists, asked at most once a day: the round may tell the person.
         super::update::refresh(d, now);
         start(
-            super::services::systemd_run().as_deref(),
+            super::outside::tool().as_deref(),
             cfg.round.max_seconds,
             &exe,
         )
@@ -261,9 +266,13 @@ fn run_due_with(
 /// which may then end without stopping it), stopped from outside 5 minutes past
 /// `round.max_seconds`, and does not wait. No `systemd-run`: no round.
 fn start(systemd_run: Option<&Path>, max_seconds: u64, exe: &Path) -> Res<()> {
-    let sr = systemd_run.ok_or(NO_SCOPE)?;
-    let stop = format!("RuntimeMaxSec={}", max_seconds.saturating_add(300));
-    services::start_detached(sr, &[stop], exe, &["round", "run-timer"])
+    let sr = systemd_run.ok_or_else(no_scope)?;
+    super::outside::start_detached(
+        sr,
+        Some(max_seconds.saturating_add(300)),
+        exe,
+        &["round", "run-timer"],
+    )
 }
 
 // ---- what it is given ------------------------------------------------------------------------

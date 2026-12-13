@@ -299,9 +299,7 @@ impl Found {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| fetch::version(v).is_some()),
             vault: dirs.data.join("vault.bin").exists(),
-            timer: super::services::UNITS
-                .iter()
-                .all(|u| dirs.home.join(".config/systemd/user").join(u).is_file()),
+            timer: super::timer::files_exist(&dirs.home),
             bwrap: sys.find("bwrap").is_some(),
         }
     }

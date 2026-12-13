@@ -331,8 +331,8 @@ fn open_unattended_with(
             Err(e) => Err(e),
         },
         State::Stopped => (|| {
-            let sr = systemd_run.ok_or(super::services::NO_SCOPE)?;
-            super::services::start_detached(sr, &[], exe, &["vault", "start", "--sealed"])?;
+            let sr = systemd_run.ok_or_else(super::services::no_scope)?;
+            super::outside::start_detached(sr, None, exe, &["vault", "start", "--sealed"])?;
             for _ in 0..80 {
                 if (io.ready)(dirs) {
                     return Ok(());
@@ -1209,7 +1209,10 @@ mod tests {
         }
         let told = crate::cli::services::take_notices(&dirs);
         assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].contains(crate::cli::services::NO_SCOPE), "{told:?}");
+        assert!(
+            told[0].contains(&crate::cli::services::no_scope()),
+            "{told:?}"
+        );
     }
 
     #[test] // S-80

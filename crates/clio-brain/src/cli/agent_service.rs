@@ -540,7 +540,7 @@ pub(crate) fn start_trial_with(
         return Err(format!("{} is not an agent service", p.id));
     };
     let sr =
-        systemd_run.ok_or_else(|| format!("{}: nothing was tried", super::services::NO_SCOPE))?;
+        systemd_run.ok_or_else(|| format!("{}: nothing was tried", super::services::no_scope()))?;
     let dir = trial_dir(d, &p.id);
     let mut made: Vec<&str> = Vec::new();
     let started = (|| {
@@ -572,11 +572,8 @@ pub(crate) fn start_trial_with(
             &serde_json::to_vec(&made).map_err(|e| e.to_string())?,
         )?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let props = [format!(
-            "RuntimeMaxSec={}",
-            agent.limits.seconds.saturating_add(300)
-        )];
-        super::services::start_detached(sr, &props, &exe, &["services", "trial", &p.id])
+        let stop_after = Some(agent.limits.seconds.saturating_add(300));
+        super::outside::start_detached(sr, stop_after, &exe, &["services", "trial", &p.id])
             .map_err(|e| format!("its trial did not start: {e}"))
     })();
     if let Err(e) = started {
