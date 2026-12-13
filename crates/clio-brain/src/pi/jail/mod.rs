@@ -192,10 +192,6 @@ fn egress_parent(l: &Launch) -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
-fn strings(xs: &[&str]) -> Vec<String> {
-    xs.iter().map(|s| (*s).to_owned()).collect()
-}
-
 impl PiJail {
     /// `argv` run inside the jail with Pi's environment. The environment is set on `bwrap`
     /// itself, never with `--setenv`: the arguments of a process are readable by every user of

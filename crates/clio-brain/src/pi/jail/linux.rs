@@ -3,10 +3,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::{Launch, PiJail, host_mode, strings};
+use super::{Launch, PiJail, host_mode};
 
 /// Pi runs in a jail here.
 pub(super) const SUPPORTED: bool = true;
+
+fn strings(xs: &[&str]) -> Vec<String> {
+    xs.iter().map(|s| (*s).to_owned()).collect()
+}
 
 /// What the person installs or turns on when the jail cannot start.
 pub(super) const NEEDS: &str = "install bubblewrap (bwrap) and enable user namespaces";
