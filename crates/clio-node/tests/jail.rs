@@ -713,7 +713,7 @@ fn the_argv_has_no_shell_and_every_isolation_flag() {
         read_only: vec![".git".into()],
         ..Job::default()
     };
-    let a = j.bwrap_args(&job).unwrap();
+    let a = j.args(&job).unwrap();
     for flag in [
         "--unshare-all",
         "--unshare-user",
@@ -742,7 +742,7 @@ fn the_argv_has_no_shell_and_every_isolation_flag() {
     assert_eq!(binds.len(), 1);
     assert_eq!(a.last().unwrap(), "unittest");
     assert!(
-        j.bwrap_args(&Job {
+        j.args(&Job {
             argv: vec!["python3".into()],
             ..job
         })

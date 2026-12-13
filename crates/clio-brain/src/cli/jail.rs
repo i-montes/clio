@@ -9,11 +9,11 @@ use clio_node::{Jail, SelfCheck, SelfTest};
 
 pub enum Status {
     /// Proven: `run_tests` may be offered.
-    Ready { bwrap: String, test: SelfTest },
+    Ready { launcher: String, test: SelfTest },
     /// The jail cannot run here (missing tool, no namespaces, not Linux, switched off).
     Unavailable(String),
     /// It runs but a check FAILED: a hole. The tool stays closed.
-    Failed { bwrap: String, test: SelfTest },
+    Failed { launcher: String, test: SelfTest },
 }
 
 impl Status {
@@ -24,8 +24,8 @@ impl Status {
     /// One line for `clio run`.
     pub fn summary(&self) -> String {
         match self {
-            Self::Ready { bwrap, test } => format!(
-                "jail active (bwrap {bwrap}, {} escape tests stopped): the agent can run tests",
+            Self::Ready { launcher, test } => format!(
+                "jail active ({launcher}, {} escape tests stopped): the agent can run tests",
                 test.checks.len()
             ),
             Self::Unavailable(why) => {
@@ -57,13 +57,13 @@ pub fn check_fresh() -> Status {
         Ok(j) => j,
         Err(e) => return Status::Unavailable(e),
     };
-    let bwrap = jail.bwrap_version();
+    let launcher = jail.describe();
     let parent = super::home::Dirs::from_env()
         .map_or_else(|_| std::env::temp_dir(), |d| d.self_test_parent());
     match jail.self_test(&parent) {
         Err(e) => Status::Unavailable(e),
-        Ok(test) if test.ok() => Status::Ready { bwrap, test },
-        Ok(test) => Status::Failed { bwrap, test },
+        Ok(test) if test.ok() => Status::Ready { launcher, test },
+        Ok(test) => Status::Failed { launcher, test },
     }
 }
 

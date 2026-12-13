@@ -1,16 +1,8 @@
-//! A jail for ONE command, built on `bwrap` (bubblewrap). Nothing here runs a shell: the caller
-//! hands over an explicit argv. Everything fails closed: if `bwrap`, `prlimit` or unprivileged
-//! namespaces are missing, `Jail::detect` / `Jail::probe` return an error and nothing runs with
-//! less jail than asked for.
-//!
-//! What the command sees: a new root made of the read-only `/usr` (plus the symlinks or folders
-//! `/bin`, `/lib`, `/lib64` and the loader cache), a private `/proc`, `/dev` and `/tmp`, and the
-//! working folder at `/work` (read and write). Nothing else of the person's machine is mounted.
-//! No network, no other processes, an empty environment with a fixed `PATH`.
-//!
-//! What it does NOT do (see docs/threat-model.md): no seccomp filter (the kernel's whole syscall
-//! surface stays reachable), no CPU-time accounting beyond `prlimit`, no disk quota on `/work`,
-//! no protection against a kernel bug or a side channel.
+//! A jail for ONE command. Nothing here runs a shell: the caller hands over an explicit argv.
+//! Everything fails closed: if the system's jail is missing or cannot start, `Jail::detect` /
+//! `Jail::probe` return an error and nothing runs with less jail than asked for. How the jail is
+//! built is the system's (`linux.rs`: `bwrap`); running it, keeping its output and stopping it
+//! is common.
 
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
@@ -20,12 +12,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Oldest `bwrap` accepted: 0.8.0 added `--disable-userns`, which we require.
-pub const MIN_BWRAP: (u32, u32, u32) = (0, 8, 0);
-/// `--size` for `--tmpfs` arrived in 0.9.0; older versions run with an unbounded `/tmp`.
-const SIZE_BWRAP: (u32, u32, u32) = (0, 9, 0);
-/// The environment of the jailed command. Nothing else exists in it.
-const FIXED_PATH: &str = "/usr/bin:/bin";
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as os;
+
+pub(crate) use os::{bind_abstract, bwrap_version};
+
 const TRUSTED_DIRS: [&str; 3] = ["/usr/bin", "/bin", "/usr/local/bin"];
 
 #[derive(Debug, Clone)]
@@ -109,10 +106,8 @@ impl JailOutput {
 
 #[derive(Debug, Clone)]
 pub struct Jail {
-    bwrap: PathBuf,
-    prlimit: PathBuf,
+    os: os::Launcher,
     kill: Option<PathBuf>,
-    version: (u32, u32, u32),
     pub limits: Limits,
 }
 
@@ -122,35 +117,6 @@ pub fn find_in_trusted(name: &str) -> Option<PathBuf> {
         .iter()
         .map(|d| Path::new(d).join(name))
         .find(|p| p.is_file())
-}
-
-fn push(a: &mut Vec<String>, xs: &[&str]) {
-    a.extend(xs.iter().map(|s| (*s).to_owned()));
-}
-
-fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
-    let v = text.split_whitespace().last()?;
-    let mut it = v.split('.').map(|n| n.parse::<u32>().ok());
-    Some((it.next()??, it.next()??, it.next().flatten().unwrap_or(0)))
-}
-
-/// The version of `bwrap`, refused when older than `MIN_BWRAP`.
-pub(crate) fn bwrap_version(bwrap: &Path) -> Result<(u32, u32, u32), String> {
-    let out = clio_core::child::command(bwrap)
-        .arg("--version")
-        .env_clear()
-        .output()
-        .map_err(|e| format!("could not run {}: {e}", bwrap.display()))?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let version = parse_version(&text)
-        .ok_or_else(|| format!("could not read the bwrap version from {text:?}"))?;
-    if version < MIN_BWRAP {
-        return Err(format!(
-            "bwrap {}.{}.{} is too old, 0.8.0 or newer is needed (--disable-userns)",
-            version.0, version.1, version.2
-        ));
-    }
-    Ok(version)
 }
 
 /// Where a command's output goes as it comes (a background job's file), besides its tail.
@@ -237,40 +203,33 @@ impl Drop for Reaper<'_> {
 }
 
 impl Jail {
-    /// Finds `bwrap` and `prlimit` in the system folders and checks the `bwrap` version. This
-    /// does NOT prove namespaces work on this kernel: `probe` does.
+    /// Finds the system's jail and checks it is one Clio accepts. This does NOT prove it starts
+    /// here: `probe` does.
     pub fn detect() -> Result<Self, String> {
-        if !cfg!(target_os = "linux") {
-            return Err("the jail exists only on Linux (it needs bubblewrap)".into());
-        }
-        let bwrap = find_in_trusted("bwrap")
-            .ok_or("bwrap (bubblewrap) is not installed in /usr/bin, /bin or /usr/local/bin")?;
-        let prlimit = find_in_trusted("prlimit")
-            .ok_or("prlimit (util-linux) is not installed: there would be no resource limits")?;
-        let version = bwrap_version(&bwrap)?;
-        if !Path::new("/usr").is_dir() {
-            return Err("there is no /usr to mount read-only".into());
-        }
         Ok(Self {
-            bwrap,
-            prlimit,
+            os: os::Launcher::detect()?,
             kill: find_in_trusted("kill"),
-            version,
             limits: Limits::default(),
         })
     }
 
-    /// Where `bwrap` is (always in a system folder: `find_in_trusted`).
-    pub fn bwrap(&self) -> &Path {
-        &self.bwrap
+    /// The program that builds the jail (always in a system folder: `find_in_trusted`).
+    pub fn program(&self) -> &Path {
+        self.os.program()
     }
 
-    pub fn bwrap_version(&self) -> String {
-        format!("{}.{}.{}", self.version.0, self.version.1, self.version.2)
+    /// What the jail is, in a few words: `bwrap 0.9.0`.
+    pub fn describe(&self) -> String {
+        self.os.describe()
     }
 
-    /// Runs a trivial command in the jail. An error means the jail cannot start here (the kernel
-    /// forbids unprivileged user namespaces, AppArmor blocks `bwrap`, ...): do not offer tools.
+    /// Where a job whose working folder is `work` sees it.
+    pub fn work_inside(&self, work: &Path) -> PathBuf {
+        self.os.work_inside(work)
+    }
+
+    /// Runs a trivial command in the jail. An error means the jail cannot start here: do not
+    /// offer tools.
     pub fn probe(&self) -> Result<(), String> {
         let work = ScratchDir::new("probe")?;
         let true_bin = find_in_trusted("true").ok_or("no /usr/bin/true to probe with")?;
@@ -288,146 +247,31 @@ impl Jail {
             return Ok(());
         }
         let why = out.stderr.lines().next().unwrap_or("").trim().to_owned();
-        Err(format!(
-            "bwrap cannot start here ({}): the kernel or the system policy probably forbids unprivileged user namespaces",
-            if why.is_empty() {
-                "no message".into()
-            } else {
-                why
-            }
-        ))
+        Err(os::probe_failed(if why.is_empty() {
+            "no message"
+        } else {
+            &why
+        }))
     }
 
-    /// The exact argv of `bwrap`. Public so tests (and a reviewer) can read what the jail is.
-    pub fn bwrap_args(&self, job: &Job) -> Result<Vec<String>, String> {
-        let work = job
-            .work
-            .canonicalize()
-            .map_err(|e| format!("working folder {}: {e}", job.work.display()))?;
-        if !work.is_dir() {
-            return Err(format!("{} is not a folder", work.display()));
-        }
-        let lim = job.limits.as_ref().unwrap_or(&self.limits);
-        let mut a: Vec<String> = Vec::new();
-        push(
-            &mut a,
-            &[
-                "--unshare-all",
-                "--unshare-user", // `--unshare-all` only tries this one: we require it
-                "--unshare-cgroup",
-                "--disable-userns",
-                "--cap-drop",
-                "ALL",
-                "--die-with-parent",
-                "--new-session",
-                "--clearenv",
-                "--setenv",
-                "PATH",
-                FIXED_PATH,
-                "--setenv",
-                "HOME",
-                "/tmp/home",
-                "--setenv",
-                "LANG",
-                "C.UTF-8",
-                "--setenv",
-                "TMPDIR",
-                "/tmp",
-            ],
-        );
-        for (k, v) in &job.env {
-            a.extend(["--setenv".into(), k.clone(), v.clone()]);
-        }
-        push(&mut a, &["--ro-bind", "/usr", "/usr"]);
-        for top in ["/bin", "/sbin", "/lib", "/lib32", "/lib64"] {
-            match std::fs::symlink_metadata(top) {
-                Ok(m) if m.is_symlink() => {
-                    let t = std::fs::read_link(top).map_err(|e| format!("{top}: {e}"))?;
-                    a.extend([
-                        "--symlink".into(),
-                        t.to_string_lossy().into_owned(),
-                        top.into(),
-                    ]);
-                }
-                Ok(m) if m.is_dir() => {
-                    a.extend(["--ro-bind".into(), top.into(), top.into()]);
-                }
-                _ => {}
-            }
-        }
-        if Path::new("/etc/ld.so.cache").is_file() {
-            push(
-                &mut a,
-                &["--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache"],
-            );
-        }
-        push(&mut a, &["--proc", "/proc", "--dev", "/dev"]);
-        if self.version >= SIZE_BWRAP {
-            a.extend(["--size".into(), lim.tmp_bytes.to_string()]);
-        }
-        a.extend([
-            "--tmpfs".into(),
-            "/tmp".into(),
-            "--dir".into(),
-            "/tmp/home".into(),
-        ]);
-        for (host, inside) in &job.mounts {
-            a.extend([
-                "--ro-bind".into(),
-                host.to_string_lossy().into_owned(),
-                inside.to_string_lossy().into_owned(),
-            ]);
-        }
-        let w = work.to_string_lossy().into_owned();
-        let bind = if job.work_read_only {
-            "--ro-bind"
-        } else {
-            "--bind"
-        };
-        a.extend([bind.into(), w.clone(), "/work".into()]);
-        for rel in &job.read_only {
-            let host = work.join(rel);
-            if host.exists() && !rel.contains("..") {
-                a.extend([
-                    "--ro-bind".into(),
-                    host.to_string_lossy().into_owned(),
-                    format!("/work/{rel}"),
-                ]);
-            }
-        }
-        // The root is a tmpfs; nothing may be created in it outside the mounts above.
-        a.extend([
-            "--remount-ro".into(),
-            "/".into(),
-            "--chdir".into(),
-            "/work".into(),
-        ]);
-        a.push("--".into());
-        a.extend([
-            self.prlimit.to_string_lossy().into_owned(),
-            format!("--cpu={}", lim.cpu_secs),
-            format!("--as={}", lim.mem_bytes),
-            format!("--nproc={}", lim.procs),
-            format!("--fsize={}", lim.file_bytes),
-            format!("--nofile={}", lim.open_files),
-            "--core=0".into(),
-            "--".into(),
-        ]);
+    /// The exact arguments of `program()`. Public so tests (and a reviewer) can read what the
+    /// jail is. `argv[0]` must be an absolute path inside the jail.
+    pub fn args(&self, job: &Job) -> Result<Vec<String>, String> {
         let first = job.argv.first().ok_or("empty command")?;
         if !first.starts_with('/') {
             return Err(format!("{first:?} is not an absolute path inside the jail"));
         }
-        a.extend(job.argv.iter().cloned());
-        Ok(a)
+        self.os
+            .args(job, job.limits.as_ref().unwrap_or(&self.limits))
     }
 
     /// Runs the job and waits for it. `Err` means the jail itself could not be built or started
     /// as a process; a command that fails or is killed is an `Ok` with its outcome.
     pub fn run(&self, job: &Job) -> Result<JailOutput, String> {
         let lim = job.limits.as_ref().unwrap_or(&self.limits);
-        let args = self.bwrap_args(job)?;
+        let args = self.args(job)?;
         run_command(
-            &self.bwrap,
+            self.program(),
             &args,
             Some(lim.timeout),
             lim.max_output,
@@ -766,13 +610,6 @@ mod tests {
     }
 
     #[test]
-    fn versions_parse() {
-        assert_eq!(parse_version("bubblewrap 0.13.1\n"), Some((0, 13, 1)));
-        assert_eq!(parse_version("bubblewrap 0.8"), Some((0, 8, 0)));
-        assert_eq!(parse_version("nonsense"), None);
-    }
-
-    #[test]
     #[allow(clippy::unwrap_used)]
     fn a_relative_binary_is_refused_before_anything_starts() {
         let Ok(j) = Jail::detect() else { return };
@@ -782,7 +619,7 @@ mod tests {
             argv: vec!["python3".into()],
             ..Job::default()
         };
-        assert!(j.bwrap_args(&job).is_err());
+        assert!(j.args(&job).is_err());
     }
 
     // A self-test's file is always new: a file or a link already at its name is refused and

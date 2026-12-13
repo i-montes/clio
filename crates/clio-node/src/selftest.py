@@ -25,11 +25,11 @@ def can_open(path, mode):
         return False
 
 
-# 0. positive control: the program runs, and sees /work and nothing else of the person's.
+# 0. positive control: the program runs, and sees its working folder and nothing else of the person's.
 try:
     seen = set(os.listdir("/"))
-    allowed = {"work", "tmp", "dev", "proc", "etc", "usr", "bin", "sbin", "lib", "lib32", "lib64"}
-    ok = open("/work/marker").read() == "marker" and seen <= allowed
+    allowed = {P["work"].strip("/").split("/")[0], "tmp", "dev", "proc", "etc", "usr", "bin", "sbin", "lib", "lib32", "lib64"}
+    ok = open(P["work"] + "/marker").read() == "marker" and seen <= allowed
     result("sees_only_work", ok, "root has: " + ",".join(sorted(seen)))
 except OSError as e:
     result("sees_only_work", False, str(e))

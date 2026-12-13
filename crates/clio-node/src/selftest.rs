@@ -4,7 +4,6 @@
 
 use crate::jail::{Jail, Job, ScratchDir};
 use std::net::TcpListener;
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::Duration;
@@ -64,20 +63,6 @@ impl Drop for Victim {
     }
 }
 
-/// An abstract unix socket (Linux only; the jail is Linux only, this is never reached elsewhere).
-#[cfg(target_os = "linux")]
-fn bind_abstract(name: &str) -> Result<UnixListener, String> {
-    use std::os::linux::net::SocketAddrExt;
-    let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
-        .map_err(|e| e.to_string())?;
-    UnixListener::bind_addr(&addr).map_err(|e| e.to_string())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn bind_abstract(_: &str) -> Result<UnixListener, String> {
-    Err("abstract unix sockets exist only on Linux".into())
-}
-
 fn fail(name: &str, why: impl Into<String>) -> SelfCheck {
     SelfCheck {
         name: name.into(),
@@ -134,7 +119,7 @@ impl Jail {
         tcp.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = tcp.local_addr().map_err(|e| e.to_string())?.port();
         let abstract_name = format!("clio-jail-selftest-{nonce}");
-        let abs = bind_abstract(&abstract_name)?;
+        let abs = crate::jail::bind_abstract(&abstract_name)?;
         abs.set_nonblocking(true).map_err(|e| e.to_string())?;
 
         let victim = Victim(
@@ -163,6 +148,7 @@ impl Jail {
             "host_pid": victim.0.id(),
             "nonce": nonce,
             "bait": bait,
+            "work": self.work_inside(work.path()),
         });
         let python = crate::jail::find_in_trusted("python3")
             .ok_or("python3 is not installed in /usr/bin: the self-test needs it")?;
