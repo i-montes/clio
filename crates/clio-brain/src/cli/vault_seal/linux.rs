@@ -1,7 +1,4 @@
-//! The vault's passphrase, sealed to this machine with `systemd-creds --user` (S-80): only this
-//! user on this machine can decrypt `<data>/vault.sealed`, so the vault can open itself after a
-//! restart. The passphrase travels only through the child's standard input (sealing) and
-//! standard output (unsealing): never an argument, a variable, a log or a message.
+//! Linux: `systemd-creds --user` seals the passphrase into `<data>/vault.sealed`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,15 +6,17 @@ use std::process::Stdio;
 
 use clio_vault::SecretValue;
 
-use super::home::Dirs;
-use super::{Res, io_err, mkdir_private, set_mode};
-
-pub const UNSEAL_FAILED: &str = "the sealed passphrase does not open on this machine";
+use super::UNSEAL_FAILED;
+use crate::cli::home::Dirs;
+use crate::cli::{Res, io_err, mkdir_private, set_mode};
 
 /// Never searched in the `PATH`: whatever came first there would get the passphrase.
 #[cfg(not(test))]
 const SYSTEMD_CREDS: &str = "/usr/bin/systemd-creds";
 const CREDENTIAL: &str = "clio-vault";
+/// Why this machine cannot seal.
+pub const UNAVAILABLE: &str =
+    "sealing needs systemd-creds from systemd 256 or newer, and this machine has none";
 /// `--user` credentials arrived in systemd 256.
 const MIN_SYSTEMD: u32 = 256;
 
@@ -67,10 +66,6 @@ fn available_at(bin: &Path) -> bool {
             .nth(1)
             .and_then(|v| v.parse::<u32>().ok())
             .is_some_and(|v| v >= MIN_SYSTEMD)
-}
-
-pub fn sealed(dirs: &Dirs) -> bool {
-    dirs.vault_sealed().is_file()
 }
 
 /// Seals `pass` into `<data>/vault.sealed` (0600), through a temporary file and a `rename`: a
@@ -127,44 +122,6 @@ fn unseal_with(bin: &Path, dirs: &Dirs) -> Res<Option<SecretValue>> {
     }
 }
 
-/// Deletes the sealed passphrase; `false` when there was none.
-pub fn forget(dirs: &Dirs) -> Res<bool> {
-    let file = dirs.vault_sealed();
-    match std::fs::remove_file(&file) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&file, &e)),
-    }
-}
-
-/// 32 bytes from the system, in base64 URL-safe without padding (43 characters).
-pub fn generated() -> Res<SecretValue> {
-    use std::io::Read;
-    let mut raw = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut raw))
-        .map_err(|e| format!("cannot read random bytes: {e}"))?;
-    let s = base64url(&raw);
-    raw.fill(0);
-    Ok(SecretValue::new(s))
-}
-
-fn base64url(bytes: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = c
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
-        // 1 byte gives 2 characters, 2 give 3, 3 give 4.
-        for i in 0..=c.len() {
-            out.push(char::from(A[(n >> (18 - 6 * i) & 63) as usize]));
-        }
-    }
-    out
-}
-
 /// Runs the tool for the current user and gives what it wrote to its standard output. `stdin` is
 /// what it reads (the passphrase). A failure says in one line what the tool said, never raw: it
 /// can name paths.
@@ -206,6 +163,7 @@ fn run(bin: &Path, args: &[&str], stdin: Option<&str>) -> Res<Vec<u8>> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::cli::vault_seal::{forget, sealed};
     use std::os::unix::fs::PermissionsExt;
 
     const PASS: &str = "correct horse battery staple 9";
@@ -264,7 +222,7 @@ esac
         let dirs = dirs_in(t.path());
         seal_with(&bin, &dirs, &SecretValue::new(PASS.into())).unwrap();
         assert!(sealed(&dirs));
-        assert_eq!(super::super::mode(&dirs.vault_sealed()), Some(0o600));
+        assert_eq!(crate::cli::mode(&dirs.vault_sealed()), Some(0o600));
         assert!(!dirs.vault_sealed().with_extension("sealed.tmp").exists());
         let back = unseal_with(&bin, &dirs).unwrap().unwrap();
         assert_eq!(back.expose(), PASS);
@@ -341,33 +299,6 @@ esac
         seal_with(&bin, &dirs, &SecretValue::new(PASS.into())).unwrap();
         assert!(forget(&dirs).unwrap());
         assert!(!sealed(&dirs) && !forget(&dirs).unwrap());
-    }
-
-    #[test]
-    fn generated_is_43_url_safe_characters_and_differs_each_time() {
-        let (a, b) = (generated().unwrap(), generated().unwrap());
-        let ok = |s: &str| {
-            s.len() == 43
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-        };
-        assert!(ok(a.expose()) && ok(b.expose()), "{}", a.expose());
-        assert_ne!(a.expose(), b.expose());
-    }
-
-    #[test]
-    fn base64url_matches_rfc_4648_without_padding() {
-        for (raw, want) in [
-            (&b""[..], ""),
-            (b"f", "Zg"),
-            (b"fo", "Zm8"),
-            (b"foo", "Zm9v"),
-            (b"foob", "Zm9vYg"),
-            (&[0xfb, 0xff], "-_8"),
-            (&[0xff; 3], "____"),
-        ] {
-            assert_eq!(base64url(raw), want, "{raw:?}");
-        }
     }
 
     #[test]

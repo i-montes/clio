@@ -8,8 +8,6 @@ crates/clio-brain/src/pi/jail.rs               Pi's jail on bwrap; fase 0, tarea
 crates/clio-brain/src/pi/net.rs                Pi's network, abstract sockets; fase 0, tarea 5
 crates/clio-brain/src/cli/services.rs          the systemd timer and systemd-run scopes; fase 0, tarea 6
 crates/clio-brain/src/cli/round.rs             a round's systemd-run scope; fase 0, tarea 6
-crates/clio-brain/src/cli/vault.rs             the vault's systemd-run scope; fase 0, tarea 6
-crates/clio-brain/src/cli/vault_seal.rs        the seal on systemd-creds; fase 0, tarea 7
 crates/clio-brain/src/cli/away.rs              notify-send; fase 0, tarea 8
 crates/clio-brain/src/cli/tui/mod.rs           the clipboard with wl-paste or xclip; fase 0, tarea 8
 crates/clio-brain/src/cli/mcp_login.rs         open or xdg-open; fase 0, tarea 8

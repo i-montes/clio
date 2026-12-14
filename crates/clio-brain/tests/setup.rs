@@ -693,6 +693,7 @@ fn update_in_a_terminal_asks_each_new_question_once() {
 
 // S-80: `clio update` asks once whether the vault should open by itself; yes asks the passphrase
 // (once, the vault being there already), seals only what opens it, and is never asked again.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn update_seals_the_vault_when_the_person_says_yes() {
     use std::os::unix::fs::PermissionsExt;
@@ -749,6 +750,7 @@ fn update_seals_the_vault_when_the_person_says_yes() {
 
 // S-80: a stopped vault whose passphrase is sealed here opens with the seal: the setup does not ask
 // for a passphrase the person may never have seen (a new install's is generated).
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn a_stopped_vault_with_a_sealed_passphrase_opens_without_asking() {
     let f = Fx::new();
@@ -777,6 +779,7 @@ fn a_stopped_vault_with_a_sealed_passphrase_opens_without_asking() {
 // S-80: a new install notes its generated phrase and its pending first day as soon as the vault is
 // made with that phrase: a setup that stops right after the vault step (the terminal closed) still
 // leaves both, so the doctor warns and the first day shows the phrase.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn a_new_install_stopped_after_the_vault_step_has_noted_its_phrase() {
     let f = Fx::new();
@@ -808,6 +811,7 @@ fn a_new_install_stopped_after_the_vault_step_has_noted_its_phrase() {
 
 // S-80: a seal that fails (the tool errors) is a warning: the vault is fine, the run succeeds,
 // nothing is sealed and the question is asked again next time.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn a_seal_that_fails_warns_and_does_not_fail_the_update() {
     let f = Fx::new();

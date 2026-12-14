@@ -1561,6 +1561,7 @@ fn two_vault_starts_at_once_leave_one_server() {
 impl Env {
     /// A `systemd-creds` whose "sealed" file is the passphrase itself, and a `vault.sealed` that
     /// holds `phrase`. Returns the double's path, for `CLIO_SYSTEMD_CREDS`.
+    #[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
     fn seal_with_double(&self, phrase: &str) -> String {
         let bin = self.tmp.path().join("script/systemd-creds");
         std::fs::write(
@@ -1586,6 +1587,7 @@ fn vault_start_sealed_exits_3_without_a_seal() {
 
 // S-80: the seal opens the vault with no one at a terminal; a seal that does not open it leaves it
 // as it was, with an error.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn vault_start_sealed_opens_the_vault_and_a_bad_seal_does_not() {
     let e = Env::new();
@@ -1623,6 +1625,7 @@ fn vault_start_sealed_opens_the_vault_and_a_bad_seal_does_not() {
 }
 
 // S-80: a seal with no vault behind it makes no vault (`start_with` would create one).
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn vault_start_sealed_makes_no_vault() {
     let e = Env::new();
@@ -1642,6 +1645,7 @@ fn vault_start_sealed_makes_no_vault() {
 }
 
 // S-80: the sealed passphrase is shown, and sealed or unsealed, only to a person at a terminal.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn recovery_and_seal_need_a_terminal() {
     let e = Env::new();
