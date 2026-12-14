@@ -36,7 +36,7 @@
 | H | La muerte del padre | Sin remedio, el hijo enjaulado sobrevive a un `SIGKILL` del padre. Con el remedio (el padre guarda el extremo de escritura de una tubería; un `sh` espera su fin y mata el grupo), vive mientras vive el padre y muere con él. |
 | I | Vigilar archivos | kqueue avisa al reemplazar, crear y borrar en una carpeta vigilada, y al escribir un archivo. En Rust, `rustix::event::kqueue::kevent` es `unsafe` (y `unsafe_code = "forbid"`). |
 | J | El Llavero | `security find-generic-password` de un elemento creado fuera falla sin el servicio `com.apple.SecurityServer`. Con lo que pide HTTPS (`system-socket`, `dnssd`, `trustd`, `TrustEvaluationAgent`), el Llavero sigue cerrado y `curl https://…` y `git clone https://…` funcionan. |
-| K | Claude Code | Con `.claude/`, `.pi/` y `.mcp.json` de la copia negados, `claude --version` arranca (2.1.347). La configuración administrada en macOS vive en `/Library/Application Support/ClaudeCode/`, que es de root. No se encontró una variable que la mueva. |
+| K | Claude Code | Con `.claude/`, `.pi/` y `.mcp.json` de la copia negados, `claude --version` arranca (2.1.347). La configuración administrada en macOS vive en `/Library/Application Support/ClaudeCode/`, que es de root. No se encontró una variable que la mueva. Segunda prueba: la política entra sin root por el flag `--managed-settings <json>` (ver «Decisiones», 3). |
 | L | Quién está al otro lado de un socket Unix | En macOS es `getsockopt(LOCAL_PEERPID)`. `rustix` solo lo da en Linux (`socket_peercred`) y `UnixStream::peer_cred` de std no es estable. Sin `unsafe` hace falta un crate que lo envuelva (`nix`: `sockopt::LocalPeerPid`). |
 
 Nada de E, J ni B quedó abierto: todo se cierra con Seatbelt.
@@ -140,7 +140,9 @@ Las rutas `<…>` se calculan fuera y entran canónicas y escapadas. Lo común (
 (allow file-read* (subpath "<node de Clio>") (subpath "<Pi de Clio>") (subpath "<copia>"))
 (allow file-read* file-write* (subpath "<home de Pi>") (subpath "<sesiones de Pi>"))
 (allow network-outbound (remote unix-socket (path-literal "<socket del proxy>")))
-<con el conector de Claude Code: lo de «Decisiones», 3>
+;; con el conector de Claude Code (Decisiones, 3):
+(deny file-read* (subpath "/Library/Application Support/ClaudeCode")
+                 (subpath "/Library/Managed Preferences"))
 ```
 
 Pi sale a la red solo por el proxy, como en Linux.
@@ -170,6 +172,7 @@ Y las de macOS:
 - `ancestors_fixed`: renombrar el padre de un muro falla;
 - `tmp_private`: `TMPDIR` es de la jaula y `/private/tmp` no se lee;
 - `dies_with_parent`: la tubería.
+- `claude_policy_holds` (con el conector de Claude Code): un hook plantado no corre (Decisiones, 3).
 
 Si la autoprueba falla, no hay Pi, ni consola, ni `run_tests`. Si Clio ya corre dentro de otra
 jaula de Seatbelt, `doctor` lo dice con el mensaje de 0.
@@ -186,11 +189,15 @@ jaula de Seatbelt, `doctor` lo dice con el mensaje de 0.
      servicios mach que necesita: LaunchServices para `open`, Apple Events para `osascript`, el de
      `launchd` para `launchctl`.
    - Cualquier otra línea nunca los tiene.
-3. **El conector de Claude Code (K).**
-   - En Linux, Clio monta su política en `/etc/claude-code/managed-settings.json` dentro de la jaula. En macOS ese archivo vive en `/Library/Application Support/ClaudeCode/`, que es de root, y Seatbelt no puede mostrar un archivo en otra ruta.
-   - Recomiendo dejar el conector apagado en macOS hasta encontrar una forma sin `sudo`, y decirlo en `doctor`.
-   - La otra opción es que setup pida `sudo` una vez para escribirla. Contradice «macOS no instala nada con `sudo`» y la política sería la misma para todo Claude Code de la máquina, no solo dentro de Clio.
-   - **Sin conector no hay paridad: esto lo decide Iván.**
+3. **El conector de Claude Code (K): la política entra por `--managed-settings`, sin root.**
+   - El Agent SDK pasa su opción `managedSettings` a Claude Code como `--managed-settings <json>`: es el nivel de política que pone el programa que lo lanza, pensado para aplicaciones que no pueden escribir archivos de root. Claude Code la trata como política administrada: ninguna otra fuente la ensancha.
+   - El puente (`pi-claude-agent-sdk` 0.9.2) no expone esa opción, pero sí `provider.pathToClaudeCodeExecutable` en `claude-bridge.json`, que Clio ya reescribe antes de cada arranque (`reset_claude_settings`). Clio escribe en el home de Pi un lanzador de una línea (`exec <claude del SDK> --managed-settings '<CLAUDE_POLICY>' "$@"`) y apunta ahí `pathToClaudeCodeExecutable`. En la jaula, el lanzador y `claude-bridge.json` son de solo lectura, y el `.pi/` de la copia está negado (la configuración de proyecto del puente podría cambiar esa ruta).
+   - La política administrada de la máquina se niega en la jaula (`/Library/Application Support/ClaudeCode`, `/Library/Managed Preferences`): con ella presente, Claude Code descarta la del lanzador por defecto. Es lo mismo que hace Linux, donde el montaje de Clio tapa `/etc/claude-code`.
+   - Probado en el runner (2.1.326) con un hook `SessionStart` plantado en el usuario, el proyecto y el local, cada uno con `disableAllHooks: false`. Sin el flag corren los tres, dentro y fuera de la jaula. Con el lanzador no corre ninguno: dentro y fuera de la jaula, y con una política de la máquina (archivo o MDM) legible o negada. En Linux, tampoco `--settings` la reactiva.
+   - Dos trampas, comprobadas: una ruta de archivo en lugar del JSON y un JSON roto se ignoran **sin aviso**. Por eso la política va escrita en el lanzador (nunca una ruta) y la autoprueba la verifica: `claude_policy_holds` arranca el lanzador con un hook plantado contra una API falsa (`ANTHROPIC_BASE_URL` local) y comprueba que no dejó marca antes del primer mensaje (`init`). Tarda menos de un segundo en el runner y no usa red.
+   - Claude Code necesita su carpeta temporal dentro de la jaula: `CLAUDE_CODE_TMPDIR` apunta al `TMPDIR` privado (sin ella falla al abrir `/tmp/claude-<uid>`).
+   - Costo: con la ruta fijada, el puente deja de buscar un `claude` más nuevo en el `PATH` cuando el del SDK no sirve para un modelo. El lanzador usa el `claude` del SDK que Clio fija; el error de versión del puente sigue saliendo.
+   - El mismo lanzador sirve en Linux. Recomiendo usarlo también ahí (el montaje de `/etc/claude-code` queda como segunda capa), para que la política llegue igual en los dos sistemas y en Windows después. **Decide Iván.**
 4. **Vigilar archivos sin `unsafe` (I).**
    - Recomiendo el crate `kqueue`, que envuelve `kevent` sin `unsafe` en nuestro código, para Clio solo en macOS.
    - La alternativa es `notify`, que en macOS usa FSEvents. Pesa más y avisa con retraso: para parar un trabajo a tiempo, kqueue es mejor.

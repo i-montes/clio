@@ -344,13 +344,21 @@ Cada campo de `HostJob` y de `ServiceRun` tiene que tener su efecto o su `Err`: 
 ### Task 9: El conector de Claude Code en macOS
 
 **Files:**
-- Modify: `crates/clio-brain/src/pi/jail/macos.rs` (`claude_masks`, la política administrada)
+- Modify: `crates/clio-brain/src/pi/jail/macos.rs` (`claude_masks`, la política administrada),
+  `crates/clio-brain/src/pi/launch.rs` (`reset_claude_settings`: el lanzador y
+  `pathToClaudeCodeExecutable`)
 
 - [ ] **Paso 1.** Lo que decidió el diseño (K): `.claude/`, `.pi/` y `.mcp.json` de la copia fuera
-  del alcance de Claude Code, y la configuración administrada de Clio en su sitio.
+  del alcance de Claude Code; la política de la máquina negada; el lanzador
+  (`--managed-settings '<CLAUDE_POLICY>'`, nunca una ruta) escrito por `reset_claude_settings` y de
+  solo lectura en la jaula; `claude-bridge.json` apuntando a él; `CLAUDE_CODE_TMPDIR` al `TMPDIR`
+  privado.
 - [ ] **Paso 2.** La regla de hoy no cambia: sin jaula no hay Claude Code, y una copia donde una
   de esas rutas es un enlace no arranca.
-- [ ] **Paso 3.** Las pruebas de `adapter_claude_code.rs` que hoy son solo de Linux. Commit:
+- [ ] **Paso 3.** `claude_policy_holds` en la autoprueba: con un hook plantado y una API falsa
+  local, el hook no corre. Prueba de mutación: con la política como ruta (que Claude Code ignora en
+  silencio) la autoprueba debe fallar.
+- [ ] **Paso 4.** Las pruebas de `adapter_claude_code.rs` que hoy son solo de Linux. Commit:
   `feat(pi): el conector de Claude Code corre enjaulado en macOS`.
 
 ---
