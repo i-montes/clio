@@ -419,22 +419,27 @@ que cambiar `argv` y el escape del marcado.
   `ask/mod.rs`)
 - Modify: `crates/clio-brain/src/cli/setup/{mod.rs,steps.rs}`
 
-- [ ] **Paso 1.** La tabla de muros se parte en dos: las filas bajo `~/` que valen en cualquier
-  Unix se quedan en `mod.rs` (`~/.ssh`, `~/.gnupg`, `~/.aws`, las de otros agentes…); las de
-  `/run/…` y los almacenes del escritorio Linux van a `linux.rs`. `macos.rs` empieza con cero
-  filas propias. La tabla que ve el resto del código es `COMMON` más `os::WALLS`.
-- [ ] **Paso 2.** En `ask.rs`, las listas que nombran programas de un sistema (los lanzadores:
-  `systemd-run`, `busctl`, `gdbus`, `dbus-send`; el gestor de servicios `systemctl --user`; las
-  carpetas de unidades; leer el sello con `systemd-creds decrypt` o `varlinkctl`; las órdenes
-  `systemctl … clio`) pasan a `ask/linux.rs`. Lo que es de cualquier shell (`crontab`, `at`,
-  `tmux`, `screen`, los archivos `.bashrc`, `.zshrc`…) se queda común. `ask/macos.rs` empieza vacío.
-- [ ] **Paso 3.** En setup, lo que hoy está tras `self.sys.linux` (el momento de `sudo`: bubblewrap,
-  linger, el perfil de AppArmor; los paquetes del navegador) pasa a `setup/os/{linux.rs,macos.rs}`
-  con una función `system_steps()`. En macOS devuelve lo de hoy: nada.
-- [ ] **Paso 4.** Verificar: `cargo test --locked -p clio-toolhost` entera (son las pruebas de los
-  muros y del clasificador) y `just attacks`. Ninguna fila ni ningún patrón cambia: comparar el
-  número de filas y de patrones antes y después.
-- [ ] **Paso 5.** Commit: `refactor(toolhost): los muros y los clasificadores tienen su tabla por sistema`.
+**Hecho así (cambia el plan):** no se partió nada. Lo que queda se explica en
+`scripts/platform-seams.allow`, archivo por archivo, para que Iván lo vea en la tarea 10.
+
+- **Muros y clasificadores: una sola tabla para todos los sistemas.**
+  - Una fila cuya ruta no existe no cierra nada (`WALLS`: «Only the rows that exist when a command
+    starts are closed»).
+  - Un patrón que nombra un programa que no está nunca coincide.
+  - Así que las filas de Linux no le cuestan nada a macOS. Partirlas era tocar el código más
+    delicado sin ganar nada, con el riesgo de dejar a un sistema con menos muros.
+  - La fase 1 añade las filas y los patrones de macOS a esa misma tabla (ver su tarea 10).
+  - `WALLS` se indexa por posición desde `ask.rs`: unirla con `COMMON` + `os::WALLS` habría
+    pedido una tabla hecha al arrancar.
+- **Setup: el momento de `sudo` y el paso del timer siguen en `steps.rs`**, tras `Sys.linux`.
+  - Se probó moverlos a `steps/{linux,macos}.rs`. En macOS quedaba muerta toda la maquinaria del
+    momento (`package_manager`, `as_root`, los campos de `Sys`, `services::set_up` y unos veinte
+    textos de la tabla de textos), y el CI de macOS falla con avisos.
+  - Los textos no se pueden apartar uno por uno sin partir la tabla.
+  - macOS no tendrá nunca ese momento: la fase 1 no instala nada y el timer de la fase 2 es de
+    `launchd`, sin `sudo`.
+- `pending.rs`: el aviso del bypass nombra los programas de los clasificadores, de todos los
+  sistemas.
 
 ---
 
