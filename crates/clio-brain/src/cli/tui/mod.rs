@@ -195,18 +195,11 @@ fn base64(bytes: &[u8]) -> String {
 /// The model takes an image of up to 5 MB in base64.
 const IMAGE_MAX: usize = 5 * 1024 * 1024 / 4 * 3;
 
-/// The PNG on the system clipboard (`wl-paste` on Wayland, else `xclip`), checked by its bytes.
+/// The PNG on the system clipboard (`desktop::clipboard_png`), checked by its bytes.
 /// shortcut: PNG only and no resizing (what screenshots and browsers copy); add JPEG or scaling
 /// if a clipboard offers only those or a screenshot passes 3.75 MB.
 fn clipboard_image() -> Result<clio_brain::pi::rpc::Image, String> {
-    let (prog, args): (&str, &[&str]) = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        ("wl-paste", &["--no-newline", "--type", "image/png"])
-    } else {
-        (
-            "xclip",
-            &["-selection", "clipboard", "-target", "image/png", "-out"],
-        )
-    };
+    let (prog, args) = super::desktop::clipboard_png()?;
     let out = clio_core::child::command(prog)
         .args(args)
         .stdin(std::process::Stdio::null())

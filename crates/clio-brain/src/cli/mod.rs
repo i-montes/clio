@@ -9,6 +9,7 @@ pub mod away;
 pub mod chat;
 pub mod connect;
 pub mod debug;
+pub mod desktop;
 pub mod diff;
 pub mod doctor;
 pub mod home;

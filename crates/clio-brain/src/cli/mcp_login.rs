@@ -1077,19 +1077,13 @@ pub const ONE_AT_A_TIME: &str = "another sign-in is open on your screen (Clio's 
 /// One sign-in at a time on this machine's chat: the redirect's port is one.
 static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A browser can be opened here: macOS, or a desktop session (`DISPLAY`, `WAYLAND_DISPLAY`) with
-/// `xdg-open` on the `PATH`. Else a sign-in goes the pasted way.
+/// A browser can be opened here (`desktop::browser`). Else a sign-in goes the pasted way.
 fn can_open_browser() -> bool {
     #[cfg(test)]
     if let Some(b) = BROWSER.with(std::cell::Cell::get) {
         return b;
     }
-    let desktop =
-        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
-    cfg!(target_os = "macos")
-        || (desktop
-            && std::env::var_os("PATH")
-                .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("xdg-open").is_file())))
+    super::desktop::browser().is_some()
 }
 
 /// Every address a test's run asked the browser to open (nothing is opened in a test).
@@ -1121,10 +1115,8 @@ fn open_in_browser(url: &str) {
     if !can_open_browser() {
         return;
     }
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
+    let Some(opener) = super::desktop::browser() else {
+        return;
     };
     if let Ok(mut c) = clio_core::child::command(opener)
         .arg(url)
