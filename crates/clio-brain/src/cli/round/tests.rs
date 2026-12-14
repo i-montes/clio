@@ -114,7 +114,10 @@ fn a_round_that_cannot_run_says_why_once() {
     let shown = take_notices(&d);
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(
-        shown[0].contains("rounds do not run: systemd-run"),
+        shown[0].contains(&format!(
+            "rounds do not run: {}",
+            crate::cli::outside::MISSING
+        )),
         "{shown:?}"
     );
     // A real check: this test's machine has the judge on but no vault running.
