@@ -4,8 +4,6 @@
 crates/clio-toolhost/src/ssh/hosts.rs          ssh -G under bwrap or systemd; fase 0, tarea 4
 crates/clio-brain/src/cli/ssh.rs               Clio's ssh folder only on Linux; fase 0, tarea 4
 crates/clio-brain/src/cli/chat/review.rs       a review's launcher; fase 0, tarea 4
-crates/clio-brain/src/pi/jail.rs               Pi's jail on bwrap; fase 0, tarea 5
-crates/clio-brain/src/pi/net.rs                Pi's network, abstract sockets; fase 0, tarea 5
 crates/clio-brain/src/cli/services.rs          the systemd timer and systemd-run scopes; fase 0, tarea 6
 crates/clio-brain/src/cli/round.rs             a round's systemd-run scope; fase 0, tarea 6
 crates/clio-brain/src/cli/vault.rs             the vault's systemd-run scope; fase 0, tarea 6

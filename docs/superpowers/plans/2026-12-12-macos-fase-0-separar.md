@@ -245,15 +245,17 @@ con inotify, `unit_name`, `stop_units_*`, `dead_unit_pids`, `stop_leftover_units
 (`/etc/claude-code/managed-settings.json`), `abstract_listener`, y de `net.rs` lo que solo vale
 con una red propia: `FORWARD_ADDR` y `PROXY_URL` fijos, y `abstract_reachable`.
 
-- [ ] **Paso 1.** `unjailed(l, off, linux: bool)` pasa a `unjailed(l, off, supported: bool)`, y el
-  valor viene de `os::SUPPORTED` (`true` en Linux, `false` en macOS por ahora). Así la fase 1
-  cambia una constante.
-- [ ] **Paso 2.** La dirección del reenviador deja de ser una constante pública: `net::forward_addr()`
-  la da el sistema (`127.0.0.1:18080` en Linux). En macOS el loopback se comparte con la máquina y
-  el puerto tendrá que ser uno libre; la fase 1 lo cambia sin tocar a quien llama.
-- [ ] **Paso 3.** Verificar: `CLIO_REQUIRE_JAIL=1 CLIO_REQUIRE_PI=1 cargo test --locked -p clio-brain
-  --test pi_jail --test pi_chat`.
-- [ ] **Paso 4.** Commit: `refactor(pi): la jaula de Pi tiene su módulo por sistema`.
+- [x] **Paso 1.** `unjailed(l, off, supported)`, con `os::SUPPORTED` (`true` en Linux, `false` en
+  macOS). `status()` también lo lee. El consejo de qué instalar es `os::NEEDS`.
+- [x] **Paso 2.** NO se hizo `net::forward_addr()`: `FORWARD_ADDR` y `PROXY_URL` no son código de
+  un sistema, y los llaman cinco sitios. La fase 1 los cambia cuando macOS necesite un puerto
+  libre. `abstract_reachable` (de `net.rs`) y `abstract_listener` viven en `jail/linux.rs`.
+  `CLAUDE_POLICY_IN_JAIL` también, y deja de ser público; la ruta de macOS la pone la fase 1.
+  El campo `PiJail::bwrap` pasa a llamarse `program`. Las pruebas que leen los argumentos de
+  `bwrap` solo corren en Linux.
+- [x] **Paso 3.** Verificado, y mutación: con `SUPPORTED = false` en Linux fallan 6 de `pi_jail` y
+  una de la unidad.
+- [x] **Paso 4.** Commit: `refactor(pi): la jaula de Pi tiene su módulo por sistema`.
 
 ---
 
