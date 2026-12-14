@@ -1917,11 +1917,13 @@ fn setup_says_so_when_its_answers_cannot_be_read() {
 
 /// A `systemd-creds` that "seals" by keeping its input as it is, for this thread's tests; its
 /// arguments go to `creds.log` beside it.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 fn creds_double(dir: &Path) {
     creds_double_with(dir, "cat > \"$3\"", "cat \"$2\"");
 }
 
 /// `creds_double` whose `encrypt` and `decrypt` run `enc` and `dec`.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 fn creds_double_with(dir: &Path, enc: &str, dec: &str) {
     let bin = dir.join("systemd-creds");
     script(
@@ -1930,12 +1932,14 @@ fn creds_double_with(dir: &Path, enc: &str, dec: &str) {
             "echo \"$@\" >> \"$(dirname \"$0\")/creds.log\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --version) echo 'systemd 257 (257.1)'; exit 0;; --*) shift;; *) break;; esac; done\ncase \"$1\" in encrypt) {enc};; decrypt) {dec};; *) exit 4;; esac"
         ),
     );
-    crate::cli::vault_seal::use_double(&bin);
+    crate::cli::vault_seal::linux::use_double(&bin);
 }
 
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 const UNATTENDED: &str = "vault.unattended";
 
 /// An existing vault, and the catalog already seen: the sealing question is the only one pending.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 fn existing_vault(t: &Path) -> Dirs {
     let d = dirs(t);
     write(&d.data.join("vault.bin"), b"not a vault");
@@ -1959,6 +1963,7 @@ fn existing_vault(t: &Path) -> Dirs {
 
 // S-80: asked only when it can be answered: a vault, a machine that can seal, nothing sealed yet
 // and the question never answered.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn the_unattended_question_is_pending_only_when_it_can_be_answered() {
     use super::questions::{self, Record};
@@ -1983,10 +1988,11 @@ fn the_unattended_question_is_pending_only_when_it_can_be_answered() {
     let t2 = tempfile::tempdir().unwrap();
     let d2 = dirs(t2.path());
     write(&d2.data.join("vault.bin"), b"x");
-    crate::cli::vault_seal::use_double(Path::new("/nonexistent/systemd-creds"));
+    crate::cli::vault_seal::linux::use_double(Path::new("/nonexistent/systemd-creds"));
     assert!(!pending(&d2));
 }
 
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 fn sealing_run<'a>(
     t: &Path,
     ui: &'a mut FakeUi,
@@ -1998,6 +2004,7 @@ fn sealing_run<'a>(
 }
 
 // S-80: a new vault's passphrase, just given, is the one sealed: nothing asks for it again.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn yes_seals_with_the_passphrase_just_given() {
     let t = tempfile::tempdir().unwrap();
@@ -2028,6 +2035,7 @@ fn yes_seals_with_the_passphrase_just_given() {
 
 // S-80: on `clio update` of an existing vault the passphrase is asked once, with the existing
 // vault's words; the vault step then seals only a passphrase that opens the vault.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn an_update_asks_an_existing_vaults_passphrase_once_and_seals_only_what_opens_it() {
     let t = tempfile::tempdir().unwrap();
@@ -2052,6 +2060,7 @@ fn an_update_asks_an_existing_vaults_passphrase_once_and_seals_only_what_opens_i
 
 // S-80: the existing vault's passphrase `ask_vault` just checked (`clio setup` again) is the one
 // sealed: it is not asked a second time.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn a_passphrase_just_checked_is_not_asked_again() {
     let t = tempfile::tempdir().unwrap();
@@ -2071,6 +2080,7 @@ fn a_passphrase_just_checked_is_not_asked_again() {
 
 // S-80: a vault that will fail anyway is not asked to open itself, and a passphrase the question
 // does not use (No) is not kept.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn a_failed_vault_is_not_asked_and_an_unused_passphrase_is_dropped() {
     let t = tempfile::tempdir().unwrap();
@@ -2094,6 +2104,7 @@ fn a_failed_vault_is_not_asked_and_an_unused_passphrase_is_dropped() {
 }
 
 // S-80: No is an answer: noted, nothing sealed, no passphrase asked, never asked again.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn no_is_remembered_and_never_asked_again() {
     use super::questions;
@@ -2117,6 +2128,7 @@ fn no_is_remembered_and_never_asked_again() {
 }
 
 // S-80: without a terminal nothing is asked and nothing is sealed: the question only counts.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn without_a_terminal_nothing_is_asked_or_sealed() {
     let t = tempfile::tempdir().unwrap();
@@ -2141,6 +2153,7 @@ fn without_a_terminal_nothing_is_asked_or_sealed() {
 }
 
 // S-80: a vault left for later has no passphrase to seal: the question is not asked.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn a_vault_left_for_later_is_not_asked_to_open_itself() {
     let t = tempfile::tempdir().unwrap();
@@ -2159,6 +2172,7 @@ fn a_vault_left_for_later_is_not_asked_to_open_itself() {
 // ---- a new install ---------------------------------------------------------------------------
 
 /// A new install of `home`: install.sh's `--fresh` on a machine with nothing of Clio's.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 fn fresh_run<'a>(home: &Path, sys: Sys, ui: &'a mut FakeUi) -> super::steps::Run<'a> {
     let mut r = run_on(home, sys, ui);
     r.opts.fresh = true;
@@ -2169,6 +2183,7 @@ fn fresh_run<'a>(home: &Path, sys: Sys, ui: &'a mut FakeUi) -> super::steps::Run
 // A new install asks Clio's one question, the model: the vault's passphrase is generated and
 // sealed (nothing asks whether it opens by itself), and there is no catalog checklist. The sudo
 // moment stays where it is, asked only when it has commands to run.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn a_fresh_install_asks_only_for_the_model() {
     let en = |m: M| m.get(Lang::En).to_owned();
@@ -2202,6 +2217,7 @@ fn a_fresh_install_asks_only_for_the_model() {
 // S-80: a new install's passphrase is generated, sealed to this machine and read back before any
 // vault is made with it; the vault step makes the vault with it. It never goes through a question,
 // a row, the answers or the tool's arguments.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn a_fresh_install_seals_a_generated_phrase() {
     use super::questions;
@@ -2248,6 +2264,7 @@ fn a_fresh_install_seals_a_generated_phrase() {
 
 // Review focus 1: a machine that cannot seal (no tool), or whose seal does not give the phrase
 // back, asks for the passphrase as today, and nothing is left sealed that no vault opens with.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn without_sealing_a_fresh_install_asks_for_the_phrase_as_before() {
     use super::questions;
@@ -2272,7 +2289,7 @@ fn without_sealing_a_fresh_install_asks_for_the_phrase_as_before() {
         ui.asked
     };
     let t = tempfile::tempdir().unwrap();
-    crate::cli::vault_seal::use_double(Path::new("/nonexistent/systemd-creds"));
+    crate::cli::vault_seal::linux::use_double(Path::new("/nonexistent/systemd-creds"));
     assert_eq!(
         ask(t.path(), vec![pass(), Answer::Choice(3)]),
         [en(M::VaultNewTitle), en(M::ModelTitle)]
@@ -2297,6 +2314,7 @@ fn without_sealing_a_fresh_install_asks_for_the_phrase_as_before() {
 // B1: the vault could not be made with the generated phrase: the seal opens nothing, so it goes,
 // and nothing says the phrase was generated (the next run asks as today). Once a vault file was
 // made with it, the seal is its only copy and stays.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn a_generated_phrase_whose_vault_was_not_made_is_not_kept() {
     use super::questions;
@@ -2328,6 +2346,7 @@ fn a_generated_phrase_whose_vault_was_not_made_is_not_kept() {
 // away or connectors question. The chat's one-time lines about going on alone and reading
 // connected apps are not said above the first conversation, which says them itself. An ordinary
 // install notes and marks none of it.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn a_fresh_install_notes_only_what_it_decided() {
     use super::questions;
@@ -2407,6 +2426,7 @@ fn a_fresh_install_installs_no_mcp_server_and_keeps_the_bridge() {
 
 // Review focus 5: `--fresh` over an existing install (a config, or a data folder) is not a new
 // install: nothing is generated or noted for it, and what was answered stays as it was.
+#[cfg(target_os = "linux")] // the seal's double is `systemd-creds`
 #[test]
 fn fresh_over_an_existing_install_overwrites_no_answer() {
     use super::questions::{self, Record};

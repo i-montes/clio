@@ -407,10 +407,7 @@ fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
         return Ok(());
     }
     if !vault_seal::available() {
-        return Err(
-            "sealing needs systemd-creds from systemd 256 or newer, and this machine has none"
-                .into(),
-        );
+        return Err(vault_seal::UNAVAILABLE.into());
     }
     let pass = SecretValue::new(read_secret("vault passphrase")?);
     seal_checked(dirs, &pass, vault_seal::seal)?;

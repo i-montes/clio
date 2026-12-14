@@ -334,12 +334,16 @@ pub fn generated() -> Res<SecretValue>;
 pub fn use_double(bin: &Path);
 ```
 
-- [ ] **Paso 1.** Mover a `linux.rs` todo lo de `systemd-creds` (`SYSTEMD_CREDS`, `CREDENTIAL`,
-  `MIN_SYSTEMD`, `tool`, `available_at`, `seal_with`, `unseal_with`, `run`, y `CLIO_SYSTEMD_CREDS`
-  para las pruebas). `UNSEAL_FAILED`, `generated` y `base64url` se quedan en `mod.rs`.
-- [ ] **Paso 2.** `macos.rs`: `available` devuelve `false`, como hoy (no hay `systemd-creds`).
-- [ ] **Paso 3.** Verificar: `cargo test --locked -p clio-brain vault`. Commit:
-  `refactor(vault): el sello tiene su módulo por sistema`.
+- [x] **Paso 1.** Movido a `linux.rs` todo lo de `systemd-creds`, con su doble de pruebas
+  (`use_double`, `CLIO_SYSTEMD_CREDS`). En `mod.rs` quedan `UNSEAL_FAILED`, `sealed`, `forget`,
+  `generated` y `base64url`. Nuevo: `UNAVAILABLE`, por qué no se puede sellar (el texto de
+  `vault.rs`, que ya no nombra `systemd-creds`).
+- [x] **Paso 2.** `macos.rs`: `available` da `false`, `seal` se niega, `unseal` da `None` (o el
+  error de siempre si hubiera un `vault.sealed`). Antes, en macOS las pruebas sellaban con el doble
+  de `systemd-creds`; ahora ese doble solo existe en Linux, y las pruebas que lo usan (14 de
+  `setup/tests.rs`, 3 de `tests/cli.rs`, 4 de `tests/setup.rs` y 5 de este módulo) corren solo
+  en Linux. Es lo que pasa en un Mac de verdad. La fase 2 les da el doble del llavero.
+- [x] **Paso 3.** Verificado. Commit: `refactor(vault): el sello tiene su módulo por sistema`.
 
 ---
 
