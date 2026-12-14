@@ -269,7 +269,7 @@ impl Profile {
 
 **Files:**
 - Modify: `crates/clio-node/src/host/macos.rs`, `crates/clio-node/tests/host.rs`,
-  `crates/clio-toolhost/src/{walls/mod.rs,ssh/hosts.rs}` (los `match` sobre `Launcher::Seatbelt`
+  `crates/clio-toolhost/src/{walls.rs,ssh/hosts.rs}` (los `match` sobre `Launcher::Seatbelt`
   que la fase 0 dejó como `Bwrap`)
 
 Cada campo de `HostJob` y de `ServiceRun` tiene que tener su efecto o su `Err`: ninguno se ignora.
@@ -358,7 +358,9 @@ Cada campo de `HostJob` y de `ServiceRun` tiene que tener su efecto o su `Err`: 
 ### Task 10: Los muros y los clasificadores de macOS
 
 **Files:**
-- Modify: `crates/clio-toolhost/src/walls/macos.rs`, `crates/clio-toolhost/src/ask/macos.rs`
+- Modify: `crates/clio-toolhost/src/walls.rs` y `crates/clio-toolhost/src/ask.rs`: filas y
+  patrones nuevos en la misma tabla de todos los sistemas (la fase 0, tarea 9, decidió no
+  partirla: una fila cuya ruta no existe no cierra nada)
 - Create: casos nuevos en `testing/attacks/cases/` (a partir del 112) y su línea en
   `docs/security.md`
 - Modify: `docs/security.md` (S-75, S-76, S-80 dicen también las rutas de macOS)

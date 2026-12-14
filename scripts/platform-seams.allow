@@ -5,12 +5,12 @@ crates/clio-toolhost/src/ssh/hosts.rs          ssh -G under bwrap or systemd; fa
 crates/clio-brain/src/cli/ssh.rs               Clio's ssh folder only on Linux; fase 0, tarea 4
 crates/clio-brain/src/cli/chat/review.rs       a review's launcher; fase 0, tarea 4
 crates/clio-brain/src/cli/services.rs          service_jail picks the bwrap launcher by name; fase 1 (Seatbelt)
-crates/clio-toolhost/src/walls.rs              the walls' rows under /run and Linux's clients; fase 0, tarea 9
-crates/clio-toolhost/src/ask.rs                classifiers that name systemd's programs; fase 0, tarea 9
-crates/clio-brain/src/cli/pending.rs           bypass's notice names systemd's programs; fase 0, tarea 9
-crates/clio-brain/src/cli/setup/mod.rs         setup's view of the system (linger, AppArmor); fase 0, tarea 9
-crates/clio-brain/src/cli/setup/steps.rs       setup's sudo moment (bwrap, linger, AppArmor); fase 0, tarea 9
-crates/clio-brain/src/cli/setup/questions.rs   a question only Linux asks; fase 0, tarea 9
-crates/clio-brain/src/cli/setup/screen.rs      setup's screen shows bwrap; fase 0, tarea 9
-crates/clio-brain/src/cli/setup/text.rs        setup's texts name bubblewrap; fase 0, tarea 9
+crates/clio-toolhost/src/walls.rs              one table for every system: a row whose path is not there closes nothing; macOS's rows go here (fase 1)
+crates/clio-toolhost/src/ask.rs                one set of classifiers for every system: a pattern for a program that is not there never matches; macOS's launchers go here (fase 1)
+crates/clio-brain/src/cli/pending.rs           bypass's notice lists the classifiers' programs, every system's
+crates/clio-brain/src/cli/setup/mod.rs         setup's view of a Linux system, read only where Sys.linux: macOS installs nothing with sudo
+crates/clio-brain/src/cli/setup/steps.rs       the sudo moment and the timer step, run only where Sys.linux; their texts and helpers are one table
+crates/clio-brain/src/cli/setup/questions.rs   the catalog's question needs the sudo moment, which is Linux's
+crates/clio-brain/src/cli/setup/screen.rs      setup's screen says whether bwrap is here; fase 3 names macOS's jail
+crates/clio-brain/src/cli/setup/text.rs        the sudo moment's texts, in the one table of texts
 crates/clio-brain/src/cli/doctor.rs            doctor's lines for each piece above; fase 0, tareas 2 a 9
