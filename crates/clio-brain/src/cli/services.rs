@@ -3194,6 +3194,7 @@ pub(crate) mod tests {
     // outside past its time (`RuntimeMaxSec` = seconds + 300), and says so; with no
     // `systemd-run` it is refused with the same words as the timer's. A command service is run
     // here, as before.
+    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn run_of_an_agent_service_starts_it_in_the_background_in_a_scope() {
         let t = tmp();

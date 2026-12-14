@@ -106,7 +106,10 @@ fn a_round_that_cannot_run_says_why_once() {
     for m in 20..23 {
         let out = run_due_with(&d, now + m * 60_000, &ok, &no_scope);
         assert_eq!(out.len(), 1);
-        assert!(out[0].starts_with("round: not run: systemd-run"), "{out:?}");
+        assert!(
+            out[0].starts_with(&format!("round: not run: {}", crate::cli::outside::MISSING)),
+            "{out:?}"
+        );
     }
     let shown = take_notices(&d);
     assert_eq!(shown.len(), 1, "{shown:?}");

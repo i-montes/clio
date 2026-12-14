@@ -320,7 +320,12 @@ Antes de mover, leer los cuatro sitios y escribir en el PR qué propiedades arma
   la tarea 9, que separa `setup`.
 - [x] **Paso 3.** `macos.rs`: los dos `tool()` dan `None`. Cambia una cosa en macOS: `clio services
   enable` ya no escribe archivos de systemd que nadie lee, dice que el timer no existe allí todavía.
-  Las pruebas que miran esos archivos solo corren en Linux.
+  Las pruebas que miran esos archivos solo corren en Linux. Lo mismo con el doble de
+  `systemd-run` (`fake_systemd_run`, `CLIO_SYSTEMD_RUN`): en macOS `start_detached` se niega, así
+  que las 25 pruebas que arrancan algo con él (servicios, prueba de un agente, salida, baúl,
+  `manage` y los ataques 101 y 104) corren solo en Linux; la fase 2 les da el doble de macOS.
+  `agent_service_red_team.rs` pasa a llamarse `agent_service_red_team_tests.rs`: es solo de
+  pruebas, y así el vigilante lo sabe.
 - [x] **Paso 4.** Verificado, y mutación: si `start_detached` cambia los segundos, fallan 6
   pruebas (servicios, prueba de un agente, ronda, salida, `manage`).
 - [x] **Paso 5.** Commit: `refactor(services): el timer y el tope desde fuera tienen su módulo por sistema`.
