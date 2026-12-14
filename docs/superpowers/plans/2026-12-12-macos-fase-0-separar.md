@@ -449,13 +449,16 @@ que cambiar `argv` y el escape del marcado.
 - Modify: `scripts/platform-seams.allow`, `docs/decisions/0002-platform-compatibility.md`,
   `Cargo.toml`, `crates/clio-vault/Cargo.toml`, `crates/clio-brain/tests/setup.rs`, `Cargo.lock`
 
-- [ ] **Paso 1.** `scripts/platform-seams.allow` queda vacío, o con las pocas líneas que tengan una
+- [x] **Paso 1.** `scripts/platform-seams.allow` queda vacío, o con las pocas líneas que tengan una
   razón escrita (un `cfg` de reloj en `grant.rs` puede ser una). Lo que quede se le enseña a Iván.
-- [ ] **Paso 2.** ADR 0002: una sección «Cómo se añade un sistema» con la lista de los módulos
+- [x] **Paso 2.** ADR 0002: una sección «Cómo se añade un sistema» con la lista de los módulos
   `os` que hay que escribir (los de las tareas 2 a 9) y la mención del vigilante.
-- [ ] **Paso 3.** Contar otra vez: `grep -rn 'cfg(target_os = "linux")' crates testing | wc -l` en
+- [x] **Paso 3.** Contar otra vez: `grep -rn 'cfg(target_os = "linux")' crates testing | wc -l` en
   las pruebas, y dejar el número en la hoja de ruta («Qué es igual», punto 2). Es la medida con la
   que arranca la fase 1.
+  Quedaron 13 archivos, cada uno con su razón (ver la tarea 9 y la lista). Iván los revisa.
+- [x] Pasos 1 a 3 en un PR; el número del paso 3 está en la hoja de ruta. Commit:
+  `docs: la fase 0 de macOS se cierra con lo que queda y por qué`.
 - [ ] **Paso 4.** Subir la versión de parche como dice `CONTRIBUTING.md` («Cutting a release»),
   incluidos los cinco sitios de `crates/clio-brain/tests/setup.rs`. El PR de versión lo une y lo
   etiqueta Iván.

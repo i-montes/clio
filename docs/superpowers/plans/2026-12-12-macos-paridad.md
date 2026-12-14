@@ -27,6 +27,12 @@ Una versión de macOS se publica solo cuando todo esto es cierto:
 2. **Las mismas pruebas, obligatorias.** El CI de macOS corre con `CLIO_REQUIRE_JAIL=1` y
    `CLIO_REQUIRE_PI=1`, como el de Linux: una prueba de jaula que se salta es una falla. Al empezar
    hay 36 pruebas marcadas solo-Linux y 24 archivos de prueba que se saltan sin `bwrap`.
+   Al cerrar la fase 0, `grep -rn 'cfg(target_os = "linux")' crates testing` da 118 líneas:
+   - 18 eligen el módulo de un sistema;
+   - 60 apartan lo que usa los dobles de `systemd-creds` y `systemd-run`, que en macOS no tienen
+     sentido (la fase 2 les da los de macOS);
+   - 40 son las demás.
+   Contadas por prueba, 73 `#[test]` llevan esa marca justo encima; al empezar eran 16.
 3. **La misma batería de ataques.** Los casos de `just attacks` (109 al empezar) pasan en macOS,
    más los casos nuevos que son solo de macOS.
 4. **Las mismas puertas al publicar.** `release.yml` corre `checks`, `attacks` y `chaos` también en
