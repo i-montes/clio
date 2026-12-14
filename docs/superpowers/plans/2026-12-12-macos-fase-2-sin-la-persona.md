@@ -73,6 +73,12 @@ queda escrito como pregunta para la fase 5.
 - [ ] **F. Portapapeles.** `osascript -e 'the clipboard as «class PNGf»'` con una imagen copiada
   (`osascript -e 'set the clipboard to (read (POSIX file "x.png") as «class PNGf»)'`): qué formato
   imprime y cómo se vuelve a bytes. Sin imagen: qué error.
+- [ ] **G. La carpeta de los sockets.** Sin `XDG_RUNTIME_DIR` (macOS no lo define), Clio pone sus
+  sockets en `<temp_dir>/clio-<uid>` (`cli::home::runtime_dir`). ¿El LaunchAgent ve el mismo
+  `TMPDIR` que la terminal? Si no, la terminal y lo programado buscarían el baúl en carpetas
+  distintas: fijar una ruta que no dependa del entorno (y que quepa en los 104 bytes de un socket
+  en macOS). La ruta que quede se le dice a clio-memory, que pide la llave de Temis por
+  `vault-gateway.sock` (hoy solo con `XDG_RUNTIME_DIR`).
 - [ ] **Cierre.** El diseño con las respuestas, y con dos decisiones para Iván:
   - **Reinicio.** En Linux con linger lo programado corre sin que nadie inicie sesión. En macOS un
     LaunchAgent y el Llavero esperan al inicio de sesión. Con FileVault (lo normal en un Mac) el
