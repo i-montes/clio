@@ -781,6 +781,7 @@ fn the_rounds_news_run_once_in_the_conversation() {
 // asked and runs nothing (`CLIO_SYSTEMD_RUN`, read only by a debug build): the line is the arm's
 // call of `away::due`, which no other test reaches through the binary. Nothing is started on the
 // person's machine, and no round is due (nothing reaches the network).
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
     if need("run_due_wake", true).is_none() {

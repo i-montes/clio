@@ -304,15 +304,31 @@ pub fn prefix(tool: &Path, limits: &Limits) -> (PathBuf, Vec<String>);
 Antes de mover, leer los cuatro sitios y escribir en el PR qué propiedades arma cada uno
 (`RuntimeMaxSec`, `MemoryMax`, `TasksMax`…): `Limits` es la unión de lo que piden.
 
-- [ ] **Paso 1.** Mover. Los tres textos `NO_SCOPE` (servicios, ronda, baúl) se quedan como están:
-  hay pruebas que los comparan.
-- [ ] **Paso 2.** `setup/steps.rs::sudo_moment` y las preguntas de linger pasan a preguntar a
-  `timer::runs_without_a_session()` en vez de mirar `sys.linux` y `/var/lib/systemd/linger`. El
-  campo `Sys::linger` se queda (lo usan las pruebas con `CLIO_TEST_SYSTEM`).
-- [ ] **Paso 3.** `macos.rs`: `timer::tool()` y `outside::tool()` devuelven `None`, que es lo que
-  hoy pasa en macOS: el timer no se monta y quien pide un tope desde fuera recibe su `NO_SCOPE`.
-- [ ] **Paso 4.** Verificar: `cargo test --locked -p clio-brain services round away agent_service`.
-- [ ] **Paso 5.** Commit: `refactor(services): el timer y el tope desde fuera tienen su módulo por sistema`.
+**Hecho así** (la interfaz real, más corta que la de arriba):
+
+- `cli::outside`: `tool()` (con el doble `CLIO_SYSTEMD_RUN` en una compilación de depuración),
+  `start_detached(tool, stop_after: Option<u64>, exe, args)` y `MISSING`. Los cuatro sitios
+  pedían lo mismo, `RuntimeMaxSec` (los segundos del límite + 300, y nada en el del baúl): el
+  límite es un número de segundos, no un `Limits`.
+- `cli::timer`: `tool`, `enable_in`, `disable_in`, `files_exist`, `on`, `ready` (que el gestor
+  responda) y `restart`. `UNITS` y lo que escribe los archivos de systemd viven en
+  `timer/linux.rs`.
+
+- [x] **Paso 1.** Movido. Los textos `NO_SCOPE` pasan a ser `no_scope()` y empiezan por
+  `outside::MISSING` (en Linux, el mismo texto de hoy: "systemd-run is not here").
+- [ ] **Paso 2.** NO se hizo: `setup` todavía mira `sys.linux` y `/var/lib/systemd/linger`. Es de
+  la tarea 9, que separa `setup`.
+- [x] **Paso 3.** `macos.rs`: los dos `tool()` dan `None`. Cambia una cosa en macOS: `clio services
+  enable` ya no escribe archivos de systemd que nadie lee, dice que el timer no existe allí todavía.
+  Las pruebas que miran esos archivos solo corren en Linux. Lo mismo con el doble de
+  `systemd-run` (`fake_systemd_run`, `CLIO_SYSTEMD_RUN`): en macOS `start_detached` se niega, así
+  que las 25 pruebas que arrancan algo con él (servicios, prueba de un agente, salida, baúl,
+  `manage` y los ataques 101 y 104) corren solo en Linux; la fase 2 les da el doble de macOS.
+  `agent_service_red_team.rs` pasa a llamarse `agent_service_red_team_tests.rs`: es solo de
+  pruebas, y así el vigilante lo sabe.
+- [x] **Paso 4.** Verificado, y mutación: si `start_detached` cambia los segundos, fallan 6
+  pruebas (servicios, prueba de un agente, ronda, salida, `manage`).
+- [x] **Paso 5.** Commit: `refactor(services): el timer y el tope desde fuera tienen su módulo por sistema`.
 
 ---
 

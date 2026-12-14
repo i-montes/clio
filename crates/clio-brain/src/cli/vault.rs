@@ -331,8 +331,8 @@ fn open_unattended_with(
             Err(e) => Err(e),
         },
         State::Stopped => (|| {
-            let sr = systemd_run.ok_or(super::services::NO_SCOPE)?;
-            super::services::start_detached(sr, &[], exe, &["vault", "start", "--sealed"])?;
+            let sr = systemd_run.ok_or_else(super::services::no_scope)?;
+            super::outside::start_detached(sr, None, exe, &["vault", "start", "--sealed"])?;
             for _ in 0..80 {
                 if (io.ready)(dirs) {
                     return Ok(());
@@ -1035,6 +1035,7 @@ mod tests {
         )
     }
 
+    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test] // S-80
     fn run_due_opens_a_sealed_vault_in_its_own_scope_before_anything_runs() {
         let t = tempfile::tempdir().unwrap();
@@ -1083,6 +1084,7 @@ mod tests {
         assert!(!Path::new(&format!("{}.log", sr.display())).exists());
     }
 
+    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test] // S-80
     fn a_seal_that_fails_is_told_once_and_not_tried_again_this_boot() {
         let t = tempfile::tempdir().unwrap();
@@ -1133,6 +1135,7 @@ mod tests {
         assert_eq!(crate::cli::services::take_notices(&dirs).len(), 1);
     }
 
+    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test] // S-80
     fn a_vault_that_does_not_open_in_time_is_a_failure() {
         let t = tempfile::tempdir().unwrap();
@@ -1209,7 +1212,10 @@ mod tests {
         }
         let told = crate::cli::services::take_notices(&dirs);
         assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].contains(crate::cli::services::NO_SCOPE), "{told:?}");
+        assert!(
+            told[0].contains(&crate::cli::services::no_scope()),
+            "{told:?}"
+        );
     }
 
     #[test] // S-80

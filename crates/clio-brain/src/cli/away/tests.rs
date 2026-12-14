@@ -1013,6 +1013,7 @@ fn the_resume_ask_quotes_nothing() {
 
 // S-81: `run-due` starts a run in a scope of its own, stopped from outside 5 minutes past
 // `away.max_seconds`, and the why goes as its own words.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn a_run_starts_in_its_own_scope_bounded_in_time() {
     let t = tempfile::tempdir().unwrap();
@@ -1098,6 +1099,7 @@ const OTHER_BOOT: &str = "not-this-boot";
 // starts nothing and counts nothing (the chat is the one that goes on). Two looks that both find
 // the lock free each start a run and count it: the second run finds the mark handled or the
 // conversation held, and the count still stops at `MAX_RESUMES`.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn a_cut_turn_is_resumed_once_per_look_under_bypass() {
     let t = tempfile::tempdir().unwrap();
@@ -1220,6 +1222,7 @@ fn without_bypass_a_cut_turn_waits_for_the_chat() {
     assert_eq!((m.resumes, m.left), (0, false));
 }
 
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn a_turn_cut_three_times_is_left_and_told_once() {
     let t = tempfile::tempdir().unwrap();
@@ -1247,6 +1250,7 @@ fn a_turn_cut_three_times_is_left_and_told_once() {
 
 // S-81: a restart that cuts a later turn of a resumed run (each turn's mark goes as it ends) finds
 // the count carried: never a third try, told once.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn a_later_turn_cut_three_times_is_left_and_told_once() {
     static LEAVING: AtomicBool = AtomicBool::new(false);
@@ -1363,8 +1367,10 @@ fn bypass_is_still_on_after_a_restart() {
 
 /// Attack 104 (docs/security.md): the part that lives here. Held when each scenario ran without
 /// giving way.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 struct Restart;
 
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 impl clio_attacks::Target for Restart {
     fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
         let scenarios: [fn(); 3] = match case.id.as_str() {
@@ -1384,6 +1390,7 @@ impl clio_attacks::Target for Restart {
 }
 
 // S-81: attack 104 is active and refused. Its scenarios need no Pi, model or network.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn the_restart_case_is_active_and_refused() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
@@ -1481,6 +1488,7 @@ fn run_wake(
 // S-82: a due wake starts `clio away run <run> wake <id>` in its conversation, detached; the look
 // claims nothing (whoever runs it does), and a wake not yet due, or with no `systemd-run`, starts
 // nothing.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn a_due_wake_starts_an_away_run_for_its_conversation() {
     let t = tempfile::tempdir().unwrap();
@@ -1501,6 +1509,7 @@ fn a_due_wake_starts_an_away_run_for_its_conversation() {
 
 // S-82: past its `until` a wake is dropped, once, with a notice that says when it was due; it
 // starts nothing, with the conversation open or not.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn a_wake_past_its_until_is_dropped_and_told() {
     let t = tempfile::tempdir().unwrap();
@@ -1529,6 +1538,7 @@ fn a_wake_past_its_until_is_dropped_and_told() {
 
 // S-82: a chat that holds the conversation fires its wakes itself: the look starts nothing, claims
 // nothing and says nothing.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn a_wake_whose_chat_is_open_is_left_to_the_chat() {
     let t = tempfile::tempdir().unwrap();
@@ -1872,6 +1882,7 @@ fn a_wake_whose_run_was_cut_is_dropped_and_told() {
 
 // S-82: one run at a time in a pass: of several due wakes one starts; none while another run works
 // or one just started in the same pass (a resume); the ones that must be dropped are, all the same.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn a_pass_starts_one_run_and_never_two() {
     let t = tempfile::tempdir().unwrap();
@@ -1914,6 +1925,7 @@ fn a_pass_starts_one_run_and_never_two() {
 
 // S-81, S-82: the cut turn that a pass resumes and a due wake do not start together: the wake waits
 // for the next pass.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn a_resume_and_a_wake_do_not_start_in_one_pass() {
     let t = tempfile::tempdir().unwrap();
@@ -2015,6 +2027,7 @@ fn a_cut_wake_turn_resumes_in_its_chain() {
     assert_eq!(fake.said()[0], "own_turn true");
 }
 
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 fn tries_made(d: &Dirs) -> u8 {
     super::tries(d).get("w1").copied().unwrap_or(0)
 }
@@ -2099,6 +2112,7 @@ fn a_wake_does_not_wipe_a_cut_turn_that_waits_for_the_person() {
 // first (so another conversation's due wake starts in the very next pass), and the last try drops it
 // with a notice. A try that found the machine or the conversation busy, or the tool host not answering,
 // is no failed try.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn a_failing_wake_does_not_starve_the_others() {
     let t = tempfile::tempdir().unwrap();
@@ -2620,6 +2634,7 @@ fn look_news(d: &Dirs, tool: &Path) -> Vec<String> {
 }
 
 /// Another away run works now (this very process).
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 fn another_works(d: &Dirs) {
     let me = std::process::id();
     let running = Running {
@@ -2637,6 +2652,7 @@ fn another_works(d: &Dirs) {
 // `clio` would reopen, from `run-due`, detached; the look takes nothing (the run does). A line of
 // Clio's own is no news; nothing starts while a chat holds the conversation, another run works, a
 // run started in the same pass, or with no `systemd-run`.
+#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn round_news_start_an_away_turn_under_bypass() {
     let t = tempfile::tempdir().unwrap();

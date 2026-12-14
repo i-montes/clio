@@ -1612,18 +1612,12 @@ impl Run<'_> {
             return Ok(Out::Skip(self.t(M::NoteSkipped)));
         };
         let home = &self.dirs.home;
-        let on = crate::cli::services::timer_on(home, Some(&sc));
+        let on = crate::cli::timer::on(home, Some(&sc));
         if !on && crate::cli::services::timer_kept_off(&self.dirs) {
             return Ok(Out::Skip(self.t(M::NoteKeptOff)));
         }
         if self.opts.update && on {
-            let ok = clio_core::child::command(&sc)
-                .args(["--user", "restart", crate::cli::services::UNITS[1]])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
+            let ok = crate::cli::timer::restart(&sc);
             return Ok(if ok {
                 Out::Done(self.t(M::NoteRestarted))
             } else {
@@ -1667,11 +1661,11 @@ impl Run<'_> {
 
     fn remove_timer(&mut self) -> FRes<Out> {
         let sc = self.sys.find("systemctl");
-        let r = crate::cli::services::disable_in(&self.dirs.home, sc.as_deref());
+        let r = crate::cli::timer::disable_in(&self.dirs.home, sc.as_deref());
         // systemd not answering (no user session) is said; the unit files are gone either way.
         Ok(match r {
             Ok(_) => Out::Done(self.t(M::NoteRemoved)),
-            Err(e) if crate::cli::services::timer_files_exist(&self.dirs.home) => {
+            Err(e) if crate::cli::timer::files_exist(&self.dirs.home) => {
                 return Err(Fail::Other(e));
             }
             Err(_) => Out::Warn(self.t(M::NoteRemovedNoSystemd)),

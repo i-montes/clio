@@ -668,6 +668,7 @@ mod tests {
     // S-78: Clio's `run` of an agent service, once the person said yes, starts it in the
     // background in a scope (by `clio`), as the person's own `run` does: nothing runs in this
     // process, and the answer says its result comes as a notice.
+    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn run_of_an_agent_service_goes_to_the_background() {
         let t = tmp();

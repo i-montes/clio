@@ -971,6 +971,8 @@ fn setup_asks_nothing_about_away() {
 }
 
 // No systemd user session: the timer is a warning, and its unit files do not stay behind.
+// A systemd user timer: Linux only.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_timer_that_cannot_start_only_warns_and_leaves_no_units() {
     let t = tempfile::tempdir().unwrap();
@@ -995,6 +997,8 @@ fn a_timer_that_cannot_start_only_warns_and_leaves_no_units() {
 
 // The timer the person turned off stays off through an install or an update; one that is simply
 // not set up is set up by an update too.
+// A systemd user timer: Linux only.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_timer_step_keeps_the_persons_off_and_an_update_sets_up_a_missing_one() {
     for (kept_off, update) in [(true, false), (true, true), (false, true)] {
@@ -1088,7 +1092,11 @@ fn installed(home: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     ] {
         write(&home.join(rel), bytes);
     }
-    for u in crate::cli::services::UNITS {
+    // The timer's files are a systemd user timer: Linux only.
+    for u in ["clio-services.service", "clio-services.timer"]
+        .iter()
+        .filter(|_| cfg!(target_os = "linux"))
+    {
         write(&home.join(".config/systemd/user").join(u), b"[Unit]");
     }
     kept
@@ -1151,6 +1159,8 @@ fn remove_everything_leaves_only_the_persons_own_files() {
 }
 
 // No user bus: systemd is said in the row, not a failure, and the unit files go anyway.
+// A systemd user timer: Linux only.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_timer_systemd_cannot_reach_is_removed_with_a_warning() {
     let t = tempfile::tempdir().unwrap();
@@ -1171,7 +1181,7 @@ fn a_timer_systemd_cannot_reach_is_removed_with_a_warning() {
     assert!(
         !t.path()
             .join(".config/systemd/user")
-            .join(crate::cli::services::UNITS[0])
+            .join("clio-services.service")
             .exists()
     );
 }

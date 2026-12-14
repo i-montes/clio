@@ -106,12 +106,18 @@ fn a_round_that_cannot_run_says_why_once() {
     for m in 20..23 {
         let out = run_due_with(&d, now + m * 60_000, &ok, &no_scope);
         assert_eq!(out.len(), 1);
-        assert!(out[0].starts_with("round: not run: systemd-run"), "{out:?}");
+        assert!(
+            out[0].starts_with(&format!("round: not run: {}", crate::cli::outside::MISSING)),
+            "{out:?}"
+        );
     }
     let shown = take_notices(&d);
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(
-        shown[0].contains("rounds do not run: systemd-run"),
+        shown[0].contains(&format!(
+            "rounds do not run: {}",
+            crate::cli::outside::MISSING
+        )),
         "{shown:?}"
     );
     // A real check: this test's machine has the judge on but no vault running.
@@ -169,7 +175,7 @@ fn run_due_never_waits_for_a_round() {
         )
     );
     let e = start(None, 600, &slow).unwrap_err();
-    assert!(e.starts_with("systemd-run is not here"), "{e}");
+    assert!(e.starts_with(crate::cli::outside::MISSING), "{e}");
 }
 
 /// An item waiting for the person, set aside by run `run`.

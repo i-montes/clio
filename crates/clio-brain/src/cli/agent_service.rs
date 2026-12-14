@@ -540,7 +540,7 @@ pub(crate) fn start_trial_with(
         return Err(format!("{} is not an agent service", p.id));
     };
     let sr =
-        systemd_run.ok_or_else(|| format!("{}: nothing was tried", super::services::NO_SCOPE))?;
+        systemd_run.ok_or_else(|| format!("{}: nothing was tried", super::services::no_scope()))?;
     let dir = trial_dir(d, &p.id);
     let mut made: Vec<&str> = Vec::new();
     let started = (|| {
@@ -572,11 +572,8 @@ pub(crate) fn start_trial_with(
             &serde_json::to_vec(&made).map_err(|e| e.to_string())?,
         )?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let props = [format!(
-            "RuntimeMaxSec={}",
-            agent.limits.seconds.saturating_add(300)
-        )];
-        super::services::start_detached(sr, &props, &exe, &["services", "trial", &p.id])
+        let stop_after = Some(agent.limits.seconds.saturating_add(300));
+        super::outside::start_detached(sr, stop_after, &exe, &["services", "trial", &p.id])
             .map_err(|e| format!("its trial did not start: {e}"))
     })();
     if let Err(e) = started {
@@ -1393,6 +1390,7 @@ pub(crate) mod tests {
 
     /// The person's first yes to `p`, the trial started by a stand-in `systemd-run` that logs its
     /// arguments (`<it>.log`) and exits 0: what the yes said, or why it failed.
+    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     fn first_yes(
         d: &Dirs,
         p: &clio_toolhost::pending::Pending,
@@ -1412,6 +1410,7 @@ pub(crate) mod tests {
 
     // S-78: the first yes tries it, in a scope stopped past its time plus five minutes, from a
     // copy of its manifest kept for the trial (0600); nothing is registered.
+    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn the_first_yes_starts_a_trial_and_registers_nothing() {
         use std::os::unix::fs::PermissionsExt;
@@ -1456,6 +1455,7 @@ pub(crate) mod tests {
     }
 
     // S-78: a write folder that is not there yet is made, one level only, its name as written.
+    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn the_first_yes_creates_a_missing_write_folder_with_its_accented_name() {
         let t = crate::cli::services::tests::tmp();
@@ -1592,6 +1592,7 @@ pub(crate) mod tests {
 
     // S-78: a trial that did not run (the judge off) leaves no keep box: its run says why, its
     // first box waits again (a yes tries it again) and the notice says so; a trial runs once.
+    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn a_trial_that_did_not_run_sets_its_first_box_aside_again_and_runs_once() {
         let t = crate::cli::services::tests::tmp();
@@ -1645,6 +1646,7 @@ pub(crate) mod tests {
 
     // S-78: the trial may start before the yes that started it is saved: it waits for it a
     // moment, and runs once it is; an item never said yes to is refused after that moment.
+    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn a_trial_waits_a_moment_for_its_yes_to_be_saved() {
         let t = crate::cli::services::tests::tmp();
@@ -1687,6 +1689,7 @@ pub(crate) mod tests {
 
     // S-78: a trial whose item no longer passes (here its kept manifest changed) cannot start:
     // a failed run that says why, a notice, and nothing waits (trying again would not mend it).
+    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn a_trial_that_cannot_start_leaves_a_failed_run_and_a_notice_and_nothing_waits() {
         let t = crate::cli::services::tests::tmp();
@@ -1941,5 +1944,5 @@ pub(crate) mod tests {
 
 // The red team of 2026-12-06 (S-78): attacks on the trial and keep boxes.
 #[cfg(test)]
-#[path = "agent_service_red_team.rs"]
+#[path = "agent_service_red_team_tests.rs"]
 mod red_team;

@@ -946,12 +946,7 @@ pub fn start(d: &Dirs, systemd_run: &Path, exe: &Path, run: &str, why: &AwayWhy)
         .max_seconds;
     let mut args = vec!["away", "run", run];
     args.extend(why.args());
-    services::start_detached(
-        systemd_run,
-        &[format!("RuntimeMaxSec={}", max.saturating_add(300))],
-        exe,
-        &args,
-    )
+    super::outside::start_detached(systemd_run, Some(max.saturating_add(300)), exe, &args)
 }
 
 /// In `<data>/away/`: how many tries of each wake failed for a reason that may pass.
