@@ -395,16 +395,19 @@ pub fn open_url(url: &str) -> Res<()>;
 pub fn has_desktop() -> bool;
 ```
 
-- [ ] **Paso 1.** Mover. `CLIO_NOTIFY_SEND` sigue nombrando el doble de las pruebas, y sigue
-  leyéndose solo en una compilación de depuración (`notify_path_of`).
-- [ ] **Paso 2.** De `clipboard_image` solo se mueve la elección del programa y sus argumentos; la
-  comprobación de los bytes PNG y el tope de tamaño son comunes y se quedan en `tui/mod.rs`.
-- [ ] **Paso 3.** `mcp_login.rs` ya tiene la rama de macOS (`open`): se mueve tal cual a
-  `desktop/macos.rs`. El resto de lo de macOS devuelve lo de hoy: sin notificador (`PROGRAM`
-  apunta a una ruta que no existe y `doctor` lo dice) y sin imagen.
-- [ ] **Paso 4.** Verificar: `cargo test --locked -p clio-toolhost notify` y
-  `cargo test --locked -p clio-brain away tui mcp_login`. Commit:
-  `refactor(cli): avisos, portapapeles y navegador tienen su módulo por sistema`.
+**Hecho así:** `cli::desktop` da `NOTIFIER`, `clipboard_png()` (el programa y sus argumentos, o
+por qué no hay) y `browser()` (el programa que abre una dirección, si hay escritorio).
+`clio_toolhost::notify` NO se separó: no tiene código de un solo sistema (recibe el programa y
+sus variables de quien lo llama). La fase 3 lo separa cuando macOS tenga su notificador y haya
+que cambiar `argv` y el escape del marcado.
+
+- [x] **Paso 1.** `notify_path_of` toma `desktop::NOTIFIER`; `CLIO_NOTIFY_SEND` sigue igual.
+- [x] **Paso 2.** De `clipboard_image` solo se movió la elección del programa.
+- [x] **Paso 3.** En macOS el navegador se abre con `/usr/bin/open` (antes `open` del `PATH`). Sin
+  notificador (la ruta no existe allí y `doctor` lo dice) y sin imagen del portapapeles (lo dice
+  en vez de fallar buscando `xclip`).
+- [x] **Paso 4.** Verificado. Commit: `refactor(cli): avisos, portapapeles y navegador tienen su
+  módulo por sistema`.
 
 ---
 

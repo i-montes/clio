@@ -386,7 +386,7 @@ pub fn yield_wanted(run_dir: &Path) -> bool {
     run_dir.join(PERSON_WANTS).exists() || run_dir.join(AWAY_STOP).exists()
 }
 
-/// The desktop notifier: the machine's `notify-send`. `CLIO_NOTIFY_SEND` names the tests' double,
+/// The desktop notifier: the machine's (`desktop::NOTIFIER`). `CLIO_NOTIFY_SEND` names the tests' double,
 /// and only a debug build (what the tests run) reads it: the notifier runs outside any jail with
 /// text the model wrote, so a release build never lets the environment pick the program (as
 /// `ssh::enabled` does for `CLIO_TEST_SSH`). The one place that decides it, for the notices here,
@@ -395,7 +395,7 @@ fn notify_path_of(debug: bool, var: impl FnOnce() -> Option<std::ffi::OsString>)
     debug
         .then(var)
         .flatten()
-        .map_or_else(|| PathBuf::from("/usr/bin/notify-send"), PathBuf::from)
+        .map_or_else(|| PathBuf::from(super::desktop::NOTIFIER), PathBuf::from)
 }
 
 /// `notify_path_of` for this process.

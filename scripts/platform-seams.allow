@@ -5,9 +5,6 @@ crates/clio-toolhost/src/ssh/hosts.rs          ssh -G under bwrap or systemd; fa
 crates/clio-brain/src/cli/ssh.rs               Clio's ssh folder only on Linux; fase 0, tarea 4
 crates/clio-brain/src/cli/chat/review.rs       a review's launcher; fase 0, tarea 4
 crates/clio-brain/src/cli/services.rs          service_jail picks the bwrap launcher by name; fase 1 (Seatbelt)
-crates/clio-brain/src/cli/away.rs              notify-send; fase 0, tarea 8
-crates/clio-brain/src/cli/tui/mod.rs           the clipboard with wl-paste or xclip; fase 0, tarea 8
-crates/clio-brain/src/cli/mcp_login.rs         open or xdg-open; fase 0, tarea 8
 crates/clio-toolhost/src/walls.rs              the walls' rows under /run and Linux's clients; fase 0, tarea 9
 crates/clio-toolhost/src/ask.rs                classifiers that name systemd's programs; fase 0, tarea 9
 crates/clio-brain/src/cli/pending.rs           bypass's notice names systemd's programs; fase 0, tarea 9
