@@ -1678,7 +1678,7 @@ fn say(r: Res<String>) -> Res<()> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -2511,6 +2511,7 @@ pub(crate) mod tests {
 
     /// A fake systemctl that logs its arguments and answers like systemd: `is-active` once
     /// enabled, not after `disable`.
+    #[cfg(target_os = "linux")]
     fn systemd_like(dir: &Path) -> (PathBuf, PathBuf) {
         let (log, on, fake) = (
             dir.join("systemctl.log"),
@@ -2577,6 +2578,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_link_at_a_unit_path_is_never_written_through() {
+        use std::os::unix::fs::MetadataExt;
         for hard in [false, true] {
             let t = tmp();
             let d = dirs_in(t.path());
