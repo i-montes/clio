@@ -228,19 +228,28 @@ impl Profile {
 - Create: `crates/clio-node/src/jail/guard.rs` (común: no usa nada de un sistema)
 - Modify: `crates/clio-node/src/jail/mod.rs` (`run_command` acepta un guardián)
 
-- [ ] **Paso 1.** El envoltorio de `ulimit` para los topes que macOS sí corta (los de G). Sin
+- [x] **Paso 1.** El envoltorio de `ulimit` para los topes que macOS sí corta (los de G). Sin
   `prlimit`: `/bin/sh -c 'ulimit …; exec "$@"' sh <argv…>`. Prueba: los números de `Limits` salen
   en el orden y la unidad que espera `ulimit` (bloques de 512 bytes para `-f`).
-- [ ] **Paso 2.** El guardián para lo que `ulimit` no corta: `run_command` ya da vueltas cada
+  *Cambio:* un `ulimit` por tope (el `sh` de Debian no acepta varios juntos) y un tope que no se
+  puede poner no deja arrancar el comando. La prueba corre el envoltorio de verdad.
+- [x] **Paso 2.** El guardián para lo que `ulimit` no corta: `run_command` ya da vueltas cada
   10 ms; cada segundo suma la memoria y cuenta los procesos del grupo y, si pasan el tope, mata el
   grupo. `JailOutput` dice por qué (un campo nuevo, `over_limit: Option<&'static str>`).
   Prueba con un `ps` de mentira.
-- [ ] **Paso 3.** La muerte con el padre, con el mecanismo que funcionó en H. Prueba en macOS:
+- [x] **Paso 3.** La muerte con el padre, con el mecanismo que funcionó en H. Prueba en macOS:
   matar con `SIGKILL` al proceso que lanzó un `sleep 300` enjaulado y ver que el `sleep` muere.
-- [ ] **Paso 4.** La limpieza al arrancar (`clean_up_leftovers` de la fase 0): un archivo por
+  *Cambio:* el vigilante lee la tubería por `/dev/fd/<n>` (`dash` no nombra descriptores por
+  encima de 9) y el comando corre en primer plano, con su entrada y su código. Con guardián, lo
+  que el comando deja de su grupo muere cuando termina, como con el espacio de pids de Linux. La
+  prueba corre en los dos sistemas.
+- [x] **Paso 4.** La limpieza al arrancar (`clean_up_leftovers` de la fase 0): un archivo por
   trabajo en la carpeta de ejecución con su grupo de procesos y el arranque de su líder
   (`clio_core::sys::process_start`); al abrir una sesión, lo que quedó de un `clio` muerto se mata.
-- [ ] **Paso 5.** Commit: `feat(node): topes y muerte con el padre donde el sistema no los da`.
+  *Hecho:* `guard::mark` y `guard::sweep` (la marca lleva también el `clio` dueño, para no matar
+  lo de otro `clio` vivo). Llamar a `sweep` al abrir una sesión queda para la tarea 5, que es la
+  primera que arma una jaula con guardián.
+- [x] **Paso 5.** Commit: `feat(node): topes y muerte con el padre donde el sistema no los da`.
 
 ---
 
