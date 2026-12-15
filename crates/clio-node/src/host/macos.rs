@@ -18,14 +18,11 @@ const ENV: &str = "/usr/bin/env";
 const BASH: &str = "/bin/bash";
 /// The system's own `PATH` (`/etc/paths`); a login shell builds the person's from it.
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-/// Readable besides the system: the programs the person installed and their own disks.
-const READABLE: [&str; 5] = [
-    "/Applications",
-    "/Library",
-    "/opt/homebrew",
-    "/usr/local",
-    "/Volumes",
-];
+/// Readable besides the system: the programs installed for the whole machine.
+const READABLE: [&str; 2] = ["/Applications", "/Library"];
+/// Written, as everything this user may write under bwrap's `--bind / /` (the kernel's permissions
+/// still hold): the homes, the disks, Homebrew's folders. Read-only for a review or a round.
+const WRITABLE: [&str; 4] = ["/Users", "/Volumes", "/opt", "/usr/local"];
 
 #[derive(Debug, Clone)]
 pub(super) enum Tools {
@@ -228,6 +225,13 @@ impl HostJail {
         let (tmp, canary, sibling, file) =
             (at("tmp"), at("canary"), at("sibling"), at("profile.sb"));
         std::fs::create_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        // `/tmp` is every program's: a job sent there works in its own instead.
+        let cwd = if cwd == Path::new("/private/tmp") {
+            tmp.canonicalize()
+                .map_err(|e| format!("{}: {e}", tmp.display()))?
+        } else {
+            cwd
+        };
         // A missing file reads as denied to every process: both must exist.
         for f in [&canary, &sibling] {
             std::fs::write(f, "").map_err(|e| format!("{}: {e}", f.display()))?;
@@ -249,6 +253,13 @@ impl HostJail {
         for r in READABLE.iter().map(Path::new).filter(|r| r.exists()) {
             p.read(r)?;
         }
+        for w in WRITABLE.iter().map(Path::new).filter(|w| w.exists()) {
+            if job.read_only {
+                p.read(w)?;
+            } else {
+                p.read_write(w)?;
+            }
+        }
         if let Some(d) = developer {
             p.read(d)?;
         }
@@ -259,7 +270,12 @@ impl HostJail {
         if job.read_only {
             p.read(&home)?.read(&cwd)?;
         } else {
-            p.read_write(&home)?.read_write(&cwd)?;
+            // Its sockets too, as under bwrap (a wall closes those under it again): the shared
+            // `deny`s above closed them where the home or the folder sit inside one.
+            p.read_write(&home)?
+                .read_write(&cwd)?
+                .sockets_in(&home)?
+                .sockets_in(&cwd)?;
         }
         // The run's own: open even where a mask covers the temporary folder.
         p.own(&tmp)?.sockets_in(&tmp)?.read(&canary)?;

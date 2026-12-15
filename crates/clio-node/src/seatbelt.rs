@@ -35,6 +35,15 @@ const BASE: &str = r#"(version 1)
 (deny network*)
 "#;
 
+/// What every process needs to start from under `/private/var` (`/bin/sh` finds its shell in
+/// `select`), opened again last: a mask of `/var` (a service's, a scoped job's) hides the rest of
+/// it, never these system files (k11, on the runner).
+const SYSTEM_VAR: &str = r#"(allow file-read* file-read-metadata (subpath "/private/var/select")
+  (literal "/private/var/db/xcode_select_link") (subpath "/private/var/db/dyld")
+  (subpath "/private/var/db/timezone"))
+(allow file-read-metadata (literal "/private") (literal "/private/var") (literal "/private/var/db"))
+"#;
+
 /// The mach services the network needs (name resolution, certificates, the system's proxy
 /// settings). Never the Keychain, LaunchServices, Apple Events or `launchd`.
 const NETWORK_SERVICES: [&str; 5] = [
@@ -244,18 +253,16 @@ impl Profile {
         let hiding = || self.walls.iter().filter(|w| w.kind == Kind::Hide);
         let inside_wall = |p: &Path| hiding().any(|w| p.starts_with(&w.at));
         let mut out = String::from(BASE);
-        let mut windows = Vec::new();
-        // What opens inside a wall, in its order, after the walls.
+        // What opens inside a wall (`true`: written too), after the walls.
+        let mut windows: Vec<(&PathBuf, bool)> = Vec::new();
+        // The sockets that open inside a wall, last.
         let mut after = String::new();
         for r in &self.rules {
             match r {
-                Rule::Read(p) if inside_wall(p) => windows.push(p),
+                Rule::Read(p) if inside_wall(p) => windows.push((p, false)),
                 Rule::Read(p) => out += &readable(p),
                 Rule::ReadWrite(p) => out += &writable(p),
-                Rule::Own(p) if inside_wall(p) => {
-                    windows.push(p);
-                    after += &writable(p);
-                }
+                Rule::Own(p) if inside_wall(p) => windows.push((p, true)),
                 Rule::Own(p) => out += &writable(p),
                 Rule::Deny(p) => out += &hidden(p),
                 Rule::Sockets(p) => {
@@ -280,14 +287,17 @@ impl Profile {
         for w in &self.walls {
             out += &deny(w);
         }
-        for p in &windows {
-            out += &readable(p);
+        // Outermost first. A window reopens what is under it: a wall there (or the wall it is) is
+        // denied again right after it, and a window deeper inside that wall opens after that.
+        windows.sort_by_key(|(p, _)| p.components().count());
+        for (p, own) in &windows {
+            out += &if *own { writable(p) } else { readable(p) };
+            for w in hiding().filter(|w| w.at.starts_with(p)) {
+                out += &deny(w);
+            }
         }
         out += &after;
-        // A window reopens what is under it: a wall there (or the wall it is) is denied again.
-        for w in hiding().filter(|w| windows.iter().any(|p| w.at.starts_with(p))) {
-            out += &deny(w);
-        }
+        out += SYSTEM_VAR;
         // Renaming a folder above a wall would move the wall out from under its rule.
         let writable: Vec<&PathBuf> = self
             .rules
@@ -695,6 +705,72 @@ mod tests {
             way.starts_with("(allow file-read-metadata") && !way.contains("subpath"),
             "{way}"
         );
+    }
+
+    // A read of the wall itself reopens nothing, and a window inside that wall still opens: the
+    // wall is denied again right after the outer read, before the deeper window.
+    #[test]
+    fn a_window_inside_a_wall_that_is_read_whole_still_opens() {
+        let (_t, root) = dir();
+        let (home, notes) = (root.join("home"), root.join("home/vault/notes"));
+        for read_first in [true, false] {
+            let mut p = Profile::base();
+            if read_first {
+                p.read(&home)
+                    .unwrap()
+                    .read(&notes)
+                    .unwrap()
+                    .wall(&home)
+                    .unwrap();
+            } else {
+                p.wall(&home)
+                    .unwrap()
+                    .read(&notes)
+                    .unwrap()
+                    .read(&home)
+                    .unwrap();
+            }
+            let t = p.text();
+            let last = |n: String| {
+                t.lines()
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .rposition(|l| *l == n)
+                    .unwrap()
+            };
+            let wall = last(format!(
+                "(deny file-read* file-write* (subpath \"{}\"))",
+                home.display()
+            ));
+            let open = last(format!(
+                "(allow file-read* (subpath \"{}\"))",
+                notes.display()
+            ));
+            let whole = last(format!(
+                "(allow file-read* (subpath \"{}\"))",
+                home.display()
+            ));
+            assert!(whole < wall && wall < open, "{t}");
+        }
+    }
+
+    // A mask of `/var` hides it, but what every process needs to start from it opens again
+    // after every wall (else `/bin/sh` cannot find its shell).
+    #[test]
+    fn the_systems_own_files_under_var_survive_a_mask_of_it() {
+        let mut p = Profile::base();
+        p.wall(Path::new("/private/var/folders")).unwrap();
+        p.rules.push(Rule::Deny(PathBuf::from("/private/var")));
+        let t = p.text();
+        let at = |n: &str| {
+            t.lines()
+                .collect::<Vec<_>>()
+                .iter()
+                .rposition(|l| l.contains(n))
+                .unwrap()
+        };
+        let wall = at("(deny file-read* file-write* (subpath \"/private/var");
+        assert!(at("(subpath \"/private/var/select\")") > wall, "{t}");
     }
 
     #[test]

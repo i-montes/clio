@@ -62,10 +62,22 @@ pub(super) fn boot_id() -> Option<String> {
     said(SYSCTL, &["-n", "kern.boottime"])
 }
 
-// shortcut: no addresses yet, so the egress proxy does not know this machine's public ones;
-// fase 2 of the macOS plan reads them with `ifconfig`.
+/// Every address of every interface, as `ifconfig` lists them.
 pub(super) fn local_addrs() -> Vec<IpAddr> {
-    Vec::new()
+    said("/sbin/ifconfig", &[]).map_or_else(Vec::new, |t| ifconfig_addrs(&t))
+}
+
+/// The `inet` and `inet6` lines of `ifconfig`'s output (`inet6 fe80::1%lo0 …`: the zone goes).
+fn ifconfig_addrs(text: &str) -> Vec<IpAddr> {
+    text.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            match w.next()? {
+                "inet" | "inet6" => w.next()?.split('%').next()?.parse().ok(),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 // shortcut: not known yet (`doctor` says it could not check); fase 2 of the macOS plan reads them
@@ -85,6 +97,21 @@ pub(super) fn runtime_parent() -> Option<&'static Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Every interface's addresses: the loopback's, and those of a listing like ifconfig's.
+    #[test]
+    fn the_machines_addresses_are_listed() {
+        let live = local_addrs();
+        assert!(live.contains(&IpAddr::from([127, 0, 0, 1])), "{live:?}");
+        let t = "lo0: flags=8049<UP,LOOPBACK> mtu 16384\n\tinet 127.0.0.1 netmask 0xff000000\n\
+                 \tinet6 fe80::1%lo0 prefixlen 64 scopeid 0x1\nen0: flags=8863<UP>\n\
+                 \tether 0a:00:00:00:00:01\n\tinet 203.0.113.7 netmask 0xffffff00 broadcast 203.0.113.255\n";
+        let want: Vec<IpAddr> = ["127.0.0.1", "fe80::1", "203.0.113.7"]
+            .iter()
+            .map(|a| a.parse().unwrap())
+            .collect();
+        assert_eq!(ifconfig_addrs(t), want);
+    }
 
     // This user has a name, and a uid nobody has has none.
     #[test]
