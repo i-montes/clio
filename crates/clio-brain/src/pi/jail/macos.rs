@@ -18,6 +18,12 @@ pub(super) const NEEDS: &str =
 /// tarea 9). Until then the connector does not start on macOS.
 pub(super) const BRIDGE: bool = false;
 
+/// What starts the jail: `sandbox-exec` itself. `clio_node`'s jail puts `env -i` in front, to pass
+/// an environment in its arguments; Pi's (with the provider's key) is set on the process instead.
+pub(super) fn program(_: &clio_node::jail::Jail) -> PathBuf {
+    PathBuf::from("/usr/bin/sandbox-exec")
+}
+
 /// A free port of the loopback, for this jail's forwarder.
 // shortcut: the port is free when chosen and taken by the forwarder a moment later; another
 // process that takes it first makes the self-test fail and Pi not start (closed, never open).

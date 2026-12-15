@@ -131,7 +131,7 @@ pub fn prepare(l: &Launch) -> Result<Option<PiJail>, PiError> {
     let allow = allow_of(&l.provider.base_url).map_err(&refuse)?;
     let proxy = EgressProxy::start(&egress_parent(l), &allow).map_err(&refuse)?;
     let j = PiJail {
-        program: jail.program().to_path_buf(),
+        program: os::program(&jail),
         proxy,
         forward: os::forward_addr().map_err(&refuse)?,
     };

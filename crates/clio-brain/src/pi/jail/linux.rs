@@ -1,7 +1,7 @@
 //! Linux: Pi's jail is `bwrap`, with a network namespace of its own.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{Launch, PiJail, host_mode};
 
@@ -11,6 +11,11 @@ fn strings(xs: &[&str]) -> Vec<String> {
 
 /// The claude connector's Claude Code runs in this jail.
 pub(super) const BRIDGE: bool = true;
+
+/// What starts the jail: `bwrap`.
+pub(super) fn program(j: &clio_node::jail::Jail) -> PathBuf {
+    j.program().to_path_buf()
+}
 
 /// The forwarder's address: the jail's own loopback, where nobody else listens.
 pub(super) fn forward_addr() -> Result<String, String> {
