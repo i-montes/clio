@@ -53,6 +53,8 @@ enum Rule {
     Deny(PathBuf),
     /// Its unix sockets reachable, whatever the network.
     Sockets(PathBuf),
+    /// The run's own folder: read-write, inside a wall too.
+    Own(PathBuf),
     Text(String),
 }
 
@@ -159,6 +161,13 @@ impl Profile {
         Ok(self)
     }
 
+    /// The run's own folder (made new for it, named at random, known to it alone): read and
+    /// written even inside a wall, which a `read_write` never is.
+    pub fn own(&mut self, path: &Path) -> Result<&mut Self, String> {
+        self.rules.push(Rule::Own(canonical(path)?));
+        Ok(self)
+    }
+
     /// Connecting to the unix sockets under `path`, with or without the network; a wall or a
     /// `deny` after it closes them again.
     pub fn sockets_in(&mut self, path: &Path) -> Result<&mut Self, String> {
@@ -236,20 +245,29 @@ impl Profile {
         let inside_wall = |p: &Path| hiding().any(|w| p.starts_with(&w.at));
         let mut out = String::from(BASE);
         let mut windows = Vec::new();
+        // What opens inside a wall, in its order, after the walls.
+        let mut after = String::new();
         for r in &self.rules {
             match r {
                 Rule::Read(p) if inside_wall(p) => windows.push(p),
                 Rule::Read(p) => out += &readable(p),
-                Rule::ReadWrite(p) => {
-                    out += &format!("(allow file-read* file-write* (subpath {}))\n", lit(p));
-                    out += &format!("(allow file-read-metadata (subpath {}))\n", lit(p));
+                Rule::ReadWrite(p) => out += &writable(p),
+                Rule::Own(p) if inside_wall(p) => {
+                    windows.push(p);
+                    after += &writable(p);
                 }
+                Rule::Own(p) => out += &writable(p),
                 Rule::Deny(p) => out += &hidden(p),
                 Rule::Sockets(p) => {
-                    out += &format!(
+                    let rule = format!(
                         "(allow network-outbound (remote unix-socket (subpath {})))\n",
                         lit(p)
                     );
+                    if inside_wall(p) {
+                        after += &rule;
+                    } else {
+                        out += &rule;
+                    }
                 }
                 Rule::Text(t) => out += &format!("{t}\n"),
             }
@@ -265,6 +283,7 @@ impl Profile {
         for p in &windows {
             out += &readable(p);
         }
+        out += &after;
         // A window reopens what is under it: a wall there (or the wall it is) is denied again.
         for w in hiding().filter(|w| windows.iter().any(|p| w.at.starts_with(p))) {
             out += &deny(w);
@@ -305,8 +324,31 @@ impl Profile {
 /// Read. `file-read-metadata` by name too, as a wall denies it: whatever Seatbelt makes of a rule
 /// that names an operation against one that names it by `*`, the later rule wins.
 fn readable(p: &Path) -> String {
-    let p = lit(p);
-    format!("(allow file-read* (subpath {p}))\n(allow file-read-metadata (subpath {p}))\n")
+    let l = lit(p);
+    format!(
+        "(allow file-read* (subpath {l}))\n(allow file-read-metadata (subpath {l}))\n{}",
+        on_the_way(p)
+    )
+}
+
+/// Read and written, as `readable`.
+fn writable(p: &Path) -> String {
+    let l = lit(p);
+    format!(
+        "(allow file-read* file-write* (subpath {l}))\n(allow file-read-metadata (subpath {l}))\n{}",
+        on_the_way(p)
+    )
+}
+
+/// The folders above `p`, their own metadata only (not what is in them): without it no path
+/// through them resolves, once a `deny` above took it (k10, on the runner).
+fn on_the_way(p: &Path) -> String {
+    let up: String = p
+        .ancestors()
+        .skip(1)
+        .map(|a| format!(" (literal {})", lit(a)))
+        .collect();
+    format!("(allow file-read-metadata{up})\n")
 }
 
 /// Not read, not written, not even seen, and no socket under it reached (a connection is not a
@@ -607,6 +649,52 @@ mod tests {
             mask.display()
         ));
         assert!(meta > at("(allow file-read-metadata)".into()), "{text}");
+    }
+
+    // The run's own folder inside a wall is read and written after the wall, its sockets too;
+    // a plain `read_write` there is refused. Every opened path gets its folders' metadata, so a
+    // `deny` above it does not cut the way to it.
+    #[test]
+    fn the_runs_own_folder_opens_inside_a_wall_and_every_path_keeps_its_way() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let (mask, own) = (root.join("clio"), root.join("clio/run/tmp"));
+        let mut p = Profile::base();
+        p.wall(&mask).unwrap();
+        assert!(p.read_write(&own).is_err());
+        p.deny(&root)
+            .unwrap()
+            .own(&own)
+            .unwrap()
+            .sockets_in(&own)
+            .unwrap();
+        let text = p.text();
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |l: String| lines.iter().rposition(|x| *x == l).unwrap();
+        let wall = at(format!(
+            "(deny file-read* file-write* (subpath \"{}\"))",
+            mask.display()
+        ));
+        let opened = at(format!(
+            "(allow file-read* file-write* (subpath \"{}\"))",
+            own.display()
+        ));
+        let sockets = at(format!(
+            "(allow network-outbound (remote unix-socket (subpath \"{}\")))",
+            own.display()
+        ));
+        assert!(opened > wall && sockets > wall, "{text}");
+        let way = lines[opened + 2];
+        for a in own.ancestors().skip(1) {
+            assert!(
+                way.contains(&format!("(literal \"{}\")", a.display())),
+                "{way}"
+            );
+        }
+        assert!(
+            way.starts_with("(allow file-read-metadata") && !way.contains("subpath"),
+            "{way}"
+        );
     }
 
     #[test]

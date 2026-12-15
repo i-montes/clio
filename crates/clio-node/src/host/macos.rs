@@ -261,7 +261,8 @@ impl HostJail {
         } else {
             p.read_write(&home)?.read_write(&cwd)?;
         }
-        p.read_write(&tmp)?.sockets_in(&tmp)?.read(&canary)?;
+        // The run's own: open even where a mask covers the temporary folder.
+        p.own(&tmp)?.sockets_in(&tmp)?.read(&canary)?;
         for m in &job.masks {
             p.wall(m)?;
         }
