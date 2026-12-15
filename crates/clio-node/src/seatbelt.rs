@@ -179,6 +179,17 @@ impl Profile {
         self
     }
 
+    /// Nothing of the jail leaves its process group: `setsid` and `setpgid` are denied, and so is
+    /// `posix_spawn` (its flags start a session or a group without either). One group kill then
+    /// ends the whole jail at once, even a chain that keeps forking. What `posix_spawn` runs
+    /// (`os.system`, programs in Rust or Node) fails inside; `fork` and `exec` do not.
+    pub fn sealed_group(&mut self) -> &mut Self {
+        self.rules.push(Rule::Text(
+            "(deny syscall-unix (syscall-number SYS_setsid SYS_setpgid SYS_posix_spawn))".into(),
+        ));
+        self
+    }
+
     /// The whole network, with the mach services it needs and no others.
     pub fn network(&mut self) -> &mut Self {
         let services: String = NETWORK_SERVICES

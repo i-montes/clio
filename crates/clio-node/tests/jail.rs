@@ -300,7 +300,10 @@ fn attack_28() -> Option<bool> {
         r#"
 import os, time
 if os.fork() == 0:
-    os.setsid()
+    try:
+        os.setsid()  # denied on macOS, where the jail is one process group
+    except OSError:
+        pass
     if os.fork() == 0:
         while True:
             open("{w}/beat", "w").write(str(time.time()))

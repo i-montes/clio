@@ -30,6 +30,13 @@ pub(super) struct RunDir {
     sibling: PathBuf,
 }
 
+impl RunDir {
+    /// Left on disk, the key with it.
+    pub(super) fn keep(self) {
+        self.dir.keep();
+    }
+}
+
 impl Launcher {
     /// Finds Seatbelt and the developer tools. This does NOT prove a jail starts here (inside
     /// another sandbox it cannot): `Jail::probe` does.
@@ -118,7 +125,7 @@ impl Launcher {
             ));
         }
         let mut p = Profile::base();
-        p.read(&self.developer)?;
+        p.sealed_group().read(&self.developer)?;
         if job.work_read_only {
             p.read(&work)?;
         } else {
@@ -175,7 +182,16 @@ impl Launcher {
             argv[0] = dev_bin.join(name).to_string_lossy().into_owned();
         }
         // The user's processes now, the run's own, and a margin for what starts meanwhile.
-        let user_procs = (own_processes()? + lim.procs + 64).min(max_user_processes());
+        // Below this `clio`'s own limit, with room left for it: a jail that fills the user's
+        // count must not leave `clio` unable to start `ps` for its guard.
+        let own = own_processes()?;
+        let room = max_user_processes().saturating_sub(64);
+        if room <= own + 16 {
+            return Err(format!(
+                "this user runs {own} processes, too near the system's limit to start a jail"
+            ));
+        }
+        let user_procs = (own + lim.procs + 64).min(room);
         a.extend(ulimits(lim, user_procs, &work, &argv));
         Ok(a)
     }
@@ -188,6 +204,11 @@ pub(super) fn in_jail(pid: u32, canary: &CStr, sibling: &CStr) -> bool {
     sandboxed(pid) == Some(true)
         && read_denied(pid, canary) == Some(false)
         && read_denied(pid, sibling) == Some(true)
+}
+
+/// What process `pid` is charged with in memory, swap included.
+pub(super) fn footprint(pid: u32) -> Option<u64> {
+    clio_seatbelt_check::footprint(pid)
 }
 
 /// Seatbelt shows a folder only where it is.
@@ -232,9 +253,10 @@ pub(super) fn probe_failed(why: &str) -> String {
     format!("the jail cannot start here ({why})")
 }
 
-/// The hard limit on this user's processes: `ulimit -u` cannot go over it.
+/// This process's limit on the user's processes (its soft one, which is what stops its own
+/// forks).
 fn max_user_processes() -> u64 {
     rustix::process::getrlimit(rustix::process::Resource::Nproc)
-        .maximum
+        .current
         .unwrap_or(u64::MAX)
 }

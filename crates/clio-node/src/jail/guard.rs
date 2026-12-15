@@ -103,11 +103,13 @@ pub(crate) fn set_home(sweeper: Vec<String>, marks: Option<PathBuf>) {
 
 /// Kills every process of the jail whose key is `canary` and `sibling`.
 pub fn sweep_jail(canary: &Path, sibling: &Path) -> Result<(), String> {
-    let kill = find_in_trusted("kill").ok_or("no kill in the system folders")?;
     let mut g = Guard::new(&Limits::default())?;
     g.key = Some(Key::new(canary, sibling)?);
-    g.kill_jail(&kill);
-    Ok(())
+    if g.kill_jail(None) {
+        Ok(())
+    } else {
+        Err("some of the jail is still running".into())
+    }
 }
 
 /// How the processes of one jail are found wherever they went, out of its group too (macOS):
@@ -161,6 +163,8 @@ pub(crate) struct Guard {
     pub(crate) key: Option<Key>,
     /// Run by the watcher before its group kill, when `clio` is gone.
     sweeper: Vec<String>,
+    /// `ps` failures in a row.
+    ps_failed: std::cell::Cell<u32>,
 }
 
 impl Guard {
@@ -173,6 +177,7 @@ impl Guard {
             marks: HOME.get().and_then(|h| h.marks.clone()),
             key: None,
             sweeper: Vec::new(),
+            ps_failed: std::cell::Cell::new(0),
         })
     }
 
@@ -215,10 +220,24 @@ impl Guard {
         }
     }
 
-    /// What the run whose group is `pgid` is over, if anything. `ps` failing is not a reason
-    /// to kill.
+    /// What the run whose group is `pgid` is over, if anything. A `ps` that fails once is not a
+    /// reason to kill; one that keeps failing leaves the run unwatched, which is (`watch`).
     pub(crate) fn over(&self, pgid: u32) -> Option<&'static str> {
-        let (bytes, count) = tally(&self.ps()?, self.member(pgid));
+        let Some(ps) = self.ps() else {
+            let n = self.ps_failed.get() + 1;
+            self.ps_failed.set(n);
+            return (n >= 3).then_some("watch");
+        };
+        self.ps_failed.set(0);
+        let member = self.member(pgid);
+        // Where the system tells it (macOS), what a process is charged with, swap included;
+        // otherwise what it has in memory.
+        let (bytes, count) = rows(&ps)
+            .filter(|&(pid, _, g, uid)| member(pid, g, uid))
+            .fold((0u64, 0u64), |(b, n), (pid, rss, ..)| {
+                let used = super::os::footprint(pid).unwrap_or(rss.saturating_mul(1024));
+                (b.saturating_add(used), n + 1)
+            });
         if bytes > self.mem_bytes {
             Some("memory")
         } else if count > self.procs.saturating_add(WATCHER) {
@@ -230,30 +249,56 @@ impl Guard {
 }
 
 impl Guard {
-    /// Kills every process of the jail, again until none is left (one may fork meanwhile).
-    pub(crate) fn kill_jail(&self, kill: &Path) {
+    /// Kills every process of the jail and says whether none is left. Its group first, again
+    /// until it is gone: the jail cannot leave it (`Profile::sealed_group`), and a group kill
+    /// reaches every member at once. Then, by its key, whatever is of the jail outside it.
+    pub(crate) fn kill_jail(&self, pgid: Option<u32>) -> bool {
+        use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+        let pid = |n: u32| i32::try_from(n).ok().and_then(Pid::from_raw);
+        if let Some(g) = pgid.and_then(pid) {
+            for _ in 0..1000 {
+                if kill_process_group(g, Signal::KILL).is_err() {
+                    break;
+                }
+            }
+        }
         if self.key.is_none() {
-            return;
+            return true;
         }
         for _ in 0..200 {
-            let Some(ps) = self.ps() else { return };
-            let member = self.member(0);
-            let pids: Vec<String> = rows(&ps)
-                .filter(|&(pid, _, g, uid)| member(pid, g, uid))
-                .map(|(pid, ..)| pid.to_string())
-                .collect();
-            if pids.is_empty() {
-                return;
+            let Some(ps) = self.ps() else { return false };
+            let me = clio_core::sys::uid();
+            let mut left = false;
+            for (p, _, _, uid) in rows(&ps) {
+                // Asked again right before the kill, which goes straight to the system.
+                if uid == me
+                    && self.key.as_ref().is_some_and(|k| k.holds(p))
+                    && let Some(p) = pid(p)
+                {
+                    left = true;
+                    let _ = kill_process(p, Signal::KILL);
+                }
             }
-            let _ = clio_core::child::command(kill)
-                .args(["-KILL", "--"])
-                .args(&pids)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            if !left {
+                return true;
+            }
         }
+        false
     }
+}
+
+/// Process `pid` exists (of any user): `kill(pid, 0)` says so without signalling it.
+pub(crate) fn exists(pid: u32) -> bool {
+    let Some(p) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return false;
+    };
+    !matches!(
+        rustix::process::test_kill_process(p),
+        Err(rustix::io::Errno::SRCH)
+    )
 }
 
 /// `pid rss pgid uid` rows of `ps -o pid=,rss=,pgid=,uid=`.
@@ -332,7 +377,12 @@ pub(crate) fn sweep(dir: &Path, kill: &Path) {
                 .and_then(clio_core::sys::process_start)
                 == Some(start)
         };
-        if alive(owner, owner_start) {
+        // A start that cannot be read is not a dead `clio`: only a pid that is gone, or that is
+        // another process now, is.
+        let owner_gone = u32::try_from(owner).is_ok_and(|p| {
+            clio_core::sys::process_start(p).is_some_and(|s| s != owner_start) || !exists(p)
+        });
+        if alive(owner, owner_start) || !owner_gone {
             continue;
         }
         // A key's canary still there is a jail that may still have processes.
@@ -467,6 +517,7 @@ mod tests {
             marks: Some(t.path().join("marks")),
             key: None,
             sweeper: Vec::new(),
+            ps_failed: std::cell::Cell::new(0),
         };
         let started = Instant::now();
         let o = super::super::run_command(

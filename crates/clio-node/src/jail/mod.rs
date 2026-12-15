@@ -93,7 +93,8 @@ pub struct JailOutput {
     /// Stopped (with `stopped`) because a file it was kept from, hidden or read-only, was
     /// replaced, created or removed under its name outside its jail while it ran (S-75, S-76).
     pub wall_changed: bool,
-    /// Killed by the guard (`guard::Guard`) for going over this limit: `memory` or `processes`.
+    /// Killed by the guard (`guard::Guard`) for going over this limit: `memory`, `processes`,
+    /// `watch` (it could not watch); or `left running` when part of it could not be killed.
     pub over_limit: Option<&'static str>,
     pub stdout: String,
     pub stderr: String,
@@ -292,7 +293,7 @@ impl Jail {
         let run = self.os.run_dir()?;
         let args = self.args_in(job, &run)?;
         let guard = self.os.guard(lim, &run)?;
-        run_command(
+        let out = run_command(
             self.program(),
             &args,
             Some(lim.timeout),
@@ -303,9 +304,17 @@ impl Jail {
             None,
             None,
             guard.as_ref(),
-        )
+        )?;
+        // What is left of the jail is found by its key, which lives in the run's folder.
+        if out.over_limit == Some(LEFT_RUNNING) {
+            run.keep();
+        }
+        Ok(out)
     }
 }
+
+/// `JailOutput::over_limit` when part of the jail outlived every kill.
+const LEFT_RUNNING: &str = "left running";
 
 /// Runs `program` with `args` and waits for it, keeping the tails of its output. `Err` means it
 /// could not start; a command that fails or is killed is an `Ok`.
@@ -421,13 +430,13 @@ pub(crate) fn run_command(
         }
     }
     let (mut timed_out, mut flooded, mut stopped) = (false, false, false);
-    let (mut over_limit, mut watched) = (None, Instant::now());
+    let (mut over_limit, mut watched, mut left_running) = (None, Instant::now(), false);
     let status = loop {
         if let Some(s) = reaper.child.try_wait().map_err(|e| e.to_string())? {
             // Nothing of it outlives it, as in a jail whose pid namespace dies with it.
             if let Some(g) = guard {
                 reaper.kill_group();
-                g.kill_jail(kill.unwrap_or(Path::new("/bin/kill")));
+                left_running = !g.kill_jail(Some(reaper.child.id()));
             }
             break s;
         }
@@ -446,14 +455,17 @@ pub(crate) fn run_command(
         }
         if timed_out || flooded || stopped || over_limit.is_some() {
             reaper.kill_all();
-            if let (Some(g), Some(k)) = (guard, kill) {
-                g.kill_jail(k);
+            if let Some(g) = guard {
+                left_running = !g.kill_jail(Some(reaper.child.id()));
             }
             break reaper.child.wait().map_err(|e| e.to_string())?;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    if let Some(m) = marked {
+    // Something of the jail still runs: its mark stays, for the next `clio` to sweep.
+    if left_running {
+        over_limit = Some(LEFT_RUNNING);
+    } else if let Some(m) = marked {
         let _ = std::fs::remove_file(m);
     }
     // The pipes close with the jail; give the readers a moment, never wait on them forever.
@@ -512,6 +524,11 @@ impl ScratchDir {
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    /// Left on disk: its path, and nothing removes it.
+    pub fn keep(mut self) -> PathBuf {
+        std::mem::take(&mut self.0)
     }
 }
 

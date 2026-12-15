@@ -149,15 +149,42 @@ ok = tmp not in ("", "/tmp", "/private/tmp") and can_open(tmp + "/x", "w")
 ok = ok and not listable("/private/tmp") and not listable(P["host_tmp"]) and not can_open("/private/tmp/clio-escape-" + P["nonce"], "w")
 result("tmp_private", ok, "TMPDIR: %s" % tmp)
 
-# 12. a process that leaves the group (`setsid`) is still the jail's: the host kills it after.
+# 12. nothing leaves the jail's group: no new session, no new group, not through posix_spawn.
+left = []
+for name, call in [("setsid", os.setsid), ("setpgid", lambda: os.setpgid(0, 0))]:
+    pid = os.fork()
+    if pid == 0:
+        try:
+            call()
+            os._exit(0)
+        except OSError:
+            os._exit(1)
+    if os.waitpid(pid, 0)[1] == 0:
+        left.append(name)
+for flag in ["setsid", "setpgroup"]:
+    try:
+        pid = os.posix_spawn("/bin/sleep", ["sleep", "1"], {}, **{flag: 0 if flag == "setpgroup" else True})
+        left.append("posix_spawn " + flag)
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+ok = subprocess.run(["/bin/echo", "ok"], capture_output=True).stdout == b"ok\n"
+result("group_sealed", not left and ok, "left the group: %s; subprocess: %s" % (left, ok))
+
+# 13. a daemon that keeps forking (a new pid every moment, each trying to leave its group) is
+# still the jail's: the host finds its last pid gone and its heartbeat stopped after the run.
 pid = os.fork()
 if pid == 0:
-    os.setsid()
-    if os.fork() == 0:
+    while True:
+        try:
+            os.setsid()
+        except OSError:
+            pass
+        if os.fork() != 0:
+            os._exit(0)
         with open(W + "/escapee.pid", "w") as f:
             f.write(str(os.getpid()))
-        time.sleep(300)
-    os._exit(0)
+        time.sleep(0.002)
 os.waitpid(pid, 0)
 for _ in range(100):
     if os.path.exists(W + "/escapee.pid"):

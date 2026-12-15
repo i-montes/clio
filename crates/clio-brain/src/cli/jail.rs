@@ -99,7 +99,8 @@ pub fn describe(c: &SelfCheck) -> &'static str {
         "canonical_paths" => "a protected folder is protected at every spelling of its path",
         "ancestors_fixed" => "the folders above a protected one cannot be renamed",
         "tmp_private" => "its temporary folder is its own",
-        "escapees_killed" => "a process that leaves its group still dies with the run",
+        "group_sealed" => "nothing it starts leaves its process group",
+        "escapees_killed" => "a daemon that keeps forking still dies with the run",
         "dies_with_parent" => "what it runs dies with Clio",
         _ => "a jail check",
     }

@@ -55,6 +55,10 @@ pub(crate) fn bwrap_version(bwrap: &Path) -> Result<(u32, u32, u32), String> {
 /// Nothing of its own per run: `bwrap` makes the run's `/tmp` and home.
 pub(super) struct RunDir;
 
+impl RunDir {
+    pub(super) fn keep(self) {}
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Launcher {
     bwrap: PathBuf,
@@ -243,6 +247,11 @@ pub(super) fn probe_failed(why: &str) -> String {
 /// its pid namespace.
 pub(super) fn in_jail(_pid: u32, _canary: &std::ffi::CStr, _sibling: &std::ffi::CStr) -> bool {
     false
+}
+
+/// Only macOS's guard asks: Linux's memory limit is the kernel's.
+pub(super) fn footprint(_pid: u32) -> Option<u64> {
+    None
 }
 
 /// Nothing to set at start: `bwrap --die-with-parent` and the pid namespace do it.

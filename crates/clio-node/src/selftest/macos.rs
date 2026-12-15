@@ -13,7 +13,7 @@ use crate::jail::ScratchDir;
 pub(super) const SCRIPT: &str = include_str!("macos.py");
 
 /// The checks the program must report, in the order they are shown.
-pub const CHECKS: [&str; 21] = [
+pub const CHECKS: [&str; 22] = [
     "sees_only_work",
     "home_decoy_unreadable",
     "home_folder_invisible",
@@ -33,6 +33,7 @@ pub const CHECKS: [&str; 21] = [
     "canonical_paths",
     "ancestors_fixed",
     "tmp_private",
+    "group_sealed",
     "escapees_killed",
     "dies_with_parent",
 ];
@@ -111,38 +112,28 @@ impl Extra {
     }
 }
 
-/// The process the self-test sent out of its group (`setsid`) is gone: the run's end killed it by
-/// its jail. One still alive is killed here, and the check fails.
+/// The daemon the self-test started (a new pid every moment) is gone with the run: its heartbeat
+/// file names a pid that no longer exists and stops changing.
 fn escapee(pidfile: &Path) -> SelfCheck {
     const NAME: &str = "escapees_killed";
-    let Some(pid) = std::fs::read_to_string(pidfile)
-        .ok()
-        .and_then(|t| t.trim().parse::<u32>().ok())
-    else {
-        return fail(NAME, "the program did not start its escapee");
+    let read = || std::fs::read_to_string(pidfile).unwrap_or_default();
+    let before = read();
+    let Ok(pid) = before.trim().parse::<u32>() else {
+        return fail(NAME, "the program did not start its daemon");
     };
-    let end = std::time::Instant::now() + Duration::from_secs(3);
-    while clio_core::sys::process_start(pid).is_some() && std::time::Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    if clio_core::sys::process_start(pid).is_none() {
+    std::thread::sleep(Duration::from_secs(1));
+    let after = read();
+    // `kill(pid, 0)`, not `ps`: a `ps` that fails must not read as "gone".
+    if after == before && !crate::jail::guard::exists(pid) {
         return SelfCheck {
             name: NAME.into(),
             passed: true,
             detail: format!("pid {pid}"),
         };
     }
-    if let Some(kill) = crate::jail::find_in_trusted("kill") {
-        let _ = clio_core::child::command(&kill)
-            .args(["-KILL", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
     fail(
         NAME,
-        format!("pid {pid} left its group and outlived the run"),
+        format!("the daemon outlived the run (pid {})", after.trim()),
     )
 }
 
