@@ -239,16 +239,19 @@ impl Profile {
   Prueba con un `ps` de mentira.
 - [x] **Paso 3.** La muerte con el padre, con el mecanismo que funcionó en H. Prueba en macOS:
   matar con `SIGKILL` al proceso que lanzó un `sleep 300` enjaulado y ver que el `sleep` muere.
-  *Cambio:* el vigilante lee la tubería por `/dev/fd/<n>` (`dash` no nombra descriptores por
-  encima de 9) y el comando corre en primer plano, con su entrada y su código. Con guardián, lo
-  que el comando deja de su grupo muere cuando termina, como con el espacio de pids de Linux. La
+  *Cambio:* en vez de la tubería de H, el vigilante pregunta cada segundo por el pid de `clio`
+  (`kill -0`). Así ningún descriptor de `clio` llega al comando (con la tubería, en Linux el
+  comando podía reabrirla para escribir y no morir nunca), y el comando reemplaza al `sh`
+  (`exec`): conserva su entrada, su código y su señal. Con guardián, lo que el comando deja de su
+  grupo muere cuando termina, como con el espacio de pids de Linux, y sin `kill` no arranca. La
   prueba corre en los dos sistemas.
 - [x] **Paso 4.** La limpieza al arrancar (`clean_up_leftovers` de la fase 0): un archivo por
   trabajo en la carpeta de ejecución con su grupo de procesos y el arranque de su líder
   (`clio_core::sys::process_start`); al abrir una sesión, lo que quedó de un `clio` muerto se mata.
   *Hecho:* `guard::mark` y `guard::sweep` (la marca lleva también el `clio` dueño, para no matar
-  lo de otro `clio` vivo). Llamar a `sweep` al abrir una sesión queda para la tarea 5, que es la
-  primera que arma una jaula con guardián.
+  lo de otro `clio` vivo; una marca sin el arranque de los dos no se escribe). Llamar a `sweep`
+  al abrir una sesión queda para la tarea 5, que es la primera que arma una jaula con guardián. La
+  carpeta de las marcas tiene que quedar fuera de todo lo escribible desde la jaula.
 - [x] **Paso 5.** Commit: `feat(node): topes y muerte con el padre donde el sistema no los da`.
 
 ---

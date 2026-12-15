@@ -24,20 +24,22 @@ pub(crate) fn ulimits(lim: &Limits, argv: &[String]) -> Vec<String> {
     out
 }
 
-/// The command `program args` with its group killed when the read end `fd` of a pipe whose
-/// write end only `clio` holds says the end: `clio` died. A watcher in the command's own process
-/// group waits on it; the command runs in the foreground, with its input and its exit status.
-/// Through `/dev/fd`: `dash` names no descriptor above 9. The command keeps the read end, which
-/// can only tell it the same.
-pub(crate) fn with_parent(fd: i32, program: &Path, args: &[String]) -> Vec<String> {
+/// The command `program args` with its whole group killed when the `clio` with pid `clio`
+/// is gone. A watcher in the command's own process group asks every second (`kill -0`: a pid
+/// now another user's counts as gone); the command replaces the shell, so its status, its
+/// signal and its input are its own. No descriptor of `clio` reaches it.
+pub(crate) fn with_parent(clio: u32, program: &Path, args: &[String]) -> Vec<String> {
     let script = format!(
-        "{{ read _ < /dev/fd/{fd}; kill -KILL 0; }} </dev/null & w=$!\n\"$@\"\ns=$?\nkill $w 2>/dev/null\nexit $s"
+        "{{ while kill -0 {clio} 2>/dev/null; do /bin/sleep 1; done; kill -KILL 0; }} </dev/null >/dev/null 2>&1 &\nexec \"$@\""
     );
     let mut out = vec!["-c".into(), script, "sh".into()];
     out.push(program.to_string_lossy().into_owned());
     out.extend(args.iter().cloned());
     out
 }
+
+/// The watcher of `with_parent` and its `sleep`, in the group but not the command's.
+const WATCHER: u64 = 2;
 
 /// Watches a command's process group for what `ulimit` does not cut.
 #[derive(Debug, Clone)]
@@ -72,7 +74,7 @@ impl Guard {
         let (bytes, count) = tally(&String::from_utf8_lossy(&out.stdout), pgid);
         if bytes > self.mem_bytes {
             Some("memory")
-        } else if count > self.procs {
+        } else if count > self.procs.saturating_add(WATCHER) {
             Some("processes")
         } else {
             None
@@ -98,11 +100,10 @@ pub(crate) fn tally(ps: &str, pgid: u32) -> (u64, u64) {
 /// A run's mark in `dir`: its group, the group leader's start, and the `clio` that started it.
 pub(crate) fn mark(dir: &Path, pgid: u32) -> Result<PathBuf, String> {
     let me = std::process::id();
-    let text = format!(
-        "{me} {} {}\n",
-        clio_core::sys::process_start(me).unwrap_or(0),
-        clio_core::sys::process_start(pgid).unwrap_or(0)
-    );
+    // A start that cannot be read would make a living run look like a dead `clio`'s.
+    let start =
+        |pid| clio_core::sys::process_start(pid).ok_or(format!("no start for process {pid}"));
+    let text = format!("{me} {} {}\n", start(me)?, start(pgid)?);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let p = dir.join(pgid.to_string());
     std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -111,7 +112,7 @@ pub(crate) fn mark(dir: &Path, pgid: u32) -> Result<PathBuf, String> {
 
 /// Kills what a `clio` that is gone left running, and forgets every mark of a run that ended.
 /// A group is killed only while its leader is the very process that was marked: a pid used
-/// again by another program is never touched.
+/// again by another program is never touched (so a group whose leader died is left alone).
 pub(crate) fn sweep(dir: &Path, kill: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -191,48 +192,6 @@ mod tests {
         let ps = "  2048  77\n 100 78\n  1024 77\nbad line\n 5 77\n";
         assert_eq!(tally(ps, 77), ((2048 + 1024 + 5) * 1024, 3));
         assert_eq!(tally(ps, 1), (0, 0));
-    }
-
-    // The command keeps its input and its exit status under the wrapper, and the pipe's end
-    // (here: closed at once) kills its whole group.
-    #[test]
-    fn the_wrapper_keeps_input_and_status_and_the_pipes_end_kills_the_group() {
-        let (r, w) = std::io::pipe().unwrap();
-        let fd = std::os::fd::AsRawFd::as_raw_fd(&r);
-        rustix::io::fcntl_setfd(&r, rustix::io::FdFlags::empty()).unwrap();
-        let args = with_parent(
-            fd,
-            Path::new("/bin/sh"),
-            &["-c".into(), "read x; echo \"got $x\"; exit 3".into()],
-        );
-        // In a group of its own: the watcher's kill must never reach the test runner.
-        let mut c = clio_core::child::command(Path::new("/bin/sh"))
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        drop(r);
-        std::io::Write::write_all(c.stdin.as_mut().unwrap(), b"hi\n").unwrap();
-        let o = c.wait_with_output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&o.stdout), "got hi\n");
-        assert_eq!(o.status.code(), Some(3));
-        // Now the end of the pipe: a long command dies with its group.
-        let (r2, w2) = std::io::pipe().unwrap();
-        rustix::io::fcntl_setfd(&r2, rustix::io::FdFlags::empty()).unwrap();
-        let fd2 = std::os::fd::AsRawFd::as_raw_fd(&r2);
-        let mut c = clio_core::child::command(Path::new("/bin/sh"))
-            .args(with_parent(fd2, Path::new("/bin/sleep"), &["30".into()]))
-            .spawn()
-            .unwrap();
-        drop(r2);
-        drop((w, w2));
-        let end = Instant::now() + Duration::from_secs(10);
-        while c.try_wait().unwrap().is_none() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let s = c.try_wait().unwrap();
-        assert!(s.is_some_and(|s| !s.success()), "{s:?}");
     }
 
     /// Gone, or a zombie nobody reaped yet: `ps` says so on every system.
@@ -384,6 +343,58 @@ mod tests {
             wait_for(|| gone(&pid)),
             "the command {pid} outlived its clio"
         );
+    }
+
+    // Under the watcher the command keeps its input, its output and how it ended (a signal
+    // stays a signal); when the `clio` it names is gone, the command dies.
+    #[test]
+    fn the_watcher_keeps_the_command_whole_and_kills_it_when_clio_is_gone() {
+        use std::os::unix::process::ExitStatusExt;
+        let me = std::process::id();
+        let mut c = clio_core::child::command(Path::new("/bin/sh"))
+            .args(with_parent(
+                me,
+                Path::new("/bin/sh"),
+                &sh("read x; echo \"got $x\"; kill -TERM $$".into()),
+            ))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(c.stdin.as_mut().unwrap(), b"hi\n").unwrap();
+        let o = c.wait_with_output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "got hi\n");
+        assert_eq!(o.status.signal(), Some(15), "{:?}", o.status);
+        // A stand-in `clio`, then its end: the command itself (not only the shell) dies.
+        let t = tempfile::tempdir().unwrap();
+        let pidfile = t.path().join("pid");
+        let mut clio = clio_core::child::command(Path::new("/bin/sleep"))
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let mut c = clio_core::child::command(Path::new("/bin/sh"))
+            .args(with_parent(
+                clio.id(),
+                Path::new("/bin/sh"),
+                &sh(format!(
+                    "/bin/sleep 300 & echo $! > '{}'; wait",
+                    pidfile.display()
+                )),
+            ))
+            .spawn()
+            .unwrap();
+        let read = || std::fs::read_to_string(&pidfile).unwrap_or_default();
+        assert!(wait_for(|| read().ends_with('\n')));
+        let inner = read().trim().to_owned();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!gone(&inner), "killed while its clio lived");
+        clio.kill().unwrap();
+        let _ = clio.wait();
+        assert!(
+            wait_for(|| gone(&inner)),
+            "the command's {inner} outlived its clio"
+        );
+        let _ = c.wait();
     }
 
     #[test]

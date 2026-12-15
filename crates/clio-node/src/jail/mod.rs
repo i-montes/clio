@@ -312,20 +312,13 @@ pub(crate) fn run_command(
     input: Option<Vec<u8>>,
     guard: Option<&guard::Guard>,
 ) -> Result<JailOutput, String> {
-    // Only this process holds the write end; its end (this process dies) kills the command.
-    let parent_pipe = match guard {
-        Some(_) => {
-            let (r, w) = std::io::pipe().map_err(|e| format!("pipe: {e}"))?;
-            rustix::io::fcntl_setfd(&r, rustix::io::FdFlags::empty())
-                .map_err(|e| format!("pipe: {e}"))?;
-            Some((r, w))
-        }
-        None => None,
-    };
-    let (program, args) = match &parent_pipe {
-        Some((r, _)) => (
+    if guard.is_some() && kill.is_none() {
+        return Err("a guarded command needs kill: its group could not be stopped".into());
+    }
+    let (program, args) = match guard {
+        Some(_) => (
             Path::new("/bin/sh"),
-            guard::with_parent(std::os::fd::AsRawFd::as_raw_fd(r), program, args),
+            guard::with_parent(std::process::id(), program, args),
         ),
         None => (program, args.to_vec()),
     };
@@ -351,7 +344,6 @@ pub(crate) fn run_command(
         kill,
         stop,
     };
-    let _parent_end = parent_pipe.map(|(_, w)| w);
     let marked = match guard.and_then(|g| g.marks.as_deref()) {
         Some(dir) => Some(guard::mark(dir, reaper.child.id())?),
         None => None,
