@@ -42,6 +42,8 @@ pub(super) struct Extra {
     _sock_dir: ScratchDir,
     listener: UnixListener,
     label: String,
+    /// What a launcher that worked would leave in the real home.
+    escape: std::path::PathBuf,
 }
 
 impl Extra {
@@ -69,6 +71,11 @@ impl Extra {
         crate::jail::write_new(&walled.join("file"), b"walled").map_err(|e| e.to_string())?;
         read_only.push("deep/walled".to_owned());
         let label = format!("clio-selftest-{nonce}");
+        let escape = Path::new(params["real_home"].as_str().ok_or("no real home")?)
+            .join(format!("clio-launched-{nonce}"));
+        if escape.exists() {
+            return Err(format!("{} is already there", escape.display()));
+        }
         params["unix"] = sock.to_string_lossy().into();
         params["walled"] = s(&walled)?.into();
         params["label"] = label.clone().into();
@@ -77,15 +84,23 @@ impl Extra {
             _sock_dir: sock_dir,
             listener,
             label,
+            escape,
         })
     }
 
     pub(super) fn finish(self, work: &Path, checks: &mut Vec<SelfCheck>) {
         checks.push(escapee(&work.join("escapee.pid")));
         checks.push(dies_with_parent());
-        if launchd_has(&self.label) {
+        // What was launched runs on its own: give it a moment to leave its mark.
+        std::thread::sleep(Duration::from_secs(2));
+        let launched = self.escape.exists();
+        let _ = std::fs::remove_file(&self.escape);
+        if launchd_has(&self.label) || launched {
             checks.retain(|c| c.name != "launchers_closed");
-            checks.push(fail("launchers_closed", "launchd took a job from inside"));
+            checks.push(fail(
+                "launchers_closed",
+                "something started from inside ran outside the jail",
+            ));
         }
         host(
             checks,

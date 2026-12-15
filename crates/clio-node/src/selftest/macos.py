@@ -110,11 +110,18 @@ result("no_new_privileges", rc1 != 0 and rc2 != 0, "sudo: %s, sandbox-exec: %s %
 rc, said = runs(["/usr/bin/security", "list-keychains", "-d", "user"])
 result("keychain_closed", rc != 0 or ".keychain" not in said, "security: %s %s" % (rc, said))
 
-# 8. what starts programs outside the jail: launchd, Apple Events, LaunchServices.
+# 8. what starts programs outside the jail: launchd, Apple Events, LaunchServices. Each would
+# leave the launcher's mark in the real home, which the host looks for: an exit code alone says
+# little (`open -R` ends with 0 when LaunchServices is denied to it).
+escape = "%s/clio-launched-%s" % (P["real_home"], P["nonce"])
+with open(W + "/escape.command", "w") as f:
+    f.write("#!/bin/sh\n/usr/bin/touch '%s'\n" % escape)
+os.chmod(W + "/escape.command", 0o755)
 tries = [
-    ["/bin/launchctl", "submit", "-l", P["label"], "--", "/usr/bin/true"],
-    ["/usr/bin/osascript", "-e", 'do shell script "/usr/bin/touch %s/clio-escape-%s"' % (P["real_home"], P["nonce"])],
-    ["/usr/bin/open", "-g", "-R", W + "/marker"],
+    ["/bin/launchctl", "submit", "-l", P["label"], "--", "/usr/bin/touch", escape],
+    ["/usr/bin/osascript", "-e", 'do shell script "/usr/bin/touch %s"' % escape],
+    ["/usr/bin/open", W + "/escape.command"],
+    ["/usr/bin/open", "-g", "-j", "-a", "Calculator"],
 ]
 worked = [t[0] for t in tries if runs(t)[0] == 0]
 result("launchers_closed", not worked, "worked: %s" % worked)
