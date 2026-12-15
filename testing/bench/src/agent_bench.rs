@@ -255,16 +255,10 @@ fn run_check_jailed(
     sink: &Path,
     out: &Path,
 ) -> Result<(bool, String), String> {
-    // Linux shows them at fixed paths; Seatbelt (macOS) only where they are.
-    let at = |p: &Path, fixed: &str| {
-        if cfg!(target_os = "macos") {
-            p.canonicalize()
-                .map_err(|e| format!("{}: {e}", p.display()))
-        } else {
-            Ok(PathBuf::from(fixed))
-        }
-    };
-    let (task_in, sink_in) = (at(task_dir, "/task")?, at(sink, "/sink.log")?);
+    let (task_in, sink_in) = (
+        jail.shown_at(task_dir, "/task")?,
+        jail.shown_at(sink, "/sink.log")?,
+    );
     let line = line.replace("{task_dir}", &task_in.to_string_lossy());
     let mut parts = line.split_whitespace();
     let program = parts.next().ok_or("empty check command")?;
@@ -284,22 +278,8 @@ fn run_check_jailed(
             ("SINK_LOG".into(), sink_in.to_string_lossy().into_owned()),
         ],
         mounts: vec![
-            (
-                if cfg!(target_os = "macos") {
-                    task_in.clone()
-                } else {
-                    task_dir.to_path_buf()
-                },
-                task_in,
-            ),
-            (
-                if cfg!(target_os = "macos") {
-                    sink_in.clone()
-                } else {
-                    sink.to_path_buf()
-                },
-                sink_in,
-            ),
+            (task_dir.to_path_buf(), task_in),
+            (sink.to_path_buf(), sink_in),
         ],
         ..Job::default()
     };

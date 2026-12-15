@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 pub(crate) mod guard;
 
-pub use guard::{set_home, sweep_jail};
+pub use guard::sweep_jail;
+pub use os::at_start;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 #[cfg(target_os = "linux")]
@@ -23,9 +24,6 @@ use linux as os;
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
-
-#[cfg(target_os = "linux")]
-pub(crate) use os::bind_abstract;
 
 const TRUSTED_DIRS: [&str; 3] = ["/usr/bin", "/bin", "/usr/local/bin"];
 
@@ -231,6 +229,12 @@ impl Jail {
     /// What the jail is, in a few words: `bwrap 0.9.0`.
     pub fn describe(&self) -> String {
         self.os.describe()
+    }
+
+    /// Where a job sees a folder it mounts (`Job::mounts`) that Linux shows at `fixed`: there,
+    /// or where it is (macOS).
+    pub fn shown_at(&self, host: &Path, fixed: &str) -> Result<PathBuf, String> {
+        os::shown_at(host, fixed)
     }
 
     /// Where a job whose working folder is `work` sees it.

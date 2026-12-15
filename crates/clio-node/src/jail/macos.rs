@@ -3,6 +3,7 @@
 //! What it does not give, against Linux: no size limit on the private `TMPDIR`, and the working
 //! folder is seen at its real path (there is no `/work`).
 
+use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 
 use super::guard::{Guard, own_processes, ulimits};
@@ -130,7 +131,7 @@ impl Launcher {
             }
         }
         for (host, inside) in &job.mounts {
-            if host != inside {
+            if host.canonicalize().ok().as_ref() != Some(inside) {
                 return Err(format!(
                     "{} cannot be shown at {} here: Seatbelt shows a folder only where it is",
                     host.display(),
@@ -174,10 +175,50 @@ impl Launcher {
             argv[0] = dev_bin.join(name).to_string_lossy().into_owned();
         }
         // The user's processes now, the run's own, and a margin for what starts meanwhile.
-        let user_procs = own_processes()? + lim.procs + 64;
+        let user_procs = (own_processes()? + lim.procs + 64).min(max_user_processes());
         a.extend(ulimits(lim, user_procs, &work, &argv));
         Ok(a)
     }
+}
+
+/// Process `pid` is in the jail whose key is `canary` and `sibling`. Two-sided: a process of any
+/// other sandbox, or of none, is denied the canary or allowed the sibling.
+pub(super) fn in_jail(pid: u32, canary: &CStr, sibling: &CStr) -> bool {
+    use clio_seatbelt_check::{read_denied, sandboxed};
+    sandboxed(pid) == Some(true)
+        && read_denied(pid, canary) == Some(false)
+        && read_denied(pid, sibling) == Some(true)
+}
+
+/// Seatbelt shows a folder only where it is.
+pub(super) fn shown_at(host: &Path, _fixed: &str) -> Result<PathBuf, String> {
+    host.canonicalize()
+        .map_err(|e| format!("{}: {e}", host.display()))
+}
+
+/// Called by the `clio` binary first thing. A jail's processes can leave its group, so a watcher
+/// runs this binary again (`CLIO_JAIL_SWEEP=1 clio <canary> <sibling>`) to kill them by their
+/// jail when its `clio` is gone: that run ends here, with its exit code. Otherwise it tells the
+/// jail how, sweeps what a `clio` that died left running (`marks`: a folder no jail writes), and
+/// returns `None`.
+pub fn at_start(marks: Option<PathBuf>) -> Option<i32> {
+    if std::env::var_os("CLIO_JAIL_SWEEP").is_some() {
+        let a: Vec<PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
+        return Some(match &a[..] {
+            [c, s] => i32::from(super::guard::sweep_jail(c, s).is_err()),
+            _ => 2,
+        });
+    }
+    let exe = std::env::current_exe().ok()?;
+    super::guard::set_home(
+        vec![
+            "/usr/bin/env".into(),
+            "CLIO_JAIL_SWEEP=1".into(),
+            exe.to_string_lossy().into_owned(),
+        ],
+        marks,
+    );
+    None
 }
 
 /// Why the probe failed, in words.
@@ -189,4 +230,11 @@ pub(super) fn probe_failed(why: &str) -> String {
         );
     }
     format!("the jail cannot start here ({why})")
+}
+
+/// The hard limit on this user's processes: `ulimit -u` cannot go over it.
+fn max_user_processes() -> u64 {
+    rustix::process::getrlimit(rustix::process::Resource::Nproc)
+        .maximum
+        .unwrap_or(u64::MAX)
 }

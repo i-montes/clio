@@ -389,8 +389,15 @@ fn main() {
     if let Some(code) = clio_toolhost::ssh::agent::askpass_main() {
         std::process::exit(code);
     }
-    #[cfg(target_os = "macos")]
-    jail_home();
+    // macOS's jail may run this binary to kill what a jail left (and sweeps what a dead one did).
+    let marks = cli::home::Dirs::from_env()
+        .ok()
+        .map(|d| d.data)
+        .filter(|d| d.is_dir())
+        .map(|d| d.join("jail-marks"));
+    if let Some(code) = clio_node::jail::at_start(marks) {
+        std::process::exit(code);
+    }
     // Granite refuses ONNX Runtime with its telemetry on: run again with it off. Returns only if
     // that could not be done, and then the memory goes on without Granite.
     let _ = clio_memory::private_runtime();
@@ -401,38 +408,6 @@ fn main() {
             std::process::exit(1);
         }
     }
-}
-
-/// macOS: a jail's processes can leave its group, so a watcher runs this binary again
-/// (`CLIO_JAIL_SWEEP=1 clio <canary> <sibling>`) to kill them by their jail when this `clio` is
-/// gone; that run ends here. Otherwise it tells the jail how, and sweeps what a `clio` that
-/// died left running.
-#[cfg(target_os = "macos")]
-fn jail_home() {
-    if std::env::var_os("CLIO_JAIL_SWEEP").is_some() {
-        let a: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
-        let code = match &a[..] {
-            [c, s] => i32::from(clio_node::jail::sweep_jail(c, s).is_err()),
-            _ => 2,
-        };
-        std::process::exit(code);
-    }
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let marks = cli::home::Dirs::from_env()
-        .ok()
-        .map(|d| d.data)
-        .filter(|d| d.is_dir())
-        .map(|d| d.join("jail-marks"));
-    clio_node::jail::set_home(
-        vec![
-            "/usr/bin/env".into(),
-            "CLIO_JAIL_SWEEP=1".into(),
-            exe.to_string_lossy().into_owned(),
-        ],
-        marks,
-    );
 }
 
 /// What the person sees when a command fails. An error can carry a file name, and the names in a

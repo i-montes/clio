@@ -239,6 +239,22 @@ pub(super) fn probe_failed(why: &str) -> String {
 }
 
 /// An abstract unix socket (the self-test's: the jail must not reach one of the host's).
+/// Only macOS's jail is found by its key (`guard::Key`): here a jail's processes cannot leave
+/// its pid namespace.
+pub(super) fn in_jail(_pid: u32, _canary: &std::ffi::CStr, _sibling: &std::ffi::CStr) -> bool {
+    false
+}
+
+/// Nothing to set at start: `bwrap --die-with-parent` and the pid namespace do it.
+pub fn at_start(_marks: Option<PathBuf>) -> Option<i32> {
+    None
+}
+
+/// Seen inside at the fixed path `fixed`.
+pub(super) fn shown_at(_host: &Path, fixed: &str) -> Result<PathBuf, String> {
+    Ok(PathBuf::from(fixed))
+}
+
 pub(crate) fn bind_abstract(name: &str) -> Result<UnixListener, String> {
     use std::os::linux::net::SocketAddrExt;
     let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())

@@ -1,10 +1,8 @@
 //! What a jail with no cgroups and no pid namespace of its own (macOS) needs from outside: the
 //! limits `ulimit` does cut, a guard for those it does not (memory, processes), and the death of
 //! the whole command with the `clio` that started it. Nothing here is a system's own.
-#![cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "only the macOS jail runs under a guard")
-)]
+// Only the macOS jail runs under a guard; on Linux what it has is tested, not called.
+#![allow(dead_code)]
 
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
@@ -96,7 +94,7 @@ static HOME: OnceLock<Home> = OnceLock::new();
 /// key (it then calls `sweep_jail`), `marks` a folder no jail can write. Also sweeps what a
 /// `clio` that died left running. Without it (a test, a library user) a jail whose `clio` died
 /// loses its group, but what left the group lives on.
-pub fn set_home(sweeper: Vec<String>, marks: Option<PathBuf>) {
+pub(crate) fn set_home(sweeper: Vec<String>, marks: Option<PathBuf>) {
     if let (Some(kill), Some(m)) = (find_in_trusted("kill"), &marks) {
         sweep(m, &kill);
     }
@@ -142,19 +140,9 @@ impl Key {
         ]
     }
 
-    /// Process `pid` is in this jail. Two-sided: a process of any other sandbox, or of none,
-    /// is denied the canary or allowed the sibling.
-    #[cfg(target_os = "macos")]
+    /// Process `pid` is in this jail (`os::in_jail`).
     fn holds(&self, pid: u32) -> bool {
-        use clio_seatbelt_check::{read_denied, sandboxed};
-        sandboxed(pid) == Some(true)
-            && read_denied(pid, &self.canary) == Some(false)
-            && read_denied(pid, &self.sibling) == Some(true)
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    fn holds(&self, _pid: u32) -> bool {
-        false
+        super::os::in_jail(pid, &self.canary, &self.sibling)
     }
 }
 
@@ -302,7 +290,14 @@ pub(crate) fn mark(dir: &Path, pgid: u32, key: Option<&Key>) -> Result<PathBuf, 
     for p in key.map(Key::paths).into_iter().flatten() {
         text += &format!("{p}\n");
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     let p = dir.join(pgid.to_string());
     std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(p)
@@ -365,10 +360,17 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    // macOS's `sh` (bash) takes `ulimit -u`; Linux's (dash) does not, and runs no guard.
-    #[cfg(target_os = "macos")]
     #[test]
     fn the_limits_reach_ulimit_in_its_units_and_the_command_runs_under_them() {
+        // macOS's `sh` (bash) takes `ulimit -u`; dash (Linux's, which runs no guard) does not.
+        if std::process::Command::new("/bin/sh")
+            .args(["-c", "ulimit -u"])
+            .output()
+            .is_ok_and(|o| !o.status.success())
+        {
+            eprintln!("SKIPPED (this sh has no ulimit -u; nothing was tested)");
+            return;
+        }
         let lim = Limits {
             cpu_secs: 7,
             file_bytes: 1000,
@@ -378,7 +380,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let argv = ulimits(
             &lim,
-            4000,
+            1000,
             t.path(),
             &[
                 "/bin/sh".into(),
@@ -399,7 +401,7 @@ mod tests {
         let here = std::fs::canonicalize(t.path()).unwrap();
         assert_eq!(
             said,
-            ["7", "2", "33", "0", "4000", here.to_str().unwrap()],
+            ["7", "2", "33", "0", "1000", here.to_str().unwrap()],
             "{o:?}"
         );
     }
