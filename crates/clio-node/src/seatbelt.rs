@@ -12,7 +12,8 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-/// What every jailed process needs to start (fase 1's test on the runner, A1). The developer dir
+/// What every jailed process needs to start (fase 1's test on the runner, A1). Not `/dev/tty`:
+/// the jail shares Clio's terminal (no session of its own), and could type into it. The developer dir
 /// and the jail's `TMPDIR` are the caller's (`read`, `read_write`): they are computed outside.
 const BASE: &str = r#"(version 1)
 (deny default)
@@ -27,9 +28,9 @@ const BASE: &str = r#"(version 1)
   (literal "/private/var/db/xcode_select_link") (subpath "/private/var/db/dyld")
   (subpath "/private/var/db/timezone") (subpath "/Library/Preferences/Logging")
   (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom")
-  (literal "/dev/tty") (literal "/dev/dtracehelper"))
-(allow file-write-data (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
-(allow file-ioctl (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
+  (literal "/dev/dtracehelper"))
+(allow file-write-data (literal "/dev/null") (literal "/dev/dtracehelper"))
+(allow file-ioctl (literal "/dev/null") (literal "/dev/dtracehelper"))
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
 (deny network*)
 "#;
@@ -50,6 +51,8 @@ enum Rule {
     /// Denied to read and write where it stands among the rules: what comes later may reopen
     /// part of it.
     Deny(PathBuf),
+    /// Its unix sockets reachable, whatever the network.
+    Sockets(PathBuf),
     Text(String),
 }
 
@@ -156,6 +159,13 @@ impl Profile {
         Ok(self)
     }
 
+    /// Connecting to the unix sockets under `path`, with or without the network; a wall or a
+    /// `deny` after it closes them again.
+    pub fn sockets_in(&mut self, path: &Path) -> Result<&mut Self, String> {
+        self.rules.push(Rule::Sockets(canonical(path)?));
+        Ok(self)
+    }
+
     /// Connecting to the unix socket at `path` (it may not exist yet).
     pub fn unix_socket(&mut self, path: &Path) -> Result<&mut Self, String> {
         let s = literal(&canonical(path)?)?;
@@ -233,14 +243,18 @@ impl Profile {
                 Rule::ReadWrite(p) => {
                     out += &format!("(allow file-read* file-write* (subpath {}))\n", lit(p));
                 }
-                Rule::Deny(p) => {
-                    out += &format!("(deny file-read* file-write* (subpath {}))\n", lit(p));
+                Rule::Deny(p) => out += &hidden(p),
+                Rule::Sockets(p) => {
+                    out += &format!(
+                        "(allow network-outbound (remote unix-socket (subpath {})))\n",
+                        lit(p)
+                    );
                 }
                 Rule::Text(t) => out += &format!("{t}\n"),
             }
         }
         let deny = |w: &Wall| match w.kind {
-            Kind::Hide => format!("(deny file-read* file-write* (subpath {}))\n", lit(&w.at)),
+            Kind::Hide => hidden(&w.at),
             Kind::ReadOnly => format!("(deny file-write* (subpath {}))\n", lit(&w.at)),
             Kind::Hold => String::new(),
         };
@@ -287,9 +301,19 @@ impl Profile {
     }
 }
 
+/// Not read, not written, and no socket under it reached (a connection is not a file access:
+/// `network*` would allow it).
+fn hidden(p: &Path) -> String {
+    let p = lit(p);
+    format!(
+        "(deny file-read* file-write* (subpath {p}))\n\
+         (deny network-outbound (remote unix-socket (subpath {p})))\n"
+    )
+}
+
 /// The path as the kernel names it. One that does not exist yet keeps its missing tail after its
 /// deepest existing folder, canonical: a rule on it still holds once it is made.
-fn canonical(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonical(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(format!("not an absolute path: {}", path.display()));
     }
@@ -526,6 +550,46 @@ mod tests {
             )),
             "{t}"
         );
+    }
+
+    // A wall and a deny close the unix sockets under them, even with the whole network allowed
+    // before them; the jail's own folder reopens its own. The terminal is never there.
+    #[test]
+    fn walls_close_the_sockets_under_them_whatever_the_network() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let (mask, shared, own) = (
+            root.join("clio"),
+            root.join("shared"),
+            root.join("shared/own"),
+        );
+        let mut p = Profile::base();
+        p.network()
+            .deny(&shared)
+            .unwrap()
+            .read_write(&own)
+            .unwrap()
+            .sockets_in(&own)
+            .unwrap()
+            .wall(&mask)
+            .unwrap();
+        let text = p.text();
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |l: String| lines.iter().rposition(|x| *x == l).unwrap();
+        let net = at("(allow network*)".into());
+        let closed = |p: &Path| {
+            at(format!(
+                "(deny network-outbound (remote unix-socket (subpath \"{}\")))",
+                p.display()
+            ))
+        };
+        assert!(closed(&mask) > net && closed(&shared) > net, "{text}");
+        let opened = at(format!(
+            "(allow network-outbound (remote unix-socket (subpath \"{}\")))",
+            own.display()
+        ));
+        assert!(opened > closed(&shared), "{text}");
+        assert!(!text.contains("/dev/tty"), "{text}");
     }
 
     #[test]

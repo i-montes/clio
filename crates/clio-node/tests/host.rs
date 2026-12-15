@@ -2192,7 +2192,15 @@ fn seatbelt_args_name_a_private_profile_that_walls_the_masks_and_cuts_the_networ
         )),
         "{t}"
     );
-    assert!(!t.contains("missing"), "{t}");
+    // A mask not there yet is walled too: it cannot be made.
+    assert!(
+        t.contains(&format!(
+            "(deny file-read* file-write* (subpath \"{}\"))",
+            d.path().canonicalize().unwrap().join("missing").display()
+        )),
+        "{t}"
+    );
+    assert!(!t.contains("/dev/tty"), "{t}");
     j.network = true;
     j.login = false;
     let (a, t) = profile(&j);
@@ -2230,11 +2238,35 @@ fn seatbelt_for_real_walls_what_it_must_and_nothing_outlives_a_command() {
              echo ok > mine && cat mine; true"
         ),
     );
-    j.masks = vec![mask.clone(), store.clone()];
+    let absent = d.path().join("netrc");
+    j.command += &format!(
+        "; echo x > {} 2>/dev/null && echo CREATED; true",
+        absent.display()
+    );
+    j.masks = vec![mask.clone(), store.clone(), absent.clone()];
     j.shows = vec![live.clone()];
     let o = h.run(&j).unwrap();
     assert_eq!(o.stdout, "from-the-skill\nok\n", "{o:?}");
     assert!(mask.join("decoy").is_file() && live.join("demo/run.sh").is_file());
+    assert!(!absent.exists());
+
+    // A socket behind a wall does not answer, even with the network open; one beside it does.
+    let walled = mask.join("s");
+    let open = d.path().canonicalize().unwrap().join("s");
+    let _a = std::os::unix::net::UnixListener::bind(&walled).unwrap();
+    let _b = std::os::unix::net::UnixListener::bind(&open).unwrap();
+    let mut j = job(
+        d.path(),
+        &format!(
+            "nc -U {} </dev/null 2>/dev/null && echo WALLED; nc -U {} </dev/null && echo OPEN",
+            walled.display(),
+            open.display()
+        ),
+    );
+    j.masks = vec![mask.clone()];
+    j.network = true;
+    let o = h.run(&j).unwrap();
+    assert_eq!(o.stdout, "OPEN\n", "{o:?}");
 
     // The network, only when asked for.
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2307,7 +2339,9 @@ fn seatbelt_for_real_walls_what_it_must_and_nothing_outlives_a_command() {
     let o = h
         .run(&job(
             d.path(),
-            "python3 chain.py beat </dev/null >/dev/null 2>&1 & sleep 1; test -s beat && echo started",
+            "python3 chain.py beat </dev/null >/dev/null 2>&1 & sleep 1; beat() { b=; \
+             while [ -z \"$b\" ]; do b=$(cat beat); done; echo \"$b\"; }; a=$(beat); sleep 0.3; \
+             test \"$a\" != \"$(beat)\" && echo started",
         ))
         .unwrap();
     assert_eq!(o.stdout, "started\n", "{o:?}");

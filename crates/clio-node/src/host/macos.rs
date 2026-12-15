@@ -215,22 +215,13 @@ impl HostJail {
             .home
             .canonicalize()
             .map_err(|e| format!("home {}: {e}", job.home.display()))?;
-        let existing = |list: &[PathBuf], what: &str| -> Result<Vec<PathBuf>, String> {
-            let mut out = Vec::new();
-            for m in list {
-                if !m.is_absolute() {
-                    return Err(format!("{what} {} is not an absolute path", m.display()));
-                }
-                match m.canonicalize() {
-                    Ok(c) => out.push(c),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(format!("{what} {}: {e}", m.display())),
-                }
-            }
-            Ok(out)
-        };
-        let masks = existing(&job.masks, "mask")?;
-        let shows = existing(&job.shows, "shown path")?;
+        // Canonical only to tell a window from a read-only path: the walls get each path as
+        // given, so a link on the way stays in place and one not there yet is not made.
+        let masks = job
+            .masks
+            .iter()
+            .map(|m| crate::seatbelt::canonical(m))
+            .collect::<Result<Vec<_>, _>>()?;
 
         let run = ScratchDir::new("host")?;
         let at = |n: &str| run.path().join(n);
@@ -243,10 +234,17 @@ impl HostJail {
         }
 
         let mut p = Profile::base();
+        p.no_new_session();
+        // The network first: a `deny` or a wall after it closes the unix sockets under it.
+        if job.network {
+            p.network();
+        }
+        if job.read_only && job.sockets {
+            p.unix_sockets();
+        }
         // The folders every user's programs share (other programs' sockets, `tmux`'s and
-        // `screen`'s among them) are closed first: what is allowed later inside them opens.
-        p.no_new_session()
-            .deny(Path::new("/private/tmp"))?
+        // `screen`'s among them) are closed: what is allowed later inside them opens.
+        p.deny(Path::new("/private/tmp"))?
             .deny(Path::new("/private/var/folders"))?;
         for r in READABLE.iter().map(Path::new).filter(|r| r.exists()) {
             p.read(r)?;
@@ -263,18 +261,15 @@ impl HostJail {
         } else {
             p.read_write(&home)?.read_write(&cwd)?;
         }
-        p.read_write(&tmp)?.read(&canary)?;
-        if job.network {
-            p.network();
-        }
-        if job.read_only && job.sockets {
-            p.unix_sockets();
-        }
-        for m in &masks {
+        p.read_write(&tmp)?.sockets_in(&tmp)?.read(&canary)?;
+        for m in &job.masks {
             p.wall(m)?;
         }
-        for s in &shows {
-            if masks.iter().any(|m| s.starts_with(m)) {
+        for s in job.shows.iter().filter(|s| s.exists()) {
+            if masks
+                .iter()
+                .any(|m| crate::seatbelt::canonical(s).is_ok_and(|c| c.starts_with(m)))
+            {
                 p.read(s)?;
             } else {
                 p.read_only(s)?;
