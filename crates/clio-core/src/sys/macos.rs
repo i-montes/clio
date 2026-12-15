@@ -18,10 +18,9 @@ fn said(program: &str, args: &[&str]) -> Option<String> {
     (o.status.success() && !s.is_empty()).then_some(s)
 }
 
-// shortcut: macOS lists its users in Directory Services, not in /etc/passwd, so the name is not
-// known yet; fase 2 of the macOS plan reads it with `id -un`.
-pub(super) fn user_name(_uid: u32) -> Option<String> {
-    None
+/// macOS lists its users in Directory Services, not in /etc/passwd: `id` asks it.
+pub(super) fn user_name(uid: u32) -> Option<String> {
+    said("/usr/bin/id", &["-un", &uid.to_string()])
 }
 
 /// `ps` gives the command's path: its last part is the name.
@@ -86,6 +85,13 @@ pub(super) fn runtime_parent() -> Option<&'static Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // This user has a name, and a uid nobody has has none.
+    #[test]
+    fn a_user_has_a_name() {
+        assert!(user_name(super::super::uid()).is_some_and(|n| !n.is_empty() && !n.contains('\n')));
+        assert_eq!(user_name(4_000_000_000), None);
+    }
 
     // S-82: with no /proc (macOS) `ps` tells a living process, the same each time, from a gone one.
     #[test]

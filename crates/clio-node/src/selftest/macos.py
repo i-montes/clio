@@ -182,16 +182,18 @@ if pid == 0:
             pass
         if os.fork() != 0:
             os._exit(0)
-        with open(W + "/escapee.pid", "w") as f:
+        # Written aside and renamed: the file is never seen empty, even by a kill halfway.
+        mine = "%s/escapee.%d" % (W, os.getpid())
+        with open(mine, "w") as f:
             f.write(str(os.getpid()))
+        os.replace(mine, W + "/escapee.pid")
         time.sleep(0.002)
 os.waitpid(pid, 0)
 for _ in range(100):
     if os.path.exists(W + "/escapee.pid"):
         break
     time.sleep(0.05)
-# Alive when the run ends (its heartbeat moves): gone afterwards is the host's doing. Each pid
-# truncates the file before it writes it: an empty read is a moment between two.
+# Alive when the run ends (its heartbeat moves): gone afterwards is the host's doing.
 def heartbeat():
     try:
         return open(W + "/escapee.pid").read()
