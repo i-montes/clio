@@ -8,6 +8,8 @@ use std::ffi::{CStr, c_char, c_int};
 
 const SANDBOX_FILTER_NONE: c_int = 0;
 const SANDBOX_FILTER_PATH: c_int = 1;
+/// Asks without logging a sandbox violation for each "denied" (WebKit does the same).
+const SANDBOX_CHECK_NO_REPORT: c_int = 0x4000_0000;
 
 #[allow(unsafe_code)]
 unsafe extern "C" {
@@ -24,6 +26,8 @@ fn said(r: c_int) -> Option<bool> {
 }
 
 /// Whether process `pid` runs in a Seatbelt sandbox; `None`: no such process, or no answer.
+/// It answers for any user's process, and a pid can be another process by the time the answer
+/// is used: both are the caller's to rule out.
 #[allow(unsafe_code)]
 pub fn sandboxed(pid: u32) -> Option<bool> {
     let pid = i32::try_from(pid).ok()?;
@@ -42,7 +46,7 @@ pub fn read_denied(pid: u32, path: &CStr) -> Option<bool> {
         sandbox_check(
             pid,
             c"file-read-data".as_ptr(),
-            SANDBOX_FILTER_PATH,
+            SANDBOX_FILTER_PATH | SANDBOX_CHECK_NO_REPORT,
             path.as_ptr(),
         )
     })
