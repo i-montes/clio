@@ -162,6 +162,9 @@ fn run(s: &Sandbox, a: &Value) -> Result<Value> {
     if out.flooded {
         text.push_str("\n[killed: it wrote far too much output]");
     }
+    if let Some(why) = out.over_limit {
+        text.push_str(&format!("\n[stopped: {why}]"));
+    }
     if out.truncated {
         text.push_str("\n[output truncated: only the tail is shown]");
     }

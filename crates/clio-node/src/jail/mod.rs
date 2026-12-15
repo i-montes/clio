@@ -373,11 +373,19 @@ pub(crate) fn run_command(
         stop,
     };
     let marked = match guard.and_then(|g| g.marks.as_deref()) {
-        Some(dir) => Some(guard::mark(
-            dir,
-            reaper.child.id(),
-            guard.and_then(|g| g.key.as_ref()),
-        )?),
+        Some(dir) => {
+            match guard::mark(dir, reaper.child.id(), guard.and_then(|g| g.key.as_ref())) {
+                Ok(m) => Some(m),
+                // Unmarked, nothing would sweep what outlives it: it all dies now.
+                Err(e) => {
+                    reaper.kill_all();
+                    if let Some(g) = guard {
+                        g.kill_jail(Some(reaper.child.id()));
+                    }
+                    return Err(e);
+                }
+            }
+        }
         None => None,
     };
     // What it reads on its input, written from a thread of its own and then closed.

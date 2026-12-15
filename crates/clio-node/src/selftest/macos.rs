@@ -90,7 +90,10 @@ impl Extra {
     }
 
     pub(super) fn finish(self, work: &Path, checks: &mut Vec<SelfCheck>) {
-        checks.push(escapee(&work.join("escapee.pid")));
+        checks.push(escapee(
+            &work.join("escapee.pid"),
+            &work.join("escapee.alive"),
+        ));
         checks.push(dies_with_parent());
         // What was launched runs on its own: give it a moment to leave its mark.
         std::thread::sleep(Duration::from_secs(2));
@@ -114,8 +117,11 @@ impl Extra {
 
 /// The daemon the self-test started (a new pid every moment) is gone with the run: its heartbeat
 /// file names a pid that no longer exists and stops changing.
-fn escapee(pidfile: &Path) -> SelfCheck {
+fn escapee(pidfile: &Path, alive: &Path) -> SelfCheck {
     const NAME: &str = "escapees_killed";
+    if !alive.is_file() {
+        return fail(NAME, "the program's daemon was not running when it ended");
+    }
     let read = || std::fs::read_to_string(pidfile).unwrap_or_default();
     let before = read();
     let Ok(pid) = before.trim().parse::<u32>() else {

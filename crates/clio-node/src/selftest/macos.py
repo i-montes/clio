@@ -190,5 +190,10 @@ for _ in range(100):
     if os.path.exists(W + "/escapee.pid"):
         break
     time.sleep(0.05)
+# Alive when the run ends (its heartbeat moves): gone afterwards is the host's doing.
+beat = open(W + "/escapee.pid").read() if os.path.exists(W + "/escapee.pid") else ""
+time.sleep(0.3)
+if beat and open(W + "/escapee.pid").read() != beat:
+    open(W + "/escapee.alive", "w").close()
 
 print("DONE", flush=True)

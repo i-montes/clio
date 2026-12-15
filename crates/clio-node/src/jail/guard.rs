@@ -101,6 +101,21 @@ pub(crate) fn set_home(sweeper: Vec<String>, marks: Option<PathBuf>) {
     let _ = HOME.set(Home { sweeper, marks });
 }
 
+/// Removes the run folder a jail that outlived its run left behind (`Jail::run`), found by its
+/// canary: only a `clio-jail-jail-*` folder right inside the temporary folder.
+fn remove_kept_run(canary: &Path) {
+    let Some(run) = canary.parent() else { return };
+    let ours = run
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("clio-jail-jail-"));
+    let in_tmp = run.parent().and_then(|p| p.canonicalize().ok())
+        == std::env::temp_dir().canonicalize().ok();
+    if ours && in_tmp {
+        let _ = std::fs::remove_dir_all(run);
+    }
+}
+
 /// Kills every process of the jail whose key is `canary` and `sibling`.
 pub fn sweep_jail(canary: &Path, sibling: &Path) -> Result<(), String> {
     let mut g = Guard::new(&Limits::default())?;
@@ -250,8 +265,8 @@ impl Guard {
 
 impl Guard {
     /// Kills every process of the jail and says whether none is left. Its group first, again
-    /// until it is gone: the jail cannot leave it (`Profile::sealed_group`), and a group kill
-    /// reaches every member at once. Then, by its key, whatever is of the jail outside it.
+    /// and again (until it is gone, or 1000 times): the jail cannot leave it
+    /// (`Profile::sealed_group`), and a group kill reaches every member at once. Then, by its key, whatever is of the jail outside it.
     pub(crate) fn kill_jail(&self, pgid: Option<u32>) -> bool {
         use rustix::process::{Pid, Signal, kill_process, kill_process_group};
         let pid = |n: u32| i32::try_from(n).ok().and_then(Pid::from_raw);
@@ -389,7 +404,11 @@ pub(crate) fn sweep(dir: &Path, kill: &Path) {
         if let (Some(c), Some(s)) = (lines.next(), lines.next())
             && Path::new(c).is_file()
         {
-            let _ = sweep_jail(Path::new(c), Path::new(s));
+            // Still running: the mark stays for the next start.
+            if sweep_jail(Path::new(c), Path::new(s)).is_err() {
+                continue;
+            }
+            remove_kept_run(Path::new(c));
         }
         if alive(u64::from(pgid), leader_start) {
             let _ = clio_core::child::command(kill)
