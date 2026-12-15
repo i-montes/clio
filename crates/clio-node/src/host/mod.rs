@@ -327,6 +327,7 @@ impl HostJail {
             &cancel,
             sink,
             input,
+            None,
         )
         .map(|mut o| {
             o.wall_changed = watch.as_ref().is_some_and(|w| w.fired.get());

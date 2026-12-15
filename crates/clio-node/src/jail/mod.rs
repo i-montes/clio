@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub(crate) mod guard;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 #[cfg(target_os = "linux")]
@@ -91,6 +92,8 @@ pub struct JailOutput {
     /// Stopped (with `stopped`) because a file it was kept from, hidden or read-only, was
     /// replaced, created or removed under its name outside its jail while it ran (S-75, S-76).
     pub wall_changed: bool,
+    /// Killed by the guard (`guard::Guard`) for going over this limit: `memory` or `processes`.
+    pub over_limit: Option<&'static str>,
     pub stdout: String,
     pub stderr: String,
     /// Some output was dropped (only the tail is kept).
@@ -100,7 +103,7 @@ pub struct JailOutput {
 
 impl JailOutput {
     pub fn success(&self) -> bool {
-        self.exit_code == Some(0) && !self.timed_out && !self.flooded
+        self.exit_code == Some(0) && !self.timed_out && !self.flooded && self.over_limit.is_none()
     }
 }
 
@@ -169,8 +172,7 @@ struct Reaper<'a> {
 }
 
 impl Reaper<'_> {
-    fn kill_all(&mut self) {
-        // The jail's own pid namespace dies with its first process; the group kill is a belt.
+    fn kill_group(&self) {
         if let Some(k) = self.kill {
             let _ = clio_core::child::command(k)
                 .args(["-KILL", "--"])
@@ -180,6 +182,11 @@ impl Reaper<'_> {
                 .stderr(Stdio::null())
                 .status();
         }
+    }
+
+    fn kill_all(&mut self) {
+        // The jail's own pid namespace dies with its first process; the group kill is a belt.
+        self.kill_group();
         let _ = self.child.kill();
         if let Some([prog, args @ ..]) = self.stop {
             let _ = clio_core::child::command(prog)
@@ -280,6 +287,7 @@ impl Jail {
             &|| false,
             None,
             None,
+            None,
         )
     }
 }
@@ -288,6 +296,9 @@ impl Jail {
 /// could not start; a command that fails or is killed is an `Ok`.
 /// Runs it to its end, or until `timeout` (none: no limit), a flood of output, or `cancel`
 /// says so (asked every 10 ms); then kills everything it started.
+/// With a `guard` (a jail that cannot kill its own: no pid namespace), the command also dies
+/// with this process, the guard watches its memory and processes every second, and what is
+/// left of its group when it ends is killed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_command(
     program: &Path,
@@ -299,11 +310,22 @@ pub(crate) fn run_command(
     cancel: &dyn Fn() -> bool,
     sink: Option<&Sink>,
     input: Option<Vec<u8>>,
+    guard: Option<&guard::Guard>,
 ) -> Result<JailOutput, String> {
+    if guard.is_some() && kill.is_none() {
+        return Err("a guarded command needs kill: its group could not be stopped".into());
+    }
+    let (program, args) = match guard {
+        Some(_) => (
+            Path::new("/bin/sh"),
+            guard::with_parent(std::process::id(), program, args),
+        ),
+        None => (program, args.to_vec()),
+    };
     // In a session and a process group of its own (`child::command`): the group kill reaches
     // everything it started, and nothing of it has the chat's terminal.
     let mut cmd = clio_core::child::command(program);
-    cmd.args(args)
+    cmd.args(&args)
         .env_clear()
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -321,6 +343,10 @@ pub(crate) fn run_command(
             .map_err(|e| format!("could not start {}: {e}", program.display()))?,
         kill,
         stop,
+    };
+    let marked = match guard.and_then(|g| g.marks.as_deref()) {
+        Some(dir) => Some(guard::mark(dir, reaper.child.id())?),
+        None => None,
     };
     // What it reads on its input, written from a thread of its own and then closed.
     if let (Some(bytes), Some(mut pipe)) = (input, reaper.child.stdin.take()) {
@@ -372,9 +398,20 @@ pub(crate) fn run_command(
         }
     }
     let (mut timed_out, mut flooded, mut stopped) = (false, false, false);
+    let (mut over_limit, mut watched) = (None, Instant::now());
     let status = loop {
         if let Some(s) = reaper.child.try_wait().map_err(|e| e.to_string())? {
+            // Nothing of it outlives it, as in a jail whose pid namespace dies with it.
+            if guard.is_some() {
+                reaper.kill_group();
+            }
             break s;
+        }
+        if let Some(g) = guard
+            && watched.elapsed() >= Duration::from_secs(1)
+        {
+            watched = Instant::now();
+            over_limit = g.over(reaper.child.id());
         }
         if timeout.is_some_and(|t| started.elapsed() >= t) {
             timed_out = true;
@@ -383,12 +420,15 @@ pub(crate) fn run_command(
         } else if cancel() {
             stopped = true;
         }
-        if timed_out || flooded || stopped {
+        if timed_out || flooded || stopped || over_limit.is_some() {
             reaper.kill_all();
             break reaper.child.wait().map_err(|e| e.to_string())?;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    if let Some(m) = marked {
+        let _ = std::fs::remove_file(m);
+    }
     // The pipes close with the jail; give the readers a moment, never wait on them forever.
     let until = Instant::now() + Duration::from_secs(2);
     while !(so.done.load(Ordering::SeqCst) && se.done.load(Ordering::SeqCst))
@@ -410,6 +450,7 @@ pub(crate) fn run_command(
         flooded,
         stopped,
         wall_changed: false,
+        over_limit,
         stdout: text(&so),
         stderr: text(&se),
         truncated,
@@ -509,6 +550,7 @@ mod tests {
                 &|| std::fs::read_to_string(&pidfile).is_ok_and(|p| p.ends_with('\n')),
                 None,
                 None,
+                None,
             )
             .unwrap();
             let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_owned();
@@ -582,6 +624,7 @@ mod tests {
                 Some(&kill),
                 None,
                 &|| false,
+                None,
                 None,
                 None,
             )
