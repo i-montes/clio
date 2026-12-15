@@ -802,14 +802,20 @@ fn the_argv_is_an_empty_environment_and_a_profile_that_denies_by_default() {
     };
     let a = j.args(&job).unwrap();
     assert_eq!(a[0], "-i", "{a:?}");
-    let p = a.iter().position(|x| x == "-p").unwrap();
+    let p = a.iter().position(|x| x == "-f").unwrap();
     assert_eq!(a[p - 1], "/usr/bin/sandbox-exec");
     let names: Vec<&str> = a[1..p - 1]
         .iter()
         .map(|v| v.split_once('=').unwrap().0)
         .collect();
     assert_eq!(names, ["PATH", "HOME", "LANG", "TMPDIR"]);
-    let profile = &a[p + 1];
+    // In a file only this user reads: other users see a process's arguments.
+    use std::os::unix::fs::PermissionsExt;
+    let file = Path::new(&a[p + 1]);
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(!a.iter().any(|x| x.contains("(deny default)")), "{a:?}");
+    let profile = &std::fs::read_to_string(file).unwrap();
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     let work = std::fs::canonicalize(&f.work).unwrap();
     assert!(profile.contains("(deny default)"));
     assert!(profile.contains("(deny network*)"));
