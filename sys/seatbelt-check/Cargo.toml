@@ -1,0 +1,20 @@
+[package]
+name = "clio-seatbelt-check"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# The workspace's one exception to `unsafe_code = "forbid"` (S-41, approved 2026-12-14): it does
+# not inherit the workspace lints. `unsafe` is denied here too, and allowed only on the items that
+# call C; its source is pinned by hash in `scripts/unsafe-exceptions.sha256`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[dev-dependencies]
+tempfile = "3.27.0"

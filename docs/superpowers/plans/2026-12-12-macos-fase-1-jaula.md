@@ -270,6 +270,21 @@ impl Profile {
   lectura; una carpeta propia como `TMPDIR` y `HOME`; sin red), y el entorno fijo de hoy (`PATH`,
   `LANG`, `TMPDIR`, `HOME`, más `job.env`).
 - [ ] **Paso 3.** `work_inside(job)` devuelve la ruta real y canónica de `job.work`.
+- [ ] **Paso 3b. Los procesos de la jaula, aunque dejen su grupo.** En macOS nada impide `setsid`:
+  un proceso enjaulado puede salir de su grupo y de su sesión, y escapar de los topes, de la
+  limpieza al terminar y de la muerte con `clio` (no de la jaula, que no puede soltar). Aprobado
+  el 2026-12-14: cada trabajo tiene en una carpeta suya, fuera de todo lo escribible desde la
+  jaula, un canario y un hermano; su perfil deja leer el canario y nada más de esa carpeta. Un
+  proceso del usuario es del trabajo si `clio_seatbelt_check::sandboxed` dice que sí, el canario
+  no le está negado y el hermano sí (`read_denied`); con un solo lado salen procesos de Apple con
+  jaula propia (probado en el runner, `k3.sh`). Con eso:
+  - el guardián cuenta memoria y procesos por jaula, no por grupo;
+  - al terminar, se mata lo que lleva la jaula del trabajo;
+  - el vigilante de `with_parent`, si `clio` muere, ejecuta el propio binario de `clio` para matar
+    por canario;
+  - `sweep` (al abrir sesión) mata por canario lo que quedó y borra la carpeta;
+  - la autoprueba comprueba que un proceso enjaulado conocido se encuentra así: si
+    `sandbox_check` dejara de responder, no hay jaula.
 - [ ] **Paso 4.** La autoprueba: `os::CHECKS` de macOS según el diseño. Como mínimo las 12 que
   comparte con Linux, más: un socket Unix de fuera no conecta, `open` y `launchctl` no lanzan
   nada, el Llavero no responde. `selftest.py` necesita `python3`, que en macOS viene con las

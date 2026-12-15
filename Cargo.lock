@@ -358,6 +358,13 @@ name = "clio-policy"
 version = "0.15.0"
 
 [[package]]
+name = "clio-seatbelt-check"
+version = "0.15.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "clio-synthetic"
 version = "0.15.0"
 

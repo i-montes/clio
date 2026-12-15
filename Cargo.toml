@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "testing/fake-llm", "testing/canaries", "testing/synthetic", "testing/bench", "testing/attacks", "testing/chaos"]
+members = ["crates/*", "testing/fake-llm", "testing/canaries", "testing/synthetic", "testing/bench", "testing/attacks", "testing/chaos", "sys/seatbelt-check"]
 
 [workspace.package]
 version = "0.15.0"
