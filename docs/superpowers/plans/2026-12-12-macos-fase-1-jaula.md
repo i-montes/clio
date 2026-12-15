@@ -206,14 +206,19 @@ impl Profile {
 }
 ```
 
-- [ ] **Paso 1 (prueba primero).** El escape: una ruta con `"`, `\`, espacio, tilde y `)` sale
+- [x] **Paso 1 (prueba primero).** El escape: una ruta con `"`, `\`, espacio, tilde y `)` sale
   como un literal SBPL válido; una con salto de línea o NUL es `Err`. Una ruta relativa es `Err`.
-- [ ] **Paso 2 (prueba primero).** El orden: un `wall` seguido de un `read` de dentro produce el
+- [x] **Paso 2 (prueba primero).** El orden: un `wall` seguido de un `read` de dentro produce el
   `deny` antes que el `allow`. Un `wall` produce además la regla de ancestros de la prueba B.
-- [ ] **Paso 3.** Cada ruta se escribe dos veces cuando hace falta (la dada y la canónica:
+- [x] **Paso 3.** Cada ruta se escribe dos veces cuando hace falta (la dada y la canónica:
   `/tmp/…` y `/private/tmp/…`), según salió en A5.
-- [ ] **Paso 4.** Implementar. Verificar en Linux: `cargo test --locked -p clio-node seatbelt`.
-- [ ] **Paso 5.** Commit: `feat(node): un perfil de Seatbelt se arma desde lo que la jaula deja ver`.
+  *Cambio:* basta la canónica: A5 mostró que una regla con la ruta dada no niega nada. Una ruta
+  que aún no existe se escribe con su carpeta existente más honda canónica y el resto detrás, para
+  que la regla valga cuando se cree. El orden no depende de las llamadas: primero lo permitido,
+  luego los muros, luego las ventanas, al final los ancestros; algo escribible dentro de un muro es
+  `Err`.
+- [x] **Paso 4.** Implementar. Verificar en Linux: `cargo test --locked -p clio-node seatbelt`.
+- [x] **Paso 5.** Commit: `feat(node): un perfil de Seatbelt se arma desde lo que la jaula deja ver`.
 
 ---
 

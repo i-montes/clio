@@ -9,6 +9,7 @@ pub mod jail;
 mod lease;
 mod run_tests;
 mod sandbox;
+mod seatbelt;
 mod selftest;
 mod tools;
 
