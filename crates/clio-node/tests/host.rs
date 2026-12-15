@@ -2102,21 +2102,14 @@ fn a_signal_inside_a_services_jail_reads_as_128_and_its_number() {
 
 // ---- macOS: the Seatbelt launcher ---------------------------------------------------------------
 
-/// `Seatbelt` if it really runs here; with `CLIO_REQUIRE_JAIL=1`, its absence is a failure.
+/// `Seatbelt`, which runs on every Mac: a launcher that does not start is a failure, never a
+/// skip.
 #[cfg(target_os = "macos")]
-fn seatbelt() -> Option<HostJail> {
+fn seatbelt() -> HostJail {
     let d = TempDir::new().unwrap();
-    let h = with(Launcher::Seatbelt).filter(|h| match h.run(&job(d.path(), "true")) {
-        Ok(o) if o.success() => true,
-        r => {
-            eprintln!("SKIPPED (Seatbelt cannot start here, nothing was tested): {r:?}");
-            false
-        }
-    });
-    assert!(
-        h.is_some() || std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
-        "CLIO_REQUIRE_JAIL is set and Seatbelt cannot run here"
-    );
+    let h = HostJail::with(Launcher::Seatbelt).unwrap();
+    let o = h.run(&job(d.path(), "true")).unwrap();
+    assert!(o.success(), "Seatbelt does not start: {o:?}");
     h
 }
 
@@ -2147,10 +2140,8 @@ fn gone_mac(m: &str, what: &str) {
 #[test]
 fn seatbelt_args_name_a_private_profile_that_walls_the_masks_and_cuts_the_network() {
     use std::os::unix::fs::PermissionsExt;
-    let Some(h) = with(Launcher::Seatbelt) else {
-        assert!(std::env::var_os("CLIO_REQUIRE_JAIL").is_none());
-        return;
-    };
+    // Every Mac has `sandbox-exec`: never skipped.
+    let h = HostJail::with(Launcher::Seatbelt).unwrap();
     assert_eq!(h.launcher(), Launcher::Seatbelt);
     assert_eq!(Launcher::JAILED, Launcher::Seatbelt);
     assert!(with(Launcher::Bwrap).is_none() && with(Launcher::Systemd).is_none());
@@ -2221,7 +2212,7 @@ fn seatbelt_args_name_a_private_profile_that_walls_the_masks_and_cuts_the_networ
 #[cfg(target_os = "macos")]
 #[test]
 fn seatbelt_for_real_walls_what_it_must_and_nothing_outlives_a_command() {
-    let Some(h) = seatbelt() else { return };
+    let h = seatbelt();
     let d = TempDir::new().unwrap();
     h.self_test(d.path()).unwrap();
 
