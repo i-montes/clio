@@ -209,6 +209,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_run_with_no_tests_is_told_apart_from_a_pass() {
+        assert!(no_tests_ran("\n---\nRan 0 tests in 0.000s\n\nOK\n"));
+        assert!(!no_tests_ran("Ran 10 tests in 0.010s\n\nOK\n"));
+        assert!(!no_tests_ran("  Ran 0 tests in 0.000s"));
+    }
+
+    #[test]
     fn targets_follow_the_pattern() {
         for ok in ["a.py", "tests/test_x.py", "a-b_c/d.e", "."] {
             assert!(valid_target(ok), "{ok}");
