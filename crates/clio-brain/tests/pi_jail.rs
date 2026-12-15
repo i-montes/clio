@@ -14,7 +14,9 @@ mod pi_support;
 use clio_attacks::{Case, Observed, Status, Target, load_cases, run as run_cases};
 use std::ffi::OsString;
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use clio_brain::pi::jail::{self, PiJail};
