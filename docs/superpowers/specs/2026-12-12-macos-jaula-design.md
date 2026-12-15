@@ -177,7 +177,9 @@ Y las de macOS:
 Si la autoprueba falla, no hay Pi, ni consola, ni `run_tests`. Si Clio ya corre dentro de otra
 jaula de Seatbelt, `doctor` lo dice con el mensaje de 0.
 
-### Decisiones abiertas, cada una con lo que recomiendo
+### Decisiones
+
+Iván aprobó las siete recomendaciones el 2026-12-14.
 
 1. **`binds` y `/work` (C).**
    - Recomiendo la ruta real de la copia en vez de `/work`. Para `ssh -G`, una copia de `~/.ssh` leída con `-F` y `-o UserKnownHostsFile`.
@@ -197,7 +199,7 @@ jaula de Seatbelt, `doctor` lo dice con el mensaje de 0.
    - Dos trampas, comprobadas: una ruta de archivo en lugar del JSON y un JSON roto se ignoran **sin aviso**. Por eso la política va escrita en el lanzador (nunca una ruta) y la autoprueba la verifica: `claude_policy_holds` arranca el lanzador con un hook plantado contra una API falsa (`ANTHROPIC_BASE_URL` local) y comprueba que no dejó marca antes del primer mensaje (`init`). Tarda menos de un segundo en el runner y no usa red.
    - Claude Code necesita su carpeta temporal dentro de la jaula: `CLAUDE_CODE_TMPDIR` apunta al `TMPDIR` privado (sin ella falla al abrir `/tmp/claude-<uid>`).
    - Costo: con la ruta fijada, el puente deja de buscar un `claude` más nuevo en el `PATH` cuando el del SDK no sirve para un modelo. El lanzador usa el `claude` del SDK que Clio fija; el error de versión del puente sigue saliendo.
-   - El mismo lanzador sirve en Linux. Recomiendo usarlo también ahí (el montaje de `/etc/claude-code` queda como segunda capa), para que la política llegue igual en los dos sistemas y en Windows después. **Decide Iván.**
+   - El mismo lanzador sirve en Linux. Recomiendo usarlo también ahí (el montaje de `/etc/claude-code` queda como segunda capa), para que la política llegue igual en los dos sistemas y en Windows después. **Aprobado: también en Linux.**
 4. **Vigilar archivos sin `unsafe` (I).**
    - Recomiendo el crate `kqueue`, que envuelve `kevent` sin `unsafe` en nuestro código, para Clio solo en macOS.
    - La alternativa es `notify`, que en macOS usa FSEvents. Pesa más y avisa con retraso: para parar un trabajo a tiempo, kqueue es mejor.

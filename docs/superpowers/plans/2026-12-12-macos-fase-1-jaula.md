@@ -178,7 +178,7 @@ en el repo): es justo el caso de «macOS no puede dar lo mismo».
     apagado hasta resolverlo (y entonces no hay paridad: lo decide Iván).
 - [x] **Paso 3.** La lista de comprobaciones de la autoprueba en macOS, al lado de las 14 de Linux.
 - [x] **Paso 4.** Los perfiles completos de los tres lanzadores, como texto, en el diseño.
-- [ ] **Paso 5.** Enseñárselo a Iván (PR #175). **No seguir sin su sí.** Commit:
+- [x] **Paso 5.** Enseñárselo a Iván (PR #175). Aprobado el 2026-12-14. Commit:
   `docs: diseño de la jaula en macOS`.
 
 ---
@@ -358,7 +358,9 @@ Cada campo de `HostJob` y de `ServiceRun` tiene que tener su efecto o su `Err`: 
 - [ ] **Paso 3.** `claude_policy_holds` en la autoprueba: con un hook plantado y una API falsa
   local, el hook no corre. Prueba de mutación: con la política como ruta (que Claude Code ignora en
   silencio) la autoprueba debe fallar.
-- [ ] **Paso 4.** Las pruebas de `adapter_claude_code.rs` que hoy son solo de Linux. Commit:
+- [ ] **Paso 4.** Linux usa el mismo lanzador (decisión 3, aprobada); el montaje de
+  `/etc/claude-code` se queda como segunda capa.
+- [ ] **Paso 5.** Las pruebas de `adapter_claude_code.rs` que hoy son solo de Linux. Commit:
   `feat(pi): el conector de Claude Code corre enjaulado en macOS`.
 
 ---
