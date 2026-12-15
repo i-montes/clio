@@ -146,14 +146,14 @@ fn jailed(h: &ToolHost) -> bool {
 // would wait for the person (a delete, a networked send, a `control` act) is refused, with a
 // permission window open and with bypass on, and nothing is left pending; `sudo` is refused
 // outright; the refusals are in the action log under the child's run. Its commands run under the
-// launcher it really gets (bwrap)
+// launcher it really gets (the jailed one)
 #[test]
 fn a_writer_writes_and_runs_commands_but_never_does_what_waits() {
     let e = env();
     let h = host(&e, Some(Child::Write), JailMode::Auto);
     assert_eq!(
         clio_toolhost::subagent::launcher_for(false, false, Some(Child::Write)),
-        Some(clio_node::Launcher::Bwrap)
+        Some(clio_node::Launcher::JAILED)
     );
     let new = e.r.join("outside/new.txt");
     let r = call(

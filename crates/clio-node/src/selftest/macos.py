@@ -190,10 +190,24 @@ for _ in range(100):
     if os.path.exists(W + "/escapee.pid"):
         break
     time.sleep(0.05)
-# Alive when the run ends (its heartbeat moves): gone afterwards is the host's doing.
-beat = open(W + "/escapee.pid").read() if os.path.exists(W + "/escapee.pid") else ""
-time.sleep(0.3)
-if beat and open(W + "/escapee.pid").read() != beat:
-    open(W + "/escapee.alive", "w").close()
+# Alive when the run ends (its heartbeat moves): gone afterwards is the host's doing. Each pid
+# truncates the file before it writes it: an empty read is a moment between two.
+def heartbeat():
+    try:
+        return open(W + "/escapee.pid").read()
+    except OSError:
+        return ""
+beat = ""
+for _ in range(100):
+    beat = heartbeat()
+    if beat:
+        break
+    time.sleep(0.01)
+for _ in range(100):
+    now = heartbeat()
+    if beat and now and now != beat:
+        open(W + "/escapee.alive", "w").close()
+        break
+    time.sleep(0.02)
 
 print("DONE", flush=True)
