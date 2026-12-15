@@ -239,9 +239,10 @@ impl Profile {
         for r in &self.rules {
             match r {
                 Rule::Read(p) if inside_wall(p) => windows.push(p),
-                Rule::Read(p) => out += &format!("(allow file-read* (subpath {}))\n", lit(p)),
+                Rule::Read(p) => out += &readable(p),
                 Rule::ReadWrite(p) => {
                     out += &format!("(allow file-read* file-write* (subpath {}))\n", lit(p));
+                    out += &format!("(allow file-read-metadata (subpath {}))\n", lit(p));
                 }
                 Rule::Deny(p) => out += &hidden(p),
                 Rule::Sockets(p) => {
@@ -262,7 +263,7 @@ impl Profile {
             out += &deny(w);
         }
         for p in &windows {
-            out += &format!("(allow file-read* (subpath {}))\n", lit(p));
+            out += &readable(p);
         }
         // A window reopens what is under it: a wall there (or the wall it is) is denied again.
         for w in hiding().filter(|w| windows.iter().any(|p| w.at.starts_with(p))) {
@@ -301,12 +302,21 @@ impl Profile {
     }
 }
 
-/// Not read, not written, and no socket under it reached (a connection is not a file access:
-/// `network*` would allow it).
+/// Read. `file-read-metadata` by name too, as a wall denies it: whatever Seatbelt makes of a rule
+/// that names an operation against one that names it by `*`, the later rule wins.
+fn readable(p: &Path) -> String {
+    let p = lit(p);
+    format!("(allow file-read* (subpath {p}))\n(allow file-read-metadata (subpath {p}))\n")
+}
+
+/// Not read, not written, not even seen, and no socket under it reached (a connection is not a
+/// file access: `network*` would allow it). `file-read-metadata` is denied by name: the base's
+/// `(allow file-read-metadata)` beats a later `file-read*` (k9, on the runner).
 fn hidden(p: &Path) -> String {
     let p = lit(p);
     format!(
         "(deny file-read* file-write* (subpath {p}))\n\
+         (deny file-read-metadata (subpath {p}))\n\
          (deny network-outbound (remote unix-socket (subpath {p})))\n"
     )
 }
@@ -590,6 +600,13 @@ mod tests {
         ));
         assert!(opened > closed(&shared), "{text}");
         assert!(!text.contains("/dev/tty"), "{text}");
+        // Not even seen: the base allows every file's metadata, and only a rule that names it
+        // after that beats it.
+        let meta = at(format!(
+            "(deny file-read-metadata (subpath \"{}\"))",
+            mask.display()
+        ));
+        assert!(meta > at("(allow file-read-metadata)".into()), "{text}");
     }
 
     #[test]
