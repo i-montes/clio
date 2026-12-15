@@ -162,6 +162,9 @@ fn run(s: &Sandbox, a: &Value) -> Result<Value> {
     if out.flooded {
         text.push_str("\n[killed: it wrote far too much output]");
     }
+    if let Some(why) = out.over_limit {
+        text.push_str(&format!("\n[stopped: {why}]"));
+    }
     if out.truncated {
         text.push_str("\n[output truncated: only the tail is shown]");
     }
@@ -169,7 +172,7 @@ fn run(s: &Sandbox, a: &Value) -> Result<Value> {
         "runner": runner,
         "exit_code": out.exit_code,
         "signal": out.signal,
-        "passed": out.success(),
+        "passed": out.success() && !no_tests_ran(&out.stderr),
         "timed_out": out.timed_out,
         "truncated": out.truncated,
         "elapsed_ms": out.elapsed_ms,
@@ -191,8 +194,14 @@ pub fn run_tests_tool() -> Tool {
     }
 }
 
-/// Registers `run_tests` only where the jail can exist: Linux, with `bwrap` and `prlimit`. The
-/// caller must also have PROVEN the jail with `Jail::probe` and `Jail::self_test`.
+/// `unittest` before Python 3.12 (macOS's own is 3.9) ends with 0 when no test ran. A test can
+/// print this line itself: it can only make a pass look like a failure.
+fn no_tests_ran(stderr: &str) -> bool {
+    stderr.lines().any(|l| l.starts_with("Ran 0 tests in "))
+}
+
+/// Registers `run_tests` only where the jail can exist (`Jail::detect`). The caller must also
+/// have PROVEN the jail with `Jail::probe` and `Jail::self_test`.
 pub fn register_run_tests(registry: &mut Registry) -> Result<()> {
     Jail::detect().map_err(Error::Jail)?;
     registry.register(run_tests_tool())
@@ -201,6 +210,13 @@ pub fn register_run_tests(registry: &mut Registry) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_with_no_tests_is_told_apart_from_a_pass() {
+        assert!(no_tests_ran("\n---\nRan 0 tests in 0.000s\n\nOK\n"));
+        assert!(!no_tests_ran("Ran 10 tests in 0.010s\n\nOK\n"));
+        assert!(!no_tests_ran("  Ran 0 tests in 0.000s"));
+    }
 
     #[test]
     fn targets_follow_the_pattern() {

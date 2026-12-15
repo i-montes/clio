@@ -320,14 +320,22 @@ fn exec_runs_in_the_jail_when_it_can_and_has_its_own_rule() {
         r.content
     );
     assert_eq!(r.data["exit_code"], 3);
-    // The jail's own view: no HOME of the person, nothing outside /work is writable.
+    // The jail's own view: it is in its folder (`/work` on Linux, the real one on macOS), and
+    // nothing outside it is writable.
     let r = call(
         &e,
         "s",
         "exec",
         json!({"command":"pwd; echo x > /usr/x 2>&1; echo $?; ls /home 2>&1 | wc -l"}),
     );
-    assert!(r.content.starts_with("/work"), "{}", r.content);
+    let inside = clio_node::jail::Jail::detect()
+        .unwrap()
+        .work_inside(&e.work);
+    assert!(
+        r.content.starts_with(&*inside.to_string_lossy()),
+        "{}",
+        r.content
+    );
     assert!(!std::path::Path::new("/usr/x").exists());
     // The shape rule: empty, NUL, too long.
     for bad in [

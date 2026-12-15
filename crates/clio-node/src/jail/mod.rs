@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) mod guard;
+
+pub use guard::sweep_jail;
+pub use os::at_start;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 #[cfg(target_os = "linux")]
@@ -21,8 +24,6 @@ use linux as os;
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
-
-pub(crate) use os::bind_abstract;
 
 const TRUSTED_DIRS: [&str; 3] = ["/usr/bin", "/bin", "/usr/local/bin"];
 
@@ -92,7 +93,8 @@ pub struct JailOutput {
     /// Stopped (with `stopped`) because a file it was kept from, hidden or read-only, was
     /// replaced, created or removed under its name outside its jail while it ran (S-75, S-76).
     pub wall_changed: bool,
-    /// Killed by the guard (`guard::Guard`) for going over this limit: `memory` or `processes`.
+    /// Killed by the guard (`guard::Guard`) for going over this limit: `memory`, `processes`,
+    /// `watch` (it could not watch); or `left running` when part of it could not be killed.
     pub over_limit: Option<&'static str>,
     pub stdout: String,
     pub stderr: String,
@@ -230,6 +232,12 @@ impl Jail {
         self.os.describe()
     }
 
+    /// Where a job sees a folder it mounts (`Job::mounts`) that Linux shows at `fixed`: there,
+    /// or where it is (macOS).
+    pub fn shown_at(&self, host: &Path, fixed: &str) -> Result<PathBuf, String> {
+        os::shown_at(host, fixed)
+    }
+
     /// Where a job whose working folder is `work` sees it.
     pub fn work_inside(&self, work: &Path) -> PathBuf {
         self.os.work_inside(work)
@@ -263,21 +271,29 @@ impl Jail {
 
     /// The exact arguments of `program()`. Public so tests (and a reviewer) can read what the
     /// jail is. `argv[0]` must be an absolute path inside the jail.
+    /// On macOS the run's own folder it names is removed when this returns: only `run` keeps it.
     pub fn args(&self, job: &Job) -> Result<Vec<String>, String> {
+        self.args_in(job, &self.os.run_dir()?)
+    }
+
+    fn args_in(&self, job: &Job, run: &os::RunDir) -> Result<Vec<String>, String> {
         let first = job.argv.first().ok_or("empty command")?;
         if !first.starts_with('/') {
             return Err(format!("{first:?} is not an absolute path inside the jail"));
         }
         self.os
-            .args(job, job.limits.as_ref().unwrap_or(&self.limits))
+            .args(job, job.limits.as_ref().unwrap_or(&self.limits), run)
     }
 
     /// Runs the job and waits for it. `Err` means the jail itself could not be built or started
     /// as a process; a command that fails or is killed is an `Ok` with its outcome.
     pub fn run(&self, job: &Job) -> Result<JailOutput, String> {
         let lim = job.limits.as_ref().unwrap_or(&self.limits);
-        let args = self.args(job)?;
-        run_command(
+        // Kept until the run is over: on macOS its HOME and TMPDIR.
+        let run = self.os.run_dir()?;
+        let args = self.args_in(job, &run)?;
+        let guard = self.os.guard(lim, &run)?;
+        let out = run_command(
             self.program(),
             &args,
             Some(lim.timeout),
@@ -287,10 +303,18 @@ impl Jail {
             &|| false,
             None,
             None,
-            None,
-        )
+            guard.as_ref(),
+        )?;
+        // What is left of the jail is found by its key, which lives in the run's folder.
+        if out.over_limit == Some(LEFT_RUNNING) {
+            run.keep();
+        }
+        Ok(out)
     }
 }
+
+/// `JailOutput::over_limit` when part of the jail outlived every kill.
+const LEFT_RUNNING: &str = "left running";
 
 /// Runs `program` with `args` and waits for it, keeping the tails of its output. `Err` means it
 /// could not start; a command that fails or is killed is an `Ok`.
@@ -316,9 +340,9 @@ pub(crate) fn run_command(
         return Err("a guarded command needs kill: its group could not be stopped".into());
     }
     let (program, args) = match guard {
-        Some(_) => (
+        Some(g) => (
             Path::new("/bin/sh"),
-            guard::with_parent(std::process::id(), program, args),
+            guard::with_parent(std::process::id(), g.sweeper(), program, args),
         ),
         None => (program, args.to_vec()),
     };
@@ -334,6 +358,10 @@ pub(crate) fn run_command(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if guard.is_some() {
+        // A folder every jail may read: `sh` asks where it is before it goes to its own.
+        cmd.current_dir("/");
+    }
     // The launcher gets an EMPTY environment too: `bwrap`'s own environment stays readable
     // inside the jail as /proc/1/environ, so nothing of the caller's may be in it.
     let started = Instant::now();
@@ -345,7 +373,19 @@ pub(crate) fn run_command(
         stop,
     };
     let marked = match guard.and_then(|g| g.marks.as_deref()) {
-        Some(dir) => Some(guard::mark(dir, reaper.child.id())?),
+        Some(dir) => {
+            match guard::mark(dir, reaper.child.id(), guard.and_then(|g| g.key.as_ref())) {
+                Ok(m) => Some(m),
+                // Unmarked, nothing would sweep what outlives it: it all dies now.
+                Err(e) => {
+                    reaper.kill_all();
+                    if let Some(g) = guard {
+                        g.kill_jail(Some(reaper.child.id()));
+                    }
+                    return Err(e);
+                }
+            }
+        }
         None => None,
     };
     // What it reads on its input, written from a thread of its own and then closed.
@@ -398,12 +438,13 @@ pub(crate) fn run_command(
         }
     }
     let (mut timed_out, mut flooded, mut stopped) = (false, false, false);
-    let (mut over_limit, mut watched) = (None, Instant::now());
+    let (mut over_limit, mut watched, mut left_running) = (None, Instant::now(), false);
     let status = loop {
         if let Some(s) = reaper.child.try_wait().map_err(|e| e.to_string())? {
             // Nothing of it outlives it, as in a jail whose pid namespace dies with it.
-            if guard.is_some() {
+            if let Some(g) = guard {
                 reaper.kill_group();
+                left_running = !g.kill_jail(Some(reaper.child.id()));
             }
             break s;
         }
@@ -422,11 +463,17 @@ pub(crate) fn run_command(
         }
         if timed_out || flooded || stopped || over_limit.is_some() {
             reaper.kill_all();
+            if let Some(g) = guard {
+                left_running = !g.kill_jail(Some(reaper.child.id()));
+            }
             break reaper.child.wait().map_err(|e| e.to_string())?;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    if let Some(m) = marked {
+    // Something of the jail still runs: its mark stays, for the next `clio` to sweep.
+    if left_running {
+        over_limit = Some(LEFT_RUNNING);
+    } else if let Some(m) = marked {
         let _ = std::fs::remove_file(m);
     }
     // The pipes close with the jail; give the readers a moment, never wait on them forever.
@@ -485,6 +532,11 @@ impl ScratchDir {
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    /// Left on disk: its path, and nothing removes it.
+    pub fn keep(mut self) -> PathBuf {
+        std::mem::take(&mut self.0)
     }
 }
 

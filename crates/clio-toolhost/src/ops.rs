@@ -19,7 +19,6 @@ use crate::PROTECTED_PATHS;
 
 /// The largest file `fs_read` returns, and the most `exec` output that is kept.
 const MAX_FILE_BYTES: u64 = 8 << 20;
-const BASH: &str = "/usr/bin/bash";
 const MAX_TIMEOUT_SECS: u64 = 120;
 /// shortcut: in host mode a glob stops after this many folders (a glob on `/` would run for
 /// minutes), so a match past it is not found; raise it or add a time limit if real searches hit it.
@@ -337,6 +336,9 @@ fn exec_in(s: &Sandbox, a: &Value, work_read_only: bool) -> Result<Value> {
         .unwrap_or(MAX_TIMEOUT_SECS)
         .clamp(1, MAX_TIMEOUT_SECS);
     let jail = Jail::detect().map_err(Error::Jail)?;
+    // `/usr/bin/bash` on Linux, `/bin/bash` on macOS.
+    let bash = clio_node::find_in_trusted("bash")
+        .ok_or_else(|| Error::Jail("bash is not installed in the system folders".into()))?;
     let mut limits = jail.limits.clone();
     limits.timeout = Duration::from_secs(secs);
     let _mounts = MountPoints::make(s.root())?;
@@ -344,7 +346,11 @@ fn exec_in(s: &Sandbox, a: &Value, work_read_only: bool) -> Result<Value> {
         .run(&Job {
             work: s.root().to_path_buf(),
             read_only: PROTECTED_PATHS.map(String::from).to_vec(),
-            argv: vec![BASH.into(), "-c".into(), command.into()],
+            argv: vec![
+                bash.to_string_lossy().into_owned(),
+                "-c".into(),
+                command.into(),
+            ],
             env: vec![],
             limits: Some(limits),
             work_read_only,

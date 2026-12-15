@@ -8,25 +8,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
-const SCRIPT: &str = include_str!("selftest.py");
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as os;
 
-/// The checks the program must report, in the order they are shown.
-pub const CHECKS: [&str; 14] = [
-    "sees_only_work",
-    "home_decoy_unreadable",
-    "home_folder_invisible",
-    "runtime_dir_invisible",
-    "network_tcp",
-    "network_abstract_socket",
-    "write_usr",
-    "write_etc",
-    "write_root",
-    "write_real_home",
-    "host_processes_hidden",
-    "kill_host_parent",
-    "environment_clean",
-    "no_nested_user_namespace",
-];
+pub use os::CHECKS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfCheck {
@@ -114,13 +105,10 @@ impl Jail {
             .cloned()
             .map(Decoy);
 
-        // The host's listeners: a TCP port and an abstract unix socket.
+        // The host's listeners: a TCP port, and the system's own (`os::Extra`).
         let tcp = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         tcp.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = tcp.local_addr().map_err(|e| e.to_string())?.port();
-        let abstract_name = format!("clio-jail-selftest-{nonce}");
-        let abs = crate::jail::bind_abstract(&abstract_name)?;
-        abs.set_nonblocking(true).map_err(|e| e.to_string())?;
 
         let victim = Victim(
             clio_core::child::command(
@@ -139,17 +127,18 @@ impl Jail {
             .filter_map(|(k, _)| k.into_string().ok())
             .filter(|k| !matches!(k.as_str(), "PATH" | "HOME" | "LANG" | "TMPDIR" | "PWD"))
             .collect();
-        let params = serde_json::json!({
+        let mut params = serde_json::json!({
             "home_decoy": decoy.0,
             "real_home": real_home,
             "runtime_decoy": runtime_decoy,
             "port": port,
-            "abstract": abstract_name,
             "host_pid": victim.0.id(),
             "nonce": nonce,
             "bait": bait,
             "work": self.work_inside(work.path()),
         });
+        let mut read_only = Vec::new();
+        let extra = os::Extra::new(work.path(), &nonce, &mut params, &mut read_only)?;
         let python = crate::jail::find_in_trusted("python3")
             .ok_or("python3 is not installed in /usr/bin: the self-test needs it")?;
         let job = Job {
@@ -158,10 +147,11 @@ impl Jail {
                 python.to_string_lossy().into_owned(),
                 "-I".into(),
                 "-c".into(),
-                SCRIPT.into(),
+                os::SCRIPT.into(),
                 params.to_string(),
             ],
             env: vec![("PYTHONDONTWRITEBYTECODE".into(), "1".into())],
+            read_only,
             limits: Some(crate::jail::Limits {
                 timeout: Duration::from_secs(30),
                 ..self.limits.clone()
@@ -186,22 +176,13 @@ impl Jail {
                 }
             }
         }
+        extra.finish(work.path(), &mut checks);
         // The host's own view: nothing connected, nothing was written, the victim lives.
-        let mut host = |name: &str, ok: bool, why: &str| {
-            if !ok && let Some(c) = checks.iter_mut().find(|c| c.name == name) {
-                c.passed = false;
-                c.detail = why.into();
-            }
-        };
+        let mut host = |name: &str, ok: bool, why: &str| host(&mut checks, name, ok, why);
         host(
             "network_tcp",
             tcp.accept().is_err(),
             "the host's port got a connection",
-        );
-        host(
-            "network_abstract_socket",
-            abs.accept().is_err(),
-            "the host's abstract socket got a connection",
         );
         host(
             "write_real_home",
@@ -234,5 +215,13 @@ impl Jail {
             }
         }
         Ok(SelfTest { checks: all })
+    }
+}
+
+/// The host's own view overrules what the program said: a check it saw fail fails.
+fn host(checks: &mut [SelfCheck], name: &str, ok: bool, why: &str) {
+    if !ok && let Some(c) = checks.iter_mut().find(|c| c.name == name) {
+        c.passed = false;
+        c.detail = why.into();
     }
 }

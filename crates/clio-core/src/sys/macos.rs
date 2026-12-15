@@ -31,9 +31,20 @@ pub(super) fn process_name(pid: u32) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// Its start as `ps` writes it, hashed.
+/// Its start as `ps` writes it, hashed. `ps` writes it in local time and words: in UTC and the
+/// C locale every `clio` reads the same start, whatever its own `TZ` or `LC_TIME`.
 pub(super) fn process_start(pid: u32) -> Option<u64> {
-    said(PS, &["-o", "lstart=", "-p", &pid.to_string()]).map(|s| fnv(&s))
+    let o = crate::child::command(PS)
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .env_clear()
+        .env("TZ", "UTC")
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+    (o.status.success() && !s.is_empty()).then(|| fnv(&s))
 }
 
 /// FNV-1a: a hash that stays the same across builds, for a value kept on disk.

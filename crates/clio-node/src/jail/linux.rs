@@ -52,6 +52,13 @@ pub(crate) fn bwrap_version(bwrap: &Path) -> Result<(u32, u32, u32), String> {
     Ok(version)
 }
 
+/// Nothing of its own per run: `bwrap` makes the run's `/tmp` and home.
+pub(super) struct RunDir;
+
+impl RunDir {
+    pub(super) fn keep(self) {}
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Launcher {
     bwrap: PathBuf,
@@ -91,8 +98,26 @@ impl Launcher {
         PathBuf::from(WORK)
     }
 
+    pub(super) fn run_dir(&self) -> Result<RunDir, String> {
+        Ok(RunDir)
+    }
+
+    /// No guard: the pid namespace, `--die-with-parent` and `prlimit` do its work.
+    pub(super) fn guard(
+        &self,
+        _lim: &Limits,
+        _run: &RunDir,
+    ) -> Result<Option<super::guard::Guard>, String> {
+        Ok(None)
+    }
+
     /// The arguments of `bwrap` for `job`, with the limits `lim`.
-    pub(super) fn args(&self, job: &Job, lim: &Limits) -> Result<Vec<String>, String> {
+    pub(super) fn args(
+        &self,
+        job: &Job,
+        lim: &Limits,
+        _run: &RunDir,
+    ) -> Result<Vec<String>, String> {
         let work = job
             .work
             .canonicalize()
@@ -218,6 +243,28 @@ pub(super) fn probe_failed(why: &str) -> String {
 }
 
 /// An abstract unix socket (the self-test's: the jail must not reach one of the host's).
+/// Only macOS's jail is found by its key (`guard::Key`): here a jail's processes cannot leave
+/// its pid namespace.
+pub(super) fn in_jail(_pid: u32, _canary: &std::ffi::CStr, _sibling: &std::ffi::CStr) -> bool {
+    false
+}
+
+/// Only macOS's guard asks: Linux's memory limit is the kernel's.
+pub(super) fn footprint(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// Nothing to set at start: `bwrap --die-with-parent` and the pid namespace do it.
+pub fn at_start(_marks: Option<PathBuf>) -> Option<i32> {
+    None
+}
+
+/// Seen inside at the fixed path `fixed`.
+pub(super) fn shown_at(_host: &Path, fixed: &str) -> Result<PathBuf, String> {
+    Ok(PathBuf::from(fixed))
+}
+
+/// An abstract unix socket: no file, so a jail with its own network namespace cannot reach it.
 pub(crate) fn bind_abstract(name: &str) -> Result<UnixListener, String> {
     use std::os::linux::net::SocketAddrExt;
     let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())

@@ -389,6 +389,15 @@ fn main() {
     if let Some(code) = clio_toolhost::ssh::agent::askpass_main() {
         std::process::exit(code);
     }
+    // macOS's jail may run this binary to kill what a jail left (and sweeps what a dead one did).
+    let marks = cli::home::Dirs::from_env()
+        .ok()
+        .map(|d| d.data)
+        .filter(|d| d.is_dir())
+        .map(|d| d.join("jail-marks"));
+    if let Some(code) = clio_node::jail::at_start(marks) {
+        std::process::exit(code);
+    }
     // Granite refuses ONNX Runtime with its telemetry on: run again with it off. Returns only if
     // that could not be done, and then the memory goes on without Granite.
     let _ = clio_memory::private_runtime();

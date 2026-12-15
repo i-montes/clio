@@ -1,7 +1,8 @@
-//! The one place Clio calls C with `unsafe` (S-41's only exception): macOS's `sandbox_check`,
-//! which says what a process's Seatbelt sandbox allows. Clio asks it to find the processes of one
-//! job's jail even after they left its process group (`setsid`), which nothing on macOS prevents.
-//! Elsewhere the crate is empty.
+//! The one place Clio calls C with `unsafe` (S-41's only exception), for what the macOS jail
+//! cannot learn otherwise: `sandbox_check`, which says what a process's Seatbelt sandbox allows
+//! (Clio finds the processes of one job's jail by it, even after they left its process group),
+//! and `proc_pid_rusage`, a process's memory footprint, what is swapped out included (macOS has
+//! no limit on it to set). Elsewhere the crate is empty.
 #![cfg(target_os = "macos")]
 
 use std::ffi::{CStr, c_char, c_int};
@@ -15,6 +16,45 @@ const SANDBOX_CHECK_NO_REPORT: c_int = 0x4000_0000;
 unsafe extern "C" {
     // In libsystem_sandbox, part of libSystem. 0: allowed, 1: denied, -1: no answer.
     fn sandbox_check(pid: i32, operation: *const c_char, filter: c_int, ...) -> c_int;
+}
+
+/// `proc_pid_rusage`'s first form (`rusage_info_v0`, `<sys/resource.h>`): every later form
+/// starts with these fields, in this order.
+#[repr(C)]
+#[derive(Default)]
+struct RusageInfoV0 {
+    uuid: [u8; 16],
+    user_time: u64,
+    system_time: u64,
+    pkg_idle_wkups: u64,
+    interrupt_wkups: u64,
+    pageins: u64,
+    wired_size: u64,
+    resident_size: u64,
+    phys_footprint: u64,
+    proc_start_abstime: u64,
+    proc_exit_abstime: u64,
+}
+
+const RUSAGE_INFO_V0: c_int = 0;
+
+#[allow(unsafe_code)]
+unsafe extern "C" {
+    // In libproc, part of libSystem. 0 on success, -1 with errno.
+    fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut RusageInfoV0) -> c_int;
+}
+
+/// The memory process `pid` is charged with, in bytes: its footprint, which counts what was
+/// compressed or swapped out (its resident size does not). `None`: no such process, or not this
+/// user's.
+#[allow(unsafe_code)]
+pub fn footprint(pid: u32) -> Option<u64> {
+    let pid = c_int::try_from(pid).ok()?;
+    let mut info = RusageInfoV0::default();
+    // SAFETY: `info` is a `rusage_info_v0`, the layout the V0 flavor writes, and lives through
+    // the call; nothing else is read.
+    let r = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V0, &raw mut info) };
+    (r == 0).then_some(info.phys_footprint)
 }
 
 fn said(r: c_int) -> Option<bool> {
@@ -61,6 +101,20 @@ mod tests {
 
     // A jailed process is told apart by what its own profile lets it read: its canary, never the
     // sibling beside it. This process, with no sandbox, is not.
+    // The footprint counts memory written, not memory reserved, and is there only for a process
+    // that exists.
+    #[test]
+    fn a_footprint_grows_with_what_is_written() {
+        let me = std::process::id();
+        let before = footprint(me).unwrap();
+        let block = vec![1u8; 256 << 20];
+        let after = footprint(me).unwrap();
+        assert!(after >= before + (200 << 20), "{before} {after}");
+        assert_eq!(block.iter().map(|&b| u64::from(b)).sum::<u64>(), 256 << 20);
+        assert_eq!(footprint(u32::MAX), None);
+        assert_eq!(footprint(999_999), None);
+    }
+
     #[test]
     fn a_jailed_process_is_found_by_its_canary_and_this_one_is_not() {
         let t = tempfile::tempdir().unwrap();
