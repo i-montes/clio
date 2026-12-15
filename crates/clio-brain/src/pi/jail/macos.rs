@@ -74,6 +74,18 @@ fn profile(j: &PiJail, l: &Launch) -> Result<String, String> {
         .next()
         .and_then(|p| p.parse::<u16>().ok())
         .ok_or_else(|| format!("forward address {}", j.forward))?;
+    // What Pi needs to be there, as bwrap needs it to mount it: the profile builder takes a path
+    // that is not there yet (a wall for one), so a missing install would start a jail with no Pi.
+    for (what, path) in [
+        ("Node", &l.node.path),
+        ("Pi's install", &l.install.dir),
+        ("clio", &l.helper),
+        ("the working folder", &l.cwd),
+    ] {
+        if !path.exists() {
+            return Err(format!("{what} is not at {}", path.display()));
+        }
+    }
     let tmp = tmp(j);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let mut p = Profile::strict();
