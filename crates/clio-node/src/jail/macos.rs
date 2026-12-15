@@ -18,6 +18,9 @@ pub(super) struct Launcher {
     /// The developer dir (`xcode-select -p`): git, python3 and the rest without the `/usr/bin`
     /// trampolines, which do not start in a jail.
     developer: PathBuf,
+    /// The interpreter itself, inside `Python3.framework`. The developer dir's `python3` starts it
+    /// with `posix_spawn`, which the jail denies (`Profile::sealed_group`).
+    python: PathBuf,
 }
 
 /// A run's own folder: its `HOME` and its `TMPDIR`, and the jail's key (`guard::Key`): a
@@ -28,6 +31,8 @@ pub(super) struct RunDir {
     tmp: PathBuf,
     canary: PathBuf,
     sibling: PathBuf,
+    /// First in the run's `PATH`: `python3` and `python`, the interpreter itself.
+    bin: PathBuf,
 }
 
 impl RunDir {
@@ -62,7 +67,10 @@ impl Launcher {
                     .into(),
             );
         }
-        Ok(Self { developer })
+        let python = interpreter(&developer).ok_or(
+            "the command line tools' Python3.framework is missing: run xcode-select --install",
+        )?;
+        Ok(Self { developer, python })
     }
 
     pub(super) fn program(&self) -> &Path {
@@ -82,8 +90,13 @@ impl Launcher {
         let dir = ScratchDir::new("jail")?;
         let at = |n| dir.path().join(n);
         let (home, tmp, canary, sibling) = (at("home"), at("tmp"), at("canary"), at("sibling"));
-        for d in [&home, &tmp] {
+        let bin = at("bin");
+        for d in [&home, &tmp, &bin] {
             std::fs::create_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        for name in ["python3", "python"] {
+            std::os::unix::fs::symlink(&self.python, bin.join(name))
+                .map_err(|e| format!("{}: {e}", bin.display()))?;
         }
         // A missing file reads as denied to every process: both must exist.
         for f in [&canary, &sibling] {
@@ -95,6 +108,7 @@ impl Launcher {
             tmp,
             canary,
             sibling,
+            bin,
         })
     }
 
@@ -149,12 +163,16 @@ impl Launcher {
         }
         p.read_write(&run.home)?
             .read_write(&run.tmp)?
-            .read(&run.canary)?;
+            .read(&run.canary)?
+            .read(&run.bin)?;
 
         let mut a = vec!["-i".to_owned()];
         let dev_bin = self.developer.join("usr/bin");
         let fixed = [
-            ("PATH", format!("{}:/usr/bin:/bin", dev_bin.display())),
+            (
+                "PATH",
+                format!("{}:{}:/usr/bin:/bin", run.bin.display(), dev_bin.display()),
+            ),
             ("HOME", run.home.to_string_lossy().into_owned()),
             ("LANG", "C.UTF-8".into()),
             ("TMPDIR", run.tmp.to_string_lossy().into_owned()),
@@ -173,13 +191,18 @@ impl Launcher {
         let mut argv = job.argv.clone();
         // `/usr/bin/python3` and the like are trampolines into the developer dir that do not
         // start in a jail; the developer dir's own program is the same tool.
+        // Python's is itself a launcher (`posix_spawn`): the interpreter runs instead.
         if let Some(name) = argv
             .first()
             .and_then(|a| a.strip_prefix("/usr/bin/"))
             .filter(|n| !n.contains('/'))
             && dev_bin.join(name).is_file()
         {
-            argv[0] = dev_bin.join(name).to_string_lossy().into_owned();
+            argv[0] = if name == "python3" {
+                self.python.to_string_lossy().into_owned()
+            } else {
+                dev_bin.join(name).to_string_lossy().into_owned()
+            };
         }
         // The user's processes now, the run's own, and a margin for what starts meanwhile.
         // Below this `clio`'s own limit, with room left for it: a jail that fills the user's
@@ -195,6 +218,24 @@ impl Launcher {
         a.extend(ulimits(lim, user_procs, &work, &argv));
         Ok(a)
     }
+}
+
+/// The interpreter inside the developer dir's `Python3.framework` (its current version).
+fn interpreter(developer: &Path) -> Option<PathBuf> {
+    let versions = developer.join("Library/Frameworks/Python3.framework/Versions");
+    let app = |v: &Path| v.join("Resources/Python.app/Contents/MacOS/Python");
+    let current = app(&versions.join("Current"));
+    if current.is_file() {
+        return current.canonicalize().ok();
+    }
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&versions)
+        .ok()?
+        .flatten()
+        .map(|e| app(&e.path()))
+        .filter(|p| p.is_file())
+        .collect();
+    found.sort();
+    found.pop()
 }
 
 /// Process `pid` is in the jail whose key is `canary` and `sibling`. Two-sided: a process of any
