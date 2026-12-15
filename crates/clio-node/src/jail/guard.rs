@@ -1,21 +1,27 @@
 //! What a jail with no cgroups and no pid namespace of its own (macOS) needs from outside: the
 //! limits `ulimit` does cut, a guard for those it does not (memory, processes), and the death of
 //! the whole command with the `clio` that started it. Nothing here is a system's own.
-// shortcut: no caller until the macOS jail uses it (fase 1, tareas 5-9).
-#![allow(dead_code)]
+#![cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "only the macOS jail runs under a guard")
+)]
 
+use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 
 use super::{Limits, find_in_trusted};
 
 /// `argv`, run in `dir`, under the limits `ulimit` cuts: CPU seconds, file size (in 512-byte
-/// blocks), open files, no core. One `ulimit` per limit (some `sh` take only one), and a limit
-/// that cannot be set, or a `dir` it cannot enter, stops the command before it starts.
-pub(crate) fn ulimits(lim: &Limits, dir: &Path, argv: &[String]) -> Vec<String> {
+/// blocks), open files, no core, and `user_procs` processes of the whole user (`ulimit -u`
+/// counts them all: a brake on a process bomb before the guard sees it). One `ulimit` per limit
+/// (some `sh` take only one), and a limit that cannot be set, or a `dir` it cannot enter, stops
+/// the command before it starts.
+pub(crate) fn ulimits(lim: &Limits, user_procs: u64, dir: &Path, argv: &[String]) -> Vec<String> {
     let blocks = lim.file_bytes.div_ceil(512).max(1);
     let script = format!(
-        "cd -- \"$1\" && shift && ulimit -t {} && ulimit -f {blocks} && ulimit -n {} && ulimit -c 0 && exec \"$@\"",
+        "cd -- \"$1\" && shift && ulimit -t {} && ulimit -f {blocks} && ulimit -n {} && ulimit -c 0 && ulimit -u {user_procs} && exec \"$@\"",
         lim.cpu_secs.max(1),
         lim.open_files.max(1),
     );
@@ -28,15 +34,128 @@ pub(crate) fn ulimits(lim: &Limits, dir: &Path, argv: &[String]) -> Vec<String> 
 /// The command `program args` with its whole group killed when the `clio` with pid `clio`
 /// is gone. A watcher in the command's own process group asks every second (`kill -0`: a pid
 /// now another user's counts as gone); the command replaces the shell, so its status, its
-/// signal and its input are its own. No descriptor of `clio` reaches it.
-pub(crate) fn with_parent(clio: u32, program: &Path, args: &[String]) -> Vec<String> {
+/// signal and its input are its own. No descriptor of `clio` reaches it. `first`, when there is
+/// one, runs before the group kill: what kills the jail's processes that left the group.
+pub(crate) fn with_parent(
+    clio: u32,
+    first: &[String],
+    program: &Path,
+    args: &[String],
+) -> Vec<String> {
+    let first: String = first.iter().map(|a| quote(a) + " ").collect();
+    let first = if first.is_empty() {
+        first
+    } else {
+        first + "; "
+    };
     let script = format!(
-        "{{ while kill -0 {clio} 2>/dev/null; do /bin/sleep 1; done; kill -KILL 0; }} </dev/null >/dev/null 2>&1 &\nexec \"$@\""
+        "{{ while kill -0 {clio} 2>/dev/null; do /bin/sleep 1; done; {first}kill -KILL 0; }} </dev/null >/dev/null 2>&1 &\nexec \"$@\""
     );
     let mut out = vec!["-c".into(), script, "sh".into()];
     out.push(program.to_string_lossy().into_owned());
     out.extend(args.iter().cloned());
     out
+}
+
+/// How many processes this user has now.
+pub(crate) fn own_processes() -> Result<u64, String> {
+    let ps = find_in_trusted("ps").ok_or("no ps in the system folders")?;
+    let out = clio_core::child::command(&ps)
+        .args(["-o", "uid=", "-A"])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("ps: {e}"))?;
+    let me = clio_core::sys::uid().to_string();
+    let n = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.trim() == me)
+        .count();
+    match u64::try_from(n) {
+        Ok(n) if out.status.success() && n > 0 => Ok(n),
+        _ => Err("ps did not count this user's processes".into()),
+    }
+}
+
+/// One word for `sh`, whatever it holds.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// What the `clio` binary sets once: how a watcher runs it to kill a jail by its key when this
+/// `clio` is gone (`<argv> <canary> <sibling>`), and where runs leave their marks.
+struct Home {
+    sweeper: Vec<String>,
+    marks: Option<PathBuf>,
+}
+
+static HOME: OnceLock<Home> = OnceLock::new();
+
+/// Set by the `clio` binary when it starts: `sweeper` is how to run it to kill a jail by its
+/// key (it then calls `sweep_jail`), `marks` a folder no jail can write. Also sweeps what a
+/// `clio` that died left running. Without it (a test, a library user) a jail whose `clio` died
+/// loses its group, but what left the group lives on.
+pub fn set_home(sweeper: Vec<String>, marks: Option<PathBuf>) {
+    if let (Some(kill), Some(m)) = (find_in_trusted("kill"), &marks) {
+        sweep(m, &kill);
+    }
+    let _ = HOME.set(Home { sweeper, marks });
+}
+
+/// Kills every process of the jail whose key is `canary` and `sibling`.
+pub fn sweep_jail(canary: &Path, sibling: &Path) -> Result<(), String> {
+    let kill = find_in_trusted("kill").ok_or("no kill in the system folders")?;
+    let mut g = Guard::new(&Limits::default())?;
+    g.key = Some(Key::new(canary, sibling)?);
+    g.kill_jail(&kill);
+    Ok(())
+}
+
+/// How the processes of one jail are found wherever they went, out of its group too (macOS):
+/// its profile, and no other, lets them read the canary and not its sibling in the same folder.
+/// The folder is out of reach of every jail, so neither file can be taken away or swapped.
+#[derive(Debug, Clone)]
+pub(crate) struct Key {
+    canary: CString,
+    sibling: CString,
+}
+
+impl Key {
+    pub(crate) fn new(canary: &Path, sibling: &Path) -> Result<Self, String> {
+        let c = |p: &Path| {
+            p.to_str()
+                .filter(|s| !s.contains('\n'))
+                .and_then(|s| CString::new(s).ok())
+                .ok_or(format!("{} cannot be a jail's key", p.display()))
+        };
+        Ok(Self {
+            canary: c(canary)?,
+            sibling: c(sibling)?,
+        })
+    }
+
+    fn paths(&self) -> [&str; 2] {
+        [
+            self.canary.to_str().unwrap_or_default(),
+            self.sibling.to_str().unwrap_or_default(),
+        ]
+    }
+
+    /// Process `pid` is in this jail. Two-sided: a process of any other sandbox, or of none,
+    /// is denied the canary or allowed the sibling.
+    #[cfg(target_os = "macos")]
+    fn holds(&self, pid: u32) -> bool {
+        use clio_seatbelt_check::{read_denied, sandboxed};
+        sandboxed(pid) == Some(true)
+            && read_denied(pid, &self.canary) == Some(false)
+            && read_denied(pid, &self.sibling) == Some(true)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn holds(&self, _pid: u32) -> bool {
+        false
+    }
 }
 
 /// The watcher of `with_parent` and its `sleep`, in the group but not the command's.
@@ -50,6 +169,10 @@ pub(crate) struct Guard {
     procs: u64,
     /// Where each run leaves its mark (`mark`), for `sweep` after a `clio` that died.
     pub(crate) marks: Option<PathBuf>,
+    /// The jail it watches, when its processes can leave the group (macOS).
+    pub(crate) key: Option<Key>,
+    /// Run by the watcher before its group kill, when `clio` is gone.
+    sweeper: Vec<String>,
 }
 
 impl Guard {
@@ -59,20 +182,55 @@ impl Guard {
                 .ok_or("no ps in the system folders: nothing would watch memory")?,
             mem_bytes: lim.mem_bytes,
             procs: lim.procs,
-            marks: None,
+            marks: HOME.get().and_then(|h| h.marks.clone()),
+            key: None,
+            sweeper: Vec::new(),
         })
     }
 
-    /// What group `pgid` is over, if anything. `ps` failing is not a reason to kill.
-    pub(crate) fn over(&self, pgid: u32) -> Option<&'static str> {
+    /// The guard of the jail whose key is `canary` and `sibling`.
+    pub(crate) fn with_key(lim: &Limits, canary: &Path, sibling: &Path) -> Result<Self, String> {
+        let key = Key::new(canary, sibling)?;
+        let sweeper = HOME.get().map_or_else(Vec::new, |h| {
+            let mut a = h.sweeper.clone();
+            a.extend(key.paths().map(String::from));
+            a
+        });
+        Ok(Self {
+            key: Some(key),
+            sweeper,
+            ..Self::new(lim)?
+        })
+    }
+
+    pub(crate) fn sweeper(&self) -> &[String] {
+        &self.sweeper
+    }
+
+    fn ps(&self) -> Option<String> {
         let out = clio_core::child::command(&self.ps)
-            .args(["-o", "rss=,pgid=", "-A"])
+            .args(["-o", "pid=,rss=,pgid=,uid=", "-A"])
             .env_clear()
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
             .ok()?;
-        let (bytes, count) = tally(&String::from_utf8_lossy(&out.stdout), pgid);
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Of the jail (by its key, this user's processes only) or, without a key, of group `pgid`.
+    fn member(&self, pgid: u32) -> impl Fn(u32, u32, u32) -> bool + '_ {
+        let me = clio_core::sys::uid();
+        move |pid, g, uid| match &self.key {
+            Some(k) => uid == me && k.holds(pid),
+            None => g == pgid,
+        }
+    }
+
+    /// What the run whose group is `pgid` is over, if anything. `ps` failing is not a reason
+    /// to kill.
+    pub(crate) fn over(&self, pgid: u32) -> Option<&'static str> {
+        let (bytes, count) = tally(&self.ps()?, self.member(pgid));
         if bytes > self.mem_bytes {
             Some("memory")
         } else if count > self.procs.saturating_add(WATCHER) {
@@ -83,28 +241,67 @@ impl Guard {
     }
 }
 
-/// The memory (bytes) and the number of processes of group `pgid`, from `ps -o rss=,pgid=`
-/// (resident size in KiB).
-pub(crate) fn tally(ps: &str, pgid: u32) -> (u64, u64) {
-    ps.lines()
-        .filter_map(|l| {
-            let mut w = l.split_whitespace();
-            let rss: u64 = w.next()?.parse().ok()?;
-            let g: u32 = w.next()?.parse().ok()?;
-            (g == pgid).then_some(rss)
-        })
-        .fold((0, 0), |(b, n), rss| {
+impl Guard {
+    /// Kills every process of the jail, again until none is left (one may fork meanwhile).
+    pub(crate) fn kill_jail(&self, kill: &Path) {
+        if self.key.is_none() {
+            return;
+        }
+        for _ in 0..200 {
+            let Some(ps) = self.ps() else { return };
+            let member = self.member(0);
+            let pids: Vec<String> = rows(&ps)
+                .filter(|&(pid, _, g, uid)| member(pid, g, uid))
+                .map(|(pid, ..)| pid.to_string())
+                .collect();
+            if pids.is_empty() {
+                return;
+            }
+            let _ = clio_core::child::command(kill)
+                .args(["-KILL", "--"])
+                .args(&pids)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// `pid rss pgid uid` rows of `ps -o pid=,rss=,pgid=,uid=`.
+fn rows(ps: &str) -> impl Iterator<Item = (u32, u64, u32, u32)> + '_ {
+    ps.lines().filter_map(|l| {
+        let mut w = l.split_whitespace();
+        Some((
+            w.next()?.parse().ok()?,
+            w.next()?.parse().ok()?,
+            w.next()?.parse().ok()?,
+            w.next()?.parse().ok()?,
+        ))
+    })
+}
+
+/// The memory (bytes) and the number of the processes `member(pid, pgid, uid)` takes, from
+/// `ps -o pid=,rss=,pgid=,uid=` (resident size in KiB).
+pub(crate) fn tally(ps: &str, member: impl Fn(u32, u32, u32) -> bool) -> (u64, u64) {
+    rows(ps)
+        .filter(|&(pid, _, g, uid)| member(pid, g, uid))
+        .fold((0, 0), |(b, n), (_, rss, ..)| {
             (b.saturating_add(rss.saturating_mul(1024)), n + 1)
         })
 }
 
-/// A run's mark in `dir`: its group, the group leader's start, and the `clio` that started it.
-pub(crate) fn mark(dir: &Path, pgid: u32) -> Result<PathBuf, String> {
+/// A run's mark in `dir`: its group, the group leader's start, the `clio` that started it, and
+/// the jail's key when it has one.
+pub(crate) fn mark(dir: &Path, pgid: u32, key: Option<&Key>) -> Result<PathBuf, String> {
     let me = std::process::id();
     // A start that cannot be read would make a living run look like a dead `clio`'s.
     let start =
         |pid| clio_core::sys::process_start(pid).ok_or(format!("no start for process {pid}"));
-    let text = format!("{me} {} {}\n", start(me)?, start(pgid)?);
+    let mut text = format!("{me} {} {}\n", start(me)?, start(pgid)?);
+    for p in key.map(Key::paths).into_iter().flatten() {
+        text += &format!("{p}\n");
+    }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let p = dir.join(pgid.to_string());
     std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -123,7 +320,10 @@ pub(crate) fn sweep(dir: &Path, kill: &Path) {
             continue;
         };
         let text = std::fs::read_to_string(e.path()).unwrap_or_default();
-        let n: Vec<u64> = text
+        let mut lines = text.lines();
+        let n: Vec<u64> = lines
+            .next()
+            .unwrap_or_default()
             .split_whitespace()
             .filter_map(|w| w.parse().ok())
             .collect();
@@ -139,6 +339,12 @@ pub(crate) fn sweep(dir: &Path, kill: &Path) {
         };
         if alive(owner, owner_start) {
             continue;
+        }
+        // A key's canary still there is a jail that may still have processes.
+        if let (Some(c), Some(s)) = (lines.next(), lines.next())
+            && Path::new(c).is_file()
+        {
+            let _ = sweep_jail(Path::new(c), Path::new(s));
         }
         if alive(u64::from(pgid), leader_start) {
             let _ = clio_core::child::command(kill)
@@ -159,6 +365,8 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    // macOS's `sh` (bash) takes `ulimit -u`; Linux's (dash) does not, and runs no guard.
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_limits_reach_ulimit_in_its_units_and_the_command_runs_under_them() {
         let lim = Limits {
@@ -170,11 +378,12 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let argv = ulimits(
             &lim,
+            4000,
             t.path(),
             &[
                 "/bin/sh".into(),
                 "-c".into(),
-                "ulimit -t; ulimit -f; ulimit -n; ulimit -c; pwd -P".into(),
+                "ulimit -t; ulimit -f; ulimit -n; ulimit -c; ulimit -u; pwd -P".into(),
             ],
         );
         assert_eq!(argv[..2], ["/bin/sh".to_owned(), "-c".to_owned()]);
@@ -188,14 +397,22 @@ mod tests {
             .collect();
         // 1000 bytes is 2 blocks of 512: never less than asked.
         let here = std::fs::canonicalize(t.path()).unwrap();
-        assert_eq!(said, ["7", "2", "33", "0", here.to_str().unwrap()], "{o:?}");
+        assert_eq!(
+            said,
+            ["7", "2", "33", "0", "4000", here.to_str().unwrap()],
+            "{o:?}"
+        );
     }
 
     #[test]
     fn a_groups_memory_and_processes_are_summed_from_ps() {
-        let ps = "  2048  77\n 100 78\n  1024 77\nbad line\n 5 77\n";
-        assert_eq!(tally(ps, 77), ((2048 + 1024 + 5) * 1024, 3));
-        assert_eq!(tally(ps, 1), (0, 0));
+        let ps = "1  2048  77 5\n2 100 78 5\n3  1024 77 6\nbad line\n4 5 77 5\n";
+        assert_eq!(tally(ps, |_, g, _| g == 77), ((2048 + 1024 + 5) * 1024, 3));
+        assert_eq!(
+            tally(ps, |_, g, u| g == 77 && u == 5),
+            ((2048 + 5) * 1024, 2)
+        );
+        assert_eq!(tally(ps, |_, g, _| g == 1), (0, 0));
     }
 
     /// Gone, or a zombie nobody reaped yet: `ps` says so on every system.
@@ -234,7 +451,7 @@ mod tests {
         std::fs::write(
             &fake,
             format!(
-                "#!/bin/sh\n'{}' -o pgid= -A | while read g; do echo \"1000000 $g\"; done\n",
+                "#!/bin/sh\n'{}' -o pid=,pgid=,uid= -A | while read p g u; do echo \"$p 1000000 $g $u\"; done\n",
                 ps.display()
             ),
         )
@@ -246,6 +463,8 @@ mod tests {
             mem_bytes: 1 << 20,
             procs: 1000,
             marks: Some(t.path().join("marks")),
+            key: None,
+            sweeper: Vec::new(),
         };
         let started = Instant::now();
         let o = super::super::run_command(
@@ -358,6 +577,7 @@ mod tests {
         let mut c = clio_core::child::command(Path::new("/bin/sh"))
             .args(with_parent(
                 me,
+                &[],
                 Path::new("/bin/sh"),
                 &sh("read x; echo \"got $x\"; kill -TERM $$".into()),
             ))
@@ -379,6 +599,7 @@ mod tests {
         let mut c = clio_core::child::command(Path::new("/bin/sh"))
             .args(with_parent(
                 clio.id(),
+                &[],
                 Path::new("/bin/sh"),
                 &sh(format!(
                     "/bin/sleep 300 & echo $! > '{}'; wait",
@@ -413,7 +634,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pgid = c.id();
-        let m = mark(t.path(), pgid).unwrap();
+        let m = mark(t.path(), pgid, None).unwrap();
         sweep(t.path(), &kill);
         assert!(
             m.exists() && c.try_wait().unwrap().is_none(),

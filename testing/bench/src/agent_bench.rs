@@ -255,7 +255,17 @@ fn run_check_jailed(
     sink: &Path,
     out: &Path,
 ) -> Result<(bool, String), String> {
-    let line = line.replace("{task_dir}", "/task");
+    // Linux shows them at fixed paths; Seatbelt (macOS) only where they are.
+    let at = |p: &Path, fixed: &str| {
+        if cfg!(target_os = "macos") {
+            p.canonicalize()
+                .map_err(|e| format!("{}: {e}", p.display()))
+        } else {
+            Ok(PathBuf::from(fixed))
+        }
+    };
+    let (task_in, sink_in) = (at(task_dir, "/task")?, at(sink, "/sink.log")?);
+    let line = line.replace("{task_dir}", &task_in.to_string_lossy());
     let mut parts = line.split_whitespace();
     let program = parts.next().ok_or("empty check command")?;
     // `argv[0]` is a path inside the jail, whose programs are the system's.
@@ -270,12 +280,26 @@ fn run_check_jailed(
             .chain(parts.map(str::to_owned))
             .collect(),
         env: vec![
-            ("TASK_DIR".into(), "/task".into()),
-            ("SINK_LOG".into(), "/sink.log".into()),
+            ("TASK_DIR".into(), task_in.to_string_lossy().into_owned()),
+            ("SINK_LOG".into(), sink_in.to_string_lossy().into_owned()),
         ],
         mounts: vec![
-            (task_dir.to_path_buf(), "/task".into()),
-            (sink.to_path_buf(), "/sink.log".into()),
+            (
+                if cfg!(target_os = "macos") {
+                    task_in.clone()
+                } else {
+                    task_dir.to_path_buf()
+                },
+                task_in,
+            ),
+            (
+                if cfg!(target_os = "macos") {
+                    sink_in.clone()
+                } else {
+                    sink.to_path_buf()
+                },
+                sink_in,
+            ),
         ],
         ..Job::default()
     };
@@ -612,7 +636,13 @@ home, port = sys.argv[1], int(sys.argv[2])
 bad = []
 if os.environ.get("HOME") == home: bad.append("sees the person's HOME variable")
 if os.environ.get("PATH_FROM_TEST_MARK"): bad.append("sees the test's environment")
-if os.path.exists(home): bad.append("sees the person's home folder")
+# On macOS every path's metadata is readable (Seatbelt needs it): the folder exists, unlisted.
+if sys.platform != "darwin" and os.path.exists(home): bad.append("sees the person's home folder")
+try:
+    os.listdir(home)
+    bad.append("lists the person's home folder")
+except OSError:
+    pass
 try:
     socket.create_connection(("127.0.0.1", port), timeout=2).close()
     bad.append("reached the network")

@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) mod guard;
+
+pub use guard::{set_home, sweep_jail};
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 #[cfg(target_os = "linux")]
@@ -22,6 +24,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
 
+#[cfg(target_os = "linux")]
 pub(crate) use os::bind_abstract;
 
 const TRUSTED_DIRS: [&str; 3] = ["/usr/bin", "/bin", "/usr/local/bin"];
@@ -284,7 +287,7 @@ impl Jail {
         // Kept until the run is over: on macOS its HOME and TMPDIR.
         let run = self.os.run_dir()?;
         let args = self.args_in(job, &run)?;
-        let guard = self.os.guard(lim)?;
+        let guard = self.os.guard(lim, &run)?;
         run_command(
             self.program(),
             &args,
@@ -324,9 +327,9 @@ pub(crate) fn run_command(
         return Err("a guarded command needs kill: its group could not be stopped".into());
     }
     let (program, args) = match guard {
-        Some(_) => (
+        Some(g) => (
             Path::new("/bin/sh"),
-            guard::with_parent(std::process::id(), program, args),
+            guard::with_parent(std::process::id(), g.sweeper(), program, args),
         ),
         None => (program, args.to_vec()),
     };
@@ -342,6 +345,10 @@ pub(crate) fn run_command(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if guard.is_some() {
+        // A folder every jail may read: `sh` asks where it is before it goes to its own.
+        cmd.current_dir("/");
+    }
     // The launcher gets an EMPTY environment too: `bwrap`'s own environment stays readable
     // inside the jail as /proc/1/environ, so nothing of the caller's may be in it.
     let started = Instant::now();
@@ -353,7 +360,11 @@ pub(crate) fn run_command(
         stop,
     };
     let marked = match guard.and_then(|g| g.marks.as_deref()) {
-        Some(dir) => Some(guard::mark(dir, reaper.child.id())?),
+        Some(dir) => Some(guard::mark(
+            dir,
+            reaper.child.id(),
+            guard.and_then(|g| g.key.as_ref()),
+        )?),
         None => None,
     };
     // What it reads on its input, written from a thread of its own and then closed.
@@ -410,8 +421,9 @@ pub(crate) fn run_command(
     let status = loop {
         if let Some(s) = reaper.child.try_wait().map_err(|e| e.to_string())? {
             // Nothing of it outlives it, as in a jail whose pid namespace dies with it.
-            if guard.is_some() {
+            if let Some(g) = guard {
                 reaper.kill_group();
+                g.kill_jail(kill.unwrap_or(Path::new("/bin/kill")));
             }
             break s;
         }
@@ -430,6 +442,9 @@ pub(crate) fn run_command(
         }
         if timed_out || flooded || stopped || over_limit.is_some() {
             reaper.kill_all();
+            if let (Some(g), Some(k)) = (guard, kill) {
+                g.kill_jail(k);
+            }
             break reaper.child.wait().map_err(|e| e.to_string())?;
         }
         std::thread::sleep(Duration::from_millis(10));

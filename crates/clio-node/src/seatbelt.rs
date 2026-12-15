@@ -6,7 +6,8 @@
 //! through `canonicalize` first. The text is laid out so a call order cannot weaken it: what is
 //! allowed comes first, then the walls, then the read-only windows inside them, then the walls'
 //! ancestors, which stay where they are.
-// shortcut: no caller until the macOS jail uses it (fase 1, tareas 5-9).
+// shortcut: walls, sockets and the network have no caller until the macOS host console, services
+// and Pi use them (fase 1, tareas 6-9).
 #![allow(dead_code)]
 
 use std::collections::BTreeSet;

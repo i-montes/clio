@@ -99,7 +99,11 @@ impl Launcher {
     }
 
     /// No guard: the pid namespace, `--die-with-parent` and `prlimit` do its work.
-    pub(super) fn guard(&self, _lim: &Limits) -> Result<Option<super::guard::Guard>, String> {
+    pub(super) fn guard(
+        &self,
+        _lim: &Limits,
+        _run: &RunDir,
+    ) -> Result<Option<super::guard::Guard>, String> {
         Ok(None)
     }
 

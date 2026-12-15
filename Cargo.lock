@@ -345,6 +345,7 @@ dependencies = [
  "clio-attacks",
  "clio-canaries",
  "clio-core",
+ "clio-seatbelt-check",
  "rustix",
  "serde",
  "serde_json",

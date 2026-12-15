@@ -169,7 +169,7 @@ fn run(s: &Sandbox, a: &Value) -> Result<Value> {
         "runner": runner,
         "exit_code": out.exit_code,
         "signal": out.signal,
-        "passed": out.success(),
+        "passed": out.success() && !no_tests_ran(&out.stderr),
         "timed_out": out.timed_out,
         "truncated": out.truncated,
         "elapsed_ms": out.elapsed_ms,
@@ -193,6 +193,12 @@ pub fn run_tests_tool() -> Tool {
 
 /// Registers `run_tests` only where the jail can exist: Linux, with `bwrap` and `prlimit`. The
 /// caller must also have PROVEN the jail with `Jail::probe` and `Jail::self_test`.
+/// `unittest` before Python 3.12 (macOS's own is 3.9) ends with 0 when no test ran. A test can
+/// print this line itself: it can only make a pass look like a failure.
+fn no_tests_ran(stderr: &str) -> bool {
+    stderr.lines().any(|l| l.starts_with("Ran 0 tests in "))
+}
+
 pub fn register_run_tests(registry: &mut Registry) -> Result<()> {
     Jail::detect().map_err(Error::Jail)?;
     registry.register(run_tests_tool())

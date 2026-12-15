@@ -3,10 +3,9 @@
 //! What it does not give, against Linux: no size limit on the private `TMPDIR`, and the working
 //! folder is seen at its real path (there is no `/work`).
 
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
-use super::guard::{Guard, ulimits};
+use super::guard::{Guard, own_processes, ulimits};
 use super::{Job, Limits, ScratchDir, find_in_trusted};
 use crate::seatbelt::Profile;
 
@@ -20,11 +19,14 @@ pub(super) struct Launcher {
     developer: PathBuf,
 }
 
-/// A run's own folder: its `HOME` and its `TMPDIR`, removed with it.
+/// A run's own folder: its `HOME` and its `TMPDIR`, and the jail's key (`guard::Key`): a
+/// canary the run may read and its sibling it may not, both out of its reach. Removed with it.
 pub(super) struct RunDir {
-    _dir: ScratchDir,
+    dir: ScratchDir,
     home: PathBuf,
     tmp: PathBuf,
+    canary: PathBuf,
+    sibling: PathBuf,
 }
 
 impl Launcher {
@@ -70,19 +72,26 @@ impl Launcher {
 
     pub(super) fn run_dir(&self) -> Result<RunDir, String> {
         let dir = ScratchDir::new("jail")?;
-        let (home, tmp) = (dir.path().join("home"), dir.path().join("tmp"));
+        let at = |n| dir.path().join(n);
+        let (home, tmp, canary, sibling) = (at("home"), at("tmp"), at("canary"), at("sibling"));
         for d in [&home, &tmp] {
             std::fs::create_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
+        // A missing file reads as denied to every process: both must exist.
+        for f in [&canary, &sibling] {
+            std::fs::write(f, "").map_err(|e| format!("{}: {e}", f.display()))?;
+        }
         Ok(RunDir {
-            _dir: dir,
+            dir,
             home,
             tmp,
+            canary,
+            sibling,
         })
     }
 
-    pub(super) fn guard(&self, lim: &Limits) -> Result<Option<Guard>, String> {
-        Guard::new(lim).map(Some)
+    pub(super) fn guard(&self, lim: &Limits, run: &RunDir) -> Result<Option<Guard>, String> {
+        Guard::with_key(lim, &run.canary, &run.sibling).map(Some)
     }
 
     /// `env -i <fixed variables> sandbox-exec -p <profile> sh <ulimit…> <argv>` for `job`.
@@ -98,6 +107,14 @@ impl Launcher {
             .map_err(|e| format!("working folder {}: {e}", job.work.display()))?;
         if !work.is_dir() {
             return Err(format!("{} is not a folder", work.display()));
+        }
+        // The key must stay out of the run's reach.
+        let dir = run.dir.path().canonicalize().map_err(|e| e.to_string())?;
+        if dir.starts_with(&work) || work.starts_with(&dir) {
+            return Err(format!(
+                "{} cannot be the working folder: it holds the jail's own folder",
+                work.display()
+            ));
         }
         let mut p = Profile::base();
         p.read(&self.developer)?;
@@ -122,7 +139,9 @@ impl Launcher {
             }
             p.read(host)?;
         }
-        p.read_write(&run.home)?.read_write(&run.tmp)?;
+        p.read_write(&run.home)?
+            .read_write(&run.tmp)?
+            .read(&run.canary)?;
 
         let mut a = vec!["-i".to_owned()];
         let dev_bin = self.developer.join("usr/bin");
@@ -154,7 +173,9 @@ impl Launcher {
         {
             argv[0] = dev_bin.join(name).to_string_lossy().into_owned();
         }
-        a.extend(ulimits(lim, &work, &argv));
+        // The user's processes now, the run's own, and a margin for what starts meanwhile.
+        let user_procs = own_processes()? + lim.procs + 64;
+        a.extend(ulimits(lim, user_procs, &work, &argv));
         Ok(a)
     }
 }
@@ -168,8 +189,4 @@ pub(super) fn probe_failed(why: &str) -> String {
         );
     }
     format!("the jail cannot start here ({why})")
-}
-
-pub(crate) fn bind_abstract(_name: &str) -> Result<UnixListener, String> {
-    Err("abstract unix sockets exist only on Linux".into())
 }

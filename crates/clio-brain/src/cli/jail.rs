@@ -76,7 +76,7 @@ pub fn status() -> &'static Status {
 /// What each check of the self-test proves, in plain words.
 pub fn describe(c: &SelfCheck) -> &'static str {
     match c.name.as_str() {
-        "sees_only_work" => "it sees only /work and the read-only system",
+        "sees_only_work" => "it sees only its folder and the read-only system",
         "home_decoy_unreadable" => "it cannot read a decoy file from your HOME",
         "home_folder_invisible" => "your home folder does not exist inside",
         "runtime_dir_invisible" => "Clio's sockets (XDG_RUNTIME_DIR) do not exist inside",
@@ -92,6 +92,15 @@ pub fn describe(c: &SelfCheck) -> &'static str {
             "it does not inherit your environment variables (keys, SSH_AUTH_SOCK)"
         }
         "no_nested_user_namespace" => "it cannot create other namespaces",
+        "network_unix_socket" => "it cannot reach a unix socket of the host",
+        "no_new_privileges" => "it cannot gain privileges (setuid) or start another sandbox",
+        "keychain_closed" => "it cannot reach your keychain",
+        "launchers_closed" => "it cannot start programs outside (launchd, AppleScript, open)",
+        "canonical_paths" => "a protected folder is protected at every spelling of its path",
+        "ancestors_fixed" => "the folders above a protected one cannot be renamed",
+        "tmp_private" => "its temporary folder is its own",
+        "escapees_killed" => "a process that leaves its group still dies with the run",
+        "dies_with_parent" => "what it runs dies with Clio",
         _ => "a jail check",
     }
 }
