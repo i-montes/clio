@@ -318,7 +318,7 @@ impl Jail {
 }
 
 /// `JailOutput::over_limit` when part of the jail outlived every kill.
-const LEFT_RUNNING: &str = "left running";
+pub(crate) const LEFT_RUNNING: &str = "left running";
 
 /// Runs `program` with `args` and waits for it, keeping the tails of its output. `Err` means it
 /// could not start; a command that fails or is killed is an `Ok`.

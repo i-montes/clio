@@ -1,7 +1,7 @@
 //! The host launcher: ONE shell command on the person's real machine (`/` as it is, the network
 //! only when asked), with Clio's own folders shown empty and read-only. How it is built is the
-//! system's (`linux.rs`: `Systemd` or `Bwrap`); what a job is, running it, watching its walls and
-//! the self-test are common. Everything fails closed: if the launcher cannot be built, nothing
+//! system's (`linux.rs`: `Systemd` or `Bwrap`; `macos.rs`: `Seatbelt`); what a job is, running
+//! it, watching its walls and the self-test are common. Everything fails closed: if the launcher cannot be built, nothing
 //! runs, never unmasked.
 //!
 //! The masks are not a wall against the command: with `Systemd` it has `sudo`. They keep Clio's
@@ -30,8 +30,27 @@ pub use os::{clean_up_leftovers, stop_started_by, systemd_run};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Launcher {
+    /// Linux, with passwordless `sudo`: a transient unit. The console has `sudo`.
     Systemd,
+    /// Linux: `bwrap`, a pid namespace of its own, no new privileges.
     Bwrap,
+    /// macOS: `sandbox-exec`, no setuid program runs (no `sudo`).
+    Seatbelt,
+}
+
+impl Launcher {
+    /// This system's launcher with no `sudo` and nothing of the person's other processes in
+    /// reach: a review's, a round's and every child's commands, and services' runs.
+    pub const JAILED: Self = os::JAILED;
+}
+
+/// What a run needs, built: the program and its arguments, what it keeps until it ends (on macOS
+/// the run's folder: its profile, its `TMPDIR`, its key) and the guard that watches it (macOS).
+struct Built {
+    program: PathBuf,
+    args: Vec<String>,
+    kept: os::Kept,
+    guard: Option<crate::jail::guard::Guard>,
 }
 
 /// The most processes a service's run may have at once.
@@ -192,9 +211,12 @@ impl HostJail {
         self.with_scope(systemd_run())
     }
 
-    /// The program and argv that would run `job`. Public so tests (and a reviewer) can read them.
+    /// The program and argv that would run `job`. Public so tests (and a reviewer) can read them:
+    /// what they name (on macOS the profile's file) stays on disk.
     pub fn args(&self, job: &HostJob) -> Result<(PathBuf, Vec<String>), String> {
-        self.build(job, &unit_name(), None, false)
+        let b = self.prepare(job, &unit_name(), None, false)?;
+        b.kept.keep();
+        Ok((b.program, b.args))
     }
 
     /// The program and argv that would run a service's `run`; `scoped`: in a transient scope.
@@ -203,7 +225,9 @@ impl HostJail {
         run: &ServiceRun,
         scoped: bool,
     ) -> Result<(PathBuf, Vec<String>), String> {
-        self.build(&run.job, &unit_name(), Some(run), scoped)
+        let b = self.prepare(&run.job, &unit_name(), Some(run), scoped)?;
+        b.kept.keep();
+        Ok((b.program, b.args))
     }
 
     /// Runs the job and waits for it. `Err` means the launcher could not be built or started;
@@ -254,7 +278,14 @@ impl HostJail {
     /// sizes the per-process processor limit. With it, whether its limits were a cgroup's.
     pub fn spawn_service(&self, run: &ServiceRun) -> Result<(std::process::Child, bool), String> {
         let scoped = self.scope_starts(run);
-        let (program, args) = self.build(&run.job, &unit_name(), Some(run), scoped)?;
+        let Built {
+            program,
+            args,
+            kept,
+            ..
+        } = self.prepare(&run.job, &unit_name(), Some(run), scoped)?;
+        // It outlives this call: what it needs stays on disk.
+        kept.keep();
         let mut c = clio_core::child::command(&program);
         c.args(args)
             .env_clear()
@@ -314,10 +345,15 @@ impl HostJail {
         };
         let cancel = || watch.as_ref().is_some_and(Watch::fired) || cancel();
         let unit = unit_name();
-        let (program, mut args) = self.build(job, &unit, svc, scoped)?;
+        let Built {
+            program,
+            mut args,
+            kept,
+            guard,
+        } = self.prepare(job, &unit, svc, scoped)?;
         // Kept open until it has started.
         let (_filter, stop) = self.pre_run(job, &unit, &mut args)?;
-        run_command(
+        let mut o = run_command(
             &program,
             &args,
             job.timeout,
@@ -327,12 +363,14 @@ impl HostJail {
             &cancel,
             sink,
             input,
-            None,
-        )
-        .map(|mut o| {
-            o.wall_changed = watch.as_ref().is_some_and(|w| w.fired.get());
-            o
-        })
+            guard.as_ref(),
+        )?;
+        o.wall_changed = watch.as_ref().is_some_and(|w| w.fired.get());
+        // Part of it outlived every kill: its key stays for the next `clio` to sweep it.
+        if o.over_limit == Some(crate::jail::LEFT_RUNNING) {
+            kept.keep();
+        }
+        Ok(o)
     }
 
     /// Proves, in a fresh folder of its own inside `parent` (removed after), that a masked folder

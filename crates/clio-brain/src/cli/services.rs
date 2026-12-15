@@ -816,7 +816,7 @@ impl Runner<'_> {
     /// from the vault only when it lets each go to every declared host (the program can send it
     /// to any of them), only as their variable; the proxy of its hosts; the masks.
     pub fn prepare(&self, s: &Spec<'_>) -> Res<Prepared> {
-        if self.jail.launcher() != clio_node::Launcher::Bwrap {
+        if self.jail.launcher() == clio_node::Launcher::Systemd {
             return Err(NOT_SYSTEMD.into());
         }
         let d = self.dirs;
@@ -1424,10 +1424,10 @@ const NOT_SYSTEMD: &str = "services run only under bwrap: the systemd launcher g
 namespace on this systemd (PrivatePIDs needs 257), so a service could reach Clio's data and the \
 vault's sockets through another process's /proc/<pid>/root";
 
-/// The launcher a service runs under: bwrap, whose own pid namespace and /proc hide every other
-/// process, or a refusal that says why.
+/// The launcher a service runs under: the jailed one (bwrap, whose own pid namespace and /proc
+/// hide every other process; Seatbelt on macOS), or a refusal that says why.
 pub(crate) fn service_jail() -> Res<HostJail> {
-    HostJail::with(clio_node::Launcher::Bwrap)
+    HostJail::with(clio_node::Launcher::JAILED)
         .map(HostJail::with_user_scopes)
         .map_err(|e| format!("{NOT_SYSTEMD}; and bwrap: {e}"))
 }

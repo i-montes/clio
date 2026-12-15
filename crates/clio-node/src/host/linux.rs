@@ -13,6 +13,15 @@ use crate::jail::linux::bwrap_version;
 /// systemd's own default for services; without it `bash` falls back to a `PATH` ending in `.`.
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
+pub(super) const JAILED: Launcher = Launcher::Bwrap;
+
+/// Nothing of a run's stays on disk here: `bwrap` and systemd make what it needs.
+pub(super) struct Kept;
+
+impl Kept {
+    pub(super) fn keep(self) {}
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum Tools {
     Systemd {
@@ -299,6 +308,7 @@ impl HostJail {
                 bwrap_version(&bwrap)?;
                 Tools::Bwrap(bwrap)
             }
+            Launcher::Seatbelt => return Err("Seatbelt is macOS's: not here".into()),
         };
         let (uid, gid) = (clio_core::sys::uid(), clio_core::sys::gid());
         let user = clio_core::sys::user_name()
@@ -401,7 +411,23 @@ impl HostJail {
         Ok((filter, stop))
     }
 
-    pub(super) fn build(
+    pub(super) fn prepare(
+        &self,
+        job: &HostJob,
+        unit: &str,
+        svc: Option<&ServiceRun>,
+        scoped: bool,
+    ) -> Result<super::Built, String> {
+        let (program, args) = self.build(job, unit, svc, scoped)?;
+        Ok(super::Built {
+            program,
+            args,
+            kept: Kept,
+            guard: None,
+        })
+    }
+
+    fn build(
         &self,
         job: &HostJob,
         unit: &str,

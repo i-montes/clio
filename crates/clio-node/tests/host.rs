@@ -1201,6 +1201,7 @@ fn a_read_only_job_writes_only_its_own_tmp() {
                     assert!(a.contains(&flag.to_owned()), "{flag} missing from {a:?}");
                 }
             }
+            Launcher::Seatbelt => {}
             Launcher::Systemd => {
                 let props = after(&a, "-p");
                 for p in [
@@ -1326,6 +1327,7 @@ fn a_rounds_job_reads_through_sockets_and_writes_nothing() {
                 assert!(!after(&a, "--tmpfs").contains(&"/run"), "{a:?}");
                 assert!(!a.contains(&"--seccomp".to_owned()), "{a:?}");
             }
+            Launcher::Seatbelt => {}
             Launcher::Systemd => {
                 let props = after(&a, "-p");
                 for p in ["ReadOnlyPaths=/", "PrivateTmp=yes", "NoNewPrivileges=yes"] {
@@ -2096,4 +2098,247 @@ fn a_signal_inside_a_services_jail_reads_as_128_and_its_number() {
     );
     let st = c.wait().unwrap();
     assert_eq!((st.code(), st.signal()), (None, Some(9)));
+}
+
+// ---- macOS: the Seatbelt launcher ---------------------------------------------------------------
+
+/// `Seatbelt`, which runs on every Mac: a launcher that does not start is a failure, never a
+/// skip.
+#[cfg(target_os = "macos")]
+fn seatbelt() -> HostJail {
+    let d = TempDir::new().unwrap();
+    let h = HostJail::with(Launcher::Seatbelt).unwrap();
+    let o = h.run(&job(d.path(), "true")).unwrap();
+    assert!(o.success(), "Seatbelt does not start: {o:?}");
+    h
+}
+
+/// How many processes have `m` in their command line (`pgrep`: macOS has no `/proc`).
+#[cfg(target_os = "macos")]
+fn running_with(m: &str) -> usize {
+    let o = std::process::Command::new("/usr/bin/pgrep")
+        .args(["-f", m])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout).lines().count()
+}
+
+#[cfg(target_os = "macos")]
+fn gone_mac(m: &str, what: &str) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while running_with(m) > 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(running_with(m), 0, "a child outlived {what}");
+}
+
+// The arguments name the profile's file, only this user's, and no rule; the profile denies by
+// default, walls what exists of the masks, cuts the network unless asked, and a line without
+// login files is `bash -c`. What Seatbelt cannot do (a path shown at another, a variable a job
+// may not set) is refused.
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_args_name_a_private_profile_that_walls_the_masks_and_cuts_the_network() {
+    use std::os::unix::fs::PermissionsExt;
+    // Every Mac has `sandbox-exec`: never skipped.
+    let h = HostJail::with(Launcher::Seatbelt).unwrap();
+    assert_eq!(h.launcher(), Launcher::Seatbelt);
+    assert_eq!(Launcher::JAILED, Launcher::Seatbelt);
+    assert!(with(Launcher::Bwrap).is_none() && with(Launcher::Systemd).is_none());
+    let d = TempDir::new().unwrap();
+    let (mask, missing) = masked(&d);
+    let mut j = job(d.path(), "echo hi");
+    j.masks = vec![mask.clone(), missing.clone()];
+    let profile = |j: &HostJob| {
+        let (prog, a) = h.args(j).unwrap();
+        assert!(prog.ends_with("env"), "{prog:?}");
+        assert_eq!(a[0], "-i");
+        assert!(!a.iter().any(|x| x.contains("(deny default)")), "{a:?}");
+        let f = a.iter().position(|x| x == "-f").unwrap();
+        assert_eq!(a[f - 1], "/usr/bin/sandbox-exec");
+        let file = Path::new(&a[f + 1]);
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let text = std::fs::read_to_string(file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        (a, text)
+    };
+    let (a, t) = profile(&j);
+    let keys: BTreeSet<&str> = a[1..a.iter().position(|x| x == "/usr/bin/sandbox-exec").unwrap()]
+        .iter()
+        .map(|v| v.split_once('=').unwrap().0)
+        .collect();
+    for k in ["HOME", "LANG", "LOGNAME", "PATH", "TMPDIR", "USER"] {
+        assert!(keys.contains(k), "{k} missing from {a:?}");
+    }
+    assert!(a.ends_with(&["-lc".into(), "echo hi".into()]), "{a:?}");
+    assert!(
+        t.contains("(deny default)") && t.contains("(deny network*)"),
+        "{t}"
+    );
+    assert!(!t.contains("(allow network*)"), "{t}");
+    assert!(
+        t.contains(&format!(
+            "(deny file-read* file-write* (subpath \"{}\"))",
+            mask.display()
+        )),
+        "{t}"
+    );
+    // A mask not there yet is walled too: it cannot be made.
+    assert!(
+        t.contains(&format!(
+            "(deny file-read* file-write* (subpath \"{}\"))",
+            d.path().canonicalize().unwrap().join("missing").display()
+        )),
+        "{t}"
+    );
+    assert!(!t.contains("/dev/tty"), "{t}");
+    j.network = true;
+    j.login = false;
+    let (a, t) = profile(&j);
+    assert!(t.contains("(allow network*)"), "{t}");
+    assert!(a.ends_with(&["-c".into(), "echo hi".into()]), "{a:?}");
+    let mut b = j.clone();
+    b.binds = vec![(mask.clone(), d.path().join("x"))];
+    assert!(h.args(&b).is_err());
+    let mut e = j.clone();
+    e.env = vec![("BASH_ENV".into(), "/x".into())];
+    assert!(h.args(&e).is_err());
+}
+
+// For real: the self-test passes; a masked folder and a masked file are not there, also through
+// a link; a window into a mask runs and cannot be changed; the network is cut unless asked for;
+// a review's command writes only its own TMPDIR; Apple's git runs; and nothing a command started
+// outlives it, whether it ends, times out or is stopped.
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_for_real_walls_what_it_must_and_nothing_outlives_a_command() {
+    let h = seatbelt();
+    let d = TempDir::new().unwrap();
+    h.self_test(d.path()).unwrap();
+
+    let (mask, live) = masked_with_window(&d);
+    let store = d.path().canonicalize().unwrap().join("npmrc");
+    std::fs::write(&store, "DECOY").unwrap();
+    let (m, w, s) = (mask.display(), live.display(), store.display());
+    let mut j = job(
+        d.path(),
+        &format!(
+            "bash {w}/demo/run.sh; test -e {m}/decoy && echo SEEN; cat {m}/decoy {s} 2>/dev/null; \
+             ln -s {s} l; cat l 2>/dev/null; echo x > {w}/demo/run.sh 2>/dev/null && echo WROTE; \
+             touch {w}/demo/new 2>/dev/null && echo MADE; mv {m} {m}2 2>/dev/null && echo MOVED; \
+             echo ok > mine && cat mine; true"
+        ),
+    );
+    let absent = d.path().join("netrc");
+    j.command += &format!(
+        "; echo x > {} 2>/dev/null && echo CREATED; true",
+        absent.display()
+    );
+    j.masks = vec![mask.clone(), store.clone(), absent.clone()];
+    j.shows = vec![live.clone()];
+    let o = h.run(&j).unwrap();
+    assert_eq!(o.stdout, "from-the-skill\nok\n", "{o:?}");
+    assert!(mask.join("decoy").is_file() && live.join("demo/run.sh").is_file());
+    assert!(!absent.exists());
+
+    // A socket behind a wall does not answer, even with the network open; one beside it does.
+    let walled = mask.join("s");
+    let open = d.path().canonicalize().unwrap().join("s");
+    let _a = std::os::unix::net::UnixListener::bind(&walled).unwrap();
+    let _b = std::os::unix::net::UnixListener::bind(&open).unwrap();
+    let mut j = job(
+        d.path(),
+        &format!(
+            "c() {{ python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' \"$1\" 2>/dev/null; }}; \
+             c {} && echo WALLED; c {} && echo OPEN",
+            walled.display(),
+            open.display()
+        ),
+    );
+    j.masks = vec![mask.clone()];
+    j.network = true;
+    let o = h.run(&j).unwrap();
+    assert_eq!(o.stdout, "OPEN\n", "{o:?}");
+
+    // The network, only when asked for.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let mut j = job(
+        d.path(),
+        &format!("(echo > /dev/tcp/127.0.0.1/{port}) 2>/dev/null && echo NET || echo CUT"),
+    );
+    assert_eq!(h.run(&j).unwrap().stdout, "CUT\n");
+    j.network = true;
+    assert_eq!(h.run(&j).unwrap().stdout, "NET\n");
+
+    // A review's command: nothing written but in its own TMPDIR.
+    let mut j = job(
+        d.path(),
+        "touch x 2>/dev/null && echo WROTE; touch \"$TMPDIR/t\" && echo TMP; touch /private/tmp/clio-x 2>/dev/null && echo SHARED; true",
+    );
+    j.read_only = true;
+    let o = h.run(&j).unwrap();
+    assert_eq!(o.stdout, "TMP\n", "{o:?}");
+    assert!(!d.path().join("x").exists() && !Path::new("/private/tmp/clio-x").exists());
+
+    // Apple's git through its /usr/bin trampoline.
+    if Path::new("/usr/bin/xcode-select").is_file() {
+        let o = h.run(&job(d.path(), "git --version")).unwrap();
+        assert!(o.success() && o.stdout.starts_with("git version"), "{o:?}");
+    }
+
+    // Nothing it started outlives it: when it ends, when it times out, when it is stopped.
+    let mk = marker();
+    let o = h
+        .run(&job(
+            d.path(),
+            &format!("(exec -a {mk} sleep 300) & echo started"),
+        ))
+        .unwrap();
+    assert!(o.success(), "{o:?}");
+    gone_mac(&mk, "its end");
+    let mk = marker();
+    let mut j = job(
+        d.path(),
+        &format!("(exec -a {mk} sleep 300) & exec -a {mk} sleep 300"),
+    );
+    j.timeout = Some(Duration::from_secs(2));
+    let o = h.run(&j).unwrap();
+    assert!(o.timed_out && !o.success(), "{o:?}");
+    gone_mac(&mk, "the timeout");
+    let mk = marker();
+    let mut j = job(
+        d.path(),
+        &format!("(exec -a {mk} sleep 300) & exec -a {mk} sleep 300"),
+    );
+    j.timeout = None;
+    let t = Instant::now();
+    let o = h
+        .run_until(&j, &|| t.elapsed() > Duration::from_millis(500))
+        .unwrap();
+    assert!(o.stopped && !o.success(), "{o:?}");
+    gone_mac(&mk, "a stop");
+
+    // A daemon that leaves its session on every hop (`setsid` is denied: through `posix_spawn`)
+    // is found by the jail's key when the command ends: its heartbeat stops.
+    std::fs::write(
+        d.path().join("chain.py"),
+        "import os, sys, time\nopen(sys.argv[1], 'w').write(str(os.getpid()))\ntime.sleep(0.01)\n\
+         os.posix_spawn(sys.executable, [sys.executable, __file__, sys.argv[1]], dict(os.environ), setsid=True)\n",
+    )
+    .unwrap();
+    let beat = d.path().join("beat");
+    let o = h
+        .run(&job(
+            d.path(),
+            "python3 chain.py beat </dev/null >/dev/null 2>&1 & sleep 1; beat() { b=; \
+             while [ -z \"$b\" ]; do b=$(cat beat); done; echo \"$b\"; }; a=$(beat); sleep 0.3; \
+             test \"$a\" != \"$(beat)\" && echo started",
+        ))
+        .unwrap();
+    assert_eq!(o.stdout, "started\n", "{o:?}");
+    let b1 = std::fs::read_to_string(&beat).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let b2 = std::fs::read_to_string(&beat).unwrap();
+    assert_eq!(b1, b2, "the daemon outlived the command: {o:?}");
 }

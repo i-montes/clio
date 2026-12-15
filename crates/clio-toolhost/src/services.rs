@@ -109,8 +109,12 @@ pub const PROTECTED_HOME: [&str; 21] = [
 ];
 /// Outside the home, what a jail hides too (a service's run, an MCP server, npm for one): the
 /// person's other data, sites and mounts. `/etc`, `/usr`, `/lib*`, `/bin` and `/sbin` stay for the
-/// runtime, TLS and DNS. A read may name a path under one of them (never the root itself).
-pub const HIDDEN_ROOTS: [&str; 7] = ["/home", "/root", "/var", "/srv", "/opt", "/mnt", "/media"];
+/// runtime, TLS and DNS. A read may name a path under one of them (never the root itself). One
+/// table for every system, as `walls`: a root that is not there hides nothing (macOS keeps the
+/// homes in `/Users` and the disks in `/Volumes`).
+pub const HIDDEN_ROOTS: [&str; 9] = [
+    "/home", "/root", "/var", "/srv", "/opt", "/mnt", "/media", "/Users", "/Volumes",
+];
 /// Variables a service's secret may not take: what the launcher, the shell or the proxy set.
 const RESERVED_ENV: [&str; 13] = [
     "PATH", "HOME", "USER", "LOGNAME", "LANG", "SHELL", "PWD", "OLDPWD", "TMPDIR", "IFS", "ENV",
@@ -410,7 +414,7 @@ fn path_refused(
             "{}: only under the home folder{}",
             one_line(p),
             if read {
-                " (or under /var, /srv, /opt, /mnt, /media, /root or /home, never one of them itself)"
+                " (or under /var, /srv, /opt, /mnt, /media, /root, /home, /Users or /Volumes, never one of them itself)"
             } else {
                 ""
             }

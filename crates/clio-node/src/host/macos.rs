@@ -1,19 +1,54 @@
-//! macOS: no host launcher yet (fase 1 of the macOS plan builds it with Seatbelt): `with` and
-//! `detect` refuse, so no job runs, never unmasked.
+//! macOS: one launcher, `Seatbelt`. A job runs under `sandbox-exec` with a profile written for
+//! it (`seatbelt::Profile`): the machine's programs and the person's home readable, the home and
+//! the working folder writable, Clio's folders and the credential stores walled, a `TMPDIR` of its
+//! own, the network only when asked. No setuid program runs inside (no `sudo`). With no pid
+//! namespace, a guard (`jail::guard`) kills what it started when it ends, and when Clio dies.
 
 use std::path::{Path, PathBuf};
 
-use super::{HostJob, Launcher, ServiceRun};
+use super::{HostJob, JOB_ENV_KEYS, Launcher, ServiceRun};
+use crate::jail::guard::Guard;
+use crate::jail::{Limits, ScratchDir, find_in_trusted};
+use crate::seatbelt::Profile;
 
-/// No launcher can be made here: a `HostJail` cannot exist.
+pub(super) const JAILED: Launcher = Launcher::Seatbelt;
+
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+const ENV: &str = "/usr/bin/env";
+const BASH: &str = "/bin/bash";
+/// The system's own `PATH` (`/etc/paths`); a login shell builds the person's from it.
+const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+/// Readable besides the system: the programs installed for the whole machine.
+const READABLE: [&str; 2] = ["/Applications", "/Library"];
+/// Written, as everything this user may write under bwrap's `--bind / /` (the kernel's permissions
+/// still hold): the homes, the disks, Homebrew's folders. Read-only for a review or a round.
+const WRITABLE: [&str; 4] = ["/Users", "/Volumes", "/opt", "/usr/local"];
+
 #[derive(Debug, Clone)]
-pub(super) enum Tools {}
+pub(super) enum Tools {
+    Seatbelt {
+        /// Apple's command line tools (`xcode-select -p`), when installed: readable, and named in
+        /// `DEVELOPER_DIR` so `/usr/bin/git` and the like find them without `xcrun`'s cache.
+        developer: Option<PathBuf>,
+    },
+}
 
 #[derive(Debug, Clone)]
 pub struct HostJail {
     pub(super) tools: Tools,
     pub(super) kill: Option<PathBuf>,
     pub(super) scope: Option<PathBuf>,
+    user: String,
+}
+
+/// A run's own folder, removed when it ends: its profile, its `TMPDIR` and its key.
+pub(super) struct Kept(ScratchDir);
+
+impl Kept {
+    /// Left on disk: its key finds what outlived the run.
+    pub(super) fn keep(self) {
+        self.0.keep();
+    }
 }
 
 /// A job's walled paths, watched from outside its jail while it runs (S-75, S-76). Seatbelt's
@@ -91,38 +126,241 @@ pub fn systemd_run() -> Option<PathBuf> {
 
 impl HostJail {
     pub fn detect() -> Result<Self, String> {
-        Err("no host launcher: the host launcher exists only on Linux".into())
+        Self::with(Launcher::Seatbelt)
     }
 
-    pub fn with(_launcher: Launcher) -> Result<Self, String> {
-        Err("the host launcher exists only on Linux".into())
+    /// `Seatbelt`, if its programs are there and Clio is not inside a sandbox already (one cannot
+    /// be put inside another).
+    pub fn with(launcher: Launcher) -> Result<Self, String> {
+        if launcher != Launcher::Seatbelt {
+            return Err(format!("the {launcher:?} launcher is Linux's: not here"));
+        }
+        for p in [SANDBOX_EXEC, ENV, BASH, "/bin/sh"] {
+            if !Path::new(p).is_file() {
+                return Err(format!("{p} is missing: the console needs it"));
+            }
+        }
+        if clio_seatbelt_check::sandboxed(std::process::id()) == Some(true) {
+            return Err(
+                "Clio itself runs inside a sandbox, and one cannot be put inside another".into(),
+            );
+        }
+        let developer = find_in_trusted("xcode-select").and_then(|s| {
+            let out = clio_core::child::command(&s)
+                .arg("-p")
+                .env_clear()
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()?;
+            let d = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            (out.status.success() && d.is_absolute() && d.is_dir()).then_some(d)
+        });
+        let uid = clio_core::sys::uid();
+        let user = clio_core::sys::user_name().ok_or_else(|| format!("uid {uid} has no name"))?;
+        Ok(Self {
+            tools: Tools::Seatbelt { developer },
+            kill: find_in_trusted("kill"),
+            scope: None,
+            user,
+        })
     }
 
     pub(super) fn scope_starts(&self, _run: &ServiceRun) -> bool {
-        match self.tools {}
+        false
     }
 
     pub fn launcher(&self) -> Launcher {
-        match self.tools {}
+        Launcher::Seatbelt
     }
 
+    /// Nothing to start beside it, and no unit to stop.
     pub(super) fn pre_run(
         &self,
         _job: &HostJob,
         _unit: &str,
         _args: &mut Vec<String>,
     ) -> Result<(Option<std::fs::File>, Vec<String>), String> {
-        match self.tools {}
+        Ok((None, vec![]))
     }
 
-    pub(super) fn build(
+    pub(super) fn prepare(
         &self,
-        _job: &HostJob,
+        job: &HostJob,
         _unit: &str,
-        _svc: Option<&ServiceRun>,
+        svc: Option<&ServiceRun>,
         _scoped: bool,
-    ) -> Result<(PathBuf, Vec<String>), String> {
-        match self.tools {}
+    ) -> Result<super::Built, String> {
+        let Tools::Seatbelt { developer } = &self.tools;
+        // shortcut: services' runs (memory and processes by the guard, `nice`) come in their own
+        // change of the macOS plan (fase 1, tarea 6); until then none runs here.
+        if svc.is_some() {
+            return Err("a service's run does not run on macOS yet".into());
+        }
+        // A path shown at another is a mount: Seatbelt has none (the design, C).
+        if !job.binds.is_empty() {
+            return Err("on macOS a path cannot be shown at another (binds)".into());
+        }
+        let cwd = job
+            .cwd
+            .canonicalize()
+            .map_err(|e| format!("working folder {}: {e}", job.cwd.display()))?;
+        if !cwd.is_dir() {
+            return Err(format!("{} is not a folder", cwd.display()));
+        }
+        let home = job
+            .home
+            .canonicalize()
+            .map_err(|e| format!("home {}: {e}", job.home.display()))?;
+        // Canonical only to tell a window from a read-only path: the walls get each path as
+        // given, so a link on the way stays in place and one not there yet is not made.
+        let masks = job
+            .masks
+            .iter()
+            .map(|m| crate::seatbelt::canonical(m))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let run = ScratchDir::new("host")?;
+        let at = |n: &str| run.path().join(n);
+        let (tmp, canary, sibling, file) =
+            (at("tmp"), at("canary"), at("sibling"), at("profile.sb"));
+        std::fs::create_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        // `/tmp` is every program's: a job sent there works in its own instead.
+        let cwd = if cwd == Path::new("/private/tmp") {
+            tmp.canonicalize()
+                .map_err(|e| format!("{}: {e}", tmp.display()))?
+        } else {
+            cwd
+        };
+        // A missing file reads as denied to every process: both must exist.
+        for f in [&canary, &sibling] {
+            std::fs::write(f, "").map_err(|e| format!("{}: {e}", f.display()))?;
+        }
+
+        let mut p = Profile::base();
+        p.no_new_session();
+        // The network first: a `deny` or a wall after it closes the unix sockets under it.
+        if job.network {
+            p.network();
+        }
+        if job.read_only && job.sockets {
+            p.unix_sockets();
+        }
+        // A review's command: Seatbelt cannot refuse making a unix socket (bwrap's seccomp filter
+        // does), but the base refuses binding or connecting one, which is what that filter is for.
+        // The folders every user's programs share (other programs' sockets, `tmux`'s and
+        // `screen`'s among them) are closed: what is allowed later inside them opens.
+        p.deny(Path::new("/private/tmp"))?
+            .deny(Path::new("/private/var/folders"))?;
+        for r in READABLE.iter().map(Path::new).filter(|r| r.exists()) {
+            p.read(r)?;
+        }
+        for w in WRITABLE.iter().map(Path::new).filter(|w| w.exists()) {
+            if job.read_only {
+                p.read(w)?;
+            } else {
+                p.read_write(w)?;
+            }
+        }
+        if let Some(d) = developer {
+            p.read(d)?;
+        }
+        p.fixed(
+            "(allow file-read* file-write-data file-ioctl (subpath \"/dev/fd\"))\n\
+             (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.membership\"))",
+        );
+        if job.read_only {
+            p.read(&home)?.read(&cwd)?;
+        } else {
+            // Its sockets too, as under bwrap (a wall closes those under it again): the shared
+            // `deny`s above closed them where the home or the folder sit inside one.
+            p.read_write(&home)?
+                .read_write(&cwd)?
+                .sockets_in(&home)?
+                .sockets_in(&cwd)?;
+        }
+        // The run's own: open even where a mask covers the temporary folder.
+        p.own(&tmp)?.sockets_in(&tmp)?.read(&canary)?;
+        for m in &job.masks {
+            p.wall(m)?;
+        }
+        for s in job.shows.iter().filter(|s| s.exists()) {
+            if masks
+                .iter()
+                .any(|m| crate::seatbelt::canonical(s).is_ok_and(|c| c.starts_with(m)))
+            {
+                p.read(s)?;
+            } else {
+                p.read_only(s)?;
+            }
+        }
+        // Where the home is writable, each path to hold stays where it is, there or not yet: its
+        // deepest folder that exists, and the folders above it. A view (a folder holding a walled
+        // file) needs nothing more: Seatbelt's walls follow the path, so a file replaced under a
+        // walled name is walled still.
+        if !job.read_only {
+            for h in &job.holds {
+                if let Some(d) = h
+                    .ancestors()
+                    .find_map(|a| a.canonicalize().ok().filter(|c| c.is_dir()))
+                {
+                    p.hold(&d)?;
+                }
+            }
+        }
+        // In a file only this user reads: any user of the machine reads a process's arguments.
+        crate::jail::write_new(&file, p.text().as_bytes())
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+
+        let lossy = |p: &Path| p.to_string_lossy().into_owned();
+        let mut env: Vec<(String, String)> = vec![
+            ("HOME".into(), lossy(&job.home)),
+            ("USER".into(), self.user.clone()),
+            ("LOGNAME".into(), self.user.clone()),
+            ("LANG".into(), "C.UTF-8".into()),
+            ("PATH".into(), PATH.into()),
+            ("TMPDIR".into(), lossy(&tmp)),
+        ];
+        if let Some(d) = developer {
+            env.push(("DEVELOPER_DIR".into(), lossy(d)));
+        }
+        for (k, v) in &job.env {
+            if !JOB_ENV_KEYS.contains(&k.as_str()) {
+                return Err(format!("variable {k:?} is not one a job may set"));
+            }
+            if v.contains(['\n', '\0']) {
+                return Err(format!("variable {k:?} has a new line or NUL in its value"));
+            }
+            env.push((k.clone(), v.clone()));
+        }
+        let mut args = vec!["-i".to_owned()];
+        args.extend(env.into_iter().map(|(k, v)| format!("{k}={v}")));
+        args.extend([
+            SANDBOX_EXEC.into(),
+            "-f".into(),
+            lossy(&file),
+            "/bin/sh".into(),
+            "-c".into(),
+            "cd -- \"$1\" && shift && exec \"$@\"".into(),
+            "sh".into(),
+            lossy(&cwd),
+            BASH.into(),
+            if job.login { "-lc" } else { "-c" }.into(),
+            job.command.clone(),
+        ]);
+        // No limits of memory or processes for a command: the guard only watches it die whole.
+        let free = Limits {
+            mem_bytes: u64::MAX,
+            procs: u64::MAX,
+            ..Limits::default()
+        };
+        let guard = Guard::with_key(&free, &canary, &sibling)?;
+        Ok(super::Built {
+            program: PathBuf::from(ENV),
+            args,
+            kept: Kept(run),
+            guard: Some(guard),
+        })
     }
 }
 

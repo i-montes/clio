@@ -242,7 +242,6 @@ pub(super) fn probe_failed(why: &str) -> String {
     )
 }
 
-/// An abstract unix socket (the self-test's: the jail must not reach one of the host's).
 /// Only macOS's jail is found by its key (`guard::Key`): here a jail's processes cannot leave
 /// its pid namespace.
 pub(super) fn in_jail(_pid: u32, _canary: &std::ffi::CStr, _sibling: &std::ffi::CStr) -> bool {
@@ -250,6 +249,11 @@ pub(super) fn in_jail(_pid: u32, _canary: &std::ffi::CStr, _sibling: &std::ffi::
 }
 
 /// Only macOS's guard asks: Linux's memory limit is the kernel's.
+/// No jail here is found by a key: nothing to list.
+pub(super) fn all_pids() -> Option<Vec<u32>> {
+    None
+}
+
 pub(super) fn footprint(_pid: u32) -> Option<u64> {
     None
 }

@@ -1,11 +1,13 @@
 //! The one place Clio calls C with `unsafe` (S-41's only exception), for what the macOS jail
 //! cannot learn otherwise: `sandbox_check`, which says what a process's Seatbelt sandbox allows
 //! (Clio finds the processes of one job's jail by it, even after they left its process group),
-//! and `proc_pid_rusage`, a process's memory footprint, what is swapped out included (macOS has
-//! no limit on it to set). Elsewhere the crate is empty.
+//! `proc_pid_rusage`, a process's memory footprint, what is swapped out included (macOS has
+//! no limit on it to set), and `proc_listallpids`, every process now, fast enough to catch a
+//! jail's process that keeps starting another and dying (`ps` is not). Elsewhere the crate is
+//! empty.
 #![cfg(target_os = "macos")]
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, c_char, c_int, c_void};
 
 const SANDBOX_FILTER_NONE: c_int = 0;
 const SANDBOX_FILTER_PATH: c_int = 1;
@@ -57,6 +59,40 @@ pub fn footprint(pid: u32) -> Option<u64> {
     (r == 0).then_some(info.phys_footprint)
 }
 
+#[allow(unsafe_code)]
+unsafe extern "C" {
+    // In libproc, part of libSystem. With a NULL buffer, about how many processes there are;
+    // else how many pids it wrote, at most `size` bytes of them.
+    fn proc_listallpids(buffer: *mut c_void, size: c_int) -> c_int;
+}
+
+/// The pid of every process now (of every user); `None`: the system did not say.
+#[allow(unsafe_code)]
+pub fn all_pids() -> Option<Vec<u32>> {
+    // SAFETY: a NULL buffer of size 0 is only a count; nothing is written.
+    let about = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
+    let mut room = usize::try_from(about).ok()?.saturating_add(256);
+    for _ in 0..4 {
+        let mut pids = vec![0i32; room];
+        let size = c_int::try_from(room * std::mem::size_of::<i32>()).ok()?;
+        // SAFETY: `pids` holds `room` i32s, `size` bytes, and lives through the call, which
+        // writes at most `size` bytes.
+        let n = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), size) };
+        let n = usize::try_from(n).ok()?;
+        // Full: processes started meanwhile may be missing; ask again with more room.
+        if n < room {
+            pids.truncate(n);
+            return Some(
+                pids.into_iter()
+                    .filter_map(|p| u32::try_from(p).ok())
+                    .collect(),
+            );
+        }
+        room *= 2;
+    }
+    None
+}
+
 fn said(r: c_int) -> Option<bool> {
     match r {
         0 => Some(false),
@@ -103,6 +139,20 @@ mod tests {
     // sibling beside it. This process, with no sandbox, is not.
     // The footprint counts memory written, not memory reserved, and is there only for a process
     // that exists.
+    // Every process is listed: this one and a child started just before.
+    #[test]
+    fn every_process_is_listed_this_one_and_a_new_child() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let pids = all_pids().unwrap();
+        assert!(pids.contains(&std::process::id()) && pids.contains(&child.id()));
+        assert!(pids.len() > 10, "{}", pids.len());
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
     #[test]
     fn a_footprint_grows_with_what_is_written() {
         let me = std::process::id();

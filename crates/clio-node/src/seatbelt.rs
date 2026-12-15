@@ -4,16 +4,16 @@
 //! Seatbelt's rules: `(deny default)`, and the last rule that matches wins. A rule only matches the
 //! canonical path (one written with `/tmp/x` does not cover `/private/tmp/x`), so every path goes
 //! through `canonicalize` first. The text is laid out so a call order cannot weaken it: what is
-//! allowed comes first, then the walls, then the read-only windows inside them, then the walls'
-//! ancestors, which stay where they are.
-// shortcut: walls, sockets and the network have no caller until the macOS host console, services
-// and Pi use them (fase 1, tareas 6-9).
+//! allowed comes first, then the walls, then the read-only windows inside them, then the walls
+//! inside a window again, then the walls' ancestors, which stay where they are.
+// shortcut: sockets and the loopback have no caller until services and Pi use them (fase 1).
 #![allow(dead_code)]
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-/// What every jailed process needs to start (fase 1's test on the runner, A1). The developer dir
+/// What every jailed process needs to start (fase 1's test on the runner, A1). Not `/dev/tty`:
+/// the jail shares Clio's terminal (no session of its own), and could type into it. The developer dir
 /// and the jail's `TMPDIR` are the caller's (`read`, `read_write`): they are computed outside.
 const BASE: &str = r#"(version 1)
 (deny default)
@@ -28,11 +28,20 @@ const BASE: &str = r#"(version 1)
   (literal "/private/var/db/xcode_select_link") (subpath "/private/var/db/dyld")
   (subpath "/private/var/db/timezone") (subpath "/Library/Preferences/Logging")
   (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom")
-  (literal "/dev/tty") (literal "/dev/dtracehelper"))
-(allow file-write-data (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
-(allow file-ioctl (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
+  (literal "/dev/dtracehelper"))
+(allow file-write-data (literal "/dev/null") (literal "/dev/dtracehelper"))
+(allow file-ioctl (literal "/dev/null") (literal "/dev/dtracehelper"))
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
 (deny network*)
+"#;
+
+/// What every process needs to start from under `/private/var` (`/bin/sh` finds its shell in
+/// `select`), opened again last: a mask of `/var` (a service's, a scoped job's) hides the rest of
+/// it, never these system files (k11, on the runner).
+const SYSTEM_VAR: &str = r#"(allow file-read* file-read-metadata (subpath "/private/var/select")
+  (literal "/private/var/db/xcode_select_link") (subpath "/private/var/db/dyld")
+  (subpath "/private/var/db/timezone"))
+(allow file-read-metadata (literal "/private") (literal "/private/var") (literal "/private/var/db"))
 "#;
 
 /// The mach services the network needs (name resolution, certificates, the system's proxy
@@ -48,7 +57,24 @@ const NETWORK_SERVICES: [&str; 5] = [
 enum Rule {
     Read(PathBuf),
     ReadWrite(PathBuf),
+    /// Denied to read and write where it stands among the rules: what comes later may reopen
+    /// part of it.
+    Deny(PathBuf),
+    /// Its unix sockets reachable, whatever the network.
+    Sockets(PathBuf),
+    /// The run's own folder: read-write, inside a wall too.
+    Own(PathBuf),
     Text(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Not read, not written, not even seen.
+    Hide,
+    /// Read, never written.
+    ReadOnly,
+    /// Only kept where it is: it and the folders above it are not renamed or removed.
+    Hold,
 }
 
 struct Wall {
@@ -56,8 +82,7 @@ struct Wall {
     at: PathBuf,
     /// Each entry the path as given walks through (a link too), named without following it.
     entries: Vec<PathBuf>,
-    /// Hidden (no reading either), or only kept from being written.
-    hides: bool,
+    kind: Kind,
 }
 
 #[derive(Default)]
@@ -66,41 +91,33 @@ pub(crate) struct Profile {
     walls: Vec<Wall>,
 }
 
-/// A window (a read inside a wall) is allowed after every wall, so it would reopen a wall that is
-/// it or lies inside it.
-fn reopens(walls: &[Wall], read: &Path) -> Option<PathBuf> {
-    let hiding = || walls.iter().filter(|w| w.hides);
-    if !hiding().any(|w| read.starts_with(&w.at)) {
-        return None;
-    }
-    hiding()
-        .find(|w| w.at.starts_with(read))
-        .map(|w| w.at.clone())
-}
-
 impl Profile {
     /// `(version 1)(deny default)` and what every jailed process needs to start.
     pub fn base() -> Self {
         Self::default()
     }
 
-    /// Read-only. Inside a wall it is a window: it is allowed after the wall's `deny`.
+    /// Read-only. Inside a wall it is a window: it is allowed after the wall's `deny`, and a wall
+    /// inside the window is denied again after it.
     pub fn read(&mut self, path: &Path) -> Result<&mut Self, String> {
-        let p = canonical(path)?;
-        if let Some(w) = reopens(&self.walls, &p) {
-            return Err(format!(
-                "reading {} would reopen the wall {}",
-                p.display(),
-                w.display()
-            ));
-        }
-        self.rules.push(Rule::Read(p));
+        self.rules.push(Rule::Read(canonical(path)?));
+        Ok(self)
+    }
+
+    /// Denied to read and write here, among the rules in their order: a later `read` or
+    /// `read_write` inside it reopens that part (unlike a wall, which comes after them all).
+    pub fn deny(&mut self, path: &Path) -> Result<&mut Self, String> {
+        self.rules.push(Rule::Deny(canonical(path)?));
         Ok(self)
     }
 
     pub fn read_write(&mut self, path: &Path) -> Result<&mut Self, String> {
         let p = canonical(path)?;
-        if let Some(w) = self.walls.iter().find(|w| p.starts_with(&w.at)) {
+        if let Some(w) = self
+            .walls
+            .iter()
+            .find(|w| w.kind != Kind::Hold && p.starts_with(&w.at))
+        {
             return Err(format!(
                 "{} is inside the wall {}",
                 p.display(),
@@ -115,16 +132,22 @@ impl Profile {
     /// folder above it that sits inside something writable stays where it is: those of its
     /// canonical path and those of the path as given, a link on the way included.
     pub fn wall(&mut self, path: &Path) -> Result<&mut Self, String> {
-        self.add_wall(path, true)
+        self.add_wall(path, Kind::Hide)
     }
 
     /// Readable but never written, removed or renamed (inside something writable), with the
     /// folders above it kept in place as a wall's.
     pub fn read_only(&mut self, path: &Path) -> Result<&mut Self, String> {
-        self.add_wall(path, false)
+        self.add_wall(path, Kind::ReadOnly)
     }
 
-    fn add_wall(&mut self, path: &Path, hides: bool) -> Result<&mut Self, String> {
+    /// Kept where it is, as are the folders above it inside something writable: none can be
+    /// renamed or removed. What is in it stays as writable as it was.
+    pub fn hold(&mut self, path: &Path) -> Result<&mut Self, String> {
+        self.add_wall(path, Kind::Hold)
+    }
+
+    fn add_wall(&mut self, path: &Path, kind: Kind) -> Result<&mut Self, String> {
         let at = canonical(path)?;
         let mut entries = Vec::new();
         let mut given = PathBuf::new();
@@ -134,30 +157,30 @@ impl Profile {
                 entries.push(canonical(parent)?.join(name));
             }
         }
-        let wall = Wall { at, entries, hides };
+        let wall = Wall { at, entries, kind };
         for r in &self.rules {
             if let Rule::ReadWrite(p) = r
                 && p.starts_with(&wall.at)
+                && kind != Kind::Hold
             {
                 return Err(format!("{} is writable inside the wall", p.display()));
             }
         }
-        let mut walls = std::mem::take(&mut self.walls);
-        walls.push(wall);
-        let bad = self.rules.iter().find_map(|r| match r {
-            Rule::Read(p) => reopens(&walls, p).map(|w| (p.clone(), w)),
-            _ => None,
-        });
-        if let Some((p, w)) = bad {
-            walls.pop();
-            self.walls = walls;
-            return Err(format!(
-                "reading {} would reopen the wall {}",
-                p.display(),
-                w.display()
-            ));
-        }
-        self.walls = walls;
+        self.walls.push(wall);
+        Ok(self)
+    }
+
+    /// The run's own folder (made new for it, named at random, known to it alone): read and
+    /// written even inside a wall, which a `read_write` never is.
+    pub fn own(&mut self, path: &Path) -> Result<&mut Self, String> {
+        self.rules.push(Rule::Own(canonical(path)?));
+        Ok(self)
+    }
+
+    /// Connecting to the unix sockets under `path`, with or without the network; a wall or a
+    /// `deny` after it closes them again.
+    pub fn sockets_in(&mut self, path: &Path) -> Result<&mut Self, String> {
+        self.rules.push(Rule::Sockets(canonical(path)?));
         Ok(self)
     }
 
@@ -176,6 +199,30 @@ impl Profile {
             "(allow network-bind network-inbound (local ip \"localhost:{port}\"))\n\
              (allow network-outbound (remote ip \"localhost:{port}\"))"
         )));
+        self
+    }
+
+    /// A rule written in the code, never one built from a path: those go through the methods
+    /// that make them canonical and escape them.
+    pub fn fixed(&mut self, rule: &'static str) -> &mut Self {
+        self.rules.push(Rule::Text(rule.into()));
+        self
+    }
+
+    /// Connecting to any unix socket it can reach by name (a round's commands read through them).
+    pub fn unix_sockets(&mut self) -> &mut Self {
+        self.rules.push(Rule::Text(
+            "(allow network-outbound (remote unix-socket))".into(),
+        ));
+        self
+    }
+
+    /// No new session and no new group (`setsid`, `setpgid`): a daemon cannot leave the jail's
+    /// group that way. `posix_spawn` with its flags still can (`sealed_group` denies it too).
+    pub fn no_new_session(&mut self) -> &mut Self {
+        self.rules.push(Rule::Text(
+            "(deny syscall-unix (syscall-number SYS_setsid SYS_setpgid))".into(),
+        ));
         self
     }
 
@@ -203,30 +250,54 @@ impl Profile {
     }
 
     pub fn text(&self) -> String {
-        let inside_wall = |p: &Path| self.walls.iter().any(|w| w.hides && p.starts_with(&w.at));
+        let hiding = || self.walls.iter().filter(|w| w.kind == Kind::Hide);
+        let inside_wall = |p: &Path| hiding().any(|w| p.starts_with(&w.at));
         let mut out = String::from(BASE);
-        let mut windows = Vec::new();
+        // What opens inside a wall (`true`: written too), after the walls.
+        let mut windows: Vec<(&PathBuf, bool)> = Vec::new();
+        // The sockets that open inside a wall, last.
+        let mut after = String::new();
         for r in &self.rules {
             match r {
-                Rule::Read(p) if inside_wall(p) => windows.push(p),
-                Rule::Read(p) => out += &format!("(allow file-read* (subpath {}))\n", lit(p)),
-                Rule::ReadWrite(p) => {
-                    out += &format!("(allow file-read* file-write* (subpath {}))\n", lit(p));
+                Rule::Read(p) if inside_wall(p) => windows.push((p, false)),
+                Rule::Read(p) => out += &readable(p),
+                Rule::ReadWrite(p) => out += &writable(p),
+                Rule::Own(p) if inside_wall(p) => windows.push((p, true)),
+                Rule::Own(p) => out += &writable(p),
+                Rule::Deny(p) => out += &hidden(p),
+                Rule::Sockets(p) => {
+                    let rule = format!(
+                        "(allow network-outbound (remote unix-socket (subpath {})))\n",
+                        lit(p)
+                    );
+                    if inside_wall(p) {
+                        after += &rule;
+                    } else {
+                        out += &rule;
+                    }
                 }
                 Rule::Text(t) => out += &format!("{t}\n"),
             }
         }
+        let deny = |w: &Wall| match w.kind {
+            Kind::Hide => hidden(&w.at),
+            Kind::ReadOnly => format!("(deny file-write* (subpath {}))\n", lit(&w.at)),
+            Kind::Hold => String::new(),
+        };
         for w in &self.walls {
-            let what = if w.hides {
-                "file-read* file-write*"
-            } else {
-                "file-write*"
-            };
-            out += &format!("(deny {what} (subpath {}))\n", lit(&w.at));
+            out += &deny(w);
         }
-        for p in windows {
-            out += &format!("(allow file-read* (subpath {}))\n", lit(p));
+        // Outermost first. A window reopens what is under it: a wall there (or the wall it is) is
+        // denied again right after it, and a window deeper inside that wall opens after that.
+        windows.sort_by_key(|(p, _)| p.components().count());
+        for (p, own) in &windows {
+            out += &if *own { writable(p) } else { readable(p) };
+            for w in hiding().filter(|w| w.at.starts_with(p)) {
+                out += &deny(w);
+            }
         }
+        out += &after;
+        out += SYSTEM_VAR;
         // Renaming a folder above a wall would move the wall out from under its rule.
         let writable: Vec<&PathBuf> = self
             .rules
@@ -242,8 +313,9 @@ impl Profile {
             .flat_map(|w| {
                 let at = w.at.as_path();
                 let given = w.entries.iter().map(PathBuf::as_path);
+                // A hold keeps itself too; a wall is denied whole already.
                 at.ancestors()
-                    .skip(1)
+                    .skip(usize::from(w.kind != Kind::Hold))
                     .chain(given.filter(move |e| *e != at))
             })
             .filter(|a| writable.iter().any(|p| a.starts_with(p)))
@@ -259,9 +331,51 @@ impl Profile {
     }
 }
 
+/// Read. `file-read-metadata` by name too, as a wall denies it: whatever Seatbelt makes of a rule
+/// that names an operation against one that names it by `*`, the later rule wins.
+fn readable(p: &Path) -> String {
+    let l = lit(p);
+    format!(
+        "(allow file-read* (subpath {l}))\n(allow file-read-metadata (subpath {l}))\n{}",
+        on_the_way(p)
+    )
+}
+
+/// Read and written, as `readable`.
+fn writable(p: &Path) -> String {
+    let l = lit(p);
+    format!(
+        "(allow file-read* file-write* (subpath {l}))\n(allow file-read-metadata (subpath {l}))\n{}",
+        on_the_way(p)
+    )
+}
+
+/// The folders above `p`, their own metadata only (not what is in them): without it no path
+/// through them resolves, once a `deny` above took it (k10, on the runner).
+fn on_the_way(p: &Path) -> String {
+    let up: String = p
+        .ancestors()
+        .skip(1)
+        .map(|a| format!(" (literal {})", lit(a)))
+        .collect();
+    format!("(allow file-read-metadata{up})\n")
+}
+
+/// Not read, not written, not even seen, and no socket under it reached (a connection is not a
+/// file access: `network*` would allow it). `file-read-metadata` is denied by name: the base's
+/// `(allow file-read-metadata)` beats a later `file-read*` (k9, on the runner).
+fn hidden(p: &Path) -> String {
+    let p = lit(p);
+    format!(
+        "(deny file-read* file-write* (subpath {p}))\n\
+         (deny file-read-metadata (subpath {p}))\n\
+         (deny network-outbound (remote unix-socket (subpath {p})))\n"
+    )
+}
+
 /// The path as the kernel names it. One that does not exist yet keeps its missing tail after its
 /// deepest existing folder, canonical: a rule on it still holds once it is made.
-fn canonical(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonical(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(format!("not an absolute path: {}", path.display()));
     }
@@ -419,16 +533,267 @@ mod tests {
         let (_t, root) = dir();
         let (clio, skills) = (root.join("clio"), root.join("clio/skills"));
         let private = skills.join("private");
+        let wall = |p: &Path| {
+            format!(
+                "(deny file-read* file-write* (subpath \"{}\"))",
+                p.display()
+            )
+        };
+        let window = format!("(allow file-read* (subpath \"{}\"))", skills.display());
+        for wall_first in [true, false] {
+            let mut p = Profile::base();
+            if wall_first {
+                p.wall(&clio)
+                    .unwrap()
+                    .wall(&private)
+                    .unwrap()
+                    .read(&skills)
+                    .unwrap();
+            } else {
+                p.read(&skills)
+                    .unwrap()
+                    .wall(&private)
+                    .unwrap()
+                    .wall(&clio)
+                    .unwrap();
+            }
+            let t = p.text();
+            // The wall inside the window is denied again after it; the outer one is not.
+            let last = |n: &str| {
+                t.lines()
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .rposition(|l| l.contains(n))
+                    .unwrap()
+            };
+            assert!(last(&wall(&private)) > last(&window), "{t}");
+            assert!(last(&wall(&clio)) < last(&window), "{t}");
+        }
+        // A window that is the wall itself reopens nothing.
         let mut p = Profile::base();
-        p.wall(&clio).unwrap();
-        assert!(p.read(&clio).is_err(), "the wall itself");
-        p.read(&skills).unwrap();
-        assert!(p.wall(&private).is_err(), "a wall inside a window");
+        p.wall(&clio).unwrap().read(&clio).unwrap();
+        let t = p.text();
+        let last = |n: &str| {
+            t.lines()
+                .collect::<Vec<_>>()
+                .iter()
+                .rposition(|l| l.contains(n))
+                .unwrap()
+        };
+        let open = format!("(allow file-read* (subpath \"{}\"))", clio.display());
+        assert!(last(&wall(&clio)) > last(&open), "{t}");
+    }
+
+    #[test]
+    fn a_held_path_and_its_folders_stay_and_what_is_in_it_stays_writable() {
+        let (_t, root) = dir();
+        let home = root.join("home");
         let mut p = Profile::base();
-        p.wall(&clio).unwrap().wall(&private).unwrap();
-        assert!(p.read(&skills).is_err(), "a window over a wall");
-        // Outside every wall a read is not a window: it comes before the walls.
-        p.read(&root).unwrap();
+        p.read_write(&home)
+            .unwrap()
+            .hold(&home.join(".config/gh"))
+            .unwrap();
+        // Writable inside a hold is no conflict.
+        p.read_write(&home.join(".config/gh/sub")).unwrap();
+        let t = p.text();
+        let fixed =
+            |a: &Path| t.contains(&format!("file-write-owner (literal \"{}\"))", a.display()));
+        for a in [home.join(".config/gh"), home.join(".config"), home.clone()] {
+            assert!(fixed(&a), "{} in:\n{t}", a.display());
+        }
+        assert!(
+            !t.contains(&format!("(deny file-write* (subpath \"{}", home.display())),
+            "{t}"
+        );
+        assert!(
+            !t.contains(&format!(
+                "(deny file-read* file-write* (subpath \"{}",
+                home.display()
+            )),
+            "{t}"
+        );
+    }
+
+    // A wall and a deny close the unix sockets under them, even with the whole network allowed
+    // before them; the jail's own folder reopens its own. The terminal is never there.
+    #[test]
+    fn walls_close_the_sockets_under_them_whatever_the_network() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let (mask, shared, own) = (
+            root.join("clio"),
+            root.join("shared"),
+            root.join("shared/own"),
+        );
+        let mut p = Profile::base();
+        p.network()
+            .deny(&shared)
+            .unwrap()
+            .read_write(&own)
+            .unwrap()
+            .sockets_in(&own)
+            .unwrap()
+            .wall(&mask)
+            .unwrap();
+        let text = p.text();
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |l: String| lines.iter().rposition(|x| *x == l).unwrap();
+        let net = at("(allow network*)".into());
+        let closed = |p: &Path| {
+            at(format!(
+                "(deny network-outbound (remote unix-socket (subpath \"{}\")))",
+                p.display()
+            ))
+        };
+        assert!(closed(&mask) > net && closed(&shared) > net, "{text}");
+        let opened = at(format!(
+            "(allow network-outbound (remote unix-socket (subpath \"{}\")))",
+            own.display()
+        ));
+        assert!(opened > closed(&shared), "{text}");
+        assert!(!text.contains("/dev/tty"), "{text}");
+        // Not even seen: the base allows every file's metadata, and only a rule that names it
+        // after that beats it.
+        let meta = at(format!(
+            "(deny file-read-metadata (subpath \"{}\"))",
+            mask.display()
+        ));
+        assert!(meta > at("(allow file-read-metadata)".into()), "{text}");
+    }
+
+    // The run's own folder inside a wall is read and written after the wall, its sockets too;
+    // a plain `read_write` there is refused. Every opened path gets its folders' metadata, so a
+    // `deny` above it does not cut the way to it.
+    #[test]
+    fn the_runs_own_folder_opens_inside_a_wall_and_every_path_keeps_its_way() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let (mask, own) = (root.join("clio"), root.join("clio/run/tmp"));
+        let mut p = Profile::base();
+        p.wall(&mask).unwrap();
+        assert!(p.read_write(&own).is_err());
+        p.deny(&root)
+            .unwrap()
+            .own(&own)
+            .unwrap()
+            .sockets_in(&own)
+            .unwrap();
+        let text = p.text();
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |l: String| lines.iter().rposition(|x| *x == l).unwrap();
+        let wall = at(format!(
+            "(deny file-read* file-write* (subpath \"{}\"))",
+            mask.display()
+        ));
+        let opened = at(format!(
+            "(allow file-read* file-write* (subpath \"{}\"))",
+            own.display()
+        ));
+        let sockets = at(format!(
+            "(allow network-outbound (remote unix-socket (subpath \"{}\")))",
+            own.display()
+        ));
+        assert!(opened > wall && sockets > wall, "{text}");
+        let way = lines[opened + 2];
+        for a in own.ancestors().skip(1) {
+            assert!(
+                way.contains(&format!("(literal \"{}\")", a.display())),
+                "{way}"
+            );
+        }
+        assert!(
+            way.starts_with("(allow file-read-metadata") && !way.contains("subpath"),
+            "{way}"
+        );
+    }
+
+    // A read of the wall itself reopens nothing, and a window inside that wall still opens: the
+    // wall is denied again right after the outer read, before the deeper window.
+    #[test]
+    fn a_window_inside_a_wall_that_is_read_whole_still_opens() {
+        let (_t, root) = dir();
+        let (home, notes) = (root.join("home"), root.join("home/vault/notes"));
+        for read_first in [true, false] {
+            let mut p = Profile::base();
+            if read_first {
+                p.read(&home)
+                    .unwrap()
+                    .read(&notes)
+                    .unwrap()
+                    .wall(&home)
+                    .unwrap();
+            } else {
+                p.wall(&home)
+                    .unwrap()
+                    .read(&notes)
+                    .unwrap()
+                    .read(&home)
+                    .unwrap();
+            }
+            let t = p.text();
+            let last = |n: String| {
+                t.lines()
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .rposition(|l| *l == n)
+                    .unwrap()
+            };
+            let wall = last(format!(
+                "(deny file-read* file-write* (subpath \"{}\"))",
+                home.display()
+            ));
+            let open = last(format!(
+                "(allow file-read* (subpath \"{}\"))",
+                notes.display()
+            ));
+            let whole = last(format!(
+                "(allow file-read* (subpath \"{}\"))",
+                home.display()
+            ));
+            assert!(whole < wall && wall < open, "{t}");
+        }
+    }
+
+    // A mask of `/var` hides it, but what every process needs to start from it opens again
+    // after every wall (else `/bin/sh` cannot find its shell).
+    #[test]
+    fn the_systems_own_files_under_var_survive_a_mask_of_it() {
+        let mut p = Profile::base();
+        p.wall(Path::new("/private/var/folders")).unwrap();
+        p.rules.push(Rule::Deny(PathBuf::from("/private/var")));
+        let t = p.text();
+        let at = |n: &str| {
+            t.lines()
+                .collect::<Vec<_>>()
+                .iter()
+                .rposition(|l| l.contains(n))
+                .unwrap()
+        };
+        let wall = at("(deny file-read* file-write* (subpath \"/private/var");
+        assert!(at("(subpath \"/private/var/select\")") > wall, "{t}");
+    }
+
+    #[test]
+    fn a_deny_stays_in_its_place_so_what_comes_later_reopens_part_of_it() {
+        let (_t, root) = dir();
+        let tmp = root.join("tmp");
+        let mut p = Profile::base();
+        p.deny(&tmp).unwrap().read_write(&tmp.join("mine")).unwrap();
+        let t = p.text();
+        let deny = line_of(
+            &t,
+            &format!(
+                "(deny file-read* file-write* (subpath \"{}\"))",
+                tmp.display()
+            ),
+        );
+        let mine = line_of(
+            &t,
+            &format!("file-write* (subpath \"{}/mine\"))", tmp.display()),
+        );
+        assert!(deny < mine, "{t}");
+        // A deny is no wall: nothing above it is held.
+        assert!(!t.contains("file-write-unlink"), "{t}");
     }
 
     #[test]
