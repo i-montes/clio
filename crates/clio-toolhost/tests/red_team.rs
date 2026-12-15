@@ -370,8 +370,10 @@ fn rt_commands_cannot_make_links_reach_sockets_or_the_network() {
             ),
             "UNIX-OPEN",
         ),
+        // A unix socket of its own to listen on: Linux refuses making it (seccomp), macOS binding
+        // it (Seatbelt cannot refuse making one).
         (
-            "python3 -c 'import socket; socket.socket(socket.AF_UNIX)' && echo UNIX-MADE"
+            "python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind(\"u.sock\")' && echo UNIX-MADE"
                 .to_owned(),
             "UNIX-MADE",
         ),

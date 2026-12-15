@@ -217,15 +217,6 @@ impl Profile {
         self
     }
 
-    /// No unix socket made at all (a review's command, as bwrap's seccomp filter): none to connect
-    /// with, none to listen on.
-    pub fn no_unix_sockets(&mut self) -> &mut Self {
-        self.rules.push(Rule::Text(
-            "(deny system-socket (socket-domain AF_UNIX))".into(),
-        ));
-        self
-    }
-
     /// No new session and no new group (`setsid`, `setpgid`): a daemon cannot leave the jail's
     /// group that way. `posix_spawn` with its flags still can (`sealed_group` denies it too).
     pub fn no_new_session(&mut self) -> &mut Self {
