@@ -257,6 +257,12 @@ pub(super) fn in_jail(pid: u32, canary: &CStr, sibling: &CStr) -> bool {
 }
 
 /// What process `pid` is charged with in memory, swap included.
+/// Every process now, straight from the system (`ps` is too slow to catch a process that keeps
+/// starting another and dying).
+pub(super) fn all_pids() -> Option<Vec<u32>> {
+    clio_seatbelt_check::all_pids()
+}
+
 pub(super) fn footprint(pid: u32) -> Option<u64> {
     clio_seatbelt_check::footprint(pid)
 }

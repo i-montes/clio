@@ -277,28 +277,39 @@ impl Guard {
                 }
             }
         }
-        if self.key.is_none() {
-            return true;
-        }
-        for _ in 0..200 {
-            let Some(ps) = self.ps() else { return false };
-            let me = clio_core::sys::uid();
-            let mut left = false;
-            for (p, _, _, uid) in rows(&ps) {
-                // Asked again right before the kill, which goes straight to the system.
-                if uid == me
-                    && self.key.as_ref().is_some_and(|k| k.holds(p))
-                    && let Some(p) = pid(p)
+        let Some(key) = &self.key else { return true };
+        // By its key: every process now, from the system, until it has found none of the jail
+        // for 10 rounds in a row (a process that keeps starting another and dying is caught
+        // between two of them). Each one is asked again right before its kill, which goes
+        // straight to the system; only that pid is killed, never a group it may have joined.
+        let me = std::process::id();
+        let (mut empty, until) = (
+            0,
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+        );
+        while empty < 10 {
+            if std::time::Instant::now() > until {
+                return false;
+            }
+            let pids = match super::os::all_pids() {
+                Some(p) => p,
+                None => match self.ps() {
+                    Some(ps) => rows(&ps).map(|(p, ..)| p).collect(),
+                    None => return false,
+                },
+            };
+            let mut found = false;
+            for p in pids.into_iter().filter(|&p| p != me && p > 1) {
+                if key.holds(p)
+                    && let Some(q) = pid(p)
                 {
-                    left = true;
-                    let _ = kill_process(p, Signal::KILL);
+                    found = true;
+                    let _ = kill_process(q, Signal::KILL);
                 }
             }
-            if !left {
-                return true;
-            }
+            empty = if found { 0 } else { empty + 1 };
         }
-        false
+        true
     }
 }
 
