@@ -204,6 +204,7 @@ Iván aprobó las siete recomendaciones el 2026-12-14.
    - Recomiendo el crate `kqueue`, que envuelve `kevent` sin `unsafe` en nuestro código, para Clio solo en macOS.
    - La alternativa es `notify`, que en macOS usa FSEvents. Pesa más y avisa con retraso: para parar un trabajo a tiempo, kqueue es mejor.
    - Antes de añadirlo: `cargo deny check`.
+   - **Cambio en la tarea 7 (2026-12-15): ni kqueue ni crate.** Las reglas de Seatbelt siguen la ruta, no el archivo: un archivo reemplazado bajo su nombre sigue negado. Lo que se escaparía es lo que ninguna regla nombra ya: una carpeta amurallada movida por otro programa, o un enlace del camino que cambia de destino. `Watch` mira cada 20 ms, con `stat`, qué hay en cada ruta (archivo o carpeta, esté o no) y adónde lleva. Para parar un trabajo es igual de pronto, sin `unsafe` y sin dependencia nueva.
 5. **Quién está al otro lado de un socket (L).**
    - Recomiendo `nix` con la función `socket`, solo en macOS: `getsockopt(fd, LocalPeerPid)` sin `unsafe`.
    - Es el mismo uso que hoy `/proc/self/fdinfo` en Linux.
