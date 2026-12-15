@@ -264,6 +264,7 @@ pub(super) fn shown_at(_host: &Path, fixed: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(fixed))
 }
 
+/// An abstract unix socket: no file, so a jail with its own network namespace cannot reach it.
 pub(crate) fn bind_abstract(name: &str) -> Result<UnixListener, String> {
     use std::os::linux::net::SocketAddrExt;
     let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
