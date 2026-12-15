@@ -273,7 +273,11 @@ impl Jail {
     /// jail is. `argv[0]` must be an absolute path inside the jail.
     /// On macOS the run's own folder it names is removed when this returns: only `run` keeps it.
     pub fn args(&self, job: &Job) -> Result<Vec<String>, String> {
-        self.args_in(job, &self.os.run_dir()?)
+        let run = self.os.run_dir()?;
+        let a = self.args_in(job, &run)?;
+        // Kept on disk for whoever reads the arguments: on macOS they name the profile's file.
+        run.keep();
+        Ok(a)
     }
 
     fn args_in(&self, job: &Job, run: &os::RunDir) -> Result<Vec<String>, String> {

@@ -116,7 +116,8 @@ impl Launcher {
         Guard::with_key(lim, &run.canary, &run.sibling).map(Some)
     }
 
-    /// `env -i <fixed variables> sandbox-exec -p <profile> sh <ulimit…> <argv>` for `job`.
+    /// `env -i <fixed variables> sandbox-exec -f <profile> sh <ulimit…> <argv>` for `job`, its
+    /// profile written in `run`.
     pub(super) fn args(
         &self,
         job: &Job,
@@ -187,7 +188,15 @@ impl Launcher {
             }
             a.push(format!("{k}={v}"));
         }
-        a.extend([SANDBOX_EXEC.into(), "-p".into(), p.text()]);
+        // In a file of the run's own (0600): any user of the machine reads a process's arguments.
+        let profile = run.dir.path().join("profile.sb");
+        crate::jail::write_new(&profile, p.text().as_bytes())
+            .map_err(|e| format!("{}: {e}", profile.display()))?;
+        a.extend([
+            SANDBOX_EXEC.into(),
+            "-f".into(),
+            profile.to_string_lossy().into_owned(),
+        ]);
         let mut argv = job.argv.clone();
         // `/usr/bin/python3` and the like are trampolines into the developer dir that do not
         // start in a jail; the developer dir's own program is the same tool.
