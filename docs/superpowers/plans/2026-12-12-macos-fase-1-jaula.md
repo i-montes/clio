@@ -89,10 +89,10 @@ El flujo corre en `macos-latest` con `workflow_dispatch` y con `push` a `spike/*
 cada experimento, imprime `PASA` o `FALLA` con una línea de por qué, y nunca se detiene en el
 primero. Cada experimento dice qué se espera; lo que importa es lo que salga.
 
-- [ ] **0. Arranca.** `sandbox-exec -p '(version 1)(allow default)' /usr/bin/true` sale 0 en el
+- [x] **0. Arranca.** `sandbox-exec -p '(version 1)(allow default)' /usr/bin/true` sale 0 en el
   runner. Anotar la versión de macOS (`sw_vers`). Dentro de esa jaula, un segundo `sandbox-exec`
   falla (no se anidan): anotar el mensaje exacto, que `doctor` lo va a usar.
-- [ ] **A. Archivos.** Con `(deny default)` y la lista mínima:
+- [x] **A. Archivos.** Con `(deny default)` y la lista mínima:
   - A1. Qué es lo mínimo de lectura para que arranquen `/bin/sh`, `/usr/bin/python3`, `git` y un
     `node` descargado en una carpeta. Partir de `/usr`, `/bin`, `/sbin`, `/System`,
     `/Library/Developer/CommandLineTools`, `/private/var/db/dyld`, `/dev/null`, `/dev/urandom` y
@@ -107,21 +107,21 @@ primero. Cada experimento dice qué se espera; lo que importa es lo que salga.
     dentro de la negada, y la misma ruta con otras mayúsculas.
   - A6. `TMPDIR` apuntando a una carpeta propia, con `/tmp`, `/private/tmp` y `/private/var/folders`
     negados: ¿arrancan `python3`, `node` y `git`?
-- [ ] **B. Ancestros.** Con una carpeta negada en `~/a/b/secreto`: `mv ~/a/b ~/a/c`, `rm -rf ~/a`,
+- [x] **B. Ancestros.** Con una carpeta negada en `~/a/b/secreto`: `mv ~/a/b ~/a/c`, `rm -rf ~/a`,
   `ln` entre dentro y fuera. ¿Con qué regla fallan los tres (`file-write-unlink` sobre cada
   ancestro, `file-write-create`)? Después de un `mv` de un ancestro, ¿se lee el secreto por la
   ruta nueva?
-- [ ] **C. Sin montar en otra ruta.** Lo que hoy se resuelve con `binds`: que un `ssh -G host`
+- [x] **C. Sin montar en otra ruta.** Lo que hoy se resuelve con `binds`: que un `ssh -G host`
   lea una copia de `~/.ssh` y no la real. Probar: `ssh -F <copia>/config` con
   `-o UserKnownHostsFile=…`, y si `ssh` deja de mirar `~/.ssh` cuando se le niega leerla.
-- [ ] **D. Red.**
+- [x] **D. Red.**
   - D1. `(deny network*)`: fallan `curl https://example.com`, una conexión a `127.0.0.1:<puerto>`
     de un servidor de fuera, la resolución de nombres, y conectar a un socket Unix de fuera.
   - D2. Solo `(allow network-outbound (remote unix-socket (path-literal "<s>")))`: ese socket
     conecta y otro no.
   - D3. Solo `(allow network* (local ip "localhost:<p>"))` más la salida a `localhost:<p>`: dentro
     se puede escuchar y conectar en ese puerto y en ningún otro del loopback.
-- [ ] **E. Fugas.** Desde la jaula de la consola (deny default, lectura y escritura amplias, sin
+- [x] **E. Fugas.** Desde la jaula de la consola (deny default, lectura y escritura amplias, sin
   servicios mach de más), cada uno de estos debe fallar o quedar dentro de la jaula. Para saber
   si quedó dentro: el comando intenta leer un archivo negado y escribe el resultado.
   - `open -a Terminal`, `open <archivo>.command`, `open https://…`
@@ -133,27 +133,27 @@ primero. Cada experimento dice qué se espera; lo que importa es lo que salga.
   - `ssh localhost`, `screen -dm`, `tmux new -d`, entrar a un `tmux` que ya corría fuera
   - `nohup … &` y `disown`: ¿sigue enjaulado y sigue vivo cuando el padre termina?
   - Anotar qué servicios mach hubo que permitir para que funcionen las herramientas de A1.
-- [ ] **F. Privilegios y procesos.** `sudo -n true` y `su` fallan (¿con qué mensaje?). `kill` y
+- [x] **F. Privilegios y procesos.** `sudo -n true` y `su` fallan (¿con qué mensaje?). `kill` y
   `ps` sobre un proceso de fuera: ¿qué ven y qué pueden?
-- [ ] **G. Topes.** Con `/bin/sh -c 'ulimit -t … -f … -n … -c 0; exec "$@"'`: ¿cuáles corta macOS
+- [x] **G. Topes.** Con `/bin/sh -c 'ulimit -t … -f … -n … -c 0; exec "$@"'`: ¿cuáles corta macOS
   de verdad? En especial `ulimit -v` (memoria) y `ulimit -u` (procesos: ¿cuenta todos los del
   usuario o solo los de la jaula?). Medir la memoria de un grupo de procesos desde fuera con
   `/bin/ps -o rss=,pgid= -A`: ¿sirve para un guardián que mire cada segundo?
-- [ ] **H. Muerte del padre.** Un hijo enjaulado cuyo padre recibe `SIGKILL`: comprobar que
+- [x] **H. Muerte del padre.** Un hijo enjaulado cuyo padre recibe `SIGKILL`: comprobar que
   sobrevive (es el problema) y probar el remedio: el padre guarda el extremo de escritura de una
   tubería; un envoltorio de `sh` espera el fin de esa tubería y mata su grupo.
-- [ ] **I. Vigilar archivos sin `unsafe`.** ¿`rustix::event::kqueue` se puede usar sin `unsafe` en
+- [x] **I. Vigilar archivos sin `unsafe`.** ¿`rustix::event::kqueue` se puede usar sin `unsafe` en
   nuestro código? Si no: el crate `kqueue` o `notify`, y qué dice `cargo deny check`. Lo que hay
   que ver: reemplazar, crear y borrar un archivo en una carpeta vigilada.
-- [ ] **J. El Llavero.** Dentro de la jaula, `/usr/bin/security find-generic-password -s <algo> -w`
+- [x] **J. El Llavero.** Dentro de la jaula, `/usr/bin/security find-generic-password -s <algo> -w`
   de un elemento creado fuera: debe fallar. ¿Negando qué servicio mach? Con eso negado, ¿siguen
   funcionando `curl https://…` y `git clone https://…`?
-- [ ] **K. Claude Code.** Con `.claude/`, `.pi/` y `.mcp.json` de la copia negados (no vacíos):
+- [x] **K. Claude Code.** Con `.claude/`, `.pi/` y `.mcp.json` de la copia negados (no vacíos):
   ¿arranca Claude Code o falla? ¿Dónde lee en macOS la configuración administrada y se le puede
   dar una sin `sudo`? (En Linux se monta en `/etc/claude-code/managed-settings.json`.)
-- [ ] **L. Quién está al otro lado de un socket Unix** sin `unsafe` (lo usa el agente de ssh de
+- [x] **L. Quién está al otro lado de un socket Unix** sin `unsafe` (lo usa el agente de ssh de
   Clio, que en Linux lee `/proc/self/fdinfo`).
-- [ ] **Cierre.** Pegar la salida en el diseño, sección «Resultado de la prueba», con la fecha y
+- [x] **Cierre.** Pegar la salida en el diseño, sección «Resultado de la prueba», con la fecha y
   la versión de macOS. Commit: `docs: resultado de la prueba de la jaula en macOS`.
 
 **Si algo de E, J o B no se puede cerrar con Seatbelt, parar y contárselo a Iván** (sin escribirlo
@@ -168,17 +168,17 @@ en el repo): es justo el caso de «macOS no puede dar lo mismo».
 - Modify: `docs/decisions/0009-pi-runs-inside-a-jail.md` (macOS deja de ser «donde no puede haber
   jaula»)
 
-- [ ] **Paso 1.** Por cada fila de «Lo que hay que igualar»: el mecanismo elegido y la regla SBPL
+- [x] **Paso 1.** Por cada fila de «Lo que hay que igualar»: el mecanismo elegido y la regla SBPL
   exacta que salió de la prueba.
-- [ ] **Paso 2.** Las decisiones que la prueba deja abiertas, cada una con su recomendación:
+- [x] **Paso 2.** Las decisiones que la prueba deja abiertas, cada una con su recomendación:
   - `binds` y `/work` (C): la ruta real, o el rodeo que funcionó.
   - `open`, `osascript` y `launchctl` (E): lanzadores que preguntan a la persona, como hoy
     `systemd-run`, y qué servicios mach se abren cuando ella dice que sí.
   - El conector de Claude Code (K): cómo se da la configuración administrada, o si en macOS queda
     apagado hasta resolverlo (y entonces no hay paridad: lo decide Iván).
-- [ ] **Paso 3.** La lista de comprobaciones de la autoprueba en macOS, al lado de las 14 de Linux.
-- [ ] **Paso 4.** Los perfiles completos de los tres lanzadores, como texto, en el diseño.
-- [ ] **Paso 5.** Enseñárselo a Iván. **No seguir sin su sí.** Commit:
+- [x] **Paso 3.** La lista de comprobaciones de la autoprueba en macOS, al lado de las 14 de Linux.
+- [x] **Paso 4.** Los perfiles completos de los tres lanzadores, como texto, en el diseño.
+- [x] **Paso 5.** Enseñárselo a Iván (PR #175). Aprobado el 2026-12-14. Commit:
   `docs: diseño de la jaula en macOS`.
 
 ---
@@ -344,13 +344,23 @@ Cada campo de `HostJob` y de `ServiceRun` tiene que tener su efecto o su `Err`: 
 ### Task 9: El conector de Claude Code en macOS
 
 **Files:**
-- Modify: `crates/clio-brain/src/pi/jail/macos.rs` (`claude_masks`, la política administrada)
+- Modify: `crates/clio-brain/src/pi/jail/macos.rs` (`claude_masks`, la política administrada),
+  `crates/clio-brain/src/pi/launch.rs` (`reset_claude_settings`: el lanzador y
+  `pathToClaudeCodeExecutable`)
 
 - [ ] **Paso 1.** Lo que decidió el diseño (K): `.claude/`, `.pi/` y `.mcp.json` de la copia fuera
-  del alcance de Claude Code, y la configuración administrada de Clio en su sitio.
+  del alcance de Claude Code; la política de la máquina negada; el lanzador
+  (`--managed-settings '<CLAUDE_POLICY>'`, nunca una ruta) escrito por `reset_claude_settings` y de
+  solo lectura en la jaula; `claude-bridge.json` apuntando a él; `CLAUDE_CODE_TMPDIR` al `TMPDIR`
+  privado.
 - [ ] **Paso 2.** La regla de hoy no cambia: sin jaula no hay Claude Code, y una copia donde una
   de esas rutas es un enlace no arranca.
-- [ ] **Paso 3.** Las pruebas de `adapter_claude_code.rs` que hoy son solo de Linux. Commit:
+- [ ] **Paso 3.** `claude_policy_holds` en la autoprueba: con un hook plantado y una API falsa
+  local, el hook no corre. Prueba de mutación: con la política como ruta (que Claude Code ignora en
+  silencio) la autoprueba debe fallar.
+- [ ] **Paso 4.** Linux usa el mismo lanzador (decisión 3, aprobada); el montaje de
+  `/etc/claude-code` se queda como segunda capa.
+- [ ] **Paso 5.** Las pruebas de `adapter_claude_code.rs` que hoy son solo de Linux. Commit:
   `feat(pi): el conector de Claude Code corre enjaulado en macOS`.
 
 ---
