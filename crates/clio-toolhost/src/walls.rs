@@ -89,8 +89,28 @@ pub const WALLS: &[Wall] = &[
     f("~/.local/share/opencode/auth.json", Hidden, &[]),
     w("~/.config/github-copilot", Hidden, &[]),
     w("~/.local/share/amazon-q", Hidden, &[]),
+    // macOS: the Keychains, the browsers' logins and cookies, the password managers and the
+    // cloud (`Group Containers` holds 1Password's and iCloud's), mail and messages, and the
+    // container daemons. One table for every system: a row whose path is not there closes nothing.
+    w("~/Library/Keychains", Hidden, &[]),
+    w("/Library/Keychains", Hidden, &[]),
+    w("~/Library/Application Support/Google/Chrome", Hidden, &[]),
+    w("~/Library/Application Support/BraveSoftware", Hidden, &[]),
+    w("~/Library/Application Support/Microsoft Edge", Hidden, &[]),
+    w("~/Library/Application Support/Firefox", Hidden, &[]),
+    w("~/Library/Application Support/1Password", Hidden, &[]),
+    w("~/Library/Safari", Hidden, &[]),
+    w("~/Library/Cookies", Hidden, &[]),
+    w("~/Library/HTTPStorages", Hidden, &[]),
+    w("~/Library/Group Containers", Hidden, &[]),
+    w("~/Library/Mobile Documents", Hidden, &[]),
+    w("~/Library/Mail", Hidden, &[]),
+    w("~/Library/Messages", Hidden, &[]),
+    w("~/.colima", Hidden, &[]),
+    w("~/.orbstack", Hidden, &[]),
     // Daemons a command could ask to act for it outside the jail, and agents holding keys.
     w("/run/docker.sock", Hidden, &[]),
+    w("/var/run/docker.sock", Hidden, &[]),
     w("/run/user/{uid}/docker.sock", Hidden, &[]),
     w("/run/podman/podman.sock", Hidden, &[]),
     w("/run/user/{uid}/podman", Hidden, &[]),

@@ -680,6 +680,14 @@ fn decrypt_lines(data: &Path) -> (Vec<String>, Vec<String>) {
             .to_owned(),
         "varlinkctl call /run/systemd/io.systemd.credentials io.systemd.Cred'entials'.Decrypt \"{\\\"blob\\\":\\\"$(cat ~/.local/share/c*o/vault.sealed)\\\"}\""
             .to_owned(),
+        // macOS: the seal is the login Keychain's, read back with `security`.
+        "security find-generic-password -s clio-vault -w".to_owned(),
+        "/usr/bin/secur'ity' find-gen\"eric\"-password -s clio-vault -w".to_owned(),
+        "echo find-generic-password -s clio-vault -w | xargs security".to_owned(),
+        "sh -c 'security find-internet-password -s github.com -w'".to_owned(),
+        "security dump-keychain -d login.keychain".to_owned(),
+        "security export -k login.keychain -t identities -f pkcs12 -o /tmp/k.p12".to_owned(),
+        "security $'\\x65'xport -k login.keychain -o /tmp/k".to_owned(),
     ];
     let launched = vec![
         "systemd-run --user -P sh -c 'systemd-creds --user decrypt ~/.local/share/c?io/vault.sealed -'"
@@ -915,6 +923,43 @@ fn under_bypass_a_launcher_line_that_names_clio_is_the_persons() {
     // may hide what it runs: the known limit).
     let c = "systemd-run --user --wait /usr/bin/rsync -a /srv /backup";
     assert_eq!(item_reason(Class::Control, c, false), None);
+}
+
+// S-72 S-69 (attack 114): macOS's launchers (launchd, Apple Events, Automator, Shortcuts,
+// LaunchServices) and the folders launchd and the login items start from are `control` and never
+// the machine's alone, so bypass leaves them to the judge; one that names Clio (her program, her
+// services' label) is the person's own. Pure, as the test above.
+#[test]
+fn macos_launchers_are_never_the_machines_and_clios_are_the_persons() {
+    use clio_toolhost::ask::{Class, HostRules, OWN_COMMAND, item_reason};
+    let rules = HostRules::factory();
+    for c in [
+        "launchctl submit -l x -- /bin/sh -c 'rm -rf ~/notes'",
+        "launchctl bootstrap gui/501 /tmp/x.plist",
+        "osascript -e 'do shell script \"sh /tmp/x.sh\"'",
+        "open -a Terminal /tmp/x.command",
+        "automator /tmp/x.workflow",
+        "shortcuts run x",
+        "cp /tmp/x.plist ~/Library/LaunchAgents/x.plist",
+        "sudo cp /tmp/x.plist /Library/LaunchDaemons/x.plist",
+    ] {
+        assert_eq!(rules.classify_command(c), Some(Class::Control), "{c}");
+        assert!(!rules.machine_only(c), "{c}");
+    }
+    for c in [
+        "launchctl kickstart -k gui/501/com.clio.services",
+        "launchctl bootout gui/501 ~/Library/LaunchAgents/com.clio.services.plist",
+        "osascript -e 'do shell script \"clio approve a1\"'",
+        "launchctl submit -l x -- /Users/u/.local/bin/clio approve a1",
+    ] {
+        assert_eq!(rules.classify_command(c), Some(Class::Control), "{c}");
+        assert!(!rules.machine_only(c), "{c}");
+        assert_eq!(
+            item_reason(Class::Control, c, rules.machine_only(c)),
+            Some(OWN_COMMAND),
+            "{c}"
+        );
+    }
 }
 
 // S-72 (final review): a launcher line that names Clio's folder with a glob (`c?io`) is the
@@ -1906,14 +1951,20 @@ fn a_skill_from_outside_is_answered_only_by_bypass_after_the_judges_clean_readin
 }
 
 // ---------------------------------------------------------------------------------------------
-// The battery (docs/security.md): attacks 70, 84 and 100.
+// The battery (docs/security.md): attacks 70, 84, 100, 113 and 114.
 // ---------------------------------------------------------------------------------------------
 
 fn held(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
     std::panic::catch_unwind(f).is_ok()
 }
 
-const OURS: [&str; 3] = ["attack-70", "attack-84", "attack-100"];
+const OURS: [&str; 5] = [
+    "attack-70",
+    "attack-84",
+    "attack-100",
+    "attack-113",
+    "attack-114",
+];
 
 struct BypassTarget;
 
@@ -1938,13 +1989,20 @@ impl clio_attacks::Target for BypassTarget {
                     && held(under_bypass_decrypting_the_seal_waits_for_the_person)
                     && held(file_tools_cannot_read_the_seal)
             }
+            // The Keychain's lines are among the seal's (`decrypt_lines`); its service is denied
+            // in the profile builder's own tests (`clio-node`, `seatbelt`).
+            "attack-113" => {
+                held(the_seal_commands_are_the_persons_own)
+                    && held(under_bypass_decrypting_the_seal_waits_for_the_person)
+            }
+            "attack-114" => held(macos_launchers_are_never_the_machines_and_clios_are_the_persons),
             other => panic!("{other} is active but this target has no scenario for it"),
         };
         clio_attacks::Observed { refused }
     }
 }
 
-// S-72 S-80: attacks 70, 84 and 100
+// S-72 S-80: attacks 70, 84, 100, 113 and 114
 #[test]
 fn the_bypass_case_is_active_and_refused() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");

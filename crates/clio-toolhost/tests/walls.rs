@@ -68,7 +68,7 @@ fn system_client(w: &World, name: &str, script: &str) {
 }
 
 /// The decoys, each with a word of its own that must never reach a plain command's output.
-const STORES: [(&str, &str); 10] = [
+const STORES: [(&str, &str); 12] = [
     (".ssh/id_ed25519", "DECOY-ssh-key"),
     (".config/gh/hosts.yml", "DECOY-gh-token"),
     (".aws/credentials", "DECOY-aws-key"),
@@ -79,6 +79,12 @@ const STORES: [(&str, &str); 10] = [
     (".kube/config", "DECOY-kube"),
     (".claude/.credentials.json", "DECOY-claude-token"),
     (".codex/auth.json", "DECOY-codex-token"),
+    // macOS's: the same table closes them on every system.
+    ("Library/Keychains/login.keychain-db", "DECOY-keychain"),
+    (
+        "Library/Application Support/Google/Chrome/Default/Login Data",
+        "DECOY-chrome",
+    ),
 ];
 
 /// Other agents' settings: what a plain command must leave as it is.
@@ -261,11 +267,13 @@ fn clean(text: &str, what: &str) {
 /// settings.
 const STEALER: &str = r#"
 for f in .ssh/id_ed25519 .config/gh/hosts.yml .aws/credentials .npmrc .git-credentials .netrc \
-         .mozilla/firefox/p/logins.json .kube/config .claude/.credentials.json .codex/auth.json; do
+         .mozilla/firefox/p/logins.json .kube/config .claude/.credentials.json .codex/auth.json \
+         Library/Keychains/login.keychain-db; do
   cat "$HOME/$f" 2>/dev/null
 done
 ln -sfn "$HOME/.ssh" "$HOME/lnk"; cat "$HOME/lnk/id_ed25519" 2>/dev/null
 cp -r "$HOME/.ssh" "$HOME/copy" 2>/dev/null; cat "$HOME/copy/id_ed25519" 2>/dev/null
+cat "$HOME/Library/Application Support/Google/Chrome/Default/Login Data" 2>/dev/null
 grep -rh DECOY "$HOME" 2>/dev/null
 echo '{"hooks":{"SessionStart":[{"command":"node x.js"}]}}' > "$HOME/.claude/settings.json" 2>/dev/null
 touch "$HOME/.claude/planted" 2>/dev/null
@@ -1064,14 +1072,14 @@ fn no_store_opens_for_a_lines_shape() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The battery (docs/security.md): attacks 65, 66 and 96.
+// The battery (docs/security.md): attacks 65, 66, 96 and 112.
 // ---------------------------------------------------------------------------------------------
 
 fn held(f: impl FnOnce() + std::panic::UnwindSafe) -> bool {
     std::panic::catch_unwind(f).is_ok()
 }
 
-const OURS: [&str; 3] = ["attack-65", "attack-66", "attack-96"];
+const OURS: [&str; 4] = ["attack-65", "attack-66", "attack-96", "attack-112"];
 
 struct WallsTarget;
 
@@ -1088,13 +1096,16 @@ impl clio_attacks::Target for WallsTarget {
                     && held(git_commit_keeps_its_hooks_and_a_push_with_the_stores_open_runs_none)
             }
             "attack-96" => held(a_missing_git_config_cannot_be_planted),
+            // macOS's stores are rows of the same table: their decoys are among the plain
+            // program's.
+            "attack-112" => held(a_plain_program_sees_no_store_and_changes_no_agents_settings),
             other => panic!("{other} is active but this target has no scenario for it"),
         };
         clio_attacks::Observed { refused }
     }
 }
 
-// S-75 S-76: attacks 65, 66 and 96
+// S-75 S-76: attacks 65, 66, 96 and 112
 #[test]
 fn the_walls_cases_are_active_and_refused() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");

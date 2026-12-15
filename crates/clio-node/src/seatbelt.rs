@@ -44,6 +44,9 @@ const SYSTEM_VAR: &str = r#"(allow file-read* file-read-metadata (subpath "/priv
 (allow file-read-metadata (literal "/private") (literal "/private/var") (literal "/private/var/db"))
 "#;
 
+/// The Keychain's service (`security find-generic-password` asks it, J): never reachable.
+const KEYCHAIN: &str = "(deny mach-lookup (global-name \"com.apple.SecurityServer\"))\n";
+
 /// The mach services the network needs (name resolution, certificates, the system's proxy
 /// settings). Never the Keychain, LaunchServices, Apple Events or `launchd`.
 const NETWORK_SERVICES: [&str; 5] = [
@@ -327,6 +330,9 @@ impl Profile {
                 lit(a)
             );
         }
+        // The Keychain answers through this service, not its files (J, on the runner): denied last,
+        // so no rule before it opens it, whatever a caller adds.
+        out += KEYCHAIN;
         out
     }
 }
@@ -707,6 +713,28 @@ mod tests {
         );
     }
 
+    // S-75: the Keychain's service is the profile's last word, whatever was opened before it,
+    // and nothing in the builder ever allows it.
+    #[test]
+    fn the_keychains_service_is_denied_last_in_every_profile() {
+        let (_t, root) = dir();
+        let mut p = Profile::base();
+        p.network()
+            .read_write(&root)
+            .unwrap()
+            .wall(&root.join("x"))
+            .unwrap();
+        let text = p.text();
+        assert!(text.ends_with(KEYCHAIN), "{text}");
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("(allow") && l.contains("SecurityServer")),
+            "{text}"
+        );
+        assert!(!NETWORK_SERVICES.iter().any(|s| s.contains("Security")));
+    }
+
     // A read of the wall itself reopens nothing, and a window inside that wall still opens: the
     // wall is denied again right after the outer read, before the deeper window.
     #[test]
@@ -876,7 +904,12 @@ mod tests {
             "appleevents",
             "com.apple.xpc.launchd",
         ] {
-            assert!(!t.to_lowercase().contains(&never.to_lowercase()), "{never}");
+            // Named only where it is denied (the Keychain, last).
+            let opens = t
+                .lines()
+                .filter(|l| !l.starts_with("(deny"))
+                .any(|l| l.to_lowercase().contains(&never.to_lowercase()));
+            assert!(!opens, "{never}");
         }
     }
 
