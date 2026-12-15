@@ -2294,4 +2294,25 @@ fn seatbelt_for_real_walls_what_it_must_and_nothing_outlives_a_command() {
         .unwrap();
     assert!(o.stopped && !o.success(), "{o:?}");
     gone_mac(&mk, "a stop");
+
+    // A daemon that leaves its session on every hop (`setsid` is denied: through `posix_spawn`)
+    // is found by the jail's key when the command ends: its heartbeat stops.
+    std::fs::write(
+        d.path().join("chain.py"),
+        "import os, sys, time\nopen(sys.argv[1], 'w').write(str(os.getpid()))\ntime.sleep(0.01)\n\
+         os.posix_spawn(sys.executable, [sys.executable, __file__, sys.argv[1]], dict(os.environ), setsid=True)\n",
+    )
+    .unwrap();
+    let beat = d.path().join("beat");
+    let o = h
+        .run(&job(
+            d.path(),
+            "python3 chain.py beat </dev/null >/dev/null 2>&1 & sleep 1; test -s beat && echo started",
+        ))
+        .unwrap();
+    assert_eq!(o.stdout, "started\n", "{o:?}");
+    let b1 = std::fs::read_to_string(&beat).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let b2 = std::fs::read_to_string(&beat).unwrap();
+    assert_eq!(b1, b2, "the daemon outlived the command: {o:?}");
 }
