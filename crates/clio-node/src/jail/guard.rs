@@ -9,17 +9,18 @@ use std::process::Stdio;
 
 use super::{Limits, find_in_trusted};
 
-/// `argv` under the limits `ulimit` cuts: CPU seconds, file size (in 512-byte blocks), open
-/// files, no core. One `ulimit` per limit (some `sh` take only one), and a limit that cannot be
-/// set stops the command before it starts.
-pub(crate) fn ulimits(lim: &Limits, argv: &[String]) -> Vec<String> {
+/// `argv`, run in `dir`, under the limits `ulimit` cuts: CPU seconds, file size (in 512-byte
+/// blocks), open files, no core. One `ulimit` per limit (some `sh` take only one), and a limit
+/// that cannot be set, or a `dir` it cannot enter, stops the command before it starts.
+pub(crate) fn ulimits(lim: &Limits, dir: &Path, argv: &[String]) -> Vec<String> {
     let blocks = lim.file_bytes.div_ceil(512).max(1);
     let script = format!(
-        "ulimit -t {} && ulimit -f {blocks} && ulimit -n {} && ulimit -c 0 && exec \"$@\"",
+        "cd -- \"$1\" && shift && ulimit -t {} && ulimit -f {blocks} && ulimit -n {} && ulimit -c 0 && exec \"$@\"",
         lim.cpu_secs.max(1),
         lim.open_files.max(1),
     );
     let mut out = vec!["/bin/sh".into(), "-c".into(), script, "sh".into()];
+    out.push(dir.to_string_lossy().into_owned());
     out.extend(argv.iter().cloned());
     out
 }
@@ -166,12 +167,14 @@ mod tests {
             open_files: 33,
             ..Limits::default()
         };
+        let t = tempfile::tempdir().unwrap();
         let argv = ulimits(
             &lim,
+            t.path(),
             &[
                 "/bin/sh".into(),
                 "-c".into(),
-                "ulimit -t; ulimit -f; ulimit -n; ulimit -c".into(),
+                "ulimit -t; ulimit -f; ulimit -n; ulimit -c; pwd -P".into(),
             ],
         );
         assert_eq!(argv[..2], ["/bin/sh".to_owned(), "-c".to_owned()]);
@@ -184,7 +187,8 @@ mod tests {
             .map(str::to_owned)
             .collect();
         // 1000 bytes is 2 blocks of 512: never less than asked.
-        assert_eq!(said, ["7", "2", "33", "0"], "{o:?}");
+        let here = std::fs::canonicalize(t.path()).unwrap();
+        assert_eq!(said, ["7", "2", "33", "0", here.to_str().unwrap()], "{o:?}");
     }
 
     #[test]

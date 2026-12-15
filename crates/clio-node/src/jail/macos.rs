@@ -1,37 +1,172 @@
-//! macOS: no jail yet (fase 1 of the macOS plan builds it with Seatbelt), so nothing is run.
+//! macOS: the jail is Seatbelt (`sandbox-exec -p <profile>`), with `ulimit` for the limits it
+//! cuts and a guard from outside for memory, processes and the death with `clio` (`guard.rs`).
+//! What it does not give, against Linux: no size limit on the private `TMPDIR`, and the working
+//! folder is seen at its real path (there is no `/work`).
 
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
-use super::{Job, Limits};
+use super::guard::{Guard, ulimits};
+use super::{Job, Limits, ScratchDir, find_in_trusted};
+use crate::seatbelt::Profile;
 
-/// No launcher can be made here: `detect` always says why.
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+const ENV: &str = "/usr/bin/env";
+
 #[derive(Debug, Clone)]
-pub(super) enum Launcher {}
+pub(super) struct Launcher {
+    /// The developer dir (`xcode-select -p`): git, python3 and the rest without the `/usr/bin`
+    /// trampolines, which do not start in a jail.
+    developer: PathBuf,
+}
+
+/// A run's own folder: its `HOME` and its `TMPDIR`, removed with it.
+pub(super) struct RunDir {
+    _dir: ScratchDir,
+    home: PathBuf,
+    tmp: PathBuf,
+}
 
 impl Launcher {
+    /// Finds Seatbelt and the developer tools. This does NOT prove a jail starts here (inside
+    /// another sandbox it cannot): `Jail::probe` does.
     pub(super) fn detect() -> Result<Self, String> {
-        Err("the jail exists only on Linux (it needs bubblewrap)".into())
+        for p in [SANDBOX_EXEC, ENV, "/bin/sh", "/bin/ps", "/bin/kill"] {
+            if !Path::new(p).is_file() {
+                return Err(format!("{p} is missing: the jail needs it"));
+            }
+        }
+        let select = find_in_trusted("xcode-select").ok_or("xcode-select is missing")?;
+        let out = clio_core::child::command(&select)
+            .arg("-p")
+            .env_clear()
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("xcode-select: {e}"))?;
+        let developer = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        if !out.status.success() || !developer.join("usr/bin/python3").is_file() {
+            return Err(
+                "Apple's command line tools are not installed (they bring python3 and git): \
+                 run xcode-select --install"
+                    .into(),
+            );
+        }
+        Ok(Self { developer })
     }
 
     pub(super) fn program(&self) -> &Path {
-        match *self {}
+        Path::new(ENV)
     }
 
     pub(super) fn describe(&self) -> String {
-        match *self {}
+        "Seatbelt (sandbox-exec)".into()
     }
 
-    pub(super) fn work_inside(&self, _work: &Path) -> PathBuf {
-        match *self {}
+    /// The real, canonical path: Seatbelt shows no folder at another path.
+    pub(super) fn work_inside(&self, work: &Path) -> PathBuf {
+        std::fs::canonicalize(work).unwrap_or_else(|_| work.to_path_buf())
     }
 
-    pub(super) fn args(&self, _job: &Job, _lim: &Limits) -> Result<Vec<String>, String> {
-        match *self {}
+    pub(super) fn run_dir(&self) -> Result<RunDir, String> {
+        let dir = ScratchDir::new("jail")?;
+        let (home, tmp) = (dir.path().join("home"), dir.path().join("tmp"));
+        for d in [&home, &tmp] {
+            std::fs::create_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        Ok(RunDir {
+            _dir: dir,
+            home,
+            tmp,
+        })
+    }
+
+    pub(super) fn guard(&self, lim: &Limits) -> Result<Option<Guard>, String> {
+        Guard::new(lim).map(Some)
+    }
+
+    /// `env -i <fixed variables> sandbox-exec -p <profile> sh <ulimit…> <argv>` for `job`.
+    pub(super) fn args(
+        &self,
+        job: &Job,
+        lim: &Limits,
+        run: &RunDir,
+    ) -> Result<Vec<String>, String> {
+        let work = job
+            .work
+            .canonicalize()
+            .map_err(|e| format!("working folder {}: {e}", job.work.display()))?;
+        if !work.is_dir() {
+            return Err(format!("{} is not a folder", work.display()));
+        }
+        let mut p = Profile::base();
+        p.read(&self.developer)?;
+        if job.work_read_only {
+            p.read(&work)?;
+        } else {
+            p.read_write(&work)?;
+        }
+        for rel in &job.read_only {
+            let host = work.join(rel);
+            if host.exists() && !rel.contains("..") {
+                p.read_only(&host)?;
+            }
+        }
+        for (host, inside) in &job.mounts {
+            if host != inside {
+                return Err(format!(
+                    "{} cannot be shown at {} here: Seatbelt shows a folder only where it is",
+                    host.display(),
+                    inside.display()
+                ));
+            }
+            p.read(host)?;
+        }
+        p.read_write(&run.home)?.read_write(&run.tmp)?;
+
+        let mut a = vec!["-i".to_owned()];
+        let dev_bin = self.developer.join("usr/bin");
+        let fixed = [
+            ("PATH", format!("{}:/usr/bin:/bin", dev_bin.display())),
+            ("HOME", run.home.to_string_lossy().into_owned()),
+            ("LANG", "C.UTF-8".into()),
+            ("TMPDIR", run.tmp.to_string_lossy().into_owned()),
+        ];
+        for (k, v) in fixed
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .chain(job.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        {
+            if k.is_empty() || k.contains('=') {
+                return Err(format!("{k:?} is not a variable's name"));
+            }
+            a.push(format!("{k}={v}"));
+        }
+        a.extend([SANDBOX_EXEC.into(), "-p".into(), p.text()]);
+        let mut argv = job.argv.clone();
+        // `/usr/bin/python3` and the like are trampolines into the developer dir that do not
+        // start in a jail; the developer dir's own program is the same tool.
+        if let Some(name) = argv
+            .first()
+            .and_then(|a| a.strip_prefix("/usr/bin/"))
+            .filter(|n| !n.contains('/'))
+            && dev_bin.join(name).is_file()
+        {
+            argv[0] = dev_bin.join(name).to_string_lossy().into_owned();
+        }
+        a.extend(ulimits(lim, &work, &argv));
+        Ok(a)
     }
 }
 
+/// Why the probe failed, in words.
 pub(super) fn probe_failed(why: &str) -> String {
+    if why.contains("Operation not permitted") {
+        return format!(
+            "the jail cannot start here: Clio itself runs inside a sandbox, and one cannot be \
+             put inside another ({why})"
+        );
+    }
     format!("the jail cannot start here ({why})")
 }
 

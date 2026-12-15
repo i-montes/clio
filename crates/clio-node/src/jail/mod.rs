@@ -263,20 +263,28 @@ impl Jail {
 
     /// The exact arguments of `program()`. Public so tests (and a reviewer) can read what the
     /// jail is. `argv[0]` must be an absolute path inside the jail.
+    /// On macOS the run's own folder it names is removed when this returns: only `run` keeps it.
     pub fn args(&self, job: &Job) -> Result<Vec<String>, String> {
+        self.args_in(job, &self.os.run_dir()?)
+    }
+
+    fn args_in(&self, job: &Job, run: &os::RunDir) -> Result<Vec<String>, String> {
         let first = job.argv.first().ok_or("empty command")?;
         if !first.starts_with('/') {
             return Err(format!("{first:?} is not an absolute path inside the jail"));
         }
         self.os
-            .args(job, job.limits.as_ref().unwrap_or(&self.limits))
+            .args(job, job.limits.as_ref().unwrap_or(&self.limits), run)
     }
 
     /// Runs the job and waits for it. `Err` means the jail itself could not be built or started
     /// as a process; a command that fails or is killed is an `Ok` with its outcome.
     pub fn run(&self, job: &Job) -> Result<JailOutput, String> {
         let lim = job.limits.as_ref().unwrap_or(&self.limits);
-        let args = self.args(job)?;
+        // Kept until the run is over: on macOS its HOME and TMPDIR.
+        let run = self.os.run_dir()?;
+        let args = self.args_in(job, &run)?;
+        let guard = self.os.guard(lim)?;
         run_command(
             self.program(),
             &args,
@@ -287,7 +295,7 @@ impl Jail {
             &|| false,
             None,
             None,
-            None,
+            guard.as_ref(),
         )
     }
 }

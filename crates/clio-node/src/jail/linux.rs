@@ -52,6 +52,9 @@ pub(crate) fn bwrap_version(bwrap: &Path) -> Result<(u32, u32, u32), String> {
     Ok(version)
 }
 
+/// Nothing of its own per run: `bwrap` makes the run's `/tmp` and home.
+pub(super) struct RunDir;
+
 #[derive(Debug, Clone)]
 pub(super) struct Launcher {
     bwrap: PathBuf,
@@ -91,8 +94,22 @@ impl Launcher {
         PathBuf::from(WORK)
     }
 
+    pub(super) fn run_dir(&self) -> Result<RunDir, String> {
+        Ok(RunDir)
+    }
+
+    /// No guard: the pid namespace, `--die-with-parent` and `prlimit` do its work.
+    pub(super) fn guard(&self, _lim: &Limits) -> Result<Option<super::guard::Guard>, String> {
+        Ok(None)
+    }
+
     /// The arguments of `bwrap` for `job`, with the limits `lim`.
-    pub(super) fn args(&self, job: &Job, lim: &Limits) -> Result<Vec<String>, String> {
+    pub(super) fn args(
+        &self,
+        job: &Job,
+        lim: &Limits,
+        _run: &RunDir,
+    ) -> Result<Vec<String>, String> {
         let work = job
             .work
             .canonicalize()

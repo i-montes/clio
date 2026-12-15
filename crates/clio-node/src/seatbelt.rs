@@ -55,6 +55,8 @@ struct Wall {
     at: PathBuf,
     /// Each entry the path as given walks through (a link too), named without following it.
     entries: Vec<PathBuf>,
+    /// Hidden (no reading either), or only kept from being written.
+    hides: bool,
 }
 
 #[derive(Default)]
@@ -66,11 +68,11 @@ pub(crate) struct Profile {
 /// A window (a read inside a wall) is allowed after every wall, so it would reopen a wall that is
 /// it or lies inside it.
 fn reopens(walls: &[Wall], read: &Path) -> Option<PathBuf> {
-    if !walls.iter().any(|w| read.starts_with(&w.at)) {
+    let hiding = || walls.iter().filter(|w| w.hides);
+    if !hiding().any(|w| read.starts_with(&w.at)) {
         return None;
     }
-    walls
-        .iter()
+    hiding()
         .find(|w| w.at.starts_with(read))
         .map(|w| w.at.clone())
 }
@@ -112,6 +114,16 @@ impl Profile {
     /// folder above it that sits inside something writable stays where it is: those of its
     /// canonical path and those of the path as given, a link on the way included.
     pub fn wall(&mut self, path: &Path) -> Result<&mut Self, String> {
+        self.add_wall(path, true)
+    }
+
+    /// Readable but never written, removed or renamed (inside something writable), with the
+    /// folders above it kept in place as a wall's.
+    pub fn read_only(&mut self, path: &Path) -> Result<&mut Self, String> {
+        self.add_wall(path, false)
+    }
+
+    fn add_wall(&mut self, path: &Path, hides: bool) -> Result<&mut Self, String> {
         let at = canonical(path)?;
         let mut entries = Vec::new();
         let mut given = PathBuf::new();
@@ -121,7 +133,7 @@ impl Profile {
                 entries.push(canonical(parent)?.join(name));
             }
         }
-        let wall = Wall { at, entries };
+        let wall = Wall { at, entries, hides };
         for r in &self.rules {
             if let Rule::ReadWrite(p) = r
                 && p.starts_with(&wall.at)
@@ -179,7 +191,7 @@ impl Profile {
     }
 
     pub fn text(&self) -> String {
-        let inside_wall = |p: &Path| self.walls.iter().any(|w| p.starts_with(&w.at));
+        let inside_wall = |p: &Path| self.walls.iter().any(|w| w.hides && p.starts_with(&w.at));
         let mut out = String::from(BASE);
         let mut windows = Vec::new();
         for r in &self.rules {
@@ -193,7 +205,12 @@ impl Profile {
             }
         }
         for w in &self.walls {
-            out += &format!("(deny file-read* file-write* (subpath {}))\n", lit(&w.at));
+            let what = if w.hides {
+                "file-read* file-write*"
+            } else {
+                "file-write*"
+            };
+            out += &format!("(deny {what} (subpath {}))\n", lit(&w.at));
         }
         for p in windows {
             out += &format!("(allow file-read* (subpath {}))\n", lit(p));
@@ -430,6 +447,29 @@ mod tests {
             home.display()
         );
         assert!(t.contains(&wall), "{t}");
+    }
+
+    #[test]
+    fn a_read_only_path_is_denied_writes_only_and_its_folders_stay() {
+        let (_t, root) = dir();
+        let work = root.join("work");
+        let mut p = Profile::base();
+        p.read_write(&work)
+            .unwrap()
+            .read_only(&work.join("tests/conftest.py"))
+            .unwrap();
+        let t = p.text();
+        let ro = format!(
+            "(deny file-write* (subpath \"{}/tests/conftest.py\"))",
+            work.display()
+        );
+        assert!(t.contains(&ro), "{t}");
+        assert!(!t.contains("(deny file-read* file-write* (subpath"), "{t}");
+        let tests = format!("file-write-owner (literal \"{}/tests\"))", work.display());
+        assert!(t.contains(&tests), "{t}");
+        // Reading inside it is no window, and nothing writable goes in it.
+        p.read(&work.join("tests/conftest.py")).unwrap();
+        assert!(p.read_write(&work.join("tests/conftest.py")).is_err());
     }
 
     #[test]
