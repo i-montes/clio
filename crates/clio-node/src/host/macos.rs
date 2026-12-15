@@ -246,6 +246,10 @@ impl HostJail {
         if job.read_only && job.sockets {
             p.unix_sockets();
         }
+        // A review's command makes no unix socket (bwrap's seccomp filter, on Linux).
+        if job.read_only && !job.sockets {
+            p.no_unix_sockets();
+        }
         // The folders every user's programs share (other programs' sockets, `tmux`'s and
         // `screen`'s among them) are closed: what is allowed later inside them opens.
         p.deny(Path::new("/private/tmp"))?

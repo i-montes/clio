@@ -314,9 +314,15 @@ fn scope_commands_have_no_network_and_cannot_write() {
         .nth(1)
         .and_then(|l| l.split(']').next())
         .unwrap();
-    assert_eq!(listed.trim(), ". .. vault", "{r:?}");
+    // bwrap lists the home with only the way to what it shows; Seatbelt lists none of it.
+    let want = if cfg!(target_os = "macos") {
+        ""
+    } else {
+        ". .. vault"
+    };
+    assert_eq!(listed.trim(), want, "{r:?}");
     assert!(!out.contains("TRANSCRIPT"), "{r:?}");
-    if e.r.starts_with("/home") {
+    if e.r.starts_with("/home") || e.r.starts_with("/Users") {
         assert!(!out.contains("BESIDE"), "{r:?}");
     }
     assert!(out.contains("VAR[]"), "{r:?}");

@@ -2249,7 +2249,8 @@ fn seatbelt_for_real_walls_what_it_must_and_nothing_outlives_a_command() {
     let mut j = job(
         d.path(),
         &format!(
-            "nc -U {} </dev/null 2>/dev/null && echo WALLED; nc -U {} </dev/null && echo OPEN",
+            "c() {{ python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' \"$1\" 2>/dev/null; }}; \
+             c {} && echo WALLED; c {} && echo OPEN",
             walled.display(),
             open.display()
         ),
