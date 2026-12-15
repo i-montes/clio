@@ -130,8 +130,7 @@ fn profile(j: &PiJail, l: &Launch) -> Result<String, String> {
     } else {
         p.read(&l.cwd)?;
     }
-    p.fixed("(allow system-socket (socket-domain AF_INET))")
-        .loopback_port(port);
+    p.loopback_port(port);
     Ok(p.text())
 }
 
