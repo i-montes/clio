@@ -112,10 +112,19 @@ jobs:
       # S-41: the workspace forbids unsafe and every crate must inherit that lint.
       - run: |
           grep -q '^unsafe_code = "forbid"' Cargo.toml
-          for f in crates/*/Cargo.toml testing/*/Cargo.toml; do
+          # Every member of the workspace, wherever it lives, but the one exception below.
+          # (an assignment, so a failing `cargo metadata` fails the step instead of an empty loop)
+          members=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print("\n".join(p["manifest_path"] for p in json.load(sys.stdin)["packages"]))')
+          test "$(echo "$members" | wc -l)" -gt 10
+          for f in $members; do
+            case "$f" in */sys/seatbelt-check/Cargo.toml) continue ;; esac
             grep -A1 '^\[lints\]' "$f" | grep -q '^workspace = true' || { echo "$f does not inherit workspace lints"; exit 1; }
           done
           ! grep -rnE 'allow\(unsafe_code\)|unsafe (fn|impl|\{)' --include=*.rs crates testing
+          # Its one exception (approved 2026-12-14): sys/seatbelt-check, macOS's sandbox_check.
+          # Nothing else lives in sys/, and any change to it has to update the pinned hashes.
+          test "$(git ls-files sys)" = "$(printf '%s\n' sys/seatbelt-check/Cargo.toml sys/seatbelt-check/src/lib.rs)"
+          sha256sum -c scripts/unsafe-exceptions.sha256
 
   # 075: unit, acceptance and attack tests run above (cargo test --workspace); this is the
   # bench in replay mode, which blocks when success or cost get worse than the baseline allows.
