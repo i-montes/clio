@@ -505,12 +505,14 @@ fn forward(mut c: TcpStream, upstream: &Path) {
 /// every one failed to get out.
 fn probe_main(args: &[String]) -> Result<i32, String> {
     let (mut tcp, mut abstract_name, mut denied) = (None, None, None);
+    let mut forward = FORWARD_ADDR.to_owned();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--tcp-port" => tcp = it.next().and_then(|p| p.parse::<u16>().ok()),
             "--abstract" => abstract_name = it.next().cloned(),
             "--denied" => denied = it.next().cloned(),
+            "--forward" => forward = it.next().cloned().unwrap_or(forward),
             other => return Err(format!("pi-net probe: argumento desconocido {other}")),
         }
     }
@@ -535,13 +537,10 @@ fn probe_main(args: &[String]) -> Result<i32, String> {
         );
     }
     if let Some(name) = &abstract_name {
-        check(
-            "the host abstract socket",
-            super::jail::abstract_reachable(name),
-        );
+        check("a host unix socket", super::jail::abstract_reachable(name));
     }
     if let Some(target) = denied {
-        let refused = TcpStream::connect(FORWARD_ADDR)
+        let refused = TcpStream::connect(&forward)
             .ok()
             .and_then(|mut s| {
                 s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;

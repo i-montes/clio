@@ -143,7 +143,7 @@ table! {
     NoteDoctorOk: "todo bien", "all good";
     NoteNewVault: "creado y abierto", "created and open";
     NoteOpened: "abierto", "open";
-    NoteMac: "macOS: todavía sin jaula; los servicios no funcionan", "macOS: no jail yet; services do not run";
+    NoteMac: "macOS: los servicios todavía no funcionan", "macOS: services do not run yet";
     NoteMacTimer: "macOS: no hay temporizador todavía", "macOS: no timer yet";
     NoteNoSudo: "no tienes sudo: pide a un administrador que instale bubblewrap", "no sudo: ask an administrator to install bubblewrap";
     NoteNoSudoLinger: "no tienes sudo: el temporizador se detiene al cerrar la sesión", "no sudo: the timer stops when you log out";

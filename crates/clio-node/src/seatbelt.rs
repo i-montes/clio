@@ -35,6 +35,13 @@ const BASE: &str = r#"(version 1)
 (deny network*)
 "#;
 
+/// A strict profile's metadata besides what it opens: the links at the root and the folders of
+/// the base's own paths.
+const STRICT_METADATA: &str = r#"(allow file-read-metadata (literal "/private") (literal "/private/var")
+  (literal "/private/var/db") (literal "/var") (literal "/tmp") (literal "/etc") (literal "/dev")
+  (literal "/Library") (literal "/Library/Preferences"))
+"#;
+
 /// What every process needs to start from under `/private/var` (`/bin/sh` finds its shell in
 /// `select`), opened again last: a mask of `/var` (a service's, a scoped job's) hides the rest of
 /// it, never these system files (k11, on the runner).
@@ -64,6 +71,8 @@ enum Rule {
     Sockets(PathBuf),
     /// The run's own folder: read-write, inside a wall too.
     Own(PathBuf),
+    /// Only there: the folder and the way to it exist, nothing in it can be seen.
+    There(PathBuf),
     Text(String),
 }
 
@@ -86,9 +95,11 @@ struct Wall {
 }
 
 #[derive(Default)]
-pub(crate) struct Profile {
+pub struct Profile {
     rules: Vec<Rule>,
     walls: Vec<Wall>,
+    /// No file's metadata but what is opened and the folders on the way to it.
+    strict: bool,
 }
 
 impl Profile {
@@ -97,10 +108,27 @@ impl Profile {
         Self::default()
     }
 
+    /// As `base`, but a file's metadata only where something is opened and on the way to it: a
+    /// file nothing opens does not even exist from inside (`test -e` is false), as under bwrap.
+    /// Node, `cd` and `getcwd` still work (k10, on the runner).
+    pub fn strict() -> Self {
+        Self {
+            strict: true,
+            ..Self::default()
+        }
+    }
+
     /// Read-only. Inside a wall it is a window: it is allowed after the wall's `deny`, and a wall
     /// inside the window is denied again after it.
     pub fn read(&mut self, path: &Path) -> Result<&mut Self, String> {
         self.rules.push(Rule::Read(canonical(path)?));
+        Ok(self)
+    }
+
+    /// The folder exists, and so does the way to it, but nothing in it is seen or read: a
+    /// process may stand there (its working folder) and see an empty one.
+    pub fn there(&mut self, path: &Path) -> Result<&mut Self, String> {
+        self.rules.push(Rule::There(canonical(path)?));
         Ok(self)
     }
 
@@ -252,7 +280,11 @@ impl Profile {
     pub fn text(&self) -> String {
         let hiding = || self.walls.iter().filter(|w| w.kind == Kind::Hide);
         let inside_wall = |p: &Path| hiding().any(|w| p.starts_with(&w.at));
-        let mut out = String::from(BASE);
+        let mut out = if self.strict {
+            BASE.replace("(allow file-read-metadata)\n", STRICT_METADATA)
+        } else {
+            String::from(BASE)
+        };
         // What opens inside a wall (`true`: written too), after the walls.
         let mut windows: Vec<(&PathBuf, bool)> = Vec::new();
         // The sockets that open inside a wall, last.
@@ -265,6 +297,10 @@ impl Profile {
                 Rule::Own(p) if inside_wall(p) => windows.push((p, true)),
                 Rule::Own(p) => out += &writable(p),
                 Rule::Deny(p) => out += &hidden(p),
+                Rule::There(p) => {
+                    out += &format!("(allow file-read-metadata (literal {}))\n", lit(p));
+                    out += &on_the_way(p);
+                }
                 Rule::Sockets(p) => {
                     let rule = format!(
                         "(allow network-outbound (remote unix-socket (subpath {})))\n",
@@ -704,6 +740,46 @@ mod tests {
         assert!(
             way.starts_with("(allow file-read-metadata") && !way.contains("subpath"),
             "{way}"
+        );
+    }
+
+    // A strict profile shows no file's metadata but what it opens and the way there; a folder
+    // that is only `there` exists, and nothing in it does.
+    #[test]
+    fn a_strict_profile_shows_only_what_it_opens_and_a_folder_that_is_only_there() {
+        let (_t, root) = dir();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut p = Profile::strict();
+        p.there(&home).unwrap();
+        let text = p.text();
+        assert!(
+            !text.lines().any(|l| l == "(allow file-read-metadata)"),
+            "{text}"
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        let i = lines
+            .iter()
+            .position(|l| {
+                *l == format!(
+                    "(allow file-read-metadata (literal \"{}\"))",
+                    home.display()
+                )
+            })
+            .unwrap();
+        assert!(
+            lines[i + 1].contains(&format!("(literal \"{}\")", root.display())),
+            "{text}"
+        );
+        assert!(
+            !text.contains(&format!("(subpath \"{}\")", home.display())),
+            "{text}"
+        );
+        assert!(
+            Profile::base()
+                .text()
+                .lines()
+                .any(|l| l == "(allow file-read-metadata)")
         );
     }
 

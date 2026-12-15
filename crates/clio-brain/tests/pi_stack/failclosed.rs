@@ -114,7 +114,7 @@ fn pi_in_these_tests_runs_inside_the_products_jail() {
     match status() {
         Status::Ready(_) => {}
         Status::Off => panic!("CLIO_PI_JAIL=off: the stack scenarios would run without the jail"),
-        Status::Unsupported | Status::Unavailable(_) => {
+        Status::Unavailable(_) => {
             assert!(
                 std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
                 "CLIO_REQUIRE_JAIL is set and the jail cannot run here"

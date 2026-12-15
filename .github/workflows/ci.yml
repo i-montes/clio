@@ -69,6 +69,18 @@ jobs:
       # --no-fail-fast: cargo stops at the first failing test binary, and what runs after it is
       # never seen; that hid the macOS failures of whole crates for weeks.
       - run: cargo test --locked --workspace --all-features --no-fail-fast
+      # macOS: Pi's jail (Seatbelt) with the real Node and Pi, mandatory. After the workspace's
+      # tests on purpose: the chat's end-to-end tests are Linux's until the TUI runs here (fase 3).
+      - name: Node and Pi for Pi's jail (macOS)
+        if: matrix.os == 'macos-latest'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Pi's jail, for real (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          (cd adapters/pi && npm ci --ignore-scripts)
+          CLIO_REQUIRE_JAIL=1 CLIO_REQUIRE_PI=1 cargo test --locked -p clio-brain --all-features --test pi_jail
       # The memory engine's own tests (acceptance 25, recall over 50k memories, included) run in the
       # CI of i-montes/clio-memory, the repository it lives in.
 
