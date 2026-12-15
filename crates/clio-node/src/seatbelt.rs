@@ -50,10 +50,29 @@ enum Rule {
     Text(String),
 }
 
+struct Wall {
+    /// Canonical.
+    at: PathBuf,
+    /// Each entry the path as given walks through (a link too), named without following it.
+    entries: Vec<PathBuf>,
+}
+
 #[derive(Default)]
 pub(crate) struct Profile {
     rules: Vec<Rule>,
-    walls: Vec<PathBuf>,
+    walls: Vec<Wall>,
+}
+
+/// A window (a read inside a wall) is allowed after every wall, so it would reopen a wall that is
+/// it or lies inside it.
+fn reopens(walls: &[Wall], read: &Path) -> Option<PathBuf> {
+    if !walls.iter().any(|w| read.starts_with(&w.at)) {
+        return None;
+    }
+    walls
+        .iter()
+        .find(|w| w.at.starts_with(read))
+        .map(|w| w.at.clone())
 }
 
 impl Profile {
@@ -65,17 +84,24 @@ impl Profile {
     /// Read-only. Inside a wall it is a window: it is allowed after the wall's `deny`.
     pub fn read(&mut self, path: &Path) -> Result<&mut Self, String> {
         let p = canonical(path)?;
+        if let Some(w) = reopens(&self.walls, &p) {
+            return Err(format!(
+                "reading {} would reopen the wall {}",
+                p.display(),
+                w.display()
+            ));
+        }
         self.rules.push(Rule::Read(p));
         Ok(self)
     }
 
     pub fn read_write(&mut self, path: &Path) -> Result<&mut Self, String> {
         let p = canonical(path)?;
-        if let Some(w) = self.walls.iter().find(|w| p.starts_with(w)) {
+        if let Some(w) = self.walls.iter().find(|w| p.starts_with(&w.at)) {
             return Err(format!(
                 "{} is inside the wall {}",
                 p.display(),
-                w.display()
+                w.at.display()
             ));
         }
         self.rules.push(Rule::ReadWrite(p));
@@ -83,17 +109,42 @@ impl Profile {
     }
 
     /// Denied to read and write (its metadata too: from inside it does not exist), and every
-    /// folder above it that sits inside something writable stays where it is.
+    /// folder above it that sits inside something writable stays where it is: those of its
+    /// canonical path and those of the path as given, a link on the way included.
     pub fn wall(&mut self, path: &Path) -> Result<&mut Self, String> {
-        let w = canonical(path)?;
+        let at = canonical(path)?;
+        let mut entries = Vec::new();
+        let mut given = PathBuf::new();
+        for c in path.components() {
+            given.push(c);
+            if let (Component::Normal(name), Some(parent)) = (c, given.parent()) {
+                entries.push(canonical(parent)?.join(name));
+            }
+        }
+        let wall = Wall { at, entries };
         for r in &self.rules {
             if let Rule::ReadWrite(p) = r
-                && p.starts_with(&w)
+                && p.starts_with(&wall.at)
             {
                 return Err(format!("{} is writable inside the wall", p.display()));
             }
         }
-        self.walls.push(w);
+        let mut walls = std::mem::take(&mut self.walls);
+        walls.push(wall);
+        let bad = self.rules.iter().find_map(|r| match r {
+            Rule::Read(p) => reopens(&walls, p).map(|w| (p.clone(), w)),
+            _ => None,
+        });
+        if let Some((p, w)) = bad {
+            walls.pop();
+            self.walls = walls;
+            return Err(format!(
+                "reading {} would reopen the wall {}",
+                p.display(),
+                w.display()
+            ));
+        }
+        self.walls = walls;
         Ok(self)
     }
 
@@ -128,7 +179,7 @@ impl Profile {
     }
 
     pub fn text(&self) -> String {
-        let inside_wall = |p: &Path| self.walls.iter().any(|w| p.starts_with(w));
+        let inside_wall = |p: &Path| self.walls.iter().any(|w| p.starts_with(&w.at));
         let mut out = String::from(BASE);
         let mut windows = Vec::new();
         for r in &self.rules {
@@ -142,7 +193,7 @@ impl Profile {
             }
         }
         for w in &self.walls {
-            out += &format!("(deny file-read* file-write* (subpath {}))\n", lit(w));
+            out += &format!("(deny file-read* file-write* (subpath {}))\n", lit(&w.at));
         }
         for p in windows {
             out += &format!("(allow file-read* (subpath {}))\n", lit(p));
@@ -159,7 +210,13 @@ impl Profile {
         let ancestors: BTreeSet<&Path> = self
             .walls
             .iter()
-            .flat_map(|w| w.ancestors().skip(1))
+            .flat_map(|w| {
+                let at = w.at.as_path();
+                let given = w.entries.iter().map(PathBuf::as_path);
+                at.ancestors()
+                    .skip(1)
+                    .chain(given.filter(move |e| *e != at))
+            })
             .filter(|a| writable.iter().any(|p| a.starts_with(p)))
             .collect();
         for a in ancestors {
@@ -329,6 +386,53 @@ mod tests {
     }
 
     #[test]
+    fn a_window_never_reopens_a_wall_whatever_the_order_of_the_calls() {
+        let (_t, root) = dir();
+        let (clio, skills) = (root.join("clio"), root.join("clio/skills"));
+        let private = skills.join("private");
+        let mut p = Profile::base();
+        p.wall(&clio).unwrap();
+        assert!(p.read(&clio).is_err(), "the wall itself");
+        p.read(&skills).unwrap();
+        assert!(p.wall(&private).is_err(), "a wall inside a window");
+        let mut p = Profile::base();
+        p.wall(&clio).unwrap().wall(&private).unwrap();
+        assert!(p.read(&skills).is_err(), "a window over a wall");
+        // Outside every wall a read is not a window: it comes before the walls.
+        p.read(&root).unwrap();
+    }
+
+    #[test]
+    fn a_wall_reached_through_a_link_keeps_the_link_and_its_folders_in_place() {
+        let (_t, root) = dir();
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join("dotfiles/clio")).unwrap();
+        std::fs::create_dir_all(home.join(".config")).unwrap();
+        std::os::unix::fs::symlink(home.join("dotfiles/clio"), home.join(".config/clio")).unwrap();
+        let mut p = Profile::base();
+        p.read_write(&home)
+            .unwrap()
+            .wall(&home.join(".config/clio"))
+            .unwrap();
+        let t = p.text();
+        let fixed =
+            |a: &Path| t.contains(&format!("file-write-owner (literal \"{}\"))", a.display()));
+        for a in [
+            home.join(".config/clio"),
+            home.join(".config"),
+            home.join("dotfiles"),
+            home.clone(),
+        ] {
+            assert!(fixed(&a), "{} in:\n{t}", a.display());
+        }
+        let wall = format!(
+            "(deny file-read* file-write* (subpath \"{}/dotfiles/clio\"))",
+            home.display()
+        );
+        assert!(t.contains(&wall), "{t}");
+    }
+
+    #[test]
     fn nothing_writable_goes_inside_a_wall() {
         let (_t, root) = dir();
         let mut p = Profile::base();
@@ -368,12 +472,16 @@ mod tests {
         std::fs::create_dir_all(wall.join("window")).unwrap();
         std::fs::write(wall.join("secret"), "s3cret").unwrap();
         std::fs::write(wall.join("window/open"), "open").unwrap();
+        let deep = root.join("a/w");
+        std::fs::create_dir_all(&deep).unwrap();
         let mut p = Profile::base();
         p.read_write(&root)
             .unwrap()
             .wall(&wall)
             .unwrap()
             .read(&wall.join("window"))
+            .unwrap()
+            .wall(&deep)
             .unwrap();
         let file = root.join("p.sb");
         std::fs::write(&file, p.text()).unwrap();
@@ -393,15 +501,20 @@ mod tests {
             !secret.status.success() && secret.stdout.is_empty(),
             "{secret:?}"
         );
-        // The wall's parent is the writable root here; the wall itself cannot be renamed.
-        let mv = std::process::Command::new("/usr/bin/sandbox-exec")
-            .arg("-f")
-            .arg(&file)
-            .args(["/bin/mv"])
-            .arg(&wall)
-            .arg(root.join("moved"))
-            .output()
-            .unwrap();
-        assert!(!mv.status.success() && wall.exists(), "{mv:?}");
+        // Neither a wall nor a folder above one inside the writable root can be renamed.
+        let mv = |from: &Path, to: &Path| {
+            std::process::Command::new("/usr/bin/sandbox-exec")
+                .arg("-f")
+                .arg(&file)
+                .arg("/bin/mv")
+                .arg(from)
+                .arg(to)
+                .output()
+                .unwrap()
+        };
+        let m = mv(&wall, &root.join("moved"));
+        assert!(!m.status.success() && wall.exists(), "{m:?}");
+        let m = mv(&root.join("a"), &root.join("b"));
+        assert!(!m.status.success() && deep.exists(), "{m:?}");
     }
 }
