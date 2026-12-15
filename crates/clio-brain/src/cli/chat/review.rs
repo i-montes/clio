@@ -308,12 +308,13 @@ fn started(
         return Err((None, "it was stopped".into()));
     }
     let d = p.dirs;
-    // In host mode a reviewer's commands run only under bwrap (S-67): without it, nothing runs.
+    // In host mode a reviewer's commands run only in the jailed launcher (S-67: bwrap on Linux,
+    // Seatbelt on macOS): without it, nothing runs.
     if p.host {
-        clio_node::HostJail::with(clio_node::Launcher::Bwrap).map_err(|e| {
+        clio_node::HostJail::with(clio_node::Launcher::JAILED).map_err(|e| {
             (
                 None,
-                format!("a review's commands run only under bwrap, and bwrap cannot run here: {e}"),
+                format!("a review's commands run only in Clio's jail, and it cannot run here: {e}"),
             )
         })?;
     }

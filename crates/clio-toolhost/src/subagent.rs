@@ -40,17 +40,19 @@ impl Child {
     }
 }
 
-/// The host launcher of a review's, a round's and every child's commands: only bwrap, never the
-/// systemd launcher, which shares the person's process namespace and has `sudo`: through another
-/// process's `/proc/<pid>/root` a command would reach Clio's masked folders (the parent's tool
-/// host socket, bypass, the pending store, the run's journal). bwrap gives it a pid namespace of
-/// its own and no new privileges (S-67, S-71, S-73). `None`: the default (`detect`).
+/// The host launcher of a review's, a round's and every child's commands: only the jailed one
+/// (`Launcher::JAILED`: bwrap on Linux, Seatbelt on macOS), never the systemd launcher, which
+/// shares the person's process namespace and has `sudo`: through another process's
+/// `/proc/<pid>/root` a command would reach Clio's masked folders (the parent's tool host socket,
+/// bypass, the pending store, the run's journal). bwrap gives it a pid namespace of its own and no
+/// new privileges (S-67, S-71, S-73); Seatbelt keeps it from other processes and runs no setuid
+/// program. `None`: the default (`detect`).
 pub fn launcher_for(
     review: bool,
     unattended: bool,
     child: Option<Child>,
 ) -> Option<clio_node::Launcher> {
-    (review || unattended || child.is_some()).then_some(clio_node::Launcher::Bwrap)
+    (review || unattended || child.is_some()).then_some(clio_node::Launcher::JAILED)
 }
 
 /// What a writing child is told when a command uses `sudo`.
