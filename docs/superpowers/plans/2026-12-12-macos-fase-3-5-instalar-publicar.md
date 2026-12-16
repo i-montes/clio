@@ -85,7 +85,7 @@ publicar, Iván instala desde una carpeta con los binarios de una corrida manual
   salen.
 - [x] **Paso 6.** Las pruebas de setup con `CLIO_TEST_SYSTEM` tienen su par de macOS (un sistema de
   mentira con `sandbox-exec`, `launchctl` y `security`).
-- [ ] **Paso 7.** Verificar en el CI de macOS: `clio setup --yes` contra una carpeta de hogar
+- [x] **Paso 7.** Verificar en el CI de macOS: `clio setup --yes` contra una carpeta de hogar
   temporal llega al final. Commit: `feat(setup): la instalación funciona en macOS`.
 
 ### Task 3: `doctor` en macOS

@@ -1995,11 +1995,7 @@ fn a_question_is_pending_only_while_it_could_be_asked() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs(t.path());
     std::fs::create_dir_all(&d.data).unwrap();
-    let fresh: Vec<&str> = if cfg!(target_os = "linux") {
-        vec!["vault", "model", "mcp"]
-    } else {
-        vec!["vault", "model"]
-    };
+    let fresh = vec!["vault", "model", "mcp"];
     assert_eq!(questions::pending(&d), fresh);
     // The vault left for later: the model has no vault to keep a key in.
     questions::note(&d, vec![("vault", Record::new("later"))]);
@@ -2017,10 +2013,7 @@ fn a_question_is_pending_only_while_it_could_be_asked() {
         ..Record::new("no")
     };
     questions::note(&d, vec![("mcp", seen(names.len() - 1))]);
-    assert_eq!(
-        questions::pending(&d).contains(&"mcp"),
-        cfg!(target_os = "linux")
-    );
+    assert!(questions::pending(&d).contains(&"mcp"));
     questions::note(&d, vec![("mcp", seen(names.len()))]);
     assert!(questions::pending(&d).is_empty());
     // An answers.json it cannot read counts as none.
