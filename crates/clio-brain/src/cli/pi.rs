@@ -24,11 +24,14 @@ pub fn node_path(dirs: &Dirs) -> String {
 /// The Pi checks of `clio doctor`: Node, Pi installed and equal to the pinned version, and that
 /// Clio's Pi folder is not the person's own `~/.pi`.
 pub fn checks(dirs: &Dirs) -> Vec<(Level, String, Option<String>)> {
+    use super::words::pick;
+    use crate::tr;
     let mut out = Vec::new();
     match install::find_node(&node_path(dirs)) {
         Ok(n) => out.push((
             Level::Pass,
-            format!(
+            tr!(
+                "Node {}.{}.{} para Pi ({})",
                 "Node {}.{}.{} for Pi ({})",
                 n.version.0,
                 n.version.1,
@@ -40,7 +43,13 @@ pub fn checks(dirs: &Dirs) -> Vec<(Level, String, Option<String>)> {
         Err(e) => out.push((
             Level::Warn,
             e.to_string(),
-            Some("Pi (the agent harness) needs Node 22.19 or newer.".into()),
+            Some(
+                pick(
+                    "Pi (el arnés del agente) necesita Node 22.19 o más nuevo.",
+                    "Pi (the agent harness) needs Node 22.19 or newer.",
+                )
+                .into(),
+            ),
         )),
     }
     let p = paths(dirs);
@@ -51,13 +60,23 @@ pub fn checks(dirs: &Dirs) -> Vec<(Level, String, Option<String>)> {
             match (installed_version(&dir), install::locate(&p)) {
                 (_, Ok(i)) => out.push((
                     Level::Pass,
-                    format!("Pi {} installed in {}", i.version, i.dir.display()),
+                    tr!(
+                        "Pi {} instalado en {}",
+                        "Pi {} installed in {}",
+                        i.version,
+                        i.dir.display()
+                    ),
                     None,
                 )),
                 (Some(v), Err(_)) if v != want => out.push((
                     Level::Fail,
-                    format!("{} holds Pi {v} and Clio pins {want}", dir.display()),
-                    Some(format!(
+                    tr!(
+                        "{} tiene Pi {v} y Clio fija {want}",
+                        "{} holds Pi {v} and Clio pins {want}",
+                        dir.display()
+                    ),
+                    Some(tr!(
+                        "Borra {} y ejecuta `clio pi install`.",
                         "Delete {} and run `clio pi install`.",
                         dir.display()
                     )),
@@ -66,7 +85,11 @@ pub fn checks(dirs: &Dirs) -> Vec<(Level, String, Option<String>)> {
                     Level::Warn,
                     e.to_string(),
                     Some(
-                        "Run `clio init` or `clio pi install` (it needs the network once).".into(),
+                        pick(
+                            "Ejecuta `clio init` o `clio pi install` (necesita la red una vez).",
+                            "Run `clio init` or `clio pi install` (it needs the network once).",
+                        )
+                        .into(),
                     ),
                 )),
             }
@@ -77,17 +100,28 @@ pub fn checks(dirs: &Dirs) -> Vec<(Level, String, Option<String>)> {
     if ours == theirs || ours.starts_with(&theirs) || theirs.starts_with(&ours) {
         out.push((
             Level::Fail,
-            format!(
+            tr!(
+                "la carpeta de Pi de Clio ({}) es la misma que {}",
                 "Clio's Pi directory ({}) is the same as {}",
                 ours.display(),
                 theirs.display()
             ),
-            Some("Clio must not touch the person's ~/.pi (their own Pi uses it).".into()),
+            Some(
+                pick(
+                    "Clio no debe tocar el ~/.pi de la persona (su propio Pi lo usa).",
+                    "Clio must not touch the person's ~/.pi (their own Pi uses it).",
+                )
+                .into(),
+            ),
         ));
     } else {
         out.push((
             Level::Pass,
-            format!("Clio's Pi directory ({}) is not ~/.pi", ours.display()),
+            tr!(
+                "la carpeta de Pi de Clio ({}) no es ~/.pi",
+                "Clio's Pi directory ({}) is not ~/.pi",
+                ours.display()
+            ),
             None,
         ));
     }

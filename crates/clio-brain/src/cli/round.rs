@@ -905,7 +905,8 @@ pub fn chat_command(d: &Dirs) -> super::tui::commands::Modal {
 pub fn timer_warning(d: &Dirs) -> Option<String> {
     let every = Config::load(d).ok()?.round.every_hours;
     (every > 0 && !services::timer_active(&d.home)).then(|| {
-        format!(
+        crate::tr!(
+            "las rondas están encendidas (cada {every} h) pero el temporizador de los servicios no está activo: no corre ninguna ronda (clio services enable, o round.every_hours: 0)",
             "rounds are on (every {every} h) but the services timer is not active: no round runs (clio services enable, or round.every_hours: 0)"
         )
     })

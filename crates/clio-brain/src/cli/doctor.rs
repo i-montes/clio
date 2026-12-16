@@ -16,6 +16,8 @@ use super::tui::app::plural;
 use super::tui::sanitize;
 use super::ui::{Level, Style};
 use super::vault::PERSON_SOCK;
+use super::words::pick;
+use crate::tr;
 
 #[derive(Debug, Clone)]
 pub struct Check {
@@ -154,7 +156,11 @@ fn check_tree(o: &mut Report, data: &Path, dir: &Path, depth: usize) {
             if md & 0o077 != 0 {
                 o.say(
                     Level::Fail,
-                    format!("{} has mode {md:o}, it must be 700 (S-23)", p.display()),
+                    tr!(
+                        "{} tiene modo {md:o}, debe ser 700 (S-23)",
+                        "{} has mode {md:o}, it must be 700 (S-23)",
+                        p.display()
+                    ),
                     Some(format!("chmod 700 {}", p.display())),
                 );
             }
@@ -164,7 +170,11 @@ fn check_tree(o: &mut Report, data: &Path, dir: &Path, depth: usize) {
         } else if md & 0o077 != 0 {
             o.say(
                 Level::Fail,
-                format!("{} has mode {md:o}, it must be 600 (S-23)", p.display()),
+                tr!(
+                    "{} tiene modo {md:o}, debe ser 600 (S-23)",
+                    "{} has mode {md:o}, it must be 600 (S-23)",
+                    p.display()
+                ),
                 Some(format!("chmod 600 {}", p.display())),
             );
         }
@@ -179,7 +189,15 @@ fn public_listeners() -> Option<Vec<String>> {
         found
             .into_iter()
             .filter(|l| !private_listen(l.addr.ip()))
-            .map(|l| format!("{} (pid {}) on {}", l.name, l.pid, l.addr))
+            .map(|l| {
+                tr!(
+                    "{} (pid {}) en {}",
+                    "{} (pid {}) on {}",
+                    l.name,
+                    l.pid,
+                    l.addr
+                )
+            })
             .collect(),
     )
 }
@@ -242,7 +260,10 @@ fn data_audit(o: &mut Report, data: &Path) {
     if hits.is_empty() {
         o.say(
             Level::Pass,
-            format!("nothing shaped like a key in what Clio wrote ({read} files checked, S-18)"),
+            tr!(
+                "nada con forma de clave en lo que Clio escribió ({read} archivos revisados, S-18)",
+                "nothing shaped like a key in what Clio wrote ({read} files checked, S-18)"
+            ),
             None,
         );
     } else {
@@ -254,32 +275,55 @@ fn data_audit(o: &mut Report, data: &Path) {
         let more = hits.len().saturating_sub(list.len());
         o.say(
             Level::Fail,
-            format!(
+            tr!(
+                "{} archivo(s) de Clio tienen algo con forma de clave (S-18): {}{}",
                 "{} file(s) of Clio hold something shaped like a key (S-18): {}{}",
                 hits.len(),
                 list.join(", "),
-                if more > 0 { format!(" and {more} more") } else { String::new() }
+                and_more(more)
             ),
             Some(
-                "Inside ~/.local/share/clio. If it is the effects log of a run from an earlier version, delete that file; if not, delete the run (`clio runs`).".into(),
+                pick(
+                    "Dentro de ~/.local/share/clio. Si es el registro de efectos de una ejecución de una versión anterior, borra ese archivo; si no, borra la ejecución (`clio runs`).",
+                    "Inside ~/.local/share/clio. If it is the effects log of a run from an earlier version, delete that file; if not, delete the run (`clio runs`).",
+                )
+                .into(),
             ),
         );
     }
     if unread > 0 {
         o.say(
             Level::Warn,
-            format!("{unread} file(s) of Clio could not be checked (too big or no permission)"),
+            tr!(
+                "{unread} archivo(s) de Clio no se pudieron revisar (muy grandes o sin permiso)",
+                "{unread} file(s) of Clio could not be checked (too big or no permission)"
+            ),
             None,
         );
+    }
+}
+
+/// ` and N more` after a list cut at eight.
+fn and_more(more: usize) -> String {
+    if more > 0 {
+        tr!(" y {more} más", " and {more} more")
+    } else {
+        String::new()
     }
 }
 
 /// What the jail needs, per system.
 fn jail_needs() -> &'static str {
     if cfg!(target_os = "macos") {
-        "On macOS the jail is the system's sandbox-exec: it needs Apple's command line tools (xcode-select --install), and it cannot start when Clio itself runs inside another sandbox; see docs/usage.md."
+        pick(
+            "En macOS la jaula es el sandbox-exec del sistema: necesita las herramientas de línea de comandos de Apple (xcode-select --install), y no puede arrancar si Clio misma corre dentro de otro sandbox; mira docs/usage.md.",
+            "On macOS the jail is the system's sandbox-exec: it needs Apple's command line tools (xcode-select --install), and it cannot start when Clio itself runs inside another sandbox; see docs/usage.md.",
+        )
     } else {
-        "It needs Linux, bubblewrap (bwrap), prlimit (util-linux), python3 and unprivileged user namespaces; see docs/usage.md."
+        pick(
+            "Necesita Linux, bubblewrap (bwrap), prlimit (util-linux), python3 y user namespaces sin privilegios; mira docs/usage.md.",
+            "It needs Linux, bubblewrap (bwrap), prlimit (util-linux), python3 and unprivileged user namespaces; see docs/usage.md.",
+        )
     }
 }
 
@@ -297,7 +341,10 @@ fn jail_lines(o: &mut Report) {
                 } else {
                     Level::Warn
                 },
-                format!("jail: run_tests is off, {why}"),
+                tr!(
+                    "jaula: run_tests está apagado, {why}",
+                    "jail: run_tests is off, {why}"
+                ),
                 Some(jail_needs().into()),
             );
             o.jail = Some(json!({"available": false, "reason": why, "checks": []}));
@@ -306,28 +353,57 @@ fn jail_lines(o: &mut Report) {
         Status::Ready { launcher, test } | Status::Failed { launcher, test } => (launcher, test),
     };
     let how = if cfg!(target_os = "linux") {
-        " with unprivileged namespaces"
+        pick(
+            " con namespaces sin privilegios",
+            " with unprivileged namespaces",
+        )
     } else {
         ""
     };
-    o.say(Level::Pass, format!("jail: {launcher} starts{how}"), None);
+    o.say(
+        Level::Pass,
+        tr!(
+            "jaula: {launcher} arranca{how}",
+            "jail: {launcher} starts{how}"
+        ),
+        None,
+    );
     for c in &test.checks {
         if c.passed {
-            o.say(Level::Pass, format!("jail: {}", describe(c)), None);
+            o.say(Level::Pass, tr!("jaula: {}", "jail: {}", describe(c)), None);
         } else {
             o.say(
                 Level::Fail,
-                format!("jail: FAILED, {} ({})", describe(c), c.detail),
-                Some("run_tests stays off until this passes; do not use the jail.".into()),
+                tr!(
+                    "jaula: FALLÓ, {} ({})",
+                    "jail: FAILED, {} ({})",
+                    describe(c),
+                    c.detail
+                ),
+                Some(
+                    pick(
+                        "run_tests sigue apagado hasta que esto pase; no uses la jaula.",
+                        "run_tests stays off until this passes; do not use the jail.",
+                    )
+                    .into(),
+                ),
             );
         }
     }
     o.say(
         if st.ready() { Level::Pass } else { Level::Fail },
         if st.ready() {
-            "jail: self-test complete, run_tests is available to the agent".into()
+            pick(
+                "jaula: autoprueba completa, run_tests está disponible para el agente",
+                "jail: self-test complete, run_tests is available to the agent",
+            )
+            .into()
         } else {
-            "jail: the self-test failed, run_tests is NOT offered to the agent".into()
+            pick(
+                "jaula: la autoprueba falló, run_tests NO se le ofrece al agente",
+                "jail: the self-test failed, run_tests is NOT offered to the agent",
+            )
+            .into()
         },
         None,
     );
@@ -347,13 +423,22 @@ fn bridge_report(o: &mut Report, dirs: &Dirs, c: &Connector) {
         if lacks_bridge(dirs, c) {
             o.say(
                 Level::Warn,
-                format!("connector {name}: the Claude bridge or its Claude Code is missing: clio pi install"),
-                Some("The chat and the single calls go through Claude Code, which brings the bridge (pi-claude-agent-sdk).".into()),
+                tr!(
+                    "conector {name}: falta el puente de Claude o su Claude Code: clio pi install",
+                    "connector {name}: the Claude bridge or its Claude Code is missing: clio pi install"
+                ),
+                Some(pick(
+                    "El chat y las llamadas sueltas pasan por Claude Code, que trae el puente (pi-claude-agent-sdk).",
+                    "The chat and the single calls go through Claude Code, which brings the bridge (pi-claude-agent-sdk).",
+                ).into()),
             );
         } else {
             o.say(
                 Level::Pass,
-                format!("connector {name}: the bridge and Claude Code are in the installed Pi"),
+                tr!(
+                    "conector {name}: el puente y Claude Code están en el Pi instalado",
+                    "connector {name}: the bridge and Claude Code are in the installed Pi"
+                ),
                 None,
             );
         }
@@ -367,31 +452,41 @@ fn connector_report(o: &mut Report, dirs: &Dirs, c: &Connector) {
     if std::env::var_os(c.key_env).is_some_and(|v| !v.is_empty()) {
         o.say(
             Level::Pass,
-            format!("connector {name}: the key comes from {}", c.key_env),
+            tr!(
+                "conector {name}: la clave viene de {}",
+                "connector {name}: the key comes from {}",
+                c.key_env
+            ),
             None,
         );
         return;
     }
     use clio_vault::VaultError as E;
+    let stopped = || pick("el baúl no está en marcha", "the vault is not running").to_owned();
     let ready = super::vault::gateway_socket(dirs)
-        .map_err(|_| "the vault is not running".to_owned())
+        .map_err(|_| stopped())
         .and_then(|s| {
             VaultClient::new(&s)
                 .with_timeout(std::time::Duration::from_secs(2))
                 .check(c.secret, "model", Some(c.domain), "")
                 .map_err(|e| match e {
-                    E::Locked => "the vault is locked".to_owned(),
-                    E::NotFound => "it is not in the vault".to_owned(),
-                    E::Denied(_) => format!("the vault does not let it go to {}", c.domain),
-                    E::Revoked => "it is revoked".to_owned(),
-                    E::Expired => "it has expired".to_owned(),
-                    _ => "the vault is not running".to_owned(),
+                    E::Locked => pick("el baúl está bloqueado", "the vault is locked").to_owned(),
+                    E::NotFound => pick("no está en el baúl", "it is not in the vault").to_owned(),
+                    E::Denied(_) => tr!(
+                        "el baúl no la deja ir a {}",
+                        "the vault does not let it go to {}",
+                        c.domain
+                    ),
+                    E::Revoked => pick("está revocada", "it is revoked").to_owned(),
+                    E::Expired => pick("venció", "it has expired").to_owned(),
+                    _ => stopped(),
                 })
         });
     match ready {
         Ok(()) => o.say(
             Level::Pass,
-            format!(
+            tr!(
+                "conector {name}: la clave está en el baúl y solo puede ir a {}",
                 "connector {name}: the key is in the vault and can only go to {}",
                 c.domain
             ),
@@ -399,8 +494,12 @@ fn connector_report(o: &mut Report, dirs: &Dirs, c: &Connector) {
         ),
         Err(why) => o.say(
             Level::Warn,
-            format!("connector {name}: the key cannot be used ({why}): clio connect {name}"),
-            Some(format!(
+            tr!(
+                "conector {name}: la clave no se puede usar ({why}): clio connect {name}",
+                "connector {name}: the key cannot be used ({why}): clio connect {name}"
+            ),
+            Some(tr!(
+                "Arranca el baúl (`clio vault start`) y ejecuta `clio connect {name}`.",
                 "Start the vault (`clio vault start`) and run `clio connect {name}`."
             )),
         ),
@@ -416,24 +515,32 @@ fn old_key_file(o: &mut Report, dirs: &Dirs) {
     if file.exists() && in_vault {
         o.say(
             Level::Warn,
-            format!(
+            tr!(
+                "quedó una clave en {} y ya está en el baúl: rm {}",
                 "a key is left in {} and it is already in the vault: rm {}",
                 file.display(),
                 file.display()
             ),
             Some(
-                "Clio no longer reads that file and the vault already has the key: delete it."
-                    .into(),
+                pick(
+                    "Clio ya no lee ese archivo y el baúl ya tiene la clave: bórralo.",
+                    "Clio no longer reads that file and the vault already has the key: delete it.",
+                )
+                .into(),
             ),
         );
     } else if file.exists() {
         o.say(
             Level::Warn,
-            format!(
+            tr!(
+                "quedó una clave en {}: clio connect opencode la mueve al baúl",
                 "a key is left in {}: clio connect opencode moves it into the vault",
                 file.display()
             ),
-            Some("Clio no longer reads that file. Move the key into the vault with `clio connect opencode`.".into()),
+            Some(pick(
+                "Clio ya no lee ese archivo. Mueve la clave al baúl con `clio connect opencode`.",
+                "Clio no longer reads that file. Move the key into the vault with `clio connect opencode`.",
+            ).into()),
         );
     }
 }
@@ -451,7 +558,10 @@ fn local_line(
     if !jev.enabled {
         return line(
             Level::Pass,
-            "Jev: off (it is optional: everything works without it)",
+            pick(
+                "Jev: apagado (es opcional: todo funciona sin él)",
+                "Jev: off (it is optional: everything works without it)",
+            ),
         );
     }
     if !jev.local {
@@ -460,24 +570,37 @@ fn local_line(
     if !platform {
         return line(
             Level::Warn,
-            "no ONNX Runtime for this platform: the judge is off",
+            pick(
+                "no hay ONNX Runtime para esta plataforma: el juez está apagado",
+                "no ONNX Runtime for this platform: the judge is off",
+            ),
         );
     }
     if !library {
         return line(
             Level::Warn,
-            "the ONNX Runtime is not installed: clio update installs it",
+            pick(
+                "ONNX Runtime no está instalado: clio update lo instala",
+                "the ONNX Runtime is not installed: clio update installs it",
+            ),
         );
     }
     if !installed {
         return line(
             Level::Warn,
-            "the judge's model is not installed: clio update installs it",
+            pick(
+                "el modelo del juez no está instalado: clio update lo instala",
+                "the judge's model is not installed: clio update installs it",
+            ),
         );
     }
     Some((
         Level::Pass,
-        format!("Jev: on, local ({})", clio_memory::setup::TEMIS_LABEL),
+        tr!(
+            "Jev: encendido, local ({})",
+            "Jev: on, local ({})",
+            clio_memory::setup::TEMIS_LABEL
+        ),
     ))
 }
 
@@ -504,8 +627,15 @@ fn jev_report(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
     {
         o.say(
             Level::Warn,
-            "Jev: it is on but python3 is missing for the adapter; going on without it".into(),
-            Some("Install python3 or turn Jev off (`\"jev\": {\"enabled\": false}` in the configuration).".into()),
+            pick(
+                "Jev: está encendido pero falta python3 para el adaptador; se sigue sin él",
+                "Jev: it is on but python3 is missing for the adapter; going on without it",
+            )
+            .into(),
+            Some(pick(
+                "Instala python3 o apaga Jev (`\"jev\": {\"enabled\": false}` en la configuración).",
+                "Install python3 or turn Jev off (`\"jev\": {\"enabled\": false}` in the configuration).",
+            ).into()),
         );
         return;
     }
@@ -518,17 +648,31 @@ fn jev_report(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
     match ready {
         Some(Ok(())) => o.say(
             Level::Pass,
-            format!("Jev: on; the key is in the vault and can only be used toward {domain}"),
+            tr!(
+                "Jev: encendido; la clave está en el baúl y solo se puede usar hacia {domain}",
+                "Jev: on; the key is in the vault and can only be used toward {domain}"
+            ),
             None,
         ),
         Some(Err(why)) => o.say(
             Level::Warn,
-            format!("Jev: it is on but the key cannot be used ({})", sanitize::line(&why)),
-            Some(format!("With the vault running and unlocked: `clio vault put {secret} --dest jev:{domain}`. Until then Clio goes on without Jev.")),
+            tr!(
+                "Jev: está encendido pero la clave no se puede usar ({})",
+                "Jev: it is on but the key cannot be used ({})",
+                sanitize::line(&why)
+            ),
+            Some(tr!(
+                "Con el baúl en marcha y desbloqueado: `clio vault put {secret} --dest jev:{domain}`. Mientras tanto Clio sigue sin Jev.",
+                "With the vault running and unlocked: `clio vault put {secret} --dest jev:{domain}`. Until then Clio goes on without Jev."
+            )),
         ),
         None => o.say(
             Level::Warn,
-            "Jev: it is on but there is no runtime folder to talk to the vault".into(),
+            pick(
+                "Jev: está encendido pero no hay carpeta de ejecución para hablar con el baúl",
+                "Jev: it is on but there is no runtime folder to talk to the vault",
+            )
+            .into(),
             None,
         ),
     }
@@ -542,7 +686,10 @@ fn questions_line(o: &mut Report, dirs: &Dirs) {
     if n > 0 {
         o.say(
             Level::Warn,
-            format!("pending questions: {n} (run `clio update` in a terminal)"),
+            tr!(
+                "preguntas pendientes: {n} (ejecuta `clio update` en una terminal)",
+                "pending questions: {n} (run `clio update` in a terminal)"
+            ),
             Some("clio update".into()),
         );
     }
@@ -554,13 +701,19 @@ fn away_line(o: &mut Report, dirs: &Dirs) {
     if super::away::is_off(dirs) {
         o.say(
             Level::Warn,
-            "Clio does not go on working when you are not at the chat: you turned it off (clio away on turns it back on)".into(),
+            pick(
+                "Clio no sigue trabajando cuando no estás en el chat: lo apagaste (clio away on lo vuelve a encender)",
+                "Clio does not go on working when you are not at the chat: you turned it off (clio away on turns it back on)",
+            ).into(),
             Some("clio away on".into()),
         );
     } else if Config::load(dirs).is_ok_and(|c| !c.jev.enabled) {
         o.say(
             Level::Warn,
-            "Clio cannot go on working when you are not at the chat: the judge is off (jev.enabled), and with nobody there she goes on only with the judge reading what she reads".into(),
+            pick(
+                "Clio no puede seguir trabajando cuando no estás en el chat: el juez está apagado (jev.enabled), y sin nadie presente ella sigue solo con el juez leyendo lo que ella lee",
+                "Clio cannot go on working when you are not at the chat: the judge is off (jev.enabled), and with nobody there she goes on only with the judge reading what she reads",
+            ).into(),
             Some("clio update".into()),
         );
     }
@@ -572,8 +725,18 @@ fn notify_line(o: &mut Report, found: Option<&Path>) {
     if found.is_none() {
         o.say(
             Level::Warn,
-            "notify-send: not found: Clio cannot alert you on this desktop".into(),
-            Some("install notify-send (libnotify) to get her notifications".into()),
+            pick(
+                "notify-send: no se encontró: Clio no puede avisarte en este escritorio",
+                "notify-send: not found: Clio cannot alert you on this desktop",
+            )
+            .into(),
+            Some(
+                pick(
+                    "instala notify-send (libnotify) para recibir sus notificaciones",
+                    "install notify-send (libnotify) to get her notifications",
+                )
+                .into(),
+            ),
         );
     }
 }
@@ -586,16 +749,28 @@ fn round_connectors_line(o: &mut Report, dirs: &Dirs) {
     };
     let root = super::mcp_servers::root(dirs);
     let msg = if !cfg.round.connectors {
-        "the round does not read your connected apps: you turned it off (round.connectors: true turns it back on)"
+        pick(
+            "la ronda no lee tus apps conectadas: la apagaste (round.connectors: true la vuelve a encender)",
+            "the round does not read your connected apps: you turned it off (round.connectors: true turns it back on)",
+        )
     } else if cfg.round.every_hours == 0 {
-        "the round does not read your connected apps: rounds are off (round.every_hours: 0)"
+        pick(
+            "la ronda no lee tus apps conectadas: las rondas están apagadas (round.every_hours: 0)",
+            "the round does not read your connected apps: rounds are off (round.every_hours: 0)",
+        )
     } else if !clio_toolhost::mcp::names(&root)
         .iter()
         .any(|n| super::setup::steps::round_reads(&root, n).is_some())
     {
-        "the round reads no connected app: none it reads (Gmail, Google Calendar, Notion, Tavily from Clio's catalog) is installed"
+        pick(
+            "la ronda no lee ninguna app conectada: no está instalada ninguna de las que lee (Gmail, Google Calendar, Notion, Tavily del catálogo de Clio)",
+            "the round reads no connected app: none it reads (Gmail, Google Calendar, Notion, Tavily from Clio's catalog) is installed",
+        )
     } else {
-        "the round reads your connected apps (mail, calendar, Notion, web search) to tell you what needs you; it never sends, writes or deletes (round.connectors)"
+        pick(
+            "la ronda lee tus apps conectadas (correo, calendario, Notion, búsqueda web) para decirte qué te necesita; nunca envía, escribe ni borra (round.connectors)",
+            "the round reads your connected apps (mail, calendar, Notion, web search) to tell you what needs you; it never sends, writes or deletes (round.connectors)",
+        )
     };
     o.say(Level::Pass, msg.into(), None);
 }
@@ -608,19 +783,29 @@ fn vault_opens_line(o: &mut Report, dirs: &Dirs, linger_off: bool, user: Option<
     }
     o.say(
         Level::Pass,
-        "vault: opens by itself (sealed to this machine)".into(),
+        pick(
+            "baúl: se abre solo (sellado a esta máquina)",
+            "vault: opens by itself (sealed to this machine)",
+        )
+        .into(),
         None,
     );
     if super::setup::questions::answers_unreadable(dirs) {
         o.say(
             Level::Warn,
-            "answers.json cannot be read: Clio cannot tell whether the vault's passphrase was generated and never seen (fix or restore the file)".into(),
+            pick(
+                "answers.json no se puede leer: Clio no sabe si la contraseña del baúl se generó y nunca se vio (arregla o restaura el archivo)",
+                "answers.json cannot be read: Clio cannot tell whether the vault's passphrase was generated and never seen (fix or restore the file)",
+            ).into(),
             Some("clio vault recovery".into()),
         );
     } else if super::setup::questions::phrase_unseen(dirs) {
         o.say(
             Level::Warn,
-            "the vault's passphrase was generated and only this machine can open it: run clio vault recovery and keep the phrase somewhere safe (a backup restored elsewhere needs it)".into(),
+            pick(
+                "la contraseña del baúl se generó y solo esta máquina puede abrirlo: ejecuta clio vault recovery y guarda la frase en un lugar seguro (una copia de seguridad restaurada en otra parte la necesita)",
+                "the vault's passphrase was generated and only this machine can open it: run clio vault recovery and keep the phrase somewhere safe (a backup restored elsewhere needs it)",
+            ).into(),
             Some("clio vault recovery".into()),
         );
     }
@@ -628,7 +813,8 @@ fn vault_opens_line(o: &mut Report, dirs: &Dirs, linger_off: bool, user: Option<
         let cmd = format!("loginctl enable-linger {}", user.unwrap_or("$USER"));
         o.say(
             Level::Warn,
-            format!(
+            tr!(
+                "el baúl está sellado pero lingering está apagado: nada corre hasta que inicies sesión ({cmd})",
                 "the vault is sealed but lingering is off: nothing runs until you log in ({cmd})"
             ),
             Some(cmd),
@@ -653,8 +839,11 @@ fn memory_report(o: &mut Report, dirs: &Dirs) {
     {
         o.say(
             Level::Pass,
-            "memory: stored with the earlier schema; it updates itself the next time Clio uses it"
-                .into(),
+            pick(
+                "memoria: guardada con el esquema anterior; se actualiza sola la próxima vez que Clio la use",
+                "memory: stored with the earlier schema; it updates itself the next time Clio uses it",
+            )
+            .into(),
             None,
         );
         return;
@@ -662,14 +851,32 @@ fn memory_report(o: &mut Report, dirs: &Dirs) {
     let link = match MemoryLink::open_read(&dirs.data, &EmbedModel::none()) {
         Ok(Some(l)) => l.for_person(),
         Ok(None) => {
-            o.say(Level::Pass, "memory: it does not exist yet".into(), None);
+            o.say(
+                Level::Pass,
+                pick(
+                    "memoria: todavía no existe",
+                    "memory: it does not exist yet",
+                )
+                .into(),
+                None,
+            );
             return;
         }
         Err(e) => {
             o.say(
                 Level::Warn,
-                format!("memory: it cannot be opened ({})", sanitize::line(&e)),
-                Some("If another process is updating it, try again in a moment.".into()),
+                tr!(
+                    "memoria: no se puede abrir ({})",
+                    "memory: it cannot be opened ({})",
+                    sanitize::line(&e)
+                ),
+                Some(
+                    pick(
+                        "Si otro proceso la está actualizando, intenta de nuevo en un momento.",
+                        "If another process is updating it, try again in a moment.",
+                    )
+                    .into(),
+                ),
             );
             return;
         }
@@ -681,7 +888,8 @@ fn memory_report(o: &mut Report, dirs: &Dirs) {
     let projects = places.iter().filter(|p| p.0.starts_with("project")).count();
     o.say(
         Level::Pass,
-        format!(
+        tr!(
+            "memoria: {active} memorias activas; {projects} proyecto{}, las personales y las lecciones",
             "memory: {active} active memories; {projects} project{}, the personal ones and the lessons",
             if projects == 1 { "" } else { "s" }
         ),
@@ -690,10 +898,16 @@ fn memory_report(o: &mut Report, dirs: &Dirs) {
     if pending > 0 {
         o.say(
             Level::Warn,
-            format!("memory: {pending} wait for your review"),
+            tr!(
+                "memoria: {pending} esperan tu revisión",
+                "memory: {pending} wait for your review"
+            ),
             Some(
-                "`clio memory list --pending`, then `clio memory promote ID` or `archive ID`."
-                    .into(),
+                pick(
+                    "`clio memory list --pending`, luego `clio memory promote ID` o `archive ID`.",
+                    "`clio memory list --pending`, then `clio memory promote ID` or `archive ID`.",
+                )
+                .into(),
             ),
         );
     }
@@ -701,10 +915,16 @@ fn memory_report(o: &mut Report, dirs: &Dirs) {
     if due > 0 {
         o.say(
             Level::Warn,
-            format!("memory: {due} are past their review date (they stay active)"),
+            tr!(
+                "memoria: {due} pasaron su fecha de revisión (siguen activas)",
+                "memory: {due} are past their review date (they stay active)"
+            ),
             Some(
-                "`clio memory review-due`; if they are still true, `clio memory reviewed ID`."
-                    .into(),
+                pick(
+                    "`clio memory review-due`; si siguen siendo ciertas, `clio memory reviewed ID`.",
+                    "`clio memory review-due`; if they are still true, `clio memory reviewed ID`.",
+                )
+                .into(),
             ),
         );
     }
@@ -712,41 +932,70 @@ fn memory_report(o: &mut Report, dirs: &Dirs) {
 
 /// When the memory last slept, whether the night was complete, and what it warned about.
 fn sleep_report(o: &mut Report, data: &Path, home: &Path, now: i64) {
-    let setup = "`clio memory setup sleep` installs the timer that makes it sleep at night.";
+    let setup = pick(
+        "`clio memory setup sleep` instala el temporizador que la hace dormir de noche.",
+        "`clio memory setup sleep` installs the timer that makes it sleep at night.",
+    );
     let Some(r) = clio_memory::sleep::last_report(data) else {
         // A timer is there (this one or clio-memory's): it only has not run yet.
         if clio_memory::setup::sleep_present(home) {
             o.say(
                 Level::Pass,
-                "sleep: it has not slept yet (the timer is already installed)".into(),
+                pick(
+                    "sueño: todavía no ha dormido (el temporizador ya está instalado)",
+                    "sleep: it has not slept yet (the timer is already installed)",
+                )
+                .into(),
                 None,
             );
             return;
         }
         o.say(
             Level::Warn,
-            "sleep: the memory has not slept yet".into(),
+            pick(
+                "sueño: la memoria todavía no ha dormido",
+                "sleep: the memory has not slept yet",
+            )
+            .into(),
             Some(setup.into()),
         );
         return;
     };
     let days = (now - r.ended) / 86_400;
-    let msg = format!(
+    let msg = tr!(
+        "sueño: última noche {} ({})",
         "sleep: last night {} ({})",
         clio_memory::sleep::night_of(r.started),
-        if r.complete { "complete" } else { "incomplete" }
+        if r.complete {
+            pick("completa", "complete")
+        } else {
+            pick("incompleta", "incomplete")
+        }
     );
     if !r.alarms.is_empty() {
         o.say(
             Level::Warn,
-            format!("{msg}; alarms: {}", sanitize::line(&r.alarms.join("; "))),
-            Some("`clio memory sleep --report` shows the report.".into()),
+            tr!(
+                "{msg}; alarmas: {}",
+                "{msg}; alarms: {}",
+                sanitize::line(&r.alarms.join("; "))
+            ),
+            Some(
+                pick(
+                    "`clio memory sleep --report` muestra el informe.",
+                    "`clio memory sleep --report` shows the report.",
+                )
+                .into(),
+            ),
         );
     } else if days > 3 {
         o.say(
             Level::Warn,
-            format!("{msg}, {days} days ago"),
-            Some(format!("Is the timer there? {setup}")),
+            tr!("{msg}, hace {days} días", "{msg}, {days} days ago"),
+            Some(tr!(
+                "¿Está el temporizador? {setup}",
+                "Is the timer there? {setup}"
+            )),
         );
     } else {
         o.say(Level::Pass, msg, None);
@@ -761,7 +1010,8 @@ fn now_secs() -> i64 {
 
 fn kdf_warning(status: &serde_json::Value) -> Option<String> {
     (status["kdf_current"] == false).then(|| {
-        format!(
+        tr!(
+            "baúl: la contraseña del baúl se estira con un costo viejo ({})",
             "vault: the vault passphrase is stretched with an old cost ({})",
             sanitize::line(status["kdf"].as_str().unwrap_or("?"))
         )
@@ -786,13 +1036,23 @@ fn vault_audit(o: &mut Report, dirs: &Dirs) {
         if dirs.data.join("vault.bin").exists() {
             o.say(
                 Level::Warn,
-                "vault: there is a vault but it is not running, its values were not checked against what Clio wrote (S-18)".into(),
-                Some("`clio vault start` and run `clio doctor` again.".into()),
+                pick(
+                    "baúl: hay un baúl pero no está en marcha, sus valores no se compararon con lo que Clio escribió (S-18)",
+                    "vault: there is a vault but it is not running, its values were not checked against what Clio wrote (S-18)",
+                ).into(),
+                Some(pick(
+                    "`clio vault start` y vuelve a ejecutar `clio doctor`.",
+                    "`clio vault start` and run `clio doctor` again.",
+                ).into()),
             );
         } else {
             o.say(
                 Level::Pass,
-                "vault: there is none (it is optional)".into(),
+                pick(
+                    "baúl: no hay ninguno (es opcional)",
+                    "vault: there is none (it is optional)",
+                )
+                .into(),
                 None,
             );
         }
@@ -802,14 +1062,23 @@ fn vault_audit(o: &mut Report, dirs: &Dirs) {
         o.say(
             Level::Warn,
             line,
-            Some("`clio vault upgrade-kdf` (it asks for your passphrase; it leaves a copy of the earlier file that you can delete once you have checked the vault).".into()),
+            Some(pick(
+                "`clio vault upgrade-kdf` (te pide la contraseña; deja una copia del archivo anterior que puedes borrar cuando hayas revisado el baúl).",
+                "`clio vault upgrade-kdf` (it asks for your passphrase; it leaves a copy of the earlier file that you can delete once you have checked the vault).",
+            ).into()),
         );
     }
     if status["locked"] == true {
         o.say(
             Level::Warn,
-            "vault: it is locked, it does not know its values and cannot say they are not in what Clio wrote (S-18)".into(),
-            Some("Unlock it and run `clio doctor` again.".into()),
+            pick(
+                "baúl: está bloqueado, no conoce sus valores y no puede decir que no estén en lo que Clio escribió (S-18)",
+                "vault: it is locked, it does not know its values and cannot say they are not in what Clio wrote (S-18)",
+            ).into(),
+            Some(pick(
+                "Desbloquéalo y vuelve a ejecutar `clio doctor`.",
+                "Unlock it and run `clio doctor` again.",
+            ).into()),
         );
         return;
     }
@@ -837,7 +1106,10 @@ fn vault_audit(o: &mut Report, dirs: &Dirs) {
         };
         o.say(
             Level::Warn,
-            format!("vault: it could not check what Clio wrote ({why})"),
+            tr!(
+                "baúl: no pudo revisar lo que Clio escribió ({why})",
+                "vault: it could not check what Clio wrote ({why})"
+            ),
             None,
         );
         return;
@@ -863,20 +1135,28 @@ fn vault_audit(o: &mut Report, dirs: &Dirs) {
     if found.is_empty() {
         o.say(
             Level::Pass,
-            "vault: no value of the vault in what Clio wrote (S-18)".into(),
+            pick(
+                "baúl: ningún valor del baúl en lo que Clio escribió (S-18)",
+                "vault: no value of the vault in what Clio wrote (S-18)",
+            )
+            .into(),
             None,
         );
     } else {
         let more = found.len().saturating_sub(8);
         o.say(
             Level::Fail,
-            format!(
+            tr!(
+                "baúl: {} archivo(s) de Clio tienen un valor del baúl (S-18): {}{}",
                 "vault: {} file(s) of Clio hold a value of the vault (S-18): {}{}",
                 found.len(),
                 found.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
-                if more > 0 { format!(" and {more} more") } else { String::new() }
+                and_more(more)
             ),
-            Some("Inside ~/.local/share/clio. Delete the run or the file and rotate that secret (`clio vault`): someone may have seen it.".into()),
+            Some(pick(
+                "Dentro de ~/.local/share/clio. Borra la ejecución o el archivo y cambia ese secreto (`clio vault`): alguien pudo haberlo visto.",
+                "Inside ~/.local/share/clio. Delete the run or the file and rotate that secret (`clio vault`): someone may have seen it.",
+            ).into()),
         );
     }
 }
@@ -911,25 +1191,44 @@ fn pi_jail_line(o: &mut Report, dirs: &Dirs) {
         .and_then(|c| by_provider(&c.model.provider))
         .filter(|c| c.pi_extension.is_some())
         .map(|c| c.name);
-    let no_claude = |name: &str| format!("; the connector {name} will NOT start without it");
+    let no_claude = |name: &str| {
+        tr!(
+            "; el conector {name} NO arrancará sin ella",
+            "; the connector {name} will NOT start without it"
+        )
+    };
     match status() {
         Status::Ready(v) => o.say(
             Level::Pass,
-            format!("Pi jail: {v} starts; Pi runs without seeing the vault or your files and reaches only the model provider, and the self-test runs on every start (ADR 0009)"),
+            tr!(
+                "jaula de Pi: {v} arranca; Pi corre sin ver el baúl ni tus archivos y solo llega al proveedor del modelo, y la autoprueba corre en cada arranque (ADR 0009)",
+                "Pi jail: {v} starts; Pi runs without seeing the vault or your files and reaches only the model provider, and the self-test runs on every start (ADR 0009)"
+            ),
             None,
         ),
         Status::Off => o.say(
             Level::Fail,
-            format!(
+            tr!(
+                "jaula de Pi: CLIO_PI_JAIL=off, Pi corre con tus propios permisos y puede ver el baúl y tus archivos{}",
                 "Pi jail: CLIO_PI_JAIL=off, Pi runs with your own permissions and can see the vault and your files{}",
                 bridge.map(no_claude).unwrap_or_default()
             ),
-            Some("Remove CLIO_PI_JAIL=off from the environment.".into()),
+            Some(pick(
+                "Quita CLIO_PI_JAIL=off del entorno.",
+                "Remove CLIO_PI_JAIL=off from the environment.",
+            ).into()),
         ),
         Status::Unavailable(why) => o.say(
             Level::Fail,
-            format!("Pi jail: it cannot start here, Pi will NOT start ({why})"),
-            Some(format!("{}; see docs/decisions/0009-pi-runs-inside-a-jail.md.", clio_brain::pi::jail::needs())),
+            tr!(
+                "jaula de Pi: no puede arrancar aquí, Pi NO arrancará ({why})",
+                "Pi jail: it cannot start here, Pi will NOT start ({why})"
+            ),
+            Some(tr!(
+                "{}; mira docs/decisions/0009-pi-runs-inside-a-jail.md.",
+                "{}; see docs/decisions/0009-pi-runs-inside-a-jail.md.",
+                clio_brain::pi::jail::needs()
+            )),
         ),
     }
 }
@@ -953,7 +1252,10 @@ fn host_lines(o: &mut Report, script: &Path) {
         Err(e) => {
             o.say(
                 Level::Warn,
-                format!("the machine check could not be run: {e}"),
+                tr!(
+                    "no se pudo ejecutar la revisión de la máquina: {e}",
+                    "the machine check could not be run: {e}"
+                ),
                 None,
             );
             return;
@@ -971,7 +1273,11 @@ fn host_lines(o: &mut Report, script: &Path) {
             continue;
         };
         let hint = (lv != Level::Pass).then(|| {
-            "From the machine check (infra/local/check-host.sh); see docs/usage.md.".to_owned()
+            pick(
+                "De la revisión de la máquina (infra/local/check-host.sh); mira docs/usage.md.",
+                "From the machine check (infra/local/check-host.sh); see docs/usage.md.",
+            )
+            .to_owned()
         });
         o.say(lv, rest.trim().to_owned(), hint);
     }
@@ -979,7 +1285,11 @@ fn host_lines(o: &mut Report, script: &Path) {
     if !out.status.success() && !host_failed {
         o.say(
             Level::Fail,
-            "the machine check reported a failure".into(),
+            pick(
+                "la revisión de la máquina reportó un fallo",
+                "the machine check reported a failure",
+            )
+            .into(),
             None,
         );
     }
@@ -993,7 +1303,11 @@ fn ssh_lines(o: &mut Report, dirs: &Dirs) {
     if clio_node::find_in_trusted("ssh-agent").is_none() {
         o.say(
             Level::Warn,
-            "ssh-agent is not installed: commands get no ssh key".into(),
+            pick(
+                "ssh-agent no está instalado: los comandos no reciben clave ssh",
+                "ssh-agent is not installed: commands get no ssh key",
+            )
+            .into(),
             None,
         );
         return;
@@ -1005,14 +1319,18 @@ fn ssh_lines(o: &mut Report, dirs: &Dirs) {
     if let Some((major, minor)) = st.openssh.filter(|v| *v < agent::MIN_OPENSSH) {
         o.say(
             Level::Warn,
-            format!("OpenSSH {major}.{minor} is older than 8.9: Clio's ssh agent cannot limit keys to hosts, so commands get no key"),
+            tr!(
+                "OpenSSH {major}.{minor} es anterior a 8.9: el agente ssh de Clio no puede limitar las claves a hosts, así que los comandos no reciben clave",
+                "OpenSSH {major}.{minor} is older than 8.9: Clio's ssh agent cannot limit keys to hosts, so commands get no key"
+            ),
             None,
         );
     }
     if st.running {
         o.say(
             Level::Pass,
-            format!(
+            tr!(
+                "agente ssh: en marcha, {} clave(s) para {} host(s)",
                 "ssh agent: running, {} key(s) for {} host(s)",
                 st.keys.len(),
                 st.hosts
@@ -1022,21 +1340,38 @@ fn ssh_lines(o: &mut Report, dirs: &Dirs) {
         for (key, state, _) in &st.keys {
             let name = key.file_name().unwrap_or_default().to_string_lossy();
             let said = match state {
-                KeyState::Loaded => "loaded",
-                KeyState::Locked => "locked (asked at its first use)",
-                KeyState::Waiting => "new hosts wait for the next start",
+                KeyState::Loaded => pick("cargada", "loaded"),
+                KeyState::Locked => pick(
+                    "bloqueada (se pide en su primer uso)",
+                    "locked (asked at its first use)",
+                ),
+                KeyState::Waiting => pick(
+                    "los hosts nuevos esperan al próximo arranque",
+                    "new hosts wait for the next start",
+                ),
             };
-            o.say(Level::Pass, format!("ssh key {name}: {said}"), None);
+            o.say(
+                Level::Pass,
+                tr!("clave ssh {name}: {said}", "ssh key {name}: {said}"),
+                None,
+            );
         }
     } else {
         o.say(
             Level::Warn,
-            "ssh agent: not running".into(),
-            Some("It starts at the first ssh or git line of a host-mode chat; clio ssh reload starts it now.".into()),
+            pick("agente ssh: no está en marcha", "ssh agent: not running").into(),
+            Some(pick(
+                "Arranca con la primera línea de ssh o git de un chat en modo host; clio ssh reload lo arranca ahora.",
+                "It starts at the first ssh or git line of a host-mode chat; clio ssh reload starts it now.",
+            ).into()),
         );
     }
     if let Some(why) = &st.problem {
-        o.say(Level::Warn, format!("ssh agent: {why}"), None);
+        o.say(
+            Level::Warn,
+            tr!("agente ssh: {why}", "ssh agent: {why}"),
+            None,
+        );
     }
     // What the last line without a key ran into, from the log that outlives the agent.
     if let Some((ms, event, why)) = ssh::last_logged(&cfg) {
@@ -1047,15 +1382,26 @@ fn ssh_lines(o: &mut Report, dirs: &Dirs) {
             } else {
                 Level::Pass
             },
-            format!("ssh: {} ago, {event}: {why}", super::usage::duration(ago)),
-            Some(format!("Every case is in {}.", cfg.log.display())),
+            tr!(
+                "ssh: hace {}, {event}: {why}",
+                "ssh: {} ago, {event}: {why}",
+                super::usage::duration(ago)
+            ),
+            Some(tr!(
+                "Cada caso está en {}.",
+                "Every case is in {}.",
+                cfg.log.display()
+            )),
         );
     }
     for k in &st.skipped {
         let k = k.display();
         o.say(
             Level::Warn,
-            format!("ssh key {k} has no {k}.pub beside it: Clio's agent does not use it"),
+            tr!(
+                "la clave ssh {k} no tiene {k}.pub al lado: el agente de Clio no la usa",
+                "ssh key {k} has no {k}.pub beside it: Clio's agent does not use it"
+            ),
             Some(format!("ssh-keygen -y -f {k} > {k}.pub")),
         );
     }
@@ -1076,33 +1422,58 @@ fn host_mode_lines(o: &mut Report, dirs: &Dirs) {
 fn host_report(o: &mut Report, found: Result<(clio_node::Launcher, Result<(), String>), String>) {
     use clio_node::Launcher;
     let fix = Some(if cfg!(target_os = "macos") {
-        "On macOS the console runs in the system's sandbox-exec: it needs Apple's command line tools (xcode-select --install), and it cannot start when Clio itself runs inside another sandbox; without it Clio works without a console in host mode.".to_owned()
+        pick(
+            "En macOS la consola corre en el sandbox-exec del sistema: necesita las herramientas de línea de comandos de Apple (xcode-select --install), y no puede arrancar si Clio misma corre dentro de otro sandbox; sin ella Clio trabaja sin consola en modo host.",
+            "On macOS the console runs in the system's sandbox-exec: it needs Apple's command line tools (xcode-select --install), and it cannot start when Clio itself runs inside another sandbox; without it Clio works without a console in host mode.",
+        ).to_owned()
     } else {
-        "It needs bubblewrap (bwrap) or passwordless sudo with systemd-run; without that Clio works without a console in host mode.".to_owned()
+        pick(
+            "Necesita bubblewrap (bwrap) o sudo sin contraseña con systemd-run; sin eso Clio trabaja sin consola en modo host.",
+            "It needs bubblewrap (bwrap) or passwordless sudo with systemd-run; without that Clio works without a console in host mode.",
+        ).to_owned()
     });
     match &found {
         // Where there is no launcher at all (neither Linux nor macOS): a warning, as for the jail.
         Err(why) => o.say(
             if cfg!(any(target_os = "linux", target_os = "macos")) { Level::Fail } else { Level::Warn },
-            format!("host mode: there is nothing to run the console with ({why}): there will be no console"),
+            tr!(
+                "modo host: no hay con qué correr la consola ({why}): no habrá consola",
+                "host mode: there is nothing to run the console with ({why}): there will be no console"
+            ),
             fix,
         ),
         Ok((l, Err(why))) => o.say(
             Level::Fail,
-            format!("host mode: the console ({l:?}) does not pass its self-test ({why}): there will be no console"),
+            tr!(
+                "modo host: la consola ({l:?}) no pasa su autoprueba ({why}): no habrá consola",
+                "host mode: the console ({l:?}) does not pass its self-test ({why}): there will be no console"
+            ),
             fix,
         ),
         Ok((l, Ok(()))) => o.say(
             Level::Pass,
-            format!("host mode: the console runs with {l:?} and passes its self-test (Clio's own hidden, network only when asked for)"),
+            tr!(
+                "modo host: la consola corre con {l:?} y pasa su autoprueba (lo propio de Clio oculto, red solo cuando se pide)",
+                "host mode: the console runs with {l:?} and passes its self-test (Clio's own hidden, network only when asked for)"
+            ),
             None,
         ),
     }
     if matches!(found, Ok((Launcher::Bwrap, _))) {
         o.say(
             Level::Warn,
-            "Clio's console will have no sudo".into(),
-            Some("With passwordless sudo (and systemd-run) the console would have it.".into()),
+            pick(
+                "la consola de Clio no tendrá sudo",
+                "Clio's console will have no sudo",
+            )
+            .into(),
+            Some(
+                pick(
+                    "Con sudo sin contraseña (y systemd-run) la consola lo tendría.",
+                    "With passwordless sudo (and systemd-run) the console would have it.",
+                )
+                .into(),
+            ),
         );
     }
 }
@@ -1146,24 +1517,35 @@ impl Tell<'_> {
 pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_>)) -> Report {
     let mut o = Report::default();
     let mut t = Tell { shown: 0, f };
-    t.next(&o, Some("the private folders and the modes inside them"));
+    t.next(
+        &o,
+        Some(pick(
+            "las carpetas privadas y los modos dentro de ellas",
+            "the private folders and the modes inside them",
+        )),
+    );
     let mut folders = vec![dirs.config.clone(), dirs.data.clone()];
     folders.extend(dirs.runtime.clone());
+    let run_init = || pick("Ejecuta `clio init`.", "Run `clio init`.").to_owned();
     for d in &folders {
         match mode(d) {
             None => o.say(
                 Level::Warn,
-                format!("{} does not exist", d.display()),
-                Some("Run `clio init`.".into()),
+                tr!("{} no existe", "{} does not exist", d.display()),
+                Some(run_init()),
             ),
             Some(m) if m & 0o077 != 0 => o.say(
                 Level::Fail,
-                format!("{} has mode {m:o}, it must be 700 (S-23)", d.display()),
+                tr!(
+                    "{} tiene modo {m:o}, debe ser 700 (S-23)",
+                    "{} has mode {m:o}, it must be 700 (S-23)",
+                    d.display()
+                ),
                 Some(format!("chmod 700 {}", d.display())),
             ),
             Some(_) => o.say(
                 Level::Pass,
-                format!("{} is private (700)", d.display()),
+                tr!("{} es privada (700)", "{} is private (700)", d.display()),
                 None,
             ),
         }
@@ -1172,20 +1554,32 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     if dirs.runtime.is_none() {
         o.say(
             Level::Warn,
-            "there is no private runtime folder, the vault sockets cannot be checked".into(),
-            Some("Log in through a normal session (XDG_RUNTIME_DIR), or remove the temporary clio-<uid> folder that is not yours.".into()),
+            pick(
+                "no hay carpeta privada de ejecución, no se pueden revisar los sockets del baúl",
+                "there is no private runtime folder, the vault sockets cannot be checked",
+            ).into(),
+            Some(pick(
+                "Inicia una sesión normal (XDG_RUNTIME_DIR), o quita la carpeta temporal clio-<uid> que no es tuya.",
+                "Log in through a normal session (XDG_RUNTIME_DIR), or remove the temporary clio-<uid> folder that is not yours.",
+            ).into()),
         );
     }
-    t.next(&o, Some("what Clio wrote, for anything shaped like a key"));
+    t.next(
+        &o,
+        Some(pick(
+            "lo que Clio escribió, por si hay algo con forma de clave",
+            "what Clio wrote, for anything shaped like a key",
+        )),
+    );
     data_audit(&mut o, &dirs.data);
-    t.next(&o, Some("the timers"));
+    t.next(&o, Some(pick("los temporizadores", "the timers")));
     if let Some(w) = super::services::timer_warning(dirs) {
         o.say(Level::Warn, w, Some("clio services enable".into()));
     }
     if let Some(w) = super::round::timer_warning(dirs) {
         o.say(Level::Warn, w, Some("clio services enable".into()));
     }
-    t.next(&o, Some("the memory"));
+    t.next(&o, Some(pick("la memoria", "the memory")));
     memory_report(&mut o, dirs);
     questions_line(&mut o, dirs);
     away_line(&mut o, dirs);
@@ -1193,16 +1587,30 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     notify_line(&mut o, super::away::notifier().as_deref());
     let sys = super::setup::Sys::from_env();
     vault_opens_line(&mut o, dirs, sys.linger_off(), sys.user.as_deref());
-    t.next(&o, Some("the vault's values in what Clio wrote"));
+    t.next(
+        &o,
+        Some(pick(
+            "los valores del baúl en lo que Clio escribió",
+            "the vault's values in what Clio wrote",
+        )),
+    );
     vault_audit(&mut o, dirs);
-    t.next(&o, Some("the configuration and the model's key"));
+    t.next(
+        &o,
+        Some(pick(
+            "la configuración y la clave del modelo",
+            "the configuration and the model's key",
+        )),
+    );
     match Config::load(dirs) {
         Ok(c) => {
             o.say(
                 Level::Pass,
-                format!(
+                tr!(
+                    "la configuración carga ({}/{})",
                     "the configuration loads ({}/{})",
-                    c.model.provider, c.model.model
+                    c.model.provider,
+                    c.model.model
                 ),
                 None,
             );
@@ -1214,13 +1622,15 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
             if names_builtin_adapter(&c.model.command) {
                 // A path older versions of `init` wrote is not run: said, so it can be removed.
                 let old = c.model.command.get(1).map_or_else(String::new, |p| {
-                    format!(
+                    tr!(
+                        "; model.command nombra {p}, que ya no se usa y puede quedar como []",
                         "; model.command names {p}, which is no longer used and can be left as []"
                     )
                 });
                 o.say(
                     Level::Pass,
-                    format!(
+                    tr!(
+                        "el adaptador del modelo es el que trae este binario ({}){old}",
                         "the model adapter is the one this binary brings ({}){old}",
                         builtin_adapter_path(dirs, conn).display()
                     ),
@@ -1231,15 +1641,27 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
             {
                 o.say(
                     Level::Fail,
-                    format!("the model adapter {script} does not exist"),
-                    Some("Fix model.command in ~/.config/clio/config.json, or leave it as [] to use the one Clio brings.".into()),
+                    tr!(
+                        "el adaptador del modelo {script} no existe",
+                        "the model adapter {script} does not exist"
+                    ),
+                    Some(pick(
+                        "Corrige model.command en ~/.config/clio/config.json, o déjalo como [] para usar el que trae Clio.",
+                        "Fix model.command in ~/.config/clio/config.json, or leave it as [] to use the one Clio brings.",
+                    ).into()),
                 );
             }
         }
-        Err(e) => o.say(Level::Warn, e, Some("Run `clio init`.".into())),
+        Err(e) => o.say(Level::Warn, e, Some(run_init())),
     }
     old_key_file(&mut o, dirs);
-    t.next(&o, Some("the sockets and what listens"));
+    t.next(
+        &o,
+        Some(pick(
+            "los sockets y lo que escucha",
+            "the sockets and what listens",
+        )),
+    );
     if let Some(rt) = &dirs.runtime
         && let Ok(rd) = std::fs::read_dir(rt)
     {
@@ -1249,7 +1671,8 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
                 if m & 0o077 != 0 {
                     o.say(
                         Level::Fail,
-                        format!(
+                        tr!(
+                            "el socket {} tiene modo {m:o}, debe ser 600",
                             "the socket {} has mode {m:o}, it must be 600",
                             e.path().display()
                         ),
@@ -1258,7 +1681,11 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
                 } else {
                     o.say(
                         Level::Pass,
-                        format!("the socket {} is 600", e.path().display()),
+                        tr!(
+                            "el socket {} es 600",
+                            "the socket {} is 600",
+                            e.path().display()
+                        ),
                         None,
                     );
                 }
@@ -1268,39 +1695,62 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     match public_listeners() {
         None => o.say(
             Level::Warn,
-            "could not tell whether a clio process listens outside loopback on this system (S-38)"
-                .into(),
+            pick(
+                "no se pudo saber si un proceso de clio escucha fuera de loopback en este sistema (S-38)",
+                "could not tell whether a clio process listens outside loopback on this system (S-38)",
+            )
+            .into(),
             None,
         ),
         Some(l) if l.is_empty() => o.say(
             Level::Pass,
-            "no clio process listens outside loopback (S-38)".into(),
+            pick(
+                "ningún proceso de clio escucha fuera de loopback (S-38)",
+                "no clio process listens outside loopback (S-38)",
+            )
+            .into(),
             None,
         ),
         Some(l) => o.say(
             Level::Fail,
-            format!("clio listens outside loopback: {}", l.join(", ")),
-            Some("Stop that process: Clio must not listen on a public address.".into()),
+            tr!(
+                "clio escucha fuera de loopback: {}",
+                "clio listens outside loopback: {}",
+                l.join(", ")
+            ),
+            Some(
+                pick(
+                    "Detén ese proceso: Clio no debe escuchar en una dirección pública.",
+                    "Stop that process: Clio must not listen on a public address.",
+                )
+                .into(),
+            ),
         ),
     }
-    t.next(&o, Some("Clio's ssh agent"));
+    t.next(&o, Some(pick("el agente ssh de Clio", "Clio's ssh agent")));
     ssh_lines(&mut o, dirs);
-    t.next(&o, Some("Node and Pi"));
+    t.next(&o, Some(pick("Node y Pi", "Node and Pi")));
     for (level, msg, hint) in super::pi::checks(dirs) {
         o.say(level, msg, hint);
     }
     o.say(Level::Pass, super::mcp_bridge::status(dirs), None);
-    t.next(&o, Some("the jail's self-test"));
+    t.next(
+        &o,
+        Some(pick("la autoprueba de la jaula", "the jail's self-test")),
+    );
     jail_lines(&mut o);
-    t.next(&o, Some("Pi's jail"));
+    t.next(&o, Some(pick("la jaula de Pi", "Pi's jail")));
     pi_jail_line(&mut o, dirs);
     if host_self_test {
-        t.next(&o, Some("host mode's console"));
+        t.next(
+            &o,
+            Some(pick("la consola del modo host", "host mode's console")),
+        );
         host_mode_lines(&mut o, dirs);
     }
     // Outside the repository the script is not there, and that is no problem: nothing is said.
     if let Some(script) = find_host_check() {
-        t.next(&o, Some("the machine"));
+        t.next(&o, Some(pick("la máquina", "the machine")));
         o.host_script = Some(script.display().to_string());
         host_lines(&mut o, &script);
     }
@@ -1365,7 +1815,7 @@ pub fn doctor(dirs: &Dirs, json: bool) -> bool {
                 // One row: a wrapped line would not be replaced.
                 let line = super::ui::clip(
                     st,
-                    &format!("{} checking {what}", st.ellipsis()),
+                    &tr!("{} revisando {what}", "{} checking {what}", st.ellipsis()),
                     super::ui::columns().saturating_sub(1),
                 );
                 shown = line.chars().count();
@@ -1377,20 +1827,29 @@ pub fn doctor(dirs: &Dirs, json: bool) -> bool {
         let _ = std::io::stdout().flush();
     });
     println!();
+    let warnings = plural(
+        r.count(Level::Warn),
+        pick("aviso", "warning"),
+        pick("avisos", "warnings"),
+    );
     println!(
         "{}",
         if r.ok() {
-            st.green(&format!(
-                "doctor: good ({} ok, {}; the warnings are your call)",
-                r.count(Level::Pass),
-                plural(r.count(Level::Warn), "warning", "warnings")
+            st.green(&tr!(
+                "doctor: bien ({} ok, {warnings}; los avisos los decides tú)",
+                "doctor: good ({} ok, {warnings}; the warnings are your call)",
+                r.count(Level::Pass)
             ))
         } else {
-            st.red(&format!(
-                "doctor: {} ({} ok, {})",
-                plural(r.count(Level::Fail), "failure", "failures"),
-                r.count(Level::Pass),
-                plural(r.count(Level::Warn), "warning", "warnings")
+            st.red(&tr!(
+                "doctor: {} ({} ok, {warnings})",
+                "doctor: {} ({} ok, {warnings})",
+                plural(
+                    r.count(Level::Fail),
+                    pick("fallo", "failure"),
+                    pick("fallos", "failures")
+                ),
+                r.count(Level::Pass)
             ))
         }
     );
