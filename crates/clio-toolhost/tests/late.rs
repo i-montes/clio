@@ -753,7 +753,12 @@ fn an_item_held_while_unjudged_is_never_answered_once_the_conversation_is_flagge
     assert_eq!(items.len(), 1, "{items:?}");
     e.judge.mode.store(ANSWERS, Ordering::SeqCst);
     h.start_reader();
-    assert!(until(8, || has(&e, "late")), "{:?}", marks(&e));
+    // The reader flags first and ends `unjudged` after, in the same pass: wait for both.
+    assert!(
+        until(8, || has(&e, "late") && !has(&e, "unjudged")),
+        "{:?}",
+        marks(&e)
+    );
     assert!(has(&e, "suspect"));
     let c = grant::Conversation {
         suspect: has(&e, "suspect"),
