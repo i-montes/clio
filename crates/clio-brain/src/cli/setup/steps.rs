@@ -1636,8 +1636,7 @@ impl Run<'_> {
         if !self.opts.doctor {
             return Out::Skip(self.t(M::NoteSkipped));
         }
-        // In the person's language: the doctor's own lines are English, and `clio doctor` has
-        // them all.
+        // One line in the installer's language; `clio doctor` has them all.
         let r = crate::cli::doctor::collect_with(&self.dirs, false);
         let bad = r
             .checks

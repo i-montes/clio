@@ -64,12 +64,17 @@ pub fn whole(dir: &Path) -> bool {
 pub fn status(d: &Dirs) -> String {
     let dir = dir(&root(d));
     if whole(&dir) {
-        format!(
+        crate::tr!(
+            "el puente a servidores MCP remotos está instalado y completo en {}",
             "the bridge to remote MCP servers is installed and whole in {}",
             dir.display()
         )
     } else {
-        "the bridge to remote MCP servers is not installed yet: `clio update`, `clio setup` or the first remote server installs it".into()
+        super::words::pick(
+            "el puente a servidores MCP remotos todavía no está instalado: `clio update`, `clio setup` o el primer servidor remoto lo instala",
+            "the bridge to remote MCP servers is not installed yet: `clio update`, `clio setup` or the first remote server installs it",
+        )
+        .into()
     }
 }
 

@@ -1286,12 +1286,16 @@ pub fn timer_warning(d: &Dirs) -> Option<String> {
         return None;
     }
     if let Err(e) = service_jail() {
-        return Some(format!("services are on but cannot run: {e}"));
+        return Some(crate::tr!(
+            "los servicios están encendidos pero no pueden correr: {e}",
+            "services are on but cannot run: {e}"
+        ));
     }
     (!timer_active(&d.home)).then(|| {
-        format!(
-            "{on} service{} on, but the timer is not active: they do not run (clio services enable)",
-            if on == 1 { " is" } else { "s are" }
+        let (s, are) = if on == 1 { ("", "is") } else { ("s", "are") };
+        crate::tr!(
+            "{on} servicio{s} encendido{s}, pero el temporizador no está activo: no corren (clio services enable)",
+            "{on} service{s} {are} on, but the timer is not active: they do not run (clio services enable)"
         )
     })
 }

@@ -561,6 +561,41 @@ fn doctor_passes_when_clean_and_fails_on_open_permissions() {
     std::fs::set_permissions(&cfg_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+// With Spanish saved at install (`ui.language`), the doctor's lines are Spanish; the JSON keeps
+// its keys and levels.
+#[test]
+fn doctor_speaks_the_language_saved_at_install() {
+    let e = Env::new();
+    let cfg_path = e.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["ui"]["language"] = json!("es");
+    std::fs::write(&cfg_path, serde_json::to_string(&cfg).unwrap()).unwrap();
+    let o = e.try_clio(&["doctor"]);
+    let out = text(&o.stdout);
+    for es in [
+        "es privada (700)",
+        "la configuración carga",
+        "doctor: bien (",
+    ] {
+        assert!(out.contains(es), "missing {es:?}:\n{out}");
+    }
+    for en in [
+        "is private (700)",
+        "the configuration loads",
+        "doctor: good",
+    ] {
+        assert!(!out.contains(en), "English {en:?} left:\n{out}");
+    }
+    let j: Value = serde_json::from_slice(&e.try_clio(&["doctor", "--json"]).stdout).unwrap();
+    let first = &j["checks"][0];
+    assert_eq!(first["level"], "pass", "{j:#}");
+    assert!(
+        first["message"].as_str().unwrap().contains("es privada"),
+        "{j:#}"
+    );
+}
+
 /// Makes `claude` the active connector of this Env.
 fn use_claude(e: &Env) {
     let cfg_path = e.home().join(".config/clio/config.json");
