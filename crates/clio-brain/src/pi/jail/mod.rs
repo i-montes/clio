@@ -33,7 +33,7 @@ use clio_node::jail::Jail;
 
 use super::PiError;
 use super::launch::{Launch, hardened_env};
-use super::net::{EgressProxy, FORWARD_ADDR, PROXY_URL, allow_of};
+use super::net::{EgressProxy, allow_of};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -65,18 +65,18 @@ pub enum Status {
     Ready(String),
     /// `CLIO_PI_JAIL=off`.
     Off,
-    /// Not Linux: there is no jail to build.
-    Unsupported,
-    /// Linux, but the jail cannot start: Pi will not start either.
+    /// The jail cannot start: Pi will not start either.
     Unavailable(String),
+}
+
+/// What the person installs or turns on when the jail cannot start.
+pub fn needs() -> &'static str {
+    os::NEEDS
 }
 
 pub fn status() -> Status {
     if switched_off() {
         return Status::Off;
-    }
-    if !os::SUPPORTED {
-        return Status::Unsupported;
     }
     match Jail::detect().and_then(|j| j.probe().map(|()| j.describe())) {
         Ok(v) => Status::Ready(v),
@@ -93,15 +93,23 @@ fn switched_off() -> bool {
 pub struct PiJail {
     program: PathBuf,
     proxy: EgressProxy,
+    /// Where the forwarder listens inside: `net::FORWARD_ADDR` in a network of its own (Linux),
+    /// a free port of the machine's loopback where it is shared (macOS).
+    forward: String,
 }
 
 /// The policy. `Ok(None)`: Pi runs without a jail (switched off, or a system that cannot have
 /// one). `Err`: it must not start.
 pub fn prepare(l: &Launch) -> Result<Option<PiJail>, PiError> {
-    if unjailed(l, switched_off(), os::SUPPORTED)? {
+    if unjailed(l, switched_off())? {
         return Ok(None);
     }
     let bridge = l.provider.extension.is_some();
+    if bridge && !os::BRIDGE {
+        return Err(PiError::Spawn(
+            "the claude connector does not run on this system yet: use another connector, for example `clio connect opencode` (ADR 0009)".into(),
+        ));
+    }
     // In host mode nothing of the working folder is mounted, so there is nothing of it to mask.
     if bridge && !host_mode(l) {
         refuse_odd_claude_paths(&l.cwd)?;
@@ -123,8 +131,9 @@ pub fn prepare(l: &Launch) -> Result<Option<PiJail>, PiError> {
     let allow = allow_of(&l.provider.base_url).map_err(&refuse)?;
     let proxy = EgressProxy::start(&egress_parent(l), &allow).map_err(&refuse)?;
     let j = PiJail {
-        program: jail.program().to_path_buf(),
+        program: os::program(&jail),
         proxy,
+        forward: os::forward_addr().map_err(&refuse)?,
     };
     j.selftest(l).map_err(refuse)?;
     j.proxy.clear_denied();
@@ -134,18 +143,16 @@ pub fn prepare(l: &Launch) -> Result<Option<PiJail>, PiError> {
 /// Whether Pi runs without a jail: only when it is switched off or the system cannot have one,
 /// and never with the Claude bridge, whose Claude Code would then run as the person on the
 /// working copy's settings (ADR 0009).
-fn unjailed(l: &Launch, off: bool, supported: bool) -> Result<bool, PiError> {
-    if !off && supported {
+fn unjailed(l: &Launch, off: bool) -> Result<bool, PiError> {
+    if !off {
         return Ok(false);
     }
     if l.provider.extension.is_none() {
         return Ok(true);
     }
-    Err(PiError::Spawn(if off {
-        "the claude connector needs the Pi jail: remove CLIO_PI_JAIL=off (ADR 0009)".into()
-    } else {
-        "the claude connector needs the Pi jail, which only exists on Linux with bubblewrap: use another connector on this system, for example `clio connect opencode` (ADR 0009)".into()
-    }))
+    Err(PiError::Spawn(
+        "the claude connector needs the Pi jail: remove CLIO_PI_JAIL=off (ADR 0009)".into(),
+    ))
 }
 
 /// A host-mode session (the guard reads the same variable).
@@ -211,7 +218,7 @@ impl PiJail {
             l.helper.clone().into_os_string(),
             "pi-net".into(),
             "--listen".into(),
-            FORWARD_ADDR.into(),
+            self.forward.clone().into(),
             "--upstream".into(),
             self.proxy.socket().as_os_str().to_owned(),
             "--".into(),
@@ -222,7 +229,8 @@ impl PiJail {
             .args(&inner)
             .env_clear()
             .envs(hardened_env(l, session_id))
-            .envs(proxy_env())
+            .envs(proxy_env(&self.forward))
+            .envs(os::env(self))
             .current_dir(&l.cwd);
         c
     }
@@ -311,6 +319,8 @@ impl PiJail {
             port.to_string().into(),
             "--denied".into(),
             "selftest.invalid:443".into(),
+            "--forward".into(),
+            self.forward.clone().into(),
         ];
         if let Some((name, _)) = &abstract_socket {
             net.extend(["--abstract".into(), name.into()]);
@@ -359,14 +369,15 @@ impl PiJail {
 
 /// Pi's proxy variables: everything it sends over the network goes to the forwarder, none of it is
 /// exempt (`NO_PROXY` empty).
-fn proxy_env() -> Vec<(&'static str, &'static str)> {
+fn proxy_env(forward: &str) -> Vec<(&'static str, String)> {
+    let url = format!("http://{forward}");
     vec![
-        ("HTTPS_PROXY", PROXY_URL),
-        ("HTTP_PROXY", PROXY_URL),
-        ("https_proxy", PROXY_URL),
-        ("http_proxy", PROXY_URL),
-        ("NO_PROXY", ""),
-        ("no_proxy", ""),
+        ("HTTPS_PROXY", url.clone()),
+        ("HTTP_PROXY", url.clone()),
+        ("https_proxy", url.clone()),
+        ("http_proxy", url),
+        ("NO_PROXY", String::new()),
+        ("no_proxy", String::new()),
     ]
 }
 
@@ -411,6 +422,7 @@ mod tests {
         let j = PiJail {
             program: "/usr/bin/bwrap".into(),
             proxy: EgressProxy::start(data, "api.anthropic.com:443").unwrap(),
+            forward: crate::pi::net::FORWARD_ADDR.into(),
         };
         j.args(&l)
     }
@@ -428,6 +440,7 @@ mod tests {
         let j = PiJail {
             program: "/usr/bin/bwrap".into(),
             proxy: EgressProxy::start(t.path(), "api.anthropic.com:443").unwrap(),
+            forward: crate::pi::net::FORWARD_ADDR.into(),
         };
         let s = live.display().to_string();
         assert!(!j.args(&l).contains(&s));
@@ -552,24 +565,22 @@ mod tests {
         assert!(refuse_odd_claude_paths(&t.path().join("elsewhere")).is_ok());
     }
 
-    // No jail, no Claude: switched off or impossible, the claude connector refuses; the others
-    // keep running without it, as before.
+    // No jail, no Claude: switched off, the claude connector refuses; the others keep running
+    // without it, as before.
     #[test]
     fn without_a_jail_the_claude_connector_does_not_start_and_the_others_do() {
         let t = tempfile::tempdir().unwrap();
         let claude = launch_for("claude", t.path(), t.path());
         let msg = |r: Result<bool, PiError>| r.err().map(|e| e.to_string()).unwrap_or_default();
         assert_eq!(
-            msg(unjailed(&claude, true, true)),
+            msg(unjailed(&claude, true)),
             "the claude connector needs the Pi jail: remove CLIO_PI_JAIL=off (ADR 0009)"
         );
-        assert!(msg(unjailed(&claude, false, false)).contains("only exists on Linux"));
-        assert!(!unjailed(&claude, false, true).unwrap());
+        assert!(!unjailed(&claude, false).unwrap());
         for other in ["opencode", "anthropic-api"] {
             let l = launch_for(other, t.path(), t.path());
-            assert!(unjailed(&l, true, true).unwrap(), "{other}");
-            assert!(unjailed(&l, false, false).unwrap(), "{other}");
-            assert!(!unjailed(&l, false, true).unwrap(), "{other}");
+            assert!(unjailed(&l, true).unwrap(), "{other}");
+            assert!(!unjailed(&l, false).unwrap(), "{other}");
         }
     }
 
@@ -597,6 +608,7 @@ mod tests {
         let j = PiJail {
             program: "/usr/bin/bwrap".into(),
             proxy: EgressProxy::start(t.path(), "api.anthropic.com:443").unwrap(),
+            forward: crate::pi::net::FORWARD_ADDR.into(),
         };
         let name = format!(".pi-jail-decoy-{}", std::process::id());
         let d = j.decoys(&l);
@@ -633,6 +645,7 @@ mod tests {
             let j = PiJail {
                 program: "/usr/bin/bwrap".into(),
                 proxy: EgressProxy::start(t.path(), "api.anthropic.com:443").unwrap(),
+                forward: crate::pi::net::FORWARD_ADDR.into(),
             };
             let a = j.args(&l);
             let at = |want: &[String]| a.windows(want.len()).position(|w| w == want);

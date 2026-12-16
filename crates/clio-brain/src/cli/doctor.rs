@@ -912,22 +912,10 @@ fn pi_jail_line(o: &mut Report, dirs: &Dirs) {
             ),
             Some("Remove CLIO_PI_JAIL=off from the environment.".into()),
         ),
-        Status::Unsupported => match bridge {
-            Some(name) => o.say(
-                Level::Fail,
-                format!("Pi jail: this system cannot have it (only Linux with bubblewrap){}", no_claude(name)),
-                Some("Use another connector on this system, for example `clio connect opencode`.".into()),
-            ),
-            None => o.say(
-                Level::Warn,
-                "Pi jail: this system cannot have it (only Linux with bubblewrap), Pi runs with your own permissions".into(),
-                None,
-            ),
-        },
         Status::Unavailable(why) => o.say(
             Level::Fail,
             format!("Pi jail: it cannot start here, Pi will NOT start ({why})"),
-            Some("It needs bubblewrap (bwrap), prlimit (util-linux) and unprivileged user namespaces; see docs/decisions/0009-pi-runs-inside-a-jail.md.".into()),
+            Some(format!("{}; see docs/decisions/0009-pi-runs-inside-a-jail.md.", clio_brain::pi::jail::needs())),
         ),
     }
 }

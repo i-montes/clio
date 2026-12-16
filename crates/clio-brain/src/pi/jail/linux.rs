@@ -1,19 +1,35 @@
 //! Linux: Pi's jail is `bwrap`, with a network namespace of its own.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{Launch, PiJail, host_mode};
-
-/// Pi runs in a jail here.
-pub(super) const SUPPORTED: bool = true;
 
 fn strings(xs: &[&str]) -> Vec<String> {
     xs.iter().map(|s| (*s).to_owned()).collect()
 }
 
+/// The claude connector's Claude Code runs in this jail.
+pub(super) const BRIDGE: bool = true;
+
+/// What starts the jail: `bwrap`.
+pub(super) fn program(j: &clio_node::jail::Jail) -> PathBuf {
+    j.program().to_path_buf()
+}
+
+/// The forwarder's address: the jail's own loopback, where nobody else listens.
+pub(super) fn forward_addr() -> Result<String, String> {
+    Ok(crate::pi::net::FORWARD_ADDR.into())
+}
+
+/// Nothing to add: the jail has a `/tmp` of its own.
+pub(super) fn env(_j: &PiJail) -> Vec<(String, String)> {
+    Vec::new()
+}
+
 /// What the person installs or turns on when the jail cannot start.
-pub(super) const NEEDS: &str = "install bubblewrap (bwrap) and enable user namespaces";
+pub(super) const NEEDS: &str =
+    "install bubblewrap (bwrap) and prlimit (util-linux), and enable unprivileged user namespaces";
 
 /// The arguments of `bwrap` for Pi's launch `l`.
 pub(super) fn args(j: &PiJail, l: &Launch) -> Vec<String> {

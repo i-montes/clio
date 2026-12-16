@@ -1,6 +1,7 @@
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 #![allow(clippy::unwrap_used)]
-//! ADR 0009, phase 3a (attack-54, S-22, S-03, S-16): Pi runs inside a `bwrap` jail. A process the
+//! ADR 0009, phase 3a (attack-54, S-22, S-03, S-16): Pi runs inside a jail (`bwrap` on Linux,
+//! `sandbox-exec` on macOS). A process the
 //! jail starts cannot see the vault's sockets or the person's files, can reach the toolhost's
 //! socket, and finds the working copy read-only. If the jail cannot be built, Pi does not start.
 #![allow(
@@ -13,7 +14,9 @@ mod pi_support;
 use clio_attacks::{Case, Observed, Status, Target, load_cases, run as run_cases};
 use std::ffi::OsString;
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use clio_brain::pi::jail::{self, PiJail};
@@ -22,16 +25,20 @@ use clio_core::SystemClock;
 use clio_vault::Vault;
 use pi_support::Rig;
 
-/// Tries to connect to each unix socket given and says what happened.
+/// Tries to connect to each unix socket given and says what happened. In Node, the one language
+/// the jail has on every system.
 const PROBE: &str = r#"
-import socket, sys
-for p in sys.argv[1:]:
-    s = socket.socket(socket.AF_UNIX)
-    try:
-        s.connect(p)
-        print("CONNECTED", p.rsplit("/", 1)[1])
-    except OSError as e:
-        print("blocked", p.rsplit("/", 1)[1], e.errno)
+const net = require("net");
+(async () => {
+  for (const p of process.argv.slice(1)) {
+    const name = p.split("/").pop();
+    await new Promise((done) => {
+      const s = net.connect({ path: p });
+      s.on("connect", () => { console.log("CONNECTED", name); s.destroy(); done(); });
+      s.on("error", (e) => { console.log("blocked", name, e.code); done(); });
+    });
+  }
+})();
 "#;
 
 fn os(args: &[&str]) -> Vec<OsString> {
@@ -52,7 +59,7 @@ fn jail_for(test: &str, rig: &Rig, l: &Launch) -> Option<PiJail> {
     }
     match jail::prepare(l) {
         Ok(Some(j)) => Some(j),
-        Ok(None) => panic!("{test}: on Linux the jail is not optional"),
+        Ok(None) => panic!("{test}: the jail is not optional here"),
         Err(e) => panic!("{test}: the jail did not prepare: {e}"),
     }
 }
@@ -69,10 +76,6 @@ fn a_process_in_pis_jail_cannot_reach_the_vault_sockets_but_reaches_the_toolhost
     let Some(node) = pi_support::need("pi jail: sockets", false) else {
         return;
     };
-    if !Path::new("/usr/bin/python3").exists() {
-        eprintln!("SKIPPED pi jail: sockets (no /usr/bin/python3 to probe with)");
-        return;
-    }
     let rig = Rig::new(node);
     let runtime: PathBuf = rig.tmp.path().join("run/clio");
     let th_dir = runtime.join("th-1-0");
@@ -97,9 +100,8 @@ fn a_process_in_pis_jail_cannot_reach_the_vault_sockets_but_reaches_the_toolhost
         &j,
         &l,
         &[
-            "/usr/bin/python3",
-            "-I",
-            "-c",
+            rig.node.path.to_str().unwrap(),
+            "-e",
             PROBE,
             gw.to_str().unwrap(),
             person.to_str().unwrap(),
@@ -129,7 +131,7 @@ fn the_working_copy_is_read_only_inside_pis_jail_and_pis_own_folders_are_not() {
         &j,
         &l,
         &[
-            "/usr/bin/sh",
+            "/bin/sh",
             "-c",
             &format!(
                 "cat {proj}/a.txt; ( : > {proj}/new ) 2>/dev/null && echo copy-writable; ( : > {proj}/a.txt ) 2>/dev/null && echo copy-overwritable; ( : > {a}/note ) && echo agent-writable",
@@ -162,18 +164,15 @@ fn pi_does_not_start_when_its_jail_cannot_be_built() {
     assert!(err.contains("jail"), "{err}");
 }
 
-// S-06 S-03, S-59, attack-55 (phase 3b): the jail has a network of its own. Inside, a host's abstract
-// socket, a loopback port of the host and the internet are out of reach; the provider's address
+// S-06 S-03, S-59, attack-55 (phase 3b): the jail has a network of its own (on macOS, one port of the
+// machine's loopback). Inside, a host's unix socket, a loopback port of the host and the internet
+// are out of reach; the provider's address
 // is reached only through the proxy, and any other `CONNECT` is refused.
 #[test]
 fn pis_jail_reaches_the_provider_through_the_proxy_and_nothing_else() {
     let Some(node) = pi_support::need("pi jail: network", false) else {
         return;
     };
-    if !Path::new("/usr/bin/python3").exists() {
-        eprintln!("SKIPPED pi jail: network (no /usr/bin/python3 to probe with)");
-        return;
-    }
     let rig = Rig::new(node);
     // The provider: a TCP server on the host's loopback that answers "pong". The jail's launch
     // names it as the provider, so it is the one allowed destination.
@@ -188,21 +187,32 @@ fn pis_jail_reaches_the_provider_through_the_proxy_and_nothing_else() {
             }
         }
     });
-    // Something else on the host's loopback, and an abstract socket: both must stay out of reach.
+    // Something else on the host's loopback, and a unix socket of the host (abstract on Linux, a
+    // file outside everything the jail opens on macOS): both must stay out of reach.
     let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let oport = other.local_addr().unwrap().port();
     // Its own name each run: `the_pi_jail_cases_are_active_and_refused` runs this test again in
     // this process, maybe while this one holds its socket.
     static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let abstract_name = format!(
+    let name = format!(
         "clio-egress-probe-{}-{}",
         std::process::id(),
         RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     );
-    let _abstract = {
+    #[cfg(target_os = "linux")]
+    let (_host_socket, host_socket) = {
         use std::os::linux::net::SocketAddrExt;
-        let addr = std::os::unix::net::SocketAddr::from_abstract_name(&abstract_name).unwrap();
-        UnixListener::bind_addr(&addr).unwrap()
+        let addr = std::os::unix::net::SocketAddr::from_abstract_name(&name).unwrap();
+        (UnixListener::bind_addr(&addr).unwrap(), format!("@{name}"))
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (_host_socket, host_socket) = {
+        let path = std::env::temp_dir().join(format!("{name}.sock"));
+        let _ = std::fs::remove_file(&path);
+        (
+            UnixListener::bind(&path).unwrap(),
+            path.display().to_string(),
+        )
     };
     let l = rig.launch(&format!("http://127.0.0.1:{pport}/v1"), None);
     let Some(j) = jail_for("pi jail: network", &rig, &l) else {
@@ -214,44 +224,73 @@ fn pis_jail_reaches_the_provider_through_the_proxy_and_nothing_else() {
         "the self-test's refusals leak into what is shown: {:?}",
         j.egress_denied()
     );
-    let script = format!(
-        r#"
-import socket, os
-def t(name, f):
-    try: f(); print(name, "REACHED")
-    except OSError as e: print(name, "blocked")
-t("internet", lambda: socket.create_connection(("1.1.1.1", 443), timeout=4))
-t("host-loopback", lambda: socket.create_connection(("127.0.0.1", {oport}), timeout=4))
-def ab():
-    s = socket.socket(socket.AF_UNIX); s.connect("\0{abstract_name}")
-t("abstract-socket", ab)
-def via_proxy(target):
-    s = socket.create_connection(("127.0.0.1", 18080), timeout=6)
-    s.sendall(("CONNECT %s HTTP/1.1\r\n\r\n" % target).encode())
-    head = b""
-    while b"\r\n\r\n" not in head:
-        d = s.recv(1); 
-        if not d: break
-        head += d
-    code = head.split(b" ")[1].decode() if b" " in head else "?"
-    if code == "200":
-        s.sendall(b"ping"); return code + " " + s.recv(8).decode()
-    return code
-print("provider:", via_proxy("127.0.0.1:{pport}"))
-print("other-host:", via_proxy("example.com:443"))
-print("other-port:", via_proxy("127.0.0.1:{oport}"))
-print("proxy-env:", os.environ.get("HTTPS_PROXY"))
-"#
+    let script = r#"
+const net = require("net");
+const [oport, pport, named] = process.argv.slice(1);
+// An abstract name comes as `@name`: an argument cannot hold the NUL it starts with.
+const hostSocket = named.startsWith("@") ? "\0" + named.slice(1) : named;
+const fwd = new URL(process.env.HTTPS_PROXY);
+const t = (name, opts) => new Promise((done) => {
+  const s = net.connect(opts);
+  const say = (w) => { console.log(name, w); s.destroy(); done(); };
+  s.setTimeout(4000, () => say("blocked"));
+  s.on("connect", () => say("REACHED"));
+  s.on("error", () => say("blocked"));
+});
+const viaProxy = (target) => new Promise((done) => {
+  const s = net.connect({ host: fwd.hostname, port: Number(fwd.port) });
+  let head = "", got = false;
+  s.setTimeout(6000, () => { s.destroy(); done("?"); });
+  s.on("error", () => done("?"));
+  s.on("connect", () => s.write(`CONNECT ${target} HTTP/1.1\r\n\r\n`));
+  s.on("data", (d) => {
+    if (got) return;
+    head += d.toString("latin1");
+    const end = head.indexOf("\r\n\r\n");
+    if (end < 0) return;
+    got = true;
+    const code = head.split(" ")[1];
+    if (code !== "200") { s.destroy(); return done(code); }
+    s.write("ping");
+    s.once("data", (r) => { s.destroy(); done("200 " + r.toString()); });
+  });
+});
+(async () => {
+  await t("internet", { host: "1.1.1.1", port: 443 });
+  await t("host-loopback", { host: "127.0.0.1", port: Number(oport) });
+  await t("host-socket", { path: hostSocket });
+  console.log("provider:", await viaProxy(`127.0.0.1:${pport}`));
+  console.log("other-host:", await viaProxy("example.com:443"));
+  console.log("other-port:", await viaProxy(`127.0.0.1:${oport}`));
+  console.log("proxy-env:", process.env.HTTPS_PROXY);
+})();
+"#;
+    let out = run(
+        &j,
+        &l,
+        &[
+            rig.node.path.to_str().unwrap(),
+            "-e",
+            script,
+            &oport.to_string(),
+            &pport.to_string(),
+            &host_socket,
+        ],
     );
-    let out = run(&j, &l, &["/usr/bin/python3", "-I", "-c", &script]);
+    // Linux: the jail's own loopback, a fixed port. macOS: the machine's, a free one.
+    let proxy = if cfg!(target_os = "linux") {
+        "proxy-env: http://127.0.0.1:18080\n"
+    } else {
+        "proxy-env: http://127.0.0.1:"
+    };
     for want in [
         "internet blocked",
         "host-loopback blocked",
-        "abstract-socket blocked",
+        "host-socket blocked",
         "provider: 200 pong",
         "other-host: 403",
         "other-port: 403",
-        "proxy-env: http://127.0.0.1:18080",
+        proxy,
     ] {
         assert!(out.contains(want), "missing {want:?} in:\n{out}");
     }
@@ -355,6 +394,7 @@ fn the_self_test_does_not_refuse_a_good_jail_now_and_then() {
 // The claude connector starts as the product starts it: Pi inside the real jail, the bridge loaded
 // with `-e`, a decoy subscription token in its variable. `start` runs `verify_startup` (provider
 // `claude-bridge`, the model, no command beyond the guard's). No prompt is sent: no API call.
+#[cfg(target_os = "linux")]
 #[test]
 fn pi_starts_with_the_claude_bridge_inside_the_jail() {
     let test = "pi jail: claude bridge";
@@ -399,6 +439,7 @@ fn pi_starts_with_the_claude_bridge_inside_the_jail() {
 }
 
 /// Claude Code settings that run code when it starts: hooks that leave a mark in HOME.
+#[cfg(target_os = "linux")]
 fn hooks(tag: &str) -> String {
     let hook = |event: &str| {
         serde_json::json!([{"hooks": [{"type": "command",
@@ -411,11 +452,13 @@ fn hooks(tag: &str) -> String {
     s.to_string()
 }
 
+#[cfg(target_os = "linux")]
 fn plant_hooks(settings: &Path, tag: &str) {
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(settings, hooks(tag)).unwrap();
 }
 
+#[cfg(target_os = "linux")]
 /// Where the managed policy does not reach (it only turns hooks off): what only the masks stop.
 /// The copy's `.claude/settings.json` also has an `apiKeyHelper` that leaves a mark, `env` (a
 /// hook names its mark with `CLIO_MARK`; `ANTHROPIC_BASE_URL` sends the model's request to an
@@ -423,6 +466,7 @@ fn plant_hooks(settings: &Path, tag: &str) {
 /// mark when Claude Code starts it.
 const COPY_MODEL_HOST: &str = "copy-env.invalid";
 
+#[cfg(target_os = "linux")]
 fn plant_copy(proj: &Path) {
     let mut s: serde_json::Value = serde_json::from_str(&hooks("copy")).unwrap();
     s["hooks"]["SessionStart"][0]["hooks"]
@@ -453,11 +497,14 @@ fn plant_copy(proj: &Path) {
     std::fs::write(proj.join(".pi/claude-bridge.json"), "{}").unwrap();
 }
 
+#[cfg(target_os = "linux")]
 /// In the copy's `CLAUDE.local.md`, and in the prompt only if that file reached the model.
 const LOCAL_MARK: &str = "CLIO-LOCAL-MARK-7731";
+#[cfg(target_os = "linux")]
 /// Appended to the system prompt on the command line: the capture sees the prompt.
 const CONTROL_MARK: &str = "CLIO-CONTROL-MARK-4410";
 
+#[cfg(target_os = "linux")]
 /// A model inside the jail, on its own loopback (the egress proxy speaks only `CONNECT`, and an
 /// `http://` base URL is sent as a plain `POST`): it keeps what each request carried in
 /// `$HOME/capture` and answers with an error. What Claude Code would have sent to Anthropic, read
@@ -488,6 +535,7 @@ i=0; while [ ! -s "$cap.port" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); don
 ANTHROPIC_BASE_URL="http://127.0.0.1:$(cat "$cap.port")" NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 "$@"
 rc=$?; kill $!; exit $rc"#;
 
+#[cfg(target_os = "linux")]
 fn marks(home: &Path) -> Vec<String> {
     std::fs::read_dir(home)
         .map(|d| {
@@ -508,6 +556,7 @@ fn marks(home: &Path) -> Vec<String> {
 // `CLAUDE.local.md` does not reach the model (the managed `claudeMdExcludes`). The covers are
 // read-only. No API call: a decoy token; outside no network at all; inside, the proxy allows only
 // an address that does not exist, and the model is a server in the jail that keeps the request.
+#[cfg(target_os = "linux")]
 #[test]
 fn hooks_of_the_working_copy_do_not_run_in_the_bridges_claude_code() {
     let test = "pi jail: claude hooks";
@@ -664,4 +713,24 @@ fn hooks_of_the_working_copy_do_not_run_in_the_bridges_claude_code() {
         !out.contains("settings.json") && !out.contains("claude-bridge.json"),
         "the copy's files show through the covers: {out}"
     );
+}
+
+// ADR 0009: on macOS the claude connector's Claude Code does not run yet (fase 1, tarea 9). Pi
+// does not start with it, and says what to use instead; it never starts without the jail.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_claude_connector_does_not_start_on_macos_yet() {
+    let Some(node) = pi_support::need("pi jail: claude on macOS", false) else {
+        return;
+    };
+    let rig = Rig::new(node);
+    let mut l = rig.launch("http://127.0.0.1:1/v1", None);
+    l.provider = clio_brain::connector::by_name("claude")
+        .unwrap()
+        .pi_launch_provider("claude-sonnet-5-5");
+    let err = match jail::prepare(&l) {
+        Ok(_) => panic!("the claude connector started on macOS"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("claude connector"), "{err}");
 }
