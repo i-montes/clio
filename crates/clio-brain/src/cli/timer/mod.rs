@@ -1,5 +1,5 @@
 //! The services timer: what runs `clio services run-due` every minute as the person, set up by
-//! their own clio, never the model. How is the system's (`linux.rs`: a systemd user timer); when,
+//! their own clio, never the model. How is the system's (`linux.rs`: a systemd user timer; `macos.rs`: a launchd LaunchAgent); when,
 //! and the person's choice of off, are `services.rs`'s.
 
 #[cfg(target_os = "linux")]
@@ -15,4 +15,60 @@ use macos as os;
 /// the tests' double). `enable_in` / `disable_in`: set the timer up or take it away (`None`:
 /// the files only). `files_exist`, `on`: whether it is there, and running. `ready`: whether the
 /// scheduler answers. `restart`: after the binary it runs was replaced.
-pub(crate) use os::{disable_in, enable_in, files_exist, on, ready, restart, tool};
+pub(crate) use os::{TOOL, disable_in, enable_in, files_exist, on, ready, restart, tool};
+
+use std::fs;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use crate::cli::{Res, io_err};
+
+/// `exe` as the timer's file names it: absolute, and nothing a unit file or a plist could read as
+/// more than a path.
+fn plain_exe(exe: &Path) -> Res<String> {
+    let e = exe.display().to_string();
+    if !exe.is_absolute()
+        || e.chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "%\\\"'$;<>&".contains(c))
+    {
+        return Err(format!(
+            "{e}: the timer needs a plain absolute path to clio"
+        ));
+    }
+    Ok(e)
+}
+
+/// A unit file, 0600, written as a new file beside it (`O_EXCL|O_NOFOLLOW`) and renamed over
+/// its path: a link there, symbolic or hard, is replaced, never written through, so no file of
+/// the person's it points at changes.
+fn write_unit(p: &Path, text: &str) -> Res<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let tmp = p.with_file_name(format!(".{name}.new"));
+    // A leftover of a run cut short (or a link put there): the name only, never what it points at.
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&tmp, &e)),
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+        .open(&tmp)
+        .map_err(|e| io_err(&tmp, &e))?;
+    let written = f
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .and_then(|()| f.write_all(text.as_bytes()))
+        .and_then(|()| fs::rename(&tmp, p));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(io_err(p, &e));
+    }
+    Ok(())
+}

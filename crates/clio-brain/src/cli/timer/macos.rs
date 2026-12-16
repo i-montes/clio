@@ -1,37 +1,327 @@
-//! macOS: no services timer yet (fase 2 of the macOS plan builds it with launchd): nothing is
-//! written, and `clio services enable` says so.
+//! macOS: a LaunchAgent, `~/Library/LaunchAgents/com.clio.services.plist`, loaded into the
+//! person's own GUI domain with their `launchctl` (no root). launchd runs it every 60 s and once
+//! when it loads; a Mac asleep skips the runs it missed and runs at the next interval, at most a
+//! minute after it wakes (what `Persistent=true` is on Linux).
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::cli::Res;
+use crate::cli::{Res, io_err};
+
+/// The program that sets the timer up, as the installer looks for it.
+pub(crate) const TOOL: &str = "launchctl";
+
+const LABEL: &str = "com.clio.services";
+
+fn plist_path(home: &Path) -> PathBuf {
+    home.join("Library/LaunchAgents")
+        .join(format!("{LABEL}.plist"))
+}
+
+/// The person's GUI domain: where a LaunchAgent of theirs runs (`user/<uid>` needs root).
+fn domain() -> String {
+    format!("gui/{}", clio_core::sys::uid())
+}
+
+fn target() -> String {
+    format!("{}/{LABEL}", domain())
+}
+
+/// The LaunchAgent: `clio services run-due` every 60 s and once at load, in the background, with
+/// the umask of the systemd unit (0077 is 63).
+fn plist(exe: &Path) -> Res<String> {
+    let e = super::plain_exe(exe)?;
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by `clio services enable`; `clio services disable` removes it. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{e}</string>
+    <string>services</string>
+    <string>run-due</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>60</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>Umask</key>
+  <integer>63</integer>
+</dict>
+</plist>
+"#
+    ))
+}
 
 pub(crate) fn tool() -> Option<PathBuf> {
-    None
+    if let Some(d) = crate::cli::setup::test_system() {
+        return Some(d.join(TOOL)).filter(|p| p.is_file());
+    }
+    Some(PathBuf::from("/bin/launchctl")).filter(|p| p.is_file())
 }
 
-pub(crate) fn enable_in(_home: &Path, _exe: &Path, _tool: Option<&Path>) -> Res<Vec<String>> {
-    Err("the services timer does not exist on macOS yet: services run only with clio services run <name>".into())
+fn quiet(launchctl: &Path, args: &[&str]) -> bool {
+    clio_core::child::command(launchctl)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
-pub(crate) fn disable_in(_home: &Path, _tool: Option<&Path>) -> Res<Vec<String>> {
+fn call(launchctl: Option<&Path>, args: &[&str]) -> Res<()> {
+    let Some(l) = launchctl else { return Ok(()) };
+    // Captured, never on the terminal (the installer's screen may be up): what it said goes in
+    // the error, its last line.
+    let out = clio_core::child::command(l)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("launchctl: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let why = said
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    Err(format!(
+        "launchctl {} failed ({}){}",
+        args.join(" "),
+        out.status,
+        if why.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", why.trim())
+        }
+    ))
+}
+
+/// Whether the person's GUI domain answers (none over ssh without a login at the Mac).
+pub(crate) fn ready(launchctl: &Path) -> bool {
+    quiet(launchctl, &["print", &domain()])
+}
+
+/// After `clio update` replaced the binary: launchd starts it anew at every run, so there is
+/// nothing to restart; whether the timer is still loaded.
+pub(crate) fn restart(launchctl: &Path) -> bool {
+    quiet(launchctl, &["print", &target()])
+}
+
+/// The LaunchAgent's file is there, as a file (a link at its path is not it).
+pub(crate) fn files_exist(home: &Path) -> bool {
+    fs::symlink_metadata(plist_path(home)).is_ok_and(|m| m.file_type().is_file())
+}
+
+/// `clio services enable`: writes the LaunchAgent (0600) and loads it with the person's own
+/// `launchctl` (`None` writes the file only). No root.
+pub(crate) fn enable_in(home: &Path, exe: &Path, launchctl: Option<&Path>) -> Res<Vec<String>> {
+    let text = plist(exe)?;
+    let p = plist_path(home);
+    if let Some(dir) = p.parent() {
+        fs::create_dir_all(dir).map_err(|e| io_err(dir, &e))?;
+    }
+    super::write_unit(&p, &text)?;
+    // Loaded already (an older file): loading again fails, so it goes out first.
+    let _ = call(launchctl, &["bootout", &target()]);
+    call(
+        launchctl,
+        &["bootstrap", &domain(), &p.display().to_string()],
+    )?;
     Ok(vec![
-        "there is no services timer on macOS: services run only with clio services run <name>"
-            .into(),
+        "clio services enable writes this file, and nothing else:".to_owned(),
+        format!("  {}", p.display()),
+        format!(
+            "the timer runs `{} services run-due` every minute",
+            exe.display()
+        ),
     ])
 }
 
-pub(crate) fn files_exist(_home: &Path) -> bool {
-    false
+/// `clio services disable`: unloads the LaunchAgent and removes exactly its file.
+pub(crate) fn disable_in(home: &Path, launchctl: Option<&Path>) -> Res<Vec<String>> {
+    // Unloading fails when it was never loaded: the file goes anyway.
+    let stopped = call(launchctl, &["bootout", &target()]);
+    let mut out = vec![];
+    let p = plist_path(home);
+    match fs::remove_file(&p) {
+        Ok(()) => out.push(format!("removed {}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&p, &e)),
+    }
+    if let Err(e) = stopped {
+        out.push(format!("({e})"));
+    }
+    out.push("the timer is off: services run only with clio services run <name>".into());
+    Ok(out)
 }
 
-pub(crate) fn on(_home: &Path, _tool: Option<&Path>) -> bool {
-    false
+/// Whether the timer runs: its file is there and launchd has it loaded (not asked when the file
+/// is missing). With the `launchctl` given (`None`: it is not loaded).
+pub(crate) fn on(home: &Path, launchctl: Option<&Path>) -> bool {
+    files_exist(home) && launchctl.is_some_and(|l| quiet(l, &["print", &target()]))
 }
 
-pub(crate) fn ready(_tool: &Path) -> bool {
-    false
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
-pub(crate) fn restart(_tool: &Path) -> bool {
-    false
+    /// A fake launchctl that logs its arguments and answers like launchd: `print` of the agent
+    /// once bootstrapped, not after `bootout`; `print` of the domain always.
+    fn launchd_like(dir: &Path) -> (PathBuf, PathBuf) {
+        let (log, on, fake) = (dir.join("log"), dir.join("on"), dir.join("launchctl"));
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> {l}\ncase \"$1\" in print) case \"$2\" in */*/*) [ -f {o} ];; esac;; bootstrap) touch {o};; bootout) [ -f {o} ] && rm {o};; esac\n",
+                l = log.display(),
+                o = on.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        (fake, log)
+    }
+
+    // `enable` writes only the LaunchAgent, 0600, running `clio services run-due` every 60 s and
+    // at load; loads it (out first, since loading twice fails); `disable` unloads it and removes
+    // exactly that file. A path that is not plain writes nothing. No sudo, ever.
+    #[test]
+    fn enable_writes_only_the_launch_agent_and_disable_removes_exactly_it() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let agents = home.join("Library/LaunchAgents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(agents.join("mine.plist"), "the person's own").unwrap();
+        let (fake, log) = launchd_like(t.path());
+        let exe = Path::new("/usr/local/bin/clio");
+
+        assert!(!on(&home, Some(&fake)));
+        let said = enable_in(&home, exe, Some(&fake)).unwrap().join("\n");
+        let p = plist_path(&home);
+        assert!(said.contains(&p.display().to_string()), "{said}");
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let text = fs::read_to_string(&p).unwrap();
+        for want in [
+            "<string>com.clio.services</string>",
+            "<string>/usr/local/bin/clio</string>\n    <string>services</string>\n    <string>run-due</string>",
+            "<key>StartInterval</key>\n  <integer>60</integer>",
+            "<key>RunAtLoad</key>\n  <true/>",
+            "<key>Umask</key>\n  <integer>63</integer>",
+        ] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        // The real parser, where there is one: the file is a plist launchd reads.
+        if Path::new("/usr/bin/plutil").is_file() {
+            let st = std::process::Command::new("/usr/bin/plutil")
+                .arg("-lint")
+                .arg(&p)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+        let uid = clio_core::sys::uid();
+        assert_eq!(
+            fs::read_to_string(&log).unwrap(),
+            format!(
+                "bootout gui/{uid}/com.clio.services\nbootstrap gui/{uid} {}\n",
+                p.display()
+            )
+        );
+        assert!(on(&home, Some(&fake)) && restart(&fake) && ready(&fake));
+
+        for bad in [
+            "/opt/my clio/clio",
+            "clio",
+            "/opt/a&b/clio",
+            "/opt/x</string>/clio",
+        ] {
+            let h = t.path().join("other");
+            assert!(enable_in(&h, Path::new(bad), Some(&fake)).is_err(), "{bad}");
+            assert!(!files_exist(&h), "{bad}");
+        }
+
+        disable_in(&home, Some(&fake)).unwrap();
+        assert!(!on(&home, Some(&fake)) && !files_exist(&home));
+        let left: Vec<_> = fs::read_dir(&agents).unwrap().collect();
+        assert_eq!(left.len(), 1, "only the person's own file is left");
+        let asked = fs::read_to_string(&log).unwrap();
+        assert!(
+            asked.ends_with(&format!("bootout gui/{uid}/com.clio.services\n")),
+            "{asked}"
+        );
+        assert!(!asked.contains("sudo"));
+    }
+
+    // A link at the LaunchAgent's path, symbolic or hard, is replaced, never written through.
+    #[test]
+    fn a_link_at_the_agent_path_is_never_written_through() {
+        use std::os::unix::fs::MetadataExt;
+        for hard in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let home = t.path().join("home");
+            let p = plist_path(&home);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let mine = home.join("mine.txt");
+            fs::write(&mine, "the person's own").unwrap();
+            if hard {
+                fs::hard_link(&mine, &p).unwrap();
+            } else {
+                std::os::unix::fs::symlink(&mine, &p).unwrap();
+            }
+            enable_in(&home, Path::new("/usr/local/bin/clio"), None).unwrap();
+            assert_eq!(fs::read_to_string(&mine).unwrap(), "the person's own");
+            let m = fs::symlink_metadata(&p).unwrap();
+            assert!(m.file_type().is_file() && m.nlink() == 1, "hard: {hard}");
+        }
+    }
+
+    // The real launchd (CI's macOS runner, `CLIO_REQUIRE_LAUNCHD=1`): the agent loads, runs the
+    // program it names at load, shows as loaded, and is gone after `disable`. It loads Clio's own
+    // label, so on a Mac with Clio's timer it replaces it until the next chat sets it up again.
+    #[test]
+    fn the_real_launchd_runs_the_agent_and_lets_it_go() {
+        if std::env::var_os("CLIO_REQUIRE_LAUNCHD").is_none() {
+            return;
+        }
+        let lc = Path::new("/bin/launchctl");
+        assert!(ready(lc), "no GUI domain for this user");
+        let t = tempfile::tempdir().unwrap();
+        // launchd refuses a file in a folder others can write; the temp folder is the person's.
+        let home = t.path().join("home");
+        let ran = t.path().join("ran");
+        let exe = t.path().join("clio");
+        fs::write(
+            &exe,
+            format!("#!/bin/sh\necho \"$@\" >> {}\n", ran.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        enable_in(&home, &exe, Some(lc)).unwrap();
+        let start = std::time::Instant::now();
+        while !ran.exists() && start.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let loaded = on(&home, Some(lc));
+        disable_in(&home, Some(lc)).unwrap();
+        assert!(loaded);
+        assert_eq!(
+            fs::read_to_string(&ran).unwrap_or_default(),
+            "services run-due\n"
+        );
+        assert!(!on(&home, Some(lc)) && !quiet(lc, &["print", &target()]));
+    }
 }

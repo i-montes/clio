@@ -134,7 +134,7 @@ table! {
     NoteLater: "más tarde", "later";
     NoteDone: "hecho", "done";
     NoteRemoved: "quitado", "removed";
-    NoteRemovedNoSystemd: "quitado (systemd no respondió)", "removed (systemd did not answer)";
+    NoteRemovedNoSystemd: "quitado (el sistema no respondió)", "removed (the system did not answer)";
     NoteNoRelease: "no pude buscar una versión nueva", "could not look for a newer version";
     NoteAtEnd: "al terminar", "when the install finishes";
     NoteOn: "activado", "on";
@@ -145,7 +145,6 @@ table! {
     NoteNewVault: "creado y abierto", "created and open";
     NoteOpened: "abierto", "open";
     NoteMac: "macOS: la jaula (Seatbelt) viene con el sistema, no hace falta instalar nada", "macOS: the jail (Seatbelt) comes with the system, nothing to install";
-    NoteMacTimer: "macOS: no hay temporizador todavía", "macOS: no timer yet";
     NoteNoSudo: "no tienes sudo: pide a un administrador que instale bubblewrap", "no sudo: ask an administrator to install bubblewrap";
     NoteNoSudoLinger: "no tienes sudo: el temporizador se detiene al cerrar la sesión", "no sudo: the timer stops when you log out";
     NoteNoPkg: "no encontré un gestor de paquetes: instala bubblewrap a mano", "no package manager found: install bubblewrap by hand";
@@ -162,7 +161,7 @@ table! {
     NoteJudgeOff: "apagado, como lo dejaste", "off, as you left it";
     NoteJudgeNoRuntime: "sin ONNX Runtime para este sistema: el juez local no puede funcionar aquí", "no ONNX Runtime for this platform: the local judge can't run here";
     JudgeNowLocal: "El juez ahora es local: {}", "The judge is now local: {}";
-    NoteTimerLater: "más tarde: no hay sesión de systemd para tu usuario", "later: there is no systemd session for your user";
+    NoteTimerLater: "más tarde: el sistema no tiene una sesión para tu usuario donde programarlo", "later: the system has no session for your user to schedule it in";
     NoteNone: "ninguno", "none";
     NoteBridgeNoNode: "omitido: no hay Node 22.21 o más nuevo", "skipped: there is no Node 22.21 or newer";
     NoteBridgeLater: "más tarde: el primer servidor remoto lo instala", "later: the first remote server installs it";

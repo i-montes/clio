@@ -1605,10 +1605,7 @@ impl Run<'_> {
     // ---- the timer, the doctor ---------------------------------------------------------------
 
     fn timer(&mut self) -> FRes<Out> {
-        if !self.sys.linux {
-            return Ok(Out::Skip(self.t(M::NoteMacTimer)));
-        }
-        let Some(sc) = self.sys.find("systemctl") else {
+        let Some(sc) = self.sys.find(crate::cli::timer::TOOL) else {
             return Ok(Out::Skip(self.t(M::NoteSkipped)));
         };
         let home = &self.dirs.home;
@@ -1627,7 +1624,8 @@ impl Run<'_> {
         if on {
             return Ok(Out::Done(self.t(M::NoteOn)));
         }
-        // No systemd user session (a container, WSL): said, and the unit files just written go.
+        // No user session for the scheduler (a container, WSL, ssh into a Mac): said, and what was
+        // just written goes.
         if crate::cli::services::set_up(&self.dirs, &self.opts.exe, &sc).is_err() {
             return Ok(Out::Warn(self.t(M::NoteTimerLater)));
         }
@@ -1660,9 +1658,9 @@ impl Run<'_> {
     // ---- removing ----------------------------------------------------------------------------
 
     fn remove_timer(&mut self) -> FRes<Out> {
-        let sc = self.sys.find("systemctl");
+        let sc = self.sys.find(crate::cli::timer::TOOL);
         let r = crate::cli::timer::disable_in(&self.dirs.home, sc.as_deref());
-        // systemd not answering (no user session) is said; the unit files are gone either way.
+        // The scheduler not answering (no user session) is said; the files are gone either way.
         Ok(match r {
             Ok(_) => Out::Done(self.t(M::NoteRemoved)),
             Err(e) if crate::cli::timer::files_exist(&self.dirs.home) => {

@@ -1133,7 +1133,7 @@ fn timer_off_words(d: &Dirs) -> &'static str {
     if timer_kept_off(d) {
         "the services timer is off: the person turned it off with clio services disable, so nothing runs by itself until they run clio services enable"
     } else {
-        "the services timer is not set up, so nothing runs by itself: it is the person's, and their own clio sets it up when a chat opens where systemd runs for their user (never the model); it could not here (clio doctor says why)"
+        "the services timer is not set up, so nothing runs by itself: it is the person's, and their own clio sets it up when a chat opens where the system's scheduler runs for their user (never the model); it could not here (clio doctor says why)"
     }
 }
 

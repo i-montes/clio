@@ -2,10 +2,12 @@
 //! with the person's own `systemctl --user` (no root).
 
 use std::fs;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::cli::{Res, io_err};
+
+/// The program that sets the timer up, as the installer looks for it.
+pub(crate) const TOOL: &str = "systemctl";
 
 /// The timer's two units, in `~/.config/systemd/user`.
 pub(crate) const UNITS: [&str; 2] = ["clio-services.service", "clio-services.timer"];
@@ -37,53 +39,10 @@ pub(crate) fn files_exist(home: &Path) -> bool {
     })
 }
 
-/// A unit file, 0600, written as a new file beside it (`O_EXCL|O_NOFOLLOW`) and renamed over
-/// its path: a link there, symbolic or hard, is replaced, never written through, so no file of
-/// the person's it points at changes.
-fn write_unit(p: &Path, text: &str) -> Res<()> {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-    let name = p
-        .file_name()
-        .map(|n| n.to_string_lossy())
-        .unwrap_or_default();
-    let tmp = p.with_file_name(format!(".{name}.new"));
-    // A leftover of a run cut short (or a link put there): the name only, never what it points at.
-    match fs::remove_file(&tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io_err(&tmp, &e)),
-    }
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
-        .open(&tmp)
-        .map_err(|e| io_err(&tmp, &e))?;
-    let written = f
-        .set_permissions(fs::Permissions::from_mode(0o600))
-        .and_then(|()| f.write_all(text.as_bytes()))
-        .and_then(|()| fs::rename(&tmp, p));
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(io_err(p, &e));
-    }
-    Ok(())
-}
-
 /// The two units: a oneshot that runs `clio services run-due`, every minute, catching up once
 /// after the machine was off (`Persistent`).
 fn units(exe: &Path) -> Res<[(&'static str, String); 2]> {
-    let e = exe.display().to_string();
-    if !exe.is_absolute()
-        || e.chars()
-            .any(|c| c.is_whitespace() || c.is_control() || "%\\\"'$;".contains(c))
-    {
-        return Err(format!(
-            "{e}: the timer needs a plain absolute path to clio"
-        ));
-    }
+    let e = super::plain_exe(exe)?;
     Ok([
         (
             UNITS[0],
@@ -147,7 +106,7 @@ pub(crate) fn enable_in(home: &Path, exe: &Path, systemctl: Option<&Path>) -> Re
     let mut out = vec!["clio services enable writes these files, and nothing else:".to_owned()];
     for (name, text) in units(exe)? {
         let p = dir.join(name);
-        write_unit(&p, &text)?;
+        super::write_unit(&p, &text)?;
         out.push(format!("  {}", p.display()));
     }
     call(systemctl, &["daemon-reload"])?;
