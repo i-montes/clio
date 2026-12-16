@@ -762,8 +762,9 @@ pub(super) fn registry_lock(stage: &Path, shipped: Option<&str>) -> Res<(Value, 
 
 /// What a server's jail shows of Node and npm (S-70): the `node` binary alone (it needs no other
 /// file to start), and npm's own package folder (`…/lib/node_modules/npm`, two up from
-/// `npm-cli.js`). A Homebrew Node (macOS) loads its libraries (`libnode`, `libuv`, ICU) from its
-/// prefix, so that prefix is shown too: it holds programs, never the person's data. `Err` when one of them would be the home, a folder above it, or one holding
+/// `npm-cli.js`). A Homebrew Node (macOS) loads its libraries (`libnode`, `libuv`, ICU) from the
+/// packages of its prefix: `Cellar` and `opt` (links into it) are shown too. They hold programs;
+/// the prefix's `var` and `etc` (a database's files, settings) stay hidden. `Err` when one of them would be the home, a folder above it, or one holding
 /// Clio's folders: that Node is not used for a server.
 pub fn tool_windows(
     node: &Path,
@@ -776,12 +777,14 @@ pub fn tool_windows(
         .and_then(Path::parent)
         .ok_or_else(|| format!("npm at {} has no package folder", npm.display()))?;
     let mut out = vec![node.to_path_buf(), npm_dir.to_path_buf()];
-    out.extend(node.canonicalize().ok().and_then(|n| {
+    if let Some(cellar) = node.canonicalize().ok().and_then(|n| {
         n.ancestors()
             .find(|a| a.file_name().is_some_and(|f| f == "Cellar"))
-            .and_then(Path::parent)
             .map(Path::to_path_buf)
-    }));
+    }) {
+        let opt = cellar.with_file_name("opt");
+        out.extend([cellar, opt]);
+    }
     for w in &out {
         if home.starts_with(w) || control.iter().any(|c| c.starts_with(w)) {
             return Err(format!(
@@ -3159,8 +3162,8 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         );
     }
 
-    // S-70: a Homebrew Node loads its libraries from its prefix: the prefix is shown with it,
-    // and nothing above it.
+    // S-70: a Homebrew Node loads its libraries from its prefix's packages: `Cellar` and `opt`
+    // are shown with it, never the prefix itself (its `var` holds databases).
     #[test]
     fn a_homebrew_node_is_shown_with_its_prefix() {
         let t = tempfile::tempdir().unwrap();
@@ -3178,7 +3181,8 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             [
                 node.clone(),
                 brew.join("lib/node_modules/npm"),
-                brew.clone()
+                brew.join("Cellar"),
+                brew.join("opt")
             ]
         );
     }
