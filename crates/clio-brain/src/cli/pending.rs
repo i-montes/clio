@@ -15,7 +15,9 @@ use serde_json::Value;
 
 use super::home::Dirs;
 use super::tui::sanitize;
+use super::words::pick;
 use super::{Res, io_err, mkdir_private, now_ms, stamp};
+use crate::tr;
 
 /// `Dirs.data/host`: the action log and what is set aside.
 pub fn state(dirs: &Dirs) -> PathBuf {
@@ -505,12 +507,13 @@ pub fn bypass_cmd(dirs: &Dirs, arg: Option<&str>) -> Res<()> {
         None => bypass_list(dirs, usize::MAX),
         Some("off") => bypass_off(dirs)?,
         Some("on") => {
-            return Err(
-                "bypass is turned on only in the chat, with /bypass on: a command can be typed by anything, the box is you"
-                    .into(),
-            );
+            return Err(pick(
+                "bypass se enciende solo en el chat, con /bypass on: una orden la puede escribir cualquier cosa, el recuadro eres tú",
+                "bypass is turned on only in the chat, with /bypass on: a command can be typed by anything, the box is you",
+            )
+            .into());
         }
-        Some(_) => return Err("usage: clio bypass [off]".into()),
+        Some(_) => return Err(pick("uso: clio bypass [off]", "usage: clio bypass [off]").into()),
     };
     for l in lines {
         println!("{l}");
@@ -713,7 +716,10 @@ pub fn line(p: &Pending, now: i64) -> String {
 /// `p`'s line in `clio pending`, and why bypass, when on, leaves it to the person.
 fn listed(dirs: &Dirs, p: &Pending, now: i64) -> String {
     let keeps = bypass_keeps(dirs, p, false).map_or_else(String::new, |why| {
-        format!("  · bypass leaves it to you: {why}")
+        tr!(
+            "  · bypass te lo deja a ti: {why}",
+            "  · bypass leaves it to you: {why}"
+        )
     });
     format!(
         "{}{keeps}",
@@ -732,7 +738,13 @@ pub fn show(dirs: &Dirs, json: bool) -> Res<()> {
     }
     let cut = interrupted(dirs);
     if list.is_empty() {
-        println!("nothing is waiting for your approval");
+        println!(
+            "{}",
+            pick(
+                "nada espera tu aprobación",
+                "nothing is waiting for your approval"
+            )
+        );
     }
     let now = now_ms();
     for p in &list {
@@ -743,12 +755,19 @@ pub fn show(dirs: &Dirs, json: bool) -> Res<()> {
     }
     if !list.is_empty() {
         let window = match grant_hours(dirs) {
-            h if h > 0 && judge_on(dirs) => format!(
+            h if h > 0 && judge_on(dirs) => tr!(
+                " (y, en una terminal, deja que Clio apruebe sola durante {h} h lo que termina con el acto)",
                 " (and, at a terminal, lets Clio approve by herself what ends with the act for {h} h)"
             ),
             _ => String::new(),
         };
-        println!("\nclio approve <id> runs it{window} · clio reject <id> drops it");
+        println!(
+            "\n{}",
+            tr!(
+                "clio approve <id> lo ejecuta{window} · clio reject <id> lo descarta",
+                "clio approve <id> runs it{window} · clio reject <id> drops it"
+            )
+        );
     }
     Ok(())
 }
@@ -807,8 +826,14 @@ pub fn grant_cmd(dirs: &Dirs, off: bool) -> Res<()> {
     let st = state(dirs);
     if off {
         let said = match grant::close(&st, grant::BY_PERSON)? {
-            Some(_) => "the permission window is closed: Clio asks again for everything",
-            None => "no permission window is open",
+            Some(_) => pick(
+                "la ventana de permiso se cerró: Clio vuelve a preguntarte todo",
+                "the permission window is closed: Clio asks again for everything",
+            ),
+            None => pick(
+                "no hay ninguna ventana de permiso abierta",
+                "no permission window is open",
+            ),
         };
         println!("{said}");
         return Ok(());
@@ -817,7 +842,13 @@ pub fn grant_cmd(dirs: &Dirs, off: bool) -> Res<()> {
     for (w, acts) in grant::windows(&st).into_iter().take(5) {
         println!("\n{}", sanitize::line(&window_head(&w)));
         if acts.is_empty() {
-            println!("  nothing was approved under it");
+            println!(
+                "  {}",
+                pick(
+                    "no se aprobó nada con ella",
+                    "nothing was approved under it"
+                )
+            );
         }
         for l in grant::act_lines(&acts) {
             println!("  {}", sanitize::line(&l));
@@ -1013,14 +1044,22 @@ fn approve_cmd_with(
     let p = pending::check(&state(dirs), id, now_ms())?;
     if let Some((name, dest, why)) = pending::secret_of(&p) {
         println!(
-            "{id} asks for the secret {}; it can only be sent to {}\nwhy: {}",
-            sanitize::line(name),
-            sanitize::line(dest),
-            sanitize::line(why)
+            "{}",
+            tr!(
+                "{id} pide el secreto {}; solo se puede enviar a {}\npor qué: {}",
+                "{id} asks for the secret {}; it can only be sent to {}\nwhy: {}",
+                sanitize::line(name),
+                sanitize::line(dest),
+                sanitize::line(why)
+            )
         );
-        let typed = super::vault::read_secret("value (not shown)")?;
+        let typed = super::vault::read_secret(pick("valor (no se muestra)", "value (not shown)"))?;
         if typed.is_empty() {
-            return Err("nothing typed: nothing was stored".into());
+            return Err(pick(
+                "no escribiste nada: no se guardó nada",
+                "nothing typed: nothing was stored",
+            )
+            .into());
         }
         let value = SecretValue::new(typed);
         println!("{}", answer_secret(dirs, id, Some(&value))?);
@@ -1031,30 +1070,55 @@ fn approve_cmd_with(
         println!("{id}:\n{text}\n");
     }
     let question = if pending::mcp_of(&p).is_some() {
-        Some("download this package, list its tools (no network, no secrets) and turn it on?")
+        Some(pick(
+            "¿descargar este paquete, listar sus herramientas (sin red, sin secretos) y encenderlo?",
+            "download this package, list its tools (no network, no secrets) and turn it on?",
+        ))
     } else if pending::is_agent(&p) && pending::trial_of(&p).is_none() {
-        Some(
+        Some(pick(
+            "¿probar este servicio de agente una vez ahora, en segundo plano, tal como se muestra arriba? escribe de verdad; luego decides si lo conservas",
             "try this agent service once now, in the background, exactly as shown above? it writes for real; you then decide whether to keep it",
-        )
+        ))
     } else if pending::service_of(&p).is_some() {
-        Some("register this service exactly as shown above? it then runs on its schedule")
+        Some(pick(
+            "¿registrar este servicio tal como se muestra arriba? luego corre según su horario",
+            "register this service exactly as shown above? it then runs on its schedule",
+        ))
     } else if p.tool == clio_toolhost::skill_add::TOOL {
-        Some("add this skill as shown above?")
+        Some(pick(
+            "¿añadir esta habilidad tal como se muestra arriba?",
+            "add this skill as shown above?",
+        ))
     } else {
-        pending::skill_of(&p)
-            .is_some()
-            .then_some("register this skill exactly as shown above?")
+        pending::skill_of(&p).is_some().then_some(pick(
+            "¿registrar esta habilidad tal como se muestra arriba?",
+            "register this skill exactly as shown above?",
+        ))
     };
     if let Some(q) = question
         && !yes
         && !confirm(q)
     {
-        println!("nothing was registered: {id} still waits (clio reject {id} drops it)");
+        println!(
+            "{}",
+            tr!(
+                "no se registró nada: {id} sigue esperando (clio reject {id} lo descarta)",
+                "nothing was registered: {id} still waits (clio reject {id} drops it)"
+            )
+        );
         return Ok(());
     }
     let suspect = suspect_run(dirs, &p.run);
     let p = approve(dirs, id)?;
-    println!("approved {}: {}", p.id, sanitize::multiline(&outcome(&p)));
+    println!(
+        "{}",
+        tr!(
+            "aprobado {}: {}",
+            "approved {}: {}",
+            p.id,
+            sanitize::multiline(&outcome(&p))
+        )
+    );
     // The person's yes at a terminal, once it ran: a permission window opens, as from a box. An
     // MCP call closed as not run opens none, as in the chat.
     let ran = !pending::not_run(&p);
@@ -1064,17 +1128,31 @@ fn approve_cmd_with(
     if ran && opened.is_none() && grant_hours(dirs) > 0 && grant::current(&state(dirs)).is_none() {
         if !tty {
             println!(
-                "not at a terminal: this approves only what is listed (no permission window opens)"
+                "{}",
+                pick(
+                    "no estás en una terminal: esto aprueba solo lo que está en la lista (no se abre ninguna ventana de permiso)",
+                    "not at a terminal: this approves only what is listed (no permission window opens)",
+                )
             );
         } else if !judge_on(dirs) {
-            println!("{JUDGE_OFF_YES}");
+            println!(
+                "{}",
+                pick(
+                    "el juez está apagado: esto aprueba solo lo que está en la lista",
+                    JUDGE_OFF_YES
+                )
+            );
         }
     }
     if let Some(w) = opened {
         println!(
-            "Clio acts without asking until {} ({} h); you get a summary when it ends. `clio grant off` closes it now.",
-            pending::local(w.ends_ms, "%H:%M").unwrap_or_default(),
-            (w.ends_ms - w.opened_ms) / 3_600_000
+            "{}",
+            tr!(
+                "Clio actúa sin preguntarte hasta las {} ({} h); recibes un resumen cuando termine. `clio grant off` la cierra ya.",
+                "Clio acts without asking until {} ({} h); you get a summary when it ends. `clio grant off` closes it now.",
+                pending::local(w.ends_ms, "%H:%M").unwrap_or_default(),
+                (w.ends_ms - w.opened_ms) / 3_600_000
+            )
         );
     }
     Ok(())
@@ -1102,46 +1180,78 @@ pub fn reject_cmd(dirs: &Dirs, id: &str) -> Res<()> {
     }
     let p = reject(dirs, id)?;
     if let Some((name, ..)) = pending::secret_of(&p) {
-        println!("declined {}: {name} is not stored", p.id);
+        println!(
+            "{}",
+            tr!(
+                "rechazado {}: {name} no se guarda",
+                "declined {}: {name} is not stored",
+                p.id
+            )
+        );
         return Ok(());
     }
     if let Some((name, ..)) = pending::mcp_of(&p) {
         println!(
-            "rejected {}: the MCP server «{}» is not installed",
-            p.id,
-            sanitize::line(name)
+            "{}",
+            tr!(
+                "rechazado {}: el servidor MCP «{}» no se instala",
+                "rejected {}: the MCP server «{}» is not installed",
+                p.id,
+                sanitize::line(name)
+            )
         );
         return Ok(());
     }
     if let Some(no) = service_no(&p) {
-        println!("rejected {}: {}", p.id, sanitize::line(&no));
+        println!(
+            "{}",
+            tr!(
+                "rechazado {}: {}",
+                "rejected {}: {}",
+                p.id,
+                sanitize::line(&no)
+            )
+        );
         return Ok(());
     }
     if let Some((name, ..)) = pending::skill_of(&p) {
+        let added = p.tool == clio_toolhost::skill_add::TOOL;
         println!(
-            "rejected {}: the skill «{}» is not {}",
-            p.id,
-            sanitize::line(name),
-            if p.tool == clio_toolhost::skill_add::TOOL {
-                "added"
-            } else {
-                "registered"
-            }
+            "{}",
+            tr!(
+                "rechazado {}: la habilidad «{}» no se {}",
+                "rejected {}: the skill «{}» is not {}",
+                p.id,
+                sanitize::line(name),
+                if added {
+                    pick("añade", "added")
+                } else {
+                    pick("registra", "registered")
+                }
+            )
         );
         return Ok(());
     }
     if let Some(b) = pending::block_of(&p) {
         println!(
-            "rejected {}: nothing was written to your block «{}»",
-            p.id,
-            sanitize::line(b.name)
+            "{}",
+            tr!(
+                "rechazado {}: no se escribió nada en tu bloque «{}»",
+                "rejected {}: nothing was written to your block «{}»",
+                p.id,
+                sanitize::line(b.name)
+            )
         );
         return Ok(());
     }
     println!(
-        "rejected {}: {} is not run",
-        p.id,
-        sanitize::line(&what(&p))
+        "{}",
+        tr!(
+            "rechazado {}: {} no se ejecuta",
+            "rejected {}: {} is not run",
+            p.id,
+            sanitize::line(&what(&p))
+        )
     );
     Ok(())
 }
@@ -1269,7 +1379,10 @@ pub fn actions(dirs: &Dirs, run: Option<&str>, json: bool) -> Res<()> {
         return Ok(());
     }
     if lines.is_empty() {
-        println!("no actions recorded");
+        println!(
+            "{}",
+            pick("no hay acciones registradas", "no actions recorded")
+        );
     }
     for v in &lines {
         println!("{}", action_line(v, true));

@@ -27,8 +27,10 @@ use super::home::{Config, Dirs, cap};
 use super::tui::sanitize;
 use super::ui::{self, Style, clip, pad};
 use super::usage::{self, RunLimits, RunUsage};
+use super::words::pick;
 use super::work::{self, Change, Kind, Scan};
 use super::{Res, io_err, mkdir_private, now_ms, stamp, write_private};
+use crate::tr;
 
 pub struct Run {
     pub id: String,
@@ -83,11 +85,15 @@ pub fn resolve(dirs: &Dirs, id: &str) -> Res<Run> {
             id: n.clone(),
             path: dirs.runs.join(n),
         }),
-        _ if hits.len() > 1 => Err(format!(
+        _ if hits.len() > 1 => Err(tr!(
+            "{id:?} coincide con {} corridas; da más del id",
             "{id:?} matches {} runs; give more of the id",
             hits.len()
         )),
-        _ => Err(format!("there is no run {id:?} (see `clio runs`)")),
+        _ => Err(tr!(
+            "no hay ninguna corrida {id:?} (mira `clio runs`)",
+            "there is no run {id:?} (see `clio runs`)"
+        )),
     }
 }
 
@@ -224,13 +230,13 @@ impl Status {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Applied => "applied",
-            Self::Undone => "undone",
-            Self::Pending => "pending review",
-            Self::NoChanges => "no changes",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-            Self::Incomplete => "incomplete",
+            Self::Applied => pick("aplicada", "applied"),
+            Self::Undone => pick("deshecha", "undone"),
+            Self::Pending => pick("por revisar", "pending review"),
+            Self::NoChanges => pick("sin cambios", "no changes"),
+            Self::Failed => pick("falló", "failed"),
+            Self::Cancelled => pick("cancelada", "cancelled"),
+            Self::Incomplete => pick("incompleta", "incomplete"),
         }
     }
 
@@ -811,11 +817,15 @@ pub fn run(dirs: &Dirs, o: &RunOpts, debug: bool) -> Res<i32> {
         );
     }
     println!(
-        "{} {}: {} files copied from {}",
-        st.bold("run"),
-        st.cyan(&p.id),
-        p.scan.files.len(),
-        sanitize::line(&p.ws.display().to_string())
+        "{}",
+        tr!(
+            "{} {}: {} archivos copiados de {}",
+            "{} {}: {} files copied from {}",
+            st.bold(pick("corrida", "run")),
+            st.cyan(&p.id),
+            p.scan.files.len(),
+            sanitize::line(&p.ws.display().to_string())
+        )
     );
     let list = |v: &[String]| {
         v.iter()
@@ -825,29 +835,46 @@ pub fn run(dirs: &Dirs, o: &RunOpts, debug: bool) -> Res<i32> {
     };
     if !p.scan.secrets.is_empty() {
         println!(
-            "  {} NOT copied, it looks like a secret: {}",
-            st.mark(ui::Level::Warn),
-            list(&p.scan.secrets)
+            "{}",
+            tr!(
+                "  {} NO se copió, parece un secreto: {}",
+                "  {} NOT copied, it looks like a secret: {}",
+                st.mark(ui::Level::Warn),
+                list(&p.scan.secrets)
+            )
         );
     }
     if !p.scan.skipped_dirs.is_empty() {
         println!(
-            "  {} not copied (heavy or internal folders): {}",
-            st.dim(st.bullet()),
-            list(&p.scan.skipped_dirs)
+            "{}",
+            tr!(
+                "  {} no se copió (carpetas pesadas o internas): {}",
+                "  {} not copied (heavy or internal folders): {}",
+                st.dim(st.bullet()),
+                list(&p.scan.skipped_dirs)
+            )
         );
     }
     if !p.scan.symlinks.is_empty() {
         println!(
-            "  {} not copied (symbolic links): {}",
-            st.dim(st.bullet()),
-            list(&p.scan.symlinks)
+            "{}",
+            tr!(
+                "  {} no se copió (enlaces simbólicos): {}",
+                "  {} not copied (symbolic links): {}",
+                st.dim(st.bullet()),
+                list(&p.scan.symlinks)
+            )
         );
     }
     println!("  {} {}", st.dim(st.bullet()), p.jail_note);
     println!(
-        "working on the copy (it can take a few minutes; up to {} steps or {} s)...",
-        p.max_steps, p.max_seconds
+        "{}",
+        tr!(
+            "trabajando en la copia (puede tardar unos minutos; hasta {} pasos o {} s)...",
+            "working on the copy (it can take a few minutes; up to {} steps or {} s)...",
+            p.max_steps,
+            p.max_seconds
+        )
     );
     let progress = Progress {
         st,
@@ -871,28 +898,36 @@ pub fn run(dirs: &Dirs, o: &RunOpts, debug: bool) -> Res<i32> {
 fn print_panel(st: Style, s: &RunSummary) {
     let w = ui::width();
     let label = |l: &str| st.bold(&pad(l, 10));
-    println!("{}{}", label("run:"), st.cyan(&s.id));
+    println!("{}{}", label(pick("corrida:", "run:")), st.cyan(&s.id));
     println!(
-        "{}{}   steps: {}   time: {:.1}s   end: {}",
-        label("level:"),
-        s.level,
-        s.steps,
-        s.elapsed_ms as f64 / 1000.0,
-        {
-            let e = ending_label(&s.ending);
-            if s.succeeded() {
-                st.green(&e)
-            } else {
-                st.red(&e)
+        "{}",
+        tr!(
+            "{}{}   pasos: {}   tiempo: {:.1}s   fin: {}",
+            "{}{}   steps: {}   time: {:.1}s   end: {}",
+            label(pick("nivel:", "level:")),
+            s.level,
+            s.steps,
+            s.elapsed_ms as f64 / 1000.0,
+            {
+                let e = ending_label(&s.ending);
+                if s.succeeded() {
+                    st.green(&e)
+                } else {
+                    st.red(&e)
+                }
             }
-        }
+        )
     );
     println!(
-        "{}{} modified, {} created, {} deleted",
-        label("changes:"),
-        s.modified.len(),
-        s.created.len(),
-        s.deleted.len()
+        "{}",
+        tr!(
+            "{}{} modificados, {} creados, {} borrados",
+            "{}{} modified, {} created, {} deleted",
+            label(pick("cambios:", "changes:")),
+            s.modified.len(),
+            s.created.len(),
+            s.deleted.len()
+        )
     );
     for (c, p) in s.changed() {
         println!("  {c} {}", sanitize::line(p));
@@ -900,13 +935,17 @@ fn print_panel(st: Style, s: &RunSummary) {
     if s.tainted {
         println!(
             "{}{}",
-            label("note:"),
-            st.yellow("external: it read files from the project; check the diff carefully")
+            label(pick("nota:", "note:")),
+            st.yellow(pick(
+                "externo: leyó archivos del proyecto; revisa el diff con cuidado",
+                "external: it read files from the project; check the diff carefully"
+            ))
         );
     }
     let msg = match &s.final_message {
         Some(m) => sanitize::multiline(m),
-        None => format!(
+        None => tr!(
+            "(sin mensaje final) {}",
             "(no final message) {}",
             sanitize::line(&s.pending.join("; "))
         ),
@@ -917,7 +956,7 @@ fn print_panel(st: Style, s: &RunSummary) {
         println!(
             "{}{l}",
             if i == 0 {
-                label("agent:")
+                label(pick("agente:", "agent:"))
             } else {
                 " ".repeat(10)
             }
@@ -927,13 +966,18 @@ fn print_panel(st: Style, s: &RunSummary) {
         println!(
             "{}{}",
             " ".repeat(10),
-            st.dim(&format!("{} (more in `clio show {}`)", st.ellipsis(), s.id))
+            st.dim(&tr!(
+                "{} (más en `clio show {}`)",
+                "{} (more in `clio show {}`)",
+                st.ellipsis(),
+                s.id
+            ))
         );
     }
     if let Some(m) = s.memory.as_ref().filter(|m| !m.line.is_empty()) {
         println!(
             "{}{}",
-            label("memory:"),
+            label(pick("memoria:", "memory:")),
             st.dim(&format!(
                 "{}{}",
                 sanitize::line(&m.line),
@@ -946,12 +990,22 @@ fn print_panel(st: Style, s: &RunSummary) {
     println!();
     if s.files() > 0 {
         println!(
-            "The original was NOT touched. Check:  {}   and then  {}",
-            st.bold(&format!("clio diff {}", s.id)),
-            st.bold(&format!("clio apply {}", s.id))
+            "{}",
+            tr!(
+                "El original NO se tocó. Revisa:  {}   y luego  {}",
+                "The original was NOT touched. Check:  {}   and then  {}",
+                st.bold(&format!("clio diff {}", s.id)),
+                st.bold(&format!("clio apply {}", s.id))
+            )
         );
     } else {
-        println!("The original was NOT touched. There are no changes to apply.");
+        println!(
+            "{}",
+            pick(
+                "El original NO se tocó. No hay cambios que aplicar.",
+                "The original was NOT touched. There are no changes to apply."
+            )
+        );
     }
 }
 
@@ -1023,7 +1077,14 @@ pub fn diff(dirs: &Dirs, id: &str) -> Res<()> {
     let (meta, manifest) = (run.meta()?, run.manifest()?);
     let ch = work::changes(&run.sandbox(), &manifest)?;
     if ch.is_empty() {
-        println!("run {} has no changes", run.id);
+        println!(
+            "{}",
+            tr!(
+                "la corrida {} no tiene cambios",
+                "run {} has no changes",
+                run.id
+            )
+        );
         return Ok(());
     }
     print_diff(st, Path::new(&meta.workspace), &run, &manifest, &ch);
@@ -1042,7 +1103,13 @@ pub fn list(dirs: &Dirs, all: bool, json: bool) -> Res<()> {
         return Ok(());
     }
     if rows.is_empty() {
-        println!("no runs yet. Start with: clio run \"what to do\"");
+        println!(
+            "{}",
+            pick(
+                "aún no hay corridas. Empieza con: clio run \"qué hacer\"",
+                "no runs yet. Start with: clio run \"what to do\""
+            )
+        );
         return Ok(());
     }
     let sw = 20;
@@ -1053,10 +1120,10 @@ pub fn list(dirs: &Dirs, all: bool, json: bool) -> Res<()> {
         "{}",
         st.bold(&format!(
             "{}  {}  {}  {}",
-            pad("RUN", 20),
-            pad("STATUS", sw),
-            "FILES",
-            "INSTRUCTION"
+            pad(pick("CORRIDA", "RUN"), 20),
+            pad(pick("ESTADO", "STATUS"), sw),
+            pick("ARCHIVOS", "FILES"),
+            pick("INSTRUCCIÓN", "INSTRUCTION")
         ))
     );
     for r in &rows {
@@ -1091,42 +1158,54 @@ pub fn show(dirs: &Dirs, id: &str, json: bool) -> Res<()> {
     }
     let w = ui::width();
     let label = |l: &str| st.bold(&pad(l, 17));
-    println!("{}{}", label("run:"), st.cyan(&run.id));
+    println!("{}{}", label(pick("corrida:", "run:")), st.cyan(&run.id));
     println!(
         "{}{}",
-        label("status:"),
+        label(pick("estado:", "status:")),
         info.status.paint(st, info.status.label())
     );
-    println!("{}{}", label("folder:"), sanitize::line(&info.workspace));
     println!(
         "{}{}",
-        label("instruction:"),
+        label(pick("carpeta:", "folder:")),
+        sanitize::line(&info.workspace)
+    );
+    println!(
+        "{}{}",
+        label(pick("instrucción:", "instruction:")),
         sanitize::line(&info.instruction)
     );
     match &info.summary {
         Some(s) => {
             println!(
-                "{}{}   steps: {}   time: {:.1}s   end: {}",
-                label("level:"),
-                s.level,
-                s.steps,
-                s.elapsed_ms as f64 / 1000.0,
-                ending_label(&s.ending)
+                "{}",
+                tr!(
+                    "{}{}   pasos: {}   tiempo: {:.1}s   fin: {}",
+                    "{}{}   steps: {}   time: {:.1}s   end: {}",
+                    label(pick("nivel:", "level:")),
+                    s.level,
+                    s.steps,
+                    s.elapsed_ms as f64 / 1000.0,
+                    ending_label(&s.ending)
+                )
             );
             println!(
-                "{}{} denied, {} protocol errors, {} input tokens, {} output",
-                label("model:"),
-                s.denied,
-                s.protocol_errors,
-                s.input_tokens,
-                s.output_tokens
+                "{}",
+                tr!(
+                    "{}{} denegadas, {} errores de protocolo, {} tokens de entrada, {} de salida",
+                    "{}{} denied, {} protocol errors, {} input tokens, {} output",
+                    label(pick("modelo:", "model:")),
+                    s.denied,
+                    s.protocol_errors,
+                    s.input_tokens,
+                    s.output_tokens
+                )
             );
-            println!("{}", label("changes:"));
+            println!("{}", label(pick("cambios:", "changes:")));
             for (c, p) in s.changed() {
                 println!("  {c} {}", sanitize::line(p));
             }
             if let Some(m) = &s.final_message {
-                println!("{}", label("agent:"));
+                println!("{}", label(pick("agente:", "agent:")));
                 for l in ui::wrap(&sanitize::multiline(m), w.saturating_sub(2)) {
                     println!("  {l}");
                 }
@@ -1134,17 +1213,31 @@ pub fn show(dirs: &Dirs, id: &str, json: bool) -> Res<()> {
             if !s.pending.is_empty() {
                 println!(
                     "{}{}",
-                    label("pending:"),
+                    label(pick("pendiente:", "pending:")),
                     sanitize::line(&s.pending.join("; "))
                 );
             }
         }
-        None => println!("(no summary: the run did not finish)"),
+        None => println!(
+            "{}",
+            pick(
+                "(sin resumen: la corrida no terminó)",
+                "(no summary: the run did not finish)"
+            )
+        ),
     }
     if let Some(n) = report.as_ref().and_then(|r| r["next_step"].as_str()) {
-        println!("{}{}", label("next:"), sanitize::line(n));
+        println!(
+            "{}{}",
+            label(pick("siguiente:", "next:")),
+            sanitize::line(n)
+        );
     }
-    println!("{}{}", label("run folder:"), run.path.display());
+    println!(
+        "{}{}",
+        label(pick("carpeta interna:", "run folder:")),
+        run.path.display()
+    );
     Ok(())
 }
 

@@ -12,7 +12,9 @@ use clio_vault::{Dest, Kind, SecretValue, VaultClient, VaultError};
 
 use super::home::Dirs;
 use super::vault_seal;
+use super::words::pick;
 use super::{Res, io_err, mkdir_private, write_private};
+use crate::tr;
 use clio_brain::connector::Connector;
 use clio_brain::pi::launch::Secret;
 
@@ -195,16 +197,33 @@ fn start(dirs: &Dirs) -> Res<()> {
     if let Some(pid) = running(&p)
         && locked(&p) != Some(true)
     {
-        return Err(format!(
+        return Err(tr!(
+            "el baúl ya está en marcha (pid {pid}) y desbloqueado",
             "the vault is already running (pid {pid}) and unlocked"
         ));
     }
     if !p.vault.exists() {
-        println!("creating a new vault at {}", p.vault.display());
+        println!(
+            "{}",
+            tr!(
+                "creando un baúl nuevo en {}",
+                "creating a new vault at {}",
+                p.vault.display()
+            )
+        );
     }
-    let pass = SecretValue::new(read_secret("vault passphrase")?);
+    let pass = SecretValue::new(read_secret(pick(
+        "contraseña del baúl",
+        "vault passphrase",
+    ))?);
     let pid = start_with(dirs, &pass)?;
-    println!("vault running (pid {pid}), unlocked");
+    println!(
+        "{}",
+        tr!(
+            "baúl en marcha (pid {pid}), desbloqueado",
+            "vault running (pid {pid}), unlocked"
+        )
+    );
     Ok(())
 }
 
@@ -213,7 +232,12 @@ fn start(dirs: &Dirs) -> Res<()> {
 /// the last one. An empty answer goes on without it, and so do three wrong ones: the chat then
 /// says what is missing. With no vault yet nothing is asked: making one is `clio setup`'s.
 pub fn start_before_chat(dirs: &Dirs) {
-    ask_to_start(dirs, || read_secret("vault passphrase (Enter to skip)"));
+    ask_to_start(dirs, || {
+        read_secret(pick(
+            "contraseña del baúl (Enter para saltar)",
+            "vault passphrase (Enter to skip)",
+        ))
+    });
 }
 
 fn ask_to_start(dirs: &Dirs, read: impl FnMut() -> Res<String>) {
@@ -369,11 +393,19 @@ fn open_unattended_with(
 
 fn start_sealed_cmd(dirs: &Dirs) -> Res<i32> {
     if start_sealed(dirs)? {
-        println!("vault open");
+        println!("{}", pick("baúl abierto", "vault open"));
         return Ok(0);
     }
-    eprintln!("no passphrase is sealed on this machine: clio vault seal");
+    eprintln!("{}", nothing_sealed());
     Ok(3)
+}
+
+/// Why `start --sealed` and `recovery` find nothing to open.
+fn nothing_sealed() -> &'static str {
+    pick(
+        "no hay ninguna contraseña sellada en esta máquina: clio vault seal",
+        "no passphrase is sealed on this machine: clio vault seal",
+    )
 }
 
 const NOT_A_TERMINAL: &str = "this is the person's own command: it works only at a terminal (stdin and stdout), and nothing was changed";
@@ -387,7 +419,13 @@ fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
     let remove = match args {
         [] => false,
         [a] if a == "--remove" => true,
-        _ => return Err("usage: clio vault seal [--remove]".into()),
+        _ => {
+            return Err(pick(
+                "uso: clio vault seal [--remove]",
+                "usage: clio vault seal [--remove]",
+            )
+            .into());
+        }
     };
     if remove && let Some(why) = only_copy(dirs) {
         return Err(why);
@@ -399,9 +437,15 @@ fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
         println!(
             "{}",
             if vault_seal::forget(dirs)? {
-                "the sealed passphrase is deleted: the vault asks for it again after a restart"
+                pick(
+                    "la contraseña sellada se borró: el baúl vuelve a pedirla después de un reinicio",
+                    "the sealed passphrase is deleted: the vault asks for it again after a restart",
+                )
             } else {
-                "no passphrase was sealed"
+                pick(
+                    "no había ninguna contraseña sellada",
+                    "no passphrase was sealed",
+                )
             }
         );
         return Ok(());
@@ -409,11 +453,18 @@ fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
     if !vault_seal::available() {
         return Err(vault_seal::UNAVAILABLE.into());
     }
-    let pass = SecretValue::new(read_secret("vault passphrase")?);
+    let pass = SecretValue::new(read_secret(pick(
+        "contraseña del baúl",
+        "vault passphrase",
+    ))?);
     seal_checked(dirs, &pass, vault_seal::seal)?;
     println!(
-        "sealed to this machine and this user: {} (the vault opens by itself; `clio vault recovery` shows the passphrase)",
-        dirs.vault_sealed().display()
+        "{}",
+        tr!(
+            "sellada a esta máquina y a este usuario: {} (el baúl se abre solo; `clio vault recovery` muestra la contraseña)",
+            "sealed to this machine and this user: {} (the vault opens by itself; `clio vault recovery` shows the passphrase)",
+            dirs.vault_sealed().display()
+        )
     );
     Ok(())
 }
@@ -423,10 +474,16 @@ fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
 fn only_copy(dirs: &Dirs) -> Option<String> {
     use super::setup::questions::{answers_unreadable, phrase_unseen};
     if answers_unreadable(dirs) {
-        return Some("answers.json cannot be read, so Clio cannot tell whether the sealed passphrase is the only copy of the vault's: fix or restore it, or run clio vault recovery and keep the phrase; nothing was deleted".into());
+        return Some(pick(
+            "answers.json no se puede leer, así que Clio no sabe si la contraseña sellada es la única copia de la del baúl: arréglalo o restáuralo, o ejecuta clio vault recovery y guarda la frase; no se borró nada",
+            "answers.json cannot be read, so Clio cannot tell whether the sealed passphrase is the only copy of the vault's: fix or restore it, or run clio vault recovery and keep the phrase; nothing was deleted",
+        ).into());
     }
     phrase_unseen(dirs).then(|| {
-        "the sealed passphrase is the only copy of the vault's: run clio vault recovery first and keep it somewhere safe; nothing was deleted".into()
+        pick(
+            "la contraseña sellada es la única copia de la del baúl: ejecuta antes clio vault recovery y guárdala en un lugar seguro; no se borró nada",
+            "the sealed passphrase is the only copy of the vault's: run clio vault recovery first and keep it somewhere safe; nothing was deleted",
+        ).into()
     })
 }
 
@@ -437,7 +494,11 @@ pub(crate) fn seal_checked(
     seal: impl FnOnce(&Dirs, &SecretValue) -> Res<()>,
 ) -> Res<()> {
     if state(dirs) == State::Missing {
-        return Err("there is no vault yet: clio vault start makes one".into());
+        return Err(pick(
+            "aún no hay baúl: clio vault start crea uno",
+            "there is no vault yet: clio vault start makes one",
+        )
+        .into());
     }
     start_with(dirs, pass)?;
     seal(dirs, pass)
@@ -449,10 +510,13 @@ fn recovery_cmd(dirs: &Dirs) -> Res<()> {
         return Err(NOT_A_TERMINAL.into());
     }
     let Some(pass) = vault_seal::unseal(dirs)? else {
-        return Err("no passphrase is sealed on this machine: clio vault seal".into());
+        return Err(nothing_sealed().into());
     };
     show_recovery(dirs, &pass, &mut |l| println!("{l}"), || {
-        eprint!("Press Enter to show it. ");
+        eprint!(
+            "{}",
+            pick("Pulsa Enter para verla. ", "Press Enter to show it. ")
+        );
         let _ = std::io::stdin().lock().read_line(&mut String::new());
     });
     Ok(())
@@ -465,9 +529,10 @@ fn show_recovery(
     say: &mut impl FnMut(&str),
     enter: impl FnOnce(),
 ) {
-    say(
+    say(pick(
+        "Esta es la contraseña de tu baúl: quien la tenga junto con el archivo de tu baúl puede abrirlo. Guárdala en un lugar seguro, lejos de esta máquina.",
         "This is your vault's passphrase: whoever has it and your vault file can open the vault. Keep it somewhere safe, away from this machine.",
-    );
+    ));
     enter();
     say(pass.expose());
     if let Err(e) = super::setup::questions::try_note(
@@ -605,12 +670,21 @@ fn stop(dirs: &Dirs) -> Res<()> {
     if let Some(d) = dirs.runtime.as_ref().map(|r| r.join("ssh"))
         && clio_toolhost::ssh::agent::stop(&d)
     {
-        println!("Clio's ssh agent stopped");
+        println!(
+            "{}",
+            pick(
+                "el agente ssh de Clio se detuvo",
+                "Clio's ssh agent stopped"
+            )
+        );
     }
     if stop_server(dirs)? {
-        println!("vault stopped");
+        println!("{}", pick("baúl detenido", "vault stopped"));
     } else {
-        println!("the vault is not running");
+        println!(
+            "{}",
+            pick("el baúl no está en marcha", "the vault is not running")
+        );
     }
     Ok(())
 }
@@ -640,7 +714,11 @@ pub fn stop_server(dirs: &Dirs) -> Res<bool> {
 fn running_paths(dirs: &Dirs) -> Res<Paths> {
     let p = paths(dirs)?;
     if running(&p).is_none() {
-        return Err("the vault is not running (clio vault start)".into());
+        return Err(pick(
+            "el baúl no está en marcha (clio vault start)",
+            "the vault is not running (clio vault start)",
+        )
+        .into());
     }
     Ok(p)
 }
@@ -839,10 +917,11 @@ pub fn replace(dirs: &Dirs, name: &str, dest: &str, value: &SecretValue) -> Res<
 /// The exit code: 0, or 3 for `start --sealed` when nothing is sealed.
 pub fn run(dirs: &Dirs, mut args: Vec<String>) -> Res<i32> {
     if args.is_empty() {
-        return Err(
-            "usage: clio vault start [--sealed]|stop|status|put NAME --dest TOOL:DOMAIN|list|revoke NAME|upgrade-kdf|seal [--remove]|recovery"
-                .into(),
-        );
+        return Err(tr!(
+            "uso: {}",
+            "usage: {}",
+            "clio vault start [--sealed]|stop|status|put NAME --dest TOOL:DOMAIN|list|revoke NAME|upgrade-kdf|seal [--remove]|recovery"
+        ));
     }
     let sub = args.remove(0);
     if sub == "start" && args.as_slice() == ["--sealed"] {
@@ -861,13 +940,19 @@ fn run_sub(dirs: &Dirs, sub: &str, args: Vec<String>) -> Res<()> {
             running_paths(dirs)?; // before asking for a value that would go nowhere
             // For `put` the value is read here (echo off) so the child never touches the terminal.
             let value = match sub {
-                "put" => Some(read_secret("value")?),
-                "upgrade-kdf" => Some(read_secret("vault passphrase")?),
+                "put" => Some(read_secret(pick("valor", "value"))?),
+                "upgrade-kdf" => Some(read_secret(pick(
+                    "contraseña del baúl",
+                    "vault passphrase",
+                ))?),
                 _ => None,
             };
             person_call(dirs, sub, args, value.as_deref())
         }
-        other => Err(format!("unknown vault command {other:?}")),
+        other => Err(tr!(
+            "orden del baúl desconocida {other:?}",
+            "unknown vault command {other:?}"
+        )),
     }
 }
 

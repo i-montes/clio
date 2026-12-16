@@ -1322,7 +1322,7 @@ fn list_lines(d: &Dirs) -> Vec<String> {
     let notices = recent_notices(&root, 5);
     if !notices.is_empty() {
         out.push(String::new());
-        out.push("recent notices:".into());
+        out.push(super::words::pick("avisos recientes:", "recent notices:").into());
         out.extend(notices.iter().map(|n| {
             format!(
                 "{} UTC {}",
@@ -1539,9 +1539,13 @@ fn run_now_with(d: &Dirs, name: &str, systemd_run: Option<&Path>, exe: &Path) ->
 pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
     let root = root(d);
     let name = || {
-        args.get(1)
-            .cloned()
-            .ok_or_else(|| format!("clio services {} <name>", args[0]))
+        args.get(1).cloned().ok_or_else(|| {
+            crate::tr!(
+                "clio services {} <nombre>",
+                "clio services {} <name>",
+                args[0]
+            )
+        })
     };
     let print = |v: Vec<String>| -> Res<()> {
         for l in v {
@@ -1552,7 +1556,13 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
     match args.first().map(String::as_str) {
         None | Some("list") => {
             print(list_lines(d))?;
-            println!("\nclio services show|on|off|undo|remove|run|logs <name> · enable|disable");
+            println!(
+                "\n{}",
+                super::words::pick(
+                    "clio services show|on|off|undo|remove|run|logs <nombre> · enable|disable",
+                    "clio services show|on|off|undo|remove|run|logs <name> · enable|disable"
+                )
+            );
             Ok(())
         }
         Some("show") => print(show_lines(d, &name()?)?),
@@ -1575,13 +1585,19 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         Some("run") => say(run_now(d, &name()?)),
         Some("remove") => {
             let n = name()?;
-            sv::record(&root, &n).ok_or_else(|| format!("there is no service «{n}»"))?;
+            sv::record(&root, &n).ok_or_else(|| {
+                crate::tr!("no hay ningún servicio «{n}»", "there is no service «{n}»")
+            })?;
             if !args.iter().any(|a| a == "--yes")
-                && !super::apply::confirm(&format!(
+                && !super::apply::confirm(&crate::tr!(
+                    "¿quitar el servicio «{n}»? deja de correr; sus versiones se guardan en removed/",
                     "remove the service «{n}»? it stops running; its versions are kept in removed/"
                 ))
             {
-                println!("nothing was removed");
+                println!(
+                    "{}",
+                    super::words::pick("no se quitó nada", "nothing was removed")
+                );
                 return Ok(());
             }
             say(skills::remove_in(&root, Kind::Service, &n))
@@ -1634,7 +1650,8 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         }
         // An agent service's trial, from the person's first yes (`agent_service::start_trial`).
         Some("trial") => super::agent_service::trial_main(d, &name()?),
-        Some(other) => Err(format!(
+        Some(other) => Err(crate::tr!(
+            "clio services: no conozco {other:?} (list, show, on, off, undo, remove, run, logs, enable, disable, run-due, run-timer, run-now, trial)",
             "clio services: unknown {other:?} (list, show, on, off, undo, remove, run, logs, enable, disable, run-due, run-timer, run-now, trial)"
         )),
     }
