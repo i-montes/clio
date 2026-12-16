@@ -1,5 +1,6 @@
 //! The person's desktop: the notifier, an image on the clipboard, the browser. Which program does
-//! each is the system's (`linux.rs`: `notify-send`, `wl-paste` or `xclip`, `xdg-open`).
+//! each is the system's (`linux.rs`: `notify-send`, `wl-paste` or `xclip`, `xdg-open`; `macos.rs`:
+//! `osascript`, `open`).
 
 #[cfg(target_os = "linux")]
 mod linux;
