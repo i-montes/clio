@@ -858,7 +858,7 @@ impl Run<'_> {
     /// `blocked` says what to ask an administrator for.
     fn sudo_moment(&mut self) -> Out {
         if !self.sys.linux {
-            return Out::Warn(self.t(M::NoteMac));
+            return Out::Skip(self.t(M::NoteMac));
         }
         let bwrap = self.sys.find("bwrap").is_none();
         let linger = self.sys.linger_off();
