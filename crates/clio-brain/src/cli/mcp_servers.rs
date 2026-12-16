@@ -2277,16 +2277,23 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             .and_then(|p| p.canonicalize().ok())
     }
 
-    /// bwrap and node, if both run here (else the test says it was skipped).
+    /// The system's jail for a server: bwrap on Linux, Seatbelt on macOS.
+    pub(crate) const LAUNCHER: Launcher = if cfg!(target_os = "macos") {
+        Launcher::Seatbelt
+    } else {
+        Launcher::Bwrap
+    };
+
+    /// The jail and node, if both run here (else the test says it was skipped).
     fn jail() -> Option<(HostJail, PathBuf)> {
         let Some(node) = node() else {
             skipped("no node here", "CLIO_REQUIRE_PI");
             return None;
         };
-        let h = match HostJail::with(Launcher::Bwrap) {
+        let h = match HostJail::with(LAUNCHER) {
             Ok(h) => h,
             Err(e) => {
-                skipped(&format!("no bwrap jail here: {e}"), "CLIO_REQUIRE_JAIL");
+                skipped(&format!("no jail here: {e}"), "CLIO_REQUIRE_JAIL");
                 return None;
             }
         };
@@ -2319,7 +2326,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             Ok(o) if o.success() => Some((h, node)),
             r => {
                 skipped(
-                    &format!("bwrap cannot start here, nothing was tested: {r:?}"),
+                    &format!("the jail cannot start here, nothing was tested: {r:?}"),
                     "CLIO_REQUIRE_JAIL",
                 );
                 None
@@ -2371,7 +2378,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 control: d.control(),
                 rules: HostRules::factory(),
                 run: "r1".into(),
-                launcher: Some(Launcher::Bwrap),
+                launcher: Some(LAUNCHER),
                 ssh: None,
             });
             ToolHost::new(c).unwrap()
