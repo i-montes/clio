@@ -3388,6 +3388,10 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     #[test]
     fn a_node_in_the_home_runs_a_server_with_only_its_binary_shown() {
         let Some(e) = env() else { return };
+        if !single_binary(&e.port.node) {
+            eprintln!("SKIPPED (this Node loads a library of its own: not a single binary)");
+            return;
+        }
         for at in ["bin", ".local/bin"] {
             let dir = e.d().home.join(at);
             fs::create_dir_all(&dir).unwrap();
@@ -3423,6 +3427,41 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             let s = m::Server::start(port.start(name).unwrap(), Duration::from_secs(30)).unwrap();
             assert!(!s.tools.is_empty());
         }
+    }
+
+    /// Whether `node` needs no library but the system's. On macOS a Homebrew Node links its own
+    /// `libnode`: outside the jail dyld finds it where Node was installed, so a copy in the home
+    /// seems to start alone, but a jail that shows only the binary aborts it. Elsewhere the
+    /// binary starting from another folder (checked in the test) is enough.
+    fn single_binary(node: &Path) -> bool {
+        if !cfg!(target_os = "macos") {
+            return true;
+        }
+        let Ok(o) = std::process::Command::new("/usr/bin/otool")
+            .arg("-L")
+            .arg(node)
+            .output()
+        else {
+            return true;
+        };
+        system_libs_only(&String::from_utf8_lossy(&o.stdout))
+    }
+
+    /// Whether every library `otool -L` lists (its indented lines) is the system's.
+    fn system_libs_only(otool: &str) -> bool {
+        otool
+            .lines()
+            .filter(|l| l.starts_with('\t'))
+            .filter_map(|l| l.split_whitespace().next())
+            .all(|lib| lib.starts_with("/usr/lib/") || lib.starts_with("/System/"))
+    }
+
+    #[test]
+    fn a_node_with_a_library_of_its_own_is_not_a_single_binary() {
+        let official = "/x/bin/node:\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0)\n";
+        assert!(system_libs_only(official));
+        let brew = "/opt/homebrew/Cellar/node/24.1.0/bin/node:\n\t@rpath/libnode.137.dylib (compatibility version 0.0.0)\n\t/opt/homebrew/opt/icu4c@77/lib/libicui18n.77.dylib (compatibility version 77.0.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n";
+        assert!(!system_libs_only(brew));
     }
 
     // S-70, spec 6, row 8: `mcp list`, `mcp get <name>` (`show` stays another name of it) and
