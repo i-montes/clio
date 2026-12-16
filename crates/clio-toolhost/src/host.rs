@@ -147,6 +147,9 @@ impl ToolHost {
             }
             if keys.iter().any(|k| matches!(*k, "ssh" | "git")) {
                 let r = crate::ssh::refresh(cfg, &crate::ssh::destinations(command));
+                if let Err(why) = &r {
+                    crate::ssh::log(cfg, "no agent", why);
+                }
                 if let Ok(ready) = &r {
                     env.push((
                         "SSH_AUTH_SOCK".to_owned(),
@@ -234,9 +237,9 @@ impl ToolHost {
         (cfg, session, command): (&crate::ssh::SshCfg, &str, &str),
         ready: &Result<crate::ssh::Ready, String>,
         output: &str,
-    ) -> Option<&'static str> {
+    ) -> Option<String> {
         let r = match ready {
-            Err(_) => return Some(crate::ssh::NO_AGENT),
+            Err(why) => return Some(format!("{} {why}", crate::ssh::NO_AGENT)),
             Ok(r) => r,
         };
         let low = output.to_lowercase();
@@ -267,16 +270,27 @@ impl ToolHost {
                     })
                 })
             });
-            return Some(if asked {
-                crate::ssh::LOCKED_ASKED
-            } else {
-                crate::ssh::LOCKED_RELOAD
-            });
+            let keys: Vec<_> = locked.iter().map(|k| k.display().to_string()).collect();
+            crate::ssh::log(cfg, "key locked", &keys.join(", "));
+            return Some(
+                if asked {
+                    crate::ssh::LOCKED_ASKED
+                } else {
+                    crate::ssh::LOCKED_RELOAD
+                }
+                .to_owned(),
+            );
         }
+        let hosts = crate::ssh::destinations(command).join(", ");
         if !waiting.is_empty() {
-            return Some(crate::ssh::WAITS_RESTART);
+            crate::ssh::log(cfg, "waits for the next start", &hosts);
+            return Some(crate::ssh::WAITS_RESTART.to_owned());
         }
-        (denied || low.contains("host key verification failed")).then_some(crate::ssh::NOT_ACCEPTED)
+        let refused = denied || low.contains("host key verification failed");
+        if refused {
+            crate::ssh::log(cfg, "host turned the key down or not accepted", &hosts);
+        }
+        refused.then(|| crate::ssh::NOT_ACCEPTED.to_owned())
     }
 }
 
@@ -999,11 +1013,30 @@ impl ToolHost {
                 let said = o.as_str().unwrap_or("");
                 let words = match (&walls.ssh, &h.cfg.ssh) {
                     (Some(r), Some(cfg)) => self.ssh_words((cfg, &req.session, command), r, said),
+                    (None, Some(cfg)) => {
+                        // ssh or git ran without Clio's agent: the line was not one of its own.
+                        let low = said.to_lowercase();
+                        if low.contains("permission denied (publickey")
+                            || low.contains("could not read from remote repository")
+                        {
+                            let own = self.review || self.unattended || self.child.is_some();
+                            crate::ssh::log(
+                                cfg,
+                                "no key",
+                                if own {
+                                    "a line of a review, an unattended run or a subagent gets no key"
+                                } else {
+                                    "not a line of its own: ssh or git in a script, a pipe or after another program gets no key"
+                                },
+                            );
+                        }
+                        None
+                    }
                     _ => None,
                 }
                 .or_else(|| {
                     crate::walls::needs_hint(command, walls.pure, said)
-                        .then_some(crate::walls::HINT)
+                        .then(|| crate::walls::HINT.to_owned())
                 });
                 if let Some(w) = words {
                     *o = Value::from(format!("{said}\n{w}"));
@@ -1218,6 +1251,7 @@ mod tests {
             ssh: Some(crate::ssh::SshCfg {
                 dir: dir.clone(),
                 named: t.path().join("state/ssh-named"),
+                log: t.path().join("state/ssh.log"),
                 home: home.clone(),
                 own_keys: t.path().join("etc-ssh"),
                 serve: vec!["/nonexistent".into()],

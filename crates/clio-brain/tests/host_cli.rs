@@ -314,6 +314,7 @@ fn agent() -> Option<Agent> {
     let cfg = clio_toolhost::ssh::SshCfg {
         dir: dir.clone(),
         named: state.join("ssh-named"),
+        log: state.join("ssh.log"),
         home: root.join("person"),
         own_keys: etc,
         serve: vec![

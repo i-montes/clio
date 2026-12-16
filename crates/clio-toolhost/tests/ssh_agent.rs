@@ -512,6 +512,7 @@ fn person(lab: &Lab) -> SshCfg {
     SshCfg {
         dir: lab.dir.clone(),
         named: lab.root.join("state/ssh-named"),
+        log: lab.root.join("state/ssh.log"),
         home: lab.home.clone(),
         own_keys: lab.root.join("etc-ssh"),
         serve: serve(&lab.dir),

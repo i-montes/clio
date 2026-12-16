@@ -31,7 +31,7 @@ pub const NOT_ACCEPTED: &str = "[clio] Clio's ssh agent signs only for hosts the
 pub const LOCKED_ASKED: &str = "[clio] A key of the person's has a passphrase and is not unlocked yet: they are asked for it when this turn ends. Go on with the rest and run this line again after their answer.";
 pub const LOCKED_RELOAD: &str = "[clio] A key of the person's has a passphrase and is not unlocked: they unlock it with clio ssh reload. Say so once and go on.";
 pub const WAITS_RESTART: &str = "[clio] This host was accepted after the person unlocked their key: that key reaches it from the agent's next start (clio ssh reload, which asks the passphrase again). Say so once and go on.";
-pub const NO_AGENT: &str = "[clio] Clio's ssh agent could not start here, so this line had no key (clio doctor says why). Say so once and go on.";
+pub const NO_AGENT: &str = "[clio] Clio's ssh agent could not start here, so this line had no key. Tell the person this reason once, in their words, and go on:";
 /// What a command that names `~/.ssh` and is not ssh or git alone on its line is told: it was
 /// refused at once, and no yes opens it (S-75).
 pub const SSH_DIR_REFUSED: &str = "~/.ssh and the key files Clio's ssh agent uses are the person's alone: no command sees them, even with their yes. Run ssh, scp, sftp, rsync or git as a line of its own (it reaches their keys through Clio's agent); a change there is theirs to make.";
@@ -59,6 +59,9 @@ pub struct SshCfg {
     pub dir: PathBuf,
     /// The destinations lines have named, one per line, oldest first.
     pub named: PathBuf,
+    /// Why a line that runs ssh or git got no key, or was turned down (`log`): `<state>/ssh.log`,
+    /// kept across restarts, unlike `dir`.
+    pub log: PathBuf,
     /// The passwd home: where `ssh -G` resolves `~/` and a relative `Include`.
     pub home: PathBuf,
     /// This machine's own host keys (`ssh_host_*_key.pub`).
@@ -100,6 +103,7 @@ impl SshCfg {
         let home = hosts::passwd_ssh_dir()?.parent()?.to_owned();
         Some(Self {
             named: state.join("ssh-named"),
+            log: state.join("ssh.log"),
             home,
             own_keys: PathBuf::from("/etc/ssh"),
             serve: vec![exe.into(), "ssh".into(), "serve".into(), dir.clone().into()],
@@ -1082,6 +1086,36 @@ fn host_of(word: &str, bare: bool) -> Option<(&str, Option<String>)> {
         Some(_) => None,
         None => bare.then(|| (without_user(word), None)),
     }
+}
+
+/// Most of `ssh.log` kept: past it, the file moves to `ssh.log.1` (the one before is dropped).
+const LOG_MAX: u64 = 256 * 1024;
+
+/// One line in `ssh.log` (0600): when, what happened (`event`) and why, in Clio's own words with
+/// paths and host names, never a key or a passphrase. A line the log cannot take is dropped.
+pub fn log(cfg: &SshCfg, event: &str, why: &str) {
+    use std::io::Write;
+    if fs::metadata(&cfg.log).is_ok_and(|m| m.len() > LOG_MAX) {
+        let _ = fs::rename(&cfg.log, cfg.log.with_extension("log.1"));
+    }
+    let line = serde_json::json!({"ms": crate::host::now_ms(), "event": event, "why": why});
+    let _ = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&cfg.log)
+        .and_then(|mut f| writeln!(f, "{line}"));
+}
+
+/// The last line of `ssh.log`: (ms, event, why).
+pub fn last_logged(cfg: &SshCfg) -> Option<(i64, String, String)> {
+    let text = fs::read_to_string(&cfg.log).ok()?;
+    let v: serde_json::Value = serde_json::from_str(text.lines().last()?).ok()?;
+    Some((
+        v["ms"].as_i64()?,
+        v["event"].as_str()?.to_owned(),
+        v["why"].as_str()?.to_owned(),
+    ))
 }
 
 #[cfg(test)]
