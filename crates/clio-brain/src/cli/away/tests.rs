@@ -983,10 +983,10 @@ fn the_notifier_is_found_in_one_place() {
         PathBuf::from("/tmp/double")
     );
     // The model's text reaches the notifier outside any jail: a release build never reads the
-    // variable and always runs the machine's own `notify-send`.
+    // variable and always runs the machine's own.
     assert_eq!(
         notify_path_of(false, || panic!("a release build read CLIO_NOTIFY_SEND")),
-        PathBuf::from("/usr/bin/notify-send")
+        PathBuf::from(crate::cli::desktop::NOTIFIER)
     );
     let env = notify_env_of(|k| match k {
         "DBUS_SESSION_BUS_ADDRESS" => Some("unix:path=/run/user/1/bus".into()),
