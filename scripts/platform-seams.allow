@@ -10,4 +10,4 @@ crates/clio-brain/src/cli/pending.rs           bypass's notice lists the classif
 crates/clio-brain/src/cli/setup/mod.rs         setup's view of each system, picked by Sys.linux (so a test runs a Mac's on Linux): macOS installs nothing with sudo
 crates/clio-brain/src/cli/setup/steps.rs       the sudo moment and the timer step, run only where Sys.linux; their texts and helpers are one table
 crates/clio-brain/src/cli/setup/text.rs        the sudo moment's texts, in the one table of texts
-crates/clio-brain/src/cli/doctor.rs            doctor's advice names Linux's programs; fase 3 writes macOS's lines (the same doctor)
+crates/clio-brain/src/cli/doctor.rs            doctor's advice names each system's programs, its lines picked by target_os (the same doctor, tested on both)
