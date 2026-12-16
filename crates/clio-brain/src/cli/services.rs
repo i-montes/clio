@@ -1292,9 +1292,13 @@ pub fn timer_warning(d: &Dirs) -> Option<String> {
         ));
     }
     (!timer_active(&d.home)).then(|| {
-        let (s, are) = if on == 1 { ("", "is") } else { ("s", "are") };
+        let (s, are, run) = if on == 1 {
+            ("", "is", "corre")
+        } else {
+            ("s", "are", "corren")
+        };
         crate::tr!(
-            "{on} servicio{s} encendido{s}, pero el temporizador no está activo: no corren (clio services enable)",
+            "{on} servicio{s} encendido{s}, pero el temporizador no está activo: no {run} (clio services enable)",
             "{on} service{s} {are} on, but the timer is not active: they do not run (clio services enable)"
         )
     })
