@@ -159,7 +159,10 @@ def pi_procs():
         # close-session` counts too: until its own Pi starts it is the only one left.
         mine = cfg["root"] in env
         if mine and ("toolhost" in cmd or "close-session" in cmd or "PI_CODING_AGENT_DIR=" in env):
-            out.append((int(d), cmd[:90]))
+            # The program by its name, not its folder: a long checkout's path would push its
+            # words (` toolhost `) past the cut.
+            prog, _, args = cmd.partition(" ")
+            out.append((int(d), f"{os.path.basename(prog)} {args}"[:90]))
     return out
 
 
