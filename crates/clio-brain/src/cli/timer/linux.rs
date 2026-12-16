@@ -157,6 +157,14 @@ pub(crate) fn daemon_installed() -> bool {
     false
 }
 
+pub(crate) fn session_after_restart() -> bool {
+    true
+}
+
+/// There is no LaunchDaemon to look for on Linux.
+#[cfg(test)]
+pub(crate) fn daemon_at(_: &Path) {}
+
 pub(crate) fn on(home: &Path, systemctl: Option<&Path>) -> bool {
     files_exist(home)
         && systemctl.is_some_and(|s| {

@@ -11,10 +11,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 pub(crate) use os::daemon_at;
-#[cfg(target_os = "macos")]
-pub(crate) use os::session_after_restart;
 /// `tool()`: the system's scheduler program, if this machine has one (under `CLIO_TEST_SYSTEM`,
 /// the tests' double). `enable_in` / `disable_in`: set the timer up or take it away (`None`:
 /// the files only). `files_exist`, `on`: whether it is there, and running. `ready`: whether the
@@ -22,12 +20,9 @@ pub(crate) use os::session_after_restart;
 pub(crate) use os::{TOOL, disable_in, enable_in, files_exist, on, ready, restart, tool};
 /// `daemon`: `clio services daemon`, how the person installs what runs at boot with nobody
 /// logged in (macOS; Linux has `loginctl enable-linger`). `daemon_installed`: it is there.
-pub(crate) use os::{daemon, daemon_installed};
-/// Linux has no login window to wait at: lingering is its question (`clio doctor`).
-#[cfg(target_os = "linux")]
-pub(crate) fn session_after_restart() -> bool {
-    true
-}
+/// `session_after_restart`: a restart opens the person's session by itself (macOS: FileVault or
+/// automatic login; Linux has no login window to wait at, lingering is its question).
+pub(crate) use os::{daemon, daemon_installed, session_after_restart};
 
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;

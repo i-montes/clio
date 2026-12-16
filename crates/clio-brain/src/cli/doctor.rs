@@ -2136,7 +2136,6 @@ mod tests {
             // the runner's own FileVault and login).
             let daemon = t.path().join("com.clio.services.plist");
             std::fs::write(&daemon, "root's").unwrap();
-            #[cfg(target_os = "macos")]
             crate::cli::timer::daemon_at(&daemon);
             assert_eq!(line(true).len(), 1);
             std::fs::write(dirs.vault_sealed(), b"").unwrap();
