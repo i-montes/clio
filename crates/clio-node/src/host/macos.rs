@@ -419,7 +419,9 @@ impl HostJail {
 fn system_named(path: &Path) -> PathBuf {
     for root in ["/var", "/tmp", "/etc"] {
         if let Ok(rest) = path.strip_prefix(root) {
-            return Path::new("/private").join(root.trim_start_matches('/')).join(rest);
+            return Path::new("/private")
+                .join(root.trim_start_matches('/'))
+                .join(rest);
         }
     }
     path.to_path_buf()
