@@ -1714,7 +1714,7 @@ fn an_approval_box_speaks_the_language_saved_at_install() {
         "approve",
         json!({"ask": "vacía el respaldo", "answer": "te espera", "after": "el respaldo quedó vacío",
             "words": {"new": "sesión nueva", "welcome": "¿En qué te ayudo?", "idle": "Enter enviar",
-                "busy": ["trabajando", "arrancando"], "box": "y, luego Enter", "armed": "otra tecla",
+                "busy": ["trabajando", "arrancando"], "box": "y, luego Enter", "armed": "otra tecla", "waiting": "espera tu aprobación",
                 "approvals_turn": "turno que empezaron las aprobaciones"}}),
         &[("CLIO_JAIL", "off")],
         &decoy(),
