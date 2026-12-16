@@ -668,7 +668,6 @@ mod tests {
     // S-78: Clio's `run` of an agent service, once the person said yes, starts it in the
     // background in a scope (by `clio`), as the person's own `run` does: nothing runs in this
     // process, and the answer says its result comes as a notice.
-    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn run_of_an_agent_service_goes_to_the_background() {
         let t = tmp();
@@ -683,8 +682,11 @@ mod tests {
             said,
             "«research» started in the background; its result comes as a notice"
         );
-        let log = fs::read_to_string(format!("{}.log", sr.display())).unwrap();
-        assert!(log.contains("-p RuntimeMaxSec=2100 --"), "{log}");
+        let log = crate::cli::services::tests::logged(&sr);
+        assert!(
+            log.contains(crate::cli::services::tests::scope_line(Some(2100), "").trim_end()),
+            "{log}"
+        );
         assert!(
             log.trim_end()
                 .ends_with("services run-now research --by clio"),

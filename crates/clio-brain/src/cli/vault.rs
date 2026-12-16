@@ -1035,7 +1035,6 @@ mod tests {
         )
     }
 
-    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test] // S-80
     fn run_due_opens_a_sealed_vault_in_its_own_scope_before_anything_runs() {
         let t = tempfile::tempdir().unwrap();
@@ -1051,8 +1050,11 @@ mod tests {
         );
         assert!(line.unwrap().starts_with("vault: open"));
         assert_eq!(
-            std::fs::read_to_string(format!("{}.log", sr.display())).unwrap(),
-            "--user --scope --quiet --collect -- /bin/clio vault start --sealed\n"
+            crate::cli::services::tests::logged(&sr),
+            format!(
+                "{}\n",
+                crate::cli::services::tests::scope_line(None, "/bin/clio vault start --sealed")
+            )
         );
         assert!(crate::cli::services::take_notices(&dirs).is_empty());
     }
@@ -1084,7 +1086,6 @@ mod tests {
         assert!(!Path::new(&format!("{}.log", sr.display())).exists());
     }
 
-    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test] // S-80
     fn a_seal_that_fails_is_told_once_and_not_tried_again_this_boot() {
         let t = tempfile::tempdir().unwrap();
@@ -1098,19 +1099,13 @@ mod tests {
             "{first}"
         );
         assert_eq!(pauses(&dirs, Some(&sr), State::Stopped, &none, false), None);
-        let log = std::fs::read_to_string(format!("{}.log", sr.display())).unwrap();
+        let log = crate::cli::services::tests::logged(&sr);
         assert_eq!(log.lines().count(), 1, "{log}");
         assert_eq!(crate::cli::services::take_notices(&dirs).len(), 1);
         // A restart clears the runtime folder, and with it the marker: tried again.
         std::fs::remove_file(dirs.runtime.as_ref().unwrap().join("vault-seal-failed")).unwrap();
         assert!(pauses(&dirs, Some(&sr), State::Stopped, &none, false).is_some());
-        assert_eq!(
-            std::fs::read_to_string(format!("{}.log", sr.display()))
-                .unwrap()
-                .lines()
-                .count(),
-            2
-        );
+        assert_eq!(crate::cli::services::tests::logged(&sr).lines().count(), 2);
         // Each boot's failure is told, as the marker makes it one a boot.
         assert_eq!(
             crate::cli::services::take_notices(&dirs).len(),
@@ -1135,7 +1130,6 @@ mod tests {
         assert_eq!(crate::cli::services::take_notices(&dirs).len(), 1);
     }
 
-    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test] // S-80
     fn a_vault_that_does_not_open_in_time_is_a_failure() {
         let t = tempfile::tempdir().unwrap();

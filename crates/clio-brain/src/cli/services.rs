@@ -3029,8 +3029,42 @@ pub(crate) mod tests {
         child.wait().unwrap();
     }
 
-    /// A stand-in for `systemd-run` in `dir`: logs its arguments; `ok` exits 0 without running
-    /// anything (as a scope that took the command away), else fails (no scope).
+    /// What the outside tool's double logged. On macOS the guard is started and not waited for
+    /// (`outside::start_detached`): the log is read once it has been still for a moment.
+    pub(crate) fn logged(tool: &Path) -> String {
+        let read = || fs::read_to_string(format!("{}.log", tool.display())).unwrap_or_default();
+        if !cfg!(target_os = "macos") {
+            return read();
+        }
+        let mut last = read();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(150));
+            let now = read();
+            if now == last && !now.is_empty() {
+                break;
+            }
+            last = now;
+        }
+        last
+    }
+
+    /// The line the outside tool's double logs for a run of `rest` stopped after `secs`:
+    /// `systemd-run`'s on Linux, Clio's guard's on macOS (`outside::start_detached`).
+    pub(crate) fn scope_line(secs: Option<u64>, rest: &str) -> String {
+        if cfg!(target_os = "macos") {
+            let secs = secs.map(|s| format!("--secs {s} ")).unwrap_or_default();
+            format!("outside-guard {secs}-- {rest}")
+        } else {
+            let secs = secs
+                .map(|s| format!("-p RuntimeMaxSec={s} "))
+                .unwrap_or_default();
+            format!("--user --scope --quiet --collect {secs}-- {rest}")
+        }
+    }
+
+    /// A stand-in for the outside tool in `dir` (`systemd-run` on Linux, the `clio` that runs the
+    /// guard on macOS): logs its arguments; `ok` exits 0 without running anything (as a scope
+    /// that took the command away), else fails (no scope; on macOS nobody waits to see it).
     pub(crate) fn fake_systemd_run(dir: &Path, ok: bool) -> PathBuf {
         let p = dir.join(if ok { "sr-ok" } else { "sr-fails" });
         let body = format!(
@@ -3199,7 +3233,6 @@ pub(crate) mod tests {
     // outside past its time (`RuntimeMaxSec` = seconds + 300), and says so; with no
     // `systemd-run` it is refused with the same words as the timer's. A command service is run
     // here, as before.
-    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn run_of_an_agent_service_starts_it_in_the_background_in_a_scope() {
         let t = tmp();
@@ -3212,8 +3245,8 @@ pub(crate) mod tests {
             said,
             "«research» started in the background; its result comes as a notice"
         );
-        let log = fs::read_to_string(format!("{}.log", sr.display())).unwrap();
-        assert!(log.contains("-p RuntimeMaxSec=2100 --"), "{log}");
+        let log = logged(&sr);
+        assert!(log.contains(scope_line(Some(2100), "").trim_end()), "{log}");
         assert!(
             log.trim_end()
                 .ends_with("/bin/clio services run-now research --by person"),
@@ -3228,7 +3261,7 @@ pub(crate) mod tests {
             Went::Background(_) => {}
             Went::Ran(_) => panic!("an agent service never runs here"),
         }
-        let log = fs::read_to_string(format!("{}.log", sr.display())).unwrap();
+        let log = logged(&sr);
         assert!(
             log.trim_end().ends_with("run-now research --by clio"),
             "{log}"
@@ -3237,12 +3270,7 @@ pub(crate) mod tests {
         assert!(e.contains(&no_scope()), "{e}");
         // What the detached run would find is said now and nothing is started: a run of it going
         // (its lock), another agent service running (the agent lock), or it being off.
-        let started = |sr: &Path| {
-            fs::read_to_string(format!("{}.log", sr.display()))
-                .unwrap()
-                .lines()
-                .count()
-        };
+        let started = |sr: &Path| logged(sr).lines().count();
         let before = started(&sr);
         let own = lock_file(&root(&d), "research.lock").unwrap();
         assert!(crate::cli::lock_now(&own));
@@ -3262,6 +3290,11 @@ pub(crate) mod tests {
         assert!(e.contains("«research» is off ("), "{e}");
         assert_eq!(started(&sr), before, "nothing was started");
         skills::set_enabled_in(&root(&d), Kind::Service, "research", true, "").unwrap();
+        // On macOS the guard is started and not waited for: a run that fails there is the
+        // guard's to stop, not a start that failed.
+        if cfg!(target_os = "macos") {
+            return;
+        }
         let e = run_now_with(
             &d,
             "research",

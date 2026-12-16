@@ -781,7 +781,6 @@ fn the_rounds_news_run_once_in_the_conversation() {
 // asked and runs nothing (`CLIO_SYSTEMD_RUN`, read only by a debug build): the line is the arm's
 // call of `away::due`, which no other test reaches through the binary. Nothing is started on the
 // person's machine, and no round is due (nothing reaches the network).
-#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
     if need("run_due_wake", true).is_none() {
@@ -867,10 +866,21 @@ fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
         .collect();
     assert_eq!(starts.len(), 1, "{said}");
     assert_eq!(starts[0], "away: started the wake «check-build»", "{said}");
+    // On macOS the guard is started and not waited for: its line comes a moment later.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !scopes.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
     let asked = std::fs::read_to_string(&scopes).unwrap();
     assert_eq!(asked.lines().count(), 1, "{asked}");
+    let outside = if cfg!(target_os = "macos") {
+        "outside-guard --secs "
+    } else {
+        "--user --scope "
+    };
     assert!(
-        asked.starts_with("--user --scope ")
+        asked.starts_with(outside)
             && asked
                 .trim_end()
                 .ends_with(&format!("away run {id} wake w1")),
