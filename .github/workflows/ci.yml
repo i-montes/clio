@@ -49,6 +49,11 @@ jobs:
           else
             echo "::warning::bwrap or user namespaces are NOT available on this runner: the jail tests are skipped, not verified here"
           fi
+      # macOS has nothing to install: `sandbox-exec` is the system's. If it does not start here,
+      # something is wrong, and the job fails instead of skipping the jail tests.
+      - name: Jail (Seatbelt) probe
+        if: matrix.os == 'macos-latest'
+        run: /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
       # The tests with the real Pi (attacks 38 to 49) and the MCP bridge's tests are mandatory here:
       # Node 22.21+, Pi and the bridge's SDK from their lockfiles, without install scripts (S-42).
       # Without these two steps they skip, which proves nothing.
@@ -69,18 +74,21 @@ jobs:
       # --no-fail-fast: cargo stops at the first failing test binary, and what runs after it is
       # never seen; that hid the macOS failures of whole crates for weeks.
       - run: cargo test --locked --workspace --all-features --no-fail-fast
-      # macOS: Pi's jail (Seatbelt) with the real Node and Pi, mandatory. After the workspace's
-      # tests on purpose: the chat's end-to-end tests are Linux's until the TUI runs here (fase 3).
+      # macOS: the jails that are Seatbelt's, mandatory: `run_tests`'s, the host console's and Pi's
+      # (with the real Node and Pi). Not the whole workspace yet: the services' and MCP servers'
+      # jail (fase 1, tarea 6b) and the SSH lab are Linux's for now, and so are the chat's
+      # end-to-end tests until the TUI runs here (fase 3). After the workspace's tests on purpose.
       - name: Node and Pi for Pi's jail (macOS)
         if: matrix.os == 'macos-latest'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-      - name: Pi's jail, for real (macOS)
+      - name: The Seatbelt jails, for real (macOS)
         if: matrix.os == 'macos-latest'
         run: |
           (cd adapters/pi && npm ci --ignore-scripts)
           CLIO_REQUIRE_JAIL=1 CLIO_REQUIRE_PI=1 cargo test --locked -p clio-brain --all-features --test pi_jail
+          CLIO_REQUIRE_JAIL=1 cargo test --locked -p clio-node --all-features --test jail --test host
       # The memory engine's own tests (acceptance 25, recall over 50k memories, included) run in the
       # CI of i-montes/clio-memory, the repository it lives in.
 

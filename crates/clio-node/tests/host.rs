@@ -857,8 +857,14 @@ fn a_folder_to_view_that_cannot_be_listed_is_hidden_whole() {
 }
 
 /// `Bwrap` if it really runs here (it needs unprivileged user namespaces); with
-/// `CLIO_REQUIRE_JAIL=1`, its absence is a failure.
+/// `CLIO_REQUIRE_JAIL=1`, its absence is a failure on Linux. Its tests are Linux's: on macOS the
+/// console's launcher is Seatbelt (`seatbelt_*` below), and a service's or a bind's jail does not
+/// exist yet (fase 1, tarea 6b).
 fn bwrap() -> Option<HostJail> {
+    if !cfg!(target_os = "linux") {
+        eprintln!("SKIPPED (bwrap is Linux's launcher; this test is Linux's)");
+        return None;
+    }
     let d = TempDir::new().unwrap();
     let h = with(Launcher::Bwrap).filter(|h| match h.run(&job(d.path(), "true")) {
         Ok(o) if o.success() => true,
@@ -914,11 +920,8 @@ fn host_procs_with(marker: &str) -> usize {
 // already holds stays as it was, and the self-test leaves nothing behind.
 #[test]
 fn the_self_test_runs_in_a_fresh_folder_of_its_own_and_leaves_the_rest_as_it_was() {
+    // `bwrap` says itself when its absence is a failure.
     let Some(h) = bwrap() else {
-        assert!(
-            std::env::var_os("CLIO_REQUIRE_JAIL").is_none(),
-            "CLIO_REQUIRE_JAIL is set and bwrap cannot run here"
-        );
         return;
     };
     let d = TempDir::new().unwrap();
