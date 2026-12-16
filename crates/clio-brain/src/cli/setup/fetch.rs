@@ -47,9 +47,9 @@ const NODE_SUMS: [(&str, &str); 4] = [
     ),
 ];
 /// The clio-memory release Clio installs: the one its library is built with (Cargo.toml).
-pub const MEMORY_VERSION: &str = "0.17.0";
+pub const MEMORY_VERSION: &str = "0.18.0";
 /// The SHA-256 of that release's `SHA256SUMS`, which lists each binary's.
-const MEMORY_SUMS_SHA256: &str = "99ca1c88288a8da2c275d081f8fee2fcd2f83300a76043e54506b621cfaba8b8";
+const MEMORY_SUMS_SHA256: &str = "6fcfdd9fc66ac7a95ef26a67ce54e1281d08585321c981d128c55899ef5e958a";
 
 /// What went wrong, in a form the installer says in the person's language.
 #[derive(Debug, Clone, PartialEq, Eq)]

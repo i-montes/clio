@@ -163,7 +163,7 @@ fn own_judge(_: &Path) -> Ask {
 }
 
 /// The version of the clio-memory library Clio is built with (the pin in Cargo.toml).
-const LIBRARY: &str = "0.17.0";
+const LIBRARY: &str = "0.18.0";
 
 /// Whether to connect, from the `status` of the daemon of the folder (asked without launching
 /// one; `status` never makes it leave). A daemon older than [`LIBRARY`] would leave on the first
@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(mine.load(Ordering::SeqCst), 1);
         // As new, or none running (no status): asked.
         for status in [
-            Ok(serde_json::json!({"bin": "0.17.0"})),
+            Ok(serde_json::json!({"bin": LIBRARY})),
             Err("no daemon".into()),
         ] {
             let (ask, asked) = counting(answer("daemon"));
@@ -498,7 +498,7 @@ mod tests {
         let slow = gated(
             || {
                 std::thread::sleep(Duration::from_millis(500));
-                Ok(serde_json::json!({"bin": "0.17.0"}))
+                Ok(serde_json::json!({"bin": LIBRARY}))
             },
             ask,
             Duration::from_millis(20),
