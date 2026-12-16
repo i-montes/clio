@@ -80,10 +80,52 @@ fn ifconfig_addrs(text: &str) -> Vec<IpAddr> {
         .collect()
 }
 
-// shortcut: not known yet (`doctor` says it could not check); fase 2 of the macOS plan reads them
-// with `lsof`.
-pub(super) fn tcp_listeners(_name_prefix: &str) -> Option<Vec<Listener>> {
-    None
+/// `lsof` lists the TCP sockets that listen, of this user's processes only (no root), with the
+/// whole command name (`+c 0`) and in fields: `p` pid, `c` command, `t` IPv4 or IPv6, `n` the
+/// address. `None` when `lsof` cannot be run.
+pub(super) fn tcp_listeners(name_prefix: &str) -> Option<Vec<Listener>> {
+    let o = crate::child::command("/usr/sbin/lsof")
+        .args(["+c", "0", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pctn"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    // Exit 1 with nothing printed: no socket listens.
+    (o.status.success() || o.stdout.is_empty())
+        .then(|| lsof_listeners(&String::from_utf8_lossy(&o.stdout), name_prefix))
+}
+
+/// The listeners in `lsof -F pctn`'s output, of processes whose name starts with `name_prefix`.
+/// `*:8080` is every address of its type.
+fn lsof_listeners(text: &str, name_prefix: &str) -> Vec<Listener> {
+    let (mut out, mut pid, mut name, mut v6) = (Vec::new(), 0u32, String::new(), false);
+    for line in text.lines() {
+        let (tag, rest) = line.split_at(line.len().min(1));
+        match tag {
+            "p" => pid = rest.parse().unwrap_or(0),
+            "c" => name = rest.to_owned(),
+            "t" => v6 = rest == "IPv6",
+            "n" if pid > 0 && name.starts_with(name_prefix) => {
+                let Some((host, port)) = rest.rsplit_once(':') else {
+                    continue;
+                };
+                let ip: Option<IpAddr> = match host.trim_start_matches('[').trim_end_matches(']') {
+                    "*" if v6 => Some(std::net::Ipv6Addr::UNSPECIFIED.into()),
+                    "*" => Some(std::net::Ipv4Addr::UNSPECIFIED.into()),
+                    h => h.split('%').next().and_then(|h| h.parse().ok()),
+                };
+                if let (Some(ip), Ok(port)) = (ip, port.parse()) {
+                    out.push(Listener {
+                        addr: std::net::SocketAddr::new(ip, port),
+                        pid,
+                        name: name.clone(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 pub(super) fn session_program() -> Option<&'static Path> {
@@ -114,6 +156,37 @@ mod tests {
             .map(|a| a.parse().unwrap())
             .collect();
         assert_eq!(ifconfig_addrs(t), want);
+    }
+
+    // `lsof`'s fields: each process's sockets, its name filtered, every kind of address; and the
+    // live one finds a socket this test holds.
+    #[test]
+    fn the_listening_sockets_come_from_lsof() {
+        let t = "p101\nccliod\nf5\ntIPv4\nn127.0.0.1:7070\nf6\ntIPv6\nn[::1]:7071\nf7\ntIPv4\nn*:7072\nf8\ntIPv6\nn*:7073\np202\ncsshd\nf3\ntIPv4\nn*:22\n";
+        let got: Vec<(String, u32)> = lsof_listeners(t, "clio")
+            .into_iter()
+            .map(|l| (l.addr.to_string(), l.pid))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("127.0.0.1:7070".to_owned(), 101),
+                ("[::1]:7071".to_owned(), 101),
+                ("0.0.0.0:7072".to_owned(), 101),
+                ("[::]:7073".to_owned(), 101),
+            ]
+        );
+        assert_eq!(lsof_listeners(t, "").len(), 5);
+        if Path::new("/usr/sbin/lsof").is_file() {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            let me = std::process::id();
+            let found = tcp_listeners("").unwrap();
+            assert!(
+                found.iter().any(|x| x.pid == me && x.addr.port() == port),
+                "{found:?}"
+            );
+        }
     }
 
     // This user has a name, and a uid nobody has has none.
