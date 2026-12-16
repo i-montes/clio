@@ -401,6 +401,18 @@ fn the_agent_updates_a_persons_memory_and_the_person_reverts_it() {
 // is a line in the report and never an error.
 #[test]
 fn every_actor_has_its_own_quota_and_a_flood_never_breaks_a_close() {
+    // The agent's quota is per clock hour: a round the hour cut in two proves nothing, and is
+    // done again in a new world. The engine's own clock says so: what it kept spans two hours.
+    for _ in 0..3 {
+        if quota_round() {
+            return;
+        }
+    }
+    panic!("three rounds in a row crossed the hour");
+}
+
+/// One round of the quota test; `false`: the clock hour changed under it.
+fn quota_round() -> bool {
     let w = world();
     let s = scrubber();
     let mut rejected_total = 0;
@@ -417,9 +429,6 @@ fn every_actor_has_its_own_quota_and_a_flood_never_breaks_a_close() {
         );
         rejected_total += r.report.rejected.len();
     }
-    // Nothing was refused yet: the agent's hour holds 500. Filled to the brim, the next is
-    // refused, and saying so is a line, not an error.
-    assert_eq!(rejected_total, 0);
     let l = MemoryLink::open_write(&w.data, &EmbedModel::none()).unwrap();
     let agent = l.actors().agente;
     let used = l
@@ -435,10 +444,7 @@ fn every_actor_has_its_own_quota_and_a_flood_never_breaks_a_close() {
             .unwrap_or_else(|e| panic!("{i}: {e}"));
     }
     let d = clio_brain::memory_link::Draft::plain("uno de más", MemoryType::Semantic);
-    let e = l
-        .save_as_agent(&d, "s", clio_brain::memory_link::Place::Personal, false)
-        .unwrap_err();
-    assert!(e.contains("quota"), "{e}");
+    let extra = l.save_as_agent(&d, "s", clio_brain::memory_link::Place::Personal, false);
     drop(l);
     // A close with the hour spent: the refusal is a line of its report.
     let r = run(
@@ -448,10 +454,26 @@ fn every_actor_has_its_own_quota_and_a_flood_never_breaks_a_close() {
         vec![final_msg("RECORDAR: otro hecho inventado")],
         &s,
     );
-    assert!(!r.report.rejected.is_empty(), "{:?}", r.report);
     let l = MemoryLink::open_write(&w.data, &EmbedModel::none()).unwrap();
+    let hours: std::collections::BTreeSet<i64> = l
+        .list(State::Active)
+        .unwrap()
+        .iter()
+        .filter(|m| m.actor == agent)
+        .map(|m| m.known_since.div_euclid(3600))
+        .collect();
+    if hours.len() > 1 {
+        return false;
+    }
+    // Nothing was refused yet: the agent's hour holds 500. Filled to the brim, the next is
+    // refused, and saying so is a line, not an error.
+    assert_eq!(rejected_total, 0);
+    let e = extra.unwrap_err();
+    assert!(e.contains("quota"), "{e}");
+    assert!(!r.report.rejected.is_empty(), "{:?}", r.report);
     // The person's quota is separate: they can still write.
     l.remember("Sigo pudiendo escribir", None).unwrap();
+    true
 }
 
 // S-18 S-27: a secret in what the run learned is never stored, and the rejection is a line.
