@@ -19,7 +19,9 @@ pub(crate) const TOOL: &str = "launchctl";
 
 const LABEL: &str = "com.clio.services";
 
-/// Where the LaunchDaemon goes: root's folder, written only by the person with `sudo`.
+/// Where the LaunchDaemon goes: root's folder, written only by the person with `sudo`. (Tests look
+/// elsewhere: `daemon_at`.)
+#[cfg_attr(test, allow(dead_code))]
 const DAEMON: &str = "/Library/LaunchDaemons/com.clio.services.plist";
 
 #[cfg(not(test))]
