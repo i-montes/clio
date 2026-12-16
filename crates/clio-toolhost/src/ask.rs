@@ -1566,7 +1566,7 @@ impl HostRules {
                 texts.iter().any(|t| {
                     n.rooted.is_match(t)
                         || (!moved && n.here.as_ref().is_some_and(|h| h.is_match(t)))
-                        || self.names_by_glob_of(&n.paths, t)
+                        || self.names_by_glob_of(&n.paths, t, false)
                 })
             })
             .map(|(i, _)| *i)
@@ -1594,11 +1594,12 @@ impl HostRules {
     /// `text` names one of Clio's paths through a glob (`~/.config/cl?o/x`, `/home/u/.loc*/share/
     /// c[l]io`): a word whose components, as globs, match every component of that path.
     fn names_by_glob(&self, text: &str) -> bool {
-        self.names_by_glob_of(&self.control_paths, text)
+        self.names_by_glob_of(&self.control_paths, text, true)
     }
 
-    /// `text` names one of `paths` (by component) through a glob, as `names_by_glob`.
-    fn names_by_glob_of(&self, paths: &[Vec<String>], text: &str) -> bool {
+    /// `text` names one of `paths` (by component) through a glob, as `names_by_glob`. With
+    /// `stars` false a word of nothing but `*` names none (the home's walls).
+    fn names_by_glob_of(&self, paths: &[Vec<String>], text: &str, stars: bool) -> bool {
         static WORD: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r#"[^\s;&|()<>'"`]+"#).expect("a fixed pattern"));
         let home = components(&self.home);
@@ -1612,6 +1613,20 @@ impl HostRules {
                 }
             }
             if !w.contains(['*', '?', '[', '{']) {
+                return false;
+            }
+            // Nothing but `*` (`*/*`, `~/*/*`) names no wall in particular: it used to reach
+            // none, every row of the home starting with a dot, and macOS's under `Library` are
+            // hidden from it in the jail all the same. Clio's own paths keep it (`/*/*/*`).
+            let own = ["~/", "$HOME/", "${HOME}/"]
+                .iter()
+                .find_map(|h| w.strip_prefix(h))
+                .unwrap_or(w);
+            if !stars
+                && own
+                    .split('/')
+                    .all(|c| c.is_empty() || c == "*" || c == "**")
+            {
                 return false;
             }
             let (absolute, rest) = if let Some(r) = ["~/", "$HOME/", "${HOME}/"]
@@ -2756,6 +2771,27 @@ mod tests {
         // An octal escape is one byte, as in bash: `\544` is `d`.
         assert_eq!(ansi_c(r"$'\544'"), "d");
         assert_eq!(ansi_c("plain $ 'x'"), "plain $ 'x'");
+    }
+
+    // S-75: a glob names a store by something of its own (`*/Keychains`, `.a?s`); one of nothing
+    // but `*` names none (macOS's stores are not dotted), while Clio's own paths keep it.
+    #[test]
+    fn a_glob_names_a_store_by_something_of_its_own() {
+        let r = HostRules::factory().with_control(
+            Path::new("/home/u"),
+            &[PathBuf::from("/srv/assistant/data")],
+        );
+        for c in [
+            "cat */Keychains/login.keychain-db",
+            "cat ~/Library/Key*/login.keychain-db",
+            "cat ~/.a?s/credentials",
+            "cp /tmp/x /*/*/*",
+        ] {
+            assert_eq!(r.classify_command(c), Some(Control), "{c}");
+        }
+        for c in ["ls */*", "ls ~/*/*", "du -sh */*/*"] {
+            assert_eq!(r.classify_command(c), None, "{c}");
+        }
     }
 
     // S-72: of what is `control`, the list marks as the machine's alone (which bypass may answer)
