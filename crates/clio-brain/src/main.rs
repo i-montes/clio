@@ -177,6 +177,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             | "pi"
             | "toolhost"
             | "pi-net"
+            | "outside-guard"
             | "ssh"
             | "close-session"
     ) {
@@ -216,6 +217,10 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
     // Internal: inside Pi's jail, the forwarder to the egress proxy that starts Pi (ADR 0009).
     if cmd == "pi-net" {
         return clio_brain::pi::net::forward_main(args.into_raw());
+    }
+    // Internal: what stops a run from outside past its time where there is no systemd-run.
+    if cmd == "outside-guard" {
+        return cli::outside::guard::main(args.into_raw());
     }
     let dirs = Dirs::from_env()?;
     cli::words::init(&dirs);
@@ -459,6 +464,7 @@ mod tests {
             "memory",
             "toolhost",
             "pi-net",
+            "outside-guard",
             "ssh",
             "close-session",
         ];

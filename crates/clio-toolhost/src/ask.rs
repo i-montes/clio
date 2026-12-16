@@ -151,7 +151,7 @@ const MEMORY_M_READS: [&str; 6] = ["context", "search", "get", "timeline", "proj
 /// Clio's program is the person's whatever follows (it may come from the input). The person's
 /// subcommands (`runs_own`): `approve|reject|apply|undo` (the answers),
 /// `bypass|vault|connect|ssh` (the switch and the keys), what writes their memory (`memory` but its
-/// readers), `init|setup|update|toolhost|pi-net`, `pi install`, `sessions restore <id>` (Clio's
+/// readers), `init|setup|update|toolhost|pi-net|outside-guard`, `pi install`, `sessions restore <id>` (Clio's
 /// own setup and data), `run` (a new session, which would start clean of what this one read),
 /// `services|mcp|round` and `skills` but `skills list` (Clio has a tool for each, whose item
 /// carries what bypass decides on). A file written and then run by path on the same line is
@@ -797,8 +797,8 @@ fn runs_own(program: &str, args: &[String]) -> bool {
         [
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
             | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "away" | "wakes"
-            | "bypass" | "toolhost" | "pi-net" | "skills" | "pi" | "sessions" | "ssh"
-            | "close-session",
+            | "bypass" | "toolhost" | "pi-net" | "outside-guard" | "skills" | "pi" | "sessions"
+            | "ssh" | "close-session",
             ..,
         ] => true,
         _ => false,

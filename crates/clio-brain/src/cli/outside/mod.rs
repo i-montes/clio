@@ -1,8 +1,11 @@
 //! Runs a command in the background where something outside it stops it past its time, so a run
 //! that hangs never outlives its limit (services, rounds, away runs, the sealed vault's start).
-//! How is the system's (`linux.rs`: a transient user scope through `systemd-run`).
+//! How is the system's (`linux.rs`: a transient user scope through `systemd-run`; `macos.rs`:
+//! Clio's own guard, `guard.rs`).
 
 use std::path::PathBuf;
+
+pub mod guard;
 
 #[cfg(target_os = "linux")]
 mod linux;
