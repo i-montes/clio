@@ -4,6 +4,12 @@
 //! passphrase in it is hex, so nothing in it needs quoting. `<data>/vault.sealed` is an empty
 //! marker, so whoever asks whether the vault is sealed does not talk to the Keychain.
 //!
+//! On a Mac that waits at the login window after a restart, the person installs the timer's
+//! LaunchDaemon (`clio services daemon`), which runs before anyone logs in, with the Keychain
+//! locked: while it is there the passphrase is sealed into `<data>/vault.sealed` itself (0600, in
+//! Clio's data folder, which the jails never see), and is worth what this Mac's unencrypted disk
+//! is, as `systemd-creds` without a TPM on Linux (S-80).
+//!
 //! A locked Keychain makes `security` wait for a password window that may never come: every call
 //! has 5 seconds, and one that runs out is taken as locked.
 
@@ -16,6 +22,7 @@ use clio_vault::SecretValue;
 
 use super::UNSEAL_FAILED;
 use crate::cli::home::Dirs;
+use crate::cli::timer::daemon_installed;
 use crate::cli::{Res, mkdir_private, write_private};
 
 /// Why this machine cannot seal.
@@ -62,8 +69,12 @@ pub fn use_double(bin: &Path) {
     DOUBLE.with(|d| *d.borrow_mut() = Some(bin.into()));
 }
 
-/// Whether the tool is there and the person has a login Keychain.
+/// Whether the tool is there and the person has a login Keychain, or the LaunchDaemon is (the
+/// seal then goes in a file).
 pub fn available() -> bool {
+    if daemon_installed() {
+        return true;
+    }
     let login = std::env::var_os("HOME")
         .map(|h| Path::new(&h).join("Library/Keychains/login.keychain-db"))
         .is_some_and(|k| k.is_file());
@@ -76,6 +87,17 @@ pub fn seal(dirs: &Dirs, pass: &SecretValue) -> Res<()> {
 
 fn seal_with(bin: &Path, dirs: &Dirs, pass: &SecretValue) -> Res<()> {
     mkdir_private(&dirs.data)?;
+    if daemon_installed() {
+        crate::cli::timer::write_unit(&dirs.vault_sealed(), pass.expose())?;
+        // One seal: a Keychain item left from before goes (a machine without the tool has none).
+        if bin.is_file() {
+            let _ = run(
+                bin,
+                &format!("delete-generic-password -a {ACCOUNT} -s {SERVICE}\n"),
+            );
+        }
+        return Ok(());
+    }
     let mut line = format!(
         "add-generic-password -U -a {ACCOUNT} -s {SERVICE} -w {}\n",
         hex(pass.expose().as_bytes())
@@ -97,6 +119,19 @@ pub fn unseal(dirs: &Dirs) -> Res<Option<SecretValue>> {
 fn unseal_with(bin: &Path, dirs: &Dirs) -> Res<Option<SecretValue>> {
     if !dirs.vault_sealed().is_file() {
         return Ok(None);
+    }
+    // Sealed in the file (the LaunchDaemon's Mac); empty, it only marks the Keychain's item.
+    let mut raw =
+        std::fs::read(dirs.vault_sealed()).map_err(|e| format!("{UNSEAL_FAILED} ({e})"))?;
+    if !raw.is_empty() {
+        let pass = String::from_utf8(std::mem::take(&mut raw));
+        return match pass {
+            Ok(s) => Ok(Some(SecretValue::new(s))),
+            Err(e) => {
+                e.into_bytes().fill(0);
+                Err(format!("{UNSEAL_FAILED} (the sealed file is not text)"))
+            }
+        };
     }
     let (ok, mut out) = run(
         bin,
@@ -271,6 +306,40 @@ done
             !t.path().join("item").exists(),
             "the Keychain item went too"
         );
+    }
+
+    // S-80 on a Mac that waits at the login window: with the LaunchDaemon there, the seal is the
+    // file itself (0600, written new, a link at its path replaced, never followed), the Keychain
+    // item from before goes, and it opens with no `security` at all (the Keychain is locked at
+    // boot); it still opens once the LaunchDaemon is gone, until sealed again.
+    #[test]
+    fn with_the_launch_daemon_the_seal_is_a_file_the_keychain_never_holds() {
+        let t = tempfile::tempdir().unwrap();
+        let (bin, _) = double(t.path());
+        use_double(&bin);
+        let d = dirs(t.path());
+        seal(&d, &SecretValue::new(PASS.into())).unwrap();
+        assert!(t.path().join("item").exists());
+        let daemon = t.path().join("com.clio.services.plist");
+        std::fs::write(&daemon, "root's").unwrap();
+        crate::cli::timer::daemon_at(&daemon);
+        assert!(available());
+        let elsewhere = t.path().join("elsewhere");
+        std::fs::write(&elsewhere, "mine").unwrap();
+        std::fs::remove_file(d.vault_sealed()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, d.vault_sealed()).unwrap();
+        seal(&d, &SecretValue::new(PASS.into())).unwrap();
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "mine");
+        let m = std::fs::symlink_metadata(d.vault_sealed()).unwrap();
+        assert!(m.file_type().is_file() && m.permissions().mode() & 0o777 == 0o600);
+        assert_eq!(std::fs::read_to_string(d.vault_sealed()).unwrap(), PASS);
+        assert!(!t.path().join("item").exists(), "one seal: the item went");
+        std::fs::remove_file(&bin).unwrap();
+        assert_eq!(unseal(&d).unwrap().unwrap().expose(), PASS);
+        std::fs::remove_file(&daemon).unwrap();
+        assert_eq!(unseal(&d).unwrap().unwrap().expose(), PASS);
+        forget(&d).unwrap();
+        assert!(!sealed(&d));
     }
 
     // A marker with no item behind it, or an item that is not Clio's hex, fails with the words of

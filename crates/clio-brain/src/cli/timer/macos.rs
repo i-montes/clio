@@ -2,6 +2,12 @@
 //! person's own GUI domain with their `launchctl` (no root). launchd runs it every 60 s and once
 //! when it loads; a Mac asleep skips the runs it missed and runs at the next interval, at most a
 //! minute after it wakes (what `Persistent=true` is on Linux).
+//!
+//! A Mac with neither FileVault nor automatic login waits at the login window after a restart,
+//! and a LaunchAgent with it: there the person installs, once and with `sudo`, a LaunchDaemon
+//! that runs the same command as them at boot (`clio services daemon` says how; what
+//! `loginctl enable-linger` is on Linux). Clio never writes it nor runs `sudo`; while it is there
+//! it is the timer, and no LaunchAgent is kept beside it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,6 +18,39 @@ use crate::cli::{Res, io_err};
 pub(crate) const TOOL: &str = "launchctl";
 
 const LABEL: &str = "com.clio.services";
+
+/// Where the LaunchDaemon goes: root's folder, written only by the person with `sudo`. (Tests look
+/// elsewhere: `daemon_at`.)
+#[cfg_attr(test, allow(dead_code))]
+const DAEMON: &str = "/Library/LaunchDaemons/com.clio.services.plist";
+
+#[cfg(not(test))]
+fn daemon_path() -> PathBuf {
+    PathBuf::from(DAEMON)
+}
+
+#[cfg(test)]
+thread_local! {
+    static DAEMON_AT: std::cell::RefCell<PathBuf> =
+        std::cell::RefCell::new(PathBuf::from("/nonexistent/daemon.plist"));
+}
+
+/// In this crate's tests the machine's own LaunchDaemon is never looked at.
+#[cfg(test)]
+fn daemon_path() -> PathBuf {
+    DAEMON_AT.with(|d| d.borrow().clone())
+}
+
+/// This thread's tests look for the LaunchDaemon at `p`.
+#[cfg(test)]
+pub(crate) fn daemon_at(p: &Path) {
+    DAEMON_AT.with(|d| *d.borrow_mut() = p.into());
+}
+
+/// The person installed the LaunchDaemon (a file at its path, not a link).
+pub(crate) fn daemon_installed() -> bool {
+    fs::symlink_metadata(daemon_path()).is_ok_and(|m| m.file_type().is_file())
+}
 
 fn plist_path(home: &Path) -> PathBuf {
     home.join("Library/LaunchAgents")
@@ -28,17 +67,29 @@ fn target() -> String {
 }
 
 /// The LaunchAgent: `clio services run-due` every 60 s and once at load, in the background, with
-/// the umask of the systemd unit (0077 is 63).
-fn plist(exe: &Path) -> Res<String> {
+/// the umask of the systemd unit (0077 is 63). With `user`, the LaunchDaemon: the same, run by
+/// root's launchd as that user (never as root).
+fn plist(exe: &Path, user: Option<&str>) -> Res<String> {
     let e = super::plain_exe(exe)?;
+    let user = match user {
+        Some(u)
+            if !u.is_empty()
+                && u.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) =>
+        {
+            format!("\n  <key>UserName</key>\n  <string>{u}</string>")
+        }
+        Some(u) => return Err(format!("{u}: not a plain user name")),
+        None => String::new(),
+    };
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Written by `clio services enable`; `clio services disable` removes it. -->
+<!-- Written by clio (`clio services enable`, or `clio services daemon` for the LaunchDaemon). -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>{LABEL}</string>
+  <string>{LABEL}</string>{user}
   <key>ProgramArguments</key>
   <array>
     <string>{e}</string>
@@ -125,7 +176,22 @@ pub(crate) fn files_exist(home: &Path) -> bool {
 /// `clio services enable`: writes the LaunchAgent (0600) and loads it with the person's own
 /// `launchctl` (`None` writes the file only). No root.
 pub(crate) fn enable_in(home: &Path, exe: &Path, launchctl: Option<&Path>) -> Res<Vec<String>> {
-    let text = plist(exe)?;
+    if daemon_installed() {
+        // The LaunchDaemon is the timer: a LaunchAgent beside it would run everything twice.
+        let _ = call(launchctl, &["bootout", &target()]);
+        let p = plist_path(home);
+        match fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_err(&p, &e)),
+        }
+        return Ok(vec![format!(
+            "the LaunchDaemon you installed ({}) is the timer: it runs `{} services run-due` every minute, also before anyone logs in",
+            daemon_path().display(),
+            exe.display()
+        )]);
+    }
+    let text = plist(exe, None)?;
     let p = plist_path(home);
     if let Some(dir) = p.parent() {
         fs::create_dir_all(dir).map_err(|e| io_err(dir, &e))?;
@@ -161,6 +227,14 @@ pub(crate) fn disable_in(home: &Path, launchctl: Option<&Path>) -> Res<Vec<Strin
     if let Err(e) = stopped {
         out.push(format!("({e})"));
     }
+    if daemon_installed() {
+        // Root's file, which Clio never touches: it stays, and runs nothing while the person
+        // keeps the timer off (`run-due` asks first).
+        out.push(format!(
+            "the LaunchDaemon stays and does nothing while the timer is off; to remove it: sudo launchctl bootout system/{LABEL} && sudo rm {}",
+            daemon_path().display()
+        ));
+    }
     out.push("the timer is off: services run only with clio services run <name>".into());
     Ok(out)
 }
@@ -168,7 +242,57 @@ pub(crate) fn disable_in(home: &Path, launchctl: Option<&Path>) -> Res<Vec<Strin
 /// Whether the timer runs: its file is there and launchd has it loaded (not asked when the file
 /// is missing). With the `launchctl` given (`None`: it is not loaded).
 pub(crate) fn on(home: &Path, launchctl: Option<&Path>) -> bool {
+    if daemon_installed() {
+        // A LaunchAgent left beside it is not on: setting up again takes it away.
+        return !files_exist(home)
+            && launchctl.is_some_and(|l| quiet(l, &["print", &format!("system/{LABEL}")]));
+    }
     files_exist(home) && launchctl.is_some_and(|l| quiet(l, &["print", &target()]))
+}
+
+/// FileVault is on, or the Mac logs someone in by itself: after a restart the person's session
+/// opens before anything of Clio's is due, and the LaunchAgent and the Keychain with it.
+pub(crate) fn session_after_restart() -> bool {
+    let said = |p: &str, args: &[&str]| {
+        clio_core::child::command(p)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()
+    };
+    said("/usr/bin/fdesetup", &["status"])
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("FileVault is On"))
+        || said(
+            "/usr/bin/defaults",
+            &[
+                "read",
+                "/Library/Preferences/com.apple.loginwindow",
+                "autoLoginUser",
+            ],
+        )
+        .is_some_and(|o| o.status.success())
+}
+
+/// `clio services daemon`: how the person installs the LaunchDaemon, once, with `sudo` (Clio
+/// never runs it). `--plist`: the file itself, for `sudo tee`.
+pub(crate) fn daemon(exe: &Path, file: bool) -> Res<Vec<String>> {
+    let user = clio_core::sys::user_name().ok_or("this user has no name in the system")?;
+    let text = plist(exe, Some(&user))?;
+    if file {
+        return Ok(vec![text.trim_end().to_owned()]);
+    }
+    let at = daemon_path();
+    let e = super::plain_exe(exe)?;
+    Ok(vec![
+        "For Clio to come back after a restart on a Mac that waits at the login window (no FileVault, no automatic login). Better, if you can: turn FileVault on, and nothing else is needed.".into(),
+        format!("Install this LaunchDaemon once, as an administrator. It runs `{e} services run-due` every minute as {user}, never as root, also before anyone logs in:"),
+        String::new(),
+        format!("  {e} services daemon --plist | sudo tee {} >/dev/null", at.display()),
+        format!("  sudo launchctl bootstrap system {}", at.display()),
+        String::new(),
+        "Then seal the vault again (clio vault seal): before anyone logs in the Keychain is locked, so the seal moves to a file in Clio's data folder, only yours (0600), as safe as this Mac's disk.".into(),
+        format!("To remove it: sudo launchctl bootout system/{LABEL} && sudo rm {}", at.display()),
+    ])
 }
 
 #[cfg(test)]
@@ -264,6 +388,70 @@ mod tests {
             "{asked}"
         );
         assert!(!asked.contains("sudo"));
+    }
+
+    // The LaunchDaemon (a Mac that waits at the login window): `clio services daemon` shows the
+    // person how to install it with sudo, and runs nothing; its file runs `clio services run-due`
+    // as them (`UserName`), never as root, and a name that is not plain writes nothing. Once it is
+    // there it is the timer: the LaunchAgent goes, and `on` asks root's launchd.
+    #[test]
+    fn the_launch_daemon_runs_as_the_person_and_takes_the_agents_place() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let (fake, log) = launchd_like(t.path());
+        let exe = Path::new("/usr/local/bin/clio");
+        let at = t.path().join("com.clio.services.plist");
+        daemon_at(&at);
+        let user = clio_core::sys::user_name().unwrap();
+        let text = daemon(exe, true).unwrap().join("\n");
+        for want in [
+            format!("<key>UserName</key>\n  <string>{user}</string>"),
+            "<string>/usr/local/bin/clio</string>\n    <string>services</string>\n    <string>run-due</string>".into(),
+        ] {
+            assert!(text.contains(&want), "{want}: {text}");
+        }
+        assert!(plist(exe, Some("a b")).is_err() && plist(exe, Some("")).is_err());
+        let told = daemon(exe, false).unwrap().join("\n");
+        assert!(
+            told.contains(&format!(
+                "/usr/local/bin/clio services daemon --plist | sudo tee {} >/dev/null",
+                at.display()
+            )) && told.contains(&format!("sudo launchctl bootstrap system {}", at.display()))
+                && told.contains("FileVault")
+                && told.contains("clio vault seal"),
+            "{told}"
+        );
+        // The real parser, where there is one: the daemon's file is a plist launchd reads.
+        if Path::new("/usr/bin/plutil").is_file() {
+            fs::write(&at, format!("{text}\n")).unwrap();
+            let st = std::process::Command::new("/usr/bin/plutil")
+                .arg("-lint")
+                .arg(&at)
+                .status()
+                .unwrap();
+            assert!(st.success());
+            fs::remove_file(&at).unwrap();
+        }
+        enable_in(&home, exe, Some(&fake)).unwrap();
+        assert!(files_exist(&home) && on(&home, Some(&fake)));
+        fs::write(&at, text).unwrap();
+        assert!(
+            !on(&home, Some(&fake)),
+            "an agent beside the daemon is not on"
+        );
+        let said = enable_in(&home, exe, Some(&fake)).unwrap().join("\n");
+        assert!(said.contains("LaunchDaemon"), "{said}");
+        assert!(!files_exist(&home) && on(&home, Some(&fake)));
+        let asked = fs::read_to_string(&log).unwrap();
+        assert!(asked.contains("print system/com.clio.services"), "{asked}");
+        assert!(!asked.contains("sudo"), "{asked}");
+        assert!(
+            disable_in(&home, Some(&fake))
+                .unwrap()
+                .join("\n")
+                .contains("sudo rm")
+        );
+        assert!(at.exists(), "root's file is never Clio's to remove");
     }
 
     // A link at the LaunchAgent's path, symbolic or hard, is replaced, never written through.

@@ -854,6 +854,22 @@ fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
         clio_toolhost::wakes::set(&store, w, long_ago - 3_600_000).unwrap();
     }
 
+    // The person turned the timer off (`clio services disable`): what still calls `run-due` (a
+    // LaunchDaemon on a Mac, root's, which Clio cannot remove) runs nothing.
+    let off = home.join(".local/share/clio/services/timer-off");
+    std::fs::create_dir_all(off.parent().unwrap()).unwrap();
+    std::fs::write(&off, "off").unwrap();
+    let o = clio_in(r, &["services", "run-due"])
+        .env("CLIO_SYSTEMD_RUN", r.join("systemd-run"))
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success() && printed(&o).trim().is_empty(),
+        "{}",
+        printed(&o)
+    );
+    assert!(!scopes.exists(), "nothing started");
+    std::fs::remove_file(&off).unwrap();
     let o = clio_in(r, &["services", "run-due"])
         .env("CLIO_SYSTEMD_RUN", r.join("systemd-run"))
         .output()

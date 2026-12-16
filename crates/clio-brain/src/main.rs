@@ -42,7 +42,7 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
   clio skills [off|on|undo|remove <name>]     Clio's skills: list them, turn one off or on, undo a change, remove one
   clio skills add <source> [name…] [--show]   add skills from a folder or owner/repo[@branch-or-tag] on GitHub,
                                               each on your yes at a terminal; --show prints their files, adds nothing
-  clio services [show|on|off|undo|remove|run|logs <name>] | enable | disable
+  clio services [show|on|off|undo|remove|run|logs <name>] | enable | disable | daemon [--plist]
                                               Clio's services (programs run on a schedule): list them, look at one,
                                               turn one off or on, run one now; enable/disable the timer that runs them
   clio round [now]                            the round (Clio looks by herself at what she watches, from the
