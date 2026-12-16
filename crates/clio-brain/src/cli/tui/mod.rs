@@ -87,12 +87,15 @@ use super::debug::DebugCtl;
 use super::home::{Config, Dirs, Mode};
 use super::runs::{self, RunOpts};
 use super::usage::{self, RunLimits, RunUsage};
-use super::{Res, work};
+use super::{Res, words, work};
 
 fn memory_id(s: &str) -> Result<clio_memory::MemoryId, String> {
-    s.parse::<i64>()
-        .map(clio_memory::MemoryId)
-        .map_err(|_| format!("not a valid memory id: {s}"))
+    s.parse::<i64>().map(clio_memory::MemoryId).map_err(|_| {
+        crate::tr!(
+            "no es un id de memoria válido: {s}",
+            "not a valid memory id: {s}"
+        )
+    })
 }
 
 static IN_TUI: AtomicBool = AtomicBool::new(false);
@@ -204,12 +207,22 @@ fn clipboard_image() -> Result<clio_brain::pi::rpc::Image, String> {
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("cannot read the clipboard: {prog}: {e}"))?;
+        .map_err(|e| {
+            crate::tr!(
+                "no se puede leer el portapapeles: {prog}: {e}",
+                "cannot read the clipboard: {prog}: {e}"
+            )
+        })?;
     if !out.status.success() || !out.stdout.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("no image on the clipboard".into());
+        return Err(words::pick(
+            "no hay ninguna imagen en el portapapeles",
+            "no image on the clipboard",
+        )
+        .into());
     }
     if out.stdout.len() > IMAGE_MAX {
-        return Err(format!(
+        return Err(crate::tr!(
+            "la imagen es demasiado grande ({:.1} MB; hasta {:.2} MB)",
             "the image is too large ({:.1} MB; up to {:.2} MB)",
             out.stdout.len() as f64 / 1048576.0,
             IMAGE_MAX as f64 / 1048576.0
@@ -904,7 +917,10 @@ fn session_by_file(
         .sessions
         .into_iter()
         .find(|s| s.path.display().to_string() == file)
-        .ok_or("that session is gone")?;
+        .ok_or(words::pick(
+            "esa sesión ya no existe",
+            "that session is gone",
+        ))?;
     Ok((dir, s))
 }
 
@@ -976,11 +992,14 @@ fn header(dirs: &Dirs) -> Header {
         .as_ref()
         .is_some_and(|r| r.join("vault-person.sock").exists())
     {
-        "active"
+        words::pick("activo", "active")
     } else if dirs.data.join("vault.bin").exists() {
-        "created, stopped (clio vault start)"
+        words::pick(
+            "creado, detenido (clio vault start)",
+            "created, stopped (clio vault start)",
+        )
     } else {
-        "not created (optional)"
+        words::pick("no creado (opcional)", "not created (optional)")
     };
     Header {
         model,
@@ -1011,7 +1030,12 @@ fn day_usage(dirs: &Dirs) -> String {
 }
 
 /// The picker's footer when a list is the catalog's: Pi was never asked for it.
-const NO_PI_LIST: &str = "open a session once to see every model";
+fn no_pi_list() -> &'static str {
+    words::pick(
+        "abre una sesión una vez para ver todos los modelos",
+        "open a session once to see every model",
+    )
+}
 
 /// What `/model`, `/connector` and `/effort` pick from, and a footer for the picker. With a
 /// session open, Pi says which models and levels it has; before the first message, the models
@@ -1059,9 +1083,19 @@ fn choices(
                     c.provider == active.provider,
                 );
                 ch.blocked = if !has_key(d, c) {
-                    Some(format!("no key: clio connect {}", c.name))
+                    Some(crate::tr!(
+                        "sin llave: clio connect {}",
+                        "no key: clio connect {}",
+                        c.name
+                    ))
                 } else if super::home::lacks_bridge(d, c) {
-                    Some("the Claude bridge is missing: clio pi install".into())
+                    Some(
+                        words::pick(
+                            "falta el puente de Claude: clio pi install",
+                            "the Claude bridge is missing: clio pi install",
+                        )
+                        .into(),
+                    )
                 } else {
                     None
                 };
@@ -1069,11 +1103,18 @@ fn choices(
             })
             .collect(),
         Run::Rewind => {
-            let s = session.ok_or("no session is open")?;
+            let s = session.ok_or(words::pick(
+                "no hay ninguna sesión abierta",
+                "no session is open",
+            ))?;
             let entries = s.command("get_entries", serde_json::json!({}))?;
             let mut msgs = chat::branch_messages(&entries);
             if msgs.is_empty() {
-                return Err("you have sent nothing to go back to".into());
+                return Err(words::pick(
+                    "aún no has enviado nada a lo que volver",
+                    "you have sent nothing to go back to",
+                )
+                .into());
             }
             msgs.reverse();
             msgs.truncate(REWIND_CHOICES);
@@ -1081,7 +1122,13 @@ fn choices(
             let state = s.command("get_state", serde_json::json!({}))?;
             let times: Vec<i64> = msgs.iter().map(|(_, _, at)| *at).collect();
             let files = apply::files_since(d, state["sessionId"].as_str().unwrap_or(""), &times);
-            note = Some("Enter: back to before it, its text in the composer".into());
+            note = Some(
+                words::pick(
+                    "Enter: volver a antes de él, con su texto en el compositor",
+                    "Enter: back to before it, its text in the composer",
+                )
+                .into(),
+            );
             // The value: the entry, the files changed since and when it was sent (`commands::
             // rewind_row` draws the last two; `rewind_step` reads the first two).
             msgs.into_iter()
@@ -1117,7 +1164,7 @@ fn go_back(s: &dyn Session, entry: &str) -> Result<(), String> {
         .and_then(|a| a.iter().rev().find(|e| e["id"].as_str() == leaf))
         .is_some_and(|e| e["customType"] == "clio-guard.rewind" && e["data"]["to"] == entry);
     if !moved {
-        return Err("Pi did not go back".into());
+        return Err(words::pick("Pi no volvió atrás", "Pi did not go back").into());
     }
     Ok(())
 }
@@ -1162,7 +1209,7 @@ fn model_choices(
             )
         }));
     }
-    Ok((v, catalog.then(|| NO_PI_LIST.to_owned())))
+    Ok((v, catalog.then(|| no_pi_list().to_owned())))
 }
 
 /// The connector and the model of the session open now, as Pi says them.
@@ -1174,7 +1221,10 @@ fn session_model(
     let c = clio_brain::connector::CONNECTORS
         .iter()
         .find(|c| c.pi_provider == provider)
-        .ok_or("the session has no Clio connector")?;
+        .ok_or(words::pick(
+            "la sesión no tiene un conector de Clio",
+            "the session has no Clio connector",
+        ))?;
     Ok((c, st["model"]["id"].as_str().unwrap_or_default().to_owned()))
 }
 
@@ -1241,7 +1291,8 @@ fn set_model(d: &Dirs, session: Option<&dyn Session>, name: &str) -> Result<Stri
         let (known, _) = models(d, None, c)?;
         let model = model.trim();
         if !known.iter().any(|m| m == model) {
-            return Err(format!(
+            return Err(crate::tr!(
+                "{} no tiene el modelo «{}»; tiene: {}",
                 "{} has no model \"{}\"; it has: {}",
                 c.name,
                 sanitize::line(model),
@@ -1261,7 +1312,8 @@ fn set_model(d: &Dirs, session: Option<&dyn Session>, name: &str) -> Result<Stri
     // Only a name on the list: before the first message the catalog's (and the one configured),
     // with a session open Pi's. Anything else would be saved and break the next session.
     if !known.iter().any(|m| m == name) {
-        return Err(format!(
+        return Err(crate::tr!(
+            "{} no tiene el modelo «{}»; tiene: {}",
             "{} has no model \"{}\"; it has: {}",
             c.name,
             sanitize::line(name),
@@ -1275,7 +1327,7 @@ fn set_model(d: &Dirs, session: Option<&dyn Session>, name: &str) -> Result<Stri
         )?;
     }
     super::connect::edit_model(d, |m| super::connect::set_model(m, c.provider, name))?;
-    Ok(format!("model: {name}"))
+    Ok(crate::tr!("modelo: {name}", "model: {name}"))
 }
 
 /// `/connector <name>`: saved for the next session (the one open keeps its connector: its
@@ -1287,19 +1339,26 @@ fn set_connector(d: &Dirs, name: &str) -> Result<String, String> {
 /// `set_connector`, with `model` instead of the one last chosen for it.
 fn switch_connector(d: &Dirs, name: &str, model: Option<&str>) -> Result<String, String> {
     let c = clio_brain::connector::by_name(name.trim()).ok_or_else(|| {
-        format!(
+        crate::tr!(
+            "no existe el conector «{}»: opencode, claude o anthropic-api",
             "no such connector \"{}\": opencode, claude or anthropic-api",
             sanitize::line(name)
         )
     })?;
     if !has_key(d, c) {
-        return Err(format!(
+        return Err(crate::tr!(
+            "{} no tiene llave: corre clio connect {} en una terminal",
             "{} has no key: run clio connect {} in a terminal",
-            c.name, c.name
+            c.name,
+            c.name
         ));
     }
     if super::home::lacks_bridge(d, c) {
-        return Err("the Claude bridge (pi-claude-agent-sdk) is missing: clio pi install".into());
+        return Err(words::pick(
+            "falta el puente de Claude (pi-claude-agent-sdk): clio pi install",
+            "the Claude bridge (pi-claude-agent-sdk) is missing: clio pi install",
+        )
+        .into());
     }
     let cfg = Config::load_with_provider(d, c.provider)?;
     let model = model.map(str::to_owned).unwrap_or_else(|| {
@@ -1310,7 +1369,8 @@ fn switch_connector(d: &Dirs, name: &str, model: Option<&str>) -> Result<String,
             .unwrap_or_else(|| c.default_model.to_owned())
     });
     super::connect::edit_model(d, |m| super::connect::set_model(m, c.provider, &model))?;
-    Ok(format!(
+    Ok(crate::tr!(
+        "conector: {} · {model}. Vale desde la próxima sesión: /new la empieza",
         "connector: {} · {model}. It applies from the next session: /new starts it",
         c.name
     ))
@@ -1320,12 +1380,17 @@ fn switch_connector(d: &Dirs, name: &str, model: Option<&str>) -> Result<String,
 /// default from now on.
 fn set_effort(d: &Dirs, session: Option<&dyn Session>, level: &str) -> Result<String, String> {
     if !clio_brain::pi::launch::THINKING.contains(&level) {
-        return Err(format!("\"{}\" is not a Pi level", sanitize::line(level)));
+        return Err(crate::tr!(
+            "«{}» no es un nivel de Pi",
+            "\"{}\" is not a Pi level",
+            sanitize::line(level)
+        ));
     }
     if let Some(s) = session {
         let have = levels(Some(s))?;
         if !have.iter().any(|l| l == level) {
-            return Err(format!(
+            return Err(crate::tr!(
+                "este modelo no tiene el esfuerzo {level}; tiene: {}",
                 "this model has no effort {level}; it has: {}",
                 have.join(", ")
             ));
@@ -1335,7 +1400,7 @@ fn set_effort(d: &Dirs, session: Option<&dyn Session>, level: &str) -> Result<St
     super::connect::edit_model(d, |m| {
         m.insert("thinking".into(), level.into());
     })?;
-    Ok(format!("effort: {level}"))
+    Ok(crate::tr!("esfuerzo: {level}", "effort: {level}"))
 }
 
 /// `/compact N`: `session.context_cap_tokens` in `config.json`, every other field kept.
@@ -1355,8 +1420,14 @@ fn actions_box(log: &[serde_json::Value], offset: i64) -> commands::Modal {
         .collect();
     if rows.is_empty() {
         return commands::Modal::text(
-            "Actions",
-            vec!["this session ran no action on the machine".into()],
+            words::pick("Acciones", "Actions"),
+            vec![
+                words::pick(
+                    "esta sesión no corrió ninguna acción en la máquina",
+                    "this session ran no action on the machine",
+                )
+                .into(),
+            ],
         );
     }
     let w = |i: usize| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
@@ -1365,14 +1436,16 @@ fn actions_box(log: &[serde_json::Value], offset: i64) -> commands::Modal {
         .iter()
         .map(|[at, tool, out, what]| format!("{at}  {tool:<tool_w$}  {out:<out_w$}  {what}"))
         .collect();
-    let mut m = commands::Modal::text("Actions", lines);
+    let mut m = commands::Modal::text(words::pick("Acciones", "Actions"), lines);
     m.hang = 8 + 2 + tool_w + 2 + out_w + 2;
     m
 }
 
 fn check(dirs: &Dirs, dir: &str) -> Result<Preview, String> {
     if dir.trim().is_empty() {
-        return Err("type the project folder".into());
+        return Err(
+            words::pick("escribe la carpeta del proyecto", "type the project folder").into(),
+        );
     }
     let cfg = Config::load(dirs)?;
     let ws = work::validate(&expand(dir, &dirs.home), dirs)?;
@@ -1443,7 +1516,11 @@ impl Ctx {
     /// turn of, settled when it ends.
     fn chat_send(&self, text: String, wake: Option<super::away::WakeTurn>) {
         let Some((session, id)) = self.current_chat_id() else {
-            self.send(Bg::Done(Err("no session is open".into())));
+            self.send(Bg::Done(Err(words::pick(
+                "no hay ninguna sesión abierta",
+                "no session is open",
+            )
+            .into())));
             return;
         };
         let cancel = Cancel::new();
@@ -1536,7 +1613,10 @@ impl Ctx {
     fn answer(&self, ids: Vec<String>, yes: bool) {
         let Some((session, sid)) = self.current_chat_id() else {
             for _ in &ids {
-                self.send(Bg::ChatAnswered(Err("no session is open".into()), yes));
+                self.send(Bg::ChatAnswered(
+                    Err(words::pick("no hay ninguna sesión abierta", "no session is open").into()),
+                    yes,
+                ));
             }
             return;
         };
@@ -1597,7 +1677,8 @@ impl Ctx {
                         if let Some(w) =
                             super::pending::person_said_yes(d, &ids, session.suspect())
                         {
-                            let _ = tx.send(Input::Bg(Bg::GrantSaid(Ok(format!(
+                            let _ = tx.send(Input::Bg(Bg::GrantSaid(Ok(crate::tr!(
+                                "ventana de permiso abierta: hasta las {} ({}) Clio aprueba sola lo que borra, gasta o envía, las llamadas MCP `ask`, las skills, y encender, volver atrás o quitar lo que ella creó; control, los secretos, tus bloques, los servicios nuevos y los servidores MCP siguen preguntándote. Al terminar recibes un resumen · /grant off la cierra",
                                 "permission window open: until {} ({}) Clio approves by herself what deletes, spends or sends, `ask` MCP calls, skills, and turning what she created back on, back or away; control, secrets, your blocks, new services and MCP servers still ask you. You get a summary when it ends · /grant off closes it",
                                 clio_toolhost::pending::local(w.ends_ms, "%H:%M")
                                     .unwrap_or_default(),
@@ -1623,7 +1704,7 @@ impl Ctx {
                 }
                 // A remote server the yes added, or asked Clio to sign in to: she opens it now.
                 open_sign_ins(d, (&session, &sid), &slot, &logins, tx);
-                last.unwrap_or_else(|| Err("nothing to answer".into()))
+                last.unwrap_or_else(|| Err(words::pick("nada que responder", "nothing to answer").into()))
             },
             move |r| Bg::ChatAnswered(r.and_then(|x| x), yes),
         );
@@ -1683,7 +1764,10 @@ impl Ctx {
                 move |d, _| {
                     let link = MemoryLink::open_write(&d.data, &EmbedModel::none())?.for_person();
                     link.promote(memory_id(&id)?)?;
-                    Ok::<_, String>(format!("approved: m{id}; it is remembered from now on"))
+                    Ok::<_, String>(crate::tr!(
+                        "aprobada: m{id}; se recuerda desde ahora",
+                        "approved: m{id}; it is remembered from now on"
+                    ))
                 },
                 |r| Bg::Done(r.and_then(|x| x)),
             ),
@@ -1691,7 +1775,10 @@ impl Ctx {
                 move |d, _| {
                     let link = MemoryLink::open_write(&d.data, &EmbedModel::none())?.for_person();
                     link.archive(memory_id(&id)?)?;
-                    Ok::<_, String>(format!("archived: m{id}; it is no longer remembered"))
+                    Ok::<_, String>(crate::tr!(
+                        "archivada: m{id}; ya no se recuerda",
+                        "archived: m{id}; it is no longer remembered"
+                    ))
                 },
                 |r| Bg::Done(r.and_then(|x| x)),
             ),
@@ -1704,9 +1791,14 @@ impl Ctx {
                         Signal::Wrong
                     };
                     link.feedback(clio_memory::MemoryId(id), signal)?;
-                    Ok::<_, String>(format!(
+                    Ok::<_, String>(crate::tr!(
+                        "anotado para m{id}: {} (nunca borra la memoria)",
                         "noted for m{id}: {} (it never deletes the memory)",
-                        if useful { "useful" } else { "wrong" }
+                        if useful {
+                            words::pick("sirvió", "useful")
+                        } else {
+                            words::pick("estaba mal", "wrong")
+                        }
                     ))
                 },
                 |r| Bg::Done(r.and_then(|x| x)),
@@ -1728,7 +1820,8 @@ impl Ctx {
                         let done = session_by_file(d, &reference).and_then(|(dir, s)| {
                             let p = crate::cli::sessions::plan(d, &dir, &s)?;
                             crate::cli::sessions::delete(&p)?;
-                            Ok(format!(
+                            Ok(crate::tr!(
+                                "borrada «{}»: está en la papelera 30 días, `clio sessions restore {}` la devuelve",
                                 "deleted \"{}\": it is in the trash for 30 days, `clio sessions restore {}` brings it back",
                                 sanitize::line(&s.title),
                                 p.id
@@ -1956,7 +2049,11 @@ impl Ctx {
                     self.spawn(
                         move |_, _| session.steer(&text).map_err(|e| e.to_string()),
                         |r| match r.and_then(|x| x) {
-                            Ok(()) => Bg::Done(Ok("message sent to the agent".into())),
+                            Ok(()) => Bg::Done(Ok(words::pick(
+                                "mensaje enviado al agente",
+                                "message sent to the agent",
+                            )
+                            .into())),
                             Err(e) => Bg::Done(Err(e)),
                         },
                     );
@@ -1971,8 +2068,16 @@ impl Ctx {
                         let st = super::pending::state(d);
                         let text = if arg == "off" {
                             match clio_toolhost::grant::close(&st, clio_toolhost::grant::BY_PERSON)? {
-                                Some(_) => "the permission window is closed: Clio asks again for everything".to_owned(),
-                                None => "no permission window is open".to_owned(),
+                                Some(_) => words::pick(
+                                    "la ventana de permiso está cerrada: Clio vuelve a preguntar por todo",
+                                    "the permission window is closed: Clio asks again for everything",
+                                )
+                                .to_owned(),
+                                None => words::pick(
+                                    "no hay ninguna ventana de permiso abierta",
+                                    "no permission window is open",
+                                )
+                                .to_owned(),
                             }
                         } else {
                             super::pending::grant_line(d)
@@ -2075,7 +2180,13 @@ impl Ctx {
             Cmd::ChatSecret { id, name, value } => {
                 let yes = value.is_some();
                 let Some((session, sid)) = self.current_chat_id() else {
-                    self.send(Bg::ChatAnswered(Err("no session is open".into()), yes));
+                    self.send(Bg::ChatAnswered(
+                        Err(
+                            words::pick("no hay ninguna sesión abierta", "no session is open")
+                                .into(),
+                        ),
+                        yes,
+                    ));
                     return;
                 };
                 let quick = Quick::start(&self.quick);
@@ -2115,7 +2226,11 @@ impl Ctx {
                 let Some(s) = self.current_chat() else {
                     self.send(Bg::Reviewed {
                         session: id,
-                        result: Err("no session is open".into()),
+                        result: Err(words::pick(
+                            "no hay ninguna sesión abierta",
+                            "no session is open",
+                        )
+                        .into()),
                     });
                     return;
                 };
@@ -2162,7 +2277,11 @@ impl Ctx {
                 let Some(s) = self.current_chat() else {
                     self.send(Bg::Reviewed {
                         session: sid,
-                        result: Err("no session is open".into()),
+                        result: Err(words::pick(
+                            "no hay ninguna sesión abierta",
+                            "no session is open",
+                        )
+                        .into()),
                     });
                     return;
                 };
@@ -2172,9 +2291,9 @@ impl Ctx {
                 }
                 self.spawn(
                     move |_, _| {
-                        s.review_skill(&id, &cancel)
-                            .map(Box::new)
-                            .map_err(|e| format!("the skill «{name}»: {e}"))
+                        s.review_skill(&id, &cancel).map(Box::new).map_err(|e| {
+                            crate::tr!("la skill «{name}»: {e}", "the skill «{name}»: {e}")
+                        })
                     },
                     move |r| Bg::Reviewed {
                         session: sid,
@@ -2336,10 +2455,18 @@ impl Ctx {
                             m.insert("mouse".into(), on.into());
                         })
                         .map(|()| {
-                            format!(
-                                "mouse {}: saved in config.json",
-                                if on { "on" } else { "off" }
-                            )
+                            if on {
+                                words::pick(
+                                    "ratón encendido: se guardó en config.json",
+                                    "mouse on: saved in config.json",
+                                )
+                            } else {
+                                words::pick(
+                                    "ratón apagado: se guardó en config.json",
+                                    "mouse off: saved in config.json",
+                                )
+                            }
+                            .to_owned()
                         })
                     },
                     |r| Bg::Done(r.and_then(|x| x)),
@@ -2356,7 +2483,10 @@ impl Ctx {
                 let session = self.current_chat();
                 self.spawn(
                     move |_, _| {
-                        let s = session.ok_or("no session is open")?;
+                        let s = session.ok_or(words::pick(
+                            "no hay ninguna sesión abierta",
+                            "no session is open",
+                        ))?;
                         s.command("set_session_name", serde_json::json!({ "name": name }))?;
                         Ok::<_, String>(name)
                     },
@@ -2372,12 +2502,18 @@ impl Ctx {
                 let session = self.current_chat();
                 self.spawn(
                     move |d, _| {
-                        let s = session.ok_or("no session is open")?;
+                        let s = session.ok_or(words::pick(
+                            "no hay ninguna sesión abierta",
+                            "no session is open",
+                        ))?;
                         let entries = s.command("get_entries", serde_json::json!({}))?;
                         let (_, typed, since) = chat::branch_messages(&entries)
                             .into_iter()
                             .find(|(e, _, _)| *e == entry)
-                            .ok_or("that message is no longer in the conversation")?;
+                            .ok_or(words::pick(
+                                "ese mensaje ya no está en la conversación",
+                                "that message is no longer in the conversation",
+                            ))?;
                         // The files first: if they cannot come back, the conversation stays.
                         let said = if files {
                             apply::undo_since_lines(d, &id, since)?
@@ -2386,7 +2522,10 @@ impl Ctx {
                         };
                         let back = if chat {
                             go_back(s.as_ref(), &entry)?;
-                            let file = s.reference().ok_or("the session has no file")?;
+                            let file = s.reference().ok_or(words::pick(
+                                "la sesión no tiene archivo",
+                                "the session has no file",
+                            ))?;
                             Some((typed, read_history(Path::new(&file), None, HISTORY_TURNS)))
                         } else {
                             None
@@ -2401,7 +2540,15 @@ impl Ctx {
                 self.spawn(
                     move |_, _| {
                         let Some(s) = session else {
-                            return (Err("no session is open".to_owned()), None, None);
+                            return (
+                                Err(words::pick(
+                                    "no hay ninguna sesión abierta",
+                                    "no session is open",
+                                )
+                                .to_owned()),
+                                None,
+                                None,
+                            );
                         };
                         let fields = if instructions.trim().is_empty() {
                             serde_json::json!({})
@@ -2414,9 +2561,13 @@ impl Ctx {
                             let n = |k: &str| v[k].as_u64().map(usage::tokens);
                             match (n("tokensBefore"), n("estimatedTokensAfter")) {
                                 (Some(a), Some(b)) => {
-                                    format!("context compacted: from {a} to about {b} tokens")
+                                    crate::tr!(
+                                        "contexto compactado: de {a} a unos {b} tokens",
+                                        "context compacted: from {a} to about {b} tokens"
+                                    )
                                 }
-                                _ => "context compacted".to_owned(),
+                                _ => words::pick("contexto compactado", "context compacted")
+                                    .to_owned(),
                             }
                         });
                         (done, after, s.refresh().ok())
@@ -2620,14 +2771,18 @@ impl Ctx {
                     // Checked again right before writing: the original may have changed meanwhile.
                     let p = apply::plan(d, &id, false)?;
                     let n = apply::commit(&p)?;
-                    Ok::<_, String>(format!("{n} file(s) applied. To undo: u"))
+                    Ok::<_, String>(crate::tr!(
+                        "{n} archivo(s) aplicado(s). Para deshacer: u",
+                        "{n} file(s) applied. To undo: u"
+                    ))
                 },
                 |r| Bg::Done(r.and_then(|x| x)),
             ),
             Cmd::Undo { id } => self.spawn(
                 move |d, _| {
                     let n = apply::undo_run(d, &id, false)?;
-                    Ok::<_, String>(format!(
+                    Ok::<_, String>(crate::tr!(
+                        "deshecho: {} archivo(s) vuelven a como estaban",
                         "undone: {} file(s) go back as they were",
                         n.values().sum::<usize>()
                     ))

@@ -643,7 +643,10 @@ mod tests {
         let queued: Vec<&str> = a.asks.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(queued, ["c3"]);
         let pending = |mut a: App, id: &str| {
-            let mut m = Modal::text("Pending", vec![id.into()]);
+            let mut m = Modal::text(
+                crate::cli::words::pick("Pendientes", "Pending"),
+                vec![id.into()],
+            );
             m.picks = vec![Pick::new(id, &format!("«delete» {id}"))];
             a.modal = Some(m);
             feed(a, vec![key(KeyCode::Enter)]).0
@@ -765,7 +768,10 @@ mod tests {
     fn pending_opens_the_right_box_for_every_class() {
         let modal = |p: Pick| {
             let mut a = idle();
-            let mut m = Modal::text("Pending", vec![p.what.clone()]);
+            let mut m = Modal::text(
+                crate::cli::words::pick("Pendientes", "Pending"),
+                vec![p.what.clone()],
+            );
             m.picks = vec![p];
             a.modal = Some(m);
             feed(a, vec![key(KeyCode::Enter)]).0

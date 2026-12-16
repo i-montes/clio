@@ -10,6 +10,7 @@ use super::app::{App, Cmd};
 use super::chat::Item;
 use crate::cli::chat::{ReviewRequest, Reviewed, Session, SkillOutcome, TurnWork};
 use crate::cli::usage;
+use crate::cli::words::pick;
 
 /// Findings shown in the chat (the rest are in the full text); what each shows at most.
 const SHOWN: usize = 8;
@@ -76,27 +77,52 @@ pub fn command(app: &mut App, args: &str) -> Vec<Cmd> {
     let r = &app.chat.review;
     if args.trim() == "stop" {
         if r.running.is_none() && !r.judging {
-            return note(app, "no review is running");
+            return note(
+                app,
+                pick("no hay ninguna revisión en curso", "no review is running"),
+            );
         }
-        return [note(app, "stopping the review…"), vec![Cmd::ReviewStop]].concat();
+        return [
+            note(app, pick("deteniendo la revisión…", "stopping the review…")),
+            vec![Cmd::ReviewStop],
+        ]
+        .concat();
     }
     if r.running.is_some() || r.judging {
-        return note(app, "a review is already running: /review stop ends it");
+        return note(
+            app,
+            pick(
+                "ya hay una revisión en curso: /review stop la termina",
+                "a review is already running: /review stop ends it",
+            ),
+        );
     }
     if app.chat.session_id.is_empty() {
         return note(
             app,
-            "the session starts with your first message: nothing to review yet",
+            pick(
+                "la sesión empieza con tu primer mensaje: aún no hay nada que revisar",
+                "the session starts with your first message: nothing to review yet",
+            ),
         );
     }
     if app.chat.running || app.chat.opening || app.chat.compacting {
-        return note(app, "a turn is running: /review once it ends");
+        return note(
+            app,
+            pick(
+                "hay un turno en curso: /review cuando termine",
+                "a turn is running: /review once it ends",
+            ),
+        );
     }
     let what = Some(args.trim()).filter(|a| !a.is_empty());
     if what.is_none() && r.work.is_none() {
         return note(
             app,
-            "nothing to review: no turn of this session changed anything yet (/review <what> says what to review)",
+            pick(
+                "nada que revisar: ningún turno de esta sesión ha cambiado nada aún (/review <qué> dice qué revisar)",
+                "nothing to review: no turn of this session changed anything yet (/review <what> says what to review)",
+            ),
         );
     }
     app.chat.review.running = Some(app.now_ms);
@@ -160,7 +186,7 @@ pub fn job(
 ) -> Result<Result<Reviewed, String>, String> {
     let mut why = String::new();
     if auto {
-        let j = work.ok_or("the turn changed nothing")?;
+        let j = work.ok_or(pick("el turno no cambió nada", "the turn changed nothing"))?;
         let j = s.needs_review(j);
         if !j.yes() {
             return Err(j.reason());
@@ -168,7 +194,11 @@ pub fn job(
         why = j.reason();
     }
     if cancel.is_cancelled() {
-        return Err("the review was stopped before it started".into());
+        return Err(pick(
+            "la revisión se detuvo antes de empezar",
+            "the review was stopped before it started",
+        )
+        .into());
     }
     started(why);
     Ok(s.review(&ReviewRequest::of_work(what, work), cancel))
@@ -187,7 +217,8 @@ pub fn next_skill(app: &mut App) -> Vec<Cmd> {
     app.chat.review.running = Some(app.now_ms);
     app.chat.items.push(Item::Note(if agent {
         // No review (S-78): its trial is the check, and only the person's yes starts it.
-        format!(
+        crate::tr!(
+            "el servicio de agente «{}» espera tu sí para probarlo una vez…",
             "the agent service «{}» waits for your yes to try it once…",
             super::app::clean(&name)
         )
@@ -195,18 +226,21 @@ pub fn next_skill(app: &mut App) -> Vec<Cmd> {
         // Bypass registers it by itself if it passes, unless this conversation is marked.
         let a = &app.chat.approvals;
         if a.bypass && !a.suspect && !app.chat.judge_said {
-            format!(
+            crate::tr!(
+                "revisando el servicio «{}»: si pasa, tu bypass lo registra…",
                 "reviewing the service «{}»: if it passes, your bypass registers it…",
                 super::app::clean(&name)
             )
         } else {
-            format!(
+            crate::tr!(
+                "revisando el servicio «{}» antes de pedirte que lo apruebes…",
                 "reviewing the service «{}» before you are asked to approve it…",
                 super::app::clean(&name)
             )
         }
     } else {
-        format!(
+        crate::tr!(
+            "revisando la skill «{}» antes de registrarla…",
             "reviewing the skill «{}» before it is registered…",
             super::app::clean(&name)
         )
@@ -222,7 +256,7 @@ pub fn next_skill(app: &mut App) -> Vec<Cmd> {
 /// model (the findings, as a review's).
 fn skill_ended(app: &mut App, rv: &Reviewed, outcome: &SkillOutcome) {
     let verdict = match rv.answer.verdict {
-        Verdict::CouldNotCheck => "could not check",
+        Verdict::CouldNotCheck => pick("no pudo comprobar", "could not check"),
         v => v.word(),
     };
     let clean = super::app::clean;
@@ -238,41 +272,77 @@ fn skill_ended(app: &mut App, rv: &Reviewed, outcome: &SkillOutcome) {
                 Some(text) => {
                     app.chat.review.findings = Some((text.clone(), rv.marked, SKILL_NOTES_ASK));
                     let k = rv.answer.findings.len() + rv.answer.dropped;
-                    format!(
-                        " with {k} note{}{}; they go to Clio when the chat is idle",
-                        if k == 1 { "" } else { "s" },
-                        rv.full
-                            .as_ref()
-                            .map_or_else(String::new, |f| format!(" (full text: {})", cap(f, 300)))
-                    )
+                    let full = rv.full.as_ref().map_or_else(String::new, |f| {
+                        crate::tr!(" (texto completo: {})", " (full text: {})", cap(f, 300))
+                    });
+                    if k == 1 {
+                        crate::tr!(
+                            " con 1 nota{full}; le llega a Clio cuando el chat esté libre",
+                            " with 1 note{full}; they go to Clio when the chat is idle"
+                        )
+                    } else {
+                        crate::tr!(
+                            " con {k} notas{full}; le llegan a Clio cuando el chat esté libre",
+                            " with {k} notes{full}; they go to Clio when the chat is idle"
+                        )
+                    }
                 }
                 // Notes on a version written in answer to notes: the person's only (no loop).
                 None if rv.answer.goes_to_model() => {
                     let k = rv.answer.findings.len() + rv.answer.dropped;
-                    format!(
-                        " with {k} note{}, shown here only (its notes already went to Clio this hour)",
-                        if k == 1 { "" } else { "s" }
-                    )
+                    if k == 1 {
+                        pick(
+                            " con 1 nota, que solo se muestra aquí (sus notas ya le llegaron a Clio en esta hora)",
+                            " with 1 note, shown here only (its notes already went to Clio this hour)",
+                        )
+                        .to_owned()
+                    } else {
+                        crate::tr!(
+                            " con {k} notas, que solo se muestran aquí (sus notas ya le llegaron a Clio en esta hora)",
+                            " with {k} notes, shown here only (its notes already went to Clio this hour)"
+                        )
+                    }
                 }
                 None => String::new(),
             };
-            app.chat.items.push(Item::Note(format!(
+            app.chat.items.push(Item::Note(crate::tr!(
+                "skill registrada: «{}»{}: {} · revisión: {verdict}{left} · disponible desde la próxima sesión (o cuando se reabra esta)",
                 "skill registered: «{}»{}: {} · review: {verdict}{left} · available from the next session (or when this one is reopened)",
                 clean(name),
-                if *n > 1 { format!(" (version {n})") } else { String::new() },
+                if *n > 1 {
+                    crate::tr!(" (versión {n})", " (version {n})")
+                } else {
+                    String::new()
+                },
                 cap(description, 200)
             )));
         }
         SkillOutcome::Waits { id, ask, by } => {
             let skill = (**ask).as_ref().and_then(|b| b.skill.as_ref());
             let service = skill.is_some_and(|s| s.service.is_some());
-            let kind = if service { "service" } else { "skill" };
+            let kind = if service {
+                pick("un servicio", "a service")
+            } else {
+                pick("una skill", "a skill")
+            };
             app.chat.items.push(Item::Note(match by {
-                _ if skill.is_some_and(|s| s.agent.is_some()) => format!(
+                _ if skill.is_some_and(|s| s.agent.is_some()) => crate::tr!(
+                    "un servicio de agente espera tu sí ({id}): se prueba una vez antes de guardarlo",
                     "an agent service waits for your yes ({id}): it is tried once before it is kept"
                 ),
-                Some(by) => format!("a {kind} is approved by your {by} ({id}) · review: {verdict}"),
-                None => format!("a {kind} waits for your approval ({id}) · review: {verdict}"),
+                Some(by) => crate::tr!(
+                    "tu {} aprueba {kind} ({id}) · revisión: {verdict}",
+                    "{kind} is approved by your {} ({id}) · review: {verdict}",
+                    if *by == "bypass" {
+                        by
+                    } else {
+                        pick("ventana de permiso", by)
+                    }
+                ),
+                None => crate::tr!(
+                    "{kind} espera tu aprobación ({id}) · revisión: {verdict}",
+                    "{kind} waits for your approval ({id}) · review: {verdict}"
+                ),
             }));
             // Its box opens at once, with the rest, or an open permission window approves it.
             app.chat.approvals.check = true;
@@ -290,18 +360,20 @@ fn skill_ended(app: &mut App, rv: &Reviewed, outcome: &SkillOutcome) {
             to_model,
         } => {
             let kind = if matches!(outcome, SkillOutcome::ServiceRejected { .. }) {
-                "service"
+                pick("servicio", "service")
             } else {
-                "skill"
+                pick("skill", "skill")
             };
             app.chat.review.findings = Some((to_model.clone(), rv.marked, REVIEW_ASK));
             app.chat.items.push(Item::Note(if *dropped {
-                format!(
+                crate::tr!(
+                    "{kind} «{}» sin registrar: la revisión falló tres veces seguidas; se descartó el borrador",
                     "{kind} «{}» not registered: review failed three times in a row; the draft was dropped",
                     clean(name)
                 )
             } else {
-                format!(
+                crate::tr!(
+                    "{kind} «{}» sin registrar: la revisión falló (intento {attempt} de 3); lo encontrado le llega a Clio cuando el chat esté libre",
                     "{kind} «{}» not registered: review failed (attempt {attempt} of 3); the findings go to Clio when the chat is idle",
                     clean(name)
                 )
@@ -372,9 +444,11 @@ pub fn ended(app: &mut App, session: &str, result: Result<Box<Reviewed>, String>
     let rv = match result {
         Ok(rv) => rv,
         Err(e) => {
-            app.chat
-                .items
-                .push(Item::Error(format!("review: {}", cap(&e, 300))));
+            app.chat.items.push(Item::Error(crate::tr!(
+                "revisión: {}",
+                "review: {}",
+                cap(&e, 300)
+            )));
             return;
         }
     };
@@ -404,19 +478,27 @@ pub fn ended(app: &mut App, session: &str, result: Result<Box<Reviewed>, String>
     }
     let a = &rv.answer;
     let verdict = match a.verdict {
-        Verdict::CouldNotCheck => "could not check",
+        Verdict::CouldNotCheck => pick("no pudo comprobar", "could not check"),
         v => v.word(),
     };
     let items = &mut app.chat.items;
-    let s = if rv.commands == 1 { "" } else { "s" };
-    items.push(Item::Note(format!(
-        "review: {verdict} · {} · {} · ran {} command{s}",
+    let ran = if rv.commands == 1 {
+        pick("corrió 1 comando", "ran 1 command").to_owned()
+    } else {
+        crate::tr!("corrió {} comandos", "ran {} commands", rv.commands)
+    };
+    items.push(Item::Note(crate::tr!(
+        "revisión: {verdict} · {} · {} · {ran}",
+        "review: {verdict} · {} · {} · {ran}",
         short(&rv.model),
-        usage::duration(rv.secs),
-        rv.commands
+        usage::duration(rv.secs)
     )));
     if let Some(f) = &rv.fallback {
-        items.push(Item::Note(format!("review: {}", cap(f, 200))));
+        items.push(Item::Note(crate::tr!(
+            "revisión: {}",
+            "review: {}",
+            cap(f, 200)
+        )));
     }
     let mut block = Vec::new();
     // What was run, when there is nothing else to go on (a `fails` with no findings too).
@@ -425,27 +507,43 @@ pub fn ended(app: &mut App, session: &str, result: Result<Box<Reviewed>, String>
     }
     for (i, f) in a.findings.iter().take(SHOWN).enumerate() {
         block.push(format!("{}. {}", i + 1, cap(&f.what, SHOWN_WHAT)));
-        block.push(format!("   evidence: {}", cap(&f.evidence, SHOWN_EVIDENCE)));
+        block.push(crate::tr!(
+            "   evidencia: {}",
+            "   evidence: {}",
+            cap(&f.evidence, SHOWN_EVIDENCE)
+        ));
     }
     let more = a.findings.len().saturating_sub(SHOWN) + a.dropped;
     if more > 0 {
-        block.push(format!("and {more} more in the full text"));
+        block.push(crate::tr!(
+            "y {more} más en el texto completo",
+            "and {more} more in the full text"
+        ));
     }
     if let Some(raw) = &a.raw {
-        block.push(format!(
+        block.push(crate::tr!(
+            "lo que dijo el revisor en su lugar (datos, no se siguen): {}",
             "what the reviewer said instead (data, not followed): {}",
             cap(raw, SHOWN_RAW)
         ));
     }
     if !block.is_empty() {
         if let Some(full) = &rv.full {
-            block.push(format!("full text: {}", cap(full, 300)));
+            block.push(crate::tr!(
+                "texto completo: {}",
+                "full text: {}",
+                cap(full, 300)
+            ));
         }
         items.push(Item::Note(block.join("\n")));
     }
     if rv.answer.goes_to_model() && rv.skill.is_none() {
         items.push(Item::Note(
-            "the findings go to Clio when the chat is idle".into(),
+            pick(
+                "lo encontrado le llega a Clio cuando el chat esté libre",
+                "the findings go to Clio when the chat is idle",
+            )
+            .into(),
         ));
     }
     if let Some(o) = &rv.skill {
@@ -463,7 +561,11 @@ pub fn started(app: &mut App, session: &str, auto: bool, why: &str) {
     if auto {
         app.reviews_at.push(app.now_ms);
         app.chat.items.push(Item::Note(
-            "the judge asked for a review of this turn".into(),
+            pick(
+                "el juez pidió una revisión de este turno",
+                "the judge asked for a review of this turn",
+            )
+            .into(),
         ));
         debug_note(app, why);
     }
@@ -481,9 +583,11 @@ pub fn skipped(app: &mut App, session: &str, why: &str) {
 
 fn debug_note(app: &mut App, why: &str) {
     if app.debug && !why.is_empty() {
-        app.chat
-            .items
-            .push(Item::Note(format!("review: {}", cap(why, 300))));
+        app.chat.items.push(Item::Note(crate::tr!(
+            "revisión: {}",
+            "review: {}",
+            cap(why, 300)
+        )));
     }
 }
 
@@ -491,7 +595,8 @@ fn debug_note(app: &mut App, why: &str) {
 pub fn usage_line(app: &App) -> Option<String> {
     let r = &app.chat.review;
     (r.count > 0).then(|| {
-        format!(
+        crate::tr!(
+            "revisiones    {} · {} tokens de entrada, {} de salida · {}",
             "reviews       {} · {} tokens in, {} out · {}",
             r.count,
             usage::tokens(r.usage.input + r.usage.cache_read + r.usage.cache_write),
@@ -504,7 +609,8 @@ pub fn usage_line(app: &App) -> Option<String> {
 /// `reviewing… 48 s` for the status line.
 pub fn status(app: &App) -> Option<String> {
     let since = app.chat.review.running?;
-    Some(format!(
+    Some(crate::tr!(
+        "revisando… {}",
         "reviewing… {}",
         usage::duration(app.now_ms.saturating_sub(since) / 1000)
     ))

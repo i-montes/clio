@@ -32,6 +32,7 @@ use crate::cli::chat::{Opened, Refresh, Row};
 use crate::cli::doctor::Report;
 use crate::cli::runs::{RunInfo, RunSummary};
 use crate::cli::usage::{self, DEFAULT_WINDOW, RunLimits, RunUsage, Snapshot};
+use crate::cli::words::pick;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -908,9 +909,13 @@ impl App {
     pub fn open_view(&mut self, view: Screen) {
         if self.run_data().is_none() {
             self.flash = Some(if self.screen == Screen::Home {
-                "no runs yet".into()
+                pick("aún no hay corridas", "no runs yet").into()
             } else {
-                "this run has no usage data".into()
+                pick(
+                    "esta corrida no tiene datos de uso",
+                    "this run has no usage data",
+                )
+                .into()
             });
             return;
         }
@@ -986,13 +991,25 @@ impl App {
 
     fn busy_unless(&mut self, quitting: bool) -> bool {
         let why = if self.chat.running {
-            "the agent is working: Esc in the chat aborts the turn; then switch session"
+            pick(
+                "el agente está trabajando: Esc en el chat corta el turno; luego cambia de sesión",
+                "the agent is working: Esc in the chat aborts the turn; then switch session",
+            )
         } else if self.answering > 0 {
-            "Clio is still running what you approved: wait for it to finish; then switch session"
+            pick(
+                "Clio aún está corriendo lo que aprobaste: espera a que termine; luego cambia de sesión",
+                "Clio is still running what you approved: wait for it to finish; then switch session",
+            )
         } else if self.chat.opening {
-            "the session is opening: wait for it to start; then switch session"
+            pick(
+                "la sesión se está abriendo: espera a que empiece; luego cambia de sesión",
+                "the session is opening: wait for it to start; then switch session",
+            )
         } else if self.chat.compacting && !(quitting && self.chat.auto_compact) {
-            "Pi is compacting the context: wait for it to finish"
+            pick(
+                "Pi está compactando el contexto: espera a que termine",
+                "Pi is compacting the context: wait for it to finish",
+            )
         } else {
             return false;
         };
@@ -1043,7 +1060,13 @@ fn step(app: &mut App, input: Input) -> Vec<Cmd> {
             // Pi gave up on the question (it answered the model by itself): the box goes.
             if app.prompt.as_ref().is_some_and(|p| p.expired(ms)) {
                 app.prompt = None;
-                app.flash = Some("no answer in time: Clio goes on with her best judgment".into());
+                app.flash = Some(
+                    pick(
+                        "sin respuesta a tiempo: Clio sigue con su mejor criterio",
+                        "no answer in time: Clio goes on with her best judgment",
+                    )
+                    .into(),
+                );
                 next_ask(app);
             }
             let mut cmds: Vec<Cmd> = super::onward::check_wakes(app).into_iter().collect();
@@ -1110,8 +1133,8 @@ fn step(app: &mut App, input: Input) -> Vec<Cmd> {
             app.quit_armed = ctrl_c && !app.quit;
             if app.quit_armed {
                 app.flash = Some(match app.flash.take() {
-                    Some(f) => format!("{f} · Ctrl-C again quits"),
-                    None => "Ctrl-C again quits".into(),
+                    Some(f) => crate::tr!("{f} · Ctrl-C otra vez sale", "{f} · Ctrl-C again quits"),
+                    None => pick("Ctrl-C otra vez sale", "Ctrl-C again quits").into(),
                 });
             }
             cmds
@@ -1131,9 +1154,13 @@ fn key(app: &mut App, k: KeyEvent) -> Vec<Cmd> {
         Some(Act::Debug) => {
             app.debug = !app.debug;
             app.flash = Some(if app.debug {
-                "debug on (Tab for live; debug.log is written in the run folder)".into()
+                pick(
+                    "depuración encendida (Tab para en vivo; debug.log se escribe en la carpeta de la corrida)",
+                    "debug on (Tab for live; debug.log is written in the run folder)",
+                )
+                .into()
             } else {
-                "debug off".into()
+                pick("depuración apagada", "debug off").into()
             });
             return vec![Cmd::Debug(app.debug)];
         }
@@ -1247,8 +1274,13 @@ fn answer(app: &mut App, k: &KeyEvent, quiet: bool) -> Vec<Cmd> {
             }
             _ => {
                 if yes_key && !seen {
-                    app.flash =
-                        Some("read the change to its end first (the arrows move it)".into());
+                    app.flash = Some(
+                        pick(
+                            "primero lee el cambio hasta el final (las flechas lo mueven)",
+                            "read the change to its end first (the arrows move it)",
+                        )
+                        .into(),
+                    );
                 }
                 c.armed = false;
                 app.confirm = Some(c);
@@ -1259,7 +1291,13 @@ fn answer(app: &mut App, k: &KeyEvent, quiet: bool) -> Vec<Cmd> {
         yes_key
     };
     if !yes && c.action != Action::Approve {
-        app.flash = Some("cancelled: nothing was changed".into());
+        app.flash = Some(
+            pick(
+                "cancelado: no se cambió nada",
+                "cancelled: nothing was changed",
+            )
+            .into(),
+        );
         return vec![];
     }
     match c.action {
@@ -1310,7 +1348,8 @@ pub(super) fn next_ask(app: &mut App) {
             c.shown_ms = app.now_ms;
             app.confirm = Some(c);
         } else {
-            app.flash = Some(format!(
+            app.flash = Some(crate::tr!(
+                "{} es de otra sesión: espera en `clio pending`",
                 "{} belongs to another session: it waits in `clio pending`",
                 c.id
             ));
@@ -1352,7 +1391,8 @@ fn over_cap(app: &mut App) -> Vec<Cmd> {
     }
     c.compacting = true;
     c.auto_compact = true;
-    c.items.push(super::chat::Item::Note(format!(
+    c.items.push(super::chat::Item::Note(crate::tr!(
+        "el contexto tiene {} tokens, más que el tope de {}: compactándolo automáticamente…",
         "the context holds {} tokens, over the cap of {}: compacting it automatically…",
         usage::tokens(tokens),
         usage::tokens(cap)
@@ -1373,9 +1413,16 @@ fn reopen_failed(app: &mut App, e: String, queued: Option<String>) -> Vec<Cmd> {
     app.chat
         .items
         .push(super::chat::Item::Note(if e == OPEN_ELSEWHERE {
-            "your last conversation is open in another terminal: this is a new one".to_owned()
+            pick(
+                "tu última conversación está abierta en otra terminal: esta es una nueva",
+                "your last conversation is open in another terminal: this is a new one",
+            )
+            .to_owned()
         } else {
-            format!("could not reopen the last conversation ({e}): this is a new one")
+            crate::tr!(
+                "no se pudo reabrir la última conversación ({e}): esta es una nueva",
+                "could not reopen the last conversation ({e}): this is a new one"
+            )
         }));
     if let Some(text) = queued {
         app.chat.unsend(text);
@@ -1388,7 +1435,8 @@ fn dropped(app: &mut App, what: &str) -> bool {
     if app.confirm.is_none() && app.prompt.is_none() {
         return false;
     }
-    app.flash = Some(format!(
+    app.flash = Some(crate::tr!(
+        "{what} llegó con otra pregunta abierta: pídelo otra vez",
         "{what} arrived while another question was open: ask again"
     ));
     true
@@ -1470,13 +1518,14 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
         },
         Bg::Planned(Ok(p)) => {
-            if dropped(app, &format!("the plan for {}", p.id)) {
+            if dropped(app, &crate::tr!("el plan de {}", "the plan for {}", p.id)) {
                 return vec![];
             }
             // The plan takes a while. If the person is no longer looking at that run, a dialog
             // popping up now would turn the next key they type into an answer.
             if !looking_at(app, &p.id) {
-                app.flash = Some(format!(
+                app.flash = Some(crate::tr!(
+                    "el plan de {} estaba listo, pero cambiaste de pantalla: pídelo otra vez",
                     "the plan for {} was ready, but you changed screen: ask again",
                     p.id
                 ));
@@ -1485,10 +1534,20 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             let mut c = Confirm::new(Action::Apply, p.id, p.files, p.workspace);
             c.names = p.names;
             c.note = match p.tainted {
-                Some(true) => {
-                    Some("The agent read outside content: check the diff carefully.".into())
-                }
-                None => Some("No record of what the agent read: check the diff.".into()),
+                Some(true) => Some(
+                    pick(
+                        "El agente leyó contenido de fuera: revisa el diff con cuidado.",
+                        "The agent read outside content: check the diff carefully.",
+                    )
+                    .into(),
+                ),
+                None => Some(
+                    pick(
+                        "No hay registro de lo que leyó el agente: revisa el diff.",
+                        "No record of what the agent read: check the diff.",
+                    )
+                    .into(),
+                ),
                 Some(false) => None,
             };
             app.confirm = Some(c);
@@ -1543,7 +1602,9 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         Bg::SessionPlan(r) => {
             match r {
                 // A turn, an open or an approval that started meanwhile: no delete now.
-                Ok(_) if dropped(app, "what would be deleted") || app.busy() => {}
+                Ok(_)
+                    if dropped(app, pick("lo que se borraría", "what would be deleted"))
+                        || app.busy() => {}
                 Ok((file, title, what)) if app.screen == Screen::Sessions => {
                     // The title whole (the dialog wraps it), then what the drawer row shows.
                     let when = app
@@ -1577,7 +1638,11 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             app.flash = Some(match r {
                 Ok(m) => {
                     app.chat.items.push(super::chat::Item::Note(m));
-                    "session deleted: it is in the trash".to_owned()
+                    pick(
+                        "sesión borrada: está en la papelera",
+                        "session deleted: it is in the trash",
+                    )
+                    .to_owned()
                 }
                 Err(m) => m,
             });
@@ -1675,9 +1740,13 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             match page {
                 Ok(h) => c.add_page(&h.entries, h.more.then_some(h.first)),
                 Err(e) if earlier => {
-                    app.flash = Some(format!("could not read the earlier messages: {e}"));
+                    app.flash = Some(crate::tr!(
+                        "no se pudieron leer los mensajes anteriores: {e}",
+                        "could not read the earlier messages: {e}"
+                    ));
                 }
-                Err(e) => c.items.push(super::chat::Item::Note(format!(
+                Err(e) => c.items.push(super::chat::Item::Note(crate::tr!(
+                    "no se pudo leer el archivo de la sesión ({e}): se muestra lo que Pi guarda de la conversación",
                     "the session file could not be read ({e}): showing what Pi keeps of the conversation"
                 ))),
             }
@@ -1765,7 +1834,8 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         Bg::Commands(customs, left) => {
             app.chat.customs = customs;
             if !left.is_empty() && app.chat.menu.is_some() {
-                app.flash = Some(format!(
+                app.flash = Some(crate::tr!(
+                    "comandos que quedaron fuera: {} (el nombre usa a-z, 0-9 y -, no debe chocar con uno de Clio, y el archivo es de 32 kB como mucho)",
                     "commands left out: {} (the name uses a-z, 0-9 and -, must not clash with one of Clio's, and the file is at most 32 kB)",
                     clean(&left.join(", "))
                 ));
@@ -1805,14 +1875,18 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                         c.earlier = None;
                         match page {
                             Ok(h) => c.add_page(&h.entries, h.more.then_some(h.first)),
-                            Err(e) => c.items.push(super::chat::Item::Note(format!(
+                            Err(e) => c.items.push(super::chat::Item::Note(crate::tr!(
+                                "no se pudo leer el archivo de la sesión ({e})",
                                 "the session file could not be read ({e})"
                             ))),
                         }
                         c.set_input(text);
                         app.flash = Some(
-                            "back to before that message: edit it and press Enter, or clear it"
-                                .into(),
+                            pick(
+                                "de vuelta a antes de ese mensaje: edítalo y pulsa Enter, o bórralo",
+                                "back to before that message: edit it and press Enter, or clear it",
+                            )
+                            .into(),
                         );
                     }
                     if let Some(r) = refresh {
@@ -1820,16 +1894,21 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     }
                     if !said.is_empty() {
                         c.items.push(super::chat::Item::Note(undo_note(&said)));
-                        app.modal = Some(Modal::text("Undo", said));
+                        app.modal = Some(Modal::text(pick("Deshacer", "Undo"), said));
                     }
                 }
-                Err(e) => app.notice = Some(format!("could not go back: {e}")),
+                Err(e) => {
+                    app.notice = Some(crate::tr!(
+                        "no se pudo volver atrás: {e}",
+                        "could not go back: {e}"
+                    ));
+                }
             }
             vec![]
         }
         Bg::Named(r) => match r {
             Ok(title) => {
-                app.flash = Some(format!("title: {}", clean(&title)));
+                app.flash = Some(crate::tr!("título: {}", "title: {}", clean(&title)));
                 app.chat.title = title;
                 vec![Cmd::LoadSessions]
             }
@@ -1846,10 +1925,17 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             let ok = r.is_ok();
             c.items.push(match r {
                 Ok(m) => super::chat::Item::Note(m),
-                Err(_) if stopped => {
-                    super::chat::Item::Note("the automatic compaction was stopped".into())
-                }
-                Err(e) => super::chat::Item::Error(format!("could not compact: {e}")),
+                Err(_) if stopped => super::chat::Item::Note(
+                    pick(
+                        "se detuvo la compactación automática",
+                        "the automatic compaction was stopped",
+                    )
+                    .into(),
+                ),
+                Err(e) => super::chat::Item::Error(crate::tr!(
+                    "no se pudo compactar: {e}",
+                    "could not compact: {e}"
+                )),
             });
             if let Some(r) = refresh {
                 c.refresh(&r);
@@ -1858,7 +1944,8 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             let cap = app.context_cap();
             if auto && ok && after.is_some_and(|n| n > cap) && !app.chat.over_cap_said {
                 app.chat.over_cap_said = true;
-                app.chat.items.push(super::chat::Item::Note(format!(
+                app.chat.items.push(super::chat::Item::Note(crate::tr!(
+                    "el contexto sigue por encima del tope de {} tokens tras compactar: /compact N lo sube a N mil",
                     "the context is still over the cap of {} tokens after compacting: /compact N raises it to N thousand",
                     usage::tokens(cap)
                 )));
@@ -1885,7 +1972,8 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     if let Some(h) = &mut app.home.header {
                         h.context_cap = cap;
                     }
-                    app.chat.items.push(super::chat::Item::Note(format!(
+                    app.chat.items.push(super::chat::Item::Note(crate::tr!(
+                        "tope de contexto: {} tokens; pasado él, Clio compacta entre turnos (se guarda en config.json)",
                         "context cap: {} tokens; past it Clio compacts between turns (saved in config.json)",
                         usage::tokens(cap)
                     )));
@@ -1952,14 +2040,21 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     app.chat.approvals.waiting = rows.len();
                     let (mut lines, picks): (Vec<String>, _) = rows.into_iter().unzip();
                     if lines.is_empty() {
-                        lines.push("nothing in this session waits for your approval".into());
+                        lines.push(
+                            pick(
+                                "nada de esta sesión espera tu aprobación",
+                                "nothing in this session waits for your approval",
+                            )
+                            .into(),
+                        );
                     }
                     // After the picks: none of them can be picked.
                     lines.extend(cut);
-                    let mut m = Modal::text("Pending", lines);
+                    let mut m = Modal::text(pick("Pendientes", "Pending"), lines);
                     m.picks = picks;
                     if others > 0 {
-                        m.foot = Some(format!(
+                        m.foot = Some(crate::tr!(
+                            "y {others} de otras sesiones: clio pending en una terminal",
                             "and {others} from other sessions: clio pending in a terminal"
                         ));
                     }
@@ -1971,7 +2066,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         }
         Bg::AgentUsage(line) | Bg::DayUsage(line) => {
             if let (Some(m), Some(l)) = (app.modal.as_mut(), line)
-                && m.title == "Usage"
+                && m.title == crate::cli::words::pick("Uso", "Usage")
             {
                 m.lines.push(l);
             }
@@ -1981,16 +2076,24 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             match r {
                 // Never over what the person is typing: nothing of theirs is thrown away.
                 Ok(_) if !app.chat.input.is_empty() => {
-                    app.flash = Some("empty your message line first, then /start again".into());
+                    app.flash = Some(
+                        pick(
+                            "vacía primero tu línea de mensaje, luego /start otra vez",
+                            "empty your message line first, then /start again",
+                        )
+                        .into(),
+                    );
                 }
                 Ok((n, prompt)) => {
                     // The message line shows a few rows: the chat shows all of it (never sent).
-                    app.chat.items.push(super::chat::Item::Note(format!(
+                    app.chat.items.push(super::chat::Item::Note(crate::tr!(
+                        "Sugerencia {n}, tal como se enviará:\n{prompt}",
                         "Suggestion {n}, as it will be sent:\n{prompt}"
                     )));
                     app.chat.set_input(prompt);
                     app.chat.suggestion = Some(n);
-                    app.chat.items.push(super::chat::Item::Note(format!(
+                    app.chat.items.push(super::chat::Item::Note(crate::tr!(
+                        "la sugerencia {n} está en tu línea de mensaje: léela, cámbiala y envíala",
                         "suggestion {n} is in your message line: read it, change it, and send it"
                     )));
                 }
@@ -2033,7 +2136,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     app.chat
                         .items
                         .push(super::chat::Item::Note(undo_note(&lines)));
-                    app.modal = Some(Modal::text("Undo", lines));
+                    app.modal = Some(Modal::text(pick("Deshacer", "Undo"), lines));
                 }
                 Err(e) => app.notice = Some(e),
             }
@@ -2123,7 +2226,8 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 Ok(summary) => {
                     // The program's bookkeeping, for `/debug` only.
                     if let Some(a) = summary.assessment.as_ref().filter(|_| app.debug) {
-                        app.chat.items.push(super::chat::Item::Note(format!(
+                        app.chat.items.push(super::chat::Item::Note(crate::tr!(
+                            "pedido juzgado como {}",
                             "request judged as {}",
                             a.notice()
                         )));
@@ -2138,10 +2242,18 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 app.chat.refresh(&r);
                 if r.jobs > 0 {
                     let n = r.jobs;
-                    let (s, verb) = if n == 1 { ("", "is") } else { ("s", "are") };
-                    app.chat.items.push(super::chat::Item::Note(format!(
-                        "{n} background command{s} {verb} still running; all stop when the session ends"
-                    )));
+                    app.chat.items.push(super::chat::Item::Note(if n == 1 {
+                        pick(
+                            "1 comando en segundo plano sigue corriendo; todos se detienen cuando termina la sesión",
+                            "1 background command is still running; all stop when the session ends",
+                        )
+                        .to_owned()
+                    } else {
+                        crate::tr!(
+                            "{n} comandos en segundo plano siguen corriendo; todos se detienen cuando termina la sesión",
+                            "{n} background commands are still running; all stop when the session ends"
+                        )
+                    }));
                 }
             }
             // The list beside the chat: a new session shows up, a title changes.
@@ -2197,15 +2309,15 @@ pub const MIN_H: u16 = 16;
 
 fn screen_name(app: &App) -> &'static str {
     match app.screen {
-        Screen::Home => "home",
-        Screen::NewRun => "new run",
-        Screen::Live => "live",
-        Screen::Detail => "detail",
+        Screen::Home => pick("inicio", "home"),
+        Screen::NewRun => pick("corrida nueva", "new run"),
+        Screen::Live => pick("en vivo", "live"),
+        Screen::Detail => pick("detalle", "detail"),
         Screen::Doctor => "doctor",
-        Screen::Help => "help",
-        Screen::Context => "context",
-        Screen::Usage => "usage",
-        Screen::Memory => "memory",
+        Screen::Help => pick("ayuda", "help"),
+        Screen::Context => pick("contexto", "context"),
+        Screen::Usage => pick("uso", "usage"),
+        Screen::Memory => pick("memoria", "memory"),
         Screen::Sessions | Screen::Chat => "chat",
     }
 }
@@ -2246,7 +2358,7 @@ fn warnings(app: &App) -> Vec<String> {
                     .to_owned(),
             );
         }
-        if h.vault.starts_with("created") {
+        if h.vault.starts_with(pick("creado", "created")) {
             v.push(crate::cli::words::pick("baúl detenido", "vault stopped").to_owned());
         }
     }
@@ -2412,7 +2524,7 @@ fn usage_line(app: &App, w: usize) -> Vec<Span<'static>> {
     let line = match app.run_data() {
         Some((snap, _)) => status::line(t, &snap, w),
         None if matches!(app.screen, Screen::NewRun | Screen::Doctor) => Line::default(),
-        None => Line::from(Span::styled("no usage yet", t.dim())),
+        None => Line::from(Span::styled(pick("aún sin uso", "no usage yet"), t.dim())),
     };
     line.spans
 }
@@ -2421,7 +2533,8 @@ pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     if area.width < MIN_W || area.height < MIN_H {
         f.render_widget(
-            Paragraph::new(format!(
+            Paragraph::new(crate::tr!(
+                "Terminal muy pequeña: necesita al menos {MIN_W}x{MIN_H} y esta es de {}x{}. Agrándala.",
                 "Terminal too small: it needs at least {MIN_W}x{MIN_H} and this one is {}x{}. Make it larger.",
                 area.width, area.height
             ))
@@ -2779,13 +2892,18 @@ fn block_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm, b: &super::as
         }
         let mut rows: Vec<Line<'static>> = body.into_iter().skip(from).take(shown).collect();
         rows.push(Line::from(Span::styled(
-            format!(
+            crate::tr!(
+                "{}{} filas {}-{} de {total}{}",
                 "{}{} rows {}-{} of {total}{}",
                 t.up(),
                 t.down(),
                 from + 1,
                 from + shown,
-                if from < max { ", more below" } else { "" }
+                if from < max {
+                    pick(", hay más abajo", ", more below")
+                } else {
+                    ""
+                }
             ),
             t.dim(),
         )));

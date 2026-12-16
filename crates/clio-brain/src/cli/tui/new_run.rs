@@ -11,6 +11,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use super::app::{App, Cmd, Screen, clean, section};
 use super::keys::{Act, Ctx, lookup};
 use super::sanitize;
+use crate::cli::words::pick;
 use crate::cli::work::Scan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,9 +119,21 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
                     instruction: n.instruction.trim().to_owned(),
                 }];
             } else if !matches!(n.check, Some(Ok(_))) {
-                app.flash = Some("pick a valid folder first".into());
+                app.flash = Some(
+                    pick(
+                        "primero elige una carpeta válida",
+                        "pick a valid folder first",
+                    )
+                    .into(),
+                );
             } else {
-                app.flash = Some("type what you want Clio to do".into());
+                app.flash = Some(
+                    pick(
+                        "escribe lo que quieres que haga Clio",
+                        "type what you want Clio to do",
+                    )
+                    .into(),
+                );
             }
         }
         _ => match k.code {
@@ -193,7 +206,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     };
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            label("Folder", n.focus == Field::Dir),
+            label(pick("Carpeta", "Folder"), n.focus == Field::Dir),
             Span::raw(clean(&n.dir)),
             cursor(n.focus == Field::Dir),
         ])),
@@ -205,7 +218,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         .enumerate()
         .map(|(i, l)| {
             let head = if i == 0 {
-                label("Task", n.focus == Field::Instruction)
+                label(pick("Tarea", "Task"), n.focus == Field::Instruction)
             } else {
                 Span::raw(" ".repeat(LABEL_W))
             };
@@ -214,8 +227,14 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         .collect();
     if n.instruction.is_empty() && n.focus != Field::Instruction {
         lines = vec![Line::from(vec![
-            label("Task", false),
-            Span::styled("(type what you want Clio to do)", t.dim()),
+            label(pick("Tarea", "Task"), false),
+            Span::styled(
+                pick(
+                    "(escribe lo que quieres que haga Clio)",
+                    "(type what you want Clio to do)",
+                ),
+                t.dim(),
+            ),
         ])];
     }
     if let Some(last) = lines.last_mut() {
@@ -230,7 +249,10 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
 
     let mut info: Vec<Line> = Vec::new();
     match &n.check {
-        None => info.push(Line::from(Span::styled("checking the folder…", t.dim()))),
+        None => info.push(Line::from(Span::styled(
+            pick("revisando la carpeta…", "checking the folder…"),
+            t.dim(),
+        ))),
         Some(Err(e)) => info.push(Line::from(vec![
             Span::styled(format!("{} ", t.cross()), t.fail()),
             Span::styled(clean(e), t.fail()),
@@ -238,18 +260,26 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         Some(Ok(p)) => {
             info.push(Line::from(vec![
                 Span::styled(format!("{} ", t.check()), t.ok()),
-                Span::raw(format!(
+                Span::raw(crate::tr!(
+                    "se copiarán {} archivos ({})",
                     "{} files will be copied ({})",
                     p.files,
                     mb(p.bytes)
                 )),
             ]));
-            info.push(section(t, "NOT copied to the working copy", area.width));
+            info.push(section(
+                t,
+                pick(
+                    "NO se copia a la copia de trabajo",
+                    "NOT copied to the working copy",
+                ),
+                area.width,
+            ));
             let group = |label: &str, v: &[String], info: &mut Vec<Line>| {
                 if !v.is_empty() {
                     let shown: Vec<String> = v.iter().take(8).map(|s| clean(s)).collect();
                     let more = if v.len() > 8 {
-                        format!(" … and {} more", v.len() - 8)
+                        crate::tr!(" … y {} más", " … and {} more", v.len() - 8)
                     } else {
                         String::new()
                     };
@@ -259,11 +289,26 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
                     ]));
                 }
             };
-            group("look like secrets", &p.secrets, &mut info);
-            group("heavy or internal folders", &p.skipped, &mut info);
-            group("symbolic links", &p.symlinks, &mut info);
+            group(
+                pick("parecen secretos", "look like secrets"),
+                &p.secrets,
+                &mut info,
+            );
+            group(
+                pick("carpetas pesadas o internas", "heavy or internal folders"),
+                &p.skipped,
+                &mut info,
+            );
+            group(
+                pick("enlaces simbólicos", "symbolic links"),
+                &p.symlinks,
+                &mut info,
+            );
             info.push(Line::from(Span::styled(
-                "always: .git, node_modules, target, .venv, __pycache__, .env*, *.pem, *.key, id_rsa*, id_ed25519*, .ssh, .aws, credentials*",
+                pick(
+                    "siempre: .git, node_modules, target, .venv, __pycache__, .env*, *.pem, *.key, id_rsa*, id_ed25519*, .ssh, .aws, credentials*",
+                    "always: .git, node_modules, target, .venv, __pycache__, .env*, *.pem, *.key, id_rsa*, id_ed25519*, .ssh, .aws, credentials*",
+                ),
                 t.dim(),
             )));
         }

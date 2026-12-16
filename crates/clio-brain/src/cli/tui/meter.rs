@@ -15,6 +15,7 @@ use super::keys::{self, Act, lookup};
 use super::text;
 use super::theme::Theme;
 use crate::cli::usage::{self, RunUsage, Snapshot, percent, tokens};
+use crate::cli::words::pick;
 
 pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
     let Some(act) = lookup(app.ctx(), k) else {
@@ -76,14 +77,19 @@ fn share(tokens: u64, window: u64) -> String {
 fn warning(t: Theme, p: u64) -> Option<Line<'static>> {
     match p {
         90.. => Some(Line::from(Span::styled(
-            format!(
+            crate::tr!(
+                "{} la ventana está casi llena (más del 90 %): el modelo puede cortar o perder contexto",
                 "{} the window is almost full (over 90 %): the model may cut or lose context",
                 t.bang()
             ),
             t.fail(),
         ))),
         70..=89 => Some(Line::from(Span::styled(
-            format!("{} the context is over 70 % of the window", t.bang()),
+            crate::tr!(
+                "{} el contexto pasa del 70 % de la ventana",
+                "{} the context is over 70 % of the window",
+                t.bang()
+            ),
             t.warn(),
         ))),
         _ => None,
@@ -103,56 +109,67 @@ fn layers(c: &ContextReport) -> Vec<Layer> {
     let n = c.external.len();
     vec![
         Layer {
-            label: "system prompt",
-            short: "system",
+            label: pick("prompt del sistema", "system prompt"),
+            short: pick("sistema", "system"),
             detail: clean(&c.prompt_version),
             tokens: c.system,
         },
         Layer {
-            label: "objective / contract",
-            short: "objective",
-            detail: "your request".into(),
+            label: pick("objetivo / contrato", "objective / contract"),
+            short: pick("objetivo", "objective"),
+            detail: pick("tu pedido", "your request").into(),
             tokens: c.objective,
         },
         Layer {
-            label: "tools",
-            short: "tools",
-            detail: "descriptions".into(),
+            label: pick("herramientas", "tools"),
+            short: pick("herramientas", "tools"),
+            detail: pick("descripciones", "descriptions").into(),
             tokens: c.tools,
         },
         Layer {
-            label: "memory",
-            short: "memory",
+            label: pick("memoria", "memory"),
+            short: pick("memoria", "memory"),
             detail: format!(
                 "{} {}",
                 c.memory_items,
                 if c.memory_items == 1 {
-                    "memory"
+                    pick("memoria", "memory")
                 } else {
-                    "memories"
+                    pick("memorias", "memories")
                 }
             ),
             tokens: c.memory,
         },
         Layer {
-            label: "conversation",
-            short: "conversation",
+            label: pick("conversación", "conversation"),
+            short: pick("conversación", "conversation"),
             detail: format!(
                 "{} {}",
                 c.turns,
-                if c.turns == 1 { "turn" } else { "turns" }
+                if c.turns == 1 {
+                    pick("turno", "turn")
+                } else {
+                    pick("turnos", "turns")
+                }
             ),
             tokens: c.conversation,
         },
         Layer {
-            label: "external",
-            short: "external",
-            detail: format!("{n} {}", if n == 1 { "read" } else { "reads" }),
+            label: pick("externo", "external"),
+            short: pick("externo", "external"),
+            detail: format!(
+                "{n} {}",
+                if n == 1 {
+                    pick("lectura", "read")
+                } else {
+                    pick("lecturas", "reads")
+                }
+            ),
             tokens: c.external_tokens(),
         },
         Layer {
-            label: "tool outputs",
-            short: "outputs",
+            label: pick("salidas de herramientas", "tool outputs"),
+            short: pick("salidas", "outputs"),
             detail: String::new(),
             tokens: c.tool_outputs,
         },
@@ -162,12 +179,20 @@ fn layers(c: &ContextReport) -> Vec<Layer> {
 /// The title line: `context ▕███░░░░░░░▏ 31 %  39.7k of 128k tokens (approx.)`.
 fn context_head(t: Theme, s: &Snapshot, bar: usize, compact: bool) -> Vec<Line<'static>> {
     let Some(total) = s.ctx else {
-        return vec![Line::from(Span::styled("context: no data", t.dim()))];
+        return vec![Line::from(Span::styled(
+            pick("contexto: sin datos", "context: no data"),
+            t.dim(),
+        ))];
     };
     let p = percent(total, s.window);
-    let of = format!("{} of {} tokens (approx.)", tokens(total), tokens(s.window));
+    let of = crate::tr!(
+        "{} de {} tokens (aprox.)",
+        "{} of {} tokens (approx.)",
+        tokens(total),
+        tokens(s.window)
+    );
     let mut head = vec![
-        Span::styled("context ", t.bold()),
+        Span::styled(pick("contexto ", "context "), t.bold()),
         Span::styled(format!("{} {p} %", t.bar(p, bar)), t.level(p)),
     ];
     if compact {
@@ -188,14 +213,18 @@ pub fn context_lines(
     let Some(c) = &u.context else {
         out.push(Line::from(""));
         out.push(Line::from(Span::styled(
-            "This run did not save the context layers (it predates this feature).",
+            pick(
+                "Esta corrida no guardó las capas del contexto (es anterior a esta función).",
+                "This run did not save the context layers (it predates this feature).",
+            ),
             t.dim(),
         )));
         return out;
     };
     if !s.window_known {
         out.push(Line::from(Span::styled(
-            format!(
+            crate::tr!(
+                "ventana por defecto de {}: el modelo no está en el catálogo",
                 "default window of {}: the model is not in the catalog",
                 tokens(s.window)
             ),
@@ -223,7 +252,7 @@ pub fn context_lines(
             spans.push(Span::styled(format!("  {}", t.bar(p, 12)), t.dim()));
         }
         out.push(Line::from(spans));
-        if l.label == "external" {
+        if l.label == pick("externo", "external") {
             let shown = if compact { 3 } else { c.external.len() };
             for i in c.external.iter().take(shown) {
                 let room = if compact { 14 } else { 41 };
@@ -235,12 +264,17 @@ pub fn context_lines(
                 out.push(Line::from(vec![
                     Span::styled(format!("    {name:<room$}"), t.dim()),
                     Span::styled(format!("{:>6} ", tokens(i.tokens)), t.dim()),
-                    Span::styled("external", t.warn()),
+                    Span::styled(pick("externo", "external"), t.warn()),
                 ]));
             }
             if c.external.len() > shown {
                 out.push(Line::from(Span::styled(
-                    format!("    {} and {} more", t.ellipsis(), c.external.len() - shown),
+                    crate::tr!(
+                        "    {} y {} más",
+                        "    {} and {} more",
+                        t.ellipsis(),
+                        c.external.len() - shown
+                    ),
                     t.dim(),
                 )));
             }
@@ -253,7 +287,10 @@ pub fn context_lines(
     if !compact {
         out.push(Line::from(""));
         out.push(Line::from(Span::styled(
-            "Approx.: four characters per token. The layers add up to what the model sees.",
+            pick(
+                "Aprox.: cuatro caracteres por token. Las capas suman lo que ve el modelo.",
+                "Approx.: four characters per token. The layers add up to what the model sees.",
+            ),
             t.dim(),
         )));
     }
@@ -282,10 +319,10 @@ fn limit_line(
     ];
     match (limit, p) {
         (Some(l), Some(p)) => {
-            v.push(Span::styled(format!(" of {l}  "), t.dim()));
+            v.push(Span::styled(crate::tr!(" de {l}  ", " of {l}  "), t.dim()));
             v.push(Span::styled(format!("{} {p} %", t.bar(p, 10)), t.level(p)));
         }
-        _ => v.push(Span::styled("  no limit", t.dim())),
+        _ => v.push(Span::styled(pick("  sin límite", "  no limit"), t.dim())),
     }
     Line::from(v)
 }
@@ -296,21 +333,21 @@ fn limit_lines(t: Theme, s: &Snapshot) -> Vec<Line<'static>> {
     vec![
         limit_line(
             t,
-            "steps",
+            pick("pasos", "steps"),
             s.steps.to_string(),
             some(u64::from(l.max_steps)).map(|n| n.to_string()),
             some(u64::from(l.max_steps)).map(|n| percent(u64::from(s.steps), n)),
         ),
         limit_line(
             t,
-            "time",
+            pick("tiempo", "time"),
             usage::duration(s.secs),
             some(l.max_seconds).map(usage::duration),
             some(l.max_seconds).map(|n| percent(s.secs, n)),
         ),
         limit_line(
             t,
-            "cost",
+            pick("costo", "cost"),
             usage::usd(s.cost_micro),
             some(l.max_cost_micro).map(usage::usd),
             some(l.max_cost_micro).map(|n| percent(s.cost_micro, n)),
@@ -323,15 +360,25 @@ fn limit_lines(t: Theme, s: &Snapshot) -> Vec<Line<'static>> {
 /// `today (host mode): $1.25 of $3.00 · 37 of 100 steps`.
 pub fn day_line(day: (u64, u64), caps: (u64, u64)) -> String {
     let some = |n: u64| (n > 0).then_some(n);
-    let of =
-        |used: String, cap: Option<String>| cap.map_or(used.clone(), |c| format!("{used} of {c}"));
+    let of = |used: String, cap: Option<String>| {
+        cap.map_or(used.clone(), |c| {
+            crate::tr!("{used} de {c}", "{used} of {c}")
+        })
+    };
     let money = of(usage::usd(day.0), some(caps.0).map(usage::usd));
     let steps = match some(caps.1) {
-        Some(c) => format!("{} of {c} steps", day.1),
-        None => format!("{} steps", day.1),
+        Some(c) => crate::tr!("{} de {c} pasos", "{} of {c} steps", day.1),
+        None => crate::tr!("{} pasos", "{} steps", day.1),
     };
-    let tail = if caps == (0, 0) { " · no limit" } else { "" };
-    format!("today (host mode): {money} · {steps}{tail}")
+    let tail = if caps == (0, 0) {
+        pick(" · sin límite", " · no limit")
+    } else {
+        ""
+    };
+    crate::tr!(
+        "hoy (modo host): {money} · {steps}{tail}",
+        "today (host mode): {money} · {steps}{tail}"
+    )
 }
 
 pub fn usage_lines(
@@ -342,7 +389,7 @@ pub fn usage_lines(
     day: Option<String>,
 ) -> Vec<Line<'static>> {
     let mut out = vec![Line::from(vec![
-        Span::styled("usage ", t.bold()),
+        Span::styled(pick("uso ", "usage "), t.bold()),
         Span::raw(format!(
             "{}{} {}{} tokens {} {}",
             t.up(),
@@ -356,7 +403,10 @@ pub fn usage_lines(
     out.push(Line::from(""));
     if u.calls.is_empty() {
         out.push(Line::from(Span::styled(
-            "This run did not save the usage per step (it predates this feature); the totals come from its summary.",
+            pick(
+                "Esta corrida no guardó el uso por paso (es anterior a esta función); los totales vienen de su resumen.",
+                "This run did not save the usage per step (it predates this feature); the totals come from its summary.",
+            ),
             t.dim(),
         )));
     } else {
@@ -365,13 +415,20 @@ pub fn usage_lines(
         let gap = if wide { "  " } else { " " };
         let (w_in, w_ms, w_cc) = if wide { (7, 8, 10) } else { (6, 7, 9) };
         let (h_in, h_out, h_cc) = if wide {
-            ("input", "output", "cum.cost")
+            (
+                pick("entrada", "input"),
+                pick("salida", "output"),
+                pick("costo.ac", "cum.cost"),
+            )
         } else {
-            ("in", "out", "cum.$")
+            (pick("ent", "in"), pick("sal", "out"), pick("$.ac", "cum.$"))
         };
         let head = format!(
             "{:>4}{gap}{h_in:>w_in$}{gap}{h_out:>w_in$}{gap}{:>9}{gap}{:>w_ms$}{gap}{:>8}{gap}{h_cc:>w_cc$}",
-            "step", "cost", "model", "cum.tok"
+            pick("paso", "step"),
+            pick("costo", "cost"),
+            pick("modelo", "model"),
+            pick("tok.ac", "cum.tok")
         );
         out.push(Line::from(Span::styled(head, t.dim())));
         let (mut ci, mut co, mut cc) = (0u64, 0u64, 0u64);
@@ -393,18 +450,25 @@ pub fn usage_lines(
         let retries: u32 = u.calls.iter().map(|c| c.retries).sum();
         if retries > 0 {
             out.push(Line::from(Span::styled(
-                format!("{retries} model retries"),
+                crate::tr!("{retries} reintentos del modelo", "{retries} model retries"),
                 t.warn(),
             )));
         }
     }
     out.push(Line::from(""));
-    out.push(section(t, "against the run limit", width));
+    out.push(section(
+        t,
+        pick("frente al límite de la corrida", "against the run limit"),
+        width,
+    ));
     out.extend(limit_lines(t, s));
     out.extend(day.map(|d| Line::from(Span::styled(d, t.dim()))));
     out.push(Line::from(""));
     out.push(Line::from(Span::styled(
-        "Tokens and cost are reported by the model; the context is approximate.",
+        pick(
+            "Los tokens y el costo los reporta el modelo; el contexto es aproximado.",
+            "Tokens and cost are reported by the model; the context is approximate.",
+        ),
         t.dim(),
     )));
     out
@@ -429,10 +493,10 @@ pub fn draw_side(f: &mut Frame, area: Rect, app: &App) {
     let Some((snap, usage)) = app.run_data() else {
         return;
     };
-    let mut lines = vec![section(t, "context", area.width)];
+    let mut lines = vec![section(t, pick("contexto", "context"), area.width)];
     lines.extend(context_lines(t, &snap, usage, area.width, true));
     lines.push(Line::from(""));
-    lines.push(section(t, "usage", area.width));
+    lines.push(section(t, pick("uso", "usage"), area.width));
     lines.push(Line::from(format!(
         "{}{} {}{} tokens {} {}",
         t.up(),
@@ -472,31 +536,54 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
             matches!(a, Act::Cancel | Act::Open)
         })
         .into_iter()
-        .map(|(k, w)| (k, format!("{w} (while it works)"))),
+        .map(|(k, w)| {
+            (
+                k,
+                crate::tr!("{w} (mientras trabaja)", "{w} (while it works)"),
+            )
+        }),
     );
-    chat.push(("F1".into(), "this help".into()));
+    chat.push(("F1".into(), pick("esta ayuda", "this help").into()));
     // Each section: its title, its keys and what they do, and its notes.
     type Section<'a> = (&'a str, Vec<(String, String)>, Vec<&'a str>);
     let mut sections: Vec<Section> = vec![
         (
-            "the chat",
+            pick("el chat", "the chat"),
             chat,
-            vec!["Ctrl-C twice always quits, stopping what runs as closing does; /quit too."],
+            vec![pick(
+                "Ctrl-C dos veces siempre sale, y detiene lo que corre como al cerrar; /quit también.",
+                "Ctrl-C twice always quits, stopping what runs as closing does; /quit too.",
+            )],
         ),
         (
-            "the sessions",
+            pick("las sesiones", "the sessions"),
             binds(keys::Ctx::Sessions, &|a| a != Act::Help),
-            vec!["Ctrl-S or F2 opens them; while the agent works you cannot switch session."],
+            vec![pick(
+                "Ctrl-S o F2 las abre; mientras el agente trabaja no puedes cambiar de sesión.",
+                "Ctrl-S or F2 opens them; while the agent works you cannot switch session.",
+            )],
         ),
     ];
     if app.host {
         sections.push((
-            "the approval question",
-            pairs(&[("y then Enter", "run it"), ("n or Esc", "reject it")]),
+            pick("la pregunta de aprobación", "the approval question"),
+            pairs(&[
+                (pick("y, luego Enter", "y then Enter"), pick("córrelo", "run it")),
+                (pick("n o Esc", "n or Esc"), pick("recházalo", "reject it")),
+            ]),
             vec![
-                "It hears the first key after a second on screen and a second without typing.",
-                "With the y pressed, Enter runs it at once.",
-                "Another key after the y undoes it and the second starts again.",
+                pick(
+                    "Escucha la primera tecla tras un segundo en pantalla y un segundo sin escribir.",
+                    "It hears the first key after a second on screen and a second without typing.",
+                ),
+                pick(
+                    "Con la y pulsada, Enter lo corre de inmediato.",
+                    "With the y pressed, Enter runs it at once.",
+                ),
+                pick(
+                    "Otra tecla después de la y la deshace y el segundo vuelve a empezar.",
+                    "Another key after the y undoes it and the second starts again.",
+                ),
             ],
         ));
     }
@@ -505,55 +592,100 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
         .map(|c| {
             let alias: Vec<String> = c.aliases.iter().map(|a| format!("/{a}")).collect();
             let what = if alias.is_empty() {
-                c.what.to_owned()
+                c.said().to_owned()
             } else {
-                format!("{} · {}", c.what, alias.join(" "))
+                format!("{} · {}", c.said(), alias.join(" "))
             };
             (format!("/{}", c.name), what)
         })
         .collect();
     sections.push((
-        "the commands",
+        pick("los comandos", "the commands"),
         cmds,
         vec![
-            "/ at the start of the message opens the list: Tab completes, Enter runs, Esc closes it.",
-            "Your own: a .md in ~/.config/clio/commands/; $ARGUMENTS is what you type after it.",
-            "/copy uses OSC 52: it only copies in terminals that allow it.",
+            pick(
+                "/ al inicio del mensaje abre la lista: Tab completa, Enter corre, Esc la cierra.",
+                "/ at the start of the message opens the list: Tab completes, Enter runs, Esc closes it.",
+            ),
+            pick(
+                "Los tuyos: un .md en ~/.config/clio/commands/; $ARGUMENTS es lo que escribes después.",
+                "Your own: a .md in ~/.config/clio/commands/; $ARGUMENTS is what you type after it.",
+            ),
+            pick(
+                "/copy usa OSC 52: solo copia en las terminales que lo permiten.",
+                "/copy uses OSC 52: it only copies in terminals that allow it.",
+            ),
         ],
     ));
     sections.push(if app.mouse {
         (
-            "the mouse (on)",
+            pick("el ratón (encendido)", "the mouse (on)"),
             pairs(&[
-                ("click", "opens a session; outside the drawer, closes it"),
-                ("wheel", "scrolls what is under it"),
-                ("Shift and drag", "selects text"),
+                (
+                    pick("clic", "click"),
+                    pick(
+                        "abre una sesión; fuera del panel, lo cierra",
+                        "opens a session; outside the drawer, closes it",
+                    ),
+                ),
+                (
+                    pick("rueda", "wheel"),
+                    pick("desplaza lo que está debajo", "scrolls what is under it"),
+                ),
+                (
+                    pick("Shift y arrastrar", "Shift and drag"),
+                    pick("selecciona texto", "selects text"),
+                ),
             ]),
             vec![
-                "A click never answers a question: only the keys do.",
-                "/mouse off leaves it to the terminal, to select and copy text.",
+                pick(
+                    "Un clic nunca responde una pregunta: solo las teclas.",
+                    "A click never answers a question: only the keys do.",
+                ),
+                pick(
+                    "/mouse off se lo deja a la terminal, para seleccionar y copiar texto.",
+                    "/mouse off leaves it to the terminal, to select and copy text.",
+                ),
             ],
         )
     } else {
         (
-            "the mouse (off)",
+            pick("el ratón (apagado)", "the mouse (off)"),
             vec![],
             vec![
-                "The terminal selects and copies text; everything here works with the keys.",
-                "/mouse on lets the chat take clicks and the wheel (saved in config.json).",
+                pick(
+                    "La terminal selecciona y copia texto; aquí todo funciona con las teclas.",
+                    "The terminal selects and copies text; everything here works with the keys.",
+                ),
+                pick(
+                    "/mouse on deja que el chat use los clics y la rueda (se guarda en config.json).",
+                    "/mouse on lets the chat take clicks and the wheel (saved in config.json).",
+                ),
             ],
         )
     });
     let mut other = pairs(&[
-        ("m", "the memory (in the sessions)"),
-        ("D", "the doctor (in the sessions)"),
+        (
+            "m",
+            pick(
+                "la memoria (en las sesiones)",
+                "the memory (in the sessions)",
+            ),
+        ),
+        (
+            "D",
+            pick(
+                "el doctor (en las sesiones)",
+                "the doctor (in the sessions)",
+            ),
+        ),
     ]);
     other.extend(
         keys::GLOBAL
             .iter()
             .map(|b| (b.shown.to_owned(), b.said().to_owned())),
     );
-    sections.push(("other screens", other, vec![]));
+    sections.push((pick("otras pantallas", "other screens"), other, vec![]));
     let key_w = sections
         .iter()
         .flat_map(|(_, rows, _)| rows.iter())
@@ -564,12 +696,18 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
         + 2;
     let width = usize::from(w);
     let mut lines = vec![Line::from(vec![
-        Span::styled("help ", t.bold()),
+        Span::styled(pick("ayuda ", "help "), t.bold()),
         Span::styled(
             if app.host {
-                "· Clio works on this machine; every change is recorded"
+                pick(
+                    "· Clio trabaja en esta máquina; cada cambio queda registrado",
+                    "· Clio works on this machine; every change is recorded",
+                )
             } else {
-                "· Clio works on a copy; you decide what goes back to the original"
+                pick(
+                    "· Clio trabaja en una copia; tú decides qué vuelve al original",
+                    "· Clio works on a copy; you decide what goes back to the original",
+                )
             },
             t.dim(),
         ),
@@ -600,7 +738,7 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
     let c = &app.chat;
     let snap = c.snapshot(app.now_ms, app.fallback());
     lines.push(Line::from(""));
-    lines.push(section(t, "this session", w));
+    lines.push(section(t, pick("esta sesión", "this session"), w));
     let mut spans = vec![Span::raw(" ")];
     spans.extend(super::status::line(t, &snap, width.saturating_sub(1)).spans);
     lines.push(Line::from(spans));
@@ -664,12 +802,18 @@ pub fn draw_help(f: &mut Frame, area: Rect, app: &App) {
         ]
     };
     let mut lines = vec![Line::from(vec![
-        Span::styled("keys ", t.bold()),
+        Span::styled(pick("teclas ", "keys "), t.bold()),
         Span::styled(
             if app.host {
-                "· Clio works on this machine; every change is recorded (clio actions, clio undo)"
+                pick(
+                    "· Clio trabaja en esta máquina; cada cambio queda registrado (clio actions, clio undo)",
+                    "· Clio works on this machine; every change is recorded (clio actions, clio undo)",
+                )
             } else {
-                "· Clio works on a copy; you decide what goes back to the original"
+                pick(
+                    "· Clio trabaja en una copia; tú decides qué vuelve al original",
+                    "· Clio works on a copy; you decide what goes back to the original",
+                )
             },
             t.dim(),
         ),
