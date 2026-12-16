@@ -15,7 +15,7 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<()> {
     match args.as_slice() {
         [serve, dir] if serve == "serve" => agent::serve(Path::new(dir)),
         [reload] if reload == "reload" => reload_cmd(dirs),
-        _ => Err("usage: clio ssh reload".into()),
+        _ => Err(super::words::pick("uso: clio ssh reload", "usage: clio ssh reload").into()),
     }
 }
 
@@ -76,9 +76,10 @@ fn hide(dirs: &Dirs, control: &mut Vec<PathBuf>) {
 /// The person's reload. Their config is read as a tool host reads it: under the launcher that
 /// passed its self-test, Clio's folders hidden; with none, nothing is read.
 fn reload_cmd(dirs: &Dirs) -> Res<()> {
-    let mut cfg = cfg(dirs).ok_or(
+    let mut cfg = cfg(dirs).ok_or(super::words::pick(
+        "el agente ssh de Clio no puede correr aquí (no hay carpeta de ejecución, o ssh no dice el home de passwd)",
         "Clio's ssh agent cannot run here (no runtime folder, or ssh does not say the passwd home)",
-    )?;
+    ))?;
     // The self-test makes its own fresh folder in Clio's (runtime, else data) and removes it.
     let jail = clio_node::HostJail::detect()
         .and_then(|j| j.self_test(&dirs.self_test_parent()).map(|()| j));
@@ -86,7 +87,8 @@ fn reload_cmd(dirs: &Dirs) -> Res<()> {
     cfg.control.extend(dirs.control());
     let askpass = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut ask = |key: &Path| {
-        let typed = super::vault::read_secret(&format!(
+        let typed = super::vault::read_secret(&crate::tr!(
+            "contraseña de {} (no se muestra; vacía la deja cerrada)",
             "passphrase of {} (not shown; empty leaves it locked)",
             key.display()
         ))

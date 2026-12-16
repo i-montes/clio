@@ -1161,10 +1161,13 @@ pub fn cli(d: &Dirs, words: &[&str]) -> Res<()> {
     };
     let mut ask = |(what, dest, why): Asked| {
         println!("{}", sanitize::line(why));
-        super::vault::read_secret(&format!("{what} for {dest} (not shown; empty: none)"))
-            .ok()
-            .filter(|v| !v.is_empty())
-            .map(SecretValue::new)
+        super::vault::read_secret(&crate::tr!(
+            "{what} para {dest} (no se muestra; vacío: ninguno)",
+            "{what} for {dest} (not shown; empty: none)"
+        ))
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(SecretValue::new)
     };
     let done = run(
         d,

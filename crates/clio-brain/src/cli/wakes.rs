@@ -10,22 +10,24 @@ use super::away::{local_stamp, title, wakes_dir};
 use super::home::Dirs;
 use super::tui::commands::Modal;
 use super::tui::sanitize;
+use super::words::pick;
+use crate::tr;
 
 /// One line per wake, oldest first: id, name, when (local time), state, its conversation.
 pub fn lines(d: &Dirs) -> Vec<String> {
     let all = wakes::list(&wakes_dir(d));
     if all.is_empty() {
-        return vec!["no wakes".into()];
+        return vec![pick("no hay despertares", "no wakes").into()];
     }
     all.iter().map(|w| line(d, w)).collect()
 }
 
 fn line(d: &Dirs, w: &Wake) -> String {
     let state = match &w.state {
-        WakeState::Waiting => "waiting".to_owned(),
-        WakeState::Fired { at_ms } => format!("ran {}", local_stamp(*at_ms)),
-        WakeState::Dropped { why } => format!("dropped: {}", sanitize::line(why)),
-        WakeState::Cancelled => "cancelled".to_owned(),
+        WakeState::Waiting => pick("esperando", "waiting").to_owned(),
+        WakeState::Fired { at_ms } => tr!("corrió {}", "ran {}", local_stamp(*at_ms)),
+        WakeState::Dropped { why } => tr!("descartado: {}", "dropped: {}", sanitize::line(why)),
+        WakeState::Cancelled => pick("cancelado", "cancelled").to_owned(),
     };
     format!(
         "{} · {} · {} · {state} · «{}»",
@@ -38,7 +40,8 @@ fn line(d: &Dirs, w: &Wake) -> String {
 
 /// Cancels wake `id`: what to say.
 fn cancel(d: &Dirs, id: &str) -> Result<String, String> {
-    wakes::cancel(&wakes_dir(d), id).map(|w| format!("wake «{}» cancelled", w.name))
+    wakes::cancel(&wakes_dir(d), id)
+        .map(|w| tr!("despertar «{}» cancelado", "wake «{}» cancelled", w.name))
 }
 
 /// `clio wakes [list | cancel <id> | show <id>]`.
@@ -52,9 +55,14 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         }
         ["cancel", id] => println!("{}", cancel(d, id)?),
         ["show", id] => {
-            let w =
-                wakes::get(&wakes_dir(d), id).ok_or_else(|| format!("there is no wake «{id}»"))?;
-            println!("{}\nnote:\n{}", line(d, &w), sanitize::multiline(&w.note));
+            let w = wakes::get(&wakes_dir(d), id)
+                .ok_or_else(|| tr!("no hay ningún despertar «{id}»", "there is no wake «{id}»"))?;
+            println!(
+                "{}\n{}\n{}",
+                line(d, &w),
+                pick("nota:", "note:"),
+                sanitize::multiline(&w.note)
+            );
         }
         _ => return Err("clio wakes [list | cancel <id> | show <id>]".into()),
     }
@@ -66,9 +74,23 @@ pub fn chat_command(d: &Dirs, args: &str) -> Result<Modal, String> {
     let foot = match args.split_whitespace().collect::<Vec<_>>().as_slice() {
         [] => None,
         ["cancel", id] => Some(cancel(d, id)?),
-        _ => return Err("/wakes, or /wakes cancel <id>".into()),
+        _ => {
+            return Err(pick(
+                "/wakes, o /wakes cancel <id>",
+                "/wakes, or /wakes cancel <id>",
+            )
+            .into());
+        }
     };
-    let mut m = Modal::text("wakes", lines(d));
-    m.foot = foot.or_else(|| Some("/wakes cancel <id> · clio wakes show <id> reads a note".into()));
+    let mut m = Modal::text(pick("despertares", "wakes"), lines(d));
+    m.foot = foot.or_else(|| {
+        Some(
+            pick(
+                "/wakes cancel <id> · clio wakes show <id> lee una nota",
+                "/wakes cancel <id> · clio wakes show <id> reads a note",
+            )
+            .into(),
+        )
+    });
     Ok(m)
 }

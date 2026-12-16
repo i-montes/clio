@@ -588,6 +588,10 @@ RUN                   STATUS                FILES  INSTRUCTION
 
 The states are: pending review (it ended and there are changes), no changes, failed (cut by a limit, the model failed or it stopped), cancelled, applied, undone and incomplete (the process died before closing). The stable words are the JSON ones below.
 
+## Language
+
+Clio speaks the language you chose at install: `"ui": {"language": "es"}` (Spanish) or `"en"` (English) in `~/.config/clio/config.json`. With none saved, she speaks English. Her own words follow it: the chat and its boxes, the other screens, `clio doctor` and the commands' messages. To change it, edit that line; each command reads it when it starts, so an open chat keeps its language until you open it again (`clio setup` keeps a language chosen before). The model answers in your language whatever this says. What Clio hands the model (the prompt, the tools' replies, the notices a round reads) and what she saves to memory stay in English, and so do `--json` output, the long usage texts some commands print, and what the tool host or the `clio-vault` program says.
+
 ## In scripts: `--json`, `NO_COLOR`
 
 `clio runs`, `clio show <id>` and `clio doctor` accept `--json` and write JSON on standard output. A run's `status` field is a stable word: `pending_review`, `no_changes`, `failed`, `cancelled`, `applied`, `undone` or `incomplete`; `ending` is how the agent ended (`Final`, `Stopped(Steps)`, `Cancelled`, ...).

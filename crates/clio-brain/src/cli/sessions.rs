@@ -383,7 +383,11 @@ const USAGE: &str = "usage: clio sessions restore [id]
 /// The entry `want` names: the entry name, else the id, else the start of an id; one only.
 fn pick<'a>(all: &'a [Trashed], want: &str) -> Res<&'a Trashed> {
     if want.is_empty() {
-        return Err("give the id (or the entry name) of what to restore".into());
+        return Err(super::words::pick(
+            "di el id (o el nombre de la entrada) de lo que quieres devolver",
+            "give the id (or the entry name) of what to restore",
+        )
+        .into());
     }
     let tiers: [Vec<&Trashed>; 3] = [
         all.iter().filter(|t| t.name == want).collect(),
@@ -391,14 +395,16 @@ fn pick<'a>(all: &'a [Trashed], want: &str) -> Res<&'a Trashed> {
         all.iter().filter(|t| t.id.starts_with(want)).collect(),
     ];
     let Some(hits) = tiers.into_iter().find(|h| !h.is_empty()) else {
-        return Err(format!(
+        return Err(crate::tr!(
+            "nada en la papelera empieza por {:?} (mira `clio sessions restore`)",
             "nothing in the trash starts with {:?} (see `clio sessions restore`)",
             sanitize::line(want)
         ));
     };
     match hits.as_slice() {
         [one] => Ok(one),
-        _ => Err(format!(
+        _ => Err(crate::tr!(
+            "{:?} encaja con más de una entrada de la papelera: da más del id, o el nombre entero de la entrada",
             "{:?} fits more than one entry in the trash: give more of the id, or the whole entry name",
             sanitize::line(want)
         )),
@@ -418,16 +424,27 @@ pub fn run(dirs: &Dirs, argv: &[String]) -> Res<i32> {
     let all = trashed(&trash_dir(dirs));
     let Some(want) = argv.get(1) else {
         if all.is_empty() {
-            println!("the trash is empty");
+            println!(
+                "{}",
+                super::words::pick("la papelera está vacía", "the trash is empty")
+            );
             return Ok(0);
         }
-        println!("deleted (local time)  messages  title  entry");
+        println!(
+            "{}",
+            super::words::pick(
+                "borrada (hora local)  mensajes  título  entrada",
+                "deleted (local time)  messages  title  entry"
+            )
+        );
         let off = super::pending::local_offset() * 1000;
         for t in &all {
             let (n, title) = t
                 .info
                 .as_ref()
-                .map_or((0, "(unreadable)"), |i| (i.messages, &i.title));
+                .map_or((0, super::words::pick("(ilegible)", "(unreadable)")), |i| {
+                    (i.messages, &i.title)
+                });
             println!(
                 "{}  {n:>8}  {}  {}",
                 super::stamp(t.at_ms + off),
@@ -459,7 +476,8 @@ pub fn run(dirs: &Dirs, argv: &[String]) -> Res<i32> {
         .iter()
         .find(|(_, to)| std::fs::symlink_metadata(to).is_ok())
     {
-        return Err(format!(
+        return Err(crate::tr!(
+            "{} ya está ahí: no se devolvió nada",
             "{} is already there: nothing was restored",
             taken.display()
         ));
@@ -472,25 +490,36 @@ pub fn run(dirs: &Dirs, argv: &[String]) -> Res<i32> {
     let _ = std::fs::remove_dir(t.dir.join("claude"));
     let _ = std::fs::remove_dir(&t.dir);
     println!(
-        "restored {} to {}",
-        t.name,
-        sanitize::line(&pieces[0].1.display().to_string())
+        "{}",
+        crate::tr!(
+            "devuelta {} a {}",
+            "restored {} to {}",
+            t.name,
+            sanitize::line(&pieces[0].1.display().to_string())
+        )
     );
     Ok(0)
 }
 
 /// One line for the person about what a plan removes.
 pub fn describe(p: &Plan) -> String {
+    use super::words::pick;
     match (&p.run, p.unapplied) {
-        (None, _) => "the conversation only".into(),
-        (Some(_), Some(0)) => "the conversation and its working copy".into(),
-        (Some(_), Some(n)) => format!(
+        (None, _) => pick("solo la conversación", "the conversation only").into(),
+        (Some(_), Some(0)) => pick(
+            "la conversación y su copia de trabajo",
+            "the conversation and its working copy",
+        )
+        .into(),
+        (Some(_), Some(n)) => crate::tr!(
+            "la conversación y su copia de trabajo, con {n} archivo(s) cambiados SIN APLICAR a tu carpeta",
             "the conversation and its working copy, with {n} changed file(s) NOT APPLIED to your folder"
         ),
-        (Some(_), None) => {
-            "the conversation and its working copy (it could not be told whether it has changes not applied)"
-                .into()
-        }
+        (Some(_), None) => pick(
+            "la conversación y su copia de trabajo (no se pudo saber si tiene cambios sin aplicar)",
+            "the conversation and its working copy (it could not be told whether it has changes not applied)",
+        )
+        .into(),
     }
 }
 

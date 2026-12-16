@@ -11,12 +11,30 @@ use clio_brain::pi::launch::Secret;
 use serde_json::Value;
 
 use super::home::{Config, Dirs, lacks_bridge, names_builtin_adapter};
+use super::words::pick;
 use super::{Args, Res, io_err, usage, vault, write_private};
+use crate::tr;
 
-const CLAUDE_WARNING: &str = "Clio uses your subscription through Claude Code (official). Paste a token from `claude setup-token`, or press Enter to sign in now.";
-const CLAUDE_BEFORE: &str = "Sign in in the browser. When Claude shows the token, copy it and press Ctrl-C, then paste it.\nTo leave without signing in: Ctrl-C, then Enter.";
-const CLAUDE_ASK: &str =
-    "Paste the token and press Enter (an empty line leaves without connecting).";
+fn claude_warning() -> &'static str {
+    pick(
+        "Clio usa tu suscripción a través de Claude Code (oficial). Pega un token de `claude setup-token`, o pulsa Enter para iniciar sesión ahora.",
+        "Clio uses your subscription through Claude Code (official). Paste a token from `claude setup-token`, or press Enter to sign in now.",
+    )
+}
+
+fn claude_before() -> &'static str {
+    pick(
+        "Inicia sesión en el navegador. Cuando Claude muestre el token, cópialo y pulsa Ctrl-C; luego pégalo.\nPara salir sin iniciar sesión: Ctrl-C y luego Enter.",
+        "Sign in in the browser. When Claude shows the token, copy it and press Ctrl-C, then paste it.\nTo leave without signing in: Ctrl-C, then Enter.",
+    )
+}
+
+fn claude_ask() -> &'static str {
+    pick(
+        "Pega el token y pulsa Enter (una línea vacía sale sin conectar).",
+        "Paste the token and press Enter (an empty line leaves without connecting).",
+    )
+}
 
 pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     let mut args = Args::new(args);
@@ -24,12 +42,17 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     let model_arg = args.value("--model")?;
     let rest = args.rest()?;
     let [name] = rest.as_slice() else {
-        return Err(
-            "usage: clio connect opencode|claude|anthropic-api [--model M] [--new-key]".into(),
-        );
+        return Err(pick(
+            "uso: clio connect opencode|claude|anthropic-api [--model M] [--new-key]",
+            "usage: clio connect opencode|claude|anthropic-api [--model M] [--new-key]",
+        )
+        .into());
     };
     let c = by_name(name).ok_or_else(|| {
-        format!("unknown connector {name:?}: use clio connect opencode|claude|anthropic-api")
+        tr!(
+            "conector desconocido {name:?}: usa clio connect opencode|claude|anthropic-api",
+            "unknown connector {name:?}: use clio connect opencode|claude|anthropic-api"
+        )
     })?;
     let model = model_arg.unwrap_or_else(|| c.default_model.to_owned());
 
@@ -39,7 +62,11 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     let cfg = Config::load_with_provider(dirs, c.provider)?;
     // Without the bridge the subscription cannot be used at all: nothing is stored.
     if lacks_bridge(dirs, c) {
-        return Err("the Claude bridge (pi-claude-agent-sdk) is missing: clio pi install".into());
+        return Err(pick(
+            "falta el puente de Claude (pi-claude-agent-sdk): clio pi install",
+            "the Claude bridge (pi-claude-agent-sdk) is missing: clio pi install",
+        )
+        .into());
     }
 
     let mut key = None;
@@ -48,37 +75,63 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
         let value = clio_vault::SecretValue::new(value);
         store_key(dirs, c, &value)?;
         println!(
-            "key for {} stored in the vault (model:{})",
-            c.name, c.domain
+            "{}",
+            tr!(
+                "clave de {} guardada en el baúl (model:{})",
+                "key for {} stored in the vault (model:{})",
+                c.name,
+                c.domain
+            )
         );
         if let Some(f) = old_file
-            && ask(&format!("Delete {}? [y/N]", f.display()))?
+            && ask(&tr!("¿Borrar {}?", "Delete {}?", f.display()))?
         {
             std::fs::remove_file(&f).map_err(|e| io_err(&f, &e))?;
-            println!("deleted {}", f.display());
+            println!("{}", tr!("borrado {}", "deleted {}", f.display()));
         }
         key = Some(Secret::new(value.expose()));
     } else if c.name == "opencode" {
         let f = dirs.config.join("opencode-api-key");
         if f.exists() {
             println!(
-                "the key is already in the vault; {} is no longer used: rm {}",
-                f.display(),
-                f.display()
+                "{}",
+                tr!(
+                    "la clave ya está en el baúl; {} ya no se usa: rm {}",
+                    "the key is already in the vault; {} is no longer used: rm {}",
+                    f.display(),
+                    f.display()
+                )
             );
         }
     }
 
     switch_config(dirs, c, &model)?;
-    println!("active model: {} / {model}", c.name);
+    println!(
+        "{}",
+        tr!(
+            "modelo activo: {} / {model}",
+            "active model: {} / {model}",
+            c.name
+        )
+    );
     if !names_builtin_adapter(&cfg.model.command) {
         println!(
-            "model.command is a program of yours: it will receive the model of {} but not its key",
-            c.name
+            "{}",
+            tr!(
+                "model.command es un programa tuyo: recibirá el modelo de {} pero no su clave",
+                "model.command is a program of yours: it will receive the model of {} but not its key",
+                c.name
+            )
         );
     }
     if !usage::window_for(dirs, c.provider, &model).1 {
-        println!("unknown context window for {model}");
+        println!(
+            "{}",
+            tr!(
+                "ventana de contexto desconocida para {model}",
+                "unknown context window for {model}"
+            )
+        );
     }
 
     // The probe always goes through the connector's own adapter, whatever model.command says.
@@ -87,16 +140,31 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
         None => match vault::model_key(dirs, c) {
             Ok(k) => k,
             Err(e) => {
-                println!("stored, but {} did not answer: {e}", c.name);
+                println!("{}", not_answered(c, &e));
                 return Ok(0);
             }
         },
     };
     match probe(dirs, cfg, c, &model, &key) {
-        Ok(()) => println!("connected: {} / {model} answered", c.name),
-        Err(e) => println!("stored, but {} did not answer: {e}", c.name),
+        Ok(()) => println!(
+            "{}",
+            tr!(
+                "conectado: {} / {model} respondió",
+                "connected: {} / {model} answered",
+                c.name
+            )
+        ),
+        Err(e) => println!("{}", not_answered(c, &e)),
     }
     Ok(0)
+}
+
+fn not_answered(c: &Connector, e: &str) -> String {
+    tr!(
+        "guardado, pero {} no respondió: {e}",
+        "stored, but {} did not answer: {e}",
+        c.name
+    )
 }
 
 /// Puts `value` in the vault as connector `c`'s key, allowed only to `model:<its domain>`: what
@@ -225,16 +293,17 @@ fn end_on_signal(child: &mut std::process::Child, got: &std::sync::atomic::Atomi
 /// The key to store, and the old key file to offer deleting when it was the source.
 fn ask_key(dirs: &Dirs, c: &Connector) -> Res<(String, Option<std::path::PathBuf>)> {
     if c.name == "claude" {
-        println!("{CLAUDE_WARNING}");
+        println!("{}", claude_warning());
         let mut v = vault::read_secret("token")?.trim().to_owned();
         // Nothing pasted: the same sign-in the installer offers.
         if v.is_empty()
-            && let Some(k) = claude_sign_in(dirs, CLAUDE_BEFORE, CLAUDE_ASK)
+            && let Some(k) = claude_sign_in(dirs, claude_before(), claude_ask())
         {
             v = k.expose().to_owned();
         }
         if !v.starts_with(c.key_prefix) {
-            return Err(format!(
+            return Err(tr!(
+                "eso no es un token de suscripción (debe empezar por {}): no se guardó nada. Sale de: claude setup-token",
                 "that is not a subscription token (it must start with {}): nothing was stored. It comes from: claude setup-token",
                 c.key_prefix
             ));
@@ -242,9 +311,12 @@ fn ask_key(dirs: &Dirs, c: &Connector) -> Res<(String, Option<std::path::PathBuf
         return Ok((v, None));
     }
     if c.name == "anthropic-api" {
-        let v = vault::read_secret("Anthropic API key")?.trim().to_owned();
+        let v = vault::read_secret(pick("clave de la API de Anthropic", "Anthropic API key"))?
+            .trim()
+            .to_owned();
         if !v.starts_with(c.key_prefix) {
-            return Err(format!(
+            return Err(tr!(
+                "eso no es una clave de la API de Anthropic (debe empezar por {}): no se guardó nada",
                 "that is not an Anthropic API key (it must start with {}): nothing was stored",
                 c.key_prefix
             ));
@@ -258,25 +330,39 @@ fn ask_key(dirs: &Dirs, c: &Connector) -> Res<(String, Option<std::path::PathBuf
         .ok()
         .map(|v| v.trim().to_owned());
     if let Some(v) = from_env.filter(|v| !v.is_empty())
-        && ask(&format!("Take the key from {}? [y/N]", c.key_env))?
+        && ask(&tr!(
+            "¿Tomar la clave de {}?",
+            "Take the key from {}?",
+            c.key_env
+        ))?
     {
         return Ok((v, None));
     }
     if let Some(v) = from_file.filter(|v| !v.is_empty())
-        && ask(&format!("Take the key from {}? [y/N]", file.display()))?
+        && ask(&tr!(
+            "¿Tomar la clave de {}?",
+            "Take the key from {}?",
+            file.display()
+        ))?
     {
         return Ok((v, Some(file)));
     }
-    let v = vault::read_secret("opencode key")?.trim().to_owned();
+    let v = vault::read_secret(pick("clave de opencode", "opencode key"))?
+        .trim()
+        .to_owned();
     if v.is_empty() {
-        return Err("no key was received: nothing was stored".into());
+        return Err(pick(
+            "no llegó ninguna clave: no se guardó nada",
+            "no key was received: nothing was stored",
+        )
+        .into());
     }
     Ok((v, None))
 }
 
 /// A yes/no question on stdin (tests pipe it): only `y` is yes (`s` is still accepted).
 fn ask(question: &str) -> Res<bool> {
-    print!("{question} ");
+    print!("{question} {} ", pick("[s/N]", "[y/N]"));
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     std::io::stdin()
