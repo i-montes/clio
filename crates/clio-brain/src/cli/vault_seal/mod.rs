@@ -1,6 +1,6 @@
 //! The vault's passphrase, sealed to this machine (S-80): only this user on this machine can
 //! open it, so the vault can open itself after a restart. How is the system's (`linux.rs`:
-//! `systemd-creds --user`, into `<data>/vault.sealed`). The passphrase travels only through the child's standard input (sealing) and
+//! `systemd-creds --user`, into `<data>/vault.sealed`; `macos.rs`: the login Keychain). The passphrase travels only through the child's standard input (sealing) and
 //! standard output (unsealing): never an argument, a variable, a log or a message.
 
 use clio_vault::SecretValue;
@@ -17,6 +17,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
 
+use os::forget_item;
 /// `available`: whether this machine can seal. `seal`: seals `pass` (a failed seal never leaves
 /// half of one where a good one was). `unseal`: the passphrase sealed here, `None` when nothing
 /// was.
@@ -31,6 +32,9 @@ pub fn sealed(dirs: &Dirs) -> bool {
 /// Deletes the sealed passphrase; `false` when there was none.
 pub fn forget(dirs: &Dirs) -> Res<bool> {
     let file = dirs.vault_sealed();
+    if file.is_file() {
+        forget_item()?;
+    }
     match std::fs::remove_file(&file) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),

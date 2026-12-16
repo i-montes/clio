@@ -122,6 +122,11 @@ fn unseal_with(bin: &Path, dirs: &Dirs) -> Res<Option<SecretValue>> {
     }
 }
 
+/// Nothing besides the file: it is the seal.
+pub(super) fn forget_item() -> Res<()> {
+    Ok(())
+}
+
 /// Runs the tool for the current user and gives what it wrote to its standard output. `stdin` is
 /// what it reads (the passphrase). A failure says in one line what the tool said, never raw: it
 /// can name paths.
