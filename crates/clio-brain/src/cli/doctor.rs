@@ -1038,6 +1038,19 @@ fn ssh_lines(o: &mut Report, dirs: &Dirs) {
     if let Some(why) = &st.problem {
         o.say(Level::Warn, format!("ssh agent: {why}"), None);
     }
+    // What the last line without a key ran into, from the log that outlives the agent.
+    if let Some((ms, event, why)) = ssh::last_logged(&cfg) {
+        let ago = u64::try_from(super::now_ms().saturating_sub(ms) / 1000).unwrap_or(0);
+        o.say(
+            if ago < 86_400 {
+                Level::Warn
+            } else {
+                Level::Pass
+            },
+            format!("ssh: {} ago, {event}: {why}", super::usage::duration(ago)),
+            Some(format!("Every case is in {}.", cfg.log.display())),
+        );
+    }
     for k in &st.skipped {
         let k = k.display();
         o.say(

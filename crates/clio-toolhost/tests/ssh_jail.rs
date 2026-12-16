@@ -86,6 +86,7 @@ fn world() -> Option<World> {
     let cfg = SshCfg {
         dir: lab.dir.clone(),
         named: state.join("ssh-named"),
+        log: state.join("ssh.log"),
         home: lab.home.clone(),
         own_keys: lab.root.join("etc-ssh"),
         serve: vec![
@@ -1515,6 +1516,13 @@ fn a_dangling_ssh_link_is_refused() {
     assert_eq!(refresh(&w.cfg, &[]).unwrap_err(), e);
     let r = exec(&h, "ssh permitted echo AUTH-OK");
     assert!(r.content.contains(ssh::NO_AGENT), "{r:?}");
+    // The model is told the reason, and the log that outlives the agent keeps it.
+    assert!(
+        r.content.contains(&format!("{} {e}", ssh::NO_AGENT)),
+        "{r:?}"
+    );
+    let (_, event, why) = ssh::last_logged(&w.cfg).expect("a line in ssh.log");
+    assert_eq!((event.as_str(), why.as_str()), ("no agent", e.as_str()));
 }
 
 // S-75: a copy of `~/.ssh` a build cut short left behind is removed when a tool host starts, but
