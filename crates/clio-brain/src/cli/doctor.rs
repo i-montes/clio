@@ -723,20 +723,26 @@ fn away_line(o: &mut Report, dirs: &Dirs) {
 /// wait): without one the chat's notices are all there is.
 fn notify_line(o: &mut Report, found: Option<&Path>) {
     if found.is_none() {
+        // The system's own notifier: `notify-send` on Linux, `osascript` on macOS.
+        let tool = super::desktop::NOTIFIER.rsplit('/').next().unwrap_or("");
         o.say(
             Level::Warn,
-            pick(
-                "notify-send: no se encontró: Clio no puede avisarte en este escritorio",
-                "notify-send: not found: Clio cannot alert you on this desktop",
-            )
-            .into(),
-            Some(
-                pick(
-                    "instala notify-send (libnotify) para recibir sus notificaciones",
-                    "install notify-send (libnotify) to get her notifications",
-                )
-                .into(),
+            tr!(
+                "{tool}: no se encontró: Clio no puede avisarte en este escritorio",
+                "{tool}: not found: Clio cannot alert you on this desktop"
             ),
+            Some(if cfg!(target_os = "macos") {
+                tr!(
+                    "{tool} viene con macOS ({}): sin él, sus avisos quedan solo en el chat",
+                    "{tool} comes with macOS ({}): without it her notices stay in the chat",
+                    super::desktop::NOTIFIER
+                )
+            } else {
+                tr!(
+                    "instala {tool} (libnotify) para recibir sus notificaciones",
+                    "install {tool} (libnotify) to get her notifications"
+                )
+            }),
         );
     }
 }
@@ -2038,16 +2044,27 @@ mod tests {
     #[test]
     fn doctor_says_when_there_is_no_desktop_notifier() {
         let mut o = Report::default();
-        notify_line(&mut o, Some(Path::new("/usr/bin/notify-send")));
+        notify_line(&mut o, Some(Path::new(crate::cli::desktop::NOTIFIER)));
         assert!(o.checks.is_empty(), "{:?}", o.checks);
         notify_line(&mut o, None);
         assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
         assert_eq!(o.checks[0].level, Level::Warn);
+        // The system's own tool, by name: never Linux's on a Mac.
+        let tool = if cfg!(target_os = "macos") {
+            "osascript"
+        } else {
+            "notify-send"
+        };
         assert_eq!(
             o.checks[0].msg,
-            "notify-send: not found: Clio cannot alert you on this desktop"
+            format!("{tool}: not found: Clio cannot alert you on this desktop")
         );
-        assert!(o.checks[0].hint.is_some());
+        assert!(
+            o.checks[0]
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains(tool))
+        );
     }
 
     // The round's reading of the connectors is said either way, as information: a warning would

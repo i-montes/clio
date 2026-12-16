@@ -82,15 +82,23 @@ fn doctor_says_when_clio_cannot_alert_the_desktop() {
         let o = e.try_clio_with(&["doctor"], &[("CLIO_NOTIFY_SEND", notifier.as_os_str())]);
         String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()
     };
-    let out = run(&e.tmp.path().join("no-such-notify-send"));
+    // The system's own tool, by name: `osascript` on a Mac.
+    let tool = if cfg!(target_os = "macos") {
+        "osascript"
+    } else {
+        "notify-send"
+    };
+    let out = run(&e.tmp.path().join("no-such-notifier"));
     assert!(
-        out.contains("notify-send: not found: Clio cannot alert you on this desktop"),
+        out.contains(&format!(
+            "{tool}: not found: Clio cannot alert you on this desktop"
+        )),
         "{out}"
     );
-    let double = e.tmp.path().join("notify-send");
+    let double = e.tmp.path().join(tool);
     std::fs::write(&double, "#!/bin/sh\n").unwrap();
     let out = run(&double);
-    assert!(!out.contains("notify-send: not found"), "{out}");
+    assert!(!out.contains(": not found: Clio cannot alert"), "{out}");
 }
 
 // S-58
