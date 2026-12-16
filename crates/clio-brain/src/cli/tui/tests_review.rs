@@ -454,7 +454,7 @@ fn a_reopened_session_shows_the_reviews_turn_as_the_reviews_not_the_persons() {
         None,
     );
     let n = notes(&a);
-    assert_eq!(n, vec![super::review::REVIEW_TURN]);
+    assert_eq!(n, vec![super::review::review_turn()]);
     assert!(!a.chat.items.iter().any(|i| matches!(i, Item::User(_))));
 }
 
@@ -853,7 +853,7 @@ fn said(a: &App) -> Vec<String> {
 // off, the notes are as before.
 #[test]
 fn a_service_registered_under_bypass_is_said_so_and_the_model_gets_one_turn() {
-    use super::approvals::MANAGE_TURN;
+    use super::approvals::manage_turn;
     use crate::cli::chat::SkillOutcome;
     let mut a = idle();
     a.chat.approvals.bypass = true;
@@ -900,7 +900,7 @@ fn a_service_registered_under_bypass_is_said_so_and_the_model_gets_one_turn() {
         vec![Input::Bg(Bg::Acted("sid".into(), vec![outcome.into()]))],
     );
     assert_eq!(own_turns(&cmds), 1, "{cmds:?}");
-    assert_eq!(said(&a).last().map(String::as_str), Some(MANAGE_TURN));
+    assert_eq!(said(&a).last().map(String::as_str), Some(manage_turn()));
     assert!(said(&a).iter().any(|n| n == outcome));
     let (_, cmds) = feed(a, vec![settled(Some(1000)), key(KeyCode::Down)]);
     assert_eq!(own_turns(&cmds), 0, "once");
@@ -955,7 +955,7 @@ fn a_service_registered_under_bypass_is_said_so_and_the_model_gets_one_turn() {
 // review's; one the person approves in the box is told in ONE turn too, as the approvals'.
 #[test]
 fn a_refused_or_box_approved_service_is_told_to_the_model_once() {
-    use super::approvals::APPROVALS_TURN;
+    use super::approvals::approvals_turn;
     use crate::cli::chat::SkillOutcome;
     let mut a = idle();
     a.chat.approvals.bypass = true;
@@ -996,7 +996,7 @@ fn a_refused_or_box_approved_service_is_told_to_the_model_once() {
         ))],
     );
     assert_eq!(own_turns(&cmds), 1, "{cmds:?}");
-    assert_eq!(said(&a).last().map(String::as_str), Some(APPROVALS_TURN));
+    assert_eq!(said(&a).last().map(String::as_str), Some(approvals_turn()));
     let (_, cmds) = feed(a, vec![settled(Some(1000)), key(KeyCode::Down)]);
     assert_eq!(own_turns(&cmds), 0, "once");
 }
