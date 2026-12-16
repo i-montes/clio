@@ -406,7 +406,15 @@ fn path_refused(
     if !plain {
         return Some(format!("{}: an absolute, plain path", one_line(p)));
     }
-    let under_root = |r: &&str| path.starts_with(r) && path != Path::new(r);
+    // A root by its name or as the kernel names it (on macOS `/var` is `/private/var`).
+    let under_root = |r: &&str| {
+        [
+            PathBuf::from(r),
+            std::fs::canonicalize(r).unwrap_or_else(|_| r.into()),
+        ]
+        .iter()
+        .any(|r| path.starts_with(r) && path != r)
+    };
     let inside = (path.starts_with(home) && path != home)
         || (read && HIDDEN_ROOTS.iter().any(under_root) && !home.starts_with(path));
     if !inside {

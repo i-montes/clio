@@ -3158,7 +3158,7 @@ mod tests {
                 control: d.control(),
                 rules: HostRules::factory(),
                 run: "r1".into(),
-                launcher: Some(clio_node::Launcher::Bwrap),
+                launcher: Some(super::super::mcp_servers::tests::LAUNCHER),
                 ssh: None,
             });
             clio_toolhost::ToolHost::new(c).unwrap()

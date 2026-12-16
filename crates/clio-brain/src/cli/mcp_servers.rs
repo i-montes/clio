@@ -762,8 +762,12 @@ pub(super) fn registry_lock(stage: &Path, shipped: Option<&str>) -> Res<(Value, 
 
 /// What a server's jail shows of Node and npm (S-70): the `node` binary alone (it needs no other
 /// file to start), and npm's own package folder (`…/lib/node_modules/npm`, two up from
-/// `npm-cli.js`). `Err` when one of them would be the home, a folder above it, or one holding
-/// Clio's folders: that Node is not used for a server.
+/// `npm-cli.js`). A Homebrew Node (macOS) loads its libraries (`libnode`, `libuv`, ICU) from the
+/// packages of its prefix: `Cellar` and `opt` (links into it) are shown too, and its OpenSSL's
+/// settings (`etc/openssl@*`, read when Node starts). They hold programs and their settings; the
+/// rest of the prefix's `var` and `etc` (a database's files, other programs' settings) stays
+/// hidden. `Err` when one of them would be the home, a folder above it, or one holding Clio's
+/// folders: that Node is not used for a server.
 pub fn tool_windows(
     node: &Path,
     npm: &Path,
@@ -774,7 +778,28 @@ pub fn tool_windows(
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| format!("npm at {} has no package folder", npm.display()))?;
-    let out = vec![node.to_path_buf(), npm_dir.to_path_buf()];
+    let mut out = vec![node.to_path_buf(), npm_dir.to_path_buf()];
+    if let Some(cellar) = node.canonicalize().ok().and_then(|n| {
+        n.ancestors()
+            .find(|a| a.file_name().is_some_and(|f| f == "Cellar"))
+            .map(Path::to_path_buf)
+    }) {
+        let opt = cellar.with_file_name("opt");
+        let etc = cellar.with_file_name("etc");
+        out.extend([cellar, opt]);
+        out.extend(
+            fs::read_dir(&etc)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name();
+                    name.to_string_lossy()
+                        .starts_with("openssl")
+                        .then(|| etc.join(&name))
+                }),
+        );
+    }
     for w in &out {
         if home.starts_with(w) || control.iter().any(|c| c.starts_with(w)) {
             return Err(format!(
@@ -2277,16 +2302,23 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             .and_then(|p| p.canonicalize().ok())
     }
 
-    /// bwrap and node, if both run here (else the test says it was skipped).
+    /// The system's jail for a server: bwrap on Linux, Seatbelt on macOS.
+    pub(crate) const LAUNCHER: Launcher = if cfg!(target_os = "macos") {
+        Launcher::Seatbelt
+    } else {
+        Launcher::Bwrap
+    };
+
+    /// The jail and node, if both run here (else the test says it was skipped).
     fn jail() -> Option<(HostJail, PathBuf)> {
         let Some(node) = node() else {
             skipped("no node here", "CLIO_REQUIRE_PI");
             return None;
         };
-        let h = match HostJail::with(Launcher::Bwrap) {
+        let h = match HostJail::with(LAUNCHER) {
             Ok(h) => h,
             Err(e) => {
-                skipped(&format!("no bwrap jail here: {e}"), "CLIO_REQUIRE_JAIL");
+                skipped(&format!("no jail here: {e}"), "CLIO_REQUIRE_JAIL");
                 return None;
             }
         };
@@ -2319,7 +2351,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             Ok(o) if o.success() => Some((h, node)),
             r => {
                 skipped(
-                    &format!("bwrap cannot start here, nothing was tested: {r:?}"),
+                    &format!("the jail cannot start here, nothing was tested: {r:?}"),
                     "CLIO_REQUIRE_JAIL",
                 );
                 None
@@ -2371,7 +2403,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 control: d.control(),
                 rules: HostRules::factory(),
                 run: "r1".into(),
-                launcher: Some(Launcher::Bwrap),
+                launcher: Some(LAUNCHER),
                 ssh: None,
             });
             ToolHost::new(c).unwrap()
@@ -2604,7 +2636,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             "{seen}"
         );
         assert!(s(&e.root().join("state")).starts_with("no:"), "{seen}");
-        assert_eq!(seen["/run"], "dir:0", "{seen}");
+        run_is_empty(&seen);
         assert!(
             seen["HOME"].as_str().unwrap().contains("/mcp/npm/home-"),
             "{seen}"
@@ -2730,7 +2762,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 "{p:?}: {seen}"
             );
         }
-        assert_eq!(seen["/run"], "dir:0", "{seen}");
+        run_is_empty(&seen);
         assert_eq!(seen["$STATUS_KEY"], KEY.len(), "{seen}");
         assert_eq!(
             seen["$HTTPS_PROXY"],
@@ -2738,8 +2770,9 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             "{seen}"
         );
         assert_eq!(seen["argv_with_key"], 0, "{seen}");
+        // macOS has no pid namespace: `ps` there sees the user's processes (none with the key).
         assert!(
-            seen["pids"].as_u64().unwrap() < 10,
+            cfg!(target_os = "macos") || seen["pids"].as_u64().unwrap() < 10,
             "its own pid namespace: {seen}"
         );
         // What it says of its secret is struck out.
@@ -2819,11 +2852,22 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         );
     }
 
+    /// `/run` is an empty folder under bwrap; macOS has none.
+    fn run_is_empty(seen: &Value) {
+        if cfg!(target_os = "linux") {
+            assert_eq!(seen["/run"], "dir:0", "{seen}");
+        } else {
+            assert_eq!(seen["/run"], "no:ENOENT", "{seen}");
+        }
+    }
+
     /// How many of this process's threads are named `name`: a thread takes the name of the one
     /// that started it, and Linux keeps 15 bytes of a name.
     fn named(name: &str) -> usize {
-        fs::read_dir("/proc/self/task")
-            .unwrap()
+        let Ok(tasks) = fs::read_dir("/proc/self/task") else {
+            return 0;
+        };
+        tasks
             .flatten()
             .filter(|t| {
                 fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim_end() == name)
@@ -2865,11 +2909,12 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             s
         };
         let first = call("c1");
-        // Its connection's thread is one of them while the connection is open.
+        // Its connection's thread is one of them while the connection is open (threads are
+        // counted through Linux's /proc).
         let n = named(NAME);
         drop(first);
         let until = Instant::now() + Duration::from_secs(60);
-        while named(NAME) >= n {
+        while cfg!(target_os = "linux") && named(NAME) >= n {
             assert!(
                 Instant::now() < until,
                 "the first call's thread did not end"
@@ -2951,8 +2996,13 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let mut shown = e.port.windows().unwrap();
         shown.extend([e.port.exe.clone(), e.d().data.clone(), open.clone()]);
         for root in ["/opt", "/srv"] {
-            let n = super::super::services::tests::shown_in(root, &shown);
-            assert_eq!(seen[root], format!("dir:{n}"), "{seen}");
+            if cfg!(target_os = "linux") {
+                let n = super::super::services::tests::shown_in(root, &shown);
+                assert_eq!(seen[root], format!("dir:{n}"), "{seen}");
+            } else {
+                // Seatbelt makes no mount points: the root is walled whole, its pieces windows.
+                assert!(seen[root].as_str().unwrap().starts_with("no:"), "{seen}");
+            }
         }
         assert!(fs::read_to_string(&site).is_ok(), "outside, it is readable");
     }
@@ -3127,6 +3177,36 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         );
     }
 
+    // S-70: a Homebrew Node loads its libraries from its prefix's packages: `Cellar` and `opt`
+    // are shown with it, never the prefix itself (its `var` holds databases).
+    #[test]
+    fn a_homebrew_node_is_shown_with_its_prefix() {
+        let t = tempfile::tempdir().unwrap();
+        let brew = t.path().canonicalize().unwrap().join("brew");
+        let node = brew.join("Cellar/node@24/24.1.0/bin/node");
+        let npm = brew.join("lib/node_modules/npm/bin/npm-cli.js");
+        let (ssl, db) = (
+            brew.join("etc/openssl@4/openssl.cnf"),
+            brew.join("etc/my.cnf"),
+        );
+        for f in [&node, &npm, &ssl, &db] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "").unwrap();
+        }
+        let home = Path::new("/h/u");
+        let w = tool_windows(&node, &npm, home, &[home.join(".local/share/clio")]).unwrap();
+        assert_eq!(
+            w,
+            [
+                node.clone(),
+                brew.join("lib/node_modules/npm"),
+                brew.join("Cellar"),
+                brew.join("opt"),
+                brew.join("etc/openssl@4")
+            ]
+        );
+    }
+
     // S-70: what a server's jail shows of Node and npm: the `node` binary and npm's package
     // folder, never the home, a folder above it, or one holding Clio's folders.
     #[test]
@@ -3177,6 +3257,15 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             let node = dir.join("node");
             if fs::hard_link(&e.port.node, &node).is_err() {
                 eprintln!("SKIPPED (Node cannot be linked into the test's home here)");
+                return;
+            }
+            // A Node that loads its libraries from where it was installed (Homebrew's) does not
+            // start from another folder, jail or not.
+            let alone = std::process::Command::new(&node).arg("--version").output();
+            if !alone.is_ok_and(|o| o.status.success()) {
+                eprintln!(
+                    "SKIPPED (this Node does not start from another folder: not a single binary)"
+                );
                 return;
             }
             let port = Port {

@@ -287,8 +287,11 @@ impl HostJail {
         // It outlives this call: what it needs stays on disk.
         kept.keep();
         let mut c = clio_core::child::command(&program);
+        // From a folder every jail may read (as `run_command`): `sh` asks where it is before it
+        // goes to its own, and Clio's folder may be walled.
         c.args(args)
             .env_clear()
+            .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

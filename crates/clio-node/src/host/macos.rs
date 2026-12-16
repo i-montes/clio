@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{HostJob, JOB_ENV_KEYS, Launcher, ServiceRun};
+use super::{HostJob, JOB_ENV_KEYS, Launcher, SERVICE_TASKS, ServiceRun};
 use crate::jail::guard::Guard;
 use crate::jail::{Limits, ScratchDir, find_in_trusted};
 use crate::seatbelt::Profile;
@@ -192,10 +192,31 @@ impl HostJail {
         _scoped: bool,
     ) -> Result<super::Built, String> {
         let Tools::Seatbelt { developer } = &self.tools;
-        // shortcut: services' runs (memory and processes by the guard, `nice`) come in their own
-        // change of the macOS plan (fase 1, tarea 6); until then none runs here.
-        if svc.is_some() {
-            return Err("a service's run does not run on macOS yet".into());
+        // A service's run (and an MCP server's): the system read-only, writable only its own
+        // paths, no network, a time limit; memory and processes by the guard, CPU time by
+        // `ulimit -t` (its share of the time limit), `nice` when it waits for nobody.
+        if let Some(s) = svc {
+            if job.network || job.timeout.is_none() || job.read_only {
+                return Err("a service runs with no network of its own and a time limit".into());
+            }
+            if s.cpu_percent == 0 || s.memory_mb == 0 {
+                return Err("a service needs a processor and a memory limit".into());
+            }
+        }
+        let read_only = job.read_only || svc.is_some();
+        // Each writable path must exist and be named as it is (no link in it).
+        let mut writable = Vec::new();
+        for w in svc.map_or(&[][..], |s| &s.writable[..]) {
+            let c = w
+                .canonicalize()
+                .map_err(|e| format!("writable path {}: {e}", w.display()))?;
+            if c != system_named(w) {
+                return Err(format!(
+                    "writable path {} is not absolute or goes through a link",
+                    w.display()
+                ));
+            }
+            writable.push(c);
         }
         // A path shown at another is a mount: Seatbelt has none (the design, C).
         if !job.binds.is_empty() {
@@ -256,7 +277,7 @@ impl HostJail {
             p.read(r)?;
         }
         for w in WRITABLE.iter().map(Path::new).filter(|w| w.exists()) {
-            if job.read_only {
+            if read_only {
                 p.read(w)?;
             } else {
                 p.read_write(w)?;
@@ -269,7 +290,7 @@ impl HostJail {
             "(allow file-read* file-write-data file-ioctl (subpath \"/dev/fd\"))\n\
              (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.membership\"))",
         );
-        if job.read_only {
+        if read_only {
             p.read(&home)?.read(&cwd)?;
         } else {
             // Its sockets too, as under bwrap (a wall closes those under it again): the shared
@@ -279,8 +300,12 @@ impl HostJail {
                 .sockets_in(&home)?
                 .sockets_in(&cwd)?;
         }
-        // The run's own: open even where a mask covers the temporary folder.
+        // The run's own: open even where a mask covers the temporary folder. A service's writable
+        // paths too, inside a mask or not (a state folder sits under Clio's data).
         p.own(&tmp)?.sockets_in(&tmp)?.read(&canary)?;
+        for w in &writable {
+            p.own(w)?;
+        }
         for m in &job.masks {
             p.wall(m)?;
         }
@@ -298,7 +323,7 @@ impl HostJail {
         // deepest folder that exists, and the folders above it. A view (a folder holding a walled
         // file) needs nothing more: Seatbelt's walls follow the path, so a file replaced under a
         // walled name is walled still.
-        if !job.read_only {
+        if !read_only {
             for h in &job.holds {
                 if let Some(d) = h
                     .ancestors()
@@ -324,6 +349,7 @@ impl HostJail {
         if let Some(d) = developer {
             env.push(("DEVELOPER_DIR".into(), lossy(d)));
         }
+        env.extend(svc.iter().flat_map(|s| s.env.iter().cloned()));
         for (k, v) in &job.env {
             if !JOB_ENV_KEYS.contains(&k.as_str()) {
                 return Err(format!("variable {k:?} is not one a job may set"));
@@ -333,6 +359,12 @@ impl HostJail {
             }
             env.push((k.clone(), v.clone()));
         }
+        // A service's CPU time: its share of its time limit, per process (as `prlimit --cpu`).
+        let cpu = svc.map_or(String::new(), |s| {
+            let secs = job.timeout.map_or(0, |t| t.as_secs());
+            let cpu = (secs * u64::from(s.cpu_percent)).div_ceil(100).max(1);
+            format!(" && ulimit -t {cpu}")
+        });
         let mut args = vec!["-i".to_owned()];
         args.extend(env.into_iter().map(|(k, v)| format!("{k}={v}")));
         args.extend([
@@ -341,20 +373,38 @@ impl HostJail {
             lossy(&file),
             "/bin/sh".into(),
             "-c".into(),
-            "cd -- \"$1\" && shift && exec \"$@\"".into(),
+            format!("cd -- \"$1\" && shift{cpu} && exec \"$@\""),
             "sh".into(),
             lossy(&cwd),
+        ]);
+        if svc.is_some_and(|s| s.nice) {
+            args.extend(["/usr/bin/nice".into(), "-n".into(), "19".into()]);
+        }
+        args.extend([
             BASH.into(),
-            if job.login { "-lc" } else { "-c" }.into(),
+            if job.login && svc.is_none() {
+                "-lc"
+            } else {
+                "-c"
+            }
+            .into(),
             job.command.clone(),
         ]);
-        // No limits of memory or processes for a command: the guard only watches it die whole.
-        let free = Limits {
-            mem_bytes: u64::MAX,
-            procs: u64::MAX,
-            ..Limits::default()
+        // A command has no limits of memory or processes: the guard only watches it die whole.
+        // A service's are its own, for the whole run.
+        let limits = match svc {
+            Some(s) => Limits {
+                mem_bytes: s.memory_mb.saturating_mul(1024 * 1024),
+                procs: u64::from(SERVICE_TASKS),
+                ..Limits::default()
+            },
+            None => Limits {
+                mem_bytes: u64::MAX,
+                procs: u64::MAX,
+                ..Limits::default()
+            },
         };
-        let guard = Guard::with_key(&free, &canary, &sibling)?;
+        let guard = Guard::with_key(&limits, &canary, &sibling)?;
         Ok(super::Built {
             program: PathBuf::from(ENV),
             args,
@@ -362,6 +412,19 @@ impl HostJail {
             guard: Some(guard),
         })
     }
+}
+
+/// `path` with macOS's own links at the root resolved (`/var`, `/tmp` and `/etc` are in
+/// `/private`): the system's, not one a program could have put on the way.
+fn system_named(path: &Path) -> PathBuf {
+    for root in ["/var", "/tmp", "/etc"] {
+        if let Ok(rest) = path.strip_prefix(root) {
+            return Path::new("/private")
+                .join(root.trim_start_matches('/'))
+                .join(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 #[cfg(test)]

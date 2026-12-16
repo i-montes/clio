@@ -47,15 +47,29 @@ const inspect = (a) => {
 		seen[p] = s;
 	}
 	for (const k of a.env || []) seen[`$${k}`] = (process.env[k] || "").length;
+	// Every process's arguments it can read: from /proc (Linux), else from ps (macOS, where the
+	// jail has no pid namespace: `pids` is then null).
+	const key = process.env.STATUS_KEY || "\u0000none";
 	let argv = 0;
-	for (const d of fs.readdirSync("/proc")) {
-		if (!/^[0-9]+$/.test(d)) continue;
+	if (fs.existsSync("/proc")) {
+		for (const d of fs.readdirSync("/proc")) {
+			if (!/^[0-9]+$/.test(d)) continue;
+			try {
+				if (fs.readFileSync(`/proc/${d}/cmdline`, "utf8").includes(key)) argv++;
+			} catch {}
+		}
+		seen.pids = fs.readdirSync("/proc").filter((d) => /^[0-9]+$/.test(d)).length;
+	} else {
+		// ps that does not run in the jail reads no one's arguments: what stopped it is kept.
 		try {
-			if (fs.readFileSync(`/proc/${d}/cmdline`, "utf8").includes(process.env.STATUS_KEY || "\u0000none")) argv++;
-		} catch {}
+			const ps = require("node:child_process").execFileSync("/bin/ps", ["-axww", "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+			argv = ps.split("\n").filter((l) => l.includes(key)).length;
+		} catch (e) {
+			seen.ps_error = String(e.message).slice(0, 200);
+		}
+		seen.pids = null;
 	}
 	seen.argv_with_key = argv;
-	seen.pids = fs.readdirSync("/proc").filter((d) => /^[0-9]+$/.test(d)).length;
 	return JSON.stringify(seen);
 };
 
