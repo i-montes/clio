@@ -1655,6 +1655,97 @@ fn bwrap_for_real_a_service_run_stays_in_its_bounds() {
     assert!(!o.stdout.contains("written"), "{o:?}");
 }
 
+// S-69 on macOS: a service's run (and an MCP server's) in Seatbelt writes only its own paths,
+// reads none of Clio's data, another service's state or the person's keys, has no network and a
+// `TMPDIR` of its own (the shared `/tmp` is closed), and its time and memory limits end it.
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_for_real_a_service_run_stays_in_its_bounds() {
+    let h = seatbelt();
+    let (Some(d), Some(elsewhere)) = (outside_tmp(), outside_tmp()) else {
+        return;
+    };
+    let m = marker();
+    let cmd = format!(
+        "IFS= read -r -d '' TOKEN || exit 75; export TOKEN; exec </dev/null; \
+         t() {{ if eval \"$1\" >/dev/null 2>&1; then echo \"$2 yes\"; else echo \"$2 no\"; fi; }}; \
+         t 'echo s > \"$CLIO_STATE_DIR/s\"' state; \
+         t 'echo o > {out}/o' out; \
+         t 'echo e > {else}/e' elsewhere; \
+         t 'echo h > $HOME/h' home; \
+         t 'echo t > \"$TMPDIR/t\"' tmpdir; \
+         t 'echo {m} > /tmp/{m}' tmp; \
+         t 'cat {data}/vault.bin' vault; \
+         t 'cat {data}/services/state/other/token' other; \
+         t 'cat {ssh}/id_ed25519' ssh; \
+         t 'exec 3<>/dev/tcp/1.1.1.1/443' network; \
+         echo \"token ${{#TOKEN}}\"",
+        out = d.path().canonicalize().unwrap().join("out").display(),
+        else = elsewhere.path().canonicalize().unwrap().display(),
+        data = d.path().canonicalize().unwrap().join("data").display(),
+        ssh = d.path().canonicalize().unwrap().join("home/.ssh").display(),
+    );
+    let s = service(d.path(), &cmd);
+    let (o, scoped) = h.run_service(&s, b"abc\0".to_vec(), &|| false).unwrap();
+    assert!(!scoped, "there is no scope on macOS");
+    assert!(o.success(), "{o:?}");
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "state yes",
+            "out yes",
+            "elsewhere no",
+            "home no",
+            "tmpdir yes",
+            "tmp no",
+            "vault no",
+            "other no",
+            "ssh no",
+            "network no",
+            "token 3"
+        ],
+        "{o:?}"
+    );
+    assert!(d.path().join("data/services/state/svc/s").is_file());
+    assert!(d.path().join("out/o").is_file());
+    assert!(!elsewhere.path().join("e").exists());
+    assert!(!Path::new("/tmp").join(&m).exists());
+
+    // Its time limit: everything it started ends with it.
+    let m = marker();
+    let mut s = service(
+        d.path(),
+        &format!("(sleep 300; echo {m}) & sleep 300; echo {m}"),
+    );
+    s.job.timeout = Some(Duration::from_secs(2));
+    let t = Instant::now();
+    let (o, _) = h.run_service(&s, vec![], &|| false).unwrap();
+    assert!(o.timed_out && !o.success(), "{o:?}");
+    assert!(t.elapsed() < Duration::from_secs(15));
+    assert_eq!(
+        running_with(&m),
+        0,
+        "a service's time limit left {m} running"
+    );
+
+    // Its memory: the guard ends a run past 64 MB (200 MB written, held a while).
+    let mut s = service(
+        d.path(),
+        "python3 -c 'import time; x = b\"x\" * (200 * 1024 * 1024); time.sleep(10)' && echo allocated",
+    );
+    s.memory_mb = 64;
+    let (o, _) = h.run_service(&s, vec![], &|| false).unwrap();
+    assert!(!o.success() && !o.stdout.contains("allocated"), "{o:?}");
+
+    // A writable path through a link is refused, not followed.
+    let link = d.path().canonicalize().unwrap().join("out-link");
+    std::os::unix::fs::symlink(d.path().join("out"), &link).unwrap();
+    let mut s = service(d.path(), "true");
+    s.writable.push(link);
+    assert!(h.run_service(&s, vec![], &|| false).is_err());
+}
+
 /// A stand-in for `systemd-run` in `d`: `ok` runs what follows `--` (as a scope would), else it
 /// fails before running anything (as when no scope can be made).
 fn fake_systemd_run(d: &Path, ok: bool) -> PathBuf {
