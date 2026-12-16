@@ -5,6 +5,10 @@
 //! person turned it off or chose another. Then, at a terminal, it asks only the setup's questions
 //! never answered, Clio's and each piece's, once (`setup::questions::after_update`); without one
 //! it says how many are left.
+//!
+//! The same on macOS: the binaries are swapped by a rename (a new file, never one written over in
+//! place, which macOS would kill for its changed signature), and the LaunchAgent names `clio` by
+//! that path, so it is not loaded again: launchd starts the new one at its next run.
 
 use super::home::Dirs;
 use super::setup::fetch::{Pins, Release};
