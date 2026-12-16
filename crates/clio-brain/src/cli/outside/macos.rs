@@ -77,8 +77,8 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "outside-guard --secs 900 -- /usr/local/bin/clio round run-timer",
                 "outside-guard -- /usr/local/bin/clio vault start --sealed",
+                "outside-guard --secs 900 -- /usr/local/bin/clio round run-timer",
             ]
         );
         assert!(start_detached(&t.path().join("none"), None, exe, &[]).is_err());
