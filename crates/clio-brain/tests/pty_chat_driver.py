@@ -143,9 +143,10 @@ def pi_procs():
             env = open(f"/proc/{d}/environ", "rb").read().decode("utf8", "replace")
         except OSError:
             continue
-        # Pi renames its own process, so it is known by the folder it was given.
+        # Pi renames its own process, so it is known by the folder it was given. A `clio
+        # close-session` counts too: until its own Pi starts it is the only one left.
         mine = cfg["root"] in env
-        if mine and ("toolhost" in cmd or "PI_CODING_AGENT_DIR=" in env):
+        if mine and ("toolhost" in cmd or "close-session" in cmd or "PI_CODING_AGENT_DIR=" in env):
             out.append((int(d), cmd[:90]))
     return out
 
