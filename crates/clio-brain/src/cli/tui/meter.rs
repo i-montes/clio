@@ -458,7 +458,7 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
         keys::table(ctx)
             .iter()
             .filter(|b| keep(b.act))
-            .map(|b| (b.shown.to_owned(), b.what.to_owned()))
+            .map(|b| (b.shown.to_owned(), b.said().to_owned()))
             .collect()
     };
     let pairs = |v: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -551,7 +551,7 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
     other.extend(
         keys::GLOBAL
             .iter()
-            .map(|b| (b.shown.to_owned(), b.what.to_owned())),
+            .map(|b| (b.shown.to_owned(), b.said().to_owned())),
     );
     sections.push(("other screens", other, vec![]));
     let key_w = sections
@@ -630,10 +630,18 @@ pub fn draw_help(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
     // The keys of where help was opened from; from the chat, also the drawer's.
-    let table = |ctx| keys::table(ctx).iter().map(|b| (b.shown, b.what)).collect();
+    let table = |ctx| {
+        keys::table(ctx)
+            .iter()
+            .map(|b| (b.shown, b.said()))
+            .collect()
+    };
     let groups: Vec<(&str, Vec<(&str, &str)>)> = vec![
         ("", table(app.ctx_of(app.before_help))),
-        ("", keys::GLOBAL.iter().map(|b| (b.shown, b.what)).collect()),
+        (
+            "",
+            keys::GLOBAL.iter().map(|b| (b.shown, b.said())).collect(),
+        ),
     ];
     let key_w = groups
         .iter()

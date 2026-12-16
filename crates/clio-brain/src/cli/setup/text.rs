@@ -1,6 +1,7 @@
 //! Every word the installer shows or prints, in Spanish and in English, in one table: the macro
 //! takes both for each entry, so neither can be missing; the test checks that both are written
-//! and carry the same `{}`. The rest of Clio stays in English.
+//! and carry the same `{}`. The rest of Clio's words on screen follow the language saved here
+//! through `cli::words`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {

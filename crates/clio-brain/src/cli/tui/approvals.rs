@@ -234,7 +234,11 @@ const NOTE_MAX: usize = 20;
 /// The one note of what bypass leaves to the person (`kept`: id, what, reason), written where the
 /// box for them opens, that is, when Clio stops going on by herself.
 pub fn decisions_note(kept: &[(String, String, String)]) -> String {
-    let mut out = format!("Decisions left to you ({}):", kept.len());
+    let mut out = crate::tr!(
+        "Decisiones que te quedan ({}):",
+        "Decisions left to you ({}):",
+        kept.len()
+    );
     for (id, what, why) in kept.iter().take(NOTE_MAX) {
         let what: Vec<char> = super::app::clean(what).chars().collect();
         let what = match what.get(80) {
@@ -245,7 +249,11 @@ pub fn decisions_note(kept: &[(String, String, String)]) -> String {
         out += &format!("\n· {id} · {what} · {why}");
     }
     if kept.len() > NOTE_MAX {
-        out += &format!("\n… and {} more: /pending", kept.len() - NOTE_MAX);
+        out += &crate::tr!(
+            "\n… y {} más: /pending",
+            "\n… and {} more: /pending",
+            kept.len() - NOTE_MAX
+        );
     }
     out
 }

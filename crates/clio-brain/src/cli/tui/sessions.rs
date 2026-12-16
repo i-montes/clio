@@ -154,14 +154,28 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
         Act::Delete if app.busy() => {}
         Act::Delete => match app.sessions.selected() {
             Some(_) if open_pos(app) == Some(app.sessions.sel) => {
-                app.flash = Some("that session is open: open another before deleting it".into());
+                app.flash = Some(
+                    crate::cli::words::pick(
+                        "esa sesión está abierta: abre otra antes de borrarla",
+                        "that session is open: open another before deleting it",
+                    )
+                    .into(),
+                );
             }
             Some(row) => {
                 return vec![Cmd::PlanSessionDelete {
                     reference: row.reference.clone(),
                 }];
             }
-            None => app.flash = Some("pick a session to delete it".into()),
+            None => {
+                app.flash = Some(
+                    crate::cli::words::pick(
+                        "elige una sesión para borrarla",
+                        "pick a session to delete it",
+                    )
+                    .into(),
+                );
+            }
         },
         Act::Help => app.open_help(),
         _ => {}
@@ -274,11 +288,20 @@ pub fn draw_drawer(f: &mut Frame, area: Rect, app: &App) {
         }
         let (title, title_style, under, under_style) = if pos == 0 {
             let place = if app.host {
-                "on this server".to_owned()
+                crate::cli::words::pick("en este servidor", "on this server").to_owned()
             } else {
-                format!("in a copy of {}", clean(&folder_of_cwd(&app.cwd)))
+                crate::tr!(
+                    "en una copia de {}",
+                    "in a copy of {}",
+                    clean(&folder_of_cwd(&app.cwd))
+                )
             };
-            ("+ new session".to_owned(), t.bold(), place, t.dim())
+            (
+                crate::tr!("+ sesión nueva", "+ new session"),
+                t.bold(),
+                place,
+                t.dim(),
+            )
         } else {
             let r = &s.rows[pos - 1];
             match (&r.kind, &r.unavailable) {

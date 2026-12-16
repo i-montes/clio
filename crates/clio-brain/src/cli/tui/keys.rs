@@ -132,6 +132,100 @@ pub struct Bind {
     pub hint: bool,
 }
 
+impl Bind {
+    /// What the key does, in the screen's language.
+    pub fn said(&self) -> &'static str {
+        crate::cli::words::pick(spanish(self.what).unwrap_or(self.what), self.what)
+    }
+}
+
+/// The Spanish of a key's `what`; every one in the tables has one (a test checks it).
+fn spanish(what: &str) -> Option<&'static str> {
+    Some(match what {
+        "apply" => "aplicar",
+        "approve" => "aprobar",
+        "archive" => "archivar",
+        "back" => "atrás",
+        "cancel" => "cancelar",
+        "clear the field" => "vaciar el campo",
+        "clear the filter" => "quitar el filtro",
+        "clear the search" => "quitar la búsqueda",
+        "close" => "cerrar",
+        "close the help" => "cerrar la ayuda",
+        "context" => "contexto",
+        "copy" => "copiar",
+        "debug mode" => "modo depuración",
+        "delete" => "borrar",
+        "delete backwards" => "borrar hacia atrás",
+        "delete forwards" => "borrar hacia delante",
+        "delete the word" => "borrar la palabra",
+        "delete to the start of the line" => "borrar hasta el inicio de la línea",
+        "diff" => "diff",
+        "doctor" => "doctor",
+        "down" => "abajo",
+        "end of the line" => "fin de la línea",
+        "filter" => "filtrar",
+        "first" => "primero",
+        "help" => "ayuda",
+        "home" => "inicio",
+        "keep the filter" => "dejar el filtro",
+        "keep the search" => "dejar la búsqueda",
+        "last" => "último",
+        "launch" => "lanzar",
+        "line above, or scroll the conversation up" => {
+            "línea de arriba, o subir en la conversación"
+        }
+        "line below, or scroll the conversation down" => {
+            "línea de abajo, o bajar en la conversación"
+        }
+        "memory" => "memoria",
+        "new" => "nuevo",
+        "new line" => "nueva línea",
+        "newer" => "más reciente",
+        "next character" => "carácter siguiente",
+        "next field" => "campo siguiente",
+        "next file" => "archivo siguiente",
+        "next word" => "palabra siguiente",
+        "older" => "más antiguo",
+        "open" => "abrir",
+        "page down" => "página abajo",
+        "page up" => "página arriba",
+        "panel" => "panel",
+        "paste an image" => "pegar una imagen",
+        "pick the memory used" => "elegir la memoria usada",
+        "previous character" => "carácter anterior",
+        "previous file" => "archivo anterior",
+        "previous word" => "palabra anterior",
+        "quit" => "salir",
+        "redraw" => "redibujar",
+        "refresh" => "actualizar",
+        "repeat" => "repetir",
+        "search" => "buscar",
+        "see it all" => "verlo todo",
+        "see the context" => "ver el contexto",
+        "see the diff" => "ver el diff",
+        "see the run" => "ver la corrida",
+        "see the usage" => "ver el uso",
+        "send" => "enviar",
+        "sessions" => "sesiones",
+        "start of the line" => "inicio de la línea",
+        "steers the agent" => "guía al agente",
+        "stops" => "detiene",
+        "the end" => "el final",
+        "the latest" => "lo último",
+        "the picked memory was useful" => "la memoria elegida sirvió",
+        "the picked memory was wrong" => "la memoria elegida estaba mal",
+        "the start" => "el principio",
+        "the start of the conversation" => "el principio de la conversación",
+        "timeline / debug" => "línea de tiempo / depuración",
+        "to the list" => "a la lista",
+        "undo" => "deshacer",
+        "up" => "arriba",
+        "usage" => "uso",
+        _ => return None,
+    })
+}
+
 const fn b(
     keys: &'static [Key],
     act: Act,
@@ -1036,6 +1130,16 @@ mod tests {
 
     fn name(k: Key) -> String {
         format!("{k:?}")
+    }
+
+    #[test]
+    fn every_key_says_what_it_does_in_spanish_too() {
+        for bind in GLOBAL
+            .iter()
+            .chain(ALL.iter().flat_map(|c| table(*c).iter()))
+        {
+            assert!(spanish(bind.what).is_some(), "{}", bind.what);
+        }
     }
 
     #[test]

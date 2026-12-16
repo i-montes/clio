@@ -1,0 +1,45 @@
+//! The language of Clio's own words on screen: the one the installer saved (`ui.language`), else
+//! English. Set once when a command starts; what the model writes follows the person, not this.
+//! `tr!` and `pick` keep both languages next to where the words are used, and `format!` checks
+//! the arguments of each.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::home::Dirs;
+use super::setup::text::Lang;
+
+static SPANISH: AtomicBool = AtomicBool::new(false);
+
+/// Takes the saved language for the rest of this process.
+pub fn init(dirs: &Dirs) {
+    set(Lang::saved(dirs).unwrap_or(Lang::En));
+}
+
+pub fn set(l: Lang) {
+    SPANISH.store(l == Lang::Es, Ordering::Relaxed);
+}
+
+pub fn lang() -> Lang {
+    if SPANISH.load(Ordering::Relaxed) {
+        Lang::Es
+    } else {
+        Lang::En
+    }
+}
+
+/// `es` in Spanish, `en` otherwise.
+pub fn pick(es: &'static str, en: &'static str) -> &'static str {
+    if lang() == Lang::Es { es } else { en }
+}
+
+/// `format!` in the screen's language: `tr!("hola {x}", "hello {x}")`, arguments shared.
+#[macro_export]
+macro_rules! tr {
+    ($es:literal, $en:literal $($args:tt)*) => {
+        if $crate::cli::words::lang() == $crate::cli::setup::text::Lang::Es {
+            format!($es $($args)*)
+        } else {
+            format!($en $($args)*)
+        }
+    };
+}

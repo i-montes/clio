@@ -162,7 +162,8 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let used = snap.ctx.map_or_else(
         || format!("{} / {} tokens", t.rule(), usage::tokens(cap)),
         |u| {
-            format!(
+            crate::tr!(
+                "{} / {} tokens ({}% del tope)",
                 "{} / {} tokens ({}% of cap)",
                 usage::tokens(u),
                 usage::tokens(cap),
@@ -173,10 +174,20 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let context = vec![
         plain(used),
         plain(p.today.map_or_else(
-            || format!("today {}", dash(t)),
-            |(cost, steps)| format!("today {} {dot} {steps} steps", usage::usd(cost)),
+            || crate::tr!("hoy {}", "today {}", dash(t)),
+            |(cost, steps)| {
+                crate::tr!(
+                    "hoy {} {dot} {steps} pasos",
+                    "today {} {dot} {steps} steps",
+                    usage::usd(cost)
+                )
+            },
         )),
-        plain(format!("session {}", usage::usd(snap.cost_micro))),
+        plain(crate::tr!(
+            "sesión {}",
+            "session {}",
+            usage::usd(snap.cost_micro)
+        )),
     ];
 
     let checklist = c
@@ -203,29 +214,44 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         }));
     }
     if c.jobs > 0 {
-        background.push(plain(format!("job {dot} {} running", c.jobs)));
+        background.push(plain(crate::tr!(
+            "tarea {dot} {} en curso",
+            "job {dot} {} running",
+            c.jobs
+        )));
     }
     if let Some((why, since)) = &p.away {
-        background.push(plain(format!("away {dot} {why} {dot} since {since}")));
+        background.push(plain(crate::tr!(
+            "sola {dot} {why} {dot} desde {since}",
+            "away {dot} {why} {dot} since {since}"
+        )));
     }
-    background.extend(
-        p.wakes
-            .iter()
-            .map(|(name, at, title)| plain(format!("wake {dot} {at} {dot} {name} {dot} {title}"))),
-    );
-    background.extend(
-        p.services
-            .iter()
-            .map(|(name, at)| plain(format!("svc {dot} {name} {dot} next {at}"))),
-    );
+    background.extend(p.wakes.iter().map(|(name, at, title)| {
+        plain(crate::tr!(
+            "aviso {dot} {at} {dot} {name} {dot} {title}",
+            "wake {dot} {at} {dot} {name} {dot} {title}"
+        ))
+    }));
+    background.extend(p.services.iter().map(|(name, at)| {
+        plain(crate::tr!(
+            "svc {dot} {name} {dot} próximo {at}",
+            "svc {dot} {name} {dot} next {at}"
+        ))
+    }));
     if let Some(at) = &p.round_next {
-        background.push(plain(format!("round {dot} next {at}")));
+        background.push(plain(crate::tr!(
+            "ronda {dot} próxima {at}",
+            "round {dot} next {at}"
+        )));
     }
 
     let a = &c.approvals;
     let mut decisions = vec![];
     if a.waiting > 0 {
-        decisions.push((format!("{} waiting", a.waiting), t.accent()));
+        decisions.push((
+            crate::tr!("{} esperando", "{} waiting", a.waiting),
+            t.accent(),
+        ));
     }
     decisions.extend(
         a.kept
@@ -240,18 +266,26 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         .collect();
 
     let mut lines = vec![];
-    for (title, rows) in [
-        ("Context", context),
-        ("Checklist", checklist),
-        ("Background", background),
-        ("Decisions left to you", decisions),
-        ("Suggestions", suggestions),
-    ] {
+    let pick = crate::cli::words::pick;
+    let last = 4;
+    for (i, (title, rows)) in [
+        (pick("Contexto", "Context"), context),
+        (pick("Lista", "Checklist"), checklist),
+        (pick("En segundo plano", "Background"), background),
+        (
+            pick("Decisiones que te quedan", "Decisions left to you"),
+            decisions,
+        ),
+        (pick("Sugerencias", "Suggestions"), suggestions),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         if !lines.is_empty() {
             lines.push(Line::from(""));
         }
         lines.push(section(t, title, inner.width));
-        let hint = title == "Suggestions" && !rows.is_empty();
+        let hint = i == last && !rows.is_empty();
         lines.extend(section_rows(t, w, rows));
         if hint {
             lines.push(Line::from(Span::styled("/start N", t.dim())));
@@ -277,7 +311,10 @@ fn section_rows(t: Theme, w: usize, rows: Vec<(String, Style)>) -> Vec<Line<'sta
         })
         .collect();
     if more > 0 {
-        out.push(Line::from(Span::styled(format!("+{more} more"), t.dim())));
+        out.push(Line::from(Span::styled(
+            crate::tr!("+{more} más", "+{more} more"),
+            t.dim(),
+        )));
     }
     out
 }
@@ -297,11 +334,15 @@ fn when(ms: i64, now: i64, offset: impl Fn(i64) -> i64) -> String {
     let d = day(ms);
     match d - day(now) {
         0 => hm.to_owned(),
-        1 => format!("tomorrow {hm}"),
-        -1 => format!("yesterday {hm}"),
+        1 => crate::tr!("mañana {hm}", "tomorrow {hm}"),
+        -1 => crate::tr!("ayer {hm}", "yesterday {hm}"),
         -6..=6 => {
             // Day 0 (1970-01-01) was a Thursday.
-            let names = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+            let names = if crate::cli::words::lang() == crate::cli::setup::text::Lang::Es {
+                ["jue", "vie", "sáb", "dom", "lun", "mar", "mié"]
+            } else {
+                ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+            };
             let i = usize::try_from(d.rem_euclid(7)).unwrap_or(0);
             format!("{} {hm}", names[i])
         }
