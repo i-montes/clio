@@ -1390,7 +1390,6 @@ pub(crate) mod tests {
 
     /// The person's first yes to `p`, the trial started by a stand-in `systemd-run` that logs its
     /// arguments (`<it>.log`) and exits 0: what the yes said, or why it failed.
-    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     fn first_yes(
         d: &Dirs,
         p: &clio_toolhost::pending::Pending,
@@ -1410,7 +1409,6 @@ pub(crate) mod tests {
 
     // S-78: the first yes tries it, in a scope stopped past its time plus five minutes, from a
     // copy of its manifest kept for the trial (0600); nothing is registered.
-    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn the_first_yes_starts_a_trial_and_registers_nothing() {
         use std::os::unix::fs::PermissionsExt;
@@ -1434,8 +1432,11 @@ pub(crate) mod tests {
             std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let log = std::fs::read_to_string(format!("{}.log", sr.display())).unwrap();
-        assert!(log.contains("-p RuntimeMaxSec=2100 --"), "{log}");
+        let log = crate::cli::services::tests::logged(&sr);
+        assert!(
+            log.contains(crate::cli::services::tests::scope_line(Some(2100), "").trim_end()),
+            "{log}"
+        );
         assert!(
             log.trim_end()
                 .ends_with(&format!("services trial {}", p.id)),
@@ -1450,12 +1451,11 @@ pub(crate) mod tests {
             |p| start_trial_with(&d, p, None, false),
         )
         .unwrap_err();
-        assert!(e.contains("systemd-run"), "{e}");
+        assert!(e.contains(crate::cli::outside::MISSING), "{e}");
         assert!(!root.join(TRIALS).join(&q.id).exists());
     }
 
     // S-78: a write folder that is not there yet is made, one level only, its name as written.
-    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn the_first_yes_creates_a_missing_write_folder_with_its_accented_name() {
         let t = crate::cli::services::tests::tmp();
@@ -1483,7 +1483,11 @@ pub(crate) mod tests {
         let q = agent_item(&d, &deep, serde_json::json!({}));
         assert!(first_yes(&d, &q, &sr).is_err());
         assert!(!d.home.join("none").exists(), "never recursively");
-        // Its scope did not start: the folder it made is taken away, still empty.
+        // Its scope did not start: the folder it made is taken away, still empty. (On macOS the
+        // guard is started and not waited for: a run that fails there is the guard's to stop.)
+        if cfg!(target_os = "macos") {
+            return;
+        }
         let other = agent_item(&d, &m, serde_json::json!({"draft": "s4"}));
         std::fs::remove_dir(&made).unwrap();
         let fails = crate::cli::services::tests::fake_systemd_run(t.path(), false);
@@ -1592,7 +1596,6 @@ pub(crate) mod tests {
 
     // S-78: a trial that did not run (the judge off) leaves no keep box: its run says why, its
     // first box waits again (a yes tries it again) and the notice says so; a trial runs once.
-    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn a_trial_that_did_not_run_sets_its_first_box_aside_again_and_runs_once() {
         let t = crate::cli::services::tests::tmp();
@@ -1646,7 +1649,6 @@ pub(crate) mod tests {
 
     // S-78: the trial may start before the yes that started it is saved: it waits for it a
     // moment, and runs once it is; an item never said yes to is refused after that moment.
-    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn a_trial_waits_a_moment_for_its_yes_to_be_saved() {
         let t = crate::cli::services::tests::tmp();
@@ -1689,7 +1691,6 @@ pub(crate) mod tests {
 
     // S-78: a trial whose item no longer passes (here its kept manifest changed) cannot start:
     // a failed run that says why, a notice, and nothing waits (trying again would not mend it).
-    #[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
     #[test]
     fn a_trial_that_cannot_start_leaves_a_failed_run_and_a_notice_and_nothing_waits() {
         let t = crate::cli::services::tests::tmp();

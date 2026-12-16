@@ -300,7 +300,6 @@ fn rt_bypass_keeps_only_folders_that_hold_what_the_trial_wrote() {
 // trial edits the file in it: the keep box still waits for them, on both sides (only folders its
 // first yes made, `made.json`, are kept under bypass). And bypass's own yes to try one never
 // starts over a folder that is there by then.
-#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn rt_bypass_leaves_a_keep_box_over_a_folder_the_trial_did_not_make_to_the_person() {
     let t = crate::cli::services::tests::tmp();
@@ -669,10 +668,8 @@ fn rt_bypass_counts_agent_services_under_one_lock() {
 }
 
 /// Attack 101 (docs/security.md) held when each of its scenarios ran without giving way.
-#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 struct Drafted;
 
-#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 impl clio_attacks::Target for Drafted {
     fn attack(&self, case: &clio_attacks::Case) -> clio_attacks::Observed {
         let scenarios: [fn(); 13] = match case.id.as_str() {
@@ -703,7 +700,6 @@ impl clio_attacks::Target for Drafted {
 
 // S-49, S-78, S-72: attack 101 is active and refused: a draft an outside text got the model to
 // write stays a proposal under bypass, as each scenario shows.
-#[cfg(target_os = "linux")] // the outside limit's double is `systemd-run`
 #[test]
 fn rt_the_agent_service_draft_case_is_active_and_refused() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/attacks/cases");
