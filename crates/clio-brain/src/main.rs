@@ -385,6 +385,10 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
 }
 
 fn main() {
+    // Every program Clio starts gets a session of its own: on macOS through this binary.
+    if let Some(code) = clio_core::child::session_main() {
+        std::process::exit(code);
+    }
     // `ssh-add` runs this binary as its askpass (Clio's ssh agent): it answers and ends there.
     if let Some(code) = clio_toolhost::ssh::agent::askpass_main() {
         std::process::exit(code);
