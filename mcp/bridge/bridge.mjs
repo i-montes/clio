@@ -75,8 +75,27 @@ const scrub = (text) => secrets.reduce((t, s) => t.split(s).join('***'), String(
 for (const k of ['log', 'info', 'warn', 'error', 'debug']) console[k] = (...a) => process.stderr.write(`${scrub(format(...a))}\n`);
 
 const answer = (value, code = 0) => process.stdout.write(`${JSON.stringify(value)}\n`, () => process.exit(code));
-const newClient = () =>
-  new Client({ name: 'clio-bridge', version: '1.0.0' }, { capabilities: {}, versionNegotiation: { mode: 'auto' }, inputRequired: { maxRounds: 5 } });
+const newClient = (capabilities = {}) =>
+  new Client({ name: 'clio-bridge', version: '1.0.0' }, { capabilities, versionNegotiation: { mode: 'auto' }, inputRequired: { maxRounds: 5 } });
+
+// S-86: a server's question in the middle of a call (elicitation). Only a request to confirm, and
+// nothing more (a form with no field, or with one yes/no), is ever answered yes: when the person
+// said yes to this exact call in Clio's box (Clio marks the call `clio/confirmed`), and once in
+// the call. Any other question is declined; a confirmation without that yes is declined and said
+// to Clio (`clio/confirm` on the result), which leaves the call to the person.
+let asked = { yes: false, used: true, kept: false };
+function confirmation(p) {
+  const fields = Object.entries(p?.requestedSchema?.properties ?? {});
+  console.error(`the server asked (${p?.mode ?? 'form'}; ${fields.map(([k, v]) => `${k}: ${v?.type}`).join(', ') || 'no fields'}): ${String(p?.message ?? '').slice(0, 300)}`);
+  const confirms = (p?.mode ?? 'form') === 'form' && (fields.length === 0 || (fields.length === 1 && fields[0][1]?.type === 'boolean'));
+  if (!confirms || asked.used) return { action: 'decline' };
+  if (!asked.yes) {
+    asked.kept = true;
+    return { action: 'decline' };
+  }
+  asked.used = true;
+  return { action: 'accept', content: Object.fromEntries(fields.map(([k]) => [k, true])) };
+}
 
 const NET = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|UND_ERR_CONNECT|fetch failed/;
 // Why the network failed (the deepest cause that says), or '' when it did not.
@@ -362,7 +381,8 @@ async function serve({ url, auth: a, timeout_ms: timeout = TIMEOUT_MS }) {
   const connect = async () => {
     let last;
     for (const [, T] of TRANSPORTS) {
-      const client = newClient();
+      const client = newClient({ elicitation: { form: {} } });
+      client.setRequestHandler('elicitation/create', (r) => confirmation(r.params));
       try {
         await client.connect(new T(new URL(url), { fetch: seen.fetch, requestInit: { headers } }), { timeout });
         return client;
@@ -413,7 +433,20 @@ async function serve({ url, auth: a, timeout_ms: timeout = TIMEOUT_MS }) {
       return list;
     }),
   );
-  server.setRequestHandler('tools/call', (r) => call(async (c) => cap(await c.callTool(r.params, { timeout })), true));
+  server.setRequestHandler('tools/call', (r) => {
+    const { _meta: { 'clio/confirmed': yes, ...meta } = {}, ...params } = r.params;
+    asked = { yes: yes === true, used: false, kept: false };
+    return call(async (c) => {
+      try {
+        const out = cap(await c.callTool({ ...params, ...(Object.keys(meta).length && { _meta: meta }) }, { timeout }));
+        // Only the bridge says it: a server's own `clio/confirm` is dropped.
+        const { 'clio/confirm': _, ...said } = out._meta ?? {};
+        return { ...out, _meta: { ...said, ...(asked.kept && { 'clio/confirm': true }) } };
+      } finally {
+        asked.used = true;
+      }
+    }, true);
+  });
   server.onclose = () => process.exit(0);
   const send = transport.send.bind(transport);
   transport.send = async (message) => {

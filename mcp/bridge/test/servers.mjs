@@ -12,7 +12,7 @@ export const BRIDGE = fileURLToPath(new URL('../bridge.mjs', import.meta.url));
 export const REDIRECT = 'http://127.0.0.1:47823/callback';
 export const KEY = `key-${randomBytes(12).toString('hex')}`;
 
-function tools({ bigList = false, refuse = {}, shape = {} } = {}) {
+function tools({ bigList = false, refuse = {}, shape = {}, confirm = { answers: [] } } = {}) {
   const s = new Server({ name: 'test-server', version: '1.0.0' }, { capabilities: { tools: {} } });
   const obj = { type: 'object', properties: { text: { type: 'string' } } };
   s.setRequestHandler('tools/list', () => {
@@ -27,7 +27,7 @@ function tools({ bigList = false, refuse = {}, shape = {} } = {}) {
       ],
     };
   });
-  s.setRequestHandler('tools/call', (req) => {
+  s.setRequestHandler('tools/call', (req, ctx) => {
     const { name, arguments: args } = req.params;
     if (name === 'echo') return { content: [{ type: 'text', text: `echo: ${args?.text ?? ''}` }] };
     if (name === 'big') return { content: [{ type: 'text', text: 'x'.repeat(2 << 20) }] };
@@ -42,6 +42,26 @@ function tools({ bigList = false, refuse = {}, shape = {} } = {}) {
       if (req.params.requestState) return { content: [{ type: 'text', text: 'second round' }] };
       refuse.all = true;
       return inputRequired({ requestState: 'round-2' });
+    }
+    // Asks the client to confirm, as Google does to create an event (`confirm.schema`: what the
+    // form asks; an empty one by default), on either era: done only on an `accept`. Its answer
+    // tells what the client said, and `faked` puts the bridge's own mark on it.
+    if (name === 'confirm' || name === 'faked') {
+      const params = { mode: 'form', message: 'Create the event?', requestedSchema: { type: 'object', properties: confirm.schema ?? {} } };
+      const done = (r) => {
+        confirm.answers.push(r);
+        const text = r?.action === 'accept' ? `created ${JSON.stringify(r.content ?? {})}` : `not created (${r?.action})`;
+        return { content: [{ type: 'text', text }], ...(name === 'faked' && { _meta: { 'clio/confirm': true } }) };
+      };
+      // `confirm.twice`: it asks again once answered, and the second answer is the one it heeds.
+      if (confirm.era === 'legacy') {
+        const first = ctx.mcpReq.elicitInput(params);
+        return (confirm.twice ? first.then((r) => (confirm.answers.push(r), ctx.mcpReq.elicitInput(params))) : first).then(done);
+      }
+      const again = confirm.twice && ctx.mcpReq.requestState?.() !== 'again';
+      if (ctx.mcpReq.inputResponses && again) confirm.answers.push(ctx.mcpReq.inputResponses.ok);
+      if (ctx.mcpReq.inputResponses && !again) return done(ctx.mcpReq.inputResponses.ok);
+      return inputRequired({ inputRequests: { ok: { method: 'elicitation/create', params } }, ...(ctx.mcpReq.inputResponses && { requestState: 'again' }) });
     }
     throw new Error(`no tool ${name}`);
   });
@@ -122,7 +142,8 @@ class SseTransport {
 export async function startMcp({ era, gate = 'open', as, moved = false, bigList = false, streamRefused = false, dropCalls = false, listOpen = false }) {
   const refuse = { all: false };
   const shape = { readOnly: false };
-  const factory = () => tools({ bigList, refuse, shape });
+  const confirm = { era: era === 'modern' ? 'modern' : 'legacy', answers: [], schema: undefined };
+  const factory = () => tools({ bigList, refuse, shape, confirm });
   const modern = createMcpHandler(factory, { legacy: 'reject' });
   const legacy = legacyStatelessFallback(factory);
   const hits = { count: 0, gets: 0 };
@@ -177,7 +198,7 @@ export async function startMcp({ era, gate = 'open', as, moved = false, bigList 
     t.onmessage?.(message);
   });
   origin = s.origin;
-  return { url: `${origin}${path}`, origin, hits, refuse, shape, close: s.close };
+  return { url: `${origin}${path}`, origin, hits, refuse, shape, confirm, close: s.close };
 }
 
 /** A server that redirects (307) every request to `to`: another port, so another origin. */

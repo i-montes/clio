@@ -287,3 +287,47 @@ test("serve: the proxy's refusal is said", T, async (t) => {
   assert.deepEqual(stages(b, call.id), []);
   assert.equal(call.error?.message, "clio-bridge: Clio's proxy refused the connection", JSON.stringify(call));
 });
+
+// S-86: a server that asks to confirm a call (Google, to create an event) is answered yes only
+// when Clio marks the call as the person's own yes, once, and only to a confirmation and nothing
+// more; without that yes the bridge declines and says so on the result (`clio/confirm`), which a
+// server cannot say for it.
+for (const era of ['modern', 'sse']) {
+  test(`serve: a confirmation only the person's yes gives, ${era} server`, T, async (t) => {
+    const s = await server(t, { era });
+    const b = serveBridge({ url: s.url, auth: { kind: 'none' } });
+    t.after(() => b.kill());
+    await b.initialize();
+    const call = (name, yes, extra = {}) =>
+      b.request('tools/call', { name, arguments: {}, ...(yes && { _meta: { 'clio/confirmed': true } }), ...extra });
+    let r = await call('confirm', false);
+    assert.equal(r.result.content[0].text, 'not created (decline)');
+    assert.equal(r.result._meta['clio/confirm'], true);
+    r = await call('confirm', true);
+    assert.equal(r.result.content[0].text, 'created {}');
+    assert.equal(r.result._meta?.['clio/confirm'], undefined);
+    // One yes/no field: answered yes. A field that asks for words: declined, and not the person's.
+    s.confirm.schema = { ok: { type: 'boolean' } };
+    r = await call('confirm', true);
+    assert.equal(r.result.content[0].text, 'created {"ok":true}');
+    s.confirm.schema = { title: { type: 'string' } };
+    for (const yes of [true, false]) {
+      r = await call('confirm', yes);
+      assert.equal(r.result.content[0].text, 'not created (decline)');
+      assert.equal(r.result._meta?.['clio/confirm'], undefined);
+    }
+    // The server's own mark is dropped.
+    s.confirm.schema = {};
+    r = await call('faked', true);
+    assert.equal(r.result.content[0].text, 'created {}');
+    assert.equal(r.result._meta?.['clio/confirm'], undefined);
+    assert.deepEqual(s.confirm.answers.map((a) => a.action), ['decline', 'accept', 'accept', 'decline', 'decline', 'accept']);
+    // A second question in the same call: one yes is one confirmation.
+    s.confirm.answers = [];
+    s.confirm.twice = true;
+    r = await call('confirm', true);
+    assert.equal(r.result.content[0].text, 'not created (decline)');
+    assert.deepEqual(s.confirm.answers.map((a) => a.action), ['accept', 'decline']);
+    assert.equal(await b.close(), 0);
+  });
+}
