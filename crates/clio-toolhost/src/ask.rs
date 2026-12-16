@@ -797,8 +797,8 @@ fn runs_own(program: &str, args: &[String]) -> bool {
         [
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
             | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "away" | "wakes"
-            | "bypass" | "toolhost" | "pi-net" | "outside-guard" | "skills" | "pi" | "sessions" | "ssh"
-            | "close-session",
+            | "bypass" | "toolhost" | "pi-net" | "outside-guard" | "skills" | "pi" | "sessions"
+            | "ssh" | "close-session",
             ..,
         ] => true,
         _ => false,
