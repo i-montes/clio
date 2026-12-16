@@ -35,6 +35,16 @@ fn run(c: &RpcClient, msg: &str) -> (Result<clio_brain::pi::rpc::RunSummary, PiE
     (r, evs)
 }
 
+/// Whether Pi's stderr shows `line` within 3 s: another pipe than the run's, read by its own
+/// thread, so it may come after the run ended.
+fn stderr_shows(c: &RpcClient, line: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !c.stderr_text().contains(line) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    c.stderr_text().contains(line)
+}
+
 #[test]
 fn a_run_streams_events_and_survives_unknown_ones_and_u2028() {
     if need("a_run_streams_events", false).is_none() {
@@ -68,12 +78,8 @@ fn a_run_streams_events_and_survives_unknown_ones_and_u2028() {
         _ => None,
     });
     assert_eq!(ui.as_deref(), Some("ui-1"));
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !c.stderr_text().contains("ui-cancelled:ui-1:true") && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
     assert!(
-        c.stderr_text().contains("ui-cancelled:ui-1:true"),
+        stderr_shows(&c, "ui-cancelled:ui-1:true"),
         "{}",
         c.stderr_text()
     );
@@ -120,7 +126,11 @@ fn an_interactive_client_lets_the_person_answer_a_select() {
             Some(600_000)
         )
     );
-    assert!(c.stderr_text().contains("ui-cancelled:ui-c:true"));
+    assert!(
+        stderr_shows(&c, "ui-cancelled:ui-c:true"),
+        "{}",
+        c.stderr_text()
+    );
     // Without a person: the select is cancelled by the client, never left waiting.
     let c = fake(None);
     assert_eq!(run(&c, "ask").0.unwrap().text, "picked:none");
