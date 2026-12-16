@@ -13,6 +13,7 @@ use super::theme::Theme;
 use crate::cli::runs::{RunInfo, Status};
 use crate::cli::ui::Level;
 use crate::cli::usage::{RunLimits, RunUsage};
+use crate::cli::words::pick;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyState {
@@ -154,7 +155,7 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
             return super::new_run::opened(app);
         }
         Act::Refresh => {
-            app.flash = Some("list refreshed".into());
+            app.flash = Some(pick("lista actualizada", "list refreshed").into());
             return vec![Cmd::LoadHome];
         }
         Act::Doctor => {
@@ -175,9 +176,13 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
 fn on_selected(app: &mut App, act: Act) -> Vec<Cmd> {
     let Some(run) = app.home.selected() else {
         app.flash = Some(if app.home.runs.is_empty() {
-            "no runs; make one with n".into()
+            pick("no hay corridas; haz una con n", "no runs; make one with n").into()
         } else {
-            "no run matches the filter".into()
+            pick(
+                "ninguna corrida coincide con el filtro",
+                "no run matches the filter",
+            )
+            .into()
         });
         return vec![];
     };
@@ -185,7 +190,13 @@ fn on_selected(app: &mut App, act: Act) -> Vec<Cmd> {
     match act {
         Act::Undo => {
             if run.status != Status::Applied {
-                app.notice = Some("Only a run that was applied can be undone.".into());
+                app.notice = Some(
+                    pick(
+                        "Solo se puede deshacer una corrida que se aplicó.",
+                        "Only a run that was applied can be undone.",
+                    )
+                    .into(),
+                );
                 return vec![];
             }
             app.confirm = Some(Confirm::new(
@@ -206,32 +217,42 @@ fn on_selected(app: &mut App, act: Act) -> Vec<Cmd> {
 pub(super) fn state_line(app: &App, t: Theme, width: usize) -> Vec<Line<'static>> {
     let sep = || Span::styled(format!(" {} ", t.dot()), t.dim());
     let Some(h) = &app.home.header else {
-        return vec![Line::from(Span::styled("loading…", t.dim()))];
+        return vec![Line::from(Span::styled(
+            pick("cargando…", "loading…"),
+            t.dim(),
+        ))];
     };
     if let Some(e) = &h.config_error {
         return vec![Line::from(vec![
-            Span::styled(format!("{} config: ", t.bang()), t.warn()),
+            Span::styled(
+                crate::tr!("{} configuración: ", "{} config: ", t.bang()),
+                t.warn(),
+            ),
             Span::styled(clean(e), t.warn()),
         ])];
     }
     let key = match h.key {
-        KeyState::Present => Span::styled("key present", t.dim()),
+        KeyState::Present => Span::styled(pick("llave presente", "key present"), t.dim()),
         KeyState::Missing => Span::styled(
-            format!("model key missing: clio connect {}", h.connector)
-                .trim_end()
-                .to_owned(),
+            crate::tr!(
+                "falta la llave del modelo: clio connect {}",
+                "model key missing: clio connect {}",
+                h.connector
+            )
+            .trim_end()
+            .to_owned(),
             t.warn(),
         ),
     };
     let doctor = match app.home.doctor {
-        None => Span::styled("doctor: checking…", t.dim()),
+        None => Span::styled(pick("doctor: revisando…", "doctor: checking…"), t.dim()),
         Some((ok, warn, fail)) => Span::styled(
             format!(
                 "doctor: {ok} ok {} {} {} {}",
                 t.dot(),
-                plural(warn, "warning", "warnings"),
+                plural(warn, pick("aviso", "warning"), pick("avisos", "warnings")),
                 t.dot(),
-                plural(fail, "failure", "failures")
+                plural(fail, pick("falla", "failure"), pick("fallas", "failures"))
             ),
             if fail > 0 {
                 t.fail()
@@ -245,7 +266,7 @@ pub(super) fn state_line(app: &App, t: Theme, width: usize) -> Vec<Line<'static>
     let mut first = vec![
         key,
         sep(),
-        Span::styled(format!("vault {}", clean(&h.vault)), t.dim()),
+        Span::styled(crate::tr!("baúl {}", "vault {}", clean(&h.vault)), t.dim()),
     ];
     let w: usize = first
         .iter()
@@ -267,7 +288,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let t = app.theme;
     let mut lines: Vec<Line> = state_line(app, t, usize::from(area.width));
     lines.push(Line::from(""));
-    lines.push(section(t, "recent", area.width));
+    lines.push(section(t, pick("recientes", "recent"), area.width));
     let h = &app.home;
     if h.filtering || !h.filter.is_empty() {
         let n = h.visible().len();
@@ -275,16 +296,22 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             Span::styled("/", t.accent()),
             Span::raw(clean(&h.filter)),
             Span::styled(if h.filtering { t.cursor() } else { "" }, t.accent()),
-            Span::styled(format!("   {} of {}", n, h.runs.len()), t.dim()),
+            Span::styled(
+                crate::tr!("   {} de {}", "   {} of {}", n, h.runs.len()),
+                t.dim(),
+            ),
         ]));
     }
     if h.runs.is_empty() {
         lines.push(Line::from(""));
-        lines.push(Line::from("No runs yet."));
+        lines.push(Line::from(pick("Aún no hay corridas.", "No runs yet.")));
         lines.push(Line::from(vec![
-            Span::raw("Press "),
+            Span::raw(pick("Pulsa ", "Press ")),
             Span::styled("n", t.key()),
-            Span::raw(" to ask Clio something about a project."),
+            Span::raw(pick(
+                " para pedirle algo a Clio sobre un proyecto.",
+                " to ask Clio something about a project.",
+            )),
         ]));
         f.render_widget(Paragraph::new(lines), area);
         return;
@@ -292,14 +319,17 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let visible = h.visible();
     if visible.is_empty() {
         lines.push(Line::from(Span::styled(
-            "No run matches the filter.",
+            pick(
+                "Ninguna corrida coincide con el filtro.",
+                "No run matches the filter.",
+            ),
             t.dim(),
         )));
     }
     let used = lines.len();
     let rows = usize::from(area.height).saturating_sub(used).max(1);
     let skip = (h.sel + 1).saturating_sub(rows);
-    let instr_w = usize::from(area.width).saturating_sub(2 + 15 + 21 + 10);
+    let instr_w = usize::from(area.width).saturating_sub(2 + 15 + 21 + 13);
     for (pos, i) in visible.iter().enumerate().skip(skip).take(rows) {
         let r = &h.runs[*i];
         let selected = pos == h.sel;
@@ -326,9 +356,13 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             Span::styled(format!("{:<21}", r.status.label()), st),
             Span::styled(
                 format!(
-                    "{:>3} {:<6}",
+                    "{:>3} {:<9}",
                     r.files(),
-                    if r.files() == 1 { "file" } else { "files" }
+                    if r.files() == 1 {
+                        pick("archivo", "file")
+                    } else {
+                        pick("archivos", "files")
+                    }
                 ),
                 if selected { base } else { t.dim() },
             ),

@@ -219,12 +219,18 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let start = end.saturating_sub(rows);
     let mut lines = vec![section(
         t,
-        "debug: what the model saw and said (sanitised)",
+        crate::cli::words::pick(
+            "depuración: lo que vio y dijo el modelo (saneado)",
+            "debug: what the model saw and said (sanitised)",
+        ),
         area.width,
     )];
     if all.is_empty() {
         lines.push(Line::from(Span::styled(
-            "no model calls yet; the request and reply detail starts with the next one",
+            crate::cli::words::pick(
+                "aún no hay llamadas al modelo; el detalle de pedido y respuesta empieza con la próxima",
+                "no model calls yet; the request and reply detail starts with the next one",
+            ),
             t.dim(),
         )));
     }

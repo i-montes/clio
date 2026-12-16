@@ -9,6 +9,7 @@ use super::app::App;
 use super::chat::Item;
 use super::commands::Modal;
 use crate::cli::usage;
+use crate::cli::words::pick;
 
 /// The chat's subagents.
 #[derive(Debug, Default)]
@@ -105,8 +106,11 @@ pub fn lines(app: &App) -> Vec<String> {
 pub fn status(app: &App) -> Option<String> {
     match app.chat.subagents.running() {
         0 => None,
-        1 => Some("1 subagent running".into()),
-        n => Some(format!("{n} subagents running")),
+        1 => Some(pick("1 subagente trabajando", "1 subagent running").into()),
+        n => Some(crate::tr!(
+            "{n} subagentes trabajando",
+            "{n} subagents running"
+        )),
     }
 }
 
@@ -118,7 +122,8 @@ pub fn usage_line(app: &App) -> Option<String> {
     }
     let read = past.iter().filter(|r| r["mode"] == "read").count();
     let steps: u64 = past.iter().filter_map(|r| r["steps"].as_u64()).sum();
-    Some(format!(
+    Some(crate::tr!(
+        "subagentes    {} lanzados ({read} de lectura, {} de escritura) · {steps} pasos · {}",
         "subagents     {} launched ({read} read, {} write) · {steps} steps · {}",
         past.len(),
         past.len() - read,
@@ -142,13 +147,23 @@ pub fn modal(app: &App) -> Modal {
             lines.push(format!("  {}", text::line(w, 300)));
         }
         if let Some(p) = r["report"].as_str() {
-            lines.push(format!("  report: {}", text::line(p, 300)));
+            lines.push(crate::tr!(
+                "  informe: {}",
+                "  report: {}",
+                text::line(p, 300)
+            ));
         }
     }
     if lines.is_empty() {
-        lines.push("no subagent in this chat yet".into());
+        lines.push(
+            pick(
+                "aún no hay subagentes en este chat",
+                "no subagent in this chat yet",
+            )
+            .into(),
+        );
     }
-    Modal::text("Subagents", lines)
+    Modal::text(pick("Subagentes", "Subagents"), lines)
 }
 
 /// What the chat does with a `subagent` call's update.

@@ -15,6 +15,7 @@ use super::app::{Action, App, Cmd, Confirm, Screen, clean, plural, section};
 use super::keys::{Act, Ctx, lookup};
 use super::sanitize;
 use crate::cli::home::Dirs;
+use crate::cli::words::pick;
 
 /// One memory as the screen shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,9 +84,13 @@ impl MemoryData {
             archived: link.counts()?.2,
             active: link.counts()?.0,
             due: link.review_due()?.len(),
-            note: MemoryLink::model_dirs(&dirs.home)
-                .is_empty()
-                .then(|| "no embeddings model: search by text only".to_owned()),
+            note: MemoryLink::model_dirs(&dirs.home).is_empty().then(|| {
+                pick(
+                    "sin modelo de embeddings: busca solo por texto",
+                    "no embeddings model: search by text only",
+                )
+                .to_owned()
+            }),
             missing: false,
         })
     }
@@ -189,17 +194,18 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
         Act::Bottom => app.memory.sel = n.saturating_sub(1),
         Act::Filter => app.memory.filtering = true,
         Act::Refresh => {
-            app.flash = Some("memory refreshed".into());
+            app.flash = Some(pick("memoria actualizada", "memory refreshed").into());
             return opened(app);
         }
         Act::Help => app.open_help(),
         Act::Open => {
             if let Some((r, pending)) = app.memory.selected() {
-                let text = format!(
+                let text = crate::tr!(
+                    "m{} · {} · {} · origen {} · escrita por {}\n{}\n\n{}",
                     "m{} · {} · {} · origin {} · written by {}\n{}\n\n{}",
                     r.id,
                     if pending {
-                        "forgotten (in quarantine)"
+                        pick("olvidada (en cuarentena)", "forgotten (in quarantine)")
                     } else {
                         state_label(r.state)
                     },
@@ -208,7 +214,7 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
                     r.actor,
                     r.source
                         .as_deref()
-                        .map_or(String::new(), |s| format!("source {s}")),
+                        .map_or(String::new(), |s| crate::tr!("fuente {s}", "source {s}")),
                     r.content
                 );
                 app.notice = Some(text);
@@ -218,7 +224,11 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
         Act::Copy => {
             if let Some((r, _)) = app.memory.selected() {
                 let text = sanitize::multiline(&r.content);
-                app.flash = Some(format!("m{} copied to the clipboard", r.id));
+                app.flash = Some(crate::tr!(
+                    "m{} copiada al portapapeles",
+                    "m{} copied to the clipboard",
+                    r.id
+                ));
                 return vec![Cmd::Clipboard(text)];
             }
         }
@@ -229,12 +239,17 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
 
 fn ask(app: &mut App, act: Act) -> Vec<Cmd> {
     let Some((r, pending)) = app.memory.selected() else {
-        app.flash = Some("no memory is selected".into());
+        app.flash = Some(pick("no hay ninguna memoria elegida", "no memory is selected").into());
         return vec![];
     };
     if act == Act::Promote && !pending {
-        app.flash =
-            Some("only what was forgotten is brought back; this one is already active".into());
+        app.flash = Some(
+            pick(
+                "solo se trae de vuelta lo olvidado; esta ya está activa",
+                "only what was forgotten is brought back; this one is already active",
+            )
+            .into(),
+        );
         return vec![];
     }
     let total = r.content.chars().count();
@@ -251,7 +266,8 @@ fn ask(app: &mut App, act: Act) -> Vec<Cmd> {
     // Approving decides what comes back into every future run: never on a text that was cut
     // without saying so (the instruction may be after the harmless part).
     if total > SHOWN_CHARS {
-        confirm.note = Some(format!(
+        confirm.note = Some(crate::tr!(
+            "El texto sigue: se muestran {SHOWN_CHARS} de {total} caracteres. Léelo entero (clio memory show m{}) antes de aprobar.",
             "The text goes on: {SHOWN_CHARS} of {total} characters are shown. Read it whole (clio memory show m{}) before approving.",
             r.id
         ));
@@ -277,7 +293,7 @@ fn row_line(app: &App, r: &MRow, pending: bool, selected: bool, width: usize) ->
     };
     let head = format!("{:<6}", format!("m{}", r.id));
     let state = if pending && r.state == State::Quarantine {
-        "forgotten"
+        pick("olvidada", "forgotten")
     } else {
         state_label(r.state)
     };
@@ -315,7 +331,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let mut lines: Vec<Line> = Vec::new();
     let Some(d) = &m.data else {
         let msg = m.error.as_deref().map_or_else(
-            || "loading…".to_owned(),
+            || pick("cargando…", "loading…").to_owned(),
             |e| format!("{} {}", t.bang(), clean(e)),
         );
         f.render_widget(
@@ -333,23 +349,31 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             usize::try_from(d.active)
                 .unwrap_or(usize::MAX)
                 .max(d.recent.len()),
-            "active memory",
-            "active memories"
+            pick("memoria activa", "active memory"),
+            pick("memorias activas", "active memories")
         ),
         t.dot(),
-        plural(d.pending.len(), "forgotten", "forgotten"),
+        plural(
+            d.pending.len(),
+            pick("olvidada", "forgotten"),
+            pick("olvidadas", "forgotten")
+        ),
         t.dot(),
         plural(
             usize::try_from(d.archived).unwrap_or(0),
-            "archived",
-            "archived"
+            pick("archivada", "archived"),
+            pick("archivadas", "archived")
         ),
     );
     if d.due > 0 {
         state = format!(
             "{state} {} {}",
             t.dot(),
-            plural(d.due, "to review", "to review")
+            plural(
+                d.due,
+                pick("por revisar", "to review"),
+                pick("por revisar", "to review")
+            )
         );
     }
     if let Some(n) = &d.note {
@@ -364,9 +388,15 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     )));
     if d.missing {
         lines.push(Line::from(""));
-        lines.push(Line::from("There is no memory yet."));
+        lines.push(Line::from(pick(
+            "Aún no hay memoria.",
+            "There is no memory yet.",
+        )));
         lines.push(Line::from(Span::styled(
-            "It is created by `clio init` or by the first run.",
+            pick(
+                "La crea `clio init` o la primera corrida.",
+                "It is created by `clio init` or by the first run.",
+            ),
             t.dim(),
         )));
         f.render_widget(Paragraph::new(lines), area);
@@ -378,7 +408,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             Span::styled("/", t.accent()),
             Span::raw(clean(&m.filter)),
             Span::styled(if m.filtering { t.cursor() } else { "" }, t.accent()),
-            Span::styled(format!("   {n} match"), t.dim()),
+            Span::styled(crate::tr!("   {n} coinciden", "   {n} match"), t.dim()),
         ]));
     }
     let vis = m.visible();
@@ -386,9 +416,9 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             if m.filter.is_empty() {
-                "There are no memories yet."
+                pick("Aún no hay memorias.", "There are no memories yet.")
             } else {
-                "No memory matches."
+                pick("Ninguna memoria coincide.", "No memory matches.")
             },
             t.dim(),
         )));
@@ -407,7 +437,10 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
                 None,
                 section(
                     t,
-                    &format!("forgotten, in quarantine ({n_pending})"),
+                    &crate::tr!(
+                        "olvidadas, en cuarentena ({n_pending})",
+                        "forgotten, in quarantine ({n_pending})"
+                    ),
                     area.width,
                 ),
             ));
@@ -416,7 +449,11 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             seen_recent = true;
             rows.push((
                 None,
-                section(t, &format!("recent ({n_recent})"), area.width),
+                section(
+                    t,
+                    &crate::tr!("recientes ({n_recent})", "recent ({n_recent})"),
+                    area.width,
+                ),
             ));
         }
         rows.push((

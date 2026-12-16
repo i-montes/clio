@@ -19,6 +19,7 @@ use super::sanitize;
 use super::{meter, theme::Theme};
 use crate::cli::runs::{RunSummary, ending_label};
 use crate::cli::usage::{self, DEFAULT_WINDOW, RunLimits, RunUsage, Snapshot};
+use crate::cli::words::pick;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
@@ -213,7 +214,13 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
                 return vec![];
             }
             app.live.cancelling = true;
-            app.flash = Some("cancelling: the current step finishes (again to leave now)".into());
+            app.flash = Some(
+                pick(
+                    "cancelando: el paso actual termina (otra vez para salir ya)",
+                    "cancelling: the current step finishes (again to leave now)",
+                )
+                .into(),
+            );
             return vec![Cmd::Cancel];
         }
         Act::Open if done => {
@@ -233,7 +240,13 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
             app.live.scroll = 0;
             app.live.view = match app.live.view {
                 LiveView::Timeline if !debug => {
-                    app.flash = Some("debug mode is off: turn it on with Ctrl-D".into());
+                    app.flash = Some(
+                        pick(
+                            "el modo depuración está apagado: enciéndelo con Ctrl-D",
+                            "debug mode is off: turn it on with Ctrl-D",
+                        )
+                        .into(),
+                    );
                     LiveView::Timeline
                 }
                 LiveView::Timeline => LiveView::Debug,
@@ -275,26 +288,43 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
 
     let head_span = if let Some(r) = &l.outcome {
         match r {
-            Ok(s) if s.succeeded() => Span::styled(format!("{} finished", t.check()), t.ok()),
+            Ok(s) if s.succeeded() => {
+                Span::styled(crate::tr!("{} terminó", "{} finished", t.check()), t.ok())
+            }
             Ok(s) => Span::styled(
                 format!("{} {}", t.cross(), ending_label(&s.ending)),
                 t.fail(),
             ),
-            Err(_) => Span::styled(format!("{} could not work", t.cross()), t.fail()),
+            Err(_) => Span::styled(
+                crate::tr!("{} no pudo trabajar", "{} could not work", t.cross()),
+                t.fail(),
+            ),
         }
     } else if l.cancelling {
         Span::styled(
-            format!("{} cancelling… (the current step finishes)", t.bang()),
+            crate::tr!(
+                "{} cancelando… (el paso actual termina)",
+                "{} cancelling… (the current step finishes)",
+                t.bang()
+            ),
             t.warn(),
         )
     } else if l.id.is_none() {
         Span::styled(
-            format!("{} copying the project…", t.spinner(app.now_ms)),
+            crate::tr!(
+                "{} copiando el proyecto…",
+                "{} copying the project…",
+                t.spinner(app.now_ms)
+            ),
             t.accent(),
         )
     } else {
         Span::styled(
-            format!("{} working on the copy…", t.spinner(app.now_ms)),
+            crate::tr!(
+                "{} trabajando en la copia…",
+                "{} working on the copy…",
+                t.spinner(app.now_ms)
+            ),
             t.accent(),
         )
     };
@@ -344,10 +374,11 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     }
 
     if let Some(r) = &l.outcome {
-        let mut lines: Vec<Line> = vec![section(t, "result", res.width)];
+        let mut lines: Vec<Line> = vec![section(t, pick("resultado", "result"), res.width)];
         match r {
             Ok(s) => {
-                lines.push(Line::from(format!(
+                lines.push(Line::from(crate::tr!(
+                    "{} archivo(s) cambiado(s) {dot} {} {dot} {} pasos {dot} {}",
                     "{} file(s) changed {dot} {} {dot} {} steps {dot} {}",
                     s.files(),
                     ending_label(&s.ending),
@@ -383,10 +414,13 @@ fn draw_main(f: &mut Frame, area: Rect, app: &App) {
         .len()
         .saturating_sub(l.scroll.min(l.entries.len().saturating_sub(rows)));
     let start = end.saturating_sub(rows);
-    let mut lines = vec![section(t, "timeline", area.width)];
+    let mut lines = vec![section(t, pick("línea de tiempo", "timeline"), area.width)];
     if l.entries.is_empty() {
         lines.push(Line::from(Span::styled(
-            "waiting for the model's first action…",
+            pick(
+                "esperando la primera acción del modelo…",
+                "waiting for the model's first action…",
+            ),
             t.dim(),
         )));
     } else {
@@ -411,10 +445,18 @@ fn entry_line<'a>(t: Theme, e: &Entry, width: usize) -> Line<'a> {
             chars,
         } => {
             let (mark, word, style) = match (outcome, ran) {
-                (Outcome::Deny, _) => (t.cross(), "denied", t.fail()),
-                (_, false) => (t.bang(), "asked, not run", t.warn()),
-                (Outcome::Ask, true) => (t.bang(), "asked and approved", t.warn()),
-                _ => (t.check(), "allowed", t.ok()),
+                (Outcome::Deny, _) => (t.cross(), pick("denegada", "denied"), t.fail()),
+                (_, false) => (
+                    t.bang(),
+                    pick("preguntada, sin correr", "asked, not run"),
+                    t.warn(),
+                ),
+                (Outcome::Ask, true) => (
+                    t.bang(),
+                    pick("preguntada y aprobada", "asked and approved"),
+                    t.warn(),
+                ),
+                _ => (t.check(), pick("permitida", "allowed"), t.ok()),
             };
             let size = if *ran {
                 format!("  {chars} ch.")
@@ -435,12 +477,22 @@ fn entry_line<'a>(t: Theme, e: &Entry, width: usize) -> Line<'a> {
         }
         Entry::Protocol { step, reason } => Line::from(vec![
             Span::styled(format!("{step:>3}  "), t.dim()),
-            Span::styled(format!("{} invalid reply ", t.bang()), t.warn()),
+            Span::styled(
+                crate::tr!("{} respuesta inválida ", "{} invalid reply ", t.bang()),
+                t.warn(),
+            ),
             Span::styled(clean(reason), t.dim()),
         ]),
         Entry::Final { step } => Line::from(vec![
             Span::styled(format!("{step:>3}  "), t.dim()),
-            Span::styled(format!("{} the model says it finished", t.check()), t.ok()),
+            Span::styled(
+                crate::tr!(
+                    "{} el modelo dice que terminó",
+                    "{} the model says it finished",
+                    t.check()
+                ),
+                t.ok(),
+            ),
         ]),
     }
 }

@@ -128,20 +128,21 @@ fn variants(t: Theme, s: &Snapshot) -> Vec<Vec<(String, Style)>> {
         .chain(std::iter::once((format!(" {ctx_word} "), dim)))
         .collect()
     };
+    let say = crate::cli::words::pick;
     let mut out = vec![
         join(
-            usage_text(true, " steps", false),
+            usage_text(true, say(" pasos", " steps"), false),
             "   ",
-            ctx("context", 10, true),
+            ctx(say("contexto", "context"), 10, true),
             "   ",
-            ext("external"),
+            ext(say("externo", "external")),
         ),
         join(
-            usage_text(false, " steps", false),
+            usage_text(false, say(" pasos", " steps"), false),
             "   ",
             ctx("ctx", 6, true),
             "  ",
-            ext("external"),
+            ext(say("externo", "external")),
         ),
         join(
             usage_text(false, "st", true),

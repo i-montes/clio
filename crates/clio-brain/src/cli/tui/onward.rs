@@ -33,13 +33,16 @@ pub fn max_onward(bypass: bool) -> u8 {
 /// still open, or the anti-loop stopped her again.
 pub fn stopped_text(why: Why, turns: u8) -> String {
     match why {
-        Why::Checklist => format!(
+        Why::Checklist => crate::tr!(
+            "Clio siguió sola {turns} veces y su lista de tareas sigue abierta: di «sigue» para continuar",
             "Clio went on by herself {turns} times and her checklist is still open: say \"go on\" to continue"
         ),
-        Why::Repeats => format!(
+        Why::Repeats => crate::tr!(
+            "Clio siguió sola {turns} veces y luego el antibucle la detuvo: di «sigue» y se le pide ir por otro camino",
             "Clio went on by herself {turns} times and then the anti-loop stopped her: say \"go on\" and she is told to go another way"
         ),
-        Why::Resume => format!(
+        Why::Resume => crate::tr!(
+            "Clio retomó {turns} veces el turno que se cortó y aún no termina: di «sigue» para continuar",
             "Clio resumed the turn that was cut {turns} times and it is still not done: say \"go on\" to continue"
         ),
     }
@@ -47,17 +50,26 @@ pub fn stopped_text(why: Why, turns: u8) -> String {
 
 /// The chat's line for an onward turn of the checklist (`n` of `max`).
 pub fn note(n: u8, max: u8) -> String {
-    format!("Clio goes on with her checklist ({n} of {max})")
+    crate::tr!(
+        "Clio sigue con su lista de tareas ({n} de {max})",
+        "Clio goes on with her checklist ({n} of {max})"
+    )
 }
 
 /// The chat's line for an onward turn after the anti-loop stopped the last one.
 pub fn note_repeats(n: u8, max: u8) -> String {
-    format!("Clio goes on another way after the anti-loop ({n} of {max})")
+    crate::tr!(
+        "Clio sigue por otro camino tras el antibucle ({n} de {max})",
+        "Clio goes on another way after the anti-loop ({n} of {max})"
+    )
 }
 
 /// The chat's line for a turn that resumes one a restart cut.
 pub fn note_resume(n: u8, max: u8) -> String {
-    format!("Clio resumes the turn that was cut ({n} of {max})")
+    crate::tr!(
+        "Clio retoma el turno que se cortó ({n} de {max})",
+        "Clio resumes the turn that was cut ({n} of {max})"
+    )
 }
 
 /// The chat's onward state (one session's).
@@ -302,7 +314,10 @@ pub fn idle(app: &App) -> bool {
 
 /// What the chat says, once per wake, when one is due while the person types.
 pub fn wake_due_note(name: &str) -> String {
-    format!("wake «{name}» is due: it runs when you send or clear the line")
+    crate::tr!(
+        "le toca al despertar «{name}»: corre cuando envíes o vacíes la línea",
+        "wake «{name}» is due: it runs when you send or clear the line"
+    )
 }
 
 /// A tick: the chat open on the screen looks at its conversation's due wakes every

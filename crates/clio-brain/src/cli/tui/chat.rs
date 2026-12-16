@@ -485,7 +485,7 @@ impl Chat {
     pub fn judged(&mut self, withheld: &[super::super::chat::Withheld], silent: bool) {
         for w in withheld.iter().skip(self.withheld_seen) {
             let read = w.file.as_deref().map_or_else(
-                || " (it could not be kept)".to_owned(),
+                || crate::tr!(" (no se pudo guardar)", " (it could not be kept)"),
                 |f| crate::tr!(": léelo con less {f}", ": read it with less {f}"),
             );
             self.items.push(Item::Note(crate::tr!(
@@ -1819,7 +1819,10 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
             t.fail(),
         ));
         tail.push(Line::from(Span::styled(
-            "    Ctrl-S opens the sessions",
+            crate::cli::words::pick(
+                "    Ctrl-S abre las sesiones",
+                "    Ctrl-S opens the sessions",
+            ),
             t.dim(),
         )));
     }

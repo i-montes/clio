@@ -16,6 +16,7 @@ use super::sanitize;
 use crate::cli::home::Dirs;
 use crate::cli::runs::{self, RunInfo, Status, ending_label};
 use crate::cli::usage::{self, RunUsage};
+use crate::cli::words::pick;
 use crate::cli::work;
 
 pub struct Row {
@@ -149,7 +150,7 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
             Act::Tab => {
                 let n = d.recalled().len();
                 if n == 0 {
-                    app.flash = Some("this run used no memory".into());
+                    app.flash = Some(no_memory().into());
                 } else {
                     d.mem_sel = (d.mem_sel + 1) % n;
                 }
@@ -161,7 +162,7 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
                         useful: act == Act::Useful,
                     }];
                 }
-                None => app.flash = Some("this run used no memory".into()),
+                None => app.flash = Some(no_memory().into()),
             },
             Act::Diff if !d.rows.is_empty() => {
                 d.in_diff = true;
@@ -177,6 +178,10 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
     vec![]
 }
 
+fn no_memory() -> &'static str {
+    pick("esta corrida no usó memoria", "this run used no memory")
+}
+
 fn ask_undo(app: &mut App) {
     let Some(d) = &app.detail else {
         return;
@@ -189,7 +194,13 @@ fn ask_undo(app: &mut App) {
             d.info.workspace.clone(),
         ));
     } else {
-        app.notice = Some("Only a run that was applied can be undone.".into());
+        app.notice = Some(
+            pick(
+                "Solo se puede deshacer una corrida que se aplicó.",
+                "Only a run that was applied can be undone.",
+            )
+            .into(),
+        );
     }
 }
 
@@ -219,17 +230,18 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             Span::styled(format!(" {} {}", t.dot(), clean(&info.id)), t.dim()),
         ]),
         Line::from(vec![
-            Span::styled("folder  ", t.dim()),
+            Span::styled(pick("carpeta ", "folder  "), t.dim()),
             Span::raw(clean(&info.workspace)),
         ]),
         Line::from(vec![
-            Span::styled("request ", t.dim()),
+            Span::styled(pick("pedido  ", "request "), t.dim()),
             Span::raw(clean(&info.instruction)),
         ]),
     ];
     match &info.summary {
         Some(s) => lines.push(Line::from(Span::styled(
-            format!(
+            crate::tr!(
+                "nivel {} {dot} {} pasos {dot} {} {dot} {} {dot} {} denegadas",
                 "level {} {dot} {} steps {dot} {} {dot} {} {dot} {} denied",
                 s.level,
                 s.steps,
@@ -241,7 +253,10 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             t.dim(),
         ))),
         None => lines.push(Line::from(Span::styled(
-            "no summary: the run did not finish",
+            pick(
+                "sin resumen: la corrida no terminó",
+                "no summary: the run did not finish",
+            ),
             t.fail(),
         ))),
     }
@@ -252,12 +267,20 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         .summary
         .as_ref()
         .map(|s| {
-            s.final_message
-                .clone()
-                .unwrap_or_else(|| format!("(no final message) {}", s.pending.join("; ")))
+            s.final_message.clone().unwrap_or_else(|| {
+                crate::tr!(
+                    "(sin mensaje final) {}",
+                    "(no final message) {}",
+                    s.pending.join("; ")
+                )
+            })
         })
         .unwrap_or_default();
-    let mut msg_lines = vec![section(t, "agent message", area.width)];
+    let mut msg_lines = vec![section(
+        t,
+        pick("mensaje del agente", "agent message"),
+        area.width,
+    )];
     msg_lines.extend(
         sanitize::multiline(&msg)
             .lines()
@@ -267,7 +290,10 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
 
     let mut items: Vec<Line> = Vec::new();
     if d.rows.is_empty() {
-        items.push(Line::from(Span::styled("no changes", t.dim())));
+        items.push(Line::from(Span::styled(
+            pick("sin cambios", "no changes"),
+            t.dim(),
+        )));
     } else {
         // The heading takes one line; the selected row stays in view.
         let rows_h = usize::from(files_a.height).saturating_sub(1).max(1);
@@ -296,7 +322,11 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     }
     let mut all = vec![section(
         t,
-        &format!("changed files ({})", d.rows.len()),
+        &crate::tr!(
+            "archivos cambiados ({})",
+            "changed files ({})",
+            d.rows.len()
+        ),
         area.width,
     )];
     all.extend(items);
@@ -339,7 +369,8 @@ fn draw_diff(f: &mut Frame, area: Rect, app: &App, d: &Detail) {
         Paragraph::new(Line::from(vec![
             Span::styled(format!("{} {}", row.kind, clean(&row.rel)), t.bold()),
             Span::styled(
-                format!(
+                crate::tr!(
+                    "  {} {}/{} {} línea {}/{}",
                     "  {} {}/{} {} line {}/{}",
                     t.dot(),
                     d.sel + 1,
@@ -362,7 +393,7 @@ fn memory_line(app: &App, d: &Detail) -> Option<Line<'static>> {
     let t = app.theme;
     let m = d.info.summary.as_ref()?.memory.as_ref()?;
     let recalled = if m.recalled.is_empty() {
-        "recalled nothing".to_owned()
+        pick("no recordó nada", "recalled nothing").to_owned()
     } else {
         let ids: Vec<String> = m
             .recalled
@@ -376,19 +407,29 @@ fn memory_line(app: &App, d: &Detail) -> Option<Line<'static>> {
                 }
             })
             .collect();
-        format!("recalled {} (+ useful, - wrong)", ids.join(" "))
+        crate::tr!(
+            "recordó {} (+ sirvió, - estaba mal)",
+            "recalled {} (+ useful, - wrong)",
+            ids.join(" ")
+        )
     };
-    let mut text = format!(
+    let mut text = crate::tr!(
+        "{recalled} {} guardó {} ({} en cuarentena)",
         "{recalled} {} saved {} ({} in quarantine)",
         t.dot(),
         m.saved.len(),
         m.pending
     );
     if !m.rejected.is_empty() {
-        text += &format!(" {} {} rejected", t.dot(), m.rejected.len());
+        text += &crate::tr!(
+            " {} {} rechazadas",
+            " {} {} rejected",
+            t.dot(),
+            m.rejected.len()
+        );
     }
     Some(Line::from(vec![
-        Span::styled("memory ", t.dim()),
+        Span::styled(pick("memoria ", "memory "), t.dim()),
         Span::raw(clean(&text)),
     ]))
 }

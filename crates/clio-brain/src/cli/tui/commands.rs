@@ -17,6 +17,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::app::{Action, App, Cmd, Confirm, Screen, clean};
 use super::text;
+use crate::cli::words::pick;
 
 /// What a command does; `run` dispatches on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +64,85 @@ pub struct Command {
     /// It changes the session: refused while a turn, an open or an approval runs.
     pub idle: bool,
     pub run: Run,
+}
+
+impl Command {
+    /// What it does, in the screen's language.
+    pub fn said(&self) -> &'static str {
+        crate::cli::words::pick(spanish(self.what).unwrap_or(self.what), self.what)
+    }
+}
+
+/// The Spanish of a command's `what`; every one in the table has one (a test checks it).
+fn spanish(what: &str) -> Option<&'static str> {
+    Some(match what {
+        "switch the connector's model" => "cambiar el modelo del conector",
+        "switch the connector (from the next session)" => {
+            "cambiar el conector (desde la próxima sesión)"
+        }
+        "how hard the model thinks" => "cuánto piensa el modelo",
+        "go back to before one of your messages, and restore the files changed since (Esc Esc)" => {
+            "volver a antes de uno de tus mensajes y restaurar los archivos cambiados desde entonces (Esc Esc)"
+        }
+        "start a new session" => "empezar una sesión nueva",
+        "open the sessions drawer" => "abrir el panel de sesiones",
+        "title the session" => "ponerle título a la sesión",
+        "summarise the conversation now; N: compact past N thousand tokens" => {
+            "resumir la conversación ahora; N: compactar pasados N mil tokens"
+        }
+        "how much context the session holds" => "cuánto contexto tiene la sesión",
+        "tokens, cost, steps and time of the session" => {
+            "tokens, costo, pasos y tiempo de la sesión"
+        }
+        "what waits for your approval" => "lo que espera tu aprobación",
+        "the permission window: how long is left; off closes it now" => {
+            "la ventana de permiso: cuánto le queda; off la cierra ya"
+        }
+        "bypass: Clio approves by herself, with no end; on asks you, off turns it off" => {
+            "bypass: Clio aprueba sola, sin fin; on te lo pregunta, off lo apaga"
+        }
+        "what this session did, action by action" => "lo que hizo esta sesión, acción por acción",
+        "undo this session's file changes" => "deshacer los cambios de archivos de esta sesión",
+        "have a second agent check the last change (or what you say)" => {
+            "que un segundo agente revise el último cambio (o lo que digas)"
+        }
+        "the tasks Clio handed to subagents, newest first, and where their reports are" => {
+            "las tareas que Clio pasó a subagentes, las más nuevas primero, y dónde están sus informes"
+        }
+        "Clio's skills: list them, turn one off or on, go back a version" => {
+            "las skills de Clio: listarlas, apagar o encender una, volver a una versión anterior"
+        }
+        "Clio's services, run on a schedule: list them, look at one, turn one off, run one now" => {
+            "los servicios de Clio, que corren según un horario: listarlos, ver uno, apagar uno, correr uno ya"
+        }
+        "Clio's rounds: when she last looked by herself, and what she told you" => {
+            "las rondas de Clio: cuándo miró sola por última vez y qué te dijo"
+        }
+        "the wakes Clio set herself, in every conversation: list them, cancel one" => {
+            "los despertares que Clio se puso, en todas las conversaciones: listarlos, cancelar uno"
+        }
+        "the ideas Clio left you: /start N puts one in your message line, /hide N hides it" => {
+            "las ideas que Clio te dejó: /start N pone una en tu línea de mensaje, /hide N la oculta"
+        }
+        "put suggestion N in your message line, to read, change and send" => {
+            "poner la sugerencia N en tu línea de mensaje, para leerla, cambiarla y enviarla"
+        }
+        "hide suggestion N: Clio does not suggest it again for 30 days" => {
+            "ocultar la sugerencia N: Clio no la vuelve a sugerir en 30 días"
+        }
+        "MCP servers: list them, add one (the words of Claude Code and Codex), confirm their tools, turn one on or off, sign in" => {
+            "servidores MCP: listarlos, agregar uno (con las palabras de Claude Code y Codex), confirmar sus herramientas, encender o apagar uno, iniciar sesión"
+        }
+        "copy the last answer (OSC 52)" => "copiar la última respuesta (OSC 52)",
+        "open the memory" => "abrir la memoria",
+        "check the installation" => "revisar la instalación",
+        "keys and commands" => "teclas y comandos",
+        "let the chat take the mouse, or leave it to the terminal to select text" => {
+            "dejar que el chat use el ratón, o dejárselo a la terminal para seleccionar texto"
+        }
+        "close Clio" => "cerrar Clio",
+        _ => return None,
+    })
 }
 
 const fn c(
@@ -358,7 +438,7 @@ pub fn load_custom(dir: &Path) -> (Vec<Custom>, Vec<String>) {
         out.push(Custom {
             name: name.to_owned(),
             what: if what.is_empty() {
-                "your command".to_owned()
+                pick("tu comando", "your command").to_owned()
             } else {
                 what.to_owned()
             },
@@ -412,7 +492,7 @@ pub fn matches(app: &App, filter: &str) -> Vec<Entry> {
     for (i, c) in COMMANDS.iter().enumerate() {
         if c.name.starts_with(&f) || c.aliases.iter().any(|a| a.starts_with(&f)) {
             first.push(Entry::Builtin(i));
-        } else if c.what.to_lowercase().contains(&f) || c.aliases.iter().any(|a| a.contains(&f)) {
+        } else if c.said().to_lowercase().contains(&f) || c.aliases.iter().any(|a| a.contains(&f)) {
             then.push(Entry::Builtin(i));
         }
     }
@@ -573,7 +653,11 @@ pub fn enter(app: &mut App) -> Vec<Cmd> {
         Some(Entry::Builtin(i)) => start(app, Target::Builtin(COMMANDS[i].run), &args),
         Some(Entry::Custom(i)) => start(app, Target::Custom(i), &args),
         None => {
-            app.flash = Some(format!("no such command: /{}", clean(&word)));
+            app.flash = Some(crate::tr!(
+                "no existe el comando /{}",
+                "no such command: /{}",
+                clean(&word)
+            ));
             vec![]
         }
     }
@@ -614,7 +698,10 @@ fn rewind_step(app: &mut App, args: &str) -> Vec<Cmd> {
         ["files", e] => (*e, false, true),
         [e, n, ..] if n.parse::<usize>().is_ok_and(|n| n > 0) => {
             let n: usize = n.parse().unwrap_or(0);
-            let files = if n == 1 { "1 file" } else { "the files" };
+            let files = match n {
+                1 => pick("1 archivo", "1 file"),
+                _ => pick("los archivos", "the files"),
+            };
             let ask = |what: &str, label: String| Choice {
                 value: format!("{what} {e}"),
                 label,
@@ -625,19 +712,40 @@ fn rewind_step(app: &mut App, args: &str) -> Vec<Cmd> {
             m.pick = Some((
                 Run::Rewind,
                 Some(vec![
-                    ask("both", format!("go back and restore {files}")),
-                    ask("chat", "go back, keep the files as they are".into()),
+                    ask(
+                        "both",
+                        crate::tr!("volver y restaurar {files}", "go back and restore {files}"),
+                    ),
+                    ask(
+                        "chat",
+                        pick(
+                            "volver, dejar los archivos como están",
+                            "go back, keep the files as they are",
+                        )
+                        .into(),
+                    ),
                     ask(
                         "files",
-                        format!("restore {files} only, keep the conversation"),
+                        crate::tr!(
+                            "restaurar solo {files}, dejar la conversación",
+                            "restore {files} only, keep the conversation"
+                        ),
                     ),
                 ]),
             ));
             m.sel = 0;
-            m.note = Some(format!(
-                "{n} file{} changed after that message",
-                if n == 1 { "" } else { "s" }
-            ));
+            m.note = Some(if n == 1 {
+                pick(
+                    "1 archivo cambió después de ese mensaje",
+                    "1 file changed after that message",
+                )
+                .to_owned()
+            } else {
+                crate::tr!(
+                    "{n} archivos cambiaron después de ese mensaje",
+                    "{n} files changed after that message"
+                )
+            });
             return vec![];
         }
         [e, ..] => (*e, true, false),
@@ -684,7 +792,7 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
         return vec![];
     };
     let draft = app.chat.session_id.is_empty();
-    let pick = |app: &mut App, run| {
+    let choices = |app: &mut App, run| {
         let m = app.chat.menu.get_or_insert_with(Menu::default);
         m.pick = Some((run, None));
         m.sel = 0;
@@ -692,11 +800,11 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
     };
     match run {
         Run::Rewind if draft => {
-            app.flash = Some("nothing to go back to yet".into());
+            app.flash = Some(pick("aún no hay a dónde volver", "nothing to go back to yet").into());
             return vec![];
         }
         Run::Model | Run::Connector | Run::Effort | Run::Rewind if args.is_empty() => {
-            return pick(app, run);
+            return choices(app, run);
         }
         Run::Rewind => return rewind_step(app, args),
         Run::Model => {
@@ -709,7 +817,8 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
         }
         Run::Effort => {
             let Some(level) = level_of(args) else {
-                app.flash = Some(format!(
+                app.flash = Some(crate::tr!(
+                    "esfuerzo desconocido «{}»: {}",
                     "unknown effort \"{}\": {}",
                     clean(args),
                     clio_brain::pi::launch::THINKING.join(", ")
@@ -720,16 +829,31 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
             return vec![Cmd::SetEffort(level.to_owned())];
         }
         Run::Name if args.is_empty() => {
-            app.flash = Some("type the title: /name <title>".into());
+            app.flash = Some(
+                pick(
+                    "escribe el título: /name <título>",
+                    "type the title: /name <title>",
+                )
+                .into(),
+            );
             return vec![];
         }
         Run::Start | Run::Hide if args.is_empty() => {
-            app.flash = Some(format!("type the number: /{} N", command(run).name));
+            app.flash = Some(crate::tr!(
+                "escribe el número: /{} N",
+                "type the number: /{} N",
+                command(run).name
+            ));
             return vec![];
         }
         Run::Name | Run::Compact | Run::Actions | Run::Undo if draft => {
-            app.flash =
-                Some("the session starts with your first message: there is nothing yet".into());
+            app.flash = Some(
+                pick(
+                    "la sesión empieza con tu primer mensaje: aún no hay nada",
+                    "the session starts with your first message: there is nothing yet",
+                )
+                .into(),
+            );
             return vec![];
         }
         _ => {}
@@ -747,9 +871,9 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
         Run::Rewind => vec![],
         Run::Compact => {
             app.chat.compacting = true;
-            app.chat
-                .items
-                .push(super::chat::Item::Note("compacting the context…".into()));
+            app.chat.items.push(super::chat::Item::Note(
+                pick("compactando el contexto…", "compacting the context…").into(),
+            ));
             vec![Cmd::Compact(args.to_owned())]
         }
         Run::Context | Run::Usage => {
@@ -767,7 +891,13 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
                 session: id,
             }],
             _ => {
-                app.flash = Some("/grant shows the permission window; /grant off closes it".into());
+                app.flash = Some(
+                    pick(
+                        "/grant muestra la ventana de permiso; /grant off la cierra",
+                        "/grant shows the permission window; /grant off closes it",
+                    )
+                    .into(),
+                );
                 vec![]
             }
         },
@@ -778,8 +908,11 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
             }],
             _ => {
                 app.flash = Some(
-                    "/bypass shows it and what it approved; /bypass on asks you; /bypass off turns it off"
-                        .into(),
+                    pick(
+                        "/bypass lo muestra con lo que aprobó; /bypass on te lo pregunta; /bypass off lo apaga",
+                        "/bypass shows it and what it approved; /bypass on asks you; /bypass off turns it off",
+                    )
+                    .into(),
                 );
                 vec![]
             }
@@ -836,17 +969,29 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
         Run::Actions => vec![Cmd::LoadActions { run: id }],
         Run::Undo => {
             let mut c = Confirm::new(Action::UndoSession, id, 0, app.chat.workspace.clone());
-            c.note = Some("What the session changed goes back as it was.".into());
+            c.note = Some(
+                pick(
+                    "Lo que cambió la sesión vuelve a como estaba.",
+                    "What the session changed goes back as it was.",
+                )
+                .into(),
+            );
             app.confirm = Some(c);
             vec![]
         }
         Run::Copy => match last_answer(app) {
             Some(text) => {
-                app.flash = Some("copied".into());
+                app.flash = Some(pick("copiado", "copied").into());
                 vec![Cmd::Clipboard(text)]
             }
             None => {
-                app.flash = Some("there is no answer to copy yet".into());
+                app.flash = Some(
+                    pick(
+                        "aún no hay ninguna respuesta que copiar",
+                        "there is no answer to copy yet",
+                    )
+                    .into(),
+                );
                 vec![]
             }
         },
@@ -866,10 +1011,18 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
                 vec![Cmd::SetMouse(app.mouse)]
             }
             _ => {
-                app.flash = Some(format!(
-                    "the mouse is {}: /mouse on lets the chat take it, /mouse off leaves it to the terminal",
-                    if app.mouse { "on" } else { "off" }
-                ));
+                let said = if app.mouse {
+                    pick(
+                        "el ratón está encendido: /mouse on deja que el chat lo use, /mouse off se lo deja a la terminal",
+                        "the mouse is on: /mouse on lets the chat take it, /mouse off leaves it to the terminal",
+                    )
+                } else {
+                    pick(
+                        "el ratón está apagado: /mouse on deja que el chat lo use, /mouse off se lo deja a la terminal",
+                        "the mouse is off: /mouse on lets the chat take it, /mouse off leaves it to the terminal",
+                    )
+                };
+                app.flash = Some(said.into());
                 vec![]
             }
         },
@@ -899,7 +1052,8 @@ fn set_cap(app: &mut App, args: &str) -> Vec<Cmd> {
     match args.parse::<u64>() {
         Ok(n) if (50..=1000).contains(&n) => vec![Cmd::SetCap(n * 1000)],
         _ => {
-            app.chat.items.push(super::chat::Item::Note(format!(
+            app.chat.items.push(super::chat::Item::Note(crate::tr!(
+                "el tope va de 50 a 1000 mil tokens (/compact 300 es 300k): se queda en {}",
                 "the cap goes from 50 to 1000 thousand tokens (/compact 300 is 300k): it stays at {}",
                 crate::cli::usage::tokens(app.context_cap())
             )));
@@ -915,41 +1069,77 @@ fn numbers(app: &App, context: bool) -> Modal {
     let c = &app.chat;
     let s = c.snapshot(app.now_ms, app.fallback());
     let t = c.meter.total();
-    let pct = s
-        .ctx_percent()
-        .map_or_else(|| "no data yet".to_owned(), |p| format!("{p} %"));
+    let pct = s.ctx_percent().map_or_else(
+        || pick("aún sin datos", "no data yet").to_owned(),
+        |p| format!("{p} %"),
+    );
     let lines = if context {
         vec![
-            format!(
+            crate::tr!(
+                "contexto      {} de {} tokens ({pct})",
                 "context       {} of {} tokens ({pct})",
                 s.ctx.map_or_else(|| "?".to_owned(), tokens),
                 tokens(s.window)
             ),
-            format!("compacted     {} time(s)", c.meter.compactions),
-            format!(
+            crate::tr!(
+                "compactado    {} vez/veces",
+                "compacted     {} time(s)",
+                c.meter.compactions
+            ),
+            crate::tr!(
+                "tope          {} tokens: pasado él, Clio compacta entre turnos",
                 "cap           {} tokens: past it Clio compacts between turns",
                 tokens(app.context_cap())
             ),
             String::new(),
-            "/compact summarises the conversation and frees context; /compact N sets the cap to N thousand tokens.".to_owned(),
+            pick(
+                "/compact resume la conversación y libera contexto; /compact N pone el tope en N mil tokens.",
+                "/compact summarises the conversation and frees context; /compact N sets the cap to N thousand tokens.",
+            )
+            .to_owned(),
         ]
     } else {
         vec![
-            format!("input         {} tokens", tokens(t.input)),
-            format!("cached        {} tokens", tokens(t.cache_read)),
+            crate::tr!(
+                "entrada       {} tokens",
+                "input         {} tokens",
+                tokens(t.input)
+            ),
+            crate::tr!(
+                "en caché      {} tokens",
+                "cached        {} tokens",
+                tokens(t.cache_read)
+            ),
             cache_line(&t),
-            format!("output        {} tokens", tokens(t.output)),
-            format!("cost          {}", usage::usd(s.cost_micro)),
-            format!("steps         {}", s.steps),
-            format!("time          {}", usage::duration(s.secs)),
-            format!("context       {pct}"),
+            crate::tr!(
+                "salida        {} tokens",
+                "output        {} tokens",
+                tokens(t.output)
+            ),
+            crate::tr!(
+                "costo         {}",
+                "cost          {}",
+                usage::usd(s.cost_micro)
+            ),
+            crate::tr!("pasos         {}", "steps         {}", s.steps),
+            crate::tr!(
+                "tiempo        {}",
+                "time          {}",
+                usage::duration(s.secs)
+            ),
+            crate::tr!("contexto      {pct}", "context       {pct}"),
         ]
         .into_iter()
         .chain(super::review::usage_line(app))
         .chain(super::subagents::usage_line(app))
         .collect()
     };
-    Modal::text(if context { "Context" } else { "Usage" }, lines)
+    let title = if context {
+        pick("Contexto", "Context")
+    } else {
+        pick("Uso", "Usage")
+    };
+    Modal::text(title, lines)
 }
 
 /// The cache hit rate: cache-read tokens over every prompt token (input, cache read and cache
@@ -958,10 +1148,15 @@ fn cache_line(t: &clio_brain::pi::rpc::Usage) -> String {
     use crate::cli::usage::tokens;
     let prompt = t.input + t.cache_read + t.cache_write;
     if t.cache_read + t.cache_write == 0 {
-        return "cache hit     none reported by the provider".to_owned();
+        return pick(
+            "caché         el proveedor no reportó ninguno",
+            "cache hit     none reported by the provider",
+        )
+        .to_owned();
     }
     let pct = (u128::from(t.cache_read) * 100 + u128::from(prompt) / 2) / u128::from(prompt);
-    format!(
+    crate::tr!(
+        "caché         {pct} % del prompt ({} tokens leídos de la caché)",
         "cache hit     {pct} % of the prompt ({} tokens read from cache)",
         tokens(t.cache_read)
     )
@@ -975,14 +1170,18 @@ fn rows(app: &App, m: &Menu) -> (Vec<Row>, Option<String>) {
     let mut rows: Vec<Row> = Vec::new();
     let mut empty = None;
     match &m.pick {
-        Some((_, None)) => empty = Some("loading…".to_owned()),
+        Some((_, None)) => empty = Some(pick("cargando…", "loading…").to_owned()),
         Some((run, Some(items))) => {
             for ch in items {
                 let note = ch.blocked.clone().unwrap_or_default();
                 rows.push((ch.label.clone(), note, ch.current, ch.blocked.is_some()));
             }
             if items.is_empty() {
-                empty = Some(format!("/{} has no choices here", command(*run).name));
+                empty = Some(crate::tr!(
+                    "/{} no tiene opciones aquí",
+                    "/{} has no choices here",
+                    command(*run).name
+                ));
             }
         }
         None => {
@@ -991,7 +1190,7 @@ fn rows(app: &App, m: &Menu) -> (Vec<Row>, Option<String>) {
                 let (name, args, what) = match e {
                     Entry::Builtin(i) => {
                         let c = &COMMANDS[i];
-                        (c.name.to_owned(), c.args, c.what.to_owned())
+                        (c.name.to_owned(), c.args, c.said().to_owned())
                     }
                     Entry::Custom(i) => {
                         let c = &app.chat.customs[i];
@@ -1006,7 +1205,11 @@ fn rows(app: &App, m: &Menu) -> (Vec<Row>, Option<String>) {
                 rows.push((head, what, false, false));
             }
             if rows.is_empty() {
-                empty = Some(format!("no commands match \"{}\"", clean(f)));
+                empty = Some(crate::tr!(
+                    "ningún comando coincide con «{}»",
+                    "no commands match \"{}\"",
+                    clean(f)
+                ));
             }
         }
     }
@@ -1100,9 +1303,15 @@ pub fn draw(f: &mut Frame, input: Rect, top: u16, app: &App) {
     let (title, keys) = match &m.pick {
         Some((run, _)) => (
             format!(" /{} ", command(*run).name),
-            " Enter picks · Esc closes ",
+            pick(" Enter elige · Esc cierra ", " Enter picks · Esc closes "),
         ),
-        None => (String::new(), " Tab completes · Enter runs · Esc closes "),
+        None => (
+            String::new(),
+            pick(
+                " Tab completa · Enter corre · Esc cierra ",
+                " Tab completes · Enter runs · Esc closes ",
+            ),
+        ),
     };
     let mut block = Block::new()
         .borders(Borders::ALL)
@@ -1150,8 +1359,8 @@ fn rewind_lines(
             };
             let files = match n {
                 0 => String::new(),
-                1 => "1 file".to_owned(),
-                n => format!("{n} files"),
+                1 => pick("1 archivo", "1 file").to_owned(),
+                n => crate::tr!("{n} archivos", "{n} files"),
             };
             (age, files)
         })
@@ -1377,15 +1586,18 @@ pub fn draw_modal(f: &mut Frame, area: Rect, app: &App, m: &Modal) {
     let mut hint = vec![];
     if !m.picks.is_empty() {
         hint.push(Span::styled("Enter", t.key()));
-        hint.push(Span::styled(" ask about this one", t.dim()));
+        hint.push(Span::styled(
+            pick(" preguntar por este", " ask about this one"),
+            t.dim(),
+        ));
         hint.push(Span::styled(d.clone(), t.dim()));
     } else if max > 0 {
         hint.push(Span::styled(format!("{}{}", t.up(), t.down()), t.key()));
-        hint.push(Span::styled(" move", t.dim()));
+        hint.push(Span::styled(pick(" mover", " move"), t.dim()));
         hint.push(Span::styled(d.clone(), t.dim()));
     }
     hint.push(Span::styled("Esc", t.key()));
-    hint.push(Span::styled(" close", t.dim()));
+    hint.push(Span::styled(pick(" cerrar", " close"), t.dim()));
     lines.push(Line::from(""));
     lines.push(Line::from(hint));
     let h = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
@@ -1398,4 +1610,15 @@ pub fn draw_modal(f: &mut Frame, area: Rect, app: &App, m: &Modal) {
         .padding(ratatui::widgets::Padding::new(2, 2, 1, 1))
         .title(Span::styled(format!(" {} ", m.title), t.bold()));
     f.render_widget(Paragraph::new(lines).block(block), r);
+}
+
+#[cfg(test)]
+mod tests {
+    // The menu and the help (F1) show `said()`: no command may fall back to English in Spanish.
+    #[test]
+    fn every_command_says_what_it_does_in_spanish_too() {
+        for c in super::COMMANDS {
+            assert!(super::spanish(c.what).is_some(), "/{}: {}", c.name, c.what);
+        }
+    }
 }

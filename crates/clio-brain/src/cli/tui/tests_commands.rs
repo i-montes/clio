@@ -305,13 +305,13 @@ fn a_choice_comes_back_into_the_menu_marked_and_enter_applies_it() {
         a,
         vec![Input::Bg(Bg::Choices(
             Run::Model,
-            Ok((items, Some(super::NO_PI_LIST.into()))),
+            Ok((items, Some(super::no_pi_list().into()))),
         ))],
     );
     let s = screen_text(&a, 100, 30);
     assert!(s.contains("● kimi-k3") || s.contains("kimi-k3"), "{s}");
     assert!(
-        s.contains(super::NO_PI_LIST),
+        s.contains(super::no_pi_list()),
         "the footer says where the list came from: {s}"
     );
     let (a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
@@ -938,7 +938,7 @@ fn a_draft_lists_what_pi_offered_last_and_other_connectors_under_their_names() {
     let keyed = |c: &clio_brain::connector::Connector| c.name == "anthropic-api";
     // Pi never asked: the catalog, and the footer says how to see every model.
     let (v, note) = super::model_choices(&d, None, opencode, "mimo-v2.6-flash", &keyed).unwrap();
-    assert_eq!(note.as_deref(), Some(super::NO_PI_LIST));
+    assert_eq!(note.as_deref(), Some(super::no_pi_list()));
     assert!(v.iter().any(|c| c.value == "mimo-v2.6-flash" && c.current));
     // A session of opencode started: Pi's list is kept (private) and shown.
     let pi = FakePi {

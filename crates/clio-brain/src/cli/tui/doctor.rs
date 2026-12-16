@@ -11,6 +11,7 @@ use super::app::{App, Cmd, clean, plural};
 use super::keys::{Act, Ctx, lookup};
 use crate::cli::doctor::Report;
 use crate::cli::ui::Level;
+use crate::cli::words::pick;
 
 #[derive(Default)]
 pub struct DoctorView {
@@ -50,18 +51,29 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let t = app.theme;
     let mut lines: Vec<Line> = Vec::new();
     match &app.doctor.report {
-        None => lines.push(Line::from(Span::styled("checking…", t.dim()))),
+        None => lines.push(Line::from(Span::styled(
+            pick("revisando…", "checking…"),
+            t.dim(),
+        ))),
         Some(r) => {
             lines.push(Line::from(Span::styled(
                 format!(
                     "doctor: {} ok {} {} {} {}{}",
                     r.count(Level::Pass),
                     t.dot(),
-                    plural(r.count(Level::Warn), "warning", "warnings"),
+                    plural(
+                        r.count(Level::Warn),
+                        pick("aviso", "warning"),
+                        pick("avisos", "warnings")
+                    ),
                     t.dot(),
-                    plural(r.count(Level::Fail), "failure", "failures"),
+                    plural(
+                        r.count(Level::Fail),
+                        pick("falla", "failure"),
+                        pick("fallas", "failures")
+                    ),
                     if app.doctor.loading {
-                        "   (refreshing…)"
+                        pick("   (actualizando…)", "   (refreshing…)")
                     } else {
                         ""
                     }
