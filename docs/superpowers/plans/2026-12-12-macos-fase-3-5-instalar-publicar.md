@@ -110,13 +110,13 @@ Por cada línea que `doctor` dice en Linux, su par en macOS con el mismo nivel:
 **Files:**
 - Modify: `crates/clio-brain/src/cli/update.rs`
 
-- [ ] **Paso 1.** Leer `update.rs` entero: toma el nombre del binario de `fetch::target()`, que ya
+- [x] **Paso 1.** Leer `update.rs` entero: toma el nombre del binario de `fetch::target()`, que ya
   conoce macOS. Comprobar cada paso con macOS en mente: la descarga, la suma, el cambio del
   binario por renombrado, y lo que hace después (preguntas de setup pendientes, timer).
-- [ ] **Paso 2.** Con el LaunchAgent cargado: el `.plist` nombra la ruta de `clio`, que no cambia,
+- [x] **Paso 2.** Con el LaunchAgent cargado: el `.plist` nombra la ruta de `clio`, que no cambia,
   así que no hay que recargarlo. Una prueba lo dice.
-- [ ] **Paso 3.** Los modelos y Temis que `update` descarga: sus entradas de macOS (tarea 2).
-- [ ] **Paso 4.** Commit: `feat(update): clio update funciona en macOS`.
+- [x] **Paso 3.** Los modelos y Temis que `update` descarga: sus entradas de macOS (tarea 2).
+- [x] **Paso 4.** Commit: `feat(update): clio update funciona en macOS`.
 
 ---
 

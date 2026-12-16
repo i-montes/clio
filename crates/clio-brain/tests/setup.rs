@@ -1422,3 +1422,37 @@ fn on_a_mac_without_apples_tools_setup_says_how_to_get_them() {
     assert!(out.contains("xcode-select --install"), "{out}");
     assert!(f.data().join("node/bin/node").is_file(), "{out}");
 }
+
+// `clio update` with the LaunchAgent loaded: the agent names the installed `clio` by its path,
+// which a swap (a rename) does not change, and launchd starts it anew at each run: nothing is
+// loaded again and its file is left as it is.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_a_mac_an_update_leaves_the_loaded_launch_agent_as_it_is() {
+    let f = Fx::new();
+    let o = f.setup(&["--no-model"]);
+    assert!(o.status.success(), "{}", all(&o));
+    let plist = f
+        .home()
+        .join("Library/LaunchAgents/com.clio.services.plist");
+    let before = std::fs::read(&plist).unwrap();
+    let n = f.calls().lines().count();
+    f.pins("22.24.0");
+    let o = f.clio(&["update"]);
+    let out = all(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("Node 22.23.5 → 22.24.0"), "{out}");
+    let since: Vec<String> = f.calls().lines().skip(n).map(str::to_owned).collect();
+    assert!(
+        since
+            .iter()
+            .any(|l| l.starts_with("launchctl print gui/") && l.ends_with("/com.clio.services")),
+        "{since:?}"
+    );
+    assert!(
+        !since.iter().any(|l| l.starts_with("launchctl boot")),
+        "{since:?}"
+    );
+    assert_eq!(std::fs::read(&plist).unwrap(), before);
+    assert!(f.p("sys/loaded").exists());
+}
