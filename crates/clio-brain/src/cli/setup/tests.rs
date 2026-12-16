@@ -1176,7 +1176,7 @@ fn a_timer_systemd_cannot_reach_is_removed_with_a_warning() {
         .unwrap();
     assert_eq!(
         rows[&i],
-        St::Warn("removed (systemd did not answer)".into())
+        St::Warn("removed (the system did not answer)".into())
     );
     assert!(
         !t.path()

@@ -89,6 +89,8 @@ jobs:
           (cd adapters/pi && npm ci --ignore-scripts)
           CLIO_REQUIRE_JAIL=1 CLIO_REQUIRE_PI=1 cargo test --locked -p clio-brain --all-features --test pi_jail
           CLIO_REQUIRE_JAIL=1 cargo test --locked -p clio-node --all-features --test jail --test host
+          # The services timer with the real launchd: loads the LaunchAgent, sees it run, unloads it.
+          CLIO_REQUIRE_LAUNCHD=1 cargo test --locked -p clio-brain --all-features --bin clio timer::macos
       # The memory engine's own tests (acceptance 25, recall over 50k memories, included) run in the
       # CI of i-montes/clio-memory, the repository it lives in.
 
