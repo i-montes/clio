@@ -77,8 +77,22 @@ impl Launcher {
         Path::new(ENV)
     }
 
+    /// `Seatbelt (sandbox-exec), macOS 15.5`: the version says which Seatbelt it is.
     pub(super) fn describe(&self) -> String {
-        "Seatbelt (sandbox-exec)".into()
+        let version = clio_core::child::command("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .env_clear()
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .filter(|v| !v.is_empty());
+        match version {
+            Some(v) => format!("Seatbelt (sandbox-exec), macOS {v}"),
+            None => "Seatbelt (sandbox-exec)".into(),
+        }
     }
 
     /// The real, canonical path: Seatbelt shows no folder at another path.

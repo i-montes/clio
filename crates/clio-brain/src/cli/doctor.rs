@@ -274,29 +274,43 @@ fn data_audit(o: &mut Report, data: &Path) {
     }
 }
 
+/// What the jail needs, per system.
+fn jail_needs() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "On macOS the jail is the system's sandbox-exec: it needs Apple's command line tools (xcode-select --install), and it cannot start when Clio itself runs inside another sandbox; see docs/usage.md."
+    } else {
+        "It needs Linux, bubblewrap (bwrap), prlimit (util-linux), python3 and unprivileged user namespaces; see docs/usage.md."
+    }
+}
+
 /// The jail's self-test, one line per check. A FAIL here closes `run_tests`.
 fn jail_lines(o: &mut Report) {
     use super::jail::{Status, describe};
     let st = super::jail::check_fresh();
     let (launcher, test) = match &st {
+        // On macOS there is nothing to install but Apple's tools: a jail that does not start
+        // there is something wrong, not a choice.
         Status::Unavailable(why) => {
             o.say(
-                Level::Warn,
+                if cfg!(target_os = "macos") {
+                    Level::Fail
+                } else {
+                    Level::Warn
+                },
                 format!("jail: run_tests is off, {why}"),
-                Some(
-                    "It needs Linux, bubblewrap (bwrap), prlimit (util-linux), python3 and unprivileged user namespaces; see docs/usage.md.".into(),
-                ),
+                Some(jail_needs().into()),
             );
             o.jail = Some(json!({"available": false, "reason": why, "checks": []}));
             return;
         }
         Status::Ready { launcher, test } | Status::Failed { launcher, test } => (launcher, test),
     };
-    o.say(
-        Level::Pass,
-        format!("jail: {launcher} starts with unprivileged namespaces"),
-        None,
-    );
+    let how = if cfg!(target_os = "linux") {
+        " with unprivileged namespaces"
+    } else {
+        ""
+    };
+    o.say(Level::Pass, format!("jail: {launcher} starts{how}"), None);
     for c in &test.checks {
         if c.passed {
             o.say(Level::Pass, format!("jail: {}", describe(c)), None);
@@ -1048,11 +1062,15 @@ fn host_mode_lines(o: &mut Report, dirs: &Dirs) {
 
 fn host_report(o: &mut Report, found: Result<(clio_node::Launcher, Result<(), String>), String>) {
     use clio_node::Launcher;
-    let fix = Some("It needs bubblewrap (bwrap) or passwordless sudo with systemd-run; without that Clio works without a console in host mode.".to_owned());
+    let fix = Some(if cfg!(target_os = "macos") {
+        "On macOS the console runs in the system's sandbox-exec: it needs Apple's command line tools (xcode-select --install), and it cannot start when Clio itself runs inside another sandbox; without it Clio works without a console in host mode.".to_owned()
+    } else {
+        "It needs bubblewrap (bwrap) or passwordless sudo with systemd-run; without that Clio works without a console in host mode.".to_owned()
+    });
     match &found {
-        // Off Linux there is no launcher to install: a warning, as for the jail.
+        // Where there is no launcher at all (neither Linux nor macOS): a warning, as for the jail.
         Err(why) => o.say(
-            if cfg!(target_os = "linux") { Level::Fail } else { Level::Warn },
+            if cfg!(any(target_os = "linux", target_os = "macos")) { Level::Fail } else { Level::Warn },
             format!("host mode: there is nothing to run the console with ({why}): there will be no console"),
             fix,
         ),
@@ -1751,7 +1769,7 @@ mod tests {
         );
         let broken = said(Ok((Launcher::Bwrap, Err("x".into()))));
         assert_eq!(broken[0].0, Level::Fail);
-        let none = if cfg!(target_os = "linux") {
+        let none = if cfg!(any(target_os = "linux", target_os = "macos")) {
             Level::Fail
         } else {
             Level::Warn
