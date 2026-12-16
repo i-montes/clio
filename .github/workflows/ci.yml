@@ -49,6 +49,13 @@ jobs:
           else
             echo "::warning::bwrap or user namespaces are NOT available on this runner: the jail tests are skipped, not verified here"
           fi
+      # macOS has nothing to install: `sandbox-exec` is the system's. If it does not start here,
+      # something is wrong, and the job says so instead of skipping the jail tests.
+      - name: Jail (Seatbelt) probe
+        if: matrix.os == 'macos-latest'
+        run: |
+          /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
+          echo "CLIO_REQUIRE_JAIL=1" >> "$GITHUB_ENV"
       # The tests with the real Pi (attacks 38 to 49) and the MCP bridge's tests are mandatory here:
       # Node 22.21+, Pi and the bridge's SDK from their lockfiles, without install scripts (S-42).
       # Without these two steps they skip, which proves nothing.
