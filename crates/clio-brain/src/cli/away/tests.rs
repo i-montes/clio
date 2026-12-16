@@ -970,13 +970,13 @@ fn the_notice_keeps_what_the_run_showed_on_the_desktop() {
     );
 }
 
-// S-83: the notifier is the person's `notify-send` where the machine has one, and the test
+// S-83: the notifier is the system's (`notify-send`, `osascript`) where the machine has one, and the test
 // double's only where the brain is told so; what the tool host is given comes from the same place.
 #[test]
 fn the_notifier_is_found_in_one_place() {
     assert_eq!(
         notify_path_of(true, || None),
-        PathBuf::from("/usr/bin/notify-send")
+        PathBuf::from(crate::cli::desktop::NOTIFIER)
     );
     assert_eq!(
         notify_path_of(true, || Some("/tmp/double".into())),
