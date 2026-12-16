@@ -213,24 +213,25 @@ fn clipboard_image() -> Result<clio_brain::pi::rpc::Image, String> {
                 "cannot read the clipboard: {prog}: {e}"
             )
         })?;
-    if !out.status.success() || !out.stdout.starts_with(b"\x89PNG\r\n\x1a\n") {
+    let png = super::desktop::clipboard_bytes(out.stdout);
+    if !out.status.success() || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err(words::pick(
             "no hay ninguna imagen en el portapapeles",
             "no image on the clipboard",
         )
         .into());
     }
-    if out.stdout.len() > IMAGE_MAX {
+    if png.len() > IMAGE_MAX {
         return Err(crate::tr!(
             "la imagen es demasiado grande ({:.1} MB; hasta {:.2} MB)",
             "the image is too large ({:.1} MB; up to {:.2} MB)",
-            out.stdout.len() as f64 / 1048576.0,
+            png.len() as f64 / 1048576.0,
             IMAGE_MAX as f64 / 1048576.0
         ));
     }
     Ok(clio_brain::pi::rpc::Image {
         mime: "image/png",
-        data: base64(&out.stdout),
+        data: base64(&png),
     })
 }
 
