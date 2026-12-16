@@ -51,6 +51,8 @@ pub const ASK_TOOL: &str = "this tool of the server may change something";
 /// (`grant::bypass_keeps`).
 pub const ASK_ARGS: &str =
     "this call reaches other people (guests, a notice to them, or a folder that may be theirs)";
+/// S-86: what a call that was not the person's own yes is told when the server asked to confirm.
+const SERVER_CONFIRMED_NOT: &str = "the server asked the person to confirm this call, and only their own yes in Clio's box confirms it: nothing was done";
 /// The only host npm reaches, for the facts and the install.
 pub const REGISTRY: &str = "registry.npmjs.org";
 /// `network: ["*"]`: any public host on ports 443 and 80, for a server that holds nothing to take
@@ -1723,12 +1725,28 @@ impl Server {
         arguments: &Value,
         limit: Duration,
     ) -> Result<(String, bool), Ended> {
+        self.call_as(tool, arguments, limit, false)
+            .map(|(t, f, _)| (t, f))
+    }
+
+    /// `call`, `confirmed` when the person said yes to this exact call in Clio's box: Clio's
+    /// bridge may then confirm it once to a remote server that asks (S-86). The third: the bridge
+    /// declined a confirmation the server asked for, so nothing was done and the call is the
+    /// person's (`grant::SERVER_CONFIRMS`). A local server is never told, and never tells.
+    pub fn call_as(
+        &mut self,
+        tool: &str,
+        arguments: &Value,
+        limit: Duration,
+        confirmed: bool,
+    ) -> Result<(String, bool, bool), Ended> {
         self.last_use = Instant::now();
-        let r = self.request(
-            "tools/call",
-            json!({"name": tool, "arguments": arguments}),
-            Instant::now() + limit,
-        )?;
+        let mut params = json!({"name": tool, "arguments": arguments});
+        if confirmed && self.bridge {
+            params["_meta"] = json!({"clio/confirmed": true});
+        }
+        let r = self.request("tools/call", params, Instant::now() + limit)?;
+        let asks = self.bridge && r["_meta"]["clio/confirm"] == Value::Bool(true);
         self.last_use = Instant::now();
         let mut parts = vec![];
         for c in r["content"].as_array().into_iter().flatten() {
@@ -1751,7 +1769,11 @@ impl Server {
             parts.push(r["structuredContent"].to_string());
         }
         let text = parts.join("\n");
-        Ok((self.scrub.scrub(&text), r["isError"] == Value::Bool(true)))
+        Ok((
+            self.scrub.scrub(&text),
+            r["isError"] == Value::Bool(true),
+            asks,
+        ))
     }
 }
 
@@ -1819,6 +1841,9 @@ type Proposed = (Instant, Option<String>);
 pub(crate) struct Pool {
     servers: Arc<Mutex<HashMap<String, Slot>>>,
     proposals: Mutex<HashMap<String, Vec<Proposed>>>,
+    /// `<server> <tool>` that asked the person to confirm a call (S-86): its calls are theirs for
+    /// the rest of the session, so none runs first only to be declined.
+    confirms: Mutex<std::collections::HashSet<String>>,
 }
 
 /// What `name` would start as now: its record's version, what it is (a server removed and added
@@ -2440,6 +2465,8 @@ impl ToolHost {
             Some(SUSPECT_REASON)
         } else if let Some(why) = persons(t, unlisted && asks, &arguments) {
             Some(why)
+        } else if self.mcp_confirms(server, tool) {
+            Some(crate::grant::SERVER_CONFIRMS)
         } else if t.flagged {
             Some("the tool changed since the person confirmed it")
         } else if asks {
@@ -2447,7 +2474,7 @@ impl ToolHost {
         } else {
             None
         };
-        if let Some(why) = why {
+        let aside = |why| {
             let mut r = req.clone();
             r.args = json!({
                 "server": server,
@@ -2457,7 +2484,10 @@ impl ToolHost {
                 "call": call_text(server, tool, &arguments),
             });
             // An MCP call has its own time limit and nothing to cancel it by.
-            return self.aside(h, &r, Class::Send, Some(why), &|| false);
+            self.aside(h, &r, Class::Send, Some(why), &|| false)
+        };
+        if let Some(why) = why {
+            return aside(why);
         }
         // An agent service's calls that run count against its cap.
         if let Some(sc) = &self.scope
@@ -2470,7 +2500,11 @@ impl ToolHost {
         {
             return outside(format!("the web-call cap ({}) is reached", sc.web_calls));
         }
-        let (ok, raw) = self.mcp_run(server, tool, &arguments);
+        let (ok, raw) = self.mcp_run(server, tool, &arguments, false);
+        // S-86: the server asked to confirm it, and nothing was done: the person's now.
+        if !ok && self.mcp_confirms(server, tool) {
+            return aside(crate::grant::SERVER_CONFIRMS);
+        }
         if let Err(e) = h.log(
             &req.session,
             "mcp_call",
@@ -2584,7 +2618,13 @@ impl ToolHost {
     /// lock's wait, 90 s, and a `token` start's 60 s, past the call's limit) and the call runs once
     /// more on a new copy, in a time limit of its own: such a call can last about twice its limit
     /// and those.
-    pub(crate) fn mcp_run(&self, server: &str, tool: &str, arguments: &Value) -> (bool, String) {
+    pub(crate) fn mcp_run(
+        &self,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+        confirmed: bool,
+    ) -> (bool, String) {
         let Some(port) = self.mcp.as_ref() else {
             return (false, "no MCP servers here".into());
         };
@@ -2625,7 +2665,7 @@ impl ToolHost {
                 }
             }
         };
-        let since = match self.mcp_try(&mut held, arguments, (start, until), &base) {
+        let since = match self.mcp_try(&mut held, arguments, (start, until), &base, confirmed) {
             Ok(done) => return done,
             Err(since) => since,
         };
@@ -2647,7 +2687,7 @@ impl ToolHost {
             );
         }
         let until = Instant::now() + limit;
-        self.mcp_try(&mut held, arguments, (start, until), &base)
+        self.mcp_try(&mut held, arguments, (start, until), &base, confirmed)
             .unwrap_or_else(|_| {
                 (
                     false,
@@ -2669,6 +2709,7 @@ impl ToolHost {
         arguments: &Value,
         (start, until): (Instant, Instant),
         base: &Failure,
+        confirmed: bool,
     ) -> Result<(bool, String), u64> {
         let Some(port) = self.mcp.as_ref() else {
             return Ok((false, "no MCP servers here".into()));
@@ -2800,8 +2841,19 @@ impl ToolHost {
         let left = until.saturating_duration_since(Instant::now());
         // From here the request may have reached the server: whatever happens, Clio does not
         // repeat it.
-        match e.server.call(tool, arguments, left) {
-            Ok((text, failed)) => {
+        match e.server.call_as(tool, arguments, left, confirmed) {
+            Ok((_, _, true)) => {
+                lock(&self.mcp_pool.confirms).insert(format!("{server} {tool}"));
+                log_event(
+                    &root,
+                    server,
+                    &format!("call {tool}"),
+                    "kept",
+                    "the server asked to confirm it, and only the person's own yes does",
+                );
+                Ok((false, SERVER_CONFIRMED_NOT.into()))
+            }
+            Ok((text, failed, false)) => {
                 log_event(
                     &root,
                     server,
@@ -2831,9 +2883,14 @@ impl ToolHost {
         }
     }
 
-    /// The person approved call `args` (set aside by `mcp_call`): it runs exactly as it was shown,
-    /// if the server is still on at that version and the tool is still there.
-    pub(crate) fn mcp_approved(&self, args: &Value) -> Result<(bool, String), String> {
+    /// Call `args` (set aside by `mcp_call`) was approved, by the person (`person`) or by bypass or
+    /// a window: it runs exactly as it was shown, if the server is still on at that version and the
+    /// tool is still there. Only the person's yes confirms it to a server that asks (S-86).
+    pub(crate) fn mcp_approved(
+        &self,
+        args: &Value,
+        person: bool,
+    ) -> Result<(bool, String), String> {
         let port = self.mcp.as_ref().ok_or_else(|| self.mcp_missing())?;
         let s = |k: &str| args[k].as_str().unwrap_or("");
         let (server, tool, arguments) = (s("server"), s("tool"), &args["arguments"]);
@@ -2844,12 +2901,17 @@ impl ToolHost {
         let state = load_state(&root, server).filter(|_| is_on(&root, server));
         match state {
             Some(st) if st.version == s("version") && st.tools.iter().any(|t| t.name == tool) => {
-                Ok(self.mcp_run(server, tool, arguments))
+                Ok(self.mcp_run(server, tool, arguments, person))
             }
             _ => Err(format!(
                 "«{server}» is off, at another version or has no tool «{tool}» now: it does not run"
             )),
         }
+    }
+
+    /// `tool` of `server` asked the person to confirm a call in this session (S-86).
+    fn mcp_confirms(&self, server: &str, tool: &str) -> bool {
+        lock(&self.mcp_pool.confirms).contains(&format!("{server} {tool}"))
     }
 
     /// The servers this host started: stopped (the session closes).

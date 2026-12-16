@@ -271,9 +271,14 @@ pub const PERSON_TOOL: &str = "this tool sends in your name: each use is yours t
 /// sender Google renamed or added.
 pub const UNLISTED_KEPT: &str = "Clio's catalog does not list this tool of a server that can send in your name: it may send, so it is yours to approve";
 
+/// S-86: why an MCP call waits whose server asked the person to confirm it (Google does, to
+/// create an event): only their own yes in the box confirms it, never bypass or a window.
+pub const SERVER_CONFIRMS: &str =
+    "the server asks you to confirm this call: only your own yes here confirms it";
+
 /// Every reason `bypass_keeps` gives, and only those (a test walks it): the envelope's bypass
 /// line names each one.
-pub const KEPT_REASONS: [&str; 18] = [
+pub const KEPT_REASONS: [&str; 19] = [
     UNJUDGED_KEPT,
     SUSPECT_KEPT,
     ROUND_KEPT,
@@ -292,6 +297,7 @@ pub const KEPT_REASONS: [&str; 18] = [
     crate::mcp::ASK_ARGS,
     UNLISTED_KEPT,
     crate::manage::ALLOW_TOOL,
+    SERVER_CONFIRMS,
 ];
 
 /// Why bypass leaves `p` (of conversation `c`) to the person, in plain words; `None`: it answers
@@ -321,6 +327,7 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
         crate::mcp::ASK_ARGS,
         UNLISTED_KEPT,
         crate::manage::ALLOW_TOOL,
+        SERVER_CONFIRMS,
     ]
     .into_iter()
     .find(|k| reason == Some(*k))
@@ -868,6 +875,7 @@ mod tests {
                 Some(crate::mcp::ASK_ARGS),
                 Some(UNLISTED_KEPT),
                 Some(crate::manage::ALLOW_TOOL),
+                Some(SERVER_CONFIRMS),
                 Some("another reason"),
             ] {
                 for (tool, run, judge) in [

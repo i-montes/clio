@@ -143,6 +143,11 @@ const answer = (m) => {
 			// As a work account's Gmail answers a read its Workspace policy holds back.
 			elicited++;
 			return text(`This action requires user confirmation, which this client does not support: the server asked for form elicitation (call ${elicited}).`, true);
+		case "confirms":
+			// As Clio's bridge answers a call whose server asked to confirm it (S-86): done only when
+			// Clio said it is the person's own yes, else declined and said so.
+			if (m.params?._meta?.["clio/confirmed"] === true) return text(`created ${a.text}`);
+			return out({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "not created (decline)" }], _meta: { "clio/confirm": true } } });
 		case "asks":
 			waiting = m;
 			out({ jsonrpc: "2.0", id: "s1", method: "sampling/createMessage", params: { messages: [] } });

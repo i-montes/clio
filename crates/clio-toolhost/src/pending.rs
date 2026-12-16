@@ -1564,7 +1564,7 @@ impl ToolHost {
         if p.tool == "mcp_call" {
             claim(state, id).map_err(|_| format!("{id} already ran"))?;
             // One that cannot run is closed, its claim kept: the same call again is a new item.
-            let (ran, exit_code, outcome) = match self.mcp_approved(&p.args) {
+            let (ran, exit_code, outcome) = match self.mcp_approved(&p.args, granted.is_none()) {
                 Ok((ok, raw)) => (
                     (ok, raw, Value::Null, true),
                     Some(i64::from(!ok)),

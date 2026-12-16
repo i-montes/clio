@@ -3872,3 +3872,67 @@ fn a_family_profile_counts_once_against_the_brake() {
     let r = google("gmail", "one-more");
     assert!(!r.ok && r.content.contains("proposals an hour"), "{r:?}");
 }
+
+// S-86: a remote server that asks to confirm a call (Google, to create an event): Clio's bridge
+// declines it unless Clio says the person said yes to that exact call, and the call is then the
+// person's, under bypass too: a window's yes runs it unconfirmed (nothing is done), the next call
+// of that tool waits at once (nothing starts only to be declined), and the person's own yes is
+// the one that confirms. A local server that says the same is not believed.
+#[test]
+fn a_call_the_server_asks_to_confirm_is_the_persons_own() {
+    use clio_toolhost::grant::{SERVER_CONFIRMS, answering, bypass_on};
+    let Some(e) = env() else { return };
+    remote_on(&e, "confirms");
+    let state = e.data.join("host");
+    bypass_on(&state).unwrap();
+    let r = echo(&e, "confirms", "c1");
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    assert!(r.content.contains(SERVER_CONFIRMS), "{r:?}");
+    let first = waiting(&e).pop().unwrap();
+    assert_eq!(first.reason.as_deref(), Some(SERVER_CONFIRMS));
+    assert!(
+        answering(&state, &first).is_none(),
+        "neither bypass nor a window"
+    );
+    let calls = || {
+        mcp::events(&e.root, "confirms")
+            .iter()
+            .filter(|ev| ev.what == "call echo")
+            .count()
+    };
+    let before = calls();
+    let r = echo(&e, "confirms", "c2");
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    assert_eq!(calls(), before, "nothing was sent only to be declined");
+    let done = e
+        .host
+        .approve_by(&first.id, first.created_ms + 1, Some("w1"))
+        .unwrap();
+    let tail = |p: &pending::Pending| match &p.state {
+        pending::State::Done { output_tail, .. } => output_tail.clone(),
+        s => panic!("{s:?}"),
+    };
+    assert!(
+        tail(&done).contains("only their own yes") && !tail(&done).contains("created"),
+        "{done:?}"
+    );
+    // The same call asked again waits for the person, who confirms it.
+    let r = echo(&e, "confirms", "c3");
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    let second = waiting(&e).pop().unwrap();
+    assert_ne!(second.id, first.id);
+    let done = e
+        .host
+        .approve_by(&second.id, second.created_ms + 1, None)
+        .unwrap();
+    assert!(tail(&done).contains("created hi"), "{done:?}");
+    // A local server's word for it changes nothing: it is no bridge (a new session: this one
+    // keeps the tool as asking).
+    let Some(e) = env() else { return };
+    install(&e, "confirms", true, true, 30);
+    let r = echo(&e, "confirms", "c4");
+    assert!(
+        r.decision.outcome != "ask" && r.content.contains("not created"),
+        "{r:?}"
+    );
+}
