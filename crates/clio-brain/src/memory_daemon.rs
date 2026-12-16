@@ -163,7 +163,7 @@ fn own_judge(_: &Path) -> Ask {
 }
 
 /// The version of the clio-memory library Clio is built with (the pin in Cargo.toml).
-const LIBRARY: &str = "0.18.0";
+const LIBRARY: &str = "0.18.2";
 
 /// Whether to connect, from the `status` of the daemon of the folder (asked without launching
 /// one; `status` never makes it leave). A daemon older than [`LIBRARY`] would leave on the first
