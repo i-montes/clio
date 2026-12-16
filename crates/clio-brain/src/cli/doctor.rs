@@ -775,9 +775,51 @@ fn round_connectors_line(o: &mut Report, dirs: &Dirs) {
     o.say(Level::Pass, msg.into(), None);
 }
 
+/// What keeps Clio from running after a restart until someone logs in, and the command that ends
+/// it: Linux without lingering; a Mac that waits at the login window (no FileVault, no automatic
+/// login) without the LaunchDaemon; or with it, a seal still in the Keychain, locked at boot.
+fn restart_gap(dirs: &Dirs, linger_off: bool, user: Option<&str>) -> Option<(String, String)> {
+    if cfg!(target_os = "macos") {
+        let _ = (linger_off, user);
+        if super::timer::daemon_installed() {
+            let keychain = std::fs::metadata(dirs.vault_sealed()).is_ok_and(|m| m.len() == 0);
+            return keychain.then(|| {
+                (
+                    pick(
+                        "el baúl está sellado en el Llavero, que sigue cerrado al arrancar: el LaunchDaemon no podrá abrirlo hasta que inicies sesión (sella de nuevo)",
+                        "the vault is sealed in the Keychain, which stays locked at boot: the LaunchDaemon cannot open it until you log in (seal it again)",
+                    )
+                    .into(),
+                    "clio vault seal".into(),
+                )
+            });
+        }
+        return (!super::timer::session_after_restart()).then(|| {
+            (
+                pick(
+                    "este Mac espera en la pantalla de inicio de sesión al reiniciar (sin FileVault ni inicio automático): nada corre hasta que inicies sesión (mejor: enciende FileVault; si no, clio services daemon)",
+                    "this Mac waits at the login window after a restart (no FileVault, no automatic login): nothing runs until you log in (better: turn FileVault on; else clio services daemon)",
+                )
+                .into(),
+                "clio services daemon".into(),
+            )
+        });
+    }
+    linger_off.then(|| {
+        let cmd = format!("loginctl enable-linger {}", user.unwrap_or("$USER"));
+        (
+            tr!(
+                "el baúl está sellado pero lingering está apagado: nada corre hasta que inicies sesión ({cmd})",
+                "the vault is sealed but lingering is off: nothing runs until you log in ({cmd})"
+            ),
+            cmd,
+        )
+    })
+}
+
 /// How the vault opens after a restart: by itself when its passphrase is sealed to this machine
-/// (S-80), and then only once the person's services run, which needs lingering when nobody logs in.
-fn vault_opens_line(o: &mut Report, dirs: &Dirs, linger_off: bool, user: Option<&str>) {
+/// (S-80), and then only once the person's services run (`gap`: what keeps them from it).
+fn vault_opens_line(o: &mut Report, dirs: &Dirs, gap: Option<(String, String)>) {
     if !super::vault_seal::sealed(dirs) {
         return;
     }
@@ -809,16 +851,8 @@ fn vault_opens_line(o: &mut Report, dirs: &Dirs, linger_off: bool, user: Option<
             Some("clio vault recovery".into()),
         );
     }
-    if linger_off {
-        let cmd = format!("loginctl enable-linger {}", user.unwrap_or("$USER"));
-        o.say(
-            Level::Warn,
-            tr!(
-                "el baúl está sellado pero lingering está apagado: nada corre hasta que inicies sesión ({cmd})",
-                "the vault is sealed but lingering is off: nothing runs until you log in ({cmd})"
-            ),
-            Some(cmd),
-        );
+    if let Some((msg, cmd)) = gap {
+        o.say(Level::Warn, msg, Some(cmd));
     }
 }
 
@@ -1586,7 +1620,8 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     round_connectors_line(&mut o, dirs);
     notify_line(&mut o, super::away::notifier().as_deref());
     let sys = super::setup::Sys::from_env();
-    vault_opens_line(&mut o, dirs, sys.linger_off(), sys.user.as_deref());
+    let gap = restart_gap(dirs, sys.linger_off(), sys.user.as_deref());
+    vault_opens_line(&mut o, dirs, gap);
     t.next(
         &o,
         Some(pick(
@@ -2086,16 +2121,36 @@ mod tests {
         };
         let line = |linger_off| {
             let mut o = Report::default();
-            vault_opens_line(&mut o, &dirs, linger_off, Some("ana"));
+            vault_opens_line(&mut o, &dirs, restart_gap(&dirs, linger_off, Some("ana")));
             o.checks
         };
         // Nothing sealed: nothing to say, whatever lingering is.
         assert!(line(true).is_empty());
         std::fs::write(dirs.vault_sealed(), b"sealed").unwrap();
         let ok = line(false);
-        assert_eq!(ok.len(), 1, "{ok:?}");
         assert_eq!(ok[0].level, Level::Pass);
         assert_eq!(ok[0].msg, "vault: opens by itself (sealed to this machine)");
+        if cfg!(target_os = "macos") {
+            // A Mac asks no lingering: with the LaunchDaemon, a seal in the file opens at boot and
+            // one still in the Keychain does not (whether the Mac waits at the login window is
+            // the runner's own FileVault and login).
+            let daemon = t.path().join("com.clio.services.plist");
+            std::fs::write(&daemon, "root's").unwrap();
+            #[cfg(target_os = "macos")]
+            crate::cli::timer::daemon_at(&daemon);
+            assert_eq!(line(true).len(), 1);
+            std::fs::write(dirs.vault_sealed(), b"").unwrap();
+            let kept = line(false);
+            assert_eq!(kept.len(), 2, "{kept:?}");
+            assert_eq!(kept[1].level, Level::Warn);
+            assert!(
+                kept[1].msg.contains("Keychain")
+                    && kept[1].hint.as_deref() == Some("clio vault seal"),
+                "{kept:?}"
+            );
+            return;
+        }
+        assert_eq!(ok.len(), 1, "{ok:?}");
         let off = line(true);
         assert_eq!(off.len(), 2, "{off:?}");
         assert_eq!(off[1].level, Level::Warn);
@@ -2121,7 +2176,7 @@ mod tests {
 
     fn vault_checks(dirs: &Dirs) -> Vec<Check> {
         let mut o = Report::default();
-        vault_opens_line(&mut o, dirs, false, Some("ana"));
+        vault_opens_line(&mut o, dirs, None);
         o.checks
     }
 

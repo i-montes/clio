@@ -1534,7 +1534,7 @@ fn run_now_with(d: &Dirs, name: &str, systemd_run: Option<&Path>, exe: &Path) ->
     })
 }
 
-/// `clio services [list|show|on|off|undo|remove|run|logs|enable|disable|run-due]`. The person's:
+/// `clio services [list|show|on|off|undo|remove|run|logs|enable|disable|daemon|run-due]`. The person's:
 /// never the model's.
 pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
     let root = root(d);
@@ -1588,6 +1588,13 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
         }
         Some("enable") => print(enable(d, &exe()?, super::timer::tool().as_deref())?),
         Some("disable") => print(disable(d, super::timer::tool().as_deref())?),
+        Some("daemon") => print(super::timer::daemon(
+            &exe()?,
+            args.iter().any(|a| a == "--plist"),
+        )?),
+        // The person kept the timer off: a LaunchDaemon (root's, which Clio cannot remove) runs
+        // nothing.
+        Some("run-due") if timer_kept_off(d) => Ok(()),
         Some("run-due") => {
             // The sealed vault first (S-80): the round and the services may need its keys.
             if let Some(line) =

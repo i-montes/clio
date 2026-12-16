@@ -148,6 +148,15 @@ pub(crate) fn disable_in(home: &Path, systemctl: Option<&Path>) -> Res<Vec<Strin
 
 /// Whether the timer runs: its two files are there and the person's systemd says it is active
 /// (not asked when the files are missing). With the `systemctl` given (`None`: it is not active).
+/// Linux runs at boot with linger: `sudo loginctl enable-linger` (`clio doctor` says so).
+pub(crate) fn daemon(_exe: &Path, _file: bool) -> Res<Vec<String>> {
+    Err("clio services daemon is for macOS: on Linux the timer runs at boot with sudo loginctl enable-linger $USER".into())
+}
+
+pub(crate) fn daemon_installed() -> bool {
+    false
+}
+
 pub(crate) fn on(home: &Path, systemctl: Option<&Path>) -> bool {
     files_exist(home)
         && systemctl.is_some_and(|s| {

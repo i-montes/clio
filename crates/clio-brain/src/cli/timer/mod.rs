@@ -11,11 +11,23 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
 
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use os::daemon_at;
+#[cfg(target_os = "macos")]
+pub(crate) use os::session_after_restart;
 /// `tool()`: the system's scheduler program, if this machine has one (under `CLIO_TEST_SYSTEM`,
 /// the tests' double). `enable_in` / `disable_in`: set the timer up or take it away (`None`:
 /// the files only). `files_exist`, `on`: whether it is there, and running. `ready`: whether the
 /// scheduler answers. `restart`: after the binary it runs was replaced.
 pub(crate) use os::{TOOL, disable_in, enable_in, files_exist, on, ready, restart, tool};
+/// `daemon`: `clio services daemon`, how the person installs what runs at boot with nobody
+/// logged in (macOS; Linux has `loginctl enable-linger`). `daemon_installed`: it is there.
+pub(crate) use os::{daemon, daemon_installed};
+/// Linux has no login window to wait at: lingering is its question (`clio doctor`).
+#[cfg(target_os = "linux")]
+pub(crate) fn session_after_restart() -> bool {
+    true
+}
 
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
@@ -38,10 +50,10 @@ fn plain_exe(exe: &Path) -> Res<String> {
     Ok(e)
 }
 
-/// A unit file, 0600, written as a new file beside it (`O_EXCL|O_NOFOLLOW`) and renamed over
+/// A unit file (or the vault's file seal on macOS), 0600, written as a new file beside it (`O_EXCL|O_NOFOLLOW`) and renamed over
 /// its path: a link there, symbolic or hard, is replaced, never written through, so no file of
 /// the person's it points at changes.
-fn write_unit(p: &Path, text: &str) -> Res<()> {
+pub(crate) fn write_unit(p: &Path, text: &str) -> Res<()> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     let name = p
