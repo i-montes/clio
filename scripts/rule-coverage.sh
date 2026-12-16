@@ -10,40 +10,49 @@ cd "${RULE_COVERAGE_ROOT:-$(dirname "$0")/..}"
 fail=0
 enforced=$(grep -vE '^\s*(#|$)' scripts/rule-coverage.enforced 2>/dev/null || true)
 is_enforced() { echo "$enforced" | grep -qx "$1"; }
-exempt_lines=$(grep -vE '^\s*(#|$)' scripts/rule-coverage.exempt 2>/dev/null || true)
+all_exempt=$(grep -vE '^\s*(#|$)' scripts/rule-coverage.exempt 2>/dev/null || true)
+# `macos:S-xx reason`: why a rule whose only tests are Linux's does not exist on macOS.
+exempt_lines=$(echo "$all_exempt" | grep -v '^macos:' || true)
+macos_lines=$(echo "$all_exempt" | grep '^macos:' | sed 's/^macos://' || true)
 exempt=$(echo "$exempt_lines" | awk 'NF {print $1}')
 
 # grep exits 1 when nothing matches; that must not stop the script.
 ids=$({ grep -rhoE --include='*.md' 'S-[0-9]{2}' docs/security.md docs/specs || true; } | sort -u)
 # A rule counts as tested when a test that runs says so: a `// S-xx` comment just above a
 # `#[test]` (no `#[ignore]`), or a test function named `sNN_...`. A mention in a helper, in an
-# ignored test or in a plain comment does not count.
+# ignored test or in a plain comment does not count. Each is printed with `linux` when only Linux
+# builds it (`#[cfg(target_os = "linux")]` on it, or `#![cfg(...)]` on its file), else `both`.
 dirs=()
 for d in crates testing; do
   if [ -d "$d" ]; then dirs+=("$d"); else echo "warning: directory not found: $d" >&2; fi
 done
 rules_in_tests() {
   awk '
-    FNR == 1 { ids = ""; test = 0; ignored = 0; gap = 99 }
+    FNR == 1 { ids = ""; test = 0; ignored = 0; gap = 99; linux = 0; filelinux = 0 }
+    /^#!\[cfg\(target_os = "linux"\)\]/ { filelinux = 1 }
     /^[[:space:]]*\/\/\/?.*S-[0-9][0-9]/ {
       ids = ""; s = $0
       while (match(s, /S-[0-9][0-9]/)) { ids = ids " " substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH) }
-      gap = 0; test = 0; ignored = 0; next
+      gap = 0; test = 0; ignored = 0; linux = 0; next
     }
     { gap++ }
+    /^[[:space:]]*#\[cfg\(target_os = "linux"\)\]/ { linux = 1 }
     /^[[:space:]]*#\[test\]/ { test = 1 }
     /^[[:space:]]*#\[ignore/ { ignored = 1 }
     /^[[:space:]]*(pub )?fn / {
       if (test && !ignored) {
-        if (gap <= 6) print ids
-        if (match($0, /fn s_?[0-9][0-9]_/)) { n = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", n); print "S-" n }
+        tag = (linux || filelinux) ? "linux" : "both"
+        if (gap <= 6) { k = split(ids, a, " "); for (i = 1; i <= k; i++) print a[i], tag }
+        if (match($0, /fn s_?[0-9][0-9]_/)) { n = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", n); print "S-" n, tag }
       }
-      ids = ""; test = 0; ignored = 0; gap = 99
+      ids = ""; test = 0; ignored = 0; gap = 99; linux = 0
     }
-  ' "$@" | tr ' ' '\n' | grep -E '^S-[0-9]{2}$' || true
+  ' "$@" | grep -E '^S-[0-9]{2} (linux|both)$' || true
 }
 export -f rules_in_tests
-tested=$({ [ "${#dirs[@]}" -gt 0 ] && find "${dirs[@]}" -path '*/tests/*.rs' -print0 | xargs -0 -r bash -c 'rules_in_tests "$@"' _ || true; } | sort -u)
+found=$({ [ "${#dirs[@]}" -gt 0 ] && find "${dirs[@]}" -path '*/tests/*.rs' -print0 | xargs -0 -r bash -c 'rules_in_tests "$@"' _ || true; } | sort -u)
+tested=$(echo "$found" | awk 'NF {print $1}' | sort -u)
+on_macos=$(echo "$found" | awk '$2 == "both" {print $1}' | sort -u)
 missing=$(comm -23 <(echo "$ids") <(echo "$tested"))
 
 total=$(echo "$ids" | grep -c . || true)
@@ -61,6 +70,18 @@ while read -r id reason; do
   echo "$ids" | grep -qx "$id" || { echo "error: $id is exempt but no document defines it" >&2; fail=1; }
   echo "$tested" | grep -qx "$id" && { echo "error: $id is exempt but has a test: remove it from scripts/rule-coverage.exempt" >&2; fail=1; }
 done <<<"$exempt_lines"
+# macOS: a rule whose every test is Linux's alone is not checked there. It fails unless a
+# `macos:` line says why the rule does not exist on macOS; that line must still be needed.
+macos_exempt=$(echo "$macos_lines" | awk 'NF {print $1}')
+for id in $(comm -23 <(echo "$tested") <(echo "$on_macos")); do
+  echo "$macos_exempt" | grep -qx "$id" || { echo "error: $id is tested only on Linux: give it a test that runs on macOS too, or say in scripts/rule-coverage.exempt (macos:$id <why>) why it does not exist there" >&2; fail=1; }
+done
+while read -r id reason; do
+  [ -n "$id" ] || continue
+  [ -n "$reason" ] || { echo "error: macos:$id is exempt without a reason" >&2; fail=1; }
+  echo "$on_macos" | grep -qx "$id" && { echo "error: macos:$id is exempt but has a test that runs on macOS: remove it" >&2; fail=1; }
+  echo "$tested" | grep -qx "$id" || { echo "error: macos:$id is exempt but has no Linux test either" >&2; fail=1; }
+done <<<"$macos_lines"
 # An entry whose spec was deleted would otherwise stop being checked without a sound.
 for e in $enforced; do
   case $e in

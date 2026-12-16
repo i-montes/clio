@@ -89,3 +89,45 @@ fn an_exemption_for_a_rule_nothing_defines_is_an_error() {
         "{said}"
     );
 }
+
+/// The miniature repository with S-02's only test Linux's alone, and `exempt`.
+fn linux_only(exempt: &str) -> tempfile::TempDir {
+    let t = repo(exempt);
+    std::fs::write(
+        t.path().join("crates/c/tests/l.rs"),
+        "// S-02\n#[cfg(target_os = \"linux\")]\n#[test]\nfn b() {}\n",
+    )
+    .unwrap();
+    t
+}
+
+// S-04: a rule whose only tests run on Linux alone is not checked on macOS: it stops the build
+// unless a `macos:` line says why, and such a line must say why and still be needed.
+#[test]
+fn a_rule_tested_only_on_linux_needs_a_reason_for_macos() {
+    let (code, said) = run(linux_only("").path());
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("S-02 is tested only on Linux"), "{said}");
+    let (code, said) = run(linux_only("macos:S-02  bwrap's own arguments\n").path());
+    assert_eq!(code, 0, "{said}");
+    let (code, said) = run(linux_only("macos:S-02\n").path());
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("without a reason"), "{said}");
+    // S-01's test runs everywhere: a `macos:` line for it is not needed.
+    let (code, said) = run(linux_only("macos:S-02  x\nmacos:S-01  y\n").path());
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said.contains("macos:S-01 is exempt but has a test"),
+        "{said}"
+    );
+    // A file that is Linux's whole counts the same.
+    let t = repo("");
+    std::fs::write(
+        t.path().join("crates/c/tests/l.rs"),
+        "#![cfg(target_os = \"linux\")]\n// S-02\n#[test]\nfn b() {}\n",
+    )
+    .unwrap();
+    let (code, said) = run(t.path());
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("S-02 is tested only on Linux"), "{said}");
+}
