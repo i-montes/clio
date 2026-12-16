@@ -210,7 +210,7 @@ impl HostJail {
             let c = w
                 .canonicalize()
                 .map_err(|e| format!("writable path {}: {e}", w.display()))?;
-            if c != *w {
+            if c != system_named(w) {
                 return Err(format!(
                     "writable path {} is not absolute or goes through a link",
                     w.display()
@@ -412,6 +412,17 @@ impl HostJail {
             guard: Some(guard),
         })
     }
+}
+
+/// `path` with macOS's own links at the root resolved (`/var`, `/tmp` and `/etc` are in
+/// `/private`): the system's, not one a program could have put on the way.
+fn system_named(path: &Path) -> PathBuf {
+    for root in ["/var", "/tmp", "/etc"] {
+        if let Ok(rest) = path.strip_prefix(root) {
+            return Path::new("/private").join(root.trim_start_matches('/')).join(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 #[cfg(test)]
