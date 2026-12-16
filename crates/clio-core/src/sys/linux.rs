@@ -167,6 +167,9 @@ pub(super) fn session_program() -> Option<&'static Path> {
     SETSID.iter().map(Path::new).find(|p| p.is_file())
 }
 
+/// Without `XDG_RUNTIME_DIR`: a private `clio-<uid>` in the temporary folder, as before.
+pub(super) const RUNTIME_IN_DATA: bool = false;
+
 pub(super) fn runtime_parent() -> Option<&'static Path> {
     Some(Path::new("/run/user"))
 }

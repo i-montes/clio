@@ -39,15 +39,20 @@ impl Dirs {
             return Err("HOME must be an absolute path".into());
         }
         let data = home.join(".local/share/clio");
+        let xdg = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty());
+        // Where the system cleans its temporary folder of what is old (macOS's `/var/folders`),
+        // a vault that runs for weeks would lose its socket there: `<data>/run`, made 0700 by
+        // whoever puts a socket in it, as `$XDG_RUNTIME_DIR/clio` is.
+        let runtime = if xdg.is_none() && clio_core::sys::runtime_in_data() {
+            Some(data.join("run"))
+        } else {
+            runtime_dir(xdg, clio_core::sys::runtime_parent(), &std::env::temp_dir())
+        };
         Ok(Self {
             config: home.join(".config/clio"),
             runs: data.join("runs"),
             data,
-            runtime: runtime_dir(
-                std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()),
-                clio_core::sys::runtime_parent(),
-                &std::env::temp_dir(),
-            ),
+            runtime,
             home,
         })
     }

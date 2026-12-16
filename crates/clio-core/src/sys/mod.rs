@@ -83,6 +83,12 @@ pub fn session_program() -> Option<&'static Path> {
     os::session_program()
 }
 
+/// Whether Clio's sockets go in its data folder (`<data>/run`) when there is no
+/// `XDG_RUNTIME_DIR`: where the temporary folder is cleaned of what is old (macOS).
+pub fn runtime_in_data() -> bool {
+    os::RUNTIME_IN_DATA
+}
+
 /// The folder that holds each user's runtime folder (`/run/user`), where the system has one.
 pub fn runtime_parent() -> Option<&'static Path> {
     os::runtime_parent()

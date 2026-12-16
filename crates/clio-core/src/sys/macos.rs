@@ -90,6 +90,9 @@ pub(super) fn session_program() -> Option<&'static Path> {
     None
 }
 
+/// Without `XDG_RUNTIME_DIR`: `/var/folders/…/T` loses what lies unused for days.
+pub(super) const RUNTIME_IN_DATA: bool = true;
+
 pub(super) fn runtime_parent() -> Option<&'static Path> {
     None
 }
