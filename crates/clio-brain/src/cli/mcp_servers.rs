@@ -762,7 +762,8 @@ pub(super) fn registry_lock(stage: &Path, shipped: Option<&str>) -> Res<(Value, 
 
 /// What a server's jail shows of Node and npm (S-70): the `node` binary alone (it needs no other
 /// file to start), and npm's own package folder (`…/lib/node_modules/npm`, two up from
-/// `npm-cli.js`). `Err` when one of them would be the home, a folder above it, or one holding
+/// `npm-cli.js`). A Homebrew Node (macOS) loads its libraries (`libnode`, `libuv`, ICU) from its
+/// prefix, so that prefix is shown too: it holds programs, never the person's data. `Err` when one of them would be the home, a folder above it, or one holding
 /// Clio's folders: that Node is not used for a server.
 pub fn tool_windows(
     node: &Path,
@@ -774,7 +775,13 @@ pub fn tool_windows(
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| format!("npm at {} has no package folder", npm.display()))?;
-    let out = vec![node.to_path_buf(), npm_dir.to_path_buf()];
+    let mut out = vec![node.to_path_buf(), npm_dir.to_path_buf()];
+    out.extend(node.canonicalize().ok().and_then(|n| {
+        n.ancestors()
+            .find(|a| a.file_name().is_some_and(|f| f == "Cellar"))
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+    }));
     for w in &out {
         if home.starts_with(w) || control.iter().any(|c| c.starts_with(w)) {
             return Err(format!(
@@ -3131,6 +3138,30 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         assert!(
             clio_toolhost::pending::list(&st).is_empty(),
             "nothing was set aside"
+        );
+    }
+
+    // S-70: a Homebrew Node loads its libraries from its prefix: the prefix is shown with it,
+    // and nothing above it.
+    #[test]
+    fn a_homebrew_node_is_shown_with_its_prefix() {
+        let t = tempfile::tempdir().unwrap();
+        let brew = t.path().canonicalize().unwrap().join("brew");
+        let node = brew.join("Cellar/node@24/24.1.0/bin/node");
+        let npm = brew.join("lib/node_modules/npm/bin/npm-cli.js");
+        for f in [&node, &npm] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "").unwrap();
+        }
+        let home = Path::new("/h/u");
+        let w = tool_windows(&node, &npm, home, &[home.join(".local/share/clio")]).unwrap();
+        assert_eq!(
+            w,
+            [
+                node.clone(),
+                brew.join("lib/node_modules/npm"),
+                brew.clone()
+            ]
         );
     }
 
