@@ -12,7 +12,7 @@ use clio_brain::pi::preprompt::{Candidate, Hooks, PrePrompt, Recall, Settings};
 use super::app::{
     Action, App, Bg, ChatInfo, Cmd, Confirm, Input, NOTHING_TO_REOPEN, OpenTarget, Screen,
 };
-use super::chat::{EARLIER, Item, SUMMARISED};
+use super::chat::{Item, earlier_note, summarised_note};
 use super::panel::PanelData;
 use super::tests::{ch, ctrl, feed, key};
 use super::tests_gallery::{pi, screen_text};
@@ -110,7 +110,7 @@ fn a_reopened_session_shows_its_file_and_reads_the_page_before_at_the_top() {
             page: Ok(first),
         })],
     );
-    let shown = [EARLIER, "q1", "a1", SUMMARISED, "q2", "a2"];
+    let shown = [earlier_note(), "q1", "a1", summarised_note(), "q2", "a2"];
     assert_eq!(texts(&a), shown);
     // On screen while Pi starts, under the session's title.
     assert!(a.chat.opening);

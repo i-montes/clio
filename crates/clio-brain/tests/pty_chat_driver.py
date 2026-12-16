@@ -713,6 +713,19 @@ elif scenario == "summary":
     out["exit_secs"] = round(time.time() - t, 2)
     out["procs_at_exit"] = [c for _, c in pi_procs()]
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "spanish":
+    # The language the installer saved is Spanish: Clio's own words on screen are too.
+    out["opened"] = wait_screen(fd, "sesión nueva") and wait_screen(fd, "¿En qué te ayudo?", 30)
+    out["hint"] = wait_screen(fd, "Enter enviar", 10)
+    first = screen()
+    type_text(fd, "hola")
+    send(fd, ENTER)
+    out["answered"] = wait_screen(fd, "respuesta en español", 60) and wait_screen(fd, "Enter enviar", 30)
+    shown = first + screen()
+    out["english_left"] = [w for w in ("How can I help", "Type a message", "new session", "Enter send", "working") if w in shown]
+    send(fd, CTRL_C)
+    out["code"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "present":
     # A new session: its first message (cfg "ask") carries the request to introduce herself, and
     # she does (cfg "answer"); then leave.

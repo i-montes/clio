@@ -2220,7 +2220,7 @@ fn folder_name(path: &str) -> String {
 fn chat_title(app: &App) -> String {
     let c = &app.chat;
     if c.is_draft() {
-        return "new session".into();
+        return crate::cli::words::pick("sesión nueva", "new session").into();
     }
     super::sessions::open_pos(app)
         .and_then(|p| p.checked_sub(1))
@@ -2338,7 +2338,7 @@ pub fn footer(
 ) {
     let t = app.theme;
     let sep = format!(" {} ", t.dot());
-    let width = |h: &keys::Bind| text::width(h.shown) + 1 + text::width(h.what);
+    let width = |h: &keys::Bind| text::width(h.shown) + 1 + text::width(h.said());
     // The keys to leave and to get help are always shown, last; the others give way to them.
     let (pinned, rest): (Vec<&keys::Bind>, Vec<&keys::Bind>) = keys::hints(app.ctx())
         .into_iter()
@@ -2382,7 +2382,7 @@ pub fn footer(
             spans.push(Span::styled(sep.clone(), t.dim()));
         }
         spans.push(Span::styled(h.shown, t.key()));
-        spans.push(Span::styled(format!(" {}", h.what), t.dim()));
+        spans.push(Span::styled(format!(" {}", h.said()), t.dim()));
     }
     let left_w: usize = spans.iter().map(|s| text::width(&s.content)).sum();
     spans.push(Span::raw(

@@ -126,6 +126,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
         }
         if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
             let dirs = Dirs::from_env()?;
+            cli::words::init(&dirs);
             let h = harness_for(harness.as_deref(), mode, &dirs)?;
             vault::start_before_chat(&dirs);
             return tui::run(dirs, dbg, h, mode, new);
@@ -217,6 +218,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
         return clio_brain::pi::net::forward_main(args.into_raw());
     }
     let dirs = Dirs::from_env()?;
+    cli::words::init(&dirs);
     match cmd.as_str() {
         "init" => {
             args.rest()?;

@@ -2695,6 +2695,26 @@ fn closing_a_session_of_four_messages_saves_its_summary() {
     assert!(summary.title.as_deref().unwrap().starts_with("Session "));
 }
 
+// With Spanish saved as the language (`ui.language`), Clio's own words on screen are Spanish:
+// the welcome, the session's name and the keys.
+#[test]
+fn the_chat_speaks_the_language_saved_at_install() {
+    if can_run("spanish", true).is_none() {
+        return;
+    }
+    let w = World::new(&json!([{"text": "respuesta en español", "usage": [10, 2]}]).to_string());
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["ui"]["language"] = json!("es");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    let v = w.pty("spanish");
+    ok(&v, &["opened", "hint", "answered"]);
+    assert_eq!(v["english_left"], json!([]), "{v:#}");
+    assert_eq!(v["code"], json!(0), "{v:#}");
+    assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
+}
+
 /// An Anthropic API key decoy (the `anthropic-api` connector), built at run time.
 fn claude_token() -> String {
     format!("sk-ant-api03-decoy-{}-{}", "key", "3333")

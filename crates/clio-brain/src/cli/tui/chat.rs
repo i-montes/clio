@@ -309,7 +309,7 @@ impl Chat {
     pub fn draft(now_ms: u64) -> Self {
         Self {
             opening: false,
-            title: "new session".into(),
+            title: crate::cli::words::pick("sesión nueva", "new session").into(),
             ..Self::opening(0, now_ms)
         }
     }
@@ -387,17 +387,17 @@ impl Chat {
     /// conversion as Pi's, a quiet line where the file has a compaction, and one on top while the
     /// file has messages before the page (`earlier`, the line the page starts at).
     pub fn add_page(&mut self, entries: &[Value], earlier: Option<usize>) {
-        if self.items.first() == Some(&Item::Note(EARLIER.into())) {
+        if self.items.first() == Some(&Item::Note(earlier_note().into())) {
             self.items.remove(0);
         }
         let rest = std::mem::take(&mut self.items);
         if earlier.is_some() {
-            self.items.push(Item::Note(EARLIER.into()));
+            self.items.push(Item::Note(earlier_note().into()));
         }
         for e in entries {
             match e["type"].as_str() {
                 Some("message") => self.add_history(&e["message"]),
-                Some("compaction") => self.items.push(Item::Note(SUMMARISED.into())),
+                Some("compaction") => self.items.push(Item::Note(summarised_note().into())),
                 _ => {}
             }
         }
@@ -486,9 +486,10 @@ impl Chat {
         for w in withheld.iter().skip(self.withheld_seen) {
             let read = w.file.as_deref().map_or_else(
                 || " (it could not be kept)".to_owned(),
-                |f| format!(": read it with less {f}"),
+                |f| crate::tr!(": léelo con less {f}", ": read it with less {f}"),
             );
-            self.items.push(Item::Note(format!(
+            self.items.push(Item::Note(crate::tr!(
+                "el juez marcó {} bytes de {} {} como instrucciones para una IA; el modelo no los vio{read}",
                 "the judge flagged {} bytes from {} {} as instructions for an AI; the model did not see them{read}",
                 w.bytes, w.tool, w.source
             )));
@@ -497,8 +498,11 @@ impl Chat {
         if silent && !self.judge_said {
             self.judge_said = true;
             self.items.push(Item::Note(
-                "the judge did not answer: outside text reached the model unjudged, marked as data; from now on nothing in this conversation runs under bypass or a permission window, it asks you"
-                    .into(),
+                crate::cli::words::pick(
+                    "el juez no respondió: texto de fuera llegó al modelo sin juzgar, marcado como datos; desde ahora nada de esta conversación corre con bypass ni con una ventana de permiso, te pregunta",
+                    "the judge did not answer: outside text reached the model unjudged, marked as data; from now on nothing in this conversation runs under bypass or a permission window, it asks you",
+                )
+                .into(),
             ));
         }
     }
@@ -508,11 +512,17 @@ impl Chat {
     pub fn masked(&mut self, total: u32) {
         if total > self.masked_seen {
             let n = total - self.masked_seen;
-            let (one, many) = ("value", "values");
-            self.items.push(Item::Note(format!(
-                "Clio redacted {n} key-shaped {} in what Pi read: the model does not see them",
-                if n == 1 { one } else { many }
-            )));
+            self.items.push(Item::Note(if n == 1 {
+                crate::tr!(
+                    "Clio tachó {n} valor con forma de clave en lo que leyó Pi: el modelo no lo ve",
+                    "Clio redacted {n} key-shaped value in what Pi read: the model does not see it"
+                )
+            } else {
+                crate::tr!(
+                    "Clio tachó {n} valores con forma de clave en lo que leyó Pi: el modelo no los ve",
+                    "Clio redacted {n} key-shaped values in what Pi read: the model does not see them"
+                )
+            }));
         }
         self.masked_seen = self.masked_seen.max(total);
     }
@@ -522,7 +532,8 @@ impl Chat {
     /// the whole list so far; only what is new since the last call is added.
     pub fn egress(&mut self, denied: &[String]) {
         for d in denied.iter().skip(self.egress_seen) {
-            self.items.push(Item::Note(format!(
+            self.items.push(Item::Note(crate::tr!(
+                "la jaula le negó a Pi una conexión a {d}",
                 "the jail refused a connection from Pi to {d}"
             )));
         }
@@ -599,11 +610,17 @@ impl Chat {
                     self.items.push(Item::Assistant { text, live: false });
                 }
                 if m.stop_reason.as_deref() == Some("error") {
-                    self.items.push(Item::Error(
-                        m.error_message
-                            .as_deref()
-                            .map_or_else(|| "the model returned an error".into(), note),
-                    ));
+                    self.items
+                        .push(Item::Error(m.error_message.as_deref().map_or_else(
+                            || {
+                                crate::cli::words::pick(
+                                    "el modelo devolvió un error",
+                                    "the model returned an error",
+                                )
+                                .into()
+                            },
+                            note,
+                        )));
                 }
             }
             Event::ToolStart { id, name, args } => self.items.push(Item::Tool {
@@ -635,9 +652,10 @@ impl Chat {
                     *ms = *duration_ms;
                 }
             }
-            Event::CompactionStart { reason } => self
-                .items
-                .push(Item::Note(format!("compacting the context ({reason})…"))),
+            Event::CompactionStart { reason } => self.items.push(Item::Note(crate::tr!(
+                "compactando el contexto ({reason})…",
+                "compacting the context ({reason})…"
+            ))),
             Event::CompactionEnd {
                 aborted,
                 error,
@@ -645,8 +663,14 @@ impl Chat {
                 tokens_after,
                 ..
             } => self.items.push(Item::Note(match (aborted, error) {
-                (_, Some(e)) => format!("compaction failed: {}", note(e)),
-                (true, _) => "compaction cancelled".into(),
+                (_, Some(e)) => crate::tr!(
+                    "la compactación falló: {}",
+                    "compaction failed: {}",
+                    note(e)
+                ),
+                (true, _) => {
+                    crate::cli::words::pick("compactación cancelada", "compaction cancelled").into()
+                }
                 _ => format!(
                     "context compacted{}",
                     match (tokens_before, tokens_after) {
@@ -661,7 +685,8 @@ impl Chat {
                 max_attempts,
                 delay_ms,
                 error,
-            } => self.items.push(Item::Note(format!(
+            } => self.items.push(Item::Note(crate::tr!(
+                "reintento {attempt}/{max_attempts} en {} ({})",
                 "retry {attempt}/{max_attempts} in {} ({})",
                 usage::ms_label(*delay_ms),
                 note(error)
@@ -670,13 +695,16 @@ impl Chat {
                 success: false,
                 final_error,
                 ..
-            } => self.items.push(Item::Error(format!(
+            } => self.items.push(Item::Error(crate::tr!(
+                "los reintentos no bastaron: {}",
                 "the retries were not enough: {}",
                 note(final_error.as_deref().unwrap_or_default())
             ))),
-            Event::ExtensionError { error, .. } => self
-                .items
-                .push(Item::Note(format!("extension warning: {}", note(error)))),
+            Event::ExtensionError { error, .. } => self.items.push(Item::Note(crate::tr!(
+                "aviso de una extensión: {}",
+                "extension warning: {}",
+                note(error)
+            ))),
             // Only the checklist's widget: any other key is not drawn.
             Event::ExtensionUiRequest {
                 method,
@@ -728,9 +756,19 @@ impl Chat {
 }
 
 /// The quiet line on top while the session's file has earlier messages.
-pub const EARLIER: &str = "earlier messages · scroll up";
+pub fn earlier_note() -> &'static str {
+    crate::cli::words::pick(
+        "mensajes anteriores · sube para verlos",
+        "earlier messages · scroll up",
+    )
+}
 /// The quiet line where the file has a compaction.
-pub const SUMMARISED: &str = "earlier messages were summarised here";
+pub fn summarised_note() -> &'static str {
+    crate::cli::words::pick(
+        "aquí se resumieron los mensajes anteriores",
+        "earlier messages were summarised here",
+    )
+}
 
 /// At the very top of what is shown: the page before it, read from the session's file.
 pub fn earlier(app: &mut App) -> Vec<Cmd> {
@@ -888,7 +926,13 @@ fn double_esc(app: &mut App, k: &KeyEvent) -> Option<Vec<Cmd>> {
         .is_none_or(|t| now.saturating_sub(t) > DOUBLE_ESC_MS)
     {
         c.esc_ms = Some(now);
-        app.flash = Some("Esc again: go back to one of your messages".into());
+        app.flash = Some(
+            crate::cli::words::pick(
+                "Esc otra vez: volver a uno de tus mensajes",
+                "Esc again: go back to one of your messages",
+            )
+            .into(),
+        );
         return None;
     }
     c.set_input("/rewind".into());
@@ -948,8 +992,13 @@ fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
     // Esc stops an automatic compaction (a `/compact` the person asked for is waited for).
     if k.code == KeyCode::Esc && c.compacting && c.auto_compact && !c.running && !c.aborting {
         c.aborting = true;
-        c.items
-            .push(Item::Note("stopping the automatic compaction…".into()));
+        c.items.push(Item::Note(
+            crate::cli::words::pick(
+                "deteniendo la compactación automática…",
+                "stopping the automatic compaction…",
+            )
+            .into(),
+        ));
         return vec![Cmd::CompactAbort];
     }
     let ctx = app.ctx();
@@ -988,7 +1037,9 @@ fn key_composer(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
     let c = &mut app.chat;
     if act == Act::Cancel && !c.aborting {
         c.aborting = true;
-        c.items.push(Item::Note("aborting the turn…".into()));
+        c.items.push(Item::Note(
+            crate::cli::words::pick("deteniendo el turno…", "aborting the turn…").into(),
+        ));
         return vec![Cmd::ChatAbort];
     }
     let (s, at) = (&mut c.input, &mut c.cursor);
@@ -1076,9 +1127,17 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
     }
     if c.compacting || c.opening || c.failed.is_some() {
         app.flash = Some(if c.compacting {
-            "Pi is compacting the context: wait for it to finish".into()
+            crate::cli::words::pick(
+                "Pi está compactando el contexto: espera a que termine",
+                "Pi is compacting the context: wait for it to finish",
+            )
+            .into()
         } else {
-            "the session is not ready yet".into()
+            crate::cli::words::pick(
+                "la sesión aún no está lista",
+                "the session is not ready yet",
+            )
+            .into()
         });
         // Nothing is lost: what was going out is back in the composer.
         if c.input.is_empty() {
@@ -1169,12 +1228,12 @@ fn title(name: &str, reason: &str) -> String {
         return clean(reason);
     }
     match name {
-        "read" => "Read file".into(),
-        "write" => "Write file".into(),
-        "edit" => "Edit file".into(),
-        "bash" => "Run command".into(),
-        "ls" => "List folder".into(),
-        "find" => "Find files".into(),
+        "read" => crate::cli::words::pick("Leer archivo", "Read file").into(),
+        "write" => crate::cli::words::pick("Escribir archivo", "Write file").into(),
+        "edit" => crate::cli::words::pick("Editar archivo", "Edit file").into(),
+        "bash" => crate::cli::words::pick("Ejecutar comando", "Run command").into(),
+        "ls" => crate::cli::words::pick("Listar carpeta", "List folder").into(),
+        "find" => crate::cli::words::pick("Buscar archivos", "Find files").into(),
         other => clean(other),
     }
 }
@@ -1429,9 +1488,9 @@ fn tool_tail(t: Theme, state: ToolState, ms: Option<u64>) -> [String; 3] {
     let word = match state {
         ToolState::Running | ToolState::Ok => "",
         ToolState::Failed => "failed",
-        ToolState::Denied => "denied",
-        ToolState::SetAside => "set aside",
-        ToolState::Stopped => "stopped",
+        ToolState::Denied => crate::cli::words::pick("negado", "denied"),
+        ToolState::SetAside => crate::cli::words::pick("apartado", "set aside"),
+        ToolState::Stopped => crate::cli::words::pick("detenido", "stopped"),
     };
     let dur = match ms {
         Some(ms) if ms >= 10_000 => usage::duration(ms / 1000),
@@ -1495,13 +1554,20 @@ fn tool_line(
 fn welcome(app: &App) -> Vec<Line<'static>> {
     let t = app.theme;
     let place = if app.host {
-        "on this server".to_owned()
+        crate::cli::words::pick("en este servidor", "on this server").to_owned()
     } else {
-        format!("in a copy of {}", clean(&folder_name(&app.cwd)))
+        crate::tr!(
+            "en una copia de {}",
+            "in a copy of {}",
+            clean(&folder_name(&app.cwd))
+        )
     };
     vec![
         Line::from(Span::styled("clio", t.accent())),
-        Line::from(Span::styled("How can I help?", t.bold())),
+        Line::from(Span::styled(
+            crate::cli::words::pick("¿En qué te ayudo?", "How can I help?"),
+            t.bold(),
+        )),
         Line::from(Span::styled(place, t.dim())),
     ]
 }
@@ -1525,9 +1591,12 @@ fn status_line(app: &App, w: usize) -> Line<'static> {
         ));
         spans.push(Span::styled(
             if app.host {
-                "starting…"
+                crate::cli::words::pick("arrancando…", "starting…")
             } else {
-                "copying the project and starting…"
+                crate::cli::words::pick(
+                    "copiando el proyecto y arrancando…",
+                    "copying the project and starting…",
+                )
             },
             t.dim(),
         ));
@@ -1540,7 +1609,8 @@ fn status_line(app: &App, w: usize) -> Line<'static> {
             t.accent_line(),
         ));
         spans.push(Span::styled(
-            format!(
+            crate::tr!(
+                "trabajando {d} {} {d} Esc detiene",
                 "working {d} {} {d} Esc stops",
                 usage::duration(secs),
                 d = t.dot()
@@ -1568,7 +1638,10 @@ fn status_line(app: &App, w: usize) -> Line<'static> {
         if spans.len() > 1 {
             spans.push(Span::styled(format!(" {} ", t.dot()), t.dim()));
         }
-        spans.push(Span::styled("bypass on", t.warn()));
+        spans.push(Span::styled(
+            crate::cli::words::pick("bypass activo", "bypass on"),
+            t.warn(),
+        ));
     }
     if let Some(w) = super::approvals::status(app) {
         if spans.len() > 1 {
@@ -1647,7 +1720,10 @@ pub(super) fn meter(app: &App) -> Vec<Vec<Span<'static>>> {
     };
     vec![
         vec![Span::styled(text, t.dim()), pct.clone()],
-        vec![Span::styled("context ", t.dim()), pct.clone()],
+        vec![
+            Span::styled(crate::cli::words::pick("contexto ", "context "), t.dim()),
+            pct.clone(),
+        ],
         vec![Span::styled("ctx ", t.dim()), pct],
     ]
 }
@@ -1812,7 +1888,10 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
     if c.input.is_empty() {
         lines.push(Line::from(vec![
             prompt,
-            Span::styled("Type a message…", t.dim()),
+            Span::styled(
+                crate::cli::words::pick("Escribe un mensaje…", "Type a message…"),
+                t.dim(),
+            ),
         ]));
     } else {
         for (i, (a, b)) in rows.iter().enumerate().skip(top).take(shown) {
