@@ -763,9 +763,11 @@ pub(super) fn registry_lock(stage: &Path, shipped: Option<&str>) -> Res<(Value, 
 /// What a server's jail shows of Node and npm (S-70): the `node` binary alone (it needs no other
 /// file to start), and npm's own package folder (`…/lib/node_modules/npm`, two up from
 /// `npm-cli.js`). A Homebrew Node (macOS) loads its libraries (`libnode`, `libuv`, ICU) from the
-/// packages of its prefix: `Cellar` and `opt` (links into it) are shown too. They hold programs;
-/// the prefix's `var` and `etc` (a database's files, settings) stay hidden. `Err` when one of them would be the home, a folder above it, or one holding
-/// Clio's folders: that Node is not used for a server.
+/// packages of its prefix: `Cellar` and `opt` (links into it) are shown too, and its OpenSSL's
+/// settings (`etc/openssl@*`, read when Node starts). They hold programs and their settings; the
+/// rest of the prefix's `var` and `etc` (a database's files, other programs' settings) stays
+/// hidden. `Err` when one of them would be the home, a folder above it, or one holding Clio's
+/// folders: that Node is not used for a server.
 pub fn tool_windows(
     node: &Path,
     npm: &Path,
@@ -783,7 +785,20 @@ pub fn tool_windows(
             .map(Path::to_path_buf)
     }) {
         let opt = cellar.with_file_name("opt");
+        let etc = cellar.with_file_name("etc");
         out.extend([cellar, opt]);
+        out.extend(
+            fs::read_dir(&etc)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name();
+                    name.to_string_lossy()
+                        .starts_with("openssl")
+                        .then(|| etc.join(&name))
+                }),
+        );
     }
     for w in &out {
         if home.starts_with(w) || control.iter().any(|c| c.starts_with(w)) {
@@ -3170,7 +3185,11 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let brew = t.path().canonicalize().unwrap().join("brew");
         let node = brew.join("Cellar/node@24/24.1.0/bin/node");
         let npm = brew.join("lib/node_modules/npm/bin/npm-cli.js");
-        for f in [&node, &npm] {
+        let (ssl, db) = (
+            brew.join("etc/openssl@4/openssl.cnf"),
+            brew.join("etc/my.cnf"),
+        );
+        for f in [&node, &npm, &ssl, &db] {
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(f, "").unwrap();
         }
@@ -3182,7 +3201,8 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 node.clone(),
                 brew.join("lib/node_modules/npm"),
                 brew.join("Cellar"),
-                brew.join("opt")
+                brew.join("opt"),
+                brew.join("etc/openssl@4")
             ]
         );
     }
