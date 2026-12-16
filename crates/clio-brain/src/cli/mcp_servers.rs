@@ -2618,7 +2618,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             "{seen}"
         );
         assert!(s(&e.root().join("state")).starts_with("no:"), "{seen}");
-        assert_eq!(seen["/run"], "dir:0", "{seen}");
+        run_is_empty(&seen);
         assert!(
             seen["HOME"].as_str().unwrap().contains("/mcp/npm/home-"),
             "{seen}"
@@ -2744,7 +2744,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
                 "{p:?}: {seen}"
             );
         }
-        assert_eq!(seen["/run"], "dir:0", "{seen}");
+        run_is_empty(&seen);
         assert_eq!(seen["$STATUS_KEY"], KEY.len(), "{seen}");
         assert_eq!(
             seen["$HTTPS_PROXY"],
@@ -2752,8 +2752,9 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             "{seen}"
         );
         assert_eq!(seen["argv_with_key"], 0, "{seen}");
+        // macOS has no pid namespace: `ps` there sees the user's processes (none with the key).
         assert!(
-            seen["pids"].as_u64().unwrap() < 10,
+            cfg!(target_os = "macos") || seen["pids"].as_u64().unwrap() < 10,
             "its own pid namespace: {seen}"
         );
         // What it says of its secret is struck out.
@@ -2833,11 +2834,22 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         );
     }
 
+    /// `/run` is an empty folder under bwrap; macOS has none.
+    fn run_is_empty(seen: &Value) {
+        if cfg!(target_os = "linux") {
+            assert_eq!(seen["/run"], "dir:0", "{seen}");
+        } else {
+            assert_eq!(seen["/run"], "no:ENOENT", "{seen}");
+        }
+    }
+
     /// How many of this process's threads are named `name`: a thread takes the name of the one
     /// that started it, and Linux keeps 15 bytes of a name.
     fn named(name: &str) -> usize {
-        fs::read_dir("/proc/self/task")
-            .unwrap()
+        let Ok(tasks) = fs::read_dir("/proc/self/task") else {
+            return 0;
+        };
+        tasks
             .flatten()
             .filter(|t| {
                 fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim_end() == name)
@@ -2879,11 +2891,12 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             s
         };
         let first = call("c1");
-        // Its connection's thread is one of them while the connection is open.
+        // Its connection's thread is one of them while the connection is open (threads are
+        // counted through Linux's /proc).
         let n = named(NAME);
         drop(first);
         let until = Instant::now() + Duration::from_secs(60);
-        while named(NAME) >= n {
+        while cfg!(target_os = "linux") && named(NAME) >= n {
             assert!(
                 Instant::now() < until,
                 "the first call's thread did not end"
@@ -3215,6 +3228,15 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             let node = dir.join("node");
             if fs::hard_link(&e.port.node, &node).is_err() {
                 eprintln!("SKIPPED (Node cannot be linked into the test's home here)");
+                return;
+            }
+            // A Node that loads its libraries from where it was installed (Homebrew's) does not
+            // start from another folder, jail or not.
+            let alone = std::process::Command::new(&node).arg("--version").output();
+            if !alone.is_ok_and(|o| o.status.success()) {
+                eprintln!(
+                    "SKIPPED (this Node does not start from another folder: not a single binary)"
+                );
                 return;
             }
             let port = Port {

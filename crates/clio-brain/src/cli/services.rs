@@ -2867,18 +2867,15 @@ pub(crate) mod tests {
             eprintln!("SKIPPED (/var/tmp is not writable here, nothing was tested)");
             return None;
         };
-        let (site, open) = (v.path().join("www/site"), v.path().join("open"));
+        // As the kernel names it: on macOS `/var` is a link, and a link is never a path to name.
+        let root = v.path().canonicalize().unwrap();
+        let (site, open) = (root.join("www/site"), root.join("open"));
         for p in [&site, &open] {
             fs::create_dir_all(p).unwrap();
         }
         fs::write(site.join("config.php"), "db password").unwrap();
         fs::write(open.join("a.txt"), "declared\n").unwrap();
-        for p in [
-            v.path().to_path_buf(),
-            v.path().join("www"),
-            site.clone(),
-            open.clone(),
-        ] {
+        for p in [root.clone(), root.join("www"), site.clone(), open.clone()] {
             fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         }
         for f in [site.join("config.php"), open.join("a.txt")] {

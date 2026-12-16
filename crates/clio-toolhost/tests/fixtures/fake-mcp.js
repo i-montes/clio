@@ -47,15 +47,24 @@ const inspect = (a) => {
 		seen[p] = s;
 	}
 	for (const k of a.env || []) seen[`$${k}`] = (process.env[k] || "").length;
+	// Every process's arguments it can read: from /proc (Linux), else from ps (macOS, where the
+	// jail has no pid namespace: `pids` is then null).
+	const key = process.env.STATUS_KEY || "\u0000none";
 	let argv = 0;
-	for (const d of fs.readdirSync("/proc")) {
-		if (!/^[0-9]+$/.test(d)) continue;
-		try {
-			if (fs.readFileSync(`/proc/${d}/cmdline`, "utf8").includes(process.env.STATUS_KEY || "\u0000none")) argv++;
-		} catch {}
+	if (fs.existsSync("/proc")) {
+		for (const d of fs.readdirSync("/proc")) {
+			if (!/^[0-9]+$/.test(d)) continue;
+			try {
+				if (fs.readFileSync(`/proc/${d}/cmdline`, "utf8").includes(key)) argv++;
+			} catch {}
+		}
+		seen.pids = fs.readdirSync("/proc").filter((d) => /^[0-9]+$/.test(d)).length;
+	} else {
+		const ps = require("node:child_process").execFileSync("/bin/ps", ["-axww", "-o", "command="], { encoding: "utf8" });
+		argv = ps.split("\n").filter((l) => l.includes(key)).length;
+		seen.pids = null;
 	}
 	seen.argv_with_key = argv;
-	seen.pids = fs.readdirSync("/proc").filter((d) => /^[0-9]+$/.test(d)).length;
 	return JSON.stringify(seen);
 };
 
