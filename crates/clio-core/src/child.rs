@@ -7,6 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Output, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Whether a terminal interface of Clio (the chat, the installer's screens) holds the terminal.
@@ -69,25 +70,73 @@ pub struct Command {
     outputs_set: [bool; 2],
 }
 
+/// What makes `clio` a session helper: `clio __clio-session -- <program> <args…>`.
+pub const SESSION_ARG: &str = "__clio-session";
+
+/// The binary that puts a program in a session of its own where the system has no `setsid(1)`
+/// (macOS): `clio` itself, once its `main` called [`session_main`].
+static SESSION_HELPER: OnceLock<PathBuf> = OnceLock::new();
+
+/// The first thing `clio`'s `main` does. Started as `clio __clio-session -- <program> <args…>`, it
+/// makes a session of its own and becomes `program` (same pid, `PATH` searched as `execvp`
+/// does): what `setsid(1)` does on Linux. It returns only with the code to exit with, 127 when
+/// `program` cannot be started. Otherwise it returns `None` and this binary is the helper
+/// [`command`] puts in front where there is no `setsid(1)`. In a jail that denies new sessions
+/// (Pi's) the program runs in the session it is in: there is no terminal there.
+#[allow(clippy::disallowed_methods)]
+pub fn session_main() -> Option<i32> {
+    use std::os::unix::process::CommandExt;
+    let mut a = std::env::args_os().skip(1);
+    if a.next().as_deref() != Some(OsStr::new(SESSION_ARG)) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = SESSION_HELPER.set(exe);
+        }
+        return None;
+    }
+    let (Some(dash), Some(program)) = (a.next(), a.next()) else {
+        return Some(127);
+    };
+    if dash != "--" {
+        return Some(127);
+    }
+    let _ = rustix::process::setsid();
+    let e = std::process::Command::new(&program).args(a).exec();
+    eprintln!("clio: {}: {e}", Path::new(&program).display());
+    Some(127)
+}
+
+/// What goes in front of a program for a session of its own: `setsid --` (Linux) or `clio
+/// __clio-session --`; `None` where there is neither.
+fn session_front() -> Option<(PathBuf, &'static [&'static str])> {
+    crate::sys::session_program()
+        .map(|s| (s.to_path_buf(), &["--"][..]))
+        .or_else(|| {
+            SESSION_HELPER
+                .get()
+                .map(|c| (c.clone(), &[SESSION_ARG, "--"][..]))
+        })
+}
+
 /// A `Command` for `program`, in a session (and a process group) of its own, its standard input
 /// empty unless the caller sets another. Every program Clio starts is built here or by
 /// [`command_foreground`] (clippy's `disallowed-methods` refuses `Command::new` elsewhere); the
 /// few that must talk to the person on the terminal say why where they are built. Its process
 /// group is its pid, as with `process_group(0)`: a group kill reaches what it started.
 ///
-/// On Linux `setsid(1)` goes in front: the standard library makes a session only with `unsafe`
-/// (`pre_exec`) or on nightly (`CommandExt::setsid`). It runs `program` the way the standard
-/// library would (`execvp`, the child's `PATH`), with the same pid (it forks only when it leads
-/// its process group, which nothing here asks for). Without it (macOS) a process group of its
-/// own: there a child cannot read the terminal (`SIGTTIN`), but one that ignores `SIGTTOU` can
-/// still change it.
+/// On Linux `setsid(1)` goes in front, on macOS `clio` itself ([`session_main`]): the standard
+/// library makes a session only with `unsafe` (`pre_exec`) or on nightly (`CommandExt::setsid`).
+/// It runs `program` the way the standard library would (`execvp`, the child's `PATH`), with the
+/// same pid (`setsid(1)` forks only when it leads its process group, which nothing here asks
+/// for). Without either (a binary other than `clio` on macOS, whose own children have no terminal
+/// to reach: `clio` started it in a session of its own) a process group of its own: there a child
+/// cannot read the terminal (`SIGTTIN`), but one that ignores `SIGTTOU` can still change it.
 #[allow(clippy::disallowed_methods)]
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let program = program.as_ref().to_owned();
-    let (mut inner, setsid) = match crate::sys::session_program() {
-        Some(s) => {
+    let (mut inner, setsid) = match session_front() {
+        Some((s, front)) => {
             let mut c = std::process::Command::new(s);
-            c.arg("--").arg(&program);
+            c.args(front).arg(&program);
             (c, true)
         }
         _ => {
@@ -286,7 +335,7 @@ impl Command {
                 Err(_) => {}
             }
         }
-        // ENOENT and EACCES are 2 and 13 on Linux, the only system with `setsid(1)` here.
+        // ENOENT and EACCES are 2 and 13 on Linux and on macOS.
         Err(io::Error::from_raw_os_error(if denied { 13 } else { 2 }))
     }
 }
@@ -361,6 +410,17 @@ sys.stdout.write(out.decode('utf8', 'replace'))
         Some(String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
+    /// Makes `clio` (the binary at `exe`) the session helper of this test process, as its `main`
+    /// does for `clio` itself.
+    pub fn sessions_through(exe: std::path::PathBuf) {
+        let _ = super::SESSION_HELPER.set(exe);
+    }
+
+    /// Whether [`super::command`] gives a session here.
+    pub fn gives_sessions() -> bool {
+        super::session_front().is_some()
+    }
+
     /// In the child of [`in_a_terminal`]: whether this process has a controlling terminal.
     pub fn has_terminal() -> bool {
         std::fs::File::open("/dev/tty").is_ok()
@@ -401,7 +461,7 @@ mod tests {
     /// Whether [`command`] gives a session here (Linux, `setsid(1)` found); if not, a SKIPPED
     /// line saying that `what` was not tested.
     fn sessions(what: &str) -> bool {
-        let yes = crate::sys::session_program().is_some();
+        let yes = gives_sessions();
         if !yes {
             eprintln!(
                 "SKIPPED ({what}: not tested, a child here gets only a process group of its own, not a session: not Linux, or no setsid(1))"
