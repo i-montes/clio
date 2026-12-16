@@ -191,7 +191,9 @@ fn only_readers(text: &str) -> bool {
 }
 
 /// The line reads back the passphrase sealed to this machine (S-80), so it is the person's alone:
-/// it names `systemd-creds` and `decrypt` anywhere (any argument of any program, a `$(…)`, `xargs`,
+/// it names `systemd-creds` and `decrypt` anywhere, or (macOS, where the seal is the login
+/// Keychain's) `security` with `find-generic-password`, `find-internet-password`, `dump-keychain`
+/// or `export` right after it, (any argument of any program, a `$(…)`, `xargs`,
 /// `sh -c`, a launcher's command), or the service manager's own way of decrypting a credential
 /// (`LoadCredentialEncrypted`, `SetCredentialEncrypted`, `ImportCredential`), or the varlink
 /// service `systemd-creds` itself calls (`io.systemd.Credentials`, the socket and the method:
@@ -213,6 +215,18 @@ fn opens_the_seal(text: &str) -> bool {
             [spaced.as_str(), packed.as_str()]
                 .iter()
                 .any(|t| t.contains("systemd-creds") && t.contains("decrypt"))
+                || [spaced.as_str(), packed.as_str()].iter().any(|t| {
+                    t.contains("security")
+                        && [
+                            "find-generic-password",
+                            "find-internet-password",
+                            "dump-keychain",
+                        ]
+                        .iter()
+                        .any(|k| t.contains(k))
+                })
+                // `export` is a word of every shell: only as `security`'s subcommand.
+                || packed.contains("securityexport")
                 || [
                     "loadcredentialencrypted",
                     "setcredentialencrypted",
@@ -893,11 +907,13 @@ fn memory_writes(words: &[&str]) -> bool {
 }
 
 /// What makes code run outside the launcher, later or elsewhere: the service manager and D-Bus
-/// (a transient unit, `StartUnit`), the schedulers and a terminal multiplexer's server. A
+/// (a transient unit, `StartUnit`), the schedulers and a terminal multiplexer's server; on macOS
+/// `launchd` (`launchctl`), Apple Events (`osascript`), Automator, Shortcuts and `open`, which
+/// asks LaunchServices to start an app or a script. A
 /// `control` that names one is never `MACHINE` (`HostRules::machine_only`).
 static LAUNCHERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(^|[^\w.-])(systemd-run|busctl|gdbus|dbus-send|crontab|at|batch|tmux|screen)($|[^\w.-])",
+        r"(^|[^\w.-])(systemd-run|busctl|gdbus|dbus-send|crontab|at|batch|tmux|screen|launchctl|osascript|automator|shortcuts|open)($|[^\w.-])",
     )
     .expect("a fixed pattern")
 });
@@ -905,12 +921,14 @@ static LAUNCHERS: LazyLock<Regex> = LazyLock::new(|| {
 /// What the person's own service manager, shell or session reads and runs at its start, or what
 /// runs as Clio: the unit folders (theirs and the system's), `environment.d`, the start-up files
 /// of bash, zsh, fish and the X session, `~/.pam_environment`, the desktop's autostart folder,
-/// D-Bus's service files (it starts what they name) and Clio's programs in `~/.local/bin`. A
+/// D-Bus's service files (it starts what they name) and Clio's programs in `~/.local/bin`; on macOS
+/// `launchd`'s folders (`~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons`)
+/// and the login items' store (`com.apple.backgroundtaskmanagement…`). A
 /// command that writes one is `control` and never `MACHINE`; the write tools' paths too
 /// (`classify_write`). It is a list: a window manager's own configuration is not in it.
 static LAUNCH_PATHS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"/systemd($|/|[^\w.-])|environment\.d\b|(^|[^\w.-])\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|zlogout|xprofile|xinitrc|xsession|xsessionrc|pam_environment)($|[^\w.-])|\.config/(autostart|fish)(/|$)|/etc/xdg/autostart(/|$)|dbus-1/(services|system-services)(/|$)|\.local/bin/clio(-vault|-memory)?($|[^\w.-])",
+        r"/systemd($|/|[^\w.-])|environment\.d\b|(^|[^\w.-])\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zprofile|zshenv|zlogin|zlogout|xprofile|xinitrc|xsession|xsessionrc|pam_environment)($|[^\w.-])|\.config/(autostart|fish)(/|$)|/etc/xdg/autostart(/|$)|dbus-1/(services|system-services)(/|$)|\.local/bin/clio(-vault|-memory)?($|[^\w.-])|Library/(LaunchAgents|LaunchDaemons)(/|$)|com\.apple\.backgroundtaskmanagement",
     )
     .expect("a fixed pattern")
 });
@@ -1125,9 +1143,19 @@ const FACTORY: &[(Class, &str)] = &[
     // The person's service manager (and the system's) reached over D-Bus runs things outside
     // the launcher, unmasked: `systemd-run --user clio approve …`.
     (Control, r"^(systemd-run|gdbus|dbus-send|busctl)\b"),
+    // macOS: `launchd`, Apple Events, Automator, Shortcuts and LaunchServices run things outside
+    // the launcher, unmasked (`launchctl submit`, `osascript -e 'do shell script …'`, `open x.app`).
+    (
+        Control,
+        r"^(launchctl|osascript|automator|shortcuts|open)( |$)",
+    ),
     // Reading back the passphrase sealed to this machine (`<data>/vault.sealed`) is the person's:
     // `opens_the_seal` gives it its reason wherever the words stand; this row keeps its class.
     (Control, r"^systemd-creds\b.*\bdecrypt\b"),
+    (
+        Control,
+        r"^security\b.*\b(find-generic-password|find-internet-password|dump-keychain|export)\b",
+    ),
     // A scheduler runs a job later, outside the launcher and outside any permission window.
     (Control, r"^(crontab|at|batch)( |$)"),
     // The person's own service manager loading or starting what may be new (a unit file a
@@ -1144,6 +1172,8 @@ const FACTORY: &[(Class, &str)] = &[
     (Control, r"^(tmux|screen)( |$)"),
     // The services' timer (S-69) is the person's to turn on or off: anything that names it.
     (Control, r"\bclio-services\.(timer|service)\b"),
+    // Its macOS pair: `launchd`'s label for them, and its `.plist`.
+    (Control, r"\bcom\.clio\.services\b"),
 ];
 
 /// How a command may spell each of `paths`: absolute, or under `home` as `~/rel`, `$HOME/rel`,
@@ -1536,7 +1566,7 @@ impl HostRules {
                 texts.iter().any(|t| {
                     n.rooted.is_match(t)
                         || (!moved && n.here.as_ref().is_some_and(|h| h.is_match(t)))
-                        || self.names_by_glob_of(&n.paths, t)
+                        || self.names_by_glob_of(&n.paths, t, false)
                 })
             })
             .map(|(i, _)| *i)
@@ -1564,11 +1594,12 @@ impl HostRules {
     /// `text` names one of Clio's paths through a glob (`~/.config/cl?o/x`, `/home/u/.loc*/share/
     /// c[l]io`): a word whose components, as globs, match every component of that path.
     fn names_by_glob(&self, text: &str) -> bool {
-        self.names_by_glob_of(&self.control_paths, text)
+        self.names_by_glob_of(&self.control_paths, text, true)
     }
 
-    /// `text` names one of `paths` (by component) through a glob, as `names_by_glob`.
-    fn names_by_glob_of(&self, paths: &[Vec<String>], text: &str) -> bool {
+    /// `text` names one of `paths` (by component) through a glob, as `names_by_glob`. With
+    /// `stars` false a word of nothing but `*` names none (the home's walls).
+    fn names_by_glob_of(&self, paths: &[Vec<String>], text: &str, stars: bool) -> bool {
         static WORD: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r#"[^\s;&|()<>'"`]+"#).expect("a fixed pattern"));
         let home = components(&self.home);
@@ -1582,6 +1613,20 @@ impl HostRules {
                 }
             }
             if !w.contains(['*', '?', '[', '{']) {
+                return false;
+            }
+            // Nothing but `*` (`*/*`, `~/*/*`) names no wall in particular: it used to reach
+            // none, every row of the home starting with a dot, and macOS's under `Library` are
+            // hidden from it in the jail all the same. Clio's own paths keep it (`/*/*/*`).
+            let own = ["~/", "$HOME/", "${HOME}/"]
+                .iter()
+                .find_map(|h| w.strip_prefix(h))
+                .unwrap_or(w);
+            if !stars
+                && own
+                    .split('/')
+                    .all(|c| c.is_empty() || c == "*" || c == "**")
+            {
                 return false;
             }
             let (absolute, rest) = if let Some(r) = ["~/", "$HOME/", "${HOME}/"]
@@ -2728,6 +2773,27 @@ mod tests {
         assert_eq!(ansi_c("plain $ 'x'"), "plain $ 'x'");
     }
 
+    // S-75: a glob names a store by something of its own (`*/Keychains`, `.a?s`); one of nothing
+    // but `*` names none (macOS's stores are not dotted), while Clio's own paths keep it.
+    #[test]
+    fn a_glob_names_a_store_by_something_of_its_own() {
+        let r = HostRules::factory().with_control(
+            Path::new("/home/u"),
+            &[PathBuf::from("/srv/assistant/data")],
+        );
+        for c in [
+            "cat */Keychains/login.keychain-db",
+            "cat ~/Library/Key*/login.keychain-db",
+            "cat ~/.a?s/credentials",
+            "cp /tmp/x /*/*/*",
+        ] {
+            assert_eq!(r.classify_command(c), Some(Control), "{c}");
+        }
+        for c in ["ls */*", "ls ~/*/*", "du -sh */*/*"] {
+            assert_eq!(r.classify_command(c), None, "{c}");
+        }
+    }
+
     // S-72: of what is `control`, the list marks as the machine's alone (which bypass may answer)
     // only what names none of Clio's paths (wherever they are), nothing called `clio` (her
     // commands, units, a `clio …` a scheduler or `systemd-run` would run), and no keys; one that
@@ -2817,6 +2883,20 @@ mod tests {
             ),
             ("crontab -l > ~/.ssh/authorized_keys", false),
             ("useradd -m x && cp k /home/x/.ssh/authorized_keys", false),
+            // macOS: launchd, Apple Events, Automator, Shortcuts, LaunchServices, and the
+            // services' own label.
+            ("launchctl submit -l x -- /bin/sh /tmp/x.sh", false),
+            ("launchctl bootstrap gui/501 /tmp/x.plist", false),
+            ("osascript -e 'do shell script \"sh /tmp/x.sh\"'", false),
+            ("/usr/bin/osascript /tmp/x.scpt", false),
+            ("open -a Terminal /tmp/x.command", false),
+            ("automator /tmp/x.workflow", false),
+            ("shortcuts run x", false),
+            ("cp /tmp/x.plist ~/Library/LaunchAgents/x.plist", false),
+            ("sudo cp /tmp/x.plist /Library/LaunchDaemons/x.plist", false),
+            ("launchctl kickstart -k gui/501/com.clio.services", false),
+            ("launchctl bootout gui/501/com.clio.services", false),
+            ("security find-generic-password -s clio-vault -w", false),
         ] {
             assert_eq!(r.classify_command(c), Some(Control), "{c}");
             assert_eq!(r.machine_only(c), machine, "{c}");
@@ -2837,6 +2917,17 @@ mod tests {
             ("/home/u/.local/bin/clio-memory", false),
             ("/home/u/.config/systemd/user/clio-services.timer", false),
             ("/home/u/.ssh/authorized_keys", false),
+            ("/Users/u/Library/LaunchAgents/x.plist", false),
+            ("/Library/LaunchAgents/x.plist", false),
+            ("/Library/LaunchDaemons/x.plist", false),
+            (
+                "/Users/u/Library/LaunchAgents/com.clio.services.plist",
+                false,
+            ),
+            (
+                "/Users/u/Library/Application Support/com.apple.backgroundtaskmanagementagent/backgrounditems.btm",
+                false,
+            ),
         ] {
             assert_eq!(r.classify_write(Path::new(path)), Some(Control), "{path}");
             assert_eq!(r.machine_only(path), machine, "{path}");
@@ -2852,6 +2943,11 @@ mod tests {
             "systemctl --user list-timers",
             "sudo systemctl restart nginx",
             "journalctl --user -u backup.service",
+            "cat ~/Library/LaunchAgents/x.plist",
+            "ls /Library/LaunchDaemons",
+            "security list-keychains",
+            "echo open the door",
+            "export SECURITY=1",
         ] {
             assert_eq!(r.classify_command(c), None, "{c}");
         }
