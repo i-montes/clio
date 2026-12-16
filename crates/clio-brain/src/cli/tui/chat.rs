@@ -419,7 +419,7 @@ impl Chat {
                 // A turn the review started has no words of the person: only its findings.
                 if typed.trim_start().starts_with(super::review::FINDINGS_MARK) {
                     self.items
-                        .push(Item::Note(super::review::REVIEW_TURN.into()));
+                        .push(Item::Note(super::review::review_turn().into()));
                 } else {
                     // What came of the approvals rode with it: the quiet lines it had live.
                     let (typed, outcomes) = super::approvals::outcomes(typed);
@@ -427,7 +427,7 @@ impl Chat {
                     self.items.extend(outcomes.into_iter().map(Item::Note));
                     if started {
                         self.items
-                            .push(Item::Note(super::approvals::APPROVALS_TURN.into()));
+                            .push(Item::Note(super::approvals::approvals_turn().into()));
                     } else if !typed.is_empty() {
                         self.items.push(Item::User(typed.to_owned()));
                     }
@@ -671,7 +671,8 @@ impl Chat {
                 (true, _) => {
                     crate::cli::words::pick("compactación cancelada", "compaction cancelled").into()
                 }
-                _ => format!(
+                _ => crate::tr!(
+                    "contexto compactado{}",
                     "context compacted{}",
                     match (tokens_before, tokens_after) {
                         (Some(a), Some(b)) =>
@@ -1653,8 +1654,12 @@ fn status_line(app: &App, w: usize) -> Line<'static> {
         if spans.len() > 1 {
             spans.push(Span::styled(format!(" {} ", t.dot()), t.dim()));
         }
-        let s = if c.jobs == 1 { "" } else { "s" };
-        spans.push(Span::styled(format!("{} job{s}", c.jobs), t.accent_line()));
+        let jobs = if c.jobs == 1 {
+            crate::tr!("{} tarea", "{} job", c.jobs)
+        } else {
+            crate::tr!("{} tareas", "{} jobs", c.jobs)
+        };
+        spans.push(Span::styled(jobs, t.accent_line()));
     }
     if let Some(msg) = &app.flash {
         if spans.len() > 1 {
@@ -1713,7 +1718,7 @@ pub(super) fn meter(app: &App) -> Vec<Vec<Span<'static>>> {
     if s.cost_micro > 0 {
         text.push_str(&format!(" {} {}", t.dot(), usage::usd(s.cost_micro)));
     }
-    text.push_str(&format!(" {} context ", t.dot()));
+    text.push_str(&crate::tr!(" {} contexto ", " {} context ", t.dot()));
     let pct = match s.ctx_percent() {
         Some(p) => Span::styled(format!("{p} %"), t.level(p)),
         None => Span::styled(t.rule().to_owned(), t.dim()),

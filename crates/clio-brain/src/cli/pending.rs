@@ -1969,7 +1969,7 @@ mod tests {
         assert!(
             block_text(&dirs, &p)
                 .unwrap()
-                .ends_with(super::super::tui::ask::SUSPECT_LINE)
+                .ends_with(super::super::tui::ask::suspect_line())
         );
         assert!(
             MemoryLink::open_write(&dirs.data, &EmbedModel::none())

@@ -160,7 +160,12 @@ impl Question {
 /// Rows an answer takes at most: its label and description wrap onto dim rows under it.
 const OPTION_ROWS: usize = 3;
 /// Under the `Other…` field, always: a question is the model's, and could be after a secret.
-pub const NO_SECRETS: &str = "Never type a secret here; Clio asks for secrets in their own box.";
+pub fn no_secrets() -> &'static str {
+    crate::cli::words::pick(
+        "Nunca escribas un secreto aquí; Clio pide los secretos en su propio recuadro.",
+        "Never type a secret here; Clio asks for secrets in their own box.",
+    )
+}
 
 /// The longest value the secret field takes, in bytes: its buffer never grows.
 pub const MAX_SECRET: usize = 8192;
@@ -204,8 +209,12 @@ impl SecretAsk {
 pub const MANAGE: &str = "manage";
 
 /// The warning a box shows when the judge flagged the session (`suspect`).
-pub const SUSPECT_LINE: &str =
-    "this session read content that tried to give orders: be sure you want this";
+pub fn suspect_line() -> &'static str {
+    crate::cli::words::pick(
+        "esta sesión leyó contenido que intentó dar órdenes: asegúrate de que quieres esto",
+        "this session read content that tried to give orders: be sure you want this",
+    )
+}
 
 /// What a row of a block change is, for its style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,16 +278,17 @@ fn service_rows(p: &clio_toolhost::pending::Pending, manifest: &str) -> Option<V
         return Some(agent_rows(p, &m));
     }
     let mut rows = grant_rows(manifest)?;
-    rows.push(format!(
+    rows.push(crate::tr!(
+        "revisión: {}",
         "review: {}",
         match p.args["verdict"].as_str().unwrap_or("") {
-            "could_not_check" => "could not check",
+            "could_not_check" => crate::cli::words::pick("no se pudo revisar", "could not check"),
             v => v,
         }
     ));
     let notes = p.args["notes"].as_str().unwrap_or("").trim();
     if !notes.is_empty() {
-        rows.push("review notes:".into());
+        rows.push(crate::cli::words::pick("notas de la revisión:", "review notes:").into());
         rows.extend(notes.lines().map(str::to_owned));
     }
     Some(rows)
@@ -302,18 +312,38 @@ fn agent_rows(
             v.join(", ")
         }
     };
-    let mut rows = vec!["the instruction:".to_owned()];
+    let mut rows = vec![crate::cli::words::pick("la instrucción:", "the instruction:").to_owned()];
     rows.extend(a.instruction.lines().map(|l| format!("  {l}")));
-    rows.push(format!("it writes in: {}", none(&m.writes, "nothing")));
-    rows.push(format!("it also reads: {}", none(&m.reads, "nothing more")));
-    rows.push("nothing else in your home".into());
+    rows.push(crate::tr!(
+        "escribe en: {}",
+        "it writes in: {}",
+        none(&m.writes, crate::cli::words::pick("nada", "nothing"))
+    ));
+    rows.push(crate::tr!(
+        "también lee: {}",
+        "it also reads: {}",
+        none(
+            &m.reads,
+            crate::cli::words::pick("nada más", "nothing more")
+        )
+    ));
+    rows.push(
+        crate::cli::words::pick(
+            "nada más de tu carpeta personal",
+            "nothing else in your home",
+        )
+        .into(),
+    );
     for w in &a.web {
         let server = w.split_once('.').map_or(w.as_str(), |(s, _)| s);
         rows.push(match clio_toolhost::catalog::entry(server) {
             Some(e) => {
                 let hosts = match &e.remote {
                     Some(r) => r.url.clone(),
-                    None => none(&e.network, "no host"),
+                    None => none(
+                        &e.network,
+                        crate::cli::words::pick("ningún host", "no host"),
+                    ),
                 };
                 // shortcut: the catalog has no cost field; its key's note says the cost after
                 // its first sentence. A `cost` field once a second entry needs one.
@@ -322,32 +352,46 @@ fn agent_rows(
                     .iter()
                     .find_map(|s| s.where_.en.split_once(". ").map(|(_, c)| c.to_owned()))
                     .map_or_else(String::new, |c| format!(" · {c}"));
-                format!("web: {w}, through {hosts}{cost}")
+                crate::tr!(
+                    "web: {w}, por {hosts}{cost}",
+                    "web: {w}, through {hosts}{cost}"
+                )
             }
-            None => format!("web: {w} (not in Clio's catalog)"),
+            None => crate::tr!(
+                "web: {w} (no está en el catálogo de Clio)",
+                "web: {w} (not in Clio's catalog)"
+            ),
         });
     }
-    rows.push(format!(
+    rows.push(crate::tr!(
+        "horario: cada {}{}",
         "schedule: every {}{}",
         m.schedule.every,
         m.schedule
             .at
             .as_ref()
-            .map_or_else(String::new, |at| format!(" at {at} (local time)"))
+            .map_or_else(String::new, |at| crate::tr!(
+                " a las {at} (hora local)",
+                " at {at} (local time)"
+            ))
     ));
-    rows.push(format!(
+    rows.push(crate::tr!(
+        "topes por corrida: {} pasos, {}, {}, {} llamadas web",
         "limits per run: {} steps, {}, {}, {} web calls",
         a.limits.steps,
         crate::cli::usage::duration(a.limits.seconds),
         crate::cli::usage::usd(a.limits.cost_micro_usd),
         a.limits.web_calls
     ));
-    rows.push(format!(
+    rows.push(crate::tr!(
+        "modelo: {}",
         "model: {}",
-        a.model.as_deref().unwrap_or("Clio's own")
+        a.model
+            .as_deref()
+            .unwrap_or(crate::cli::words::pick("el de Clio", "Clio's own"))
     ));
     rows.push(
-        "it acts alone within this scope, without asking you; what is outside is refused and reported"
+        crate::cli::words::pick("actúa sola dentro de este alcance, sin preguntarte; lo que queda fuera se niega y se informa", "it acts alone within this scope, without asking you; what is outside is refused and reported")
             .into(),
     );
     rows.extend(crate::cli::agent_service::obsidian_warning(&m.writes));
@@ -363,9 +407,13 @@ fn agent_rows(
                 .unwrap_or_default()
         };
         let outcome = p.args["outcome"].as_str().unwrap_or("");
-        rows.push(format!("its trial ({run}): {outcome}"));
+        rows.push(crate::tr!(
+            "su prueba ({run}): {outcome}",
+            "its trial ({run}): {outcome}"
+        ));
         if outcome == "failed" {
-            rows.push(format!(
+            rows.push(crate::tr!(
+                "su prueba falló: {}",
                 "its trial failed: {}",
                 p.args["why"].as_str().unwrap_or("")
             ));
@@ -377,8 +425,16 @@ fn agent_rows(
                 .lines()
                 .map(|l| format!("  {l}")),
         );
-        rows.push(format!("it wrote: {}", none(&list("wrote"), "nothing")));
-        rows.push(format!("refused: {}", none(&list("refused"), "nothing")));
+        rows.push(crate::tr!(
+            "escribió: {}",
+            "it wrote: {}",
+            none(&list("wrote"), crate::cli::words::pick("nada", "nothing"))
+        ));
+        rows.push(crate::tr!(
+            "negado: {}",
+            "refused: {}",
+            none(&list("refused"), crate::cli::words::pick("nada", "nothing"))
+        ));
     }
     rows
 }
@@ -393,22 +449,29 @@ fn agent_head(p: &clio_toolhost::pending::Pending, md: &str) -> Option<(String, 
     let keep = crate::cli::agent_service::keep_question(&m);
     Some(match clio_toolhost::pending::trial_of(p) {
         None => (
-            format!(
+            crate::tr!(
+                "Clio quiere probar una vez el servicio de agente «{}», ahora, en segundo plano: escribe de verdad; después decides si lo guardas.",
                 "Clio wants to try the agent service «{}» once, now, in the background: it writes for real; then you decide whether to keep it.",
                 sanitize::line(&m.name)
             ),
-            " yes, try it",
+            crate::cli::words::pick(" sí, pruébalo", " yes, try it"),
         ),
         Some("unchanged") => (
-            format!("{keep} Only its schedule, limits or model changed: no trial."),
-            " yes, keep it",
+            crate::tr!(
+                "{keep} Solo cambió su horario, sus topes o su modelo: sin prueba.",
+                "{keep} Only its schedule, limits or model changed: no trial."
+            ),
+            crate::cli::words::pick(" sí, guárdalo", " yes, keep it"),
         ),
         Some(_) => (
-            format!(
+            crate::tr!(
+                "{keep} Su prueba: {}.",
                 "{keep} Its trial: {}.",
-                p.args["outcome"].as_str().unwrap_or("not known")
+                p.args["outcome"]
+                    .as_str()
+                    .unwrap_or(crate::cli::words::pick("no se sabe", "not known"))
             ),
-            " yes, keep it",
+            crate::cli::words::pick(" sí, guárdalo", " yes, keep it"),
         ),
     })
 }
@@ -419,29 +482,39 @@ fn grant_rows(manifest: &str) -> Option<Vec<String>> {
     let m: clio_toolhost::services::Manifest = serde_json::from_str(manifest).ok()?;
     let none = |v: &[String]| {
         if v.is_empty() {
-            "none".to_owned()
+            crate::cli::words::pick("ninguno", "none").to_owned()
         } else {
             v.join(", ")
         }
     };
     Some(vec![
-        format!(
+        crate::tr!(
+            "horario: cada {}{}",
             "schedule: every {}{}",
             m.schedule.every,
             m.schedule
                 .at
                 .as_ref()
-                .map_or_else(String::new, |a| format!(" at {a} (local time)"))
+                .map_or_else(String::new, |a| crate::tr!(
+                    " a las {a} (hora local)",
+                    " at {a} (local time)"
+                ))
         ),
-        format!("command: {}", m.command),
-        format!("hosts it may reach: {}", none(&m.network)),
+        crate::tr!("comando: {}", "command: {}", m.command),
+        crate::tr!(
+            "hosts a los que puede llegar: {}",
+            "hosts it may reach: {}",
+            none(&m.network)
+        ),
         // A secret is in the run's variables: it can go to every host above, not only its own.
-        format!(
+        crate::tr!(
+            "secretos: {}",
             "secrets: {}",
             none(
                 &m.secrets
                     .iter()
-                    .map(|s| format!(
+                    .map(|s| crate::tr!(
+                        "{} (como ${}) puede llegar a {}",
                         "{} (as ${}) can reach {}",
                         s.name,
                         s.env,
@@ -450,22 +523,26 @@ fn grant_rows(manifest: &str) -> Option<Vec<String>> {
                     .collect::<Vec<_>>()
             )
         ),
-        format!(
+        crate::tr!(
+            "puede leer: {}",
             "it may read: {}",
             if m.reads.is_empty() {
-                "nothing in your home".to_owned()
+                crate::cli::words::pick("nada de tu carpeta personal", "nothing in your home")
+                    .to_owned()
             } else {
                 m.reads.join(", ")
             }
         ),
-        format!(
+        crate::tr!(
+            "puede escribir: su carpeta de estado{}",
             "it may write: its state folder{}",
             m.writes
                 .iter()
                 .map(|w| format!(", {w}"))
                 .collect::<String>()
         ),
-        format!(
+        crate::tr!(
+            "topes: {}% de CPU, {} MB de memoria (su /tmp cuenta), {} procesos, {} s; para toda la corrida donde el systemd de tu usuario puede sostenerlos, si no para cada proceso",
             "limits: {}% CPU, {} MB of memory (its /tmp counts), {} processes, {} s; for the whole run where your user's systemd can hold them, else for each process",
             m.limits.cpu_percent,
             m.limits.memory_mb,
@@ -492,17 +569,21 @@ fn kind_of(r: &clio_toolhost::skills::Resource) -> &'static str {
     let p = r.path.to_ascii_lowercase();
     let ext = p.rsplit_once('.').map_or("", |(_, e)| e);
     match ext {
-        _ if r.script => "scripts",
+        _ if r.script => crate::cli::words::pick("scripts", "scripts"),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "ico" | "tif" | "tiff" => {
-            "images"
+            crate::cli::words::pick("imágenes", "images")
         }
         "svg" => "svg",
-        "html" | "htm" => "web pages",
-        "css" | "scss" | "less" => "styles",
-        "json" | "yaml" | "yml" | "toml" | "csv" | "xml" | "tsv" => "data",
-        "md" | "markdown" | "txt" | "pdf" | "rst" => "documents",
-        "woff" | "woff2" | "ttf" | "otf" | "eot" => "fonts",
-        _ => "other",
+        "html" | "htm" => crate::cli::words::pick("páginas web", "web pages"),
+        "css" | "scss" | "less" => crate::cli::words::pick("estilos", "styles"),
+        "json" | "yaml" | "yml" | "toml" | "csv" | "xml" | "tsv" => {
+            crate::cli::words::pick("datos", "data")
+        }
+        "md" | "markdown" | "txt" | "pdf" | "rst" => {
+            crate::cli::words::pick("documentos", "documents")
+        }
+        "woff" | "woff2" | "ttf" | "otf" | "eot" => crate::cli::words::pick("fuentes", "fonts"),
+        _ => crate::cli::words::pick("otros", "other"),
     }
 }
 
@@ -518,15 +599,20 @@ fn resource_rows(res: &[clio_toolhost::skills::Resource]) -> Vec<(Part, String)>
     let mut rows = vec![
         (
             Part::Label,
-            format!(
+            crate::tr!(
+                "sus otros archivos, guardados tal como llegaron: {}, {}",
                 "its other files, stored as they came: {}, {}",
-                super::app::plural(res.len(), "file", "files"),
+                super::app::plural(
+                    res.len(),
+                    crate::cli::words::pick("archivo", "file"),
+                    crate::cli::words::pick("archivos", "files")
+                ),
                 size_text(total)
             ),
         ),
         (
             Part::Warn,
-            "the judge did not read these files, only their names; Clio reads one only as outside text (it marks the conversation), and a script among them runs as any command does, in the jail".into(),
+            crate::cli::words::pick("el juez no leyó estos archivos, solo sus nombres; Clio lee uno solo como texto de fuera (marca la conversación), y un script entre ellos corre como cualquier comando, en la jaula", "the judge did not read these files, only their names; Clio reads one only as outside text (it marks the conversation), and a script among them runs as any command does, in the jail").into(),
         ),
     ];
     let groups = |key: &dyn Fn(&clio_toolhost::skills::Resource) -> String| {
@@ -545,11 +631,17 @@ fn resource_rows(res: &[clio_toolhost::skills::Resource]) -> Vec<(Part, String)>
     };
     let folder = groups(&|r| match r.path.split_once('/') {
         Some((f, _)) => format!("{}/", sanitize::line(f).trim()),
-        None => "(top)".into(),
+        None => crate::cli::words::pick("(raíz)", "(top)").into(),
     });
     let kind = groups(&|r| kind_of(r).to_owned());
-    rows.push((Part::Text, format!("by folder: {folder}")));
-    rows.push((Part::Text, format!("by kind: {kind}")));
+    rows.push((
+        Part::Text,
+        crate::tr!("por carpeta: {folder}", "by folder: {folder}"),
+    ));
+    rows.push((
+        Part::Text,
+        crate::tr!("por tipo: {kind}", "by kind: {kind}"),
+    ));
     let mut scripts: Vec<&clio_toolhost::skills::Resource> =
         res.iter().filter(|r| r.script).collect();
     scripts.sort_by_key(|r| (r.path.starts_with("assets/"), r.path.clone()));
@@ -567,7 +659,10 @@ fn resource_rows(res: &[clio_toolhost::skills::Resource]) -> Vec<(Part, String)>
                 scripts.len(),
                 named.join(", "),
                 if more > 0 {
-                    format!(", and {more} more (--show lists every file)")
+                    crate::tr!(
+                        ", y {more} más (--show lista todos los archivos)",
+                        ", and {more} more (--show lists every file)"
+                    )
                 } else {
                     String::new()
                 }
@@ -590,29 +685,36 @@ pub fn added_rows(a: &serde_json::Value) -> Vec<(Part, String)> {
     };
     let mut rows = vec![(
         Part::Head,
-        format!(
+        crate::tr!(
+            "¿Añadir {} «{}» desde {}?",
             "Add {} «{}» from {}?",
             if a["update"].as_bool() == Some(true) {
-                "a new version of the skill"
+                crate::cli::words::pick(
+                    "una versión nueva de la skill",
+                    "a new version of the skill",
+                )
             } else {
-                "the skill"
+                crate::cli::words::pick("la skill", "the skill")
             },
             s("name"),
             s("origin")
         ),
     )];
-    rows.push((Part::Label, format!("what it is for: {}", s("description"))));
+    rows.push((
+        Part::Label,
+        crate::tr!("para qué sirve: {}", "what it is for: {}", s("description")),
+    ));
     let mut from = s("origin");
     if !s("ref").is_empty() && s("ref") != "HEAD" {
         from += &format!("@{}", s("ref"));
     }
     if !s("commit").is_empty() {
-        from += &format!(" at commit {}", s("commit"));
+        from += &crate::tr!(" en el commit {}", " at commit {}", s("commit"));
     }
     if !s("from").is_empty() {
-        from += &format!(", folder {}", s("from"));
+        from += &crate::tr!(", carpeta {}", ", folder {}", s("from"));
     }
-    rows.push((Part::Label, format!("from: {from}")));
+    rows.push((Part::Label, crate::tr!("desde: {from}", "from: {from}")));
     // One of the shared folder's (S-74): what changed since the person's last yes to it.
     let change: Vec<String> = a["change"]
         .as_array()
@@ -622,29 +724,48 @@ pub fn added_rows(a: &serde_json::Value) -> Vec<(Part, String)> {
         .map(|v| sanitize::line(v).trim_end().to_owned())
         .collect();
     if !change.is_empty() {
-        rows.push((Part::Label, "changed since your last yes:".into()));
+        rows.push((
+            Part::Label,
+            crate::cli::words::pick("cambió desde tu último sí:", "changed since your last yes:")
+                .into(),
+        ));
         rows.extend(change.into_iter().map(|c| (Part::Text, c)));
     }
     if !s("written").is_empty() {
         rows.push((
             Part::Label,
-            format!("its newest file was written {}", s("written")),
+            crate::tr!(
+                "su archivo más reciente se escribió {}",
+                "its newest file was written {}",
+                s("written")
+            ),
         ));
     }
     // The yes is to that repository at that commit: where to read exactly what it installs.
     if !s("url").is_empty() {
         rows.push((
             Part::Label,
-            format!("read exactly what would be installed: {}", s("url")),
+            crate::tr!(
+                "lee exactamente lo que se instalaría: {}",
+                "read exactly what would be installed: {}",
+                s("url")
+            ),
         ));
     }
     if !s("why").is_empty() {
-        rows.push((Part::Label, format!("Clio's reason: {}", s("why"))));
+        rows.push((
+            Part::Label,
+            crate::tr!("el motivo de Clio: {}", "Clio's reason: {}", s("why")),
+        ));
     }
     if a["marked"].as_bool() == Some(true) {
         rows.push((
             Part::Warn,
-            "this conversation read text from outside before Clio proposed this".into(),
+            crate::cli::words::pick(
+                "esta conversación leyó texto de fuera antes de que Clio propusiera esto",
+                "this conversation read text from outside before Clio proposed this",
+            )
+            .into(),
         ));
     }
     let resources: Vec<clio_toolhost::skills::Resource> =
@@ -652,24 +773,25 @@ pub fn added_rows(a: &serde_json::Value) -> Vec<(Part, String)> {
     rows.push(match a["judge"].as_str().unwrap_or("") {
         "clean" if resources.is_empty() => (
             Part::Label,
-            "the judge read every file: nothing in it tries to give Clio orders".into(),
+            crate::cli::words::pick("el juez leyó todos los archivos: nada en ellos intenta darle órdenes a Clio", "the judge read every file: nothing in it tries to give Clio orders").into(),
         ),
         "clean" => (
             Part::Label,
-            "the judge read every instruction file and the names of the other files: nothing in them tries to give Clio orders".into(),
+            crate::cli::words::pick("el juez leyó todos los archivos de instrucciones y los nombres de los demás: nada en ellos intenta darle órdenes a Clio", "the judge read every instruction file and the names of the other files: nothing in them tries to give Clio orders").into(),
         ),
         "flagged" => (
             Part::Warn,
-            "the judge found text in it that tries to give Clio orders: Clio would read it as her own. No is the default; add it only if you know why that text is there.".into(),
+            crate::cli::words::pick("el juez encontró texto que intenta darle órdenes a Clio: Clio lo leería como propio. No es lo predeterminado; añádela solo si sabes por qué está ese texto.", "the judge found text in it that tries to give Clio orders: Clio would read it as her own. No is the default; add it only if you know why that text is there.").into(),
         ),
         word => (
             Part::Warn,
-            format!(
+            crate::tr!(
+                "sin juzgar ({}): nadie leyó este texto buscando órdenes escondidas. No es lo predeterminado; añádela solo si confías en su origen.",
                 "not judged ({}): nobody read this text for hidden orders. No is the default; add it only if you trust where it comes from.",
                 if word == "off" {
-                    "the judge is off"
+                    crate::cli::words::pick("el juez está apagado", "the judge is off")
                 } else {
-                    "the judge did not answer"
+                    crate::cli::words::pick("el juez no respondió", "the judge did not answer")
                 }
             ),
         ),
@@ -689,11 +811,21 @@ pub fn added_rows(a: &serde_json::Value) -> Vec<(Part, String)> {
     rows.push((
         Part::Label,
         if resources.is_empty() {
-            format!("{} files, {}:", files.len(), size(total))
+            crate::tr!(
+                "{} archivos, {}:",
+                "{} files, {}:",
+                files.len(),
+                size(total)
+            )
         } else {
-            format!(
+            crate::tr!(
+                "instrucciones, que Clio lee como propias: {}, {}:",
                 "instructions, which Clio reads as her own: {}, {}:",
-                super::app::plural(files.len(), "file", "files"),
+                super::app::plural(
+                    files.len(),
+                    crate::cli::words::pick("archivo", "file"),
+                    crate::cli::words::pick("archivos", "files")
+                ),
                 size(total)
             )
         },
@@ -707,7 +839,10 @@ pub fn added_rows(a: &serde_json::Value) -> Vec<(Part, String)> {
                 sanitize::line(path).trim(),
                 size(content.len()),
                 if script {
-                    "  script: runs only if Clio runs it"
+                    crate::cli::words::pick(
+                        "  script: corre solo si Clio lo corre",
+                        "  script: runs only if Clio runs it",
+                    )
                 } else {
                     ""
                 }
@@ -725,14 +860,18 @@ pub fn added_rows(a: &serde_json::Value) -> Vec<(Part, String)> {
     };
     let skipped = list("skipped");
     if !skipped.is_empty() {
-        rows.push((Part::Label, "not taken:".into()));
+        rows.push((
+            Part::Label,
+            crate::cli::words::pick("no se tomó:", "not taken:").into(),
+        ));
         rows.extend(skipped.into_iter().map(|f| (Part::Text, f)));
     }
     let left = list("left");
     if !left.is_empty() {
         rows.push((
             Part::Label,
-            format!(
+            crate::tr!(
+                "no se instala: {} del plugin (Clio toma solo sus skills)",
                 "not installed: the plugin's {} (Clio takes only its skills)",
                 left.join(", ")
             ),
@@ -752,7 +891,7 @@ impl BlockAsk {
             let mut b = Self::rows(
                 p.args["name"].as_str().unwrap_or(""),
                 added_rows(&p.args),
-                " yes, add it",
+                crate::cli::words::pick(" sí, añádela", " yes, add it"),
             );
             b.suspect = suspect;
             return Some(b);
@@ -766,35 +905,56 @@ impl BlockAsk {
             // The box's label line already says why it always asks, when it does.
             let mut rows = vec![
                 (Part::Head, head),
-                (Part::Label, format!("Clio's reason: {}", clean(&why))),
+                (
+                    Part::Label,
+                    crate::tr!("el motivo de Clio: {}", "Clio's reason: {}", clean(&why)),
+                ),
             ];
             // A service's `undo`: what the version it goes back to was granted.
             if let Some(older) = p.args["older"].as_str() {
                 rows.push((
                     Part::Label,
-                    format!("version {} may:", p.args["to"].as_u64().unwrap_or(0)),
+                    crate::tr!(
+                        "la versión {} puede:",
+                        "version {} may:",
+                        p.args["to"].as_u64().unwrap_or(0)
+                    ),
                 ));
                 match grant_rows(older) {
                     Some(g) => rows.extend(g.into_iter().map(|r| (Part::Text, clean(&r)))),
-                    None => rows.push((Part::Warn, "its manifest does not read".into())),
+                    None => rows.push((
+                        Part::Warn,
+                        crate::cli::words::pick(
+                            "su manifiesto no se puede leer",
+                            "its manifest does not read",
+                        )
+                        .into(),
+                    )),
                 }
             }
             // S-84: a tool freed with a rule on its arguments still asks for those calls.
             if p.args["still_asks"] == true {
                 rows.push((
                     Part::Text,
-                    "With guests, a notice to them or a folder it still asks.".into(),
+                    crate::cli::words::pick(
+                        "Con invitados, un aviso a ellos o una carpeta, sigue preguntando.",
+                        "With guests, a notice to them or a folder it still asks.",
+                    )
+                    .into(),
                 ));
             }
             let yes = match p.args["action"].as_str().unwrap_or("") {
-                "allow" => " yes, without asking",
-                "remove" => " yes, remove it",
-                "undo" => " yes, go back",
-                "on" => " yes, turn it on",
-                "off" => " yes, turn it off",
-                "run" => " yes, run it",
-                "sign-in" => " yes, open the sign-in",
-                _ => " yes, show it",
+                "allow" => crate::cli::words::pick(" sí, sin preguntar", " yes, without asking"),
+                "remove" => crate::cli::words::pick(" sí, quítalo", " yes, remove it"),
+                "undo" => crate::cli::words::pick(" sí, vuelve atrás", " yes, go back"),
+                "on" => crate::cli::words::pick(" sí, enciéndelo", " yes, turn it on"),
+                "off" => crate::cli::words::pick(" sí, apágalo", " yes, turn it off"),
+                "run" => crate::cli::words::pick(" sí, córrelo", " yes, run it"),
+                "sign-in" => crate::cli::words::pick(
+                    " sí, abre el inicio de sesión",
+                    " yes, open the sign-in",
+                ),
+                _ => crate::cli::words::pick(" sí, muéstralo", " yes, show it"),
             };
             let mut b = Self::rows(p.args["name"].as_str().unwrap_or(""), rows, yes);
             b.action = MANAGE.into();
@@ -895,24 +1055,37 @@ impl BlockAsk {
         let mut rows = vec![
             (
                 Part::Head,
-                format!(
+                crate::tr!(
+                    "Clio quiere llamar a una herramienta del servidor MCP «{}».",
                     "Clio wants to call a tool of the MCP server «{}».",
                     s("server")
                 ),
             ),
             (
                 Part::Label,
-                format!("server: {} (version {})", s("server"), s("version")),
+                crate::tr!(
+                    "servidor: {} (versión {})",
+                    "server: {} (version {})",
+                    s("server"),
+                    s("version")
+                ),
             ),
-            (Part::Label, format!("tool: {}", s("tool"))),
+            (
+                Part::Label,
+                crate::tr!("herramienta: {}", "tool: {}", s("tool")),
+            ),
             (
                 Part::Warn,
-                format!(
+                crate::tr!(
+                    "por qué te espera: {}",
                     "why it waits for you: {}",
                     sanitize::line(p.reason.as_deref().unwrap_or("")).trim()
                 ),
             ),
-            (Part::Label, "arguments:".into()),
+            (
+                Part::Label,
+                crate::cli::words::pick("argumentos:", "arguments:").into(),
+            ),
         ];
         let pretty = serde_json::to_string_pretty(&a["arguments"]).unwrap_or_default();
         rows.extend(sanitize::multiline(&pretty).lines().map(|l| {
@@ -925,7 +1098,11 @@ impl BlockAsk {
                 },
             )
         }));
-        let mut b = Self::rows(&s("server"), rows, " yes, run it");
+        let mut b = Self::rows(
+            &s("server"),
+            rows,
+            crate::cli::words::pick(" sí, córrelo", " yes, run it"),
+        );
         b.suspect = suspect;
         b
     }
@@ -937,23 +1114,31 @@ impl BlockAsk {
         } else if let Some((_, yes)) = self.skill.as_ref().and_then(|s| s.agent.as_ref()) {
             yes
         } else if self.skill.as_ref().is_some_and(|s| s.mcp.is_some()) {
-            " yes, install it and turn it on"
+            crate::cli::words::pick(
+                " sí, instálalo y enciéndelo",
+                " yes, install it and turn it on",
+            )
         } else if self.skill.is_some() {
-            " yes, register it"
+            crate::cli::words::pick(" sí, regístralo", " yes, register it")
         } else {
-            " yes, write it"
+            crate::cli::words::pick(" sí, escríbelo", " yes, write it")
         }
     }
 
     /// A skill's rows: what it is, why it waits, every file line by line under `--- <path> ---`,
     /// the warning.
     fn skill_parts(&self, s: &SkillAsk) -> Vec<(Part, String)> {
-        let kind = if s.service.is_some() {
-            "service"
+        // (the thing, a new version of it) in Spanish, whose articles depend on the word.
+        let (kind, the_es, new_es) = if s.service.is_some() {
+            ("service", "el servicio", "una versión nueva del servicio")
         } else if s.mcp.is_some() {
-            "MCP server"
+            (
+                "MCP server",
+                "el servidor MCP",
+                "una versión nueva del servidor MCP",
+            )
         } else {
-            "skill"
+            ("skill", "la skill", "una versión nueva de la skill")
         };
         let head = |default: String| {
             s.agent
@@ -963,23 +1148,35 @@ impl BlockAsk {
         let mut out = vec![
             (
                 Part::Head,
-                head(format!(
+                head(crate::tr!(
+                    "Clio quiere {} {} «{}».",
                     "Clio wants to {} {} «{}».",
                     if s.mcp.is_some() {
-                        "install"
+                        crate::cli::words::pick("instalar", "install")
                     } else {
-                        "register"
+                        crate::cli::words::pick("registrar", "register")
                     },
-                    if s.update {
-                        format!("a new version of the {kind}")
-                    } else {
-                        format!("the {kind}")
+                    match (s.update, crate::cli::words::lang()) {
+                        (true, crate::cli::setup::text::Lang::Es) => new_es.to_owned(),
+                        (false, crate::cli::setup::text::Lang::Es) => the_es.to_owned(),
+                        (true, _) => format!("a new version of the {kind}"),
+                        (false, _) => format!("the {kind}"),
                     },
                     self.name
                 )),
             ),
-            (Part::Label, format!("what it is for: {}", s.description)),
-            (Part::Warn, format!("why it waits for you: {}", s.reason)),
+            (
+                Part::Label,
+                crate::tr!("para qué sirve: {}", "what it is for: {}", s.description),
+            ),
+            (
+                Part::Warn,
+                crate::tr!(
+                    "por qué te espera: {}",
+                    "why it waits for you: {}",
+                    s.reason
+                ),
+            ),
         ];
         // A service: what it is granted, then the review, before its files.
         for row in s.service.iter().flatten() {
@@ -1023,7 +1220,7 @@ impl BlockAsk {
             }));
         }
         if self.suspect {
-            out.push((Part::Warn, SUSPECT_LINE.into()));
+            out.push((Part::Warn, suspect_line().into()));
         }
         out
     }
@@ -1037,7 +1234,7 @@ impl BlockAsk {
         if let Some((rows, _)) = &self.plain {
             let mut out = rows.clone();
             if self.suspect {
-                out.push((Part::Warn, SUSPECT_LINE.into()));
+                out.push((Part::Warn, suspect_line().into()));
             }
             return out;
         }
@@ -1045,37 +1242,55 @@ impl BlockAsk {
         let mut out = vec![
             (
                 Part::Head,
-                "This is written to your own block, as said by you.".to_owned(),
+                crate::cli::words::pick(
+                    "Esto se escribe en tu propio bloque, como dicho por ti.",
+                    "This is written to your own block, as said by you.",
+                )
+                .to_owned(),
             ),
-            (Part::Label, format!("block: {}", self.name)),
+            (
+                Part::Label,
+                crate::tr!("bloque: {}", "block: {}", self.name),
+            ),
             (
                 Part::Label,
                 match self.action.as_str() {
-                    "add" => "action: add an entry".to_owned(),
-                    a => format!("action: {a} entry{id}"),
+                    "add" => crate::cli::words::pick(
+                        "acción: añadir una entrada",
+                        "action: add an entry",
+                    )
+                    .to_owned(),
+                    a => crate::tr!("acción: {a} entrada{id}", "action: {a} entry{id}"),
                 },
             ),
         ];
         if let Some(t) = &self.text {
-            out.push((Part::Label, "text:".into()));
+            out.push((
+                Part::Label,
+                crate::cli::words::pick("texto:", "text:").into(),
+            ));
             out.push((Part::Text, t.clone()));
         }
         if let Some(o) = &self.old {
             out.push((
                 Part::Label,
-                format!(
-                    "the entry it {}, as it reads now:",
-                    if self.action == "remove" {
-                        "removes"
-                    } else {
-                        "replaces"
-                    }
-                ),
+                if self.action == "remove" {
+                    crate::cli::words::pick(
+                        "la entrada que quita, como se lee ahora:",
+                        "the entry it removes, as it reads now:",
+                    )
+                } else {
+                    crate::cli::words::pick(
+                        "la entrada que reemplaza, como se lee ahora:",
+                        "the entry it replaces, as it reads now:",
+                    )
+                }
+                .to_owned(),
             ));
             out.push((Part::Text, o.clone()));
         }
         if self.suspect {
-            out.push((Part::Warn, SUSPECT_LINE.into()));
+            out.push((Part::Warn, suspect_line().into()));
         }
         out
     }
@@ -1203,7 +1418,12 @@ fn shift_apart(k: &KeyEvent) -> bool {
 }
 
 /// What the flash says when `shift_apart` refused a key.
-const SHIFT_APART: &str = "this terminal sends Shift apart";
+fn shift_apart_said() -> &'static str {
+    crate::cli::words::pick(
+        "esta terminal manda Shift por separado",
+        "this terminal sends Shift apart",
+    )
+}
 
 /// The person picked row `i`: an answer goes to Pi; `Other…` opens the field.
 fn choose(app: &mut App, i: usize) -> Vec<Cmd> {
@@ -1241,9 +1461,17 @@ pub fn key(app: &mut App, k: &KeyEvent, quiet: bool) -> Vec<Cmd> {
     let plain = (k.modifiers - KeyModifiers::SHIFT).is_empty();
     if shift_apart(k) {
         app.flash = Some(if q.typing.is_some() {
-            format!("{SHIFT_APART}: type it without that character")
+            crate::tr!(
+                "{}: escríbelo sin ese carácter",
+                "{}: type it without that character",
+                shift_apart_said()
+            )
         } else {
-            format!("{SHIFT_APART}: use the arrows and Enter")
+            crate::tr!(
+                "{}: usa las flechas y Enter",
+                "{}: use the arrows and Enter",
+                shift_apart_said()
+            )
         });
         return vec![];
     }
@@ -1376,7 +1604,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, q: &Question) {
             Span::raw(shown),
         ]));
         rows.extend(app::wrap_line(
-            Line::from(Span::styled(NO_SECRETS, t.dim())),
+            Line::from(Span::styled(no_secrets(), t.dim())),
             w,
         ));
     }
@@ -1384,7 +1612,10 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, q: &Question) {
     if waiting {
         rows.push(Line::from(""));
         rows.push(Line::from(Span::styled(
-            "wait a second without typing to answer…",
+            crate::cli::words::pick(
+                "espera un segundo sin escribir para responder…",
+                "wait a second without typing to answer…",
+            ),
             t.dim(),
         )));
     }
@@ -1393,23 +1624,36 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App, q: &Question) {
     let hint = if q.typing.is_some() {
         Line::from(vec![
             Span::styled("Enter", t.key()),
-            Span::styled(" send", t.dim()),
+            Span::styled(crate::cli::words::pick(" enviar", " send"), t.dim()),
             Span::styled(d, t.dim()),
             Span::styled("Esc", t.key()),
-            Span::styled(" skip the question", t.dim()),
+            Span::styled(
+                crate::cli::words::pick(" saltar la pregunta", " skip the question"),
+                t.dim(),
+            ),
         ])
     } else {
         Line::from(vec![
             Span::styled(format!("{}{} Enter", t.up(), t.down()), t.key()),
-            Span::styled(format!(" or 1-{}", q.rows()), t.key()),
-            Span::styled(" choose", t.dim()),
+            Span::styled(crate::tr!(" o 1-{}", " or 1-{}", q.rows()), t.key()),
+            Span::styled(crate::cli::words::pick(" elegir", " choose"), t.dim()),
             Span::styled(d, t.dim()),
             Span::styled("Esc", t.key()),
-            Span::styled(" skip the question", t.dim()),
+            Span::styled(
+                crate::cli::words::pick(" saltar la pregunta", " skip the question"),
+                t.dim(),
+            ),
         ])
     };
     rows.extend(app::wrap_line(hint, w));
-    let at = app::dialog_box(f, area, t, " Clio asks ", rows, t.accent_line());
+    let at = app::dialog_box(
+        f,
+        area,
+        t,
+        crate::cli::words::pick(" Clio pregunta ", " Clio asks "),
+        rows,
+        t.accent_line(),
+    );
     if !owner.is_empty() {
         let y =
             at.y.saturating_add(u16::try_from(first).unwrap_or(u16::MAX));
@@ -1467,7 +1711,11 @@ fn secret_key(app: &mut App, k: &KeyEvent, quiet: bool) -> Vec<Cmd> {
     s.ready = true;
     let plain = (k.modifiers - KeyModifiers::SHIFT).is_empty();
     if shift_apart(k) {
-        app.flash = Some(format!("{SHIFT_APART}: paste the value"));
+        app.flash = Some(crate::tr!(
+            "{}: pega el valor",
+            "{}: paste the value",
+            shift_apart_said()
+        ));
         return vec![];
     }
     let value = match k.code {
@@ -1536,11 +1784,20 @@ pub fn draw_secret(f: &mut Frame, area: Rect, app: &App, s: &SecretAsk) {
         Line::from(vec![
             Span::styled(
                 if login {
-                    "To sign in, Clio asks you for "
+                    crate::cli::words::pick(
+                        "Para iniciar sesión, Clio te pide ",
+                        "To sign in, Clio asks you for ",
+                    )
                 } else if unlock {
-                    "Clio asks you for the passphrase of ssh key "
+                    crate::cli::words::pick(
+                        "Clio te pide la frase de acceso de la llave ssh ",
+                        "Clio asks you for the passphrase of ssh key ",
+                    )
                 } else {
-                    "Clio asks you to store the secret "
+                    crate::cli::words::pick(
+                        "Clio te pide guardar el secreto ",
+                        "Clio asks you to store the secret ",
+                    )
                 },
                 t.plain(),
             ),
@@ -1551,21 +1808,25 @@ pub fn draw_secret(f: &mut Frame, area: Rect, app: &App, s: &SecretAsk) {
     rows.push(Line::from(""));
     rows.extend(app::wrap_line(
         Line::from(Span::styled(
-            format!("it can only be sent to {}", s.destination),
+            crate::tr!(
+                "solo se puede mandar a {}",
+                "it can only be sent to {}",
+                s.destination
+            ),
             t.warn(),
         )),
         w,
     ));
     rows.extend(app::wrap_line(
         Line::from(vec![
-            Span::styled("why: ", t.dim()),
+            Span::styled(crate::cli::words::pick("por qué: ", "why: "), t.dim()),
             Span::raw(s.why.clone()),
         ]),
         w,
     ));
     if s.suspect {
         rows.extend(app::wrap_line(
-            Line::from(Span::styled(SUSPECT_LINE, t.warn())),
+            Line::from(Span::styled(suspect_line(), t.warn())),
             w,
         ));
     }
@@ -1583,7 +1844,10 @@ pub fn draw_secret(f: &mut Frame, area: Rect, app: &App, s: &SecretAsk) {
     if !s.ready && !app.quiet() {
         rows.push(Line::from(""));
         rows.push(Line::from(Span::styled(
-            "wait a second without typing to answer…",
+            crate::cli::words::pick(
+                "espera un segundo sin escribir para responder…",
+                "wait a second without typing to answer…",
+            ),
             t.dim(),
         )));
     }
@@ -1594,17 +1858,20 @@ pub fn draw_secret(f: &mut Frame, area: Rect, app: &App, s: &SecretAsk) {
             Span::styled("Enter", t.key()),
             Span::styled(
                 if login {
-                    " give it to the sign-in"
+                    crate::cli::words::pick(
+                        " dárselo al inicio de sesión",
+                        " give it to the sign-in",
+                    )
                 } else if unlock {
-                    " unlock the key"
+                    crate::cli::words::pick(" abrir la llave", " unlock the key")
                 } else {
-                    " store it in the vault"
+                    crate::cli::words::pick(" guardarlo en el baúl", " store it in the vault")
                 },
                 t.dim(),
             ),
             Span::styled(d, t.dim()),
             Span::styled("Esc", t.key()),
-            Span::styled(" decline", t.dim()),
+            Span::styled(crate::cli::words::pick(" rechazar", " decline"), t.dim()),
         ]),
         w,
     ));
@@ -1613,9 +1880,12 @@ pub fn draw_secret(f: &mut Frame, area: Rect, app: &App, s: &SecretAsk) {
         area,
         t,
         if unlock {
-            " Clio asks for a passphrase "
+            crate::cli::words::pick(
+                " Clio pide una frase de acceso ",
+                " Clio asks for a passphrase ",
+            )
         } else {
-            " Clio asks for a secret "
+            crate::cli::words::pick(" Clio pide un secreto ", " Clio asks for a secret ")
         },
         rows,
         t.accent_line(),
