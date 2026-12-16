@@ -593,17 +593,23 @@ fn the_person_and_the_agent_can_both_write() {
 // S-27, S-61
 #[test]
 fn the_engines_quota_and_secret_check_still_apply_with_fixed_messages() {
-    let w = world();
-    let p = port(&w);
-    // The agent's hour holds 500.
-    for i in 0..500 {
-        p.propose_id(&format!("dato distinto {i}"), ProposalKind::Semantic, "s")
-            .unwrap();
-    }
     let marker = "frase-del-modelo-4714";
-    let why = p
-        .propose_id(marker, ProposalKind::Semantic, "s")
-        .unwrap_err();
+    // The agent's hour holds 500. The hour is the clock's: one that turns mid-loop lets the
+    // 501st through, and then a second try, in a fresh hour, cannot be split again.
+    let over = || {
+        let w = world();
+        let p = port(&w);
+        for i in 0..500 {
+            p.propose_id(&format!("dato distinto {i}"), ProposalKind::Semantic, "s")
+                .unwrap();
+        }
+        p.propose_id(marker, ProposalKind::Semantic, "s")
+    };
+    let why = match over() {
+        Ok(_) => over(),
+        refused => refused,
+    }
+    .unwrap_err();
     assert!(why.contains("quota"), "{why}");
     assert!(!why.contains(marker), "{why}");
 
