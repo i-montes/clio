@@ -95,15 +95,15 @@ publicar, Iván instala desde una carpeta con los binarios de una corrida manual
 
 Por cada línea que `doctor` dice en Linux, su par en macOS con el mismo nivel:
 
-- [ ] La jaula de Pi, el lanzador del modo host y `run_tests` (fase 1, tarea 12).
-- [ ] El timer: montado, apagado por la persona, o no montado (`launchctl print`).
-- [ ] El sello: sellado y disponible, o por qué no.
-- [ ] El notificador.
-- [ ] Las herramientas de Apple.
-- [ ] Quién escucha en los puertos de Clio (`clio_core::sys::tcp_listeners`).
-- [ ] La memoria: ya tiene su rama de macOS (`com.clio-memory.sleep.plist`); comprobar que sigue.
-- [ ] Una prueba que corre `doctor` en un hogar de mentira de macOS y compara las líneas.
-- [ ] Commit: `feat(doctor): doctor revisa lo mismo en macOS`.
+- [x] La jaula de Pi, el lanzador del modo host y `run_tests` (fase 1, tarea 12).
+- [x] El timer: montado, apagado por la persona, o no montado (`launchctl print`).
+- [x] El sello: sellado y disponible, o por qué no.
+- [x] El notificador.
+- [x] Las herramientas de Apple.
+- [x] Quién escucha en los puertos de Clio (`clio_core::sys::tcp_listeners`).
+- [x] La memoria: ya tiene su rama de macOS (`com.clio-memory.sleep.plist`); comprobar que sigue.
+- [x] Una prueba que corre `doctor` en un hogar de mentira de macOS y compara las líneas.
+- [x] Commit: `feat(doctor): doctor revisa lo mismo en macOS`.
 
 ### Task 4: `clio update` en macOS
 
