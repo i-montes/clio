@@ -596,6 +596,65 @@ fn doctor_speaks_the_language_saved_at_install() {
     );
 }
 
+// With Spanish saved at install, the commands a person types (`runs`, `show`, `apply`, `pending`,
+// `grant`, `vault`, `services`, `memory`) answer in Spanish; their JSON keeps its English keys.
+#[test]
+fn the_commands_speak_the_language_saved_at_install() {
+    let e = Env::new();
+    let id = e.run_fix();
+    let cfg_path = e.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["ui"]["language"] = json!("es");
+    std::fs::write(&cfg_path, serde_json::to_string(&cfg).unwrap()).unwrap();
+    let all = |o: Output| format!("{}{}", text(&o.stdout), text(&o.stderr));
+    let out = [
+        e.clio(&["runs"]),
+        e.clio(&["show", &id]),
+        // Standard input is empty: the question gets no yes.
+        all(e.try_clio(&["apply", &id])),
+        e.clio(&["pending"]),
+        e.clio(&["grant", "off"]),
+        e.clio(&["vault", "stop"]),
+        e.clio(&["services"]),
+        all(e.try_clio(&["memory", "feedback", "1", "x"])),
+    ]
+    .join("\n");
+    for es in [
+        "CORRIDA  ",
+        "por revisar",
+        "instrucción:",
+        "¿Aplicar 2 archivo(s) en",
+        "[s/N]",
+        "no se aplicó",
+        "nada espera tu aprobación",
+        "no hay ninguna ventana de permiso abierta",
+        "el baúl no está en marcha",
+        "clio services show|on|off|undo|remove|run|logs <nombre>",
+        "la señal es `useful` o `wrong`",
+    ] {
+        assert!(out.contains(es), "missing {es:?}:\n{out}");
+    }
+    for en in [
+        "STATUS",
+        "pending review",
+        "instruction:",
+        "Apply ",
+        "[y/N]",
+        "not applied",
+        "nothing is waiting",
+        "permission window is open",
+        "vault is not running",
+        "<name>",
+        "the signal is",
+    ] {
+        assert!(!out.contains(en), "English {en:?} left:\n{out}");
+    }
+    assert_eq!(e.read("app.py"), OLD_APP);
+    let j: Value = serde_json::from_str(&e.clio(&["runs", "--json"])).unwrap();
+    assert_eq!(j[0]["status"], "pending_review", "{j:#}");
+}
+
 /// Makes `claude` the active connector of this Env.
 fn use_claude(e: &Env) {
     let cfg_path = e.home().join(".config/clio/config.json");

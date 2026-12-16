@@ -64,7 +64,8 @@ const BLOCKED: &str = "blocked.json";
 pub const PERSON_WANTS: &str = "person.wants";
 /// In a run folder: `clio away stop`.
 const AWAY_STOP: &str = "away.stop";
-/// The only words of the desktop notice: fixed, nothing of the conversation.
+/// The only words of the desktop notice (in Spanish too where it is sent): fixed, nothing of the
+/// conversation.
 const WAITS: &str = "Clio: decisions wait for you";
 
 /// Why Clio goes on with nobody there.
@@ -697,7 +698,10 @@ fn run_with(
     }
     if waiting > 0 {
         text.push_str(&format!(" · {waiting} decisions wait for you"));
-        notify(c.notify.as_deref(), WAITS);
+        notify(
+            c.notify.as_deref(),
+            super::words::pick("Clio: hay decisiones que te esperan", WAITS),
+        );
     }
     push(d, &text);
     clean();

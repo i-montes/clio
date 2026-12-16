@@ -14,6 +14,8 @@ use super::apply::confirm;
 use super::home::Dirs;
 use super::tui::sanitize;
 use super::ui::{self, Style, clip};
+use super::words::pick;
+use crate::tr;
 
 pub const USAGE: &str = "clio memory: what Clio remembers (local, ~/.local/share/clio/memory.db; once you connect
 the cloud with `clio-memory setup cloud`, the night sleep also uploads it)
@@ -163,7 +165,28 @@ fn block_about(name: &str) -> &'static str {
     }
 }
 
-const NONE_YET: &str = "there is no memory yet: it is created by `clio init` or by the first run";
+/// `block_about`, in the screen's language (the JSON keeps the English).
+fn block_about_said(name: &str) -> &'static str {
+    let es = match name {
+        "identidad" => "quién es Clio y cómo habla",
+        "reglas" => "cómo trabaja y sus límites",
+        "preferencias" => "quién eres",
+        _ => "lo que vigila, una cosa por entrada",
+    };
+    pick(es, block_about(name))
+}
+
+fn none_yet() -> &'static str {
+    pick(
+        "aún no hay memoria: la crea `clio init` o la primera corrida",
+        "there is no memory yet: it is created by `clio init` or by the first run",
+    )
+}
+
+/// What `promote`, `archive`, `revert`, `projects` and `purge` say when the person says no.
+fn unchanged() -> &'static str {
+    pick("no se cambió nada", "nothing was changed")
+}
 
 pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
     let st = Style::stdout();
@@ -200,10 +223,14 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                 .unwrap_or(10);
             let query = args.rest()?.join(" ");
             if query.trim().is_empty() {
-                return Err("missing the query: clio memory search \"what to look for\"".into());
+                return Err(pick(
+                    "falta la búsqueda: clio memory search \"qué buscar\"",
+                    "missing the query: clio memory search \"what to look for\"",
+                )
+                .into());
             }
             let Some(link) = open_read(dirs, true)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             let (rows, abstained) = link.search(&query, limit)?;
@@ -214,7 +241,10 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                 print_rows(
                     st,
                     &rows,
-                    "nothing relevant (Clio prefers not to invent a memory)",
+                    pick(
+                        "nada relevante (Clio prefiere no inventar un recuerdo)",
+                        "nothing relevant (Clio prefers not to invent a memory)",
+                    ),
                 );
                 if let Some(n) = link.note() {
                     println!("{}", st.dim(&n));
@@ -225,7 +255,7 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             let (json, pending) = (args.flag("--json"), args.flag("--pending"));
             args.rest()?;
             let Some(link) = open_read(dirs, false)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             let mut rows = if pending {
@@ -242,9 +272,12 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                     st,
                     &rows,
                     if pending {
-                        "nothing pending review"
+                        pick("nada por revisar", "nothing pending review")
                     } else {
-                        "there are no active memories yet"
+                        pick(
+                            "aún no hay recuerdos activos",
+                            "there are no active memories yet",
+                        )
                     },
                 );
             }
@@ -253,7 +286,7 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             let json = args.flag("--json");
             args.rest()?;
             let Some(link) = open_read(dirs, false)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             let mut blocks = Vec::new();
@@ -274,9 +307,9 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                 print_json(&Value::Array(items))?;
             } else {
                 for (name, rows) in &blocks {
-                    println!("{} {}", st.bold(name), st.dim(block_about(name)));
+                    println!("{} {}", st.bold(name), st.dim(block_about_said(name)));
                     if rows.is_empty() {
-                        println!("  {}", st.dim("(empty)"));
+                        println!("  {}", st.dim(pick("(vacío)", "(empty)")));
                     }
                     for (n, r) in rows.iter().enumerate() {
                         println!(
@@ -294,10 +327,14 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             let json = args.flag("--json");
             let rest = args.rest()?;
             let [id] = rest.as_slice() else {
-                return Err("missing the id: clio memory show <id>".into());
+                return Err(pick(
+                    "falta el id: clio memory show <id>",
+                    "missing the id: clio memory show <id>",
+                )
+                .into());
             };
             let Some(link) = open_read(dirs, false)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             let mid = id_of(id)?;
@@ -307,10 +344,17 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                         &json!({"id": format!("m{}", mid.0), "state": "purged", "purged_at": t.at, "reason": sanitize::line(&t.reason)}),
                     )?;
                 } else {
-                    println!("m{} was purged: the content no longer exists", mid.0);
                     println!(
                         "{}",
-                        st.dim(&format!("reason: {}", sanitize::line(&t.reason)))
+                        tr!(
+                            "m{} se purgó: el contenido ya no existe",
+                            "m{} was purged: the content no longer exists",
+                            mid.0
+                        )
+                    );
+                    println!(
+                        "{}",
+                        st.dim(&tr!("motivo: {}", "reason: {}", sanitize::line(&t.reason)))
                     );
                 }
                 return Ok(0);
@@ -321,48 +365,71 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             } else {
                 let label = |l: &str| st.bold(&ui::pad(l, 10));
                 println!("{}m{}", label("id:"), m.id.0);
-                println!("{}{}", label("state:"), state_label(m.state));
-                println!("{}{}", label("type:"), kind_label(m.kind));
                 println!(
-                    "{}{} (written by: {})",
-                    label("origin:"),
-                    origin_label(m.origin),
-                    sanitize::line(&link.actor_name(m.actor))
+                    "{}{}",
+                    label(pick("estado:", "state:")),
+                    state_label(m.state)
+                );
+                println!("{}{}", label(pick("tipo:", "type:")), kind_label(m.kind));
+                println!(
+                    "{}",
+                    tr!(
+                        "{}{} (lo escribió: {})",
+                        "{}{} (written by: {})",
+                        label(pick("origen:", "origin:")),
+                        origin_label(m.origin),
+                        sanitize::line(&link.actor_name(m.actor))
+                    )
                 );
                 if let Some(s) = &m.source {
-                    println!("{}{}", label("source:"), sanitize::line(s));
+                    println!("{}{}", label(pick("fuente:", "source:")), sanitize::line(s));
                 }
                 println!(
                     "{}{}",
-                    label("place:"),
+                    label(pick("lugar:", "place:")),
                     sanitize::line(&link.place_label(&m))
                 );
                 if let Some(t) = &m.title {
-                    println!("{}{}", label("title:"), sanitize::line(t));
+                    println!("{}{}", label(pick("título:", "title:")), sanitize::line(t));
                 }
                 if let Some(c) = m.category {
-                    println!("{}{}", label("category:"), c.label());
+                    println!("{}{}", label(pick("categoría:", "category:")), c.label());
                 }
                 if link.is_pinned(&m) {
-                    println!("{}yes (it comes first in the context)", label("pinned:"));
+                    println!(
+                        "{}{}",
+                        label(pick("fijado:", "pinned:")),
+                        pick(
+                            "sí (va primero en el contexto)",
+                            "yes (it comes first in the context)"
+                        )
+                    );
                 }
                 if link.is_due(&m) {
                     println!(
                         "{}{}",
-                        label("review:"),
-                        st.yellow("past its review date: is it still true? (clio memory reviewed)")
+                        label(pick("revisar:", "review:")),
+                        st.yellow(pick(
+                            "pasó su fecha de revisión: ¿sigue siendo cierto? (clio memory reviewed)",
+                            "past its review date: is it still true? (clio memory reviewed)"
+                        ))
                     );
                 }
                 for n in link.relation_notes(&m) {
-                    println!("{}{}", label("relation:"), sanitize::line(&n));
+                    println!(
+                        "{}{}",
+                        label(pick("relación:", "relation:")),
+                        sanitize::line(&n)
+                    );
                 }
                 if m.state == State::Quarantine {
                     println!(
                         "{}{}",
-                        label("warning:"),
-                        st.yellow(
+                        label(pick("aviso:", "warning:")),
+                        st.yellow(pick(
+                            "en cuarentena (olvidado): no se recuerda; vuelve con promote o revert",
                             "in quarantine (forgotten): it is not remembered; it comes back with promote or revert"
-                        )
+                        ))
                     );
                 }
                 for l in ui::wrap(
@@ -377,31 +444,43 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             let block = args.value("--block")?;
             let text = args.rest()?.join(" ");
             if text.trim().is_empty() {
-                return Err(
-                    "missing the text: clio memory remember \"what you want remembered\"".into(),
-                );
+                return Err(pick(
+                    "falta el texto: clio memory remember \"lo que quieres que recuerde\"",
+                    "missing the text: clio memory remember \"what you want remembered\"",
+                )
+                .into());
             }
             let link = open_write(dirs)?;
             let id = link.remember(&text, block.as_deref())?;
-            println!("remembered: m{} (origin: persona, active)", id.0);
+            println!(
+                "{}",
+                tr!(
+                    "recordado: m{} (origen: persona, activo)",
+                    "remembered: m{} (origin: persona, active)",
+                    id.0
+                )
+            );
         }
         "promote" | "archive" => {
             let yes = args.flag("--yes");
             let rest = args.rest()?;
             let [id] = rest.as_slice() else {
-                return Err(format!("missing the id: clio memory {sub} <id>"));
+                return Err(tr!(
+                    "falta el id: clio memory {sub} <id>",
+                    "missing the id: clio memory {sub} <id>"
+                ));
             };
             let id = id_of(id)?;
             let link = open_write(dirs)?;
             let m = link.get(id)?;
             let (verb, q) = if sub == "promote" {
-                ("approved", "Approve")
+                (pick("aprobado", "approved"), pick("¿Aprobar", "Approve"))
             } else {
-                ("archived", "Archive")
+                (pick("archivado", "archived"), pick("¿Archivar", "Archive"))
             };
             println!("{}", row_line(st, &m, ui::width()));
             if !yes && !confirm(&format!("{q} m{}?", id.0)) {
-                println!("nothing was changed");
+                println!("{}", unchanged());
                 return Ok(0);
             }
             if sub == "promote" {
@@ -423,19 +502,41 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                             println!("{}", st.yellow(&sanitize::line(&n)));
                         }
                     }
-                    None => println!("none: what is saved here goes to the personal place"),
+                    None => println!(
+                        "{}",
+                        pick(
+                            "ninguno: lo que se guarda aquí va al lugar personal",
+                            "none: what is saved here goes to the personal place"
+                        )
+                    ),
                 },
                 [set, name] if set == "set" => {
                     let n = clio_brain::project::normal(name);
                     if n.is_empty() {
-                        return Err(format!("{name:?} is no good as a project name"));
+                        return Err(tr!(
+                            "{name:?} no sirve como nombre de proyecto",
+                            "{name:?} is no good as a project name"
+                        ));
                     }
                     let file = cwd.join(clio_brain::project::PROJECT_FILE);
                     std::fs::write(&file, format!("{n}\n"))
                         .map_err(|e| format!("{}: {e}", file.display()))?;
-                    println!("this folder's project: {n} (in {})", file.display());
+                    println!(
+                        "{}",
+                        tr!(
+                            "el proyecto de esta carpeta: {n} (en {})",
+                            "this folder's project: {n} (in {})",
+                            file.display()
+                        )
+                    );
                 }
-                _ => return Err("usage: clio memory project [set <name>]".into()),
+                _ => {
+                    return Err(pick(
+                        "uso: clio memory project [set <nombre>]",
+                        "usage: clio memory project [set <name>]",
+                    )
+                    .into());
+                }
             }
         }
         // How to plug another agent into the memory (MCP): printed, never written for it.
@@ -461,7 +562,7 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             let json = args.flag("--json");
             args.rest()?;
             let Some(link) = open_read(dirs, false)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             let rows = link.pending()?;
@@ -469,7 +570,11 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                 let v: Vec<Value> = rows.iter().map(|m| row_json(&link, m)).collect();
                 print_json(&Value::Array(v))?;
             } else {
-                print_rows(st, &rows, "nothing pending review");
+                print_rows(
+                    st,
+                    &rows,
+                    pick("nada por revisar", "nothing pending review"),
+                );
             }
         }
         // The versions of a memory: every change that touched it, with who and when.
@@ -477,10 +582,14 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             let json = args.flag("--json");
             let rest = args.rest()?;
             let [id] = rest.as_slice() else {
-                return Err("missing the id: clio memory history <id>".into());
+                return Err(pick(
+                    "falta el id: clio memory history <id>",
+                    "missing the id: clio memory history <id>",
+                )
+                .into());
             };
             let Some(link) = open_read(dirs, false)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             let ops = link.history(id_of(id)?)?;
@@ -491,16 +600,23 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                     .collect();
                 print_json(&Value::Array(v))?;
             } else if ops.is_empty() {
-                println!("no changes recorded");
+                println!(
+                    "{}",
+                    pick("no hay cambios registrados", "no changes recorded")
+                );
             } else {
                 for o in ops {
                     println!(
-                        "change {:<6} {:<10} {}{}",
+                        "{} {:<6} {:<10} {}{}",
+                        pick("cambio", "change"),
                         o.id.0,
                         format!("{:?}", o.kind).to_lowercase(),
                         sanitize::line(&link.actor_name(o.actor)),
-                        o.reverts
-                            .map_or(String::new(), |r| format!(" (undoes {})", r.0))
+                        o.reverts.map_or(String::new(), |r| tr!(
+                            " (deshace {})",
+                            " (undoes {})",
+                            r.0
+                        ))
                     );
                 }
             }
@@ -510,17 +626,31 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             let yes = args.flag("--yes");
             let rest = args.rest()?;
             let [op] = rest.as_slice() else {
-                return Err("missing the change: clio memory revert <change> (see it with clio memory history ID)".into());
+                return Err(pick(
+                    "falta el cambio: clio memory revert <cambio> (míralo con clio memory history ID)",
+                    "missing the change: clio memory revert <change> (see it with clio memory history ID)",
+                )
+                .into());
             };
-            let op: i64 = op
-                .parse()
-                .map_err(|_| format!("{op:?} is not a change number"))?;
-            if !yes && !confirm(&format!("Undo change {op}?")) {
-                println!("nothing was changed");
+            let op: i64 = op.parse().map_err(|_| {
+                tr!(
+                    "{op:?} no es un número de cambio",
+                    "{op:?} is not a change number"
+                )
+            })?;
+            if !yes && !confirm(&tr!("¿Deshacer el cambio {op}?", "Undo change {op}?")) {
+                println!("{}", unchanged());
                 return Ok(0);
             }
             let done = open_write(dirs)?.revert(clio_memory::OpId(op))?;
-            println!("undone: change {op} (recorded as change {})", done.0);
+            println!(
+                "{}",
+                tr!(
+                    "deshecho: cambio {op} (registrado como cambio {})",
+                    "undone: change {op} (recorded as change {})",
+                    done.0
+                )
+            );
         }
         // What the memory gives a session started in this folder (the summary, pinned, recent).
         "context" => {
@@ -537,7 +667,7 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                     .collect();
                 print_json(&Value::Array(v))?;
             } else if items.is_empty() {
-                println!("nothing yet");
+                println!("{}", pick("nada todavía", "nothing yet"));
             } else {
                 for i in items {
                     let head = match &i.title {
@@ -559,7 +689,7 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             let json = args.flag("--json");
             args.rest()?;
             let Some(link) = open_read(dirs, false)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             let pairs = link.conflicts()?;
@@ -570,11 +700,14 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                     .collect();
                 print_json(&Value::Array(v))?;
             } else if pairs.is_empty() {
-                println!("no contradiction noted");
+                println!(
+                    "{}",
+                    pick("no hay contradicciones anotadas", "no contradiction noted")
+                );
             } else {
                 for (a, b) in pairs {
                     println!("{}", row_line(st, &a, ui::width()));
-                    println!("  contradicts");
+                    println!("  {}", pick("contradice a", "contradicts"));
                     println!("{}\n", row_line(st, &b, ui::width()));
                 }
             }
@@ -583,11 +716,16 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
         "import" => {
             let rest = args.rest()?;
             let [file] = rest.as_slice() else {
-                return Err("usage: clio memory import <file> (only into an empty memory)".into());
+                return Err(pick(
+                    "uso: clio memory import <archivo> (solo en una memoria vacía)",
+                    "usage: clio memory import <file> (only into an empty memory)",
+                )
+                .into());
             };
             let db = MemoryLink::db_path(&dirs.data);
             if db.exists() {
-                return Err(format!(
+                return Err(tr!(
+                    "ya hay una memoria en {}: una importación solo entra en una vacía (muévela antes)",
                     "there is already a memory at {}: an import only goes into an empty one (move it first)",
                     db.display()
                 ));
@@ -604,7 +742,14 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                 .map_err(|e| format!("{file}: {e}"));
             drop(engine);
             match s {
-                Ok(s) => println!("imported: {} operations", s.operations),
+                Ok(s) => println!(
+                    "{}",
+                    tr!(
+                        "importado: {} operaciones",
+                        "imported: {} operations",
+                        s.operations
+                    )
+                ),
                 Err(why) => {
                     // Nothing came in (it is one transaction): no half memory is left behind.
                     let _ = std::fs::remove_file(&db);
@@ -619,36 +764,58 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             match rest.as_slice() {
                 [] => {}
                 [verb, from, into] if verb == "merge" => {
-                    if !yes && !confirm(&format!("Move everything of project {from} to {into}?")) {
-                        println!("nothing was changed");
+                    if !yes
+                        && !confirm(&tr!(
+                            "¿Mover todo el proyecto {from} a {into}?",
+                            "Move everything of project {from} to {into}?"
+                        ))
+                    {
+                        println!("{}", unchanged());
                         return Ok(0);
                     }
                     let n = open_write(dirs)?.merge_projects(from, into)?;
                     println!(
-                        "moved {n} memories from {} to {} (each one is undone with clio memory revert; see it in history)",
-                        sanitize::line(from),
-                        sanitize::line(into)
+                        "{}",
+                        tr!(
+                            "se movieron {n} recuerdos de {} a {} (cada uno se deshace con clio memory revert; míralo en history)",
+                            "moved {n} memories from {} to {} (each one is undone with clio memory revert; see it in history)",
+                            sanitize::line(from),
+                            sanitize::line(into)
+                        )
                     );
                     return Ok(0);
                 }
                 [verb, name] if verb == "archive" => {
-                    if !yes && !confirm(&format!("Archive everything of project {name}?")) {
-                        println!("nothing was changed");
+                    if !yes
+                        && !confirm(&tr!(
+                            "¿Archivar todo el proyecto {name}?",
+                            "Archive everything of project {name}?"
+                        ))
+                    {
+                        println!("{}", unchanged());
                         return Ok(0);
                     }
                     let n = open_write(dirs)?.archive_project(name)?;
                     println!(
-                        "archived {n} memories of {} (they are not deleted)",
-                        sanitize::line(name)
+                        "{}",
+                        tr!(
+                            "se archivaron {n} recuerdos de {} (no se borran)",
+                            "archived {n} memories of {} (they are not deleted)",
+                            sanitize::line(name)
+                        )
                     );
                     return Ok(0);
                 }
                 _ => {
-                    return Err("usage: clio memory projects [--json] | merge <from> <into> [--yes] | archive <project> [--yes]".into());
+                    return Err(tr!(
+                        "uso: {}",
+                        "usage: {}",
+                        "clio memory projects [--json] | merge <from> <into> [--yes] | archive <project> [--yes]"
+                    ));
                 }
             }
             let Some(link) = open_read(dirs, false)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             let places = link.places()?;
@@ -661,8 +828,12 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             } else {
                 for (l, a, q, r) in places {
                     println!(
-                        "{} {a} active · {q} in quarantine · {r} archived",
-                        st.bold(&ui::pad(&sanitize::line(&l), 28))
+                        "{}",
+                        tr!(
+                            "{} {a} activos · {q} en cuarentena · {r} archivados",
+                            "{} {a} active · {q} in quarantine · {r} archived",
+                            st.bold(&ui::pad(&sanitize::line(&l), 28))
+                        )
                     );
                 }
             }
@@ -671,7 +842,7 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             let json = args.flag("--json");
             args.rest()?;
             let Some(link) = open_read(dirs, false)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             let due = link.review_due()?;
@@ -679,26 +850,48 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                 let v: Vec<Value> = due.iter().map(|m| row_json(&link, m)).collect();
                 print_json(&Value::Array(v))?;
             } else {
-                print_rows(st, &due, "nothing is past its review date");
+                print_rows(
+                    st,
+                    &due,
+                    pick(
+                        "nada pasó su fecha de revisión",
+                        "nothing is past its review date",
+                    ),
+                );
             }
         }
         "reviewed" => {
             let rest = args.rest()?;
             let [id] = rest.as_slice() else {
-                return Err("missing the id: clio memory reviewed <id>".into());
+                return Err(pick(
+                    "falta el id: clio memory reviewed <id>",
+                    "missing the id: clio memory reviewed <id>",
+                )
+                .into());
             };
             let id = id_of(id)?;
             open_write(dirs)?.reviewed(id)?;
-            println!("reviewed: m{} (its date starts again)", id.0);
+            println!(
+                "{}",
+                tr!(
+                    "revisado: m{} (su fecha vuelve a empezar)",
+                    "reviewed: m{} (its date starts again)",
+                    id.0
+                )
+            );
         }
         "timeline" => {
             let json = args.flag("--json");
             let rest = args.rest()?;
             let [id] = rest.as_slice() else {
-                return Err("missing the id: clio memory timeline <id>".into());
+                return Err(pick(
+                    "falta el id: clio memory timeline <id>",
+                    "missing the id: clio memory timeline <id>",
+                )
+                .into());
             };
             let Some(link) = open_read(dirs, false)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             let rows = link.timeline(id_of(id)?, 5, 5)?;
@@ -706,48 +899,69 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                 let v: Vec<Value> = rows.iter().map(|m| row_json(&link, m)).collect();
                 print_json(&Value::Array(v))?;
             } else {
-                print_rows(st, &rows, "nothing around it");
+                print_rows(st, &rows, pick("nada alrededor", "nothing around it"));
             }
         }
         // Pinned: first in the context of its place. Undoes what the model pinned when asked.
         "pin" | "unpin" => {
             let rest = args.rest()?;
             let [id] = rest.as_slice() else {
-                return Err(format!("missing the id: clio memory {sub} <id>"));
+                return Err(tr!(
+                    "falta el id: clio memory {sub} <id>",
+                    "missing the id: clio memory {sub} <id>"
+                ));
             };
             let id = id_of(id)?;
             let link = open_write(dirs)?;
             link.get(id)?;
             if sub == "pin" {
                 link.pin(id)?;
-                println!("pinned: m{}", id.0);
+                println!("{}", tr!("fijado: m{}", "pinned: m{}", id.0));
             } else {
                 link.unpin(id)?;
-                println!("no longer pinned: m{}", id.0);
+                println!(
+                    "{}",
+                    tr!("ya no está fijado: m{}", "no longer pinned: m{}", id.0)
+                );
             }
         }
         "feedback" => {
             let rest = args.rest()?;
             let [id, word] = rest.as_slice() else {
-                return Err("usage: clio memory feedback <id> useful|wrong".into());
+                return Err(pick(
+                    "uso: clio memory feedback <id> useful|wrong",
+                    "usage: clio memory feedback <id> useful|wrong",
+                )
+                .into());
             };
             let signal = match word.as_str() {
                 "useful" | "util" | "útil" => Signal::Useful,
                 "wrong" | "mal" | "equivocado" => Signal::Wrong,
-                _ => return Err("the signal is `useful` or `wrong`".into()),
+                _ => {
+                    return Err(pick(
+                        "la señal es `useful` o `wrong`",
+                        "the signal is `useful` or `wrong`",
+                    )
+                    .into());
+                }
             };
             let id = id_of(id)?;
             let link = open_write(dirs)?;
             link.feedback(id, signal)?;
             println!(
-                "noted {} for m{} (it never deletes or changes the memory; three «wrong» send it to review)",
-                word, id.0
+                "{}",
+                tr!(
+                    "anotado {} para m{} (nunca borra ni cambia el recuerdo; tres «wrong» lo mandan a revisión)",
+                    "noted {} for m{} (it never deletes or changes the memory; three «wrong» send it to review)",
+                    word,
+                    id.0
+                )
             );
         }
         "export" => {
             let rest = args.rest()?;
             let Some(link) = open_read(dirs, false)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             match rest.as_slice() {
@@ -761,19 +975,29 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                         .export_to_file(std::path::Path::new(file))
                         .map_err(|e| format!("{file}: {e}"))?;
                     println!(
-                        "exported to {} ({} operations; unencrypted, 0600)",
-                        sanitize::line(file),
-                        s.operations
+                        "{}",
+                        tr!(
+                            "exportado a {} ({} operaciones; sin cifrar, 0600)",
+                            "exported to {} ({} operations; unencrypted, 0600)",
+                            sanitize::line(file),
+                            s.operations
+                        )
                     );
                 }
-                _ => return Err("usage: clio memory export [file]".into()),
+                _ => {
+                    return Err(pick(
+                        "uso: clio memory export [archivo]",
+                        "usage: clio memory export [file]",
+                    )
+                    .into());
+                }
             }
         }
         "stats" => {
             let json = args.flag("--json");
             args.rest()?;
             let Some(link) = open_read(dirs, false)? else {
-                println!("{NONE_YET}");
+                println!("{}", none_yet());
                 return Ok(0);
             };
             let (active, quarantine, archived) = link.counts()?;
@@ -786,17 +1010,35 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                     "file_bytes": s.file_bytes, "embedding_model_on_disk": model,
                 }))?;
             } else {
-                println!("active {active} · in quarantine {quarantine} · archived {archived}");
                 println!(
-                    "operations {} · vectors {} · file {} bytes",
-                    s.operations, s.vectors, s.file_bytes
+                    "{}",
+                    tr!(
+                        "activos {active} · en cuarentena {quarantine} · archivados {archived}",
+                        "active {active} · in quarantine {quarantine} · archived {archived}"
+                    )
+                );
+                println!(
+                    "{}",
+                    tr!(
+                        "operaciones {} · vectores {} · archivo de {} bytes",
+                        "operations {} · vectors {} · file {} bytes",
+                        s.operations,
+                        s.vectors,
+                        s.file_bytes
+                    )
                 );
                 println!(
                     "{}",
                     st.dim(if model {
-                        "embedding model: present (search by text and by meaning)"
+                        pick(
+                            "modelo de embeddings: presente (busca por texto y por significado)",
+                            "embedding model: present (search by text and by meaning)",
+                        )
                     } else {
-                        "no embedding model: the memory searches by text only"
+                        pick(
+                            "sin modelo de embeddings: la memoria busca solo por texto",
+                            "no embedding model: the memory searches by text only",
+                        )
                     })
                 );
             }
@@ -808,7 +1050,11 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
                 .unwrap_or_else(|| "asked by the person".into());
             let rest = args.rest()?;
             let [id] = rest.as_slice() else {
-                return Err("missing the id: clio memory purge <id> [--reason \"reason\"]".into());
+                return Err(pick(
+                    "falta el id: clio memory purge <id> [--reason \"motivo\"]",
+                    "missing the id: clio memory purge <id> [--reason \"reason\"]",
+                )
+                .into());
             };
             let id = id_of(id)?;
             let link = open_write(dirs)?;
@@ -816,23 +1062,49 @@ pub fn run(dirs: &Dirs, raw: Vec<String>) -> Res<i32> {
             println!("{}", row_line(st, &m, ui::width()));
             println!(
                 "{}",
-                st.dim("It deletes the content everywhere (text, index, history and vector) and cannot be undone.\nBackups and exports you already made keep the text. The reason stays in the clear: do not put what was deleted in it.")
+                st.dim(pick(
+                    "Borra el contenido en todas partes (texto, índice, historial y vector) y no se puede deshacer.\nLas copias de seguridad y exportaciones que ya hiciste conservan el texto. El motivo queda en claro: no pongas en él lo que se borró.",
+                    "It deletes the content everywhere (text, index, history and vector) and cannot be undone.\nBackups and exports you already made keep the text. The reason stays in the clear: do not put what was deleted in it."
+                ))
             );
-            if !yes && !confirm(&format!("Purge m{} for good?", id.0)) {
-                println!("nothing was changed");
+            if !yes
+                && !confirm(&tr!(
+                    "¿Purgar m{} para siempre?",
+                    "Purge m{} for good?",
+                    id.0
+                ))
+            {
+                println!("{}", unchanged());
                 return Ok(0);
             }
             let out = link.purge(id, &reason)?;
-            println!("purged: m{} (operation {})", id.0, out.op.0);
+            println!(
+                "{}",
+                tr!(
+                    "purgado: m{} (operación {})",
+                    "purged: m{} (operation {})",
+                    id.0,
+                    out.op.0
+                )
+            );
             if !out.wal_truncated {
                 println!(
                     "{}",
-                    st.dim("warning: a reader kept the write-ahead log from being emptied; old copies may stay in the -wal file until the next checkpoint")
+                    st.dim(pick(
+                        "aviso: un lector impidió vaciar el registro de escritura anticipada; puede quedar una copia vieja en el archivo -wal hasta el siguiente checkpoint",
+                        "warning: a reader kept the write-ahead log from being emptied; old copies may stay in the -wal file until the next checkpoint"
+                    ))
                 );
             }
         }
         other => {
-            eprintln!("clio memory: unknown subcommand {other:?}\n\n{USAGE}");
+            eprintln!(
+                "{}",
+                tr!(
+                    "clio memory: subcomando desconocido {other:?}\n\n{USAGE}",
+                    "clio memory: unknown subcommand {other:?}\n\n{USAGE}"
+                )
+            );
             return Ok(2);
         }
     }

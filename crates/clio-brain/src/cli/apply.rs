@@ -125,7 +125,7 @@ pub(super) fn confirm(q: &str) -> bool {
     if std::io::stdin().is_terminal() {
         let _ = rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush);
     }
-    print!("{q} [y/N] ");
+    print!("{q} {} ", super::words::pick("[s/N]", "[y/N]"));
     let _ = std::io::stdout().flush();
     let mut s = String::new();
     std::io::stdin().lock().read_line(&mut s).is_ok()
@@ -297,20 +297,25 @@ pub fn apply(dirs: &Dirs, id: &str, force: bool, yes: bool) -> Res<()> {
     };
     runs::print_diff(st, &p.ws, &p.run, &p.manifest, &p.changes);
     if !yes
-        && !confirm(&format!(
+        && !confirm(&crate::tr!(
+            "¿Aplicar {} archivo(s) en {}?",
             "Apply {} file(s) in {}?",
             p.changes.len(),
             sanitize::line(&p.ws.display().to_string())
         ))
     {
-        println!("not applied");
+        println!("{}", super::words::pick("no se aplicó", "not applied"));
         return Ok(());
     }
     let n = commit(&p)?;
     println!(
-        "{} {n} file(s) applied; to undo: clio undo {}",
-        st.green(if st.unicode { "✓" } else { "ok:" }),
-        p.run.id
+        "{}",
+        crate::tr!(
+            "{} {n} archivo(s) aplicados; para deshacer: clio undo {}",
+            "{} {n} file(s) applied; to undo: clio undo {}",
+            st.green(if st.unicode { "✓" } else { "ok:" }),
+            p.run.id
+        )
     );
     Ok(())
 }
