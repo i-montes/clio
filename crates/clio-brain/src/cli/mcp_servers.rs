@@ -2978,8 +2978,13 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let mut shown = e.port.windows().unwrap();
         shown.extend([e.port.exe.clone(), e.d().data.clone(), open.clone()]);
         for root in ["/opt", "/srv"] {
-            let n = super::super::services::tests::shown_in(root, &shown);
-            assert_eq!(seen[root], format!("dir:{n}"), "{seen}");
+            if cfg!(target_os = "linux") {
+                let n = super::super::services::tests::shown_in(root, &shown);
+                assert_eq!(seen[root], format!("dir:{n}"), "{seen}");
+            } else {
+                // Seatbelt makes no mount points: the root is walled whole, its pieces windows.
+                assert!(seen[root].as_str().unwrap().starts_with("no:"), "{seen}");
+            }
         }
         assert!(fs::read_to_string(&site).is_ok(), "outside, it is readable");
     }
