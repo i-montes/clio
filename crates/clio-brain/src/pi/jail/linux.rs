@@ -9,9 +9,6 @@ fn strings(xs: &[&str]) -> Vec<String> {
     xs.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// The claude connector's Claude Code runs in this jail.
-pub(super) const BRIDGE: bool = true;
-
 /// What starts the jail: `bwrap`.
 pub(super) fn program(j: &clio_node::jail::Jail) -> PathBuf {
     j.program().to_path_buf()
@@ -145,7 +142,8 @@ pub(super) fn args(j: &PiJail, l: &Launch) -> Vec<String> {
 /// followed (`prepare` refuses a copy that has one, and a `.mcp.json` that is not a plain file). One that does not exist cannot be covered
 /// (`bwrap` would have to create it in the read-only copy); the copy is read-only in here and
 /// the toolhost does not write `.claude` or `.pi` (S-16). Claude Code also gets Clio's managed
-/// settings, read-only: no hook runs, whatever any other source says.
+/// settings, read-only: on its command line from the launcher (read-only too), and again as the
+/// machine's policy (a second layer): no hook runs, whatever any other source says.
 fn claude_masks(a: &mut Vec<String>, l: &Launch, host: bool) {
     // Host mode: the folder is empty in here, there is nothing of it to cover.
     let kind = |name: &str| {
@@ -167,7 +165,11 @@ fn claude_masks(a: &mut Vec<String>, l: &Launch, host: bool) {
             l.cwd.join(".mcp.json").display().to_string(),
         ]);
     }
+    let launcher = l.paths.claude_launcher().display().to_string();
     a.extend([
+        "--ro-bind".into(),
+        launcher.clone(),
+        launcher,
         "--ro-bind".into(),
         l.paths.claude_policy().display().to_string(),
         CLAUDE_POLICY_IN_JAIL.into(),

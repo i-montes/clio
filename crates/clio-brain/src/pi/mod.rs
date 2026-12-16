@@ -124,6 +124,11 @@ impl PiPaths {
     pub fn claude_policy(&self) -> PathBuf {
         self.root.join("claude-managed-settings.json")
     }
+    /// What the bridge starts as Claude Code: a launcher that gives it Clio's managed settings on
+    /// its command line (no root, every system). Written by Clio, read-only inside the jail.
+    pub fn claude_launcher(&self) -> PathBuf {
+        self.root.join("claude-launcher")
+    }
     /// Creates the folders (0700). Safe to repeat.
     pub fn ensure(&self) -> Result<(), PiError> {
         for d in [

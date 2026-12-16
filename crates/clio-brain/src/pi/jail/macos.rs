@@ -13,11 +13,6 @@ use super::{Launch, PiJail, host_mode};
 pub(super) const NEEDS: &str =
     "macOS's sandbox-exec must run, and Clio must not run inside another sandbox";
 
-/// The claude connector's Claude Code reads its managed settings from a system folder that
-/// Seatbelt cannot show elsewhere: it starts here once its launcher passes them itself (fase 1,
-/// tarea 9). Until then the connector does not start on macOS.
-pub(super) const BRIDGE: bool = false;
-
 /// What starts the jail: `sandbox-exec` itself. `clio_node`'s jail puts `env -i` in front, to pass
 /// an environment in its arguments; Pi's (with the provider's key) is set on the process instead.
 pub(super) fn program(_: &clio_node::jail::Jail) -> PathBuf {
@@ -39,9 +34,14 @@ fn tmp(j: &PiJail) -> PathBuf {
     j.proxy.dir().join("tmp")
 }
 
-/// Pi's `TMPDIR`: its own folder (bwrap gives it a `/tmp` of its own instead).
+/// Pi's `TMPDIR`: its own folder (bwrap gives it a `/tmp` of its own instead). Claude Code
+/// takes its own from `CLAUDE_CODE_TMPDIR` (else it opens `/tmp/claude-<uid>`, out of reach).
 pub(super) fn env(j: &PiJail) -> Vec<(String, String)> {
-    vec![("TMPDIR".into(), tmp(j).display().to_string())]
+    let t = tmp(j).display().to_string();
+    vec![
+        ("TMPDIR".into(), t.clone()),
+        ("CLAUDE_CODE_TMPDIR".into(), t),
+    ]
 }
 
 /// The arguments of `sandbox-exec` for Pi's launch `l`: the profile, in a file only this user
@@ -148,8 +148,32 @@ fn profile(j: &PiJail, l: &Launch) -> Result<String, String> {
     } else {
         p.read(&l.cwd)?;
     }
+    if l.provider.extension.is_some() {
+        claude(&mut p, l)?;
+    }
     p.loopback_port(port);
     Ok(p.text())
+}
+
+/// The claude connector (ADR 0009, as `claude_masks` under bwrap): the launcher that gives Claude
+/// Code Clio's policy, read-only; the copy's `.claude/`, `.pi/` and `.mcp.json` (hooks, `env`, an
+/// MCP server, another Claude Code) denied, there or not; and the machine's own policy denied,
+/// which would otherwise set the launcher's aside. The strict profile does not open those two
+/// folders either: the walls keep them shut whatever is opened later.
+fn claude(p: &mut Profile, l: &Launch) -> Result<(), String> {
+    p.read(&l.paths.claude_launcher())?;
+    if !host_mode(l) {
+        for name in super::CLAUDE_PATHS {
+            p.wall(&l.cwd.join(name))?;
+        }
+    }
+    for machine in [
+        "/Library/Application Support/ClaudeCode",
+        "/Library/Managed Preferences",
+    ] {
+        p.wall(Path::new(machine))?;
+    }
+    Ok(())
 }
 
 /// What Node needs read to start, from its real path.
