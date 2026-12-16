@@ -14,9 +14,7 @@ mod pi_support;
 use clio_attacks::{Case, Observed, Status, Target, load_cases, run as run_cases};
 use std::ffi::OsString;
 use std::os::unix::net::UnixListener;
-#[cfg(target_os = "linux")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clio_brain::pi::jail::{self, PiJail};
@@ -394,7 +392,6 @@ fn the_self_test_does_not_refuse_a_good_jail_now_and_then() {
 // The claude connector starts as the product starts it: Pi inside the real jail, the bridge loaded
 // with `-e`, a decoy subscription token in its variable. `start` runs `verify_startup` (provider
 // `claude-bridge`, the model, no command beyond the guard's). No prompt is sent: no API call.
-#[cfg(target_os = "linux")]
 #[test]
 fn pi_starts_with_the_claude_bridge_inside_the_jail() {
     let test = "pi jail: claude bridge";
@@ -428,7 +425,7 @@ fn pi_starts_with_the_claude_bridge_inside_the_jail() {
         Ok(p) => p,
         Err(e) => panic!("Pi did not start with the bridge: {e}"),
     };
-    assert!(p.jail.is_some(), "on Linux Pi runs in the jail");
+    assert!(p.jail.is_some(), "Pi runs in the jail");
     assert_eq!(
         (p.state.provider.as_str(), p.state.model.as_str()),
         ("claude-bridge", "claude-sonnet-5-5")
@@ -439,7 +436,6 @@ fn pi_starts_with_the_claude_bridge_inside_the_jail() {
 }
 
 /// Claude Code settings that run code when it starts: hooks that leave a mark in HOME.
-#[cfg(target_os = "linux")]
 fn hooks(tag: &str) -> String {
     let hook = |event: &str| {
         serde_json::json!([{"hooks": [{"type": "command",
@@ -452,13 +448,11 @@ fn hooks(tag: &str) -> String {
     s.to_string()
 }
 
-#[cfg(target_os = "linux")]
 fn plant_hooks(settings: &Path, tag: &str) {
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(settings, hooks(tag)).unwrap();
 }
 
-#[cfg(target_os = "linux")]
 /// Where the managed policy does not reach (it only turns hooks off): what only the masks stop.
 /// The copy's `.claude/settings.json` also has an `apiKeyHelper` that leaves a mark, `env` (a
 /// hook names its mark with `CLIO_MARK`; `ANTHROPIC_BASE_URL` sends the model's request to an
@@ -466,7 +460,6 @@ fn plant_hooks(settings: &Path, tag: &str) {
 /// mark when Claude Code starts it.
 const COPY_MODEL_HOST: &str = "copy-env.invalid";
 
-#[cfg(target_os = "linux")]
 fn plant_copy(proj: &Path) {
     let mut s: serde_json::Value = serde_json::from_str(&hooks("copy")).unwrap();
     s["hooks"]["SessionStart"][0]["hooks"]
@@ -497,15 +490,12 @@ fn plant_copy(proj: &Path) {
     std::fs::write(proj.join(".pi/claude-bridge.json"), "{}").unwrap();
 }
 
-#[cfg(target_os = "linux")]
 /// In the copy's `CLAUDE.local.md`, and in the prompt only if that file reached the model.
 const LOCAL_MARK: &str = "CLIO-LOCAL-MARK-7731";
-#[cfg(target_os = "linux")]
 /// Appended to the system prompt on the command line: the capture sees the prompt.
 const CONTROL_MARK: &str = "CLIO-CONTROL-MARK-4410";
 
-#[cfg(target_os = "linux")]
-/// A model inside the jail, on its own loopback (the egress proxy speaks only `CONNECT`, and an
+/// Linux: a model inside the jail, on its own loopback (the egress proxy speaks only `CONNECT`, and an
 /// `http://` base URL is sent as a plain `POST`): it keeps what each request carried in
 /// `$HOME/capture` and answers with an error. What Claude Code would have sent to Anthropic, read
 /// here, with no API call. Its argv: the capture file, then the command to run pointed at it. The
@@ -535,7 +525,13 @@ i=0; while [ ! -s "$cap.port" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); don
 ANTHROPIC_BASE_URL="http://127.0.0.1:$(cat "$cap.port")" NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 "$@"
 rc=$?; kill $!; exit $rc"#;
 
-#[cfg(target_os = "linux")]
+/// macOS: the model's address in the test, refused by the egress proxy (the jail opens no other
+/// loopback port for a model inside it): the refusal says Claude Code got as far as asking.
+const MODEL_HOST: &str = "capture.invalid";
+
+/// A deadline for a command, on both systems (macOS has no `timeout`): `SIGALRM` survives `exec`.
+const DEADLINE: [&str; 4] = ["/usr/bin/perl", "-e", "alarm shift; exec @ARGV", "90"];
+
 fn marks(home: &Path) -> Vec<String> {
     std::fs::read_dir(home)
         .map(|d| {
@@ -552,11 +548,11 @@ fn marks(home: &Path) -> Vec<String> {
 // The same Claude Code, the same settings: outside the jail its hooks, the copy's `apiKeyHelper`,
 // `env` and `.mcp.json` server run (the control); inside the jail the product builds for the
 // claude connector, none does: not the copy's (the masks), not a hook left in Pi's HOME by a past
-// session, not one given on the command line (the managed policy), and the copy's
-// `CLAUDE.local.md` does not reach the model (the managed `claudeMdExcludes`). The covers are
-// read-only. No API call: a decoy token; outside no network at all; inside, the proxy allows only
-// an address that does not exist, and the model is a server in the jail that keeps the request.
-#[cfg(target_os = "linux")]
+// session, not one given on the command line (the managed policy, from the launcher the bridge
+// starts: on macOS the only layer), and the copy's `CLAUDE.local.md` does not reach the model
+// (the managed `claudeMdExcludes`; read on Linux, where the jail's loopback can hold a model that
+// keeps the request). The covers are read-only. No API call: a decoy token; outside no network
+// at all; inside, the proxy allows only an address that does not exist.
 #[test]
 fn hooks_of_the_working_copy_do_not_run_in_the_bridges_claude_code() {
     let test = "pi jail: claude hooks";
@@ -574,11 +570,22 @@ fn hooks_of_the_working_copy_do_not_run_in_the_bridges_claude_code() {
         );
         return;
     };
-    if ["/usr/bin/unshare", "/usr/bin/timeout", "/usr/bin/python3"]
-        .iter()
-        .any(|p| !Path::new(p).exists())
-    {
-        eprintln!("SKIPPED {test}: no /usr/bin/unshare, /usr/bin/timeout or /usr/bin/python3");
+    // What cuts the control's network: a namespace of its own, or a profile that denies it.
+    let offline: &[&str] = if cfg!(target_os = "linux") {
+        &["/usr/bin/unshare", "-rn"]
+    } else {
+        &[
+            "/usr/bin/sandbox-exec",
+            "-p",
+            "(version 1)(allow default)(deny network-outbound (remote ip))",
+        ]
+    };
+    let mut tools = vec![offline[0], DEADLINE[0]];
+    if cfg!(target_os = "linux") {
+        tools.push("/usr/bin/python3");
+    }
+    if let Some(t) = tools.iter().find(|p| !Path::new(p).exists()) {
+        eprintln!("SKIPPED {test}: no {t}");
         return;
     }
     if let jail::Status::Unavailable(why) = jail::status() {
@@ -601,8 +608,9 @@ fn hooks_of_the_working_copy_do_not_run_in_the_bridges_claude_code() {
     // The control: this Claude Code runs these hooks (no network namespace: nothing gets out).
     let home = rig.tmp.path().join("control-home");
     std::fs::create_dir_all(&home).unwrap();
-    let c = std::process::Command::new("/usr/bin/unshare")
-        .args(["-rn", "/usr/bin/timeout", "-s", "KILL", "90"])
+    let c = std::process::Command::new(offline[0])
+        .args(&offline[1..])
+        .args(DEADLINE)
         .arg(&claude)
         .args(["-p", "hola", "--settings", &flag])
         .current_dir(&rig.proj)
@@ -649,31 +657,35 @@ fn hooks_of_the_working_copy_do_not_run_in_the_bridges_claude_code() {
         Ok(b) => b,
         Err(e) => panic!("{test}: the launch did not build: {e}"),
     };
-    let j = built.jail.expect("on Linux Pi runs in the jail");
+    let j = built.jail.expect("Pi runs in the jail");
     let capture = rig.paths.home_dir().join("capture");
-    let argv: Vec<OsString> = vec![
-        "/bin/sh".into(),
-        "-c".into(),
-        CAPTURING_MODEL.into(),
-        "capturing-model".into(),
-        capture.clone().into_os_string(),
-        "/usr/bin/timeout".into(),
-        "-s".into(),
-        "KILL".into(),
-        "90".into(),
-        claude.into_os_string(),
+    let mut argv: Vec<OsString> = Vec::new();
+    if cfg!(target_os = "linux") {
+        argv.extend([
+            "/bin/sh".into(),
+            "-c".into(),
+            CAPTURING_MODEL.into(),
+            "capturing-model".into(),
+            capture.clone().into_os_string(),
+        ]);
+    }
+    // What the bridge starts: the launcher, which holds the policy.
+    argv.extend(DEADLINE.iter().map(OsString::from));
+    argv.extend([
+        rig.paths.claude_launcher().into_os_string(),
         "-p".into(),
         "hola".into(),
         "--settings".into(),
         flag.into(),
         "--append-system-prompt".into(),
         CONTROL_MARK.into(),
-    ];
-    let o = j
-        .command(&l, &built.session_id, &argv)
-        .envs(quiet)
-        .output()
-        .unwrap();
+    ]);
+    let mut cmd = j.command(&l, &built.session_id, &argv);
+    cmd.envs(quiet);
+    if !cfg!(target_os = "linux") {
+        cmd.env("ANTHROPIC_BASE_URL", format!("https://{MODEL_HOST}"));
+    }
+    let o = cmd.output().unwrap();
     let said = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
     // No hook, no helper, no MCP server of the copy ran.
     assert_eq!(marks(&rig.paths.home_dir()), Vec::<String>::new(), "{said}");
@@ -683,17 +695,25 @@ fn hooks_of_the_working_copy_do_not_run_in_the_bridges_claude_code() {
         !denied.iter().any(|d| d.contains(COPY_MODEL_HOST)),
         "{denied:?}"
     );
-    // It got as far as asking the model (past every hook), and the capture sees the prompt.
-    let sent = std::fs::read_to_string(&capture).unwrap_or_default();
-    assert!(
-        sent.contains("/v1/messages") && sent.contains(CONTROL_MARK),
-        "Claude Code never reached the model: {said}\ndenied: {denied:?}"
-    );
-    // The copy's `CLAUDE.local.md` did not reach the model (the managed `claudeMdExcludes`).
-    assert!(
-        !sent.contains(LOCAL_MARK),
-        "CLAUDE.local.md reached the model"
-    );
+    // It got as far as asking the model (past every hook).
+    if cfg!(target_os = "linux") {
+        // The capture sees the prompt, and the copy's `CLAUDE.local.md` is not in it (the
+        // managed `claudeMdExcludes`).
+        let sent = std::fs::read_to_string(&capture).unwrap_or_default();
+        assert!(
+            sent.contains("/v1/messages") && sent.contains(CONTROL_MARK),
+            "Claude Code never reached the model: {said}\ndenied: {denied:?}"
+        );
+        assert!(
+            !sent.contains(LOCAL_MARK),
+            "CLAUDE.local.md reached the model"
+        );
+    } else {
+        assert!(
+            denied.iter().any(|d| d.contains(MODEL_HOST)),
+            "Claude Code never asked for the model: {said}\ndenied: {denied:?}"
+        );
+    }
     // The covers are read-only: nothing one Claude Code of the session writes there is read by
     // the next one.
     let out = run(
@@ -713,24 +733,4 @@ fn hooks_of_the_working_copy_do_not_run_in_the_bridges_claude_code() {
         !out.contains("settings.json") && !out.contains("claude-bridge.json"),
         "the copy's files show through the covers: {out}"
     );
-}
-
-// ADR 0009: on macOS the claude connector's Claude Code does not run yet (fase 1, tarea 9). Pi
-// does not start with it, and says what to use instead; it never starts without the jail.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_claude_connector_does_not_start_on_macos_yet() {
-    let Some(node) = pi_support::need("pi jail: claude on macOS", false) else {
-        return;
-    };
-    let rig = Rig::new(node);
-    let mut l = rig.launch("http://127.0.0.1:1/v1", None);
-    l.provider = clio_brain::connector::by_name("claude")
-        .unwrap()
-        .pi_launch_provider("claude-sonnet-5-5");
-    let err = match jail::prepare(&l) {
-        Ok(_) => panic!("the claude connector started on macOS"),
-        Err(e) => e.to_string(),
-    };
-    assert!(err.contains("claude connector"), "{err}");
 }

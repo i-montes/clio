@@ -342,7 +342,13 @@ pub fn build(l: &Launch) -> Result<Built, PiError> {
             .as_bytes(),
     )?;
     if l.provider.extension.is_some() {
-        reset_claude_settings(&l.paths)?;
+        let claude = super::install::claude_code_bin(&l.install.dir).ok_or_else(|| {
+            PiError::NotInstalled(
+                "Claude Code is missing from Pi's install (the Agent SDK's): clio pi install"
+                    .into(),
+            )
+        })?;
+        reset_claude_settings(&l.paths, &claude)?;
     }
     // The jail first (ADR 0009): if it cannot be built or fails its self-test, Pi does not start.
     let jail = super::jail::prepare(l)?;
@@ -393,28 +399,56 @@ const CLAUDE_USER_EXTRAS: [&str; 8] = [
     "plugins",
 ];
 
-/// Before every bridge launch: the policy written, and the settings Claude Code and the bridge
-/// read from Pi's own folders (writable inside the jail, so a past session could have planted
-/// something there: hooks, `env`, `apiKeyHelper`, another Claude Code) back to `{}`, and Claude
-/// Code's other user customizations removed. A link in their place is removed, never followed.
-pub fn reset_claude_settings(paths: &PiPaths) -> Result<(), PiError> {
+/// `text` as one word for `/bin/sh`.
+fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The launcher the bridge starts as Claude Code: `claude` (the SDK's own) with Clio's policy on
+/// its command line, `--managed-settings`, a level no other source widens. Never a path to a
+/// file: Claude Code ignores a path there, or broken JSON, without a word (the self-test checks).
+fn claude_launcher_text(claude: &Path) -> String {
+    format!(
+        "#!/bin/sh\nexec {} --managed-settings {} \"$@\"\n",
+        sh_quote(&claude.display().to_string()),
+        sh_quote(CLAUDE_POLICY)
+    )
+}
+
+/// Before every bridge launch: the policy and the launcher written, and the settings Claude Code
+/// and the bridge read from Pi's own folders (writable inside the jail, so a past session could
+/// have planted something there: hooks, `env`, `apiKeyHelper`, another Claude Code) reset: Claude
+/// Code's to `{}`, the bridge's to the launcher alone. Claude Code's other user customizations are
+/// removed. A link in their place is removed, never followed. `claude` is the SDK's Claude Code.
+pub fn reset_claude_settings(paths: &PiPaths, claude: &Path) -> Result<(), PiError> {
+    use std::os::unix::fs::PermissionsExt;
     paths.ensure()?;
     write_private(&paths.claude_policy(), CLAUDE_POLICY.as_bytes())?;
+    let launcher = paths.claude_launcher();
+    write_private(&launcher, claude_launcher_text(claude).as_bytes())?;
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| super::io_err(&launcher, &e))?;
+    let bridge =
+        json!({"provider": {"pathToClaudeCodeExecutable": launcher.display().to_string()}})
+            .to_string();
     let dir = paths.home_dir().join(".claude");
     if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) {
         std::fs::remove_file(&dir).map_err(|e| super::io_err(&dir, &e))?;
     }
     super::private_dir(&dir)?;
-    for f in [
-        dir.join("settings.json"),
-        dir.join("settings.local.json"),
-        paths.agent_dir().join("claude-bridge.json"),
+    for (f, text) in [
+        (dir.join("settings.json"), "{}"),
+        (dir.join("settings.local.json"), "{}"),
+        (
+            paths.agent_dir().join("claude-bridge.json"),
+            bridge.as_str(),
+        ),
     ] {
         match std::fs::remove_file(&f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(super::io_err(&f, &e));
             }
-            _ => write_private(&f, b"{}")?,
+            _ => write_private(&f, text.as_bytes())?,
         }
     }
     for name in CLAUDE_USER_EXTRAS {
@@ -748,7 +782,7 @@ mod tests {
         }
         std::fs::create_dir_all(cc.join("projects/p")).unwrap();
         std::fs::write(cc.join("projects/p/s.jsonl"), "{}").unwrap();
-        reset_claude_settings(&paths).unwrap();
+        reset_claude_settings(&paths, Path::new("/sdk/it's/claude")).unwrap();
         for name in CLAUDE_USER_EXTRAS {
             assert!(
                 std::fs::symlink_metadata(cc.join(name)).is_err(),
@@ -760,11 +794,7 @@ mod tests {
             "mine"
         );
         assert!(cc.join("projects/p/s.jsonl").is_file());
-        for f in [
-            cc.join("settings.json"),
-            cc.join("settings.local.json"),
-            paths.agent_dir().join("claude-bridge.json"),
-        ] {
+        for f in [cc.join("settings.json"), cc.join("settings.local.json")] {
             assert_eq!(
                 std::fs::read_to_string(&f).unwrap(),
                 "{}",
@@ -772,6 +802,43 @@ mod tests {
                 f.display()
             );
         }
+        // The bridge's settings name the launcher and nothing else.
+        let bridge: Value = serde_json::from_str(
+            &std::fs::read_to_string(paths.agent_dir().join("claude-bridge.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            bridge,
+            json!({"provider": {"pathToClaudeCodeExecutable": paths.claude_launcher()}})
+        );
+        // The launcher runs the SDK's Claude Code with the policy itself, never a path to it,
+        // and `sh` reads back the same two words (a quote in the path included).
+        let launcher = std::fs::read_to_string(paths.claude_launcher()).unwrap();
+        let words = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(
+                launcher
+                    .lines()
+                    .nth(1)
+                    .unwrap()
+                    .replacen("exec ", "printf '%s\\n' ", 1),
+            )
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(words.stdout).unwrap(),
+            format!("/sdk/it's/claude\n--managed-settings\n{CLAUDE_POLICY}\n")
+        );
+        assert!(launcher.starts_with("#!/bin/sh\n"));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(paths.claude_launcher())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
         let policy: Value =
             serde_json::from_str(&std::fs::read_to_string(paths.claude_policy()).unwrap()).unwrap();
         assert_eq!(policy["disableAllHooks"], true);
@@ -788,7 +855,7 @@ mod tests {
         std::fs::write(theirs.join("settings.json"), "mine").unwrap();
         std::fs::remove_dir_all(&cc).unwrap();
         std::os::unix::fs::symlink(&theirs, &cc).unwrap();
-        reset_claude_settings(&paths).unwrap();
+        reset_claude_settings(&paths, Path::new("/sdk/it's/claude")).unwrap();
         assert!(!std::fs::symlink_metadata(&cc).unwrap().is_symlink());
         assert_eq!(
             std::fs::read_to_string(theirs.join("settings.json")).unwrap(),

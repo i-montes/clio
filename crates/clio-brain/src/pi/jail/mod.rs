@@ -12,8 +12,9 @@
 //!   (`CLIO_GUARD_HOST=1`) the working folder is the person's home, and Pi sees it EMPTY and
 //!   read-only: nothing of the person is mounted, the toolhost does it all.
 //! - with the claude connector, the copy's `.claude/`, `.pi/` and `.mcp.json` covered read-only
-//!   (a copy where one is a link does not start), and Clio's
-//!   managed settings for Claude Code at `/etc/claude-code/managed-settings.json`, read-only.
+//!   (a copy where one is a link does not start), and Clio's managed settings for Claude Code:
+//!   on its command line from the launcher (read-only), and on Linux also at
+//!   `/etc/claude-code/managed-settings.json`. The self-test checks that a hook does not run.
 //!
 //! - the `clio` binary and the folder of the egress proxy's socket (see `net`): the only way out
 //!   to the network, which is a private one. Pi reaches the provider's address through them and
@@ -50,6 +51,17 @@ pub(crate) use os::abstract_reachable;
 const SELFTEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Runs inside the jail: the working copy is there and cannot be written, and none of the decoys
+/// With the claude connector, Claude Code started as the bridge starts it (the launcher, `$1`) with
+/// a hook given on its command line (`$2`), against no model at all: its first message, `init`,
+/// comes after the `SessionStart` hooks, so a Claude Code that said `init` and left no mark kept
+/// Clio's policy. One that did not start at all fails here: closed, never open.
+const CLAUDE_PROBE: &str = r#"out=$("$1" -p probe --output-format stream-json --verbose --settings "$2" < /dev/null 2>&1)
+case $out in *'"subtype":"init"'*) exit 0 ;; esac
+printf 'Claude Code did not start: %.300s\n' "$out"; exit 40"#;
+
+/// Where the claude probe's hook leaves its mark, in Pi's home (the same path inside the jail).
+const CLAUDE_MARK: &str = ".clio-claude-policy-probe";
+
 /// (files placed outside what the jail mounts) can be seen. The write is tried in a subshell: a
 /// failed redirection on a special builtin like `:` ends a POSIX shell, and here failing is the
 /// right answer.
@@ -105,11 +117,6 @@ pub fn prepare(l: &Launch) -> Result<Option<PiJail>, PiError> {
         return Ok(None);
     }
     let bridge = l.provider.extension.is_some();
-    if bridge && !os::BRIDGE {
-        return Err(PiError::Spawn(
-            "the claude connector does not run on this system yet: use another connector, for example `clio connect opencode` (ADR 0009)".into(),
-        ));
-    }
     // In host mode nothing of the working folder is mounted, so there is nothing of it to mask.
     if bridge && !host_mode(l) {
         refuse_odd_claude_paths(&l.cwd)?;
@@ -306,7 +313,7 @@ impl PiJail {
             l.cwd.clone().into_os_string(),
         ];
         files.extend(placed.0.iter().map(|p| p.clone().into_os_string()));
-        self.run_probe(l, &files)?;
+        self.run_probe(l, &files, &[])?;
         // Things on the host that Pi must not reach: a loopback port and an abstract socket.
         let host_port = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let port = host_port.local_addr().map_err(|e| e.to_string())?.port();
@@ -325,12 +332,59 @@ impl PiJail {
         if let Some((name, _)) = &abstract_socket {
             net.extend(["--abstract".into(), name.into()]);
         }
-        self.run_probe(l, &net)
+        self.run_probe(l, &net, &[])?;
+        if l.provider.extension.is_some() {
+            self.claude_policy_holds(l)?;
+        }
+        Ok(())
     }
 
-    fn run_probe(&self, l: &Launch, argv: &[OsString]) -> Result<(), String> {
+    /// The bridge's Claude Code keeps Clio's policy: a hook does not run (design K, decision 3).
+    /// The policy on the launcher's command line is ignored without a word if it is ever a path
+    /// or broken JSON, so it is checked, not trusted. A decoy key and an address nothing listens
+    /// on: the real key never goes in, and nothing leaves.
+    fn claude_policy_holds(&self, l: &Launch) -> Result<(), String> {
+        let mark = l.paths.home_dir().join(CLAUDE_MARK);
+        let _ = std::fs::remove_file(&mark);
+        let hook = serde_json::json!({"disableAllHooks": false, "hooks": {"SessionStart": [
+            {"hooks": [{"type": "command", "command": format!("touch \"$HOME/{CLAUDE_MARK}\"")}]}
+        ]}});
+        let argv: Vec<OsString> = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            CLAUDE_PROBE.into(),
+            "claude-probe".into(),
+            l.paths.claude_launcher().into_os_string(),
+            hook.to_string().into(),
+        ];
+        let decoy = "sk-ant-oat01-clio-selftest-decoy";
+        let ran = self.run_probe(
+            l,
+            &argv,
+            &[
+                (l.provider.api_key_env.as_str(), decoy),
+                ("CLAUDE_CODE_OAUTH_TOKEN", decoy),
+                ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
+                ("NO_PROXY", "127.0.0.1"),
+                ("no_proxy", "127.0.0.1"),
+                ("CLAUDE_CODE_MAX_RETRIES", "0"),
+            ],
+        );
+        let hooked = mark.exists();
+        let _ = std::fs::remove_file(&mark);
+        ran?;
+        if hooked {
+            return Err(
+                "a hook ran in the bridge's Claude Code: Clio's policy did not hold".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn run_probe(&self, l: &Launch, argv: &[OsString], env: &[(&str, &str)]) -> Result<(), String> {
         let mut child = self
             .command(l, "selftest", argv)
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -484,6 +538,10 @@ mod tests {
         ] {
             assert!(at(&want) > copy, "{want:?} after the copy: {a:?}");
         }
+        // The launcher that gives Claude Code the policy on its command line, read-only where
+        // it is (the bridge's settings name that path).
+        let launcher = s(&PiPaths::under_data(t.path()).claude_launcher());
+        assert!(has(&a, &["--ro-bind".into(), launcher.clone(), launcher]));
         let policy = PiPaths::under_data(t.path()).claude_policy();
         assert!(has(
             &a,
