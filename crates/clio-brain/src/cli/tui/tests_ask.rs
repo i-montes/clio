@@ -335,7 +335,7 @@ fn the_other_field_says_never_to_type_a_secret_there() {
         ],
     );
     let screen = screen_text(&a, 90, 30);
-    assert!(screen.contains(super::ask::NO_SECRETS), "{screen}");
+    assert!(screen.contains(super::ask::no_secrets()), "{screen}");
     let (b, _) = feed(chat(), vec![select("q1", "Which database?", &OPTIONS)]);
     assert!(!screen_text(&b, 90, 30).contains("Never type a secret"));
 }

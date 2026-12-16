@@ -18,10 +18,20 @@ const SHOWN_EVIDENCE: usize = 600;
 const SHOWN_RAW: usize = 1200;
 const HOUR_MS: u64 = 3_600_000;
 /// The chat's line for a turn the review started (it has no words of the person).
-pub const REVIEW_TURN: &str = "turn started by the review: Clio answers its findings";
+pub fn review_turn() -> &'static str {
+    crate::cli::words::pick(
+        "turno que empezó la revisión: Clio responde a lo que encontró",
+        "turn started by the review: Clio answers its findings",
+    )
+}
 /// The note after a cap or the person's stop (`Onward::holds`): the findings start no turn
 /// (S-47, S-55).
-pub const REVIEW_HELD: &str = "Clio starts no turn by herself until you write: the review's findings go to her with your next message";
+pub fn review_held() -> &'static str {
+    crate::cli::words::pick(
+        "Clio no empieza ningún turno sola hasta que escribas: lo que encontró la revisión le llega con tu próximo mensaje",
+        "Clio starts no turn by herself until you write: the review's findings go to her with your next message",
+    )
+}
 /// How such a turn's message starts in the session file, after Clio's envelope.
 pub const FINDINGS_MARK: &str = "<<<UNTRUSTED-DATA subagent-summary";
 
@@ -319,7 +329,7 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
         return vec![];
     };
     if app.chat.onward.holds() {
-        app.chat.items.push(Item::Note(REVIEW_HELD.into()));
+        app.chat.items.push(Item::Note(review_held().into()));
         app.chat.review.answering = true;
         return vec![Cmd::HoldFindings {
             findings,
@@ -327,7 +337,7 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
             ask,
         }];
     }
-    app.chat.items.push(Item::Note(REVIEW_TURN.into()));
+    app.chat.items.push(Item::Note(review_turn().into()));
     app.chat.review.answering = true;
     app.chat.scroll.set(0);
     app.chat.start_turn(app.now_ms);

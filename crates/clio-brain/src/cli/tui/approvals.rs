@@ -66,19 +66,43 @@ pub struct Approvals {
 const RECHECK_MS: u64 = 10 * 60 * 1000;
 
 /// The note of a turn the approvals started.
-pub const APPROVALS_TURN: &str = "turn started by the approvals: Clio says what came of them";
+pub fn approvals_turn() -> &'static str {
+    crate::cli::words::pick(
+        "turno que empezaron las aprobaciones: Clio dice qué salió de ellas",
+        "turn started by the approvals: Clio says what came of them",
+    )
+}
 /// The note of a turn that acts on what Clio created started.
-pub const MANAGE_TURN: &str = "turn started by what Clio did: she goes on with your request";
+pub fn manage_turn() -> &'static str {
+    crate::cli::words::pick(
+        "turno que empezó lo que hizo Clio: sigue con tu pedido",
+        "turn started by what Clio did: she goes on with your request",
+    )
+}
 /// Turns `MANAGE_TURN` in a row without a message of the person; then Clio stops and says so.
 pub const MAX_AUTO_TURNS: u8 = 6;
 /// The note when she stops.
-pub const MANAGE_STOPPED: &str = "Clio stopped going on by herself after 6 turns in a row without a message from you: say how to go on";
+pub fn manage_stopped() -> &'static str {
+    crate::cli::words::pick(
+        "Clio dejó de seguir sola después de 6 turnos seguidos sin un mensaje tuyo: dile cómo seguir",
+        "Clio stopped going on by herself after 6 turns in a row without a message from you: say how to go on",
+    )
+}
 /// What the chat says, once, when what Clio did or the person's answers would have started a turn
 /// after a cap or the person's stop (`Onward::holds`): none starts (S-47, S-55).
-pub const ACTS_HELD: &str = "Clio starts no turn by herself until you write: what came of her acts and your answers goes to her with your next message";
+pub fn acts_held() -> &'static str {
+    crate::cli::words::pick(
+        "Clio no empieza ningún turno sola hasta que escribas: lo que salió de sus actos y tus respuestas le llega con tu próximo mensaje",
+        "Clio starts no turn by herself until you write: what came of her acts and your answers goes to her with your next message",
+    )
+}
 /// The note of the turn that sums up a permission window that ended.
-pub const GRANT_TURN: &str =
-    "turn started by the end of your permission window: Clio sums up what she did without asking";
+pub fn grant_turn() -> &'static str {
+    crate::cli::words::pick(
+        "turno que empezó el fin de tu ventana de permiso: Clio resume lo que hizo sin preguntar",
+        "turn started by the end of your permission window: Clio sums up what she did without asking",
+    )
+}
 
 /// The person answered what waited (or a permission window ended) and the chat is idle: one
 /// turn, with no words of the person, gives the model what came of each answer, or the window's
@@ -104,23 +128,23 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
     if app.chat.onward.holds() {
         if (a.answered || a.acted) && !app.chat.onward.held_said {
             app.chat.onward.held_said = true;
-            app.chat.items.push(Item::Note(ACTS_HELD.into()));
+            app.chat.items.push(Item::Note(acts_held().into()));
         }
         return vec![];
     }
     let note = if a.summary {
-        GRANT_TURN
+        grant_turn()
     } else if a.answered {
-        APPROVALS_TURN
+        approvals_turn()
     } else if a.auto_turns >= MAX_AUTO_TURNS {
         // What came of them goes with the person's next message.
         app.chat.approvals.acted = false;
-        app.chat.items.push(Item::Note(MANAGE_STOPPED.into()));
+        app.chat.items.push(Item::Note(manage_stopped().into()));
         return vec![];
     } else {
-        MANAGE_TURN
+        manage_turn()
     };
-    let auto = app.chat.approvals.auto_turns + u8::from(note == MANAGE_TURN);
+    let auto = app.chat.approvals.auto_turns + u8::from(note == manage_turn());
     app.chat.items.push(Item::Note(note.into()));
     app.chat.scroll.set(0);
     app.chat.start_turn(app.now_ms);
@@ -282,27 +306,43 @@ fn open_box(app: &mut App, new: Vec<(String, String, Option<BlockAsk>)>) {
 pub fn yes_says(hours: u64, (suspect, judge_off): (bool, bool), base: &str) -> (String, String) {
     if suspect {
         return (
-            "Yes approves only what is listed: this session read content that tried to give orders, so no permission window opens.".into(),
-            format!("{base} (no window opens)"),
+            crate::cli::words::pick(
+                "Sí aprueba solo lo que está en la lista: esta sesión leyó contenido que intentó dar órdenes, así que no se abre ninguna ventana de permiso.",
+                "Yes approves only what is listed: this session read content that tried to give orders, so no permission window opens.",
+            )
+            .into(),
+            crate::tr!("{base} (sin ventana)", "{base} (no window opens)"),
         );
     }
     if judge_off && hours > 0 {
         return (
-            "The judge is off: this approves only what is listed.".into(),
-            format!("{base} (no window opens)"),
+            crate::cli::words::pick(
+                "El juez está apagado: esto aprueba solo lo que está en la lista.",
+                "The judge is off: this approves only what is listed.",
+            )
+            .into(),
+            crate::tr!("{base} (sin ventana)", "{base} (no window opens)"),
         );
     }
     match hours {
         0 => (
-            "Yes approves all of this; Clio asks again for the next one.".into(),
+            crate::cli::words::pick(
+                "Sí aprueba todo esto; Clio vuelve a preguntar por lo siguiente.",
+                "Yes approves all of this; Clio asks again for the next one.",
+            )
+            .into(),
             base.to_owned(),
         ),
         h => (
-            format!(
+            crate::tr!(
+                "Sí aprueba todo esto y, durante {h} hora{}, deja que Clio apruebe sola lo que borra, gasta o envía, las llamadas MCP `ask`, las skills, y encender, volver atrás o quitar lo que ella creó; control, tus bloques, los servicios nuevos y los servidores MCP siguen preguntándote. Al terminar recibes un resumen.",
                 "Yes approves all of this and, for the next {h} hour{}, lets Clio approve by herself what deletes, spends or sends, `ask` MCP calls, skills, and turning what she created back on, back or away; control, your blocks, new services and MCP servers still ask you. You get a summary when they end.",
                 if h == 1 { "" } else { "s" }
             ),
-            format!("{base}, then {h} h without asking"),
+            crate::tr!(
+                "{base}, luego {h} h sin preguntar",
+                "{base}, then {h} h without asking"
+            ),
         ),
     }
 }
@@ -337,15 +377,18 @@ pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Opt
     let n = items.len();
     let base = match &items[..] {
         [(_, _, Some(b))] => b.yes().to_owned(),
-        [_] => " yes, run it".to_owned(),
-        _ => " yes to all".to_owned(),
+        [_] => crate::cli::words::pick(" sí, córrelo", " yes, run it").to_owned(),
+        _ => crate::cli::words::pick(" sí a todo", " yes to all").to_owned(),
     };
     let hours = app.chat.approvals.hours.unwrap_or(4);
     let bypass = app.chat.approvals.bypass;
     let (head, yes) = if bypass {
         (
-            "Yes approves all of this. Bypass is on, and leaves these to you: each says why."
-                .to_owned(),
+            crate::cli::words::pick(
+                "Sí aprueba todo esto. Bypass está activo y te deja estos a ti: cada uno dice por qué.",
+                "Yes approves all of this. Bypass is on, and leaves these to you: each says why.",
+            )
+            .to_owned(),
             base.clone(),
         )
     } else {
@@ -359,7 +402,7 @@ pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Opt
             _ => (String::new(), what.clone()),
         };
         let at = if n > 1 {
-            format!("{} of {n} · {id} · ", i + 1)
+            crate::tr!("{} de {n} · {id} · ", "{} of {n} · {id} · ", i + 1)
         } else {
             format!("{id} · ")
         };
@@ -373,19 +416,37 @@ pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Opt
             .and_then(|b| b.skill.as_ref())
             .is_some_and(|s| s.agent.is_some());
         let note = match app.chat.approvals.keeps.get(&id) {
-            _ if agent && bypass => " · bypass answers an agent service only when it reaches none of your files (it reads none, writes only a new folder of its own, and its web servers touch no files), its web tools only read and your own message started the turn that wrote it: this one asks you".to_owned(),
-            _ if agent => " · a permission window never answers this one: it asks you".to_owned(),
-            Some(why) if bypass => format!(" · bypass leaves it to you: {why}"),
+            _ if agent && bypass => crate::cli::words::pick(
+                " · bypass responde por un servicio de agente solo si no llega a ninguno de tus archivos (no lee ninguno, escribe solo una carpeta nueva suya, y sus servidores web no tocan archivos), sus herramientas web solo leen y fue tu propio mensaje el que empezó el turno que lo escribió: este te pregunta",
+                " · bypass answers an agent service only when it reaches none of your files (it reads none, writes only a new folder of its own, and its web servers touch no files), its web tools only read and your own message started the turn that wrote it: this one asks you",
+            )
+            .to_owned(),
+            _ if agent => crate::cli::words::pick(
+                " · una ventana de permiso nunca responde por este: te pregunta",
+                " · a permission window never answers this one: it asks you",
+            )
+            .to_owned(),
+            Some(why) if bypass => {
+                crate::tr!(" · bypass te lo deja a ti: {why}", " · bypass leaves it to you: {why}")
+            }
             // Bypass would answer it, and did not: it was tried and failed, or turned on since.
-            None if bypass => " · bypass did not do it, so it asks you".to_owned(),
-            _ if hours > 0 && always_asks(&class, manage) => " · this one always asks you".into(),
+            None if bypass => crate::cli::words::pick(
+                " · bypass no lo hizo, así que te pregunta",
+                " · bypass did not do it, so it asks you",
+            )
+            .to_owned(),
+            _ if hours > 0 && always_asks(&class, manage) => crate::cli::words::pick(
+                " · este siempre te pregunta",
+                " · this one always asks you",
+            )
+            .into(),
             _ => String::new(),
         };
         rows.push((Part::Warn, format!("{at}{class}{note}")));
         match block {
             Some(b) => rows.extend(b.parts().into_iter().filter(|(p, t)| {
                 // The suspect line is said once, at the end.
-                !(*p == Part::Warn && t == super::ask::SUSPECT_LINE)
+                !(*p == Part::Warn && t == super::ask::suspect_line())
             })),
             None => rows.push((Part::Text, rest)),
         }
@@ -403,8 +464,8 @@ pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Opt
 
 fn what_of(ids: &[String]) -> String {
     match ids {
-        [one] => format!("item {one}"),
-        _ => format!("{} items", ids.len()),
+        [one] => crate::tr!("elemento {one}", "item {one}"),
+        _ => crate::tr!("{} elementos", "{} items", ids.len()),
     }
 }
 
@@ -415,12 +476,27 @@ pub fn status(app: &App) -> Option<String> {
     let now = i64::try_from(app.now_ms).unwrap_or(i64::MAX);
     // While bypass is on the status line says so instead: the window runs on underneath.
     let window = a.grant_ends.filter(|e| *e > now && !a.bypass).map(|e| {
-        format!(
+        crate::tr!(
+            "permiso: quedan {}",
             "permission: {} left",
             clio_toolhost::grant::left_text(e - now)
         )
     });
-    let waiting = (a.waiting > 0).then(|| format!("{} waiting for approval", a.waiting));
+    let waiting = (a.waiting > 0).then(|| {
+        if a.waiting == 1 {
+            crate::tr!(
+                "{} espera tu aprobación",
+                "{} waiting for approval",
+                a.waiting
+            )
+        } else {
+            crate::tr!(
+                "{} esperan tu aprobación",
+                "{} waiting for approval",
+                a.waiting
+            )
+        }
+    });
     match (window, waiting) {
         (Some(w), Some(n)) => Some(format!("{w} · {n}")),
         (w, n) => w.or(n),
@@ -962,7 +1038,7 @@ mod tests {
         assert_eq!(approvals_turns(&cmds), 1, "{cmds:?}");
         assert_eq!(
             notes(&a).last().map(String::as_str),
-            Some(super::GRANT_TURN)
+            Some(super::grant_turn())
         );
         let (a, cmds) = feed(a, vec![settled(Some(1000)), key(KeyCode::Down)]);
         assert_eq!(approvals_turns(&cmds), 0, "once");
@@ -1009,14 +1085,14 @@ mod tests {
         assert!(a.chat.running);
         assert_eq!(
             notes(&a).last().map(String::as_str),
-            Some(super::APPROVALS_TURN)
+            Some(super::approvals_turn())
         );
         let (a, cmds) = feed(a, vec![settled(Some(1000)), key(KeyCode::Down)]);
         assert_eq!(approvals_turns(&cmds), 0, "once per batch");
         assert_eq!(
             notes(&a)
                 .iter()
-                .filter(|n| *n == super::APPROVALS_TURN)
+                .filter(|n| *n == super::approvals_turn())
                 .count(),
             1
         );
@@ -1041,7 +1117,7 @@ mod tests {
             assert_eq!(approvals_turns(&cmds), 1, "turn {n}: {cmds:?}");
             assert_eq!(
                 notes(&b).last().map(String::as_str),
-                Some(super::MANAGE_TURN)
+                Some(super::manage_turn())
             );
             let (b, cmds) = feed(b, vec![settled(Some(1000)), key(KeyCode::Down)]);
             assert_eq!(approvals_turns(&cmds), 0, "once per batch");
@@ -1051,7 +1127,7 @@ mod tests {
         assert_eq!(approvals_turns(&cmds), 0, "the seventh in a row waits");
         assert_eq!(
             notes(&a).last().map(String::as_str),
-            Some(super::MANAGE_STOPPED)
+            Some(super::manage_stopped())
         );
         // The person speaks: Clio may go on by herself again.
         let mut a = a;
@@ -1155,7 +1231,7 @@ mod tests {
         assert_eq!(approvals_turns(&cmds), 1, "{cmds:?}");
         assert_eq!(
             notes(&a).last().map(String::as_str),
-            Some(super::GRANT_TURN)
+            Some(super::grant_turn())
         );
     }
 
@@ -1217,7 +1293,7 @@ mod tests {
                 "approved a1b2: done",
                 "rejected c3d4: it is not run",
                 "secret LINEAR_TOKEN saved, bound to http_fetch:api.linear.app",
-                super::APPROVALS_TURN,
+                super::approvals_turn(),
             ]
         );
         // Typed by the person: a look-alike block, or one in the middle, stays theirs.

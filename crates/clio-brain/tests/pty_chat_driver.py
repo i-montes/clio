@@ -27,7 +27,18 @@ scenario = sys.argv[1]
 cfg = json.loads(sys.argv[2])
 ENTER, ESC, CTRL_D, CTRL_C, CTRL_S = b"\r", b"\x1b", b"\x04", b"\x03", b"\x13"
 # What the screen shows when the chat waits for a message, and while a turn runs.
-IDLE, BUSY = "Enter send", ["working", "starting"]
+# Clio's own words the driver waits for; a test in another language gives its own (cfg "words").
+W = {
+    "new": "new session",
+    "welcome": "How can I help?",
+    "idle": "Enter send",
+    "busy": ["working", "starting"],
+    "box": "y then Enter",
+    "armed": "other key",
+    "approvals_turn": "turn started by the approvals",
+}
+W.update(cfg.get("words", {}))
+IDLE, BUSY = W["idle"], W["busy"]
 # The sessions drawer is open.
 DRAWER = "n new"
 CHILDREN = []
@@ -163,7 +174,7 @@ def gone(timeout=20.0):
 def open_new_chat(fd):
     """`clio` opens on a new session with the keys in the chat: nothing to press. The session (a
     run, Pi) starts with its first message."""
-    return wait_screen(fd, "new session") and wait_screen(fd, "How can I help?", 30)
+    return wait_screen(fd, W["new"]) and wait_screen(fd, W["welcome"], 30)
 
 
 def idle(fd, timeout=30):
@@ -516,12 +527,13 @@ elif scenario == "approve":
     # "after": what the model answers in it); then leave.
     out["opened"] = open_new_chat(fd)
     out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
-    out["box"] = wait_screen(fd, "y then Enter", 30)
+    out["box"] = wait_screen(fd, W["box"], 30)
+    out["box_text"] = screen()
     time.sleep(1.5)  # the box hears its first key after a quiet second
     send(fd, b"y")
-    out["armed"] = wait_screen(fd, "other key", 10)
+    out["armed"] = wait_screen(fd, W["armed"], 10)
     send(fd, ENTER)
-    out["approvals_turn"] = wait_screen(fd, "turn started by the approvals", 30)
+    out["approvals_turn"] = wait_screen(fd, W["approvals_turn"], 30)
     out["after"] = wait_screen(fd, cfg["after"], 60) and idle(fd)
     if not out["after"]:
         out["screen"] = screen()

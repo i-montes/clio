@@ -2236,21 +2236,35 @@ fn warnings(app: &App) -> Vec<String> {
     let mut v = Vec::new();
     if let Some(h) = &app.home.header {
         if h.config_error.is_some() {
-            v.push("config does not load".to_owned());
+            v.push(
+                crate::cli::words::pick("la configuración no carga", "config does not load")
+                    .to_owned(),
+            );
         } else if h.key == super::home::KeyState::Missing {
-            v.push("model key missing".to_owned());
+            v.push(
+                crate::cli::words::pick("falta la llave del modelo", "model key missing")
+                    .to_owned(),
+            );
         }
         if h.vault.starts_with("created") {
-            v.push("vault stopped".to_owned());
+            v.push(crate::cli::words::pick("baúl detenido", "vault stopped").to_owned());
         }
     }
     if let Some((_, _, fail)) = app.home.doctor
         && fail > 0
     {
-        v.push(format!("doctor: {}", plural(fail, "failure", "failures")));
+        v.push(crate::tr!(
+            "doctor: {}",
+            "doctor: {}",
+            plural(
+                fail,
+                crate::cli::words::pick("fallo", "failure"),
+                crate::cli::words::pick("fallos", "failures")
+            )
+        ));
     }
     if app.debug {
-        v.push("debug".to_owned());
+        v.push(crate::cli::words::pick("depuración", "debug").to_owned());
     }
     v
 }
@@ -2505,43 +2519,74 @@ pub fn draw(f: &mut Frame, app: &App) {
             .lines()
             .map(|l| Line::from(l.to_owned()))
             .collect();
-        let hint = Line::from(Span::styled("any key closes", t.dim()));
-        dialog(f, area, t, " Notice ", lines, hint, t.fail());
+        let hint = Line::from(Span::styled(
+            crate::cli::words::pick("cualquier tecla cierra", "any key closes"),
+            t.dim(),
+        ));
+        dialog(
+            f,
+            area,
+            t,
+            crate::cli::words::pick(" Aviso ", " Notice "),
+            lines,
+            hint,
+            t.fail(),
+        );
     }
+}
+
+/// The approval keys: `y` (the key itself, also in Spanish), then Enter.
+fn y_then_enter() -> &'static str {
+    crate::cli::words::pick("y, luego Enter", "y then Enter")
 }
 
 fn confirm_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
     let t = app.theme;
     let verb = match c.action {
-        Action::Apply => format!("Apply {} file(s) in", c.files),
-        Action::Undo => format!("Undo what was applied ({} file(s)) in", c.files),
-        Action::Promote => format!(
+        Action::Apply => crate::tr!("Aplicar {} archivo(s) en", "Apply {} file(s) in", c.files),
+        Action::Undo => crate::tr!(
+            "Deshacer lo aplicado ({} archivo(s)) en",
+            "Undo what was applied ({} file(s)) in",
+            c.files
+        ),
+        Action::Promote => crate::tr!(
+            "Aprobar la memoria m{} (queda activa y se recordará)",
             "Approve memory m{} (it becomes active and will be remembered)",
             c.id
         ),
-        Action::Archive => format!("Archive memory m{} (it will no longer be remembered)", c.id),
+        Action::Archive => crate::tr!(
+            "Archivar la memoria m{} (ya no se recordará)",
+            "Archive memory m{} (it will no longer be remembered)",
+            c.id
+        ),
         Action::DeleteSession => {
-            "Delete the session? All of it goes to the trash for 30 days, and `clio sessions restore` brings it back whole:".to_owned()
+            crate::cli::words::pick("¿Borrar la sesión? Todo va a la papelera durante 30 días, y `clio sessions restore` la devuelve entera:", "Delete the session? All of it goes to the trash for 30 days, and `clio sessions restore` brings it back whole:").to_owned()
         }
-        Action::Approve => format!("Clio set aside {}. Run it?", c.id),
-        Action::UndoSession => "Undo this session's file changes in".to_owned(),
-        Action::RemoveSkill => format!(
+        Action::Approve => crate::tr!("Clio apartó {}. ¿Correrlo?", "Clio set aside {}. Run it?", c.id),
+        Action::UndoSession => {
+            crate::cli::words::pick("Deshacer los cambios de archivos de esta sesión en", "Undo this session's file changes in").to_owned()
+        }
+        Action::RemoveSkill => crate::tr!(
+            "¿Quitar la skill «{}»? Pi deja de cargarla desde la próxima sesión; sus versiones se guardan.",
             "Remove the skill «{}»? Pi stops loading it from the next session; its versions are kept.",
             clean(&c.id)
         ),
-        Action::RemoveService => format!(
+        Action::RemoveService => crate::tr!(
+            "¿Quitar el servicio «{}»? Deja de correr; sus versiones se guardan.",
             "Remove the service «{}»? It stops running; its versions are kept.",
             clean(&c.id)
         ),
-        Action::RemoveMcp => format!(
+        Action::RemoveMcp => crate::tr!(
+            "¿Quitar el servidor MCP «{}»? Sus archivos, datos y registro van a removed/.",
             "Remove the MCP server «{}»? Its files, data and record go to removed/.",
             clean(&c.id)
         ),
-        Action::ConfirmMcp => format!(
+        Action::ConfirmMcp => crate::tr!(
+            "¿Confirmar las herramientas del servidor MCP «{}» y encenderlo? Estas descripciones son texto suyo:",
             "Confirm the tools of the MCP server «{}» and turn it on? These descriptions are its own text:",
             clean(&c.id)
         ),
-        Action::Bypass => "Turn bypass on?".to_owned(),
+        Action::Bypass => crate::cli::words::pick("¿Activar bypass?", "Turn bypass on?").to_owned(),
     };
     let mut lines = vec![Line::from(Span::styled(verb, t.bold())), Line::from("")];
     // A set-aside action (`«delete» …`): its class in the warning color, the command under it.
@@ -2558,7 +2603,11 @@ fn confirm_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
     }
     if c.names.len() > CONFIRM_FILES {
         lines.push(Line::from(Span::styled(
-            format!("  … and {} more", c.names.len() - CONFIRM_FILES),
+            crate::tr!(
+                "  … y {} más",
+                "  … and {} more",
+                c.names.len() - CONFIRM_FILES
+            ),
             t.dim(),
         )));
     }
@@ -2569,22 +2618,35 @@ fn confirm_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
     if c.action == Action::Approve && !c.armed && !app.quiet() {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
-            "wait a second without typing to answer…",
+            crate::cli::words::pick(
+                "espera un segundo sin escribir para responder…",
+                "wait a second without typing to answer…",
+            ),
             t.dim(),
         )));
     }
     let d = format!("   {}   ", t.dot());
     let hint = if c.action == Action::Approve {
         Line::from(vec![
-            Span::styled(if c.armed { "Enter" } else { "y then Enter" }, t.key()),
-            Span::styled(" yes, run it", t.dim()),
+            Span::styled(if c.armed { "Enter" } else { y_then_enter() }, t.key()),
+            Span::styled(
+                crate::cli::words::pick(" sí, córrelo", " yes, run it"),
+                t.dim(),
+            ),
             Span::styled(d, t.dim()),
-            Span::styled(if c.armed { "other key" } else { "n or Esc" }, t.key()),
             Span::styled(
                 if c.armed {
-                    " goes back"
+                    crate::cli::words::pick("otra tecla", "other key")
                 } else {
-                    " no, reject it"
+                    crate::cli::words::pick("n o Esc", "n or Esc")
+                },
+                t.key(),
+            ),
+            Span::styled(
+                if c.armed {
+                    crate::cli::words::pick(" vuelve atrás", " goes back")
+                } else {
+                    crate::cli::words::pick(" no, recházalo", " no, reject it")
                 },
                 t.dim(),
             ),
@@ -2592,10 +2654,16 @@ fn confirm_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
     } else {
         Line::from(vec![
             Span::styled("y", t.key()),
-            Span::styled(" yes, go on", t.dim()),
+            Span::styled(
+                crate::cli::words::pick(" sí, sigue", " yes, go on"),
+                t.dim(),
+            ),
             Span::styled(d, t.dim()),
-            Span::styled("any other key", t.key()),
-            Span::styled(" cancels", t.dim()),
+            Span::styled(
+                crate::cli::words::pick("cualquier otra tecla", "any other key"),
+                t.key(),
+            ),
+            Span::styled(crate::cli::words::pick(" cancela", " cancels"), t.dim()),
         ])
     };
     let border = if matches!(c.action, Action::Approve | Action::DeleteSession) {
@@ -2604,9 +2672,9 @@ fn confirm_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
         t.accent_line()
     };
     let title = if c.action == Action::Approve {
-        " Approval "
+        crate::cli::words::pick(" Aprobación ", " Approval ")
     } else {
-        " Confirm "
+        crate::cli::words::pick(" Confirmar ", " Confirm ")
     };
     dialog(f, area, t, title, lines, hint, border);
 }
@@ -2620,9 +2688,13 @@ fn block_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm, b: &super::as
     let w = dialog_inner(area);
     let mut body: Vec<Line<'static>> = if c.action == Action::Approve {
         let what = if c.more.is_empty() {
-            format!("Clio set aside {}.", c.id)
+            crate::tr!("Clio apartó {}.", "Clio set aside {}.", c.id)
         } else {
-            format!("Clio set aside {} items.", c.more.len() + 1)
+            crate::tr!(
+                "Clio apartó {} elementos.",
+                "Clio set aside {} items.",
+                c.more.len() + 1
+            )
         };
         vec![Line::from(Span::styled(what, t.bold())), Line::from("")]
     } else {
@@ -2651,25 +2723,35 @@ fn block_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm, b: &super::as
     if !c.armed && !app.quiet() {
         foot.push(Line::from(""));
         foot.push(Line::from(Span::styled(
-            "wait a second without typing to answer…",
+            crate::cli::words::pick(
+                "espera un segundo sin escribir para responder…",
+                "wait a second without typing to answer…",
+            ),
             t.dim(),
         )));
     }
     let d = format!("   {}   ", t.dot());
     let hint = Line::from(vec![
-        Span::styled(if c.armed { "Enter" } else { "y then Enter" }, t.key()),
+        Span::styled(if c.armed { "Enter" } else { y_then_enter() }, t.key()),
         Span::styled(b.yes().to_owned(), t.dim()),
         Span::styled(d, t.dim()),
-        Span::styled(if c.armed { "other key" } else { "n or Esc" }, t.key()),
         Span::styled(
             if c.armed {
-                " goes back"
-            } else if c.action == Action::Approve && !c.more.is_empty() {
-                " no to all"
-            } else if c.action == Action::Approve {
-                " no, reject it"
+                crate::cli::words::pick("otra tecla", "other key")
             } else {
-                " no, leave it as it is"
+                crate::cli::words::pick("n o Esc", "n or Esc")
+            },
+            t.key(),
+        ),
+        Span::styled(
+            if c.armed {
+                crate::cli::words::pick(" vuelve atrás", " goes back")
+            } else if c.action == Action::Approve && !c.more.is_empty() {
+                crate::cli::words::pick(" no a todo", " no to all")
+            } else if c.action == Action::Approve {
+                crate::cli::words::pick(" no, recházalo", " no, reject it")
+            } else {
+                crate::cli::words::pick(" no, déjalo como está", " no, leave it as it is")
             },
             t.dim(),
         ),
@@ -2711,9 +2793,9 @@ fn block_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm, b: &super::as
     };
     let all: Vec<Line<'static>> = rows.into_iter().chain(foot).collect();
     let title = if c.action == Action::Approve {
-        " Approval "
+        crate::cli::words::pick(" Aprobación ", " Approval ")
     } else {
-        " Confirm "
+        crate::cli::words::pick(" Confirmar ", " Confirm ")
     };
     dialog_box(f, area, t, title, all, t.warn());
 }

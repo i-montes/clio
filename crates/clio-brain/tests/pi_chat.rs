@@ -1692,6 +1692,75 @@ fn an_approval_in_the_chat_starts_a_turn_that_carries_what_came_of_it() {
     w.assert_key_nowhere();
 }
 
+// The same approval with Spanish saved at install: the box, its keys and the note of the turn
+// it starts are in Spanish, and none of their English words is left on screen.
+#[test]
+fn an_approval_box_speaks_the_language_saved_at_install() {
+    if can_run("approve", true).is_none() {
+        return;
+    }
+    let w = World::new_with(
+        r#"[{"tool_calls":[{"name":"write","arguments":{"reason":"vaciar","path":"backup.sql","content":"nada\n"}}]},{"text":"te espera"},{"text":"el respaldo quedó vacío"}]"#,
+        &[],
+    );
+    let cfg_path = w.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["mode"] = json!("host");
+    cfg["ui"]["language"] = json!("es");
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+    std::fs::write(w.home().join("backup.sql"), "datos\n").unwrap();
+    let v = w.pty_with(
+        "approve",
+        json!({"ask": "vacía el respaldo", "answer": "te espera", "after": "el respaldo quedó vacío",
+            "words": {"new": "sesión nueva", "welcome": "¿En qué te ayudo?", "idle": "Enter enviar",
+                "busy": ["trabajando", "arrancando"], "box": "y, luego Enter", "armed": "otra tecla",
+                "approvals_turn": "turno que empezaron las aprobaciones"}}),
+        &[("CLIO_JAIL", "off")],
+        &decoy(),
+    );
+    ok(
+        &v,
+        &[
+            "opened",
+            "answered",
+            "box",
+            "armed",
+            "approvals_turn",
+            "after",
+        ],
+    );
+    let shown = v["box_text"].as_str().unwrap();
+    for es in [
+        "Aprobación",
+        "Clio apartó",
+        "esto aprueba",
+        "contexto",
+        "1 espera tu aprobación",
+        "n o Esc",
+        "no, recházalo",
+    ] {
+        assert!(shown.contains(es), "{es}: {shown}");
+    }
+    for en in [
+        "Approval",
+        "set aside",
+        "approves",
+        "context ",
+        "failure",
+        "then Enter",
+        "reject it",
+        "waiting for approval",
+    ] {
+        assert!(!shown.contains(en), "{en}: {shown}");
+    }
+    assert_eq!(v["code"], json!(0), "{v:#}");
+    assert_eq!(
+        std::fs::read_to_string(w.home().join("backup.sql")).unwrap(),
+        "nada\n"
+    );
+}
+
 /// Catalog server `tavily` installed in `w` exactly as the catalog has it (no package files: it is
 /// never started here), off waiting for its token, as `clio mcp add` and the setup leave it.
 fn tavily_waiting(w: &World) -> PathBuf {

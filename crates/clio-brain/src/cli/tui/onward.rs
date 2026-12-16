@@ -466,7 +466,7 @@ mod tests {
     use crossterm::event::KeyCode;
 
     use super::super::app::{App, Bg, Cmd, Input};
-    use super::super::approvals::ACTS_HELD;
+    use super::super::approvals::acts_held;
     use super::super::tests::{ch, key};
     use super::super::tests_ask::{OPTIONS, secrets, select};
     use super::super::tests_review::idle;
@@ -1155,7 +1155,7 @@ mod tests {
             );
             // Said once, in fixed words, where a turn would have started (a window's summary goes
             // after the person's message's turn: nothing to say of it now).
-            let held = notes(&a).iter().filter(|n| *n == ACTS_HELD).count();
+            let held = notes(&a).iter().filter(|n| *n == acts_held()).count();
             assert_eq!(held, usize::from(why != "a window ended"), "{why}");
             let (a, cmds) = writes(a, "go on");
             assert_eq!(
@@ -1187,7 +1187,7 @@ mod tests {
         assert!(a.chat.review.findings.is_none());
         assert_eq!(
             notes(&a).last().map(String::as_str),
-            Some(super::super::review::REVIEW_HELD)
+            Some(super::super::review::review_held())
         );
         let (a, cmds) = feed(a, vec![tick(), found(0)]);
         assert!(self_started(&cmds).is_empty(), "{cmds:?}");
@@ -1235,7 +1235,7 @@ mod tests {
         );
         assert!(self_started(&cmds).is_empty(), "{cmds:?}");
         assert!(!notes(&a).iter().any(|n| n.starts_with("turn started by")));
-        assert_eq!(notes(&a).iter().filter(|n| *n == ACTS_HELD).count(), 1);
+        assert_eq!(notes(&a).iter().filter(|n| *n == acts_held()).count(), 1);
         let (a, cmds) = writes(a, "go on with the list");
         assert_eq!(
             cmds,
@@ -1262,7 +1262,7 @@ mod tests {
         assert_eq!(held, 1, "{cmds:?}");
         let said = notes(&a)
             .iter()
-            .filter(|n| *n == super::super::review::REVIEW_HELD)
+            .filter(|n| *n == super::super::review::review_held())
             .count();
         assert_eq!(said, 1);
         let (a, cmds) = writes(a, "go on");
@@ -1304,8 +1304,8 @@ mod tests {
         let (a, cmds) = feed(a, vec![reviewed(FAILS, None), tick(), tick()]);
         assert!(self_started(&cmds).is_empty(), "{cmds:?}");
         let held = |n: &str| notes(&a).iter().filter(|m| *m == n).count();
-        assert_eq!(held(ACTS_HELD), 1);
-        assert_eq!(held(super::super::review::REVIEW_HELD), 1);
+        assert_eq!(held(acts_held()), 1);
+        assert_eq!(held(super::super::review::review_held()), 1);
         assert!(
             !notes(&a).iter().any(|n| n.starts_with("turn started by")),
             "{:?}",
