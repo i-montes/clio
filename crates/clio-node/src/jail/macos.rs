@@ -213,10 +213,7 @@ impl Launcher {
                 dev_bin.join(name).to_string_lossy().into_owned()
             };
         }
-        // The user's processes now, the run's own, and a margin for what starts meanwhile. The
-        // count is the whole user's, so other jails and builds running at the same time spend
-        // the margin too (with 64, a test run with several jails at once ran out of it and a
-        // jailed `fork` failed with EAGAIN). It stays a cap: never past `room`.
+        // The user's processes now, the run's own, and a margin for what starts meanwhile.
         // Below this `clio`'s own limit, with room left for it: a jail that fills the user's
         // count must not leave `clio` unable to start `ps` for its guard.
         let own = own_processes()?;
@@ -226,7 +223,7 @@ impl Launcher {
                 "this user runs {own} processes, too near the system's limit to start a jail"
             ));
         }
-        let user_procs = (own + lim.procs + 256).min(room);
+        let user_procs = (own + lim.procs + 64).min(room);
         a.extend(ulimits(lim, user_procs, &work, &argv));
         Ok(a)
     }

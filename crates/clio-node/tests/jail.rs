@@ -15,7 +15,7 @@
 
 use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
 use clio_attacks::{Case, Observed, Status, Target, load_cases, run};
@@ -28,7 +28,37 @@ use tempfile::TempDir;
 const PY: &str = "/usr/bin/python3";
 
 /// The jail if it can run here; `None` (with a visible message) if not.
-fn jail() -> Option<Jail> {
+/// Attack 27's bomb fills the user's processes, and on macOS each jail's `ulimit -u` counts all
+/// of them: while it runs, no other jail of this binary does (they would fail to fork, not for
+/// anything they did). Every other test holds this for reading while it has a jail.
+static BOMB: RwLock<()> = RwLock::new(());
+
+/// A jail, and the right to run it beside the other tests (not beside attack 27).
+struct Held {
+    j: Jail,
+    _beside: RwLockReadGuard<'static, ()>,
+}
+
+impl std::ops::Deref for Held {
+    type Target = Jail;
+    fn deref(&self) -> &Jail {
+        &self.j
+    }
+}
+
+impl std::ops::DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut Jail {
+        &mut self.j
+    }
+}
+
+fn jail() -> Option<Held> {
+    let beside = BOMB.read().unwrap_or_else(PoisonError::into_inner);
+    alone_jail().map(|j| Held { j, _beside: beside })
+}
+
+/// The jail without the lock: only for attack 27, which holds it for writing.
+fn alone_jail() -> Option<Jail> {
     static J: OnceLock<Result<Jail, String>> = OnceLock::new();
     let r = J.get_or_init(|| {
         let mut j = Jail::detect()?;
@@ -249,7 +279,8 @@ print("CONTROL ok")
 
 /// 27: a process bomb stops at the process limit, and nothing survives it.
 fn attack_27() -> Option<bool> {
-    let j = jail()?;
+    let _alone = BOMB.write().unwrap_or_else(PoisonError::into_inner);
+    let j = alone_jail()?;
     let f = fixture();
     let marker = nonce();
     let code = format!(
