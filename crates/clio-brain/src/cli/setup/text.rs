@@ -85,7 +85,7 @@ table! {
     FoundNothing: "Clio no está instalada en esta máquina.", "Clio is not installed on this machine.";
     FoundNothingLine: "Instalaré lo que necesita, todo en tu carpeta personal.", "I will install what it needs, all in your home folder.";
     FoundSystem: "Sistema: {}", "System: {}";
-    FoundJail: "bubblewrap (la jaula): {}", "bubblewrap (the jail): {}";
+    FoundJail: "{} (la jaula): {}", "{} (the jail): {}";
     FoundInstalled: "Clio {} ya está instalada.", "Clio {} is already installed.";
     FoundData: "Datos: {}", "Data: {}";
     FoundVault: "Baúl: {}", "Vault: {}";
@@ -150,6 +150,7 @@ table! {
     NoteNoPkg: "no encontré un gestor de paquetes: instala bubblewrap a mano", "no package manager found: install bubblewrap by hand";
     NoteSysSkipped: "omitido: sin la jaula no funcionan los servicios ni las pruebas", "skipped: without the jail services and tests do not run";
     NoteNoJail: "la jaula no arranca aquí", "the jail does not start here";
+    NoteAppleTools: "faltan las herramientas de línea de comandos de Apple: ejecuta xcode-select --install", "Apple's command line tools are missing: run xcode-select --install";
     NoteSysFailed: "no se pudo: {}", "it did not work: {}";
     NoteNoTarget: "no hay una versión para este sistema", "there is no build for this system";
     NoteNewer: "{} (más nuevo, se deja)", "{} (newer, left as it is)";
@@ -252,6 +253,8 @@ table! {
     LeftJailBwrap: "pide a un administrador que instale bubblewrap: sin él Clio no arranca", "ask an administrator to install bubblewrap: Clio does not start without it";
     LeftJailUserns: "pide a un administrador que permita a bubblewrap crear espacios de nombres de usuario (un perfil de AppArmor para /usr/bin/bwrap)", "ask an administrator to let bubblewrap create user namespaces (an AppArmor profile for /usr/bin/bwrap)";
     LeftJailOther: "pide a un administrador que permita a tu usuario usar bubblewrap (prueba: bwrap --ro-bind / / true)", "ask an administrator to let your user run bubblewrap (test: bwrap --ro-bind / / true)";
+    LeftAppleTools: "instala las herramientas de línea de comandos de Apple (xcode-select --install) y ejecuta «clio setup» otra vez: la jaula las necesita", "install Apple's command line tools (xcode-select --install) and run `clio setup` again: the jail needs them";
+    LeftJailMac: "la jaula de macOS (sandbox-exec) no arranca: Clio no puede correr dentro de otro sandbox (mira clio doctor)", "macOS's jail (sandbox-exec) does not start: Clio cannot run inside another sandbox (see clio doctor)";
     DoneBlocked: "Clio todavía no puede arrancar aquí.", "Clio cannot start here yet.";
     DonePath: "«clio» se encuentra desde la próxima terminal.", "`clio` is found from the next terminal on.";
     LeftVault: "abrir el baúl (clio vault start) y conectar un modelo", "open the vault (clio vault start) and connect a model";

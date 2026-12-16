@@ -9,6 +9,11 @@
       "linux-arm64": {
         "url": "https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux-arm64/chrome-linux-arm64.zip",
         "sha256": "4a9ea5f9422e268fff9df19908365b6d1e92da154607d0f90c7138cf6c42ce38"
+      },
+      "darwin-arm64": {
+        "url": "https://cdn.playwright.dev/builds/cft/159.0.8154.6/mac-arm64/chrome-mac-arm64.zip",
+        "sha256": "43609676a41e29d1c7667935eb914a422eca98b2e49dcbfd6f3e9794202de12a",
+        "program": "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
       }
     }
   },

@@ -187,10 +187,14 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 pub struct File {
     pub url: String,
     pub sha256: String,
+    /// The program inside the archive's one folder when it is not `chrome` there (macOS's is
+    /// inside the app): the installer puts a `chrome` beside it that starts it.
+    #[serde(default)]
+    pub program: Option<String>,
 }
 
 /// The Chromium revision the catalog's `@playwright/mcp` asks for, per platform
-/// (`linux-x64`, `linux-arm64`).
+/// (`linux-x64`, `linux-arm64`, `darwin-arm64`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Browser {
@@ -1166,7 +1170,7 @@ mod tests {
             }
         }
         assert!(c.browser.revision.bytes().all(|b| b.is_ascii_digit()));
-        for p in ["linux-x64", "linux-arm64"] {
+        for p in ["linux-x64", "linux-arm64", "darwin-arm64"] {
             let f = &c.browser.files[p];
             assert!(
                 f.url.starts_with("https://cdn.playwright.dev/"),
