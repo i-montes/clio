@@ -14,6 +14,11 @@ pub(crate) fn clipboard_png() -> Result<(&'static str, &'static [&'static str]),
     })
 }
 
+/// What the clipboard program printed is the PNG itself.
+pub(crate) fn clipboard_bytes(out: Vec<u8>) -> Vec<u8> {
+    out
+}
+
 /// `xdg-open`, in a desktop session (`DISPLAY`, `WAYLAND_DISPLAY`) that has it on the `PATH`.
 pub(crate) fn browser() -> Option<&'static str> {
     let desktop =

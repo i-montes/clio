@@ -12,6 +12,7 @@ mod macos;
 use macos as os;
 
 /// `NOTIFIER`: the desktop notifier, by its fixed path. `clipboard_png`: the program and arguments
-/// that print the clipboard's PNG, or why there is none. `browser`: the program that opens an
+/// that print the clipboard's PNG, or why there is none; `clipboard_bytes`: the PNG in what it
+/// printed. `browser`: the program that opens an
 /// address in the person's browser, when there is a desktop to open it on.
-pub(crate) use os::{NOTIFIER, browser, clipboard_png};
+pub(crate) use os::{NOTIFIER, browser, clipboard_bytes, clipboard_png};
