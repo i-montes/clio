@@ -82,3 +82,8 @@ los mismos bytes (comprobado). Sin imagen, sale con código 1 (error -1700): es 
 - un reinicio sin FileVault y sin inicio automático, con el LaunchDaemon;
 - un aviso que se ve en pantalla;
 - que `/var/folders` de verdad limpie un socket viejo (si no lo hace, igual se queda `<data>/run`).
+- los permisos de privacidad de macOS (TCC) cuando `clio` corre desde `launchd`, sin terminal:
+  si la ronda o un servicio que lee una carpeta como Documentos o Escritorio recibe un permiso
+  negado, y qué ve la persona;
+- `clio services daemon`: instalar y quitar el LaunchDaemon con las líneas que imprime, y que
+  corra como la persona, nunca como root.
