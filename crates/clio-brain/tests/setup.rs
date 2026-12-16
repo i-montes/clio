@@ -1,14 +1,19 @@
 #![allow(clippy::unwrap_used)]
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 //! `clio setup --yes` and `clio update` end to end, with no network and nothing of the machine:
 //! a temporary HOME, a local release (`CLIO_RELEASE_BASE`), a fake Node tarball, a fake
 //! clio-memory release and model (`CLIO_TEST_PINS`), and fake `sudo`, `apt-get`, `loginctl` and
-//! `systemctl` that log their arguments and environment (`CLIO_TEST_SYSTEM`). The binaries run
-//! from the HOME's `.local/bin`, where the installer puts them. Linux only: the fake systemd and
-//! `/proc`.
+//! `systemctl`, or a Mac's `sandbox-exec`, `xcode-select`, `launchctl` and `security`, that log
+//! their arguments and environment (`CLIO_TEST_SYSTEM`). The binaries run from the HOME's
+//! `.local/bin`, where the installer puts them. Most tests are Linux's (the fake systemd and
+//! `/proc`); the Mac's are its twins.
 #![allow(
     clippy::disallowed_methods,
     reason = "a test starts programs itself, outside Clio"
+)]
+#![cfg_attr(
+    target_os = "macos",
+    allow(dead_code, unused_imports, reason = "helpers only Linux's tests use")
 )]
 
 use std::collections::BTreeMap;
@@ -89,8 +94,9 @@ fn place(from: &Path, to: &Path) {
 
 /// The release's name for this system.
 fn target() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "x86_64-unknown-linux-gnu",
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", _) => "aarch64-apple-darwin",
+        (_, "x86_64") => "x86_64-unknown-linux-gnu",
         _ => "aarch64-unknown-linux-gnu",
     }
 }
@@ -251,6 +257,16 @@ esac
                 "{log}\ncase \"$2\" in is-active) [ -f \"$D/active\" ];; enable) touch \"$D/active\";; disable) rm -f \"$D/active\";; esac"
             ),
         );
+        // A Mac's: its jail starts, its tools are there, and launchd keeps one agent loaded.
+        script(&d.join("sandbox-exec"), log);
+        script(&d.join("xcode-select"), log);
+        script(&d.join("security"), log);
+        script(
+            &d.join("launchctl"),
+            &format!(
+                "{log}\ncase \"$1\" in bootstrap) touch \"$D/loaded\";; bootout) [ -f \"$D/loaded\" ] && rm \"$D/loaded\";; print) case \"$2\" in */*/*) [ -f \"$D/loaded\" ];; esac;; esac"
+            ),
+        );
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
@@ -268,6 +284,8 @@ esac
             .env("CLIO_SKIP_PI_INSTALL", "1")
             // The machine's own `systemd-creds` is never used: none, unless a test makes this one.
             .env("CLIO_SYSTEMD_CREDS", self.p("systemd-creds"))
+            // Nor the Mac's Keychain: the fake `security` only logs.
+            .env("CLIO_SECURITY", self.p("sys/security"))
             .env("CLIO_HOST_CHECK", self.p("host-check.sh"))
             .current_dir(self.root.path())
             .stdin(Stdio::null());
@@ -309,6 +327,7 @@ impl Drop for Fx {
 /// Files that change on every run by design.
 const VOLATILE: &[&str] = &[".local/share/clio/update.json"];
 
+#[cfg(target_os = "linux")]
 #[test]
 fn setup_installs_everything_and_a_second_run_changes_nothing() {
     let f = Fx::new();
@@ -455,6 +474,7 @@ fn setup_installs_everything_and_a_second_run_changes_nothing() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn update_keeps_the_persons_data_byte_for_byte_and_says_what_changed() {
     let f = Fx::new();
@@ -549,6 +569,7 @@ fn update_keeps_the_persons_data_byte_for_byte_and_says_what_changed() {
     assert!(!f.home().join("reexec.log").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn update_without_a_terminal_asks_nothing_and_says_how_many_are_left() {
     let f = Fx::new();
@@ -634,6 +655,7 @@ impl Fx {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn update_in_a_terminal_asks_each_new_question_once() {
     let f = Fx::new();
@@ -836,6 +858,7 @@ fn a_seal_that_fails_warns_and_does_not_fail_the_update() {
 
 // The owner's Temis server is retired: its flags are unknown options now, and a judge an older
 // Clio left there (even one the flags noted as the person's) goes local on the next update.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_retired_temis_server_is_no_option_and_an_update_moves_it_to_local() {
     let f = Fx::new();
@@ -929,6 +952,7 @@ fn update_replaces_both_binaries_or_neither_and_goes_on_in_the_new_one() {
 
 // The release cannot be read: the setup says so in its row and goes on; install.sh's `--fresh`
 // looks for nothing; `clio update`, whose whole job that is, fails.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_unreachable_release_warns_in_setup_and_fails_update() {
     let f = Fx::new();
@@ -1016,6 +1040,7 @@ fn serve(
     (format!("http://127.0.0.1:{port}"), tx, h)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_update_killed_mid_download_leaves_a_working_install() {
     let f = Fx::new();
@@ -1094,6 +1119,7 @@ fn an_update_killed_mid_download_leaves_a_working_install() {
     assert!(!stage.exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn without_a_terminal_setup_says_what_to_run_and_exits_0() {
     let f = Fx::new();
@@ -1155,6 +1181,7 @@ os.kill(pid, 9)
 print(json.dumps({"saw": saw, "code": None, "tail": seen[-400:].decode("utf-8", "replace")}))
 "#;
 
+#[cfg(target_os = "linux")]
 #[test]
 fn setup_with_stdin_not_a_terminal_uses_dev_tty() {
     let f = Fx::new();
@@ -1186,6 +1213,7 @@ fn setup_with_stdin_not_a_terminal_uses_dev_tty() {
 /// `clio doctor`.
 ///
 /// `cargo test -p clio-brain --test setup real_flow -- --ignored --nocapture`
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "downloads Node, clio-memory, its model and Pi"]
 fn real_flow() {
@@ -1238,6 +1266,7 @@ fn real_flow() {
 // Ctrl-C there is the terminal's SIGINT to the whole foreground process group, which the test
 // sends to the group of its own `clio` (never to a terminal). The download (a fake `curl` that
 // says its pid and waits) must stop with Clio, not run on alone.
+#[cfg(target_os = "linux")]
 #[test]
 fn ctrl_c_at_a_plain_command_stops_the_download_it_started() {
     use std::os::unix::process::CommandExt;
@@ -1295,6 +1324,7 @@ fn ctrl_c_at_a_plain_command_stops_the_download_it_started() {
 
 // The timer's unit runs the installed clio (`~/.local/bin/clio`), from the installer and from
 // an update that finds the timer missing and sets it up again.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_timer_runs_the_installed_clio_after_install_and_update() {
     let f = Fx::new();
@@ -1323,4 +1353,72 @@ fn the_timer_runs_the_installed_clio_after_install_and_update() {
         "{}",
         f.calls()
     );
+}
+
+// ---- the Mac's twins ---------------------------------------------------------------------------
+
+// A Mac: the same install with no `sudo`, no package manager and no lingering (the jail comes with
+// the system; Apple's tools are checked); the timer is a LaunchAgent of the person's that runs the
+// installed `clio`; the Keychain is not touched without a yes. A second run changes nothing.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_a_mac_setup_installs_everything_with_no_sudo_and_a_launch_agent() {
+    let f = Fx::new();
+    let key = f.p("secrets/key").display().to_string();
+    let extra = ["--connector", "anthropic-api", "--key-file", &key];
+    let o = f.setup(&extra);
+    let out = all(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(f.data().join("node/bin/node").is_file(), "{out}");
+    assert!(
+        f.home()
+            .join(".cache/clio-models/onnxruntime/cpu/lib/libonnxruntime.so")
+            .is_file(),
+        "{out}"
+    );
+    assert!(text(&f.clio(&["vault", "list"]).stdout).contains("anthropic"));
+    assert!(
+        out.contains("macOS: the jail (Seatbelt) comes with the system"),
+        "{out}"
+    );
+    let calls = f.calls();
+    for none in ["sudo ", "apt-get ", "loginctl ", "systemctl ", "security"] {
+        assert!(!calls.lines().any(|l| l.starts_with(none)), "{calls}");
+    }
+    assert!(calls.lines().any(|l| l == "xcode-select -p"), "{calls}");
+    let plist = f
+        .home()
+        .join("Library/LaunchAgents/com.clio.services.plist");
+    let unit = std::fs::read_to_string(&plist).unwrap();
+    let exe = format!("<string>{}</string>", f.bin().join("clio").display());
+    assert!(unit.contains(&exe), "{unit}");
+    assert!(calls.contains("launchctl bootstrap gui/"), "{calls}");
+
+    let before = tree(&f.home(), VOLATILE);
+    let n = f.calls().lines().count();
+    let o = f.setup(&extra);
+    assert!(o.status.success(), "{}", all(&o));
+    assert_eq!(tree(&f.home(), VOLATILE), before, "{}", all(&o));
+    let again = f.calls();
+    assert!(
+        !again
+            .lines()
+            .skip(n)
+            .any(|l| l.starts_with("launchctl boot")),
+        "loaded again: {again}"
+    );
+}
+
+// Without Apple's command line tools a Mac's jail cannot start: the setup says the command, goes
+// on with the rest, and does not open the chat.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_a_mac_without_apples_tools_setup_says_how_to_get_them() {
+    let f = Fx::new();
+    script(&f.p("sys/xcode-select"), "exit 2");
+    let o = f.setup(&["--no-model"]);
+    let out = all(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("xcode-select --install"), "{out}");
+    assert!(f.data().join("node/bin/node").is_file(), "{out}");
 }

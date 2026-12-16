@@ -67,23 +67,23 @@ publicar, Iván instala desde una carpeta con los binarios de una corrida manual
 - Modify: `crates/clio-brain/src/cli/setup/{mod.rs,steps.rs,questions.rs,fetch.rs,text.rs}`,
   `crates/clio-brain/src/cli/setup/os/macos.rs`, `crates/clio-brain/src/cli/setup/tests.rs`
 
-- [ ] **Paso 1.** `Sys::from_env` en macOS: las carpetas del sistema de arriba, sin `linger`, sin
+- [x] **Paso 1.** `Sys::from_env` en macOS: las carpetas del sistema de arriba, sin `linger`, sin
   AppArmor. Los campos que solo son de Linux viven en `os/linux.rs` (fase 0).
-- [ ] **Paso 2.** `system_steps()` de macOS: no hay momento de `sudo` (no hay nada que instalar: la
+- [x] **Paso 2.** `system_steps()` de macOS: no hay momento de `sudo` (no hay nada que instalar: la
   jaula y `launchd` vienen con el sistema). Un único requisito: las herramientas de línea de
   comandos de Apple (`/usr/bin/xcode-select -p` sale 0). Si faltan, setup lo dice con el comando
   (`xcode-select --install`) y sigue; `run_tests` queda sin ofrecer hasta que estén.
-- [ ] **Paso 3.** `ask_mcp` y los paquetes del navegador hoy se saltan fuera de Linux
+- [x] **Paso 3.** `ask_mcp` y los paquetes del navegador hoy se saltan fuera de Linux
   (`!self.sys.linux`). En macOS se ofrecen: el navegador de pruebas se descarga
   (`chrome-mac-arm64`) con su suma fijada en `fetch.rs`, como los de Linux, y no pide paquetes del
   sistema.
-- [ ] **Paso 4.** Lo que se descarga: Node (`darwin-arm64` ya está en `NODE_SUMS`), clio-memory,
+- [x] **Paso 4.** Lo que se descarga: Node (`darwin-arm64` ya está en `NODE_SUMS`), clio-memory,
   ONNX Runtime y Temis. Para cada uno, comprobar que hay entrada y suma para `darwin-arm64` y que
   el archivo existe de verdad en su origen; una entrada que falte se añade con su suma verificada
   contra la fuente oficial, nunca copiada de otro sitio.
-- [ ] **Paso 5.** Las preguntas: el baúl que se abre solo (fase 2), el timer. Las de linger no
+- [x] **Paso 5.** Las preguntas: el baúl que se abre solo (fase 2), el timer. Las de linger no
   salen.
-- [ ] **Paso 6.** Las pruebas de setup con `CLIO_TEST_SYSTEM` tienen su par de macOS (un sistema de
+- [x] **Paso 6.** Las pruebas de setup con `CLIO_TEST_SYSTEM` tienen su par de macOS (un sistema de
   mentira con `sandbox-exec`, `launchctl` y `security`).
 - [ ] **Paso 7.** Verificar en el CI de macOS: `clio setup --yes` contra una carpeta de hogar
   temporal llega al final. Commit: `feat(setup): la instalación funciona en macOS`.

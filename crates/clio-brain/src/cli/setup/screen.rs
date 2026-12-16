@@ -797,7 +797,10 @@ pub fn found_page(dirs: &Dirs, sys: &Sys, lang: Lang) -> Page {
                         std::env::consts::ARCH
                     )],
                 ),
-                M::FoundJail.fill(lang, &[&t(if f.bwrap { M::Present } else { M::Missing })]),
+                M::FoundJail.fill(
+                    lang,
+                    &[f.jail.0, &t(if f.jail.1 { M::Present } else { M::Missing })],
+                ),
             ],
         };
     }
