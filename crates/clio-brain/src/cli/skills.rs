@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::home::Dirs;
+use super::words::pick;
 use super::{Res, io_err, mkdir_private, now_ms, write_private};
+use crate::tr;
 
 /// The skill Clio ships: installed when missing, without a review (it is Clio's own text); a
 /// later change to it goes through `skill_write` like any other.
@@ -942,14 +944,18 @@ pub fn apply_reports(root: &Path, toolhost_run: &Path) -> Vec<String> {
 pub fn lines(root: &Path) -> Vec<String> {
     let all = records(root);
     if all.is_empty() {
-        return vec!["no skills yet".into()];
+        return vec![pick("aún no hay habilidades", "no skills yet").into()];
     }
     all.iter()
         .map(|r| {
             let state = if r.enabled {
-                "on".to_owned()
+                pick("activa", "on").to_owned()
             } else {
-                format!("off ({})", r.off.as_deref().unwrap_or("off"))
+                tr!(
+                    "apagada ({})",
+                    "off ({})",
+                    r.off.as_deref().unwrap_or("off")
+                )
             };
             let passed = r
                 .versions
@@ -965,13 +971,13 @@ pub fn lines(root: &Path) -> Vec<String> {
                 .find(|v| v.n == r.current)
                 .and_then(|v| Some((v.origin.as_deref()?, v.commit.as_deref())))
                 .map_or_else(String::new, |(o, c)| {
-                    format!(
-                        " · from {o}{}",
-                        c.map_or_else(String::new, |c| format!(" at {}", &c[..c.len().min(12)]))
-                    )
+                    let at = c.map_or_else(String::new, |c| {
+                        tr!(" en {}", " at {}", &c[..c.len().min(12)])
+                    });
+                    tr!(" · de {o}{at}", " · from {o}{at}")
                 });
             let fails = if r.failures > 0 {
-                format!(" · {} failed in a row", r.failures)
+                tr!(" · {} fallos seguidos", " · {} failed in a row", r.failures)
             } else {
                 String::new()
             };
@@ -1373,7 +1379,8 @@ fn shared_open_with(d: &Dirs, io: Look) -> Vec<String> {
             let _ = clio_toolhost::pending::reject(&st, &p.id);
         }
         if !ask.is_empty() {
-            notes.push(format!(
+            notes.push(tr!(
+                "{} habilidad(es) de ~/.agents/skills son nuevas o cambiaron; bypass no añade ninguna por sí solo, porque nadie las pidió · pídeselas a Clio, o corre `clio skills add ~/.agents/skills`",
                 "{} skill(s) in ~/.agents/skills are new or changed; bypass adds none by itself, since nobody asked for them · ask Clio for them, or run `clio skills add ~/.agents/skills`",
                 ask.len()
             ));
@@ -1395,7 +1402,8 @@ fn shared_open_with(d: &Dirs, io: Look) -> Vec<String> {
         }
         let name = a["name"].as_str().unwrap_or("").to_owned();
         if let Err(e) = clio_toolhost::pending::set_aside_added(&st, SHARED_RUN, SHARED_RUN, a) {
-            notes.push(super::tui::sanitize::line(&format!(
+            notes.push(super::tui::sanitize::line(&tr!(
+                "la habilidad «{name}» de ~/.agents/skills no pudo esperar tu respuesta: {e}",
                 "the skill «{name}» of ~/.agents/skills could not wait for your answer: {e}"
             )));
         }
@@ -1410,7 +1418,13 @@ fn sync(d: &Dirs, args: &[String]) -> Res<()> {
     use std::io::IsTerminal;
     let cfg = super::home::Config::load(d)?;
     if !cfg.skills.shared {
-        println!("the look at ~/.agents/skills is off (skills.shared in config.json)");
+        println!(
+            "{}",
+            pick(
+                "la mirada a ~/.agents/skills está apagada (skills.shared en config.json)",
+                "the look at ~/.agents/skills is off (skills.shared in config.json)"
+            )
+        );
         return Ok(());
     }
     let (port, clean) = outside(d, &cfg);
@@ -1435,21 +1449,37 @@ fn sync_with(
 ) -> Res<()> {
     let yes = args.iter().any(|a| a == "--yes");
     if let Some(a) = args.iter().find(|a| *a != "--yes") {
-        return Err(format!("clio skills sync [--yes]: unknown {a:?}"));
+        return Err(tr!(
+            "clio skills sync [--yes]: {a:?} desconocido",
+            "clio skills sync [--yes]: unknown {a:?}"
+        ));
     }
     if !tty && !yes {
-        return Err("clio skills sync asks you at a terminal, and standard input is not one: nothing was added (run it at a terminal, or give --yes to add them without asking)".into());
+        return Err(pick(
+            "clio skills sync te pregunta en una terminal, y la entrada estándar no es una: no se añadió nada (córrelo en una terminal, o da --yes para añadirlas sin preguntar)",
+            "clio skills sync asks you at a terminal, and standard input is not one: nothing was added (run it at a terminal, or give --yes to add them without asking)",
+        )
+        .into());
     }
     // One look at a time: a chat's waits for this one, and this one for a chat's.
     let _held = look_lock(&root(d), true)?;
-    println!("reading ~/.agents/skills…");
+    println!(
+        "{}",
+        pick("leyendo ~/.agents/skills…", "reading ~/.agents/skills…")
+    );
     let (notes, ask) = shared_look(d, io, true, &|_| false);
     let ask = ask.unwrap_or_default();
     for n in &notes {
         println!("{n}");
     }
     if ask.is_empty() {
-        println!("nothing new or changed in ~/.agents/skills to add");
+        println!(
+            "{}",
+            pick(
+                "nada nuevo ni cambiado en ~/.agents/skills que añadir",
+                "nothing new or changed in ~/.agents/skills to add"
+            )
+        );
         return Ok(());
     }
     println!();
@@ -1465,14 +1495,18 @@ fn sync_with(
     let n = ask.len();
     let root = root(d);
     if yes
-        || confirm(&format!(
-            "add {} as shown above?",
-            if n == 1 {
-                "this skill".to_owned()
-            } else {
-                format!("these {n} skills")
-            }
-        ))
+        || confirm(&if n == 1 {
+            pick(
+                "¿añadir esta habilidad tal como se muestra arriba?",
+                "add this skill as shown above?",
+            )
+            .to_owned()
+        } else {
+            tr!(
+                "¿añadir estas {n} habilidades tal como se muestran arriba?",
+                "add these {n} skills as shown above?"
+            )
+        })
     {
         for a in &ask {
             match register_found(&root, a) {
@@ -1490,7 +1524,11 @@ fn sync_with(
             .collect::<Vec<_>>(),
     )?;
     println!(
-        "nothing was added, and a chat does not ask again for these as they are now (`clio skills add ~/.agents/skills/<name>` adds one)"
+        "{}",
+        pick(
+            "no se añadió nada, y un chat no vuelve a preguntar por estas tal como están ahora (`clio skills add ~/.agents/skills/<nombre>` añade una)",
+            "nothing was added, and a chat does not ask again for these as they are now (`clio skills add ~/.agents/skills/<name>` adds one)"
+        )
     );
     Ok(())
 }
@@ -1521,12 +1559,19 @@ fn judging(tty: bool, from: &str, read: usize, n: usize) {
     use std::io::Write;
     if read == 0 {
         println!(
-            "the judge is reading {} ({n} part{})…",
-            super::tui::sanitize::line(from),
-            if n == 1 { "" } else { "s" }
+            "{}",
+            tr!(
+                "el juez está leyendo {} ({n} parte{})…",
+                "the judge is reading {} ({n} part{})…",
+                super::tui::sanitize::line(from),
+                if n == 1 { "" } else { "s" }
+            )
         );
     } else if tty {
-        print!("\r\x1b[K  {read} of {n} read");
+        print!(
+            "\r\x1b[K  {}",
+            tr!("{read} de {n} leídas", "{read} of {n} read")
+        );
         let _ = std::io::stdout().flush();
     }
 }
@@ -1553,16 +1598,22 @@ fn add_with(
         .filter(|a| !matches!(a.as_str(), "--yes" | "--show"))
         .cloned()
         .collect();
-    let (source, names) = args.split_first().ok_or(
+    let (source, names) = args.split_first().ok_or(pick(
+        "clio skills add <carpeta | dueño/repo[@rama-o-etiqueta] | https://github.com/dueño/repo> [nombre…] [--show]",
         "clio skills add <folder | owner/repo[@branch-or-tag] | https://github.com/owner/repo> [name…] [--show]",
-    )?;
+    ))?;
     // The person's yes, read by them: piped answers are not one.
     if !tty && !yes && !show {
-        return Err("clio skills add asks you at a terminal, and standard input is not one: nothing was added (run it at a terminal, or give --yes to add them without asking)".into());
+        return Err(pick(
+            "clio skills add te pregunta en una terminal, y la entrada estándar no es una: no se añadió nada (córrelo en una terminal, o da --yes para añadirlas sin preguntar)",
+            "clio skills add asks you at a terminal, and standard input is not one: nothing was added (run it at a terminal, or give --yes to add them without asking)",
+        )
+        .into());
     }
     let root = root(d);
-    let cwd = std::env::current_dir().map_err(|e| format!("the current folder: {e}"))?;
-    println!("reading {source}…");
+    let cwd = std::env::current_dir()
+        .map_err(|e| tr!("la carpeta actual: {e}", "the current folder: {e}"))?;
+    println!("{}", tr!("leyendo {source}…", "reading {source}…"));
     let items = clio_toolhost::skill_add::prepare(
         source,
         names,
@@ -1579,11 +1630,19 @@ fn add_with(
     )?;
     if let Some(a) = items.first() {
         println!(
-            "{} skill{} in {} ({})\n",
-            items.len(),
-            if items.len() == 1 { "" } else { "s" },
-            a["origin"].as_str().unwrap_or(""),
-            a["layout"].as_str().unwrap_or("")
+            "{}\n",
+            tr!(
+                "{} habilidad{} en {} ({})",
+                "{} skill{} in {} ({})",
+                items.len(),
+                if items.len() == 1 {
+                    ""
+                } else {
+                    pick("es", "s")
+                },
+                a["origin"].as_str().unwrap_or(""),
+                a["layout"].as_str().unwrap_or("")
+            )
         );
     }
     let mut added = 0;
@@ -1612,7 +1671,13 @@ fn add_with(
             // Every resource by name and size: stored as it came, never shown as text.
             let res = a["resources"].as_array().cloned().unwrap_or_default();
             if !res.is_empty() {
-                println!("--- resources (stored as they came; not read as instructions) ---");
+                println!(
+                    "{}",
+                    pick(
+                        "--- recursos (guardados como llegaron; no se leen como instrucciones) ---",
+                        "--- resources (stored as they came; not read as instructions) ---"
+                    )
+                );
             }
             for r in &res {
                 println!(
@@ -1624,23 +1689,45 @@ fn add_with(
             println!();
             continue;
         }
-        if yes || confirm(&format!("add the skill «{name}» as shown above?")) {
+        if yes
+            || confirm(&tr!(
+                "¿añadir la habilidad «{name}» tal como se muestra arriba?",
+                "add the skill «{name}» as shown above?"
+            ))
+        {
             println!("{}\n", register_found(&root, a)?);
             added += 1;
         } else {
-            println!("the skill «{name}» was not added\n");
+            println!(
+                "{}\n",
+                tr!(
+                    "la habilidad «{name}» no se añadió",
+                    "the skill «{name}» was not added"
+                )
+            );
         }
     }
     if show {
-        println!("nothing was added (--show)");
+        println!(
+            "{}",
+            pick("no se añadió nada (--show)", "nothing was added (--show)")
+        );
     } else {
-        println!("{added} of {} added", items.len());
+        println!(
+            "{}",
+            tr!("{added} de {} añadidas", "{added} of {} added", items.len())
+        );
     }
     Ok(())
 }
 
 /// The judge is off: Clio's `skill_write` refuses every draft (S-68), so the list says so.
-pub const JUDGE_OFF: &str = "the judge is off (jev.enabled in config.json): Clio cannot write or change skills until it is on";
+fn judge_off_line() -> &'static str {
+    pick(
+        "el juez está apagado (jev.enabled en config.json): Clio no puede escribir ni cambiar habilidades hasta que se encienda",
+        "the judge is off (jev.enabled in config.json): Clio cannot write or change skills until it is on",
+    )
+}
 
 fn judge_off(d: &Dirs) -> bool {
     super::home::Config::load(d).is_ok_and(|c| !c.jev.enabled)
@@ -1651,12 +1738,12 @@ fn judge_off(d: &Dirs) -> bool {
 pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
     let root = root(d);
     if judge_off(d) {
-        println!("{JUDGE_OFF}");
+        println!("{}", judge_off_line());
     }
     let name = || {
         args.get(1)
             .cloned()
-            .ok_or_else(|| format!("clio skills {} <name>", args[0]))
+            .ok_or_else(|| tr!("clio skills {} <nombre>", "clio skills {} <name>", args[0]))
     };
     match args.first().map(String::as_str) {
         None | Some("list") => {
@@ -1664,7 +1751,11 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
                 println!("{l}");
             }
             println!(
-                "\nclio skills off|on|undo|remove <name> · clio skills add <source> [name…] · clio skills sync"
+                "\n{}",
+                pick(
+                    "clio skills off|on|undo|remove <nombre> · clio skills add <origen> [nombre…] · clio skills sync",
+                    "clio skills off|on|undo|remove <name> · clio skills add <source> [name…] · clio skills sync"
+                )
             );
             Ok(())
         }
@@ -1677,16 +1768,18 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             let n = name()?;
             known(&root, &n)?;
             if !args.iter().any(|a| a == "--yes")
-                && !super::apply::confirm(&format!(
+                && !super::apply::confirm(&tr!(
+                    "¿quitar la habilidad «{n}»? (sus versiones se guardan en removed/)",
                     "remove the skill «{n}»? (its versions are kept in removed/)"
                 ))
             {
-                println!("nothing was removed");
+                println!("{}", pick("no se quitó nada", "nothing was removed"));
                 return Ok(());
             }
             say(remove(&root, &n))
         }
-        Some(other) => Err(format!(
+        Some(other) => Err(tr!(
+            "clio skills: {other:?} desconocido (list, add, sync, off, on, undo, remove)",
             "clio skills: unknown {other:?} (list, add, sync, off, on, undo, remove)"
         )),
     }
@@ -1703,19 +1796,31 @@ pub fn chat_command(d: &Dirs, args: &str) -> Res<super::tui::commands::Modal> {
         ["on", n] => Some(set_enabled(&root, n, true, "")?),
         ["undo", n] => Some(undo(&root, n)?),
         ["remove", n, "--yes"] => Some(remove(&root, n)?),
-        _ => return Err("/skills [off|on|undo|remove <name>]".into()),
+        _ => {
+            return Err(pick(
+                "/skills [off|on|undo|remove <nombre>]",
+                "/skills [off|on|undo|remove <name>]",
+            )
+            .into());
+        }
     };
     let mut lines = lines(&root);
     if judge_off(d) {
         lines.push(String::new());
-        lines.push(JUDGE_OFF.into());
+        lines.push(judge_off_line().into());
     }
     if let Some(m) = done {
         lines.insert(0, String::new());
         lines.insert(0, m);
     }
-    let mut m = super::tui::commands::Modal::text("skills", lines);
-    m.foot = Some("/skills off|on|undo|remove <name>".into());
+    let mut m = super::tui::commands::Modal::text(pick("habilidades", "skills"), lines);
+    m.foot = Some(
+        pick(
+            "/skills off|on|undo|remove <nombre>",
+            "/skills off|on|undo|remove <name>",
+        )
+        .into(),
+    );
     Ok(m)
 }
 
@@ -2197,7 +2302,12 @@ description: "The first conversation with a new person: who they are, connecting
             cfg.jev.enabled = on;
             fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
             let m = chat_command(&d, "").unwrap();
-            assert_eq!(m.lines.iter().any(|l| l == JUDGE_OFF), !on, "{:?}", m.lines);
+            assert_eq!(
+                m.lines.iter().any(|l| l == judge_off_line()),
+                !on,
+                "{:?}",
+                m.lines
+            );
         }
     }
 

@@ -655,6 +655,80 @@ fn the_commands_speak_the_language_saved_at_install() {
     assert_eq!(j[0]["status"], "pending_review", "{j:#}");
 }
 
+// The rest of the commands too: sessions, wakes, skills, mcp, round, away and connect.
+#[test]
+fn the_other_commands_speak_the_language_saved_at_install() {
+    let e = Env::new();
+    let cfg_path = e.home().join(".config/clio/config.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["ui"]["language"] = json!("es");
+    std::fs::write(&cfg_path, serde_json::to_string(&cfg).unwrap()).unwrap();
+    let at = 4_102_444_800_000_i64; // 2100-01-01
+    let no_wakes = e.clio(&["wakes"]);
+    let w = clio_toolhost::wakes::Wake {
+        id: String::new(),
+        name: "check-build".into(),
+        run: "20261211-abc".into(),
+        session: "s1".into(),
+        at_ms: at,
+        until_ms: None,
+        note: "build".into(),
+        created_ms: 0,
+        chain: 0,
+        state: clio_toolhost::wakes::WakeState::Waiting,
+    };
+    clio_toolhost::wakes::set(&e.home().join(".local/share/clio/wakes"), w, at - 3_600_000)
+        .unwrap();
+    let all = |o: Output| format!("{}{}", text(&o.stdout), text(&o.stderr));
+    let out = [
+        e.clio(&["sessions", "restore"]),
+        e.clio(&["pi", "sessions"]),
+        no_wakes,
+        e.clio(&["wakes"]),
+        e.clio(&["wakes", "cancel", "w1"]),
+        e.clio(&["skills"]),
+        e.clio(&["mcp"]),
+        e.clio(&["mcp", "add"]),
+        e.clio(&["round"]),
+        e.clio(&["away"]),
+        all(e.try_clio(&["connect", "nope"])),
+    ]
+    .join("\n");
+    for es in [
+        "la papelera está vacía",
+        "aún no hay sesiones de Pi",
+        "no hay despertares",
+        "· esperando ·",
+        "despertar «check-build» cancelado",
+        "clio skills off|on|undo|remove <nombre>",
+        "no hay ningún servidor MCP instalado",
+        "El catálogo de servidores MCP de Clio",
+        "no instalado",
+        "clio round now corre una ahora",
+        "Clio aún no ha seguido sola",
+        "conector desconocido",
+    ] {
+        assert!(out.contains(es), "missing {es:?}:\n{out}");
+    }
+    for en in [
+        "the trash is empty",
+        "no Pi sessions",
+        "no wakes",
+        "waiting",
+        "cancelled",
+        "<name>",
+        "no MCP server is installed",
+        "Clio's catalog of MCP servers",
+        "not installed",
+        "runs one now",
+        "gone on by herself",
+        "unknown connector",
+    ] {
+        assert!(!out.contains(en), "English {en:?} left:\n{out}");
+    }
+}
+
 /// Makes `claude` the active connector of this Env.
 fn use_claude(e: &Env) {
     let cfg_path = e.home().join(".config/clio/config.json");

@@ -39,7 +39,9 @@ use super::chat::{SessionSource, Target};
 use super::home::{Config, Dirs};
 use super::services::{self, Notice};
 use super::tui::sanitize;
+use super::words::pick;
 use super::{Res, io_err, mkdir_private, now_ms, write_private};
+use crate::tr;
 
 pub use clio_brain::pi::round::quiet_hours;
 
@@ -808,48 +810,65 @@ pub fn lines(d: &Dirs, k: usize) -> Vec<String> {
     let cfg = Config::load(d).map(|c| c.round).unwrap_or_default();
     let st = read_state(&root(d));
     let mut out = vec![if cfg.every_hours == 0 {
-        "rounds are off (round.every_hours: 0)".to_owned()
+        pick(
+            "las rondas están apagadas (round.every_hours: 0)",
+            "rounds are off (round.every_hours: 0)",
+        )
+        .to_owned()
     } else if cfg.quiet.trim().is_empty() {
-        format!("a round every {} h", cfg.every_hours)
+        tr!("una ronda cada {} h", "a round every {} h", cfg.every_hours)
     } else {
-        format!(
+        tr!(
+            "una ronda cada {} h, nunca entre {}",
             "a round every {} h, never between {}",
             cfg.every_hours,
-            cfg.quiet.replace('-', " and ")
+            cfg.quiet.replace('-', pick(" y ", " and "))
         )
     }];
     if let Some(w) = &st.blocked {
-        out.push(format!("rounds do not run: {w}"));
+        out.push(tr!("las rondas no corren: {w}", "rounds do not run: {w}"));
     }
     if st.rounds.is_empty() {
-        out.push("no round has run yet".into());
+        out.push(pick("aún no ha corrido ninguna ronda", "no round has run yet").into());
     }
     let now = now_ms();
     for x in st.rounds.iter().rev().take(k) {
         let day = (now - x.start_ms) / 86_400_000;
         let when = match day {
             0 => hhmm(x.start_ms),
-            1 => format!("yesterday {}", hhmm(x.start_ms)),
-            n => format!("{} ({n} days ago)", hhmm(x.start_ms)),
+            1 => tr!("ayer {}", "yesterday {}", hhmm(x.start_ms)),
+            n => tr!("{} (hace {n} días)", "{} ({n} days ago)", hhmm(x.start_ms)),
         };
         out.push(String::new());
-        out.push(sanitize::line(&format!(
-            "{when} · {} · by {} · {}{}",
+        let run = x
+            .run
+            .as_deref()
+            .map_or_else(String::new, |r| tr!(" · corrida {r}", " · run {r}"));
+        out.push(sanitize::line(&tr!(
+            "{when} · {} · por {} · {}{run}",
+            "{when} · {} · by {} · {}{run}",
             super::usage::ms_label(x.ms),
-            if x.by == "person" { "you" } else { "the timer" },
-            x.outcome,
-            x.run
-                .as_deref()
-                .map_or_else(String::new, |r| format!(" · run {r}"))
+            if x.by == "person" {
+                pick("ti", "you")
+            } else {
+                pick("el temporizador", "the timer")
+            },
+            x.outcome
         )));
         if x.notices.is_empty() && x.raw.is_none() {
-            out.push("  nothing told".into());
+            out.push(pick("  no avisó nada", "  nothing told").into());
         }
         for n in &x.notices {
             out.push(format!("  {n}"));
         }
         if let Some(raw) = &x.raw {
-            out.push("  what it said instead of its block (data, sent nowhere):".into());
+            out.push(
+                pick(
+                    "  lo que dijo en vez de su bloque (datos, no se envían a ninguna parte):",
+                    "  what it said instead of its block (data, sent nowhere):",
+                )
+                .into(),
+            );
             out.extend(
                 raw.lines()
                     .take(20)
@@ -867,17 +886,29 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             for l in lines(d, 10) {
                 println!("{l}");
             }
-            println!("\nclio round now runs one now");
+            println!(
+                "\n{}",
+                pick(
+                    "clio round now corre una ahora",
+                    "clio round now runs one now"
+                )
+            );
             Ok(())
         }
         Some("now") => match run(d, "person", now_ms())? {
             Some(x) => {
-                println!("round: {}", x.outcome);
+                println!("{}", tr!("ronda: {}", "round: {}", x.outcome));
                 for n in &x.notices {
                     println!("  {n}");
                 }
                 if let Some(id) = &x.run {
-                    println!("next: clio actions --run {id}");
+                    println!(
+                        "{}",
+                        tr!(
+                            "siguiente: clio actions --run {id}",
+                            "next: clio actions --run {id}"
+                        )
+                    );
                 }
                 Ok(())
             }
@@ -889,14 +920,23 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             }
             Ok(())
         }
-        Some(other) => Err(format!("clio round: unknown {other:?} (now)")),
+        Some(other) => Err(tr!(
+            "clio round: {other:?} desconocido (now)",
+            "clio round: unknown {other:?} (now)"
+        )),
     }
 }
 
 /// `/round` in the chat: the same as `clio round`, in a box.
 pub fn chat_command(d: &Dirs) -> super::tui::commands::Modal {
-    let mut m = super::tui::commands::Modal::text("rounds", lines(d, 10));
-    m.foot = Some("clio round now runs one now · round.every_hours: 0 turns them off".into());
+    let mut m = super::tui::commands::Modal::text(pick("rondas", "rounds"), lines(d, 10));
+    m.foot = Some(
+        pick(
+            "clio round now corre una ahora · round.every_hours: 0 las apaga",
+            "clio round now runs one now · round.every_hours: 0 turns them off",
+        )
+        .into(),
+    );
     m
 }
 

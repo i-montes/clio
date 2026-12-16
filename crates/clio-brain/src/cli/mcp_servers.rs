@@ -38,7 +38,27 @@ use super::mcp_bridge;
 use super::services::{Prepared, Runner, Spec, quote};
 use super::skills::{self, Kind};
 use super::tui::sanitize;
+use super::words::pick;
 use super::{Res, io_err, mkdir_private, write_private};
+use crate::tr;
+
+/// A catalog text in the screen's language.
+fn said(t: &clio_toolhost::catalog::Text) -> &str {
+    if super::words::lang() == super::setup::text::Lang::Es {
+        &t.es
+    } else {
+        &t.en
+    }
+}
+
+/// "there is no MCP server «name»", for the person.
+fn no_server(name: &str) -> String {
+    tr!(
+        "no hay ningún servidor MCP «{}»",
+        "there is no MCP server «{}»",
+        sanitize::line(name)
+    )
+}
 
 /// Why a server is off when its installed files changed.
 pub const OFF_CHANGED: &str = "off: its installed files changed after it was approved";
@@ -967,24 +987,27 @@ fn state_word(root: &Path, name: &str) -> String {
     let rec = skills::record(root, name);
     let st = m::load_state(root, name);
     match (rec, st) {
-        (Some(r), Some(s)) if r.enabled && s.confirmed => "on".into(),
+        (Some(r), Some(s)) if r.enabled && s.confirmed => pick("activo", "on").into(),
         (Some(r), Some(s)) if !s.confirmed => r.off.unwrap_or_else(|| skills::WAITING_TOOLS.into()),
-        (Some(r), _) => r.off.unwrap_or_else(|| "off".into()),
-        _ => "not installed".into(),
+        (Some(r), _) => r.off.unwrap_or_else(|| pick("apagado", "off").into()),
+        _ => pick("no instalado", "not installed").into(),
     }
 }
 
 fn tool_line(t: &Tool) -> String {
     let mode = match (t.mode, t.flagged) {
-        (_, true) => "ask, changed: confirm it again",
-        (Mode::Free, _) => "free",
-        (Mode::Ask, _) => "ask",
+        (_, true) => pick(
+            "pregunta, cambió: confírmala otra vez",
+            "ask, changed: confirm it again",
+        ),
+        (Mode::Free, _) => pick("libre", "free"),
+        (Mode::Ask, _) => pick("pregunta", "ask"),
     };
     format!(
         "  {} [{mode}]{}",
         sanitize::line(&t.name),
         if t.read_only {
-            " (says it only reads)"
+            pick(" (dice que solo lee)", " (says it only reads)")
         } else {
             ""
         }
@@ -1012,15 +1035,19 @@ pub fn list_lines(d: &Dirs) -> Vec<String> {
     let names = m::names(&root);
     if names.is_empty() {
         return vec![
-            "no MCP server is installed (the model proposes one with mcp_propose; you approve it)"
-                .into(),
+            pick(
+                "no hay ningún servidor MCP instalado (el modelo propone uno con mcp_propose; tú lo apruebas)",
+                "no MCP server is installed (the model proposes one with mcp_propose; you approve it)",
+            )
+            .into(),
         ];
     }
     let mut out = vec![];
     for n in names {
         let st = m::load_state(&root, &n);
         let mf = m::current_manifest(&root, &n);
-        out.push(format!(
+        out.push(tr!(
+            "{n}  {}  {}  hosts: {}",
             "{n}  {}  {}  hosts: {}",
             state_word(&root, &n),
             match (&st, &mf) {
@@ -1036,15 +1063,16 @@ pub fn list_lines(d: &Dirs) -> Vec<String> {
             out.push(tool_line(t));
         }
         if let Some(e) = last_error(&root, &n) {
-            out.push(format!("  last error: {e}"));
+            out.push(tr!("  último error: {e}", "  last error: {e}"));
         }
     }
     let notices = super::services::recent_notices(&root, 5);
     if !notices.is_empty() {
         out.push(String::new());
-        out.push("recent notices:".into());
+        out.push(pick("avisos recientes:", "recent notices:").into());
         out.extend(notices.iter().map(|n| {
-            format!(
+            tr!(
+                "{} UTC servidor MCP «{}»: {}",
                 "{} UTC MCP server «{}»: {}",
                 super::stamp(n.at_ms),
                 n.name,
@@ -1059,38 +1087,45 @@ pub fn list_lines(d: &Dirs) -> Vec<String> {
 /// one); each tool's whole schema only with `schema`.
 pub fn show_lines(d: &Dirs, name: &str, schema: bool) -> Res<Vec<String>> {
     let root = root(d);
-    let mf = m::current_manifest(&root, name)
-        .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
+    let mf = m::current_manifest(&root, name).ok_or_else(|| no_server(name))?;
     let st = m::load_state(&root, name);
     let mut out = vec![
         format!("«{name}»: {}", mf.description),
-        format!("state: {}", state_word(&root, name)),
+        tr!("estado: {}", "state: {}", state_word(&root, name)),
     ];
     // A remote server: its address (`{key}` as it is written, never the key), host and sign-in.
     match &mf.remote {
         Some(r) => out.extend([
-            format!("address: {}", r.url),
-            format!("host: {}", hosts_text(&mf.network)),
-            format!("sign-in: {}", m::remote::sign_in_text(&mf)),
+            tr!("dirección: {}", "address: {}", r.url),
+            tr!("host: {}", "host: {}", hosts_text(&mf.network)),
+            tr!(
+                "inicio de sesión: {}",
+                "sign-in: {}",
+                m::remote::sign_in_text(&mf)
+            ),
         ]),
         None => out.extend([
-            format!("package: {}@{}", mf.package, mf.version),
-            format!("hosts: {}", hosts_text(&mf.network)),
+            tr!("paquete: {}@{}", "package: {}@{}", mf.package, mf.version),
+            tr!("hosts: {}", "hosts: {}", hosts_text(&mf.network)),
         ]),
     }
     for s in &mf.secrets {
-        out.push(format!(
+        out.push(tr!(
+            "secreto {} como ${}, solo para {}",
             "secret {} as ${}, only to {}",
-            s.name, s.env, s.host
+            s.name,
+            s.env,
+            s.host
         ));
     }
     if !mf.reads.is_empty() {
-        out.push(format!("reads: {}", mf.reads.join(", ")));
+        out.push(tr!("lee: {}", "reads: {}", mf.reads.join(", ")));
     }
     if !mf.writes.is_empty() {
-        out.push(format!("writes: {}", mf.writes.join(", ")));
+        out.push(tr!("escribe: {}", "writes: {}", mf.writes.join(", ")));
     }
-    out.push(format!(
+    out.push(tr!(
+        "límites: {}% de un procesador, {} MB, {} s por llamada",
         "limits: {}% of a processor, {} MB, {} s a call",
         mf.limits.cpu_percent,
         mf.limits.memory_mb,
@@ -1098,18 +1133,19 @@ pub fn show_lines(d: &Dirs, name: &str, schema: bool) -> Res<Vec<String>> {
     ));
     if let Some(s) = &st {
         if mf.remote.is_none() {
-            out.push(format!("integrity: {}", s.integrity));
-            out.push(format!("entry: {}", s.entry));
+            out.push(tr!("integridad: {}", "integrity: {}", s.integrity));
+            out.push(tr!("entrada: {}", "entry: {}", s.entry));
         }
-        out.push(format!("tools ({}):", s.tools.len()));
+        out.push(tr!("herramientas ({}):", "tools ({}):", s.tools.len()));
         for t in &s.tools {
             out.push(tool_line(t));
             out.push(format!("    {}", t.description));
-            if schema {
-                out.push(format!("    arguments: {}", t.schema));
+            let args = if schema {
+                t.schema.to_string()
             } else {
-                out.push(format!("    arguments: {}", argument_names(&t.schema)));
-            }
+                argument_names(&t.schema)
+            };
+            out.push(tr!("    argumentos: {args}", "    arguments: {args}"));
         }
     }
     Ok(out.into_iter().map(|l| sanitize::line(&l)).collect())
@@ -1131,7 +1167,7 @@ fn argument_names(schema: &Value) -> String {
         })
         .unwrap_or_default();
     if names.is_empty() {
-        "none".into()
+        pick("ninguno", "none").into()
     } else {
         names.join(", ")
     }
@@ -1172,10 +1208,10 @@ pub fn confirm(d: &Dirs, name: &str, shown: &str) -> Res<String> {
     let root = root(d);
     let n = {
         let _l = m::lock_root(&root)?;
-        let mut st = m::load_state(&root, name)
-            .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
+        let mut st = m::load_state(&root, name).ok_or_else(|| no_server(name))?;
         if m::tools_digest(&st.tools) != shown {
-            return Err(format!(
+            return Err(tr!(
+                "las herramientas de «{}» cambiaron desde que se mostraron: no se confirmó nada; /mcp confirm {} las muestra otra vez",
                 "«{}»'s tools changed since they were shown: nothing was confirmed; /mcp confirm {} shows them again",
                 sanitize::line(name),
                 sanitize::line(name)
@@ -1189,7 +1225,8 @@ pub fn confirm(d: &Dirs, name: &str, shown: &str) -> Res<String> {
         st.tools.len()
     };
     skills::set_enabled_in(&root, Kind::Mcp, name, true, "")?;
-    Ok(format!(
+    Ok(tr!(
+        "las {n} herramientas de «{name}» están confirmadas y está activo: el modelo lo ve con mcp_tools",
         "«{name}»'s {n} tools are confirmed and it is on: the model sees it with mcp_tools"
     ))
 }
@@ -1288,15 +1325,29 @@ pub(crate) fn remove(d: &Dirs, name: &str) -> Res<String> {
 /// What a tool's mode means, in plain words (S-70): the server's own claim is the start.
 pub fn mode_text(t: &Tool) -> &'static str {
     match (t.mode, t.flagged, t.read_only) {
-        (_, true, _) => "asks you each time (it changed since you last confirmed it)",
-        (Mode::Free, false, true) => "runs without asking (the server says it only reads)",
-        (Mode::Free, false, false) => "runs without asking (you allowed it)",
-        (Mode::Ask, false, _) => "asks you each time",
+        (_, true, _) => pick(
+            "te pregunta cada vez (cambió desde la última vez que la confirmaste)",
+            "asks you each time (it changed since you last confirmed it)",
+        ),
+        (Mode::Free, false, true) => pick(
+            "corre sin preguntar (el servidor dice que solo lee)",
+            "runs without asking (the server says it only reads)",
+        ),
+        (Mode::Free, false, false) => pick(
+            "corre sin preguntar (tú lo permitiste)",
+            "runs without asking (you allowed it)",
+        ),
+        (Mode::Ask, false, _) => pick("te pregunta cada vez", "asks you each time"),
     }
 }
 
 /// The line on top of the tool list to confirm.
-pub const FREE_MEANS: &str = "Tools marked 'runs without asking' are called by Clio whenever it wants; `/mcp ask <server> <tool>` changes one.";
+pub fn free_means() -> &'static str {
+    pick(
+        "Clio llama a las herramientas marcadas 'corre sin preguntar' cuando quiere; `/mcp ask <servidor> <herramienta>` cambia una.",
+        "Tools marked 'runs without asking' are called by Clio whenever it wants; `/mcp ask <server> <tool>` changes one.",
+    )
+}
 
 /// The question `/mcp confirm` and `clio mcp confirm` ask: the server, how much was installed,
 /// what "runs without asking" means, and EVERY tool (its name and mode, then its description:
@@ -1304,13 +1355,14 @@ pub const FREE_MEANS: &str = "Tools marked 'runs without asking' are called by C
 pub fn confirm_rows(d: &Dirs, name: &str) -> Res<(Vec<(super::tui::ask::Part, String)>, String)> {
     use super::tui::ask::Part;
     let root = root(d);
-    let st = m::load_state(&root, name)
-        .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(name)))?;
+    let st = m::load_state(&root, name).ok_or_else(|| no_server(name))?;
     let mf = m::current_manifest(&root, name);
+    let plural = |n: usize, es: &'static str| if n == 1 { "" } else { pick(es, "s") };
     let mut rows = vec![
         (
             Part::Head,
-            format!(
+            tr!(
+                "¿Confirmar las herramientas del servidor MCP «{}» y activarlo?",
                 "Confirm the tools of the MCP server «{}» and turn it on?",
                 sanitize::line(name)
             ),
@@ -1318,32 +1370,40 @@ pub fn confirm_rows(d: &Dirs, name: &str) -> Res<(Vec<(super::tui::ask::Part, St
         (
             Part::Label,
             if mf.as_ref().is_some_and(|m| m.remote.is_some()) {
-                format!("address: {} (a remote server)", st.package)
+                tr!(
+                    "dirección: {} (un servidor remoto)",
+                    "address: {} (a remote server)",
+                    st.package
+                )
             } else {
-                format!(
-                    "package: {}@{} · {} package{} installed in all (it and its dependencies)",
+                tr!(
+                    "paquete: {}@{} · {} paquete{} instalado{} en total (él y sus dependencias)",
+                    "package: {}@{} · {} package{} installed{} in all (it and its dependencies)",
                     st.package,
                     st.version,
                     st.packages,
-                    if st.packages == 1 { "" } else { "s" }
+                    plural(st.packages, "s"),
+                    if st.packages == 1 { "" } else { pick("s", "") }
                 )
             },
         ),
         (
             Part::Label,
-            format!(
+            tr!(
+                "hosts: {}",
                 "hosts: {}",
                 mf.as_ref()
                     .map_or_else(|| hosts_text(&[]), |m| hosts_text(&m.network))
             ),
         ),
-        (Part::Warn, FREE_MEANS.into()),
+        (Part::Warn, free_means().into()),
         (
             Part::Label,
-            format!(
+            tr!(
+                "{} herramienta{}; las descripciones son texto del propio servidor:",
                 "{} tool{}; the descriptions are the server's own text:",
                 st.tools.len(),
-                if st.tools.len() == 1 { "" } else { "s" }
+                plural(st.tools.len(), "s")
             ),
         ),
     ];
@@ -1381,7 +1441,10 @@ pub fn confirm_ask(d: &Dirs, name: &str) -> Res<super::tui::app::Confirm> {
     c.block = Some(super::tui::ask::BlockAsk::rows(
         name,
         rows,
-        " yes, confirm them and turn it on",
+        pick(
+            " sí, confirmarlas y activarlo",
+            " yes, confirm them and turn it on",
+        ),
     ));
     Ok(c)
 }
@@ -1404,7 +1467,7 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
     let done = match w.as_slice() {
         [] | ["list"] => {
             print(list_lines(d));
-            println!("\n{FOOT}");
+            println!("\n{}", foot());
             return Ok(());
         }
         ["show" | "get", n] => {
@@ -1454,26 +1517,31 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
                     _ => println!("{r}"),
                 }
             }
-            if !yes && !super::apply::confirm("confirm these tools and turn it on?") {
-                println!("nothing changed");
+            if !yes
+                && !super::apply::confirm(pick(
+                    "¿confirmar estas herramientas y activarlo?",
+                    "confirm these tools and turn it on?",
+                ))
+            {
+                println!("{}", pick("no cambió nada", "nothing changed"));
                 return Ok(());
             }
             confirm(d, n, &digest)?
         }
         ["remove", n] => {
-            skills::record(&root(d), n)
-                .ok_or_else(|| format!("there is no MCP server «{}»", sanitize::line(n)))?;
+            skills::record(&root(d), n).ok_or_else(|| no_server(n))?;
             if !yes
-                && !super::apply::confirm(&format!(
+                && !super::apply::confirm(&tr!(
+                    "¿quitar el servidor MCP «{n}»? sus archivos, datos y registro van a removed/",
                     "remove the MCP server «{n}»? its files, data and record go to removed/"
                 ))
             {
-                println!("nothing was removed");
+                println!("{}", pick("no se quitó nada", "nothing was removed"));
                 return Ok(());
             }
             remove(d, n)?
         }
-        _ => return Err(format!("clio mcp: {FOOT}")),
+        _ => return Err(format!("clio mcp: {}", foot())),
     };
     println!("{}", sanitize::multiline(&done));
     Ok(())
@@ -1487,8 +1555,13 @@ pub(crate) const PERSON: &str = "person";
 /// `clio mcp add`: the catalog, and what of it is installed.
 pub fn catalog_lines(d: &Dirs) -> Vec<String> {
     let root = root(d);
-    let mut out =
-        vec!["Clio's catalog of MCP servers (clio mcp add <name> installs one):".to_owned()];
+    let mut out = vec![
+        pick(
+            "El catálogo de servidores MCP de Clio (clio mcp add <nombre> instala uno):",
+            "Clio's catalog of MCP servers (clio mcp add <name> installs one):",
+        )
+        .to_owned(),
+    ];
     for e in clio_toolhost::catalog::catalog().servers {
         out.push(String::new());
         out.extend(catalog_line(&e, &root));
@@ -1510,33 +1583,49 @@ fn catalog_line(e: &clio_toolhost::catalog::Entry, root: &Path) -> Vec<String> {
             let as_ = if *n == e.name {
                 String::new()
             } else {
-                format!(" as {n}")
+                tr!(" como {n}", " as {n}")
             };
             let v = if c.version.is_empty() {
                 String::new()
             } else {
                 format!(" {}", c.version)
             };
-            format!("installed{as_}{v}, {}", state_word(root, n))
+            tr!(
+                "instalado{as_}{v}, {}",
+                "installed{as_}{v}, {}",
+                state_word(root, n)
+            )
         }
-        None if m::current_manifest(root, &e.name).is_some() => {
-            "the name is another server's".into()
-        }
-        None => "not installed".into(),
+        None if m::current_manifest(root, &e.name).is_some() => pick(
+            "el nombre es de otro servidor",
+            "the name is another server's",
+        )
+        .into(),
+        None => pick("no instalado", "not installed").into(),
     };
-    let mut out = vec![format!("{}  {}: {}", e.name, e.title.en, e.description.en)];
+    let mut out = vec![format!(
+        "{}  {}: {}",
+        e.name,
+        said(&e.title),
+        said(&e.description)
+    )];
     out.push(match &e.remote {
         Some(r) => match &r.where_ {
-            Some(w) if r.sign_in_hosts.is_empty() => {
-                format!("  remote: {} · its key: {} · {have}", r.url, w.en)
-            }
-            _ => format!(
+            Some(w) if r.sign_in_hosts.is_empty() => tr!(
+                "  remoto: {} · su clave: {} · {have}",
+                "  remote: {} · its key: {} · {have}",
+                r.url,
+                said(w)
+            ),
+            _ => tr!(
+                "  remoto: {} · inicias sesión en {} · {have}",
                 "  remote: {} · you sign in at {} · {have}",
                 r.url,
                 r.sign_in_hosts.join(", ")
             ),
         },
-        None => format!(
+        None => tr!(
+            "  {}@{} · hosts: {} · {have}",
             "  {}@{} · hosts: {} · {have}",
             e.package,
             e.version,
@@ -1544,9 +1633,11 @@ fn catalog_line(e: &clio_toolhost::catalog::Entry, root: &Path) -> Vec<String> {
         ),
     });
     for sec in &e.secrets {
-        out.push(format!(
+        out.push(tr!(
+            "  necesita su token ({}): {}",
             "  needs its token ({}): {}",
-            sec.name, sec.where_.en
+            sec.name,
+            said(&sec.where_)
         ));
     }
     out
@@ -1798,13 +1889,19 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
             println!("{r}");
         }
         let question = if e.remote.is_some() {
-            "add this remote server (nothing of it is installed on this machine)?"
+            pick(
+                "¿añadir este servidor remoto (nada de él se instala en esta máquina)?",
+                "add this remote server (nothing of it is installed on this machine)?",
+            )
         } else {
-            "download this package, list its tools (no network, no secrets) and turn it on?"
+            pick(
+                "¿descargar este paquete, listar sus herramientas (sin red, sin secretos) y activarlo?",
+                "download this package, list its tools (no network, no secrets) and turn it on?",
+            )
         };
         if !yes && !super::apply::confirm(question) {
             super::pending::reject(d, &p.id)?;
-            println!("nothing was installed");
+            println!("{}", pick("no se instaló nada", "nothing was installed"));
             return Ok(());
         }
         Some(p.id)
@@ -1813,8 +1910,12 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
         if super::vault::allows(d, &sec.name, "mcp", &sec.host) || !std::io::stdin().is_terminal() {
             continue;
         }
-        println!("{}", sanitize::line(&sec.where_.en));
-        let v = super::vault::read_secret(&format!("{} (not shown; empty: later)", sec.name))?;
+        println!("{}", sanitize::line(said(&sec.where_)));
+        let v = super::vault::read_secret(&tr!(
+            "{} (no se muestra; vacío: después)",
+            "{} (not shown; empty: later)",
+            sec.name
+        ))?;
         if !v.is_empty()
             && let Err(why) = store_secret(d, sec, &clio_vault::SecretValue::new(v))
         {
@@ -1827,7 +1928,13 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
             .join(super::setup::fetch::CHROME)
             .is_file()
     {
-        println!("Clio's Chromium is downloaded first (about 210 MB)");
+        println!(
+            "{}",
+            pick(
+                "primero se descarga el Chromium de Clio (unos 210 MB)",
+                "Clio's Chromium is downloaded first (about 210 MB)"
+            )
+        );
     }
     println!(
         "{}",
@@ -1839,14 +1946,27 @@ fn add_cmd(d: &Dirs, name: &str, yes: bool) -> Res<()> {
             .is_some_and(|o| m::remote::waits(&o).is_some())
     {
         println!(
-            "«{}» waits for your sign-in or its key: clio mcp login {}",
-            e.name, e.name
+            "{}",
+            tr!(
+                "«{}» espera tu inicio de sesión o su clave: clio mcp login {}",
+                "«{}» waits for your sign-in or its key: clio mcp login {}",
+                e.name,
+                e.name
+            )
         );
     }
     Ok(())
 }
 
 pub const FOOT: &str = "/mcp list · get|on|off|confirm|remove|logs|login|logout <name> · get <name> --schema · allow|ask <name> <tool> · add <name> <url> [-H <header> | --bearer] [--client-id <id>] · add <name> -- npx -y <package>@<version> · add-json <name> <json> · login <name> [--client-id <id>] [--no-browser] · clio mcp add [<name>]";
+
+/// `FOOT` in the screen's language.
+fn foot() -> &'static str {
+    pick(
+        "/mcp list · get|on|off|confirm|remove|logs|login|logout <nombre> · get <nombre> --schema · allow|ask <nombre> <herramienta> · add <nombre> <url> [-H <cabecera> | --bearer] [--client-id <id>] · add <nombre> -- npx -y <paquete>@<versión> · add-json <nombre> <json> · login <nombre> [--client-id <id>] [--no-browser] · clio mcp add [<nombre>]",
+        FOOT,
+    )
+}
 
 /// What `add-json -` reads of standard input at most.
 const MAX_JSON: u64 = 64 * 1024;
@@ -1947,14 +2067,18 @@ fn added(port: &Port, a: Add, chat: bool) -> Res<Vec<String>> {
     l.extend(notes);
     if chat {
         l.push(String::new());
-        l.push(format!(
+        l.push(tr!(
+            "apartado {}: /pending (o `clio approve {}`) lo añade",
             "set aside {}: /pending (or `clio approve {}`) adds it",
-            p.id, p.id
+            p.id,
+            p.id
         ));
     } else {
-        l.push(format!(
+        l.push(tr!(
+            "apartado {}: `clio approve {}` (o /pending en un chat) lo añade",
             "set aside {}: `clio approve {}` (or /pending in a chat) adds it",
-            p.id, p.id
+            p.id,
+            p.id
         ));
     }
     Ok(l)
@@ -1965,17 +2089,24 @@ fn added(port: &Port, a: Add, chat: bool) -> Res<Vec<String>> {
 pub fn chat_command(d: &Dirs, args: &str) -> Res<super::tui::commands::Modal> {
     let words = mcp_args::words(args)?;
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    let one = || pick("Servidor MCP", "MCP server");
+    let all = || pick("Servidores MCP", "MCP servers");
     let add = |a: Add| match a {
-        Add::Catalog { .. } => {
-            Err("/mcp: Clio's catalog is added at a terminal: clio mcp add [<name>]".to_owned())
-        }
-        a => Ok(("MCP server", added(&Port::new(d.clone(), None)?, a, true)?)),
+        Add::Catalog { .. } => Err(pick(
+            "/mcp: el catálogo de Clio se añade en una terminal: clio mcp add [<nombre>]",
+            "/mcp: Clio's catalog is added at a terminal: clio mcp add [<name>]",
+        )
+        .to_owned()),
+        a => Ok((one(), added(&Port::new(d.clone(), None)?, a, true)?)),
     };
     let (title, lines) = match w.as_slice() {
-        [] | ["list"] => ("MCP servers", list_lines(d)),
-        ["show" | "get", n] => ("MCP server", show_lines(d, n, false)?),
-        ["show" | "get", n, "--schema"] => ("MCP server", show_lines(d, n, true)?),
-        ["logs", n] => ("MCP server log", logs_lines(d, n)?),
+        [] | ["list"] => (all(), list_lines(d)),
+        ["show" | "get", n] => (one(), show_lines(d, n, false)?),
+        ["show" | "get", n, "--schema"] => (one(), show_lines(d, n, true)?),
+        ["logs", n] => (
+            pick("Registro del servidor MCP", "MCP server log"),
+            logs_lines(d, n)?,
+        ),
         ["add", rest @ ..] => add(mcp_args::parse_add(rest)?)?,
         ["add-json", rest @ ..] => {
             let (n, json, notes) = mcp_args::add_json_words(rest)?;
@@ -1990,7 +2121,13 @@ pub fn chat_command(d: &Dirs, args: &str) -> Res<super::tui::commands::Modal> {
                 ["confirm", n, shown, "--yes"] => confirm(d, n, shown)?,
                 ["remove", n, "--yes"] => remove(d, n)?,
                 ["logout", n] => super::mcp_login::logout(d, n)?,
-                _ => return Err(format!("/mcp: unknown {verb:?}; {FOOT}")),
+                _ => {
+                    return Err(tr!(
+                        "/mcp: {verb:?} desconocido; {}",
+                        "/mcp: unknown {verb:?}; {}",
+                        foot()
+                    ));
+                }
             };
             let mut l: Vec<String> = sanitize::multiline(&done)
                 .lines()
@@ -1998,11 +2135,11 @@ pub fn chat_command(d: &Dirs, args: &str) -> Res<super::tui::commands::Modal> {
                 .collect();
             l.push(String::new());
             l.extend(list_lines(d));
-            ("MCP servers", l)
+            (all(), l)
         }
     };
     let mut md = super::tui::commands::Modal::text(title, lines);
-    md.foot = Some(FOOT.into());
+    md.foot = Some(foot().into());
     Ok(md)
 }
 
@@ -2036,8 +2173,8 @@ pub fn chat_add_catalog(
     };
     let done = finish_catalog_by(d, &e, id.as_deref(), &|id| s.answer(id, true))?;
     lines.extend(sanitize::multiline(&done).lines().map(str::to_owned));
-    let mut md = super::tui::commands::Modal::text("MCP server", lines);
-    md.foot = Some(FOOT.into());
+    let mut md = super::tui::commands::Modal::text(pick("Servidor MCP", "MCP server"), lines);
+    md.foot = Some(foot().into());
     Ok(md)
 }
 
@@ -3407,7 +3544,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let (rows, digest) = confirm_rows(&d, "srv").unwrap();
         let text: Vec<String> = rows.iter().map(|(_, r)| r.clone()).collect();
         let all = text.join("\n");
-        assert!(all.contains(FREE_MEANS), "{all}");
+        assert!(all.contains(free_means()), "{all}");
         assert!(
             text.contains(&"read_it: runs without asking (the server says it only reads)".into())
                 && text.contains(&"write_it: asks you each time".into())

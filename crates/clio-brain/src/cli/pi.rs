@@ -172,12 +172,20 @@ fn remove_sessions(dirs: &Dirs, names: &[String], all: bool, yes: bool) -> Res<i
     let list = list_sessions(&dir);
     let chosen: Vec<_> = if all {
         if !names.is_empty() {
-            return Err("either name sessions or use --all, not both".into());
+            return Err(super::words::pick(
+                "o nombras sesiones o usas --all, no las dos cosas",
+                "either name sessions or use --all, not both",
+            )
+            .into());
         }
         list.sessions.iter().collect()
     } else {
         if names.is_empty() {
-            return Err("nothing to delete is named: clio pi sessions rm <id>… (or --all)".into());
+            return Err(super::words::pick(
+                "no se nombra nada que borrar: clio pi sessions rm <id>… (o --all)",
+                "nothing to delete is named: clio pi sessions rm <id>… (or --all)",
+            )
+            .into());
         }
         let mut v = Vec::new();
         for n in names {
@@ -187,12 +195,21 @@ fn remove_sessions(dirs: &Dirs, names: &[String], all: bool, yes: bool) -> Res<i
                         .file_name()
                         .is_some_and(|f| f.to_string_lossy() == *n)
             });
-            v.push(hit.ok_or_else(|| format!("there is no session {}", sanitize::line(n)))?);
+            v.push(hit.ok_or_else(|| {
+                crate::tr!(
+                    "no hay ninguna sesión {}",
+                    "there is no session {}",
+                    sanitize::line(n)
+                )
+            })?);
         }
         v
     };
     if chosen.is_empty() {
-        println!("there are no Pi sessions");
+        println!(
+            "{}",
+            super::words::pick("no hay sesiones de Pi", "there are no Pi sessions")
+        );
         return Ok(0);
     }
     let plans: Vec<_> = chosen
@@ -208,23 +225,35 @@ fn remove_sessions(dirs: &Dirs, names: &[String], all: bool, yes: bool) -> Res<i
     }
     let risky = plans.iter().filter(|p| p.unapplied != Some(0)).count();
     let question = if risky > 0 {
-        format!(
+        crate::tr!(
+            "¿Borrar {} sesión(es)? {risky} tienen cambios sin aplicar (quedan 30 días en la papelera)",
             "Delete {} session(s)? {risky} have changes not applied (they stay in the trash for 30 days)",
             plans.len()
         )
     } else {
-        format!("Delete {} session(s)?", plans.len())
+        crate::tr!(
+            "¿Borrar {} sesión(es)?",
+            "Delete {} session(s)?",
+            plans.len()
+        )
     };
     if !yes && !super::apply::confirm(&question) {
-        println!("nothing was deleted");
+        println!(
+            "{}",
+            super::words::pick("no se borró nada", "nothing was deleted")
+        );
         return Ok(0);
     }
     for p in &plans {
         super::sessions::delete(p)?;
     }
     println!(
-        "deleted {} session(s): they stay 30 days in the trash, `clio sessions restore` lists them and brings one back",
-        plans.len()
+        "{}",
+        crate::tr!(
+            "borradas {} sesión(es): quedan 30 días en la papelera; `clio sessions restore` las lista y devuelve una",
+            "deleted {} session(s): they stay 30 days in the trash, `clio sessions restore` lists them and brings one back",
+            plans.len()
+        )
     );
     Ok(0)
 }
@@ -301,7 +330,10 @@ pub fn run(dirs: &Dirs, argv: Vec<String>) -> Res<i32> {
                         .unwrap_or_default()
                 );
             } else if l.sessions.is_empty() {
-                println!("there are no Pi sessions yet");
+                println!(
+                    "{}",
+                    super::words::pick("aún no hay sesiones de Pi", "there are no Pi sessions yet")
+                );
             } else {
                 for s in &l.sessions {
                     println!(

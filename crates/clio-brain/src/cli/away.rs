@@ -43,6 +43,7 @@ use super::chat::{Session, SessionSource, Target, Why};
 use super::home::{AwayCfg, Config, Dirs};
 use super::services::{self, Notice};
 use super::tui::{onward, sanitize, todo};
+use super::words::pick;
 use super::{Res, io_err, mkdir_private, now_ms, round, turn_mark, write_private};
 
 /// Runs kept in the record.
@@ -1679,10 +1680,17 @@ pub fn lines(d: &Dirs) -> Vec<String> {
     let root = root(d);
     let mut out = Vec::new();
     if root.join(OFF).exists() {
-        out.push("Clio does not go on by herself: you turned it off (clio away on)".to_owned());
+        out.push(
+            pick(
+                "Clio no sigue sola: tú lo apagaste (clio away on)",
+                "Clio does not go on by herself: you turned it off (clio away on)",
+            )
+            .to_owned(),
+        );
     }
     if let Some(r) = working(&root) {
-        out.push(sanitize::line(&format!(
+        out.push(sanitize::line(&crate::tr!(
+            "trabajando ahora en la corrida {} ({}) desde las {}",
             "working now in run {} ({}) since {}",
             r.run,
             r.why,
@@ -1691,10 +1699,17 @@ pub fn lines(d: &Dirs) -> Vec<String> {
     }
     let log = read_log(d);
     if log.is_empty() {
-        out.push("Clio has not gone on by herself yet".into());
+        out.push(
+            pick(
+                "Clio aún no ha seguido sola",
+                "Clio has not gone on by herself yet",
+            )
+            .into(),
+        );
     }
     for x in log.iter().rev().take(10) {
-        out.push(sanitize::line(&format!(
+        out.push(sanitize::line(&crate::tr!(
+            "{} · {} · corrida {} · {} · {} turno(s) · {}",
             "{} · {} · run {} · {} · {} turn(s) · {}",
             round::hhmm(x.at_ms),
             x.why,
@@ -1710,7 +1725,7 @@ pub fn lines(d: &Dirs) -> Vec<String> {
     let notices = services::with_notices_in(&root, NOTICES, |a| a.clone()).unwrap_or_default();
     if !notices.is_empty() {
         out.push(String::new());
-        out.push("notices:".into());
+        out.push(pick("avisos:", "notices:").into());
     }
     for n in notices.iter().rev().take(10) {
         out.push(sanitize::line(&format!(
@@ -1733,20 +1748,31 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             Ok(())
         }
         Some("stop") => {
-            let r = working(&root)
-                .filter(|r| valid_id(&r.run))
-                .ok_or("no away run is working now")?;
+            let r = working(&root).filter(|r| valid_id(&r.run)).ok_or(pick(
+                "ahora no trabaja ninguna corrida sin ti",
+                "no away run is working now",
+            ))?;
             write_private(&d.runs.join(&r.run).join(AWAY_STOP), b"")?;
             println!(
-                "asked the away run in {} to stop; it ends within 20 s",
-                r.run
+                "{}",
+                crate::tr!(
+                    "se pidió a la corrida sin ti en {} que pare; termina en menos de 20 s",
+                    "asked the away run in {} to stop; it ends within 20 s",
+                    r.run
+                )
             );
             Ok(())
         }
         Some("off") => {
             mkdir_private(&root)?;
             write_private(&root.join(OFF), b"")?;
-            println!("Clio no longer goes on by herself while you are not at the chat");
+            println!(
+                "{}",
+                pick(
+                    "Clio ya no sigue sola mientras no estás en el chat",
+                    "Clio no longer goes on by herself while you are not at the chat"
+                )
+            );
             Ok(())
         }
         Some("on") => {
@@ -1755,7 +1781,13 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(io_err(&root.join(OFF), &e)),
             }
-            println!("Clio goes on by herself again while you are not at the chat");
+            println!(
+                "{}",
+                pick(
+                    "Clio vuelve a seguir sola mientras no estás en el chat",
+                    "Clio goes on by herself again while you are not at the chat"
+                )
+            );
             Ok(())
         }
         Some("run") => {
@@ -1771,7 +1803,8 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             println!("away: {}", o.said());
             Ok(())
         }
-        Some(other) => Err(format!(
+        Some(other) => Err(crate::tr!(
+            "clio away: {other:?} desconocido (stop, off, on, run <run> resume | wake <id> | news)",
             "clio away: unknown {other:?} (stop, off, on, run <run> resume | wake <id> | news)"
         )),
     }

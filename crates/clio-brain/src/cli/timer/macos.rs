@@ -12,6 +12,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::cli::words::pick;
 use crate::cli::{Res, io_err};
 
 /// The program that sets the timer up, as the installer looks for it.
@@ -185,7 +186,8 @@ pub(crate) fn enable_in(home: &Path, exe: &Path, launchctl: Option<&Path>) -> Re
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io_err(&p, &e)),
         }
-        return Ok(vec![format!(
+        return Ok(vec![crate::tr!(
+            "el LaunchDaemon que instalaste ({}) es el temporizador: corre `{} services run-due` cada minuto, también antes de que alguien inicie sesión",
             "the LaunchDaemon you installed ({}) is the timer: it runs `{} services run-due` every minute, also before anyone logs in",
             daemon_path().display(),
             exe.display()
@@ -204,9 +206,14 @@ pub(crate) fn enable_in(home: &Path, exe: &Path, launchctl: Option<&Path>) -> Re
         &["bootstrap", &domain(), &p.display().to_string()],
     )?;
     Ok(vec![
-        "clio services enable writes this file, and nothing else:".to_owned(),
+        pick(
+            "clio services enable escribe este archivo, y nada más:",
+            "clio services enable writes this file, and nothing else:",
+        )
+        .to_owned(),
         format!("  {}", p.display()),
-        format!(
+        crate::tr!(
+            "el temporizador corre `{} services run-due` cada minuto",
             "the timer runs `{} services run-due` every minute",
             exe.display()
         ),
@@ -220,7 +227,7 @@ pub(crate) fn disable_in(home: &Path, launchctl: Option<&Path>) -> Res<Vec<Strin
     let mut out = vec![];
     let p = plist_path(home);
     match fs::remove_file(&p) {
-        Ok(()) => out.push(format!("removed {}", p.display())),
+        Ok(()) => out.push(crate::tr!("quitado {}", "removed {}", p.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_err(&p, &e)),
     }
@@ -230,12 +237,19 @@ pub(crate) fn disable_in(home: &Path, launchctl: Option<&Path>) -> Res<Vec<Strin
     if daemon_installed() {
         // Root's file, which Clio never touches: it stays, and runs nothing while the person
         // keeps the timer off (`run-due` asks first).
-        out.push(format!(
+        out.push(crate::tr!(
+            "el LaunchDaemon se queda y no hace nada mientras el temporizador esté apagado; para quitarlo: sudo launchctl bootout system/{LABEL} && sudo rm {}",
             "the LaunchDaemon stays and does nothing while the timer is off; to remove it: sudo launchctl bootout system/{LABEL} && sudo rm {}",
             daemon_path().display()
         ));
     }
-    out.push("the timer is off: services run only with clio services run <name>".into());
+    out.push(
+        pick(
+            "el temporizador está apagado: los servicios solo corren con clio services run <nombre>",
+            "the timer is off: services run only with clio services run <name>",
+        )
+        .into(),
+    );
     Ok(out)
 }
 
@@ -284,14 +298,29 @@ pub(crate) fn daemon(exe: &Path, file: bool) -> Res<Vec<String>> {
     let at = daemon_path();
     let e = super::plain_exe(exe)?;
     Ok(vec![
-        "For Clio to come back after a restart on a Mac that waits at the login window (no FileVault, no automatic login). Better, if you can: turn FileVault on, and nothing else is needed.".into(),
-        format!("Install this LaunchDaemon once, as an administrator. It runs `{e} services run-due` every minute as {user}, never as root, also before anyone logs in:"),
+        pick(
+            "Para que Clio vuelva tras un reinicio en un Mac que espera en la pantalla de inicio de sesión (sin FileVault ni inicio automático). Mejor, si puedes: activa FileVault y no hace falta nada más.",
+            "For Clio to come back after a restart on a Mac that waits at the login window (no FileVault, no automatic login). Better, if you can: turn FileVault on, and nothing else is needed.",
+        )
+        .into(),
+        crate::tr!(
+            "Instala este LaunchDaemon una vez, como administrador. Corre `{e} services run-due` cada minuto como {user}, nunca como root, también antes de que alguien inicie sesión:",
+            "Install this LaunchDaemon once, as an administrator. It runs `{e} services run-due` every minute as {user}, never as root, also before anyone logs in:"
+        ),
         String::new(),
         format!("  {e} services daemon --plist | sudo tee {} >/dev/null", at.display()),
         format!("  sudo launchctl bootstrap system {}", at.display()),
         String::new(),
-        "Then seal the vault again (clio vault seal): before anyone logs in the Keychain is locked, so the seal moves to a file in Clio's data folder, only yours (0600), as safe as this Mac's disk.".into(),
-        format!("To remove it: sudo launchctl bootout system/{LABEL} && sudo rm {}", at.display()),
+        pick(
+            "Luego sella el baúl otra vez (clio vault seal): antes de que alguien inicie sesión el Llavero está cerrado, así que el sello pasa a un archivo en la carpeta de datos de Clio, solo tuyo (0600), tan seguro como el disco de este Mac.",
+            "Then seal the vault again (clio vault seal): before anyone logs in the Keychain is locked, so the seal moves to a file in Clio's data folder, only yours (0600), as safe as this Mac's disk.",
+        )
+        .into(),
+        crate::tr!(
+            "Para quitarlo: sudo launchctl bootout system/{LABEL} && sudo rm {}",
+            "To remove it: sudo launchctl bootout system/{LABEL} && sudo rm {}",
+            at.display()
+        ),
     ])
 }
 

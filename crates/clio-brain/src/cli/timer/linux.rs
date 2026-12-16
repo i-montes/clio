@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::cli::words::pick;
 use crate::cli::{Res, io_err};
 
 /// The program that sets the timer up, as the installer looks for it.
@@ -103,7 +104,13 @@ fn call(systemctl: Option<&Path>, args: &[&str]) -> Res<()> {
 pub(crate) fn enable_in(home: &Path, exe: &Path, systemctl: Option<&Path>) -> Res<Vec<String>> {
     let dir = unit_dir(home);
     fs::create_dir_all(&dir).map_err(|e| io_err(&dir, &e))?;
-    let mut out = vec!["clio services enable writes these files, and nothing else:".to_owned()];
+    let mut out = vec![
+        pick(
+            "clio services enable escribe estos archivos, y nada más:",
+            "clio services enable writes these files, and nothing else:",
+        )
+        .to_owned(),
+    ];
     for (name, text) in units(exe)? {
         let p = dir.join(name);
         super::write_unit(&p, &text)?;
@@ -111,14 +118,16 @@ pub(crate) fn enable_in(home: &Path, exe: &Path, systemctl: Option<&Path>) -> Re
     }
     call(systemctl, &["daemon-reload"])?;
     call(systemctl, &["enable", "--now", UNITS[1]])?;
-    out.push(format!(
+    out.push(crate::tr!(
+        "el temporizador corre `{} services run-due` cada minuto",
         "the timer runs `{} services run-due` every minute",
         exe.display()
     ));
     if let Some(u) = clio_core::sys::user_name()
         && !Path::new("/var/lib/systemd/linger").join(&u).exists()
     {
-        out.push(format!(
+        out.push(crate::tr!(
+            "lingering está apagado para {u}: el temporizador se detiene cuando cierras la sesión. Para que siga, corre esto tú (Clio no lo hace): loginctl enable-linger {u}",
             "lingering is off for {u}: the timer stops when you log out. To keep it running, run this yourself (Clio does not): loginctl enable-linger {u}"
         ));
     }
@@ -133,7 +142,7 @@ pub(crate) fn disable_in(home: &Path, systemctl: Option<&Path>) -> Res<Vec<Strin
     for name in UNITS {
         let p = unit_dir(home).join(name);
         match fs::remove_file(&p) {
-            Ok(()) => out.push(format!("removed {}", p.display())),
+            Ok(()) => out.push(crate::tr!("quitado {}", "removed {}", p.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io_err(&p, &e)),
         }
@@ -142,7 +151,13 @@ pub(crate) fn disable_in(home: &Path, systemctl: Option<&Path>) -> Res<Vec<Strin
     if let Err(e) = stopped {
         out.push(format!("({e})"));
     }
-    out.push("the timer is off: services run only with clio services run <name>".into());
+    out.push(
+        pick(
+            "el temporizador está apagado: los servicios solo corren con clio services run <nombre>",
+            "the timer is off: services run only with clio services run <name>",
+        )
+        .into(),
+    );
     Ok(out)
 }
 
