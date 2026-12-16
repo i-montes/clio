@@ -35,6 +35,7 @@ W = {
     "busy": ["working", "starting"],
     "box": "y then Enter",
     "armed": "other key",
+    "waiting": "waiting for approval",
     "approvals_turn": "turn started by the approvals",
 }
 W.update(cfg.get("words", {}))
@@ -528,6 +529,8 @@ elif scenario == "approve":
     out["opened"] = open_new_chat(fd)
     out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
     out["box"] = wait_screen(fd, W["box"], 30)
+    # The status line's count comes from its own check, a moment after the box: read both.
+    wait_screen(fd, W["waiting"], 10)
     out["box_text"] = screen()
     time.sleep(1.5)  # the box hears its first key after a quiet second
     send(fd, b"y")
