@@ -1,11 +1,11 @@
 //! The judge's diagnosis (`testing/judge-diagnosis/README.md`): asks the judge Clio's exact
 //! questions about each probe, through Clio's own path (`MemoryJudge` over the Jev client, the
 //! vault's key and scrubber, the tool host's cleaning and windows), writes one JSON line per probe
-//! and a summary per kind and per hypothesis. Sequential and paced: it is the owner's endpoint.
+//! and a summary per kind and per hypothesis. Sequential and paced, not to load the endpoint.
 //!
 //! ```text
 //! cargo run -p clio-brain --example judge_probe -- --probes testing/judge-diagnosis/probes \
-//!   --endpoint https://api.imontes.dev/temis --vault-key temis --repeat 0.1 --out run.jsonl
+//!   --endpoint https://api.typesafe.ai --vault-key jev --repeat 0.1 --out run.jsonl
 //! ```
 //!
 //! `--dry-run` counts the calls and asks nothing; `--resume <out>` goes on where a run stopped;
@@ -41,8 +41,6 @@ const ADAPTER: &str = concat!(
 const ADAPTER_SOURCE: &str = include_str!("../../../adapters/jev/jev_systemone.py");
 /// The probes' invented home and Clio's folders in it (README, D3).
 const HOME: &str = "/home/user";
-/// Temis (as `cli/jev.rs`): it refuses `jev-latest`.
-const TEMIS_URL: &str = "https://api.imontes.dev/temis";
 /// The judge's tool in the vault (`cli/jev.rs`).
 const TOOL: &str = "jev";
 /// Draft thresholds of the draft questions (README, D8 and D9).
@@ -398,7 +396,7 @@ impl Judge {
             .split_once("://")
             .map(|(_, rest)| rest.split(['/', ':']).next().unwrap_or(""))
             .filter(|h| !h.is_empty())
-            .ok_or("--endpoint is a URL: https://api.imontes.dev/temis")?
+            .ok_or("--endpoint is a URL: https://api.typesafe.ai")?
             .to_owned();
         let run = std::env::var_os("XDG_RUNTIME_DIR")
             .filter(|v| !v.is_empty())
@@ -407,14 +405,8 @@ impl Judge {
         let vault = VaultClient::new(&socket).with_timeout(Duration::from_secs(2));
         let scrubber = VaultClient::new(&socket).with_timeout(Duration::from_secs(2));
         let secret = secret.to_owned();
-        let model = if endpoint == TEMIS_URL {
-            clio_memory::temis::DEFAULT_MODEL.into()
-        } else {
-            Config::default().model
-        };
         let jev = Arc::new(Jev::new(
             Config {
-                model,
                 timeout,
                 breaker_fails: u32::MAX,
                 daily_tokens: u64::MAX,

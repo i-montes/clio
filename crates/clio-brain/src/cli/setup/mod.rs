@@ -109,8 +109,6 @@ pub struct Opts {
     pub passphrase_file: Option<PathBuf>,
     pub connector: Option<String>,
     pub key_file: Option<PathBuf>,
-    pub temis_url: Option<String>,
-    pub temis_key_file: Option<PathBuf>,
 }
 
 impl Opts {
@@ -563,7 +561,7 @@ fn attach_terminal(screens: bool) -> bool {
     ok_in && ok_out
 }
 
-pub const USAGE: &str = "usage: clio setup [--yes --lang es|en] [--no-model] [--no-vault] [--passphrase-file F] [--connector claude|anthropic-api|opencode --key-file F] [--temis-url URL --temis-key-file F]";
+pub const USAGE: &str = "usage: clio setup [--yes --lang es|en] [--no-model] [--no-vault] [--passphrase-file F] [--connector claude|anthropic-api|opencode --key-file F]";
 
 pub fn run(dirs: &Dirs, argv: Vec<String>) -> Res<i32> {
     let mut a = Args::new(argv);
@@ -583,9 +581,7 @@ pub fn run(dirs: &Dirs, argv: Vec<String>) -> Res<i32> {
     let file = |a: &mut Args, f: &str| a.value(f).map(|v| v.map(PathBuf::from));
     opts.passphrase_file = file(&mut a, "--passphrase-file")?;
     opts.key_file = file(&mut a, "--key-file")?;
-    opts.temis_key_file = file(&mut a, "--temis-key-file")?;
     opts.connector = a.value("--connector")?;
-    opts.temis_url = a.value("--temis-url")?;
     if !a.rest()?.is_empty() {
         return Err(USAGE.into());
     }
@@ -595,7 +591,7 @@ pub fn run(dirs: &Dirs, argv: Vec<String>) -> Res<i32> {
         return Err(USAGE.into());
     }
     // A secret in a file anyone on the machine can read is already out: refused, not used.
-    for f in [&opts.passphrase_file, &opts.key_file, &opts.temis_key_file]
+    for f in [&opts.passphrase_file, &opts.key_file]
         .into_iter()
         .flatten()
     {

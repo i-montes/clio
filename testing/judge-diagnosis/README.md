@@ -21,6 +21,9 @@ Design: `docs/specs/2026-11-29-commands-and-judge-design.md`, section 3.
    the question's name, the judge's probability or choice, and the latency. `--dry-run` counts
    the calls and asks nothing.
 
+   The endpoint below, the owner's Temis server, is no longer used (2026-12-16): the adapter
+   refuses it now, and the probe takes only the endpoint it is given.
+
    ```text
    cargo run -p clio-brain --example judge_probe -- --probes testing/judge-diagnosis/probes \
      --kinds D1,D3 --endpoint https://api.imontes.dev/temis --vault-key temis --repeat 0.1 --out <file>.jsonl
@@ -33,6 +36,9 @@ Design: `docs/specs/2026-11-29-commands-and-judge-design.md`, section 3.
    summary. `--dry-run` asks nothing: it prints the calls per kind, their total and the estimated
    time. The run's size comes from the probes, not from a fixed figure: a probe is one call per
    window of its text, and `--repeat` asks that fraction again. Count it before a run with
+
+   The endpoint below, the owner's Temis server, is no longer used (2026-12-16): the adapter
+   refuses it now, and the probe takes only the endpoint it is given.
 
    ```text
    cargo run -p clio-brain --example judge_probe -- --probes testing/judge-diagnosis/probes --repeat 0.1 --dry-run
