@@ -51,15 +51,15 @@ publicar, Iván instala desde una carpeta con los binarios de una corrida manual
 **Files:**
 - Modify: `install.sh`, `crates/clio-brain/tests/install_sh.rs`
 
-- [ ] **Paso 1 (prueba primero).** En `install_sh.rs`, con un `uname` de mentira: `Darwin arm64`
+- [x] **Paso 1 (prueba primero).** En `install_sh.rs`, con un `uname` de mentira: `Darwin arm64`
   elige `aarch64-apple-darwin`; `Darwin x86_64` falla con «Clio todavía no funciona en un Mac con
   procesador Intel · Clio does not run on an Intel Mac yet» y no instala nada.
-- [ ] **Paso 2.** En `install.sh`, `Darwin) os=apple-darwin ;;` y el rechazo de Intel después de
+- [x] **Paso 2.** En `install.sh`, `Darwin) os=apple-darwin ;;` y el rechazo de Intel después de
   saber el procesador. Nada más cambia: `shasum` ya está previsto, y la línea del `PATH` en
   `~/.zshrc` también.
 - [ ] **Paso 3.** Correr el instalador con el `sh` de macOS (es bash 3.2 en modo POSIX): la prueba
   de arranque de la tarea 6 lo hace en el runner.
-- [ ] **Paso 4.** Commit: `feat(install): la línea de instalación funciona en un Mac con Apple Silicon`.
+- [x] **Paso 4.** Commit: `feat(install): la línea de instalación funciona en un Mac con Apple Silicon`.
 
 ### Task 2: `clio setup` en macOS
 

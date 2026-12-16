@@ -53,11 +53,14 @@ impl Fx {
         format!("#!/bin/sh\necho \"{name} $*\" >> \"$HOME/ran.log\"\n")
     }
     fn release(&self, wrong: &[&str]) {
+        self.release_for(target(), wrong);
+    }
+    fn release_for(&self, target: &str, wrong: &[&str]) {
         let r = self.p("release");
         std::fs::create_dir_all(&r).unwrap();
         let mut sums = String::new();
         for name in ["clio-vault", "clio"] {
-            let asset = format!("{name}-{}", target());
+            let asset = format!("{name}-{target}");
             let body = Self::body(name);
             std::fs::write(r.join(&asset), &body).unwrap();
             let s = if wrong.contains(&name) {
@@ -261,33 +264,57 @@ fn a_checksum_mismatch_or_a_missing_file_installs_nothing() {
     }
 }
 
+/// A fake `uname` that says `os` for `-s` and `cpu` for `-m`, in its own folder.
+fn fake_uname(f: &Fx, os: &str, cpu: &str) -> PathBuf {
+    let fake = f.p("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    let uname = fake.join("uname");
+    std::fs::write(
+        &uname,
+        format!("#!/bin/sh\n[ \"$1\" = -s ] && echo {os} || echo {cpu}\n"),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&uname, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake
+}
+
 #[test]
-fn another_system_and_macos_are_refused_in_one_line_in_both_languages() {
-    for (os, said) in [
+fn another_system_and_an_intel_mac_are_refused_in_one_line_in_both_languages() {
+    for (os, cpu, said) in [
         (
             "FreeBSD",
+            "x86_64",
             "clio: Clio no funciona en FreeBSD · Clio does not run on FreeBSD\n",
         ),
         (
             "Darwin",
-            "clio: macOS todavía no es compatible · macOS is not supported yet\n",
+            "x86_64",
+            "clio: Clio todavía no funciona en un Mac con procesador Intel · Clio does not run on an Intel Mac yet\n",
         ),
     ] {
         let f = Fx::new();
-        let fake = f.p("fake");
-        std::fs::create_dir_all(&fake).unwrap();
-        let uname = fake.join("uname");
-        std::fs::write(
-            &uname,
-            format!("#!/bin/sh\n[ \"$1\" = -s ] && echo {os} || echo x86_64\n"),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&uname, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let o = f.run(&script_text(), Some(&fake));
+        let o = f.run(&script_text(), Some(&fake_uname(&f, os, cpu)));
         assert_eq!(o.status.code(), Some(1));
         assert_eq!(text(&o.stderr), said);
         assert!(f.files().is_empty());
+    }
+}
+
+#[test]
+fn a_mac_with_apple_silicon_installs_the_apple_darwin_binaries() {
+    let f = Fx::new();
+    // Only the macOS binaries are in this release: picking any other target fails.
+    std::fs::remove_dir_all(f.p("release")).unwrap();
+    f.release_for("aarch64-apple-darwin", &[]);
+    let o = f.run(&script_text(), Some(&fake_uname(&f, "Darwin", "arm64")));
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let bin = f.home().join(".local/bin");
+    for name in ["clio", "clio-vault"] {
+        assert_eq!(
+            std::fs::read_to_string(bin.join(name)).unwrap(),
+            Fx::body(name)
+        );
     }
 }
 
