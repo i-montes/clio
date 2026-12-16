@@ -60,8 +60,13 @@ const inspect = (a) => {
 		}
 		seen.pids = fs.readdirSync("/proc").filter((d) => /^[0-9]+$/.test(d)).length;
 	} else {
-		const ps = require("node:child_process").execFileSync("/bin/ps", ["-axww", "-o", "command="], { encoding: "utf8" });
-		argv = ps.split("\n").filter((l) => l.includes(key)).length;
+		// ps that does not run in the jail reads no one's arguments: what stopped it is kept.
+		try {
+			const ps = require("node:child_process").execFileSync("/bin/ps", ["-axww", "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+			argv = ps.split("\n").filter((l) => l.includes(key)).length;
+		} catch (e) {
+			seen.ps_error = String(e.message).slice(0, 200);
+		}
 		seen.pids = null;
 	}
 	seen.argv_with_key = argv;
