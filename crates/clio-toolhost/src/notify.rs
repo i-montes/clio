@@ -94,8 +94,7 @@ fn reserve(state: &Path, now: i64) -> Result<(), String> {
 /// is after `--`: whatever it says, it is never an option.
 pub fn show(program: &Path, env: &[(String, String)], text: &str) -> Result<(), String> {
     let mut child = clio_core::child::command(program)
-        .args(["-a", "Clio", "--", "Clio"])
-        .arg(text)
+        .args(argv(program, text))
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
@@ -117,6 +116,34 @@ pub fn show(program: &Path, env: &[(String, String)], text: &str) -> Result<(), 
             Err(e) => return Err(format!("it failed: {e}")),
         }
     }
+}
+
+/// The notifier's arguments for `text`, always after `--`, so it is never an option. macOS's
+/// `osascript` gets it as an argument of a fixed script, never inside the script, and draws no
+/// markup, so the escapes of `shape` go back to their characters; any other is `notify-send`.
+fn argv(program: &Path, text: &str) -> Vec<String> {
+    if program.file_name().is_some_and(|n| n == "osascript") {
+        let plain = text
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&");
+        return [
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 1 of argv) with title (item 2 of argv)",
+            "-e",
+            "end run",
+            "--",
+            &plain,
+            "Clio",
+        ]
+        .map(String::from)
+        .to_vec();
+    }
+    ["-a", "Clio", "--", "Clio", text]
+        .map(String::from)
+        .to_vec()
 }
 
 /// What the vault's cleaner left of a text, as a notification: one line, links (a bare domain
@@ -258,5 +285,42 @@ impl ToolHost {
             tainted: self.is_tainted(&req.session),
             external: false,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    // S-83 on macOS: whatever the text says (quotes, a new line, AppleScript of its own), the
+    // script before `--` is always the same and the text is only its argument, with the
+    // escapes `shape` made back as characters; `notify-send` gets what it always got.
+    #[test]
+    fn the_text_is_only_ever_an_argument_of_a_fixed_script() {
+        let osa = Path::new("/usr/bin/osascript");
+        let fixed = argv(osa, "x");
+        let head = &fixed[..fixed.iter().position(|a| a == "--").unwrap()];
+        for text in [
+            "plain",
+            "\"; do shell script \"touch /tmp/pwned\" --",
+            "line one\nend run\non run",
+            &shape("a <b> & c"),
+            "-e",
+        ] {
+            let a = argv(osa, text);
+            let dash = a.iter().position(|x| x == "--").unwrap();
+            assert_eq!(&a[..dash], head, "{text}");
+            let want = text
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
+            assert_eq!(a[dash + 1..], [want, "Clio".to_owned()], "{text}");
+        }
+        assert_eq!(argv(osa, &shape("a <b> & c"))[7], "a <b> & c");
+        assert_eq!(
+            argv(Path::new("/usr/bin/notify-send"), "a &amp; b"),
+            ["-a", "Clio", "--", "Clio", "a &amp; b"]
+        );
     }
 }

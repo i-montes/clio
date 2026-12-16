@@ -1,7 +1,7 @@
-//! macOS: the browser opens with `open`. No notifier and no clipboard image yet (fase 3 of the
-//! macOS plan): the notifier's path does not exist here, so `doctor` says so and nothing is shown.
+//! macOS: notices through `osascript` (the text an argument of a fixed script, never inside it:
+//! `clio_toolhost::notify::show`), the browser with `open`. No clipboard image yet.
 
-pub(crate) const NOTIFIER: &str = "/usr/bin/notify-send";
+pub(crate) const NOTIFIER: &str = "/usr/bin/osascript";
 
 pub(crate) fn clipboard_png() -> Result<(&'static str, &'static [&'static str]), String> {
     Err("an image from the clipboard does not work on macOS yet".into())
