@@ -154,12 +154,12 @@ table! {
     NoteNoTarget: "no hay una versión para este sistema", "there is no build for this system";
     NoteNewer: "{} (más nuevo, se deja)", "{} (newer, left as it is)";
     NoteNoVault: "sin baúl", "no vault";
-    NoteTemis: "Temis activado", "Temis on";
     NoteModelLater: "búsqueda por significado: se completará más tarde", "search by meaning: finishes later";
     NoteJudgeLater: "el juez: se completará más tarde", "the judge: finishes later";
     NoteJudgeLocal: "local: {}", "local: {}";
     NoteJudgeOff: "apagado, como lo dejaste", "off, as you left it";
     NoteJudgeNoRuntime: "sin ONNX Runtime para este sistema: el juez local no puede funcionar aquí", "no ONNX Runtime for this platform: the local judge can't run here";
+    NoteJudgeRetired: "el servidor de Temis ya no se usa: el juez necesita el modelo local", "the Temis server is no longer used: the judge needs the local model";
     JudgeNowLocal: "El juez ahora es local: {}", "The judge is now local: {}";
     NoteTimerLater: "más tarde: el sistema no tiene una sesión para tu usuario donde programarlo", "later: the system has no session for your user to schedule it in";
     NoteNone: "ninguno", "none";
@@ -221,8 +221,6 @@ table! {
     KeyOpencodeHint: "Está en opencode.ai, en tu cuenta → API keys.", "It is in opencode.ai, your account → API keys.";
     FieldKey: "Clave", "Key";
     ErrPrefix: "No empieza por {}: escríbela otra vez.", "It does not start with {}: type it again.";
-
-    ErrUrl: "Esa dirección no la acepta el juez de Clio.", "Clio's judge does not accept that address.";
 
     SudoTitle: "Hace falta tu contraseña del sistema, una vez.", "Your system password is needed, once.";
     SudoBwrap: "Instalar bubblewrap ({}): la jaula donde se ejecutan los comandos.", "Install bubblewrap ({}): the jail the commands run in.";

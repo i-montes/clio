@@ -1516,18 +1516,14 @@ impl Run<'_> {
         Ok(Out::Done(c.name.into()))
     }
 
-    /// The judge, with no question. Temis by the flags is the person's choice (noted `remote`).
-    /// Otherwise it goes local once its model is here, after the memory step brought it; a judge
-    /// already local (on or off), or one the person pointed elsewhere, is left as it is.
+    /// The judge, with no question: it goes local once its model is here, after the memory step
+    /// brought it. A judge already local (on or off), or one the person pointed elsewhere, is left
+    /// as it is; one at the retired Temis server, whatever was noted, goes local too.
     fn judge(&mut self) -> FRes<Out> {
         let jev = match Config::load(&self.dirs) {
             Ok(c) => c.jev,
             Err(e) => return Ok(Out::Skip(sanitize::line(&e))),
         };
-        if let (Some(url), Some(file)) = (&self.opts.temis_url, &self.opts.temis_key_file) {
-            let (url, file) = (url.trim().trim_end_matches('/').to_owned(), file.clone());
-            return self.remote_judge(&jev, &url, &file);
-        }
         let label = clio_memory::setup::TEMIS_LABEL;
         if jev.local {
             return Ok(if jev.enabled {
@@ -1540,22 +1536,21 @@ impl Run<'_> {
         if !jev.enabled && jev.base_url.is_some() {
             return Ok(Out::Skip(self.t(M::NoteJudgeOff)));
         }
-        // Iván's public Temis is a choice only when the flags noted it.
-        let remote = !crate::cli::jev::is_temis(jev.base_url.as_deref())
-            || questions::load(&self.dirs)
-                .get("judge")
-                .is_some_and(|r| r.answer == "remote");
-        if jev.enabled && remote {
+        // The retired Temis server is no choice any more: the adapter refuses it.
+        let retired = crate::cli::jev::is_retired_temis(jev.base_url.as_deref());
+        if jev.enabled && !retired {
             return Ok(Out::Done(self.t(M::NoteThere)));
         }
-        let Some(pin) = &self.pins.judge else {
-            return Ok(Out::Skip(self.t(M::NoteJudgeNoRuntime)));
-        };
         // Its files and the runtime's library, as the judge and the doctor ask.
-        if !fetch::model_present(&self.dirs.home, pin)
-            || !clio_memory::setup::runtime_library(&self.dirs.home).is_file()
-        {
-            return Ok(Out::Warn(self.t(M::NoteJudgeLater)));
+        let here = self.pins.judge.as_ref().map(|pin| {
+            fetch::model_present(&self.dirs.home, pin)
+                && clio_memory::setup::runtime_library(&self.dirs.home).is_file()
+        });
+        match here {
+            Some(true) => {}
+            _ if retired => return Ok(Out::Warn(self.t(M::NoteJudgeRetired))),
+            None => return Ok(Out::Skip(self.t(M::NoteJudgeNoRuntime))),
+            Some(false) => return Ok(Out::Warn(self.t(M::NoteJudgeLater))),
         }
         // `base_url` stays: a Clio 0.12 still running ignores `local` and would read `enabled`
         // with no address as TypeSafe; this version ignores it under `local`.
@@ -1565,41 +1560,6 @@ impl Run<'_> {
         })?;
         self.changes.push(self.f(M::JudgeNowLocal, &[label]));
         Ok(Out::Done(self.f(M::NoteJudgeLocal, &[label])))
-    }
-
-    /// Temis at `url`, its key from `file`, into the vault: the judge stays remote.
-    fn remote_judge(
-        &mut self,
-        jev: &crate::cli::home::JevCfg,
-        url: &str,
-        file: &Path,
-    ) -> FRes<Out> {
-        if !temis_ok(url) {
-            return Err(Fail::Other(self.t(M::ErrUrl)));
-        }
-        let said = ("judge", questions::Record::new("remote"));
-        if jev.enabled
-            && !jev.local
-            && jev.base_url.as_deref().map(|b| b.trim_end_matches('/')) == Some(url)
-        {
-            self.answers.said.push(said);
-            return Ok(Out::Done(self.t(M::NoteThere)));
-        }
-        if vault::unlocked(&self.dirs).is_err() {
-            return Ok(Out::Skip(self.t(M::NoteNoVault)));
-        }
-        let Some(key) = secret_file(file) else {
-            return Ok(Out::Skip(self.t(M::NoteSkipped)));
-        };
-        let (secret, domain) = crate::cli::jev::key_for(Some(url));
-        vault::put(&self.dirs, secret, &format!("jev:{domain}"), &key)?;
-        crate::cli::connect::edit_section(&self.dirs, "jev", true, |m| {
-            m.insert("enabled".into(), true.into());
-            m.insert("local".into(), false.into());
-            m.insert("base_url".into(), url.into());
-        })?;
-        self.answers.said.push(said);
-        Ok(Out::Done(self.t(M::NoteTemis)))
     }
 
     // ---- the timer, the doctor ---------------------------------------------------------------
@@ -1787,9 +1747,4 @@ fn secret_file(f: &Path) -> Option<SecretValue> {
     let v = SecretValue::new(text.trim_end_matches(['\n', '\r']).to_owned());
     clio_vault::wipe(&mut text);
     (!v.is_empty()).then_some(v)
-}
-
-/// Only an address Clio's judge sends the Temis key to.
-fn temis_ok(url: &str) -> bool {
-    crate::cli::jev::key_for(Some(url.trim())).0 == "temis"
 }

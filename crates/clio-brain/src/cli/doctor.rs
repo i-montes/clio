@@ -620,6 +620,19 @@ fn jev_report(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
         o.say(level, msg, None);
         return;
     }
+    // The owner's Temis server is retired: the adapter refuses it, so this judge never answers.
+    if super::jev::is_retired_temis(jev.base_url.as_deref()) {
+        o.say(
+            Level::Warn,
+            pick(
+                "Jev: apunta al servidor de Temis, que Clio ya no usa, así que no juzga nada; `clio update` lo pasa al juez local. La llave `temis` del baúl, si la guardaste, ya no se usa: `clio vault revoke temis` la quita",
+                "Jev: it points at the Temis server, which Clio no longer uses, so it judges nothing; `clio update` moves it to the local judge. The vault's `temis` key, if you stored one, is no longer used: `clio vault revoke temis` removes it",
+            )
+            .into(),
+            Some("clio update".into()),
+        );
+        return;
+    }
     if clio_core::child::command("python3")
         .arg("--version")
         .output()
@@ -639,7 +652,7 @@ fn jev_report(o: &mut Report, dirs: &Dirs, jev: &super::home::JevCfg) {
         );
         return;
     }
-    let (secret, domain) = super::jev::key_for(jev.base_url.as_deref());
+    let (secret, domain) = (super::jev::SECRET, super::jev::DOMAIN);
     let ready = super::vault::gateway_socket(dirs).ok().map(|s| {
         VaultClient::new(&s)
             .check(secret, "jev", Some(domain), "")
@@ -2662,7 +2675,7 @@ mod tests {
         );
         // Local with the address the setup leaves behind: still local, no vault check.
         let kept = super::super::home::JevCfg {
-            base_url: Some(super::super::jev::TEMIS_URL.into()),
+            base_url: Some("https://api.imontes.dev/temis".into()),
             ..cfg(true, true)
         };
         assert_eq!(
@@ -2673,6 +2686,37 @@ mod tests {
             say(cfg(false, false), true, true),
             Some((Level::Pass, off.into()))
         );
+    }
+
+    // A remote judge still at the retired Temis server is said, with the way out; local or off
+    // with that address left behind, it is not.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_doctor_says_when_the_judge_points_at_the_retired_temis() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = crate::cli::services::tests::dirs_in(t.path());
+        let old = |enabled, local| super::super::home::JevCfg {
+            enabled,
+            local,
+            base_url: Some("https://api.imontes.dev/temis/".into()),
+            ..Default::default()
+        };
+        let mut o = Report::default();
+        jev_report(&mut o, &dirs, &old(true, false));
+        assert_eq!(o.checks.len(), 1, "{:?}", o.checks);
+        assert_eq!(o.checks[0].level, Level::Warn);
+        assert!(o.checks[0].msg.contains("Clio no longer uses"));
+        assert!(o.checks[0].msg.contains("clio vault revoke temis"));
+        assert_eq!(o.checks[0].hint.as_deref(), Some("clio update"));
+        for (enabled, local) in [(false, false), (true, true), (false, true)] {
+            let mut o = Report::default();
+            jev_report(&mut o, &dirs, &old(enabled, local));
+            assert!(
+                o.checks.iter().all(|c| !c.msg.contains("Temis server")),
+                "{enabled} {local}: {:?}",
+                o.checks
+            );
+        }
     }
 
     // The files, not the platform's table: a runtime that was never downloaded is not a judge.

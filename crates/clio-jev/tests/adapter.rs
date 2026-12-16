@@ -193,6 +193,9 @@ fn the_adapter_refuses_to_send_the_key_to_any_other_host() {
         "http://127.0.0.1.evil.test",
         "https://api.typesafe.ai.evil.test",
         "https://api.typesafe.ai/temis",
+        // The owner's Temis server, no longer a judge Clio uses.
+        "https://api.imontes.dev/temis",
+        "https://api.imontes.dev/temis/",
         "https://api.imontes.dev",
         "http://api.imontes.dev/temis",
         "https://api.imontes.dev/temis/x",

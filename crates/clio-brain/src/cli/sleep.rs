@@ -67,8 +67,8 @@ pub fn run(dirs: &Dirs, now: bool, dry_run: bool, report: bool, json: bool) -> R
     }
     let merger = if dry_run { None } else { merger(dirs) };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    // Temis, its key from the vault or else what `clio-memory setup temis` kept (clio-memory picks);
-    // a dry run never asks it.
+    // The sleep's judge, as clio-memory picks it: the local Temis, or a server the person
+    // configured for it; a dry run never asks it.
     let temis = (!dry_run)
         .then(|| clio_memory::temis::from_data(&dirs.data, &dirs.home))
         .flatten();

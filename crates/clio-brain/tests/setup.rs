@@ -22,8 +22,6 @@ use serde_json::{Value, json};
 const CLIO: &str = env!("CARGO_BIN_EXE_clio");
 const PASS: &str = "a-long-test-passphrase-7731";
 const KEY: &str = "sk-ant-api03-test-key-0e6f1d9c2b";
-const TEMIS_KEY: &str = "temis-test-key-55aa01";
-const TEMIS_URL: &str = "https://api.imontes.dev/temis";
 
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -139,8 +137,7 @@ impl Fx {
         f.system();
         write(&f.p("secrets/pass"), format!("{PASS}\n").as_bytes());
         write(&f.p("secrets/key"), format!("{KEY}\n").as_bytes());
-        write(&f.p("secrets/temis"), TEMIS_KEY.as_bytes());
-        for s in ["pass", "key", "temis"] {
+        for s in ["pass", "key"] {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(
                 f.p("secrets").join(s),
@@ -288,6 +285,15 @@ esac
         self.clio(&args)
     }
 
+    /// Temis' pin, as the release's: the judge's files come from the fake model's.
+    fn judge_pin(&self) {
+        let mut pins: Value =
+            serde_json::from_slice(&std::fs::read(self.p("pins.json")).unwrap()).unwrap();
+        pins["judge"] = pins["model"].clone();
+        pins["judge"]["dir"] = json!(".cache/clio-models/temis-0.2.0");
+        write(&self.p("pins.json"), pins.to_string().as_bytes());
+    }
+
     fn calls(&self) -> String {
         std::fs::read_to_string(self.p("sys/calls.log")).unwrap_or_default()
     }
@@ -307,17 +313,7 @@ const VOLATILE: &[&str] = &[".local/share/clio/update.json"];
 fn setup_installs_everything_and_a_second_run_changes_nothing() {
     let f = Fx::new();
     let key = f.p("secrets/key").display().to_string();
-    let temis = f.p("secrets/temis").display().to_string();
-    let extra = [
-        "--connector",
-        "anthropic-api",
-        "--key-file",
-        &key,
-        "--temis-url",
-        TEMIS_URL,
-        "--temis-key-file",
-        &temis,
-    ];
+    let extra = ["--connector", "anthropic-api", "--key-file", &key];
     // A secret file other users can read is refused before anything is done.
     let open = f.p("open-pass");
     write(&open, PASS.as_bytes());
@@ -341,15 +337,8 @@ fn setup_installs_everything_and_a_second_run_changes_nothing() {
     let o = f.setup(&extra);
     assert!(o.status.success(), "{}", all(&o));
     let out = all(&o);
-    // `--yes` answers nothing at a screen: only the flags' remote judge is noted.
-    let a: Value =
-        serde_json::from_slice(&std::fs::read(f.data().join("answers.json")).unwrap()).unwrap();
-    assert_eq!(
-        a.as_object().unwrap().keys().collect::<Vec<_>>(),
-        ["judge"],
-        "{a}"
-    );
-    assert_eq!(a["judge"]["answer"], "remote", "{a}");
+    // `--yes` answers nothing at a screen: nothing is noted.
+    assert!(!f.data().join("answers.json").exists());
     let home = f.home();
     // Node, clio-memory and its model, the vault, the model's key, the judge, the timer.
     assert!(f.data().join("node/bin/node").is_file(), "{out}");
@@ -376,13 +365,9 @@ fn setup_installs_everything_and_a_second_run_changes_nothing() {
         serde_json::from_slice(&std::fs::read(home.join(".config/clio/config.json")).unwrap())
             .unwrap();
     assert_eq!(cfg["ui"]["language"], "en", "{cfg}");
-    assert_eq!(cfg["jev"]["enabled"], true, "{cfg}");
     assert_eq!(cfg["model"]["provider"], "anthropic", "{cfg}");
     let list = text(&f.clio(&["vault", "list"]).stdout);
-    assert!(
-        list.contains("anthropic") && list.contains("temis"),
-        "{list}"
-    );
+    assert!(list.contains("anthropic"), "{list}");
     assert!(
         home.join(".config/systemd/user/clio-services.timer")
             .is_file(),
@@ -417,7 +402,7 @@ fn setup_installs_everything_and_a_second_run_changes_nothing() {
 
     // No secret anywhere but the vault: not on the screen, in an argument or an environment
     // (the fake programs log theirs), in a log or in any other file.
-    for s in [PASS, KEY, TEMIS_KEY] {
+    for s in [PASS, KEY] {
         assert!(!out.contains(s), "on the screen: {out}");
         let files = tree(
             f.root.path(),
@@ -434,7 +419,7 @@ fn setup_installs_everything_and_a_second_run_changes_nothing() {
     {
         for what in ["cmdline", "environ"] {
             let b = std::fs::read(format!("/proc/{}/{what}", pid.trim())).unwrap_or_default();
-            for s in [PASS, KEY, TEMIS_KEY] {
+            for s in [PASS, KEY] {
                 assert!(
                     !b.windows(s.len()).any(|w| w == s.as_bytes()),
                     "the vault's {what}"
@@ -849,51 +834,59 @@ fn a_seal_that_fails_warns_and_does_not_fail_the_update() {
     assert_eq!(v["left"], json!([]), "{v}");
 }
 
-// Temis by the flags is the person's choice: noted as `remote`, and neither a setup without the
-// flags nor an update turns the local judge on over it, though its files are here.
+// The owner's Temis server is retired: its flags are unknown options now, and a judge an older
+// Clio left there (even one the flags noted as the person's) goes local on the next update.
 #[test]
-fn the_temis_flags_set_a_remote_judge_that_stays() {
+fn the_retired_temis_server_is_no_option_and_an_update_moves_it_to_local() {
     let f = Fx::new();
-    let mut pins: Value =
-        serde_json::from_slice(&std::fs::read(f.p("pins.json")).unwrap()).unwrap();
-    pins["judge"] = pins["model"].clone();
-    pins["judge"]["dir"] = json!(".cache/clio-models/temis-0.2.0");
-    write(&f.p("pins.json"), pins.to_string().as_bytes());
-    let temis = f.p("secrets/temis").display().to_string();
+    f.judge_pin();
+    let key = f.p("secrets/key").display().to_string();
     let o = f.setup(&[
         "--no-model",
         "--temis-url",
-        TEMIS_URL,
+        "https://api.imontes.dev/temis",
         "--temis-key-file",
-        &temis,
+        &key,
     ]);
-    assert!(o.status.success(), "{}", all(&o));
+    assert!(!o.status.success(), "{}", all(&o));
     assert!(
-        f.home()
-            .join(".cache/clio-models/temis-0.2.0/model.onnx")
-            .is_file(),
+        all(&o).contains("unknown option --temis-url"),
         "{}",
         all(&o)
     );
-    let cfg = || -> Value {
-        serde_json::from_slice(&std::fs::read(f.home().join(".config/clio/config.json")).unwrap())
-            .unwrap()
-    };
-    let jev = cfg()["jev"].clone();
-    assert_eq!(jev["enabled"], true, "{jev}");
-    assert_eq!(jev["local"], false, "{jev}");
-    assert_eq!(jev["base_url"], TEMIS_URL, "{jev}");
-    let a: Value =
-        serde_json::from_slice(&std::fs::read(f.data().join("answers.json")).unwrap()).unwrap();
-    assert_eq!(a["judge"]["answer"], "remote", "{a}");
-    for run in [
-        &["setup", "--yes", "--lang", "en", "--no-model"][..],
-        &["update"],
-    ] {
-        let o = f.clio(run);
-        assert!(!all(&o).contains("now local"), "{run:?}: {}", all(&o));
-        assert_eq!(cfg()["jev"], jev, "{run:?}: {}", all(&o));
-    }
+    assert!(!f.data().exists());
+    assert!(f.setup(&["--no-model"]).status.success());
+    let config = f.home().join(".config/clio/config.json");
+    let cfg = || -> Value { serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap() };
+    let old = json!({"enabled": true, "local": false, "base_url": "https://api.imontes.dev/temis"});
+    let mut c = cfg();
+    c["jev"] = old.clone();
+    write(&config, c.to_string().as_bytes());
+    write(
+        &f.data().join("answers.json"),
+        json!({"judge": {"answer": "remote", "version": "0.14.0"}})
+            .to_string()
+            .as_bytes(),
+    );
+    let doctor = all(&f.clio(&["doctor"]));
+    assert!(doctor.contains("Clio no longer uses"), "{doctor}");
+    // Without the runtime's library there is no local judge yet: left as it is, and said.
+    let o = f.clio(&["update"]);
+    assert!(o.status.success(), "{}", all(&o));
+    assert!(
+        all(&o).contains("the judge needs the local model"),
+        "{}",
+        all(&o)
+    );
+    assert_eq!(cfg()["jev"], old, "{}", all(&o));
+    write(&clio_memory::setup::runtime_library(&f.home()), b"runtime");
+    let o = f.clio(&["update"]);
+    assert!(o.status.success(), "{}", all(&o));
+    assert!(all(&o).contains("now local"), "{}", all(&o));
+    assert_eq!(cfg()["jev"]["local"], true, "{}", cfg());
+    assert_eq!(cfg()["jev"]["enabled"], true, "{}", cfg());
+    let doctor = all(&f.clio(&["doctor"]));
+    assert!(!doctor.contains("Clio no longer uses"), "{doctor}");
 }
 
 #[test]

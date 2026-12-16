@@ -847,17 +847,17 @@ fn judge_step(
 }
 
 // The judge is local after setup and every update, with no question: where its model is here
-// and the person chose nothing else (Iván's public Temis is not a choice unless the flags noted
-// it); a judge turned off, TypeSafe, or Temis by the flags stays as it is.
+// and the person chose nothing else (the retired Temis server is no choice, even where an older
+// Clio's flags noted it); a judge turned off, or TypeSafe, stays as it is.
 #[test]
 fn the_judge_step_turns_local_on_only_where_it_should() {
-    use crate::cli::jev::TEMIS_URL;
     use serde_json::json;
+    const TEMIS_URL: &str = "https://api.imontes.dev/temis";
     let label = clio_memory::setup::TEMIS_LABEL;
     let en = |m: M| m.get(Lang::En).to_owned();
     let local = M::NoteJudgeLocal.fill(Lang::En, &[label]);
     let now = vec![format!("The judge is now local: {label}")];
-    let ivan =
+    let retired =
         json!({"enabled": true, "base_url": TEMIS_URL, "memory": false, "tool_hints": false});
 
     // Fresh: turned on, local.
@@ -866,19 +866,41 @@ fn the_judge_step_turns_local_on_only_where_it_should() {
     assert_eq!(after["jev"]["enabled"], true, "{after}");
     assert_eq!(after["jev"]["local"], true, "{after}");
     assert_eq!(changes, now);
-    // Iván's Temis: local, the rest kept, its address too (a Clio 0.12 still running reads
-    // `enabled` with no address as TypeSafe; 0.13 ignores it under `local`); said once over two runs.
-    let (row, _, after, changes) = judge_step(Some(ivan.clone()), Some(true), true, false);
-    assert_eq!(row, St::Done(local.clone()));
-    assert_eq!(
-        after["jev"],
-        json!({"enabled": true, "local": true, "base_url": TEMIS_URL, "memory": false, "tool_hints": false})
-    );
-    assert_eq!(changes, now);
-    // Temis' files without the runtime's library: not a judge yet, nothing switched.
-    for jev in [None, Some(ivan.clone())] {
-        let (row, before, after, changes) = judge_step(jev.clone(), Some(true), false, false);
-        assert_eq!(row, St::Warn(en(M::NoteJudgeLater)), "{jev:?}");
+    // The retired Temis server, noted `remote` by an older Clio's flags or not: local, the rest
+    // kept, its address too (a Clio 0.12 still running reads `enabled` with no address as
+    // TypeSafe; 0.13 ignores it under `local`); said once over two runs.
+    for remote in [false, true] {
+        let (row, _, after, changes) = judge_step(Some(retired.clone()), Some(true), true, remote);
+        assert_eq!(row, St::Done(local.clone()), "remote {remote}");
+        assert_eq!(
+            after["jev"],
+            json!({"enabled": true, "local": true, "base_url": TEMIS_URL, "memory": false, "tool_hints": false}),
+            "remote {remote}"
+        );
+        assert_eq!(changes, now, "remote {remote}");
+    }
+    // Temis' files without the runtime's library: not a judge yet, nothing switched; one left at
+    // the retired server says it needs the local model, also where the platform has none.
+    for (jev, files, want) in [
+        (None, Some(true), St::Warn(en(M::NoteJudgeLater))),
+        (
+            Some(retired.clone()),
+            Some(true),
+            St::Warn(en(M::NoteJudgeRetired)),
+        ),
+        (
+            Some(retired.clone()),
+            Some(false),
+            St::Warn(en(M::NoteJudgeRetired)),
+        ),
+        (
+            Some(retired.clone()),
+            None,
+            St::Warn(en(M::NoteJudgeRetired)),
+        ),
+    ] {
+        let (row, before, after, changes) = judge_step(jev.clone(), files, false, true);
+        assert_eq!(row, want, "{jev:?} {files:?}");
         assert_eq!(before, after, "{jev:?}");
         assert!(changes.is_empty(), "{jev:?}: {changes:?}");
     }
@@ -907,7 +929,6 @@ fn the_judge_step_turns_local_on_only_where_it_should() {
         false,
         St::Done(en(M::NoteThere)),
     );
-    same(Some(ivan), Some(true), true, St::Done(en(M::NoteThere)));
     // Turned off on purpose, whatever the address: it stays off.
     for url in [TEMIS_URL, "https://api.typesafe.ai"] {
         same(

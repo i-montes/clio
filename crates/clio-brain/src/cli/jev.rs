@@ -28,23 +28,16 @@ use super::vault::gateway_socket;
 use super::{io_err, mkdir_private, write_private};
 
 const ADAPTER_SOURCE: &str = include_str!("../../../../adapters/jev/jev_systemone.py");
-const SECRET: &str = "jev";
+/// The vault secret of a remote judge, and the only domain it may go to.
+pub const SECRET: &str = "jev";
 const TOOL: &str = "jev";
-const DOMAIN: &str = "api.typesafe.ai";
-/// Temis speaks Jev's protocol (`/v1/systemone`) here, with a key of its own.
-pub const TEMIS_URL: &str = "https://api.imontes.dev/temis";
+pub const DOMAIN: &str = "api.typesafe.ai";
+/// The owner's Temis server, which Clio no longer uses (2026-12-16). Recognised only so the setup
+/// moves a judge left there to the local one and the doctor says so; the adapter refuses it.
+const RETIRED_TEMIS_URL: &str = "https://api.imontes.dev/temis";
 
-pub(crate) fn is_temis(base_url: Option<&str>) -> bool {
-    base_url.is_some_and(|b| b.trim_end_matches('/') == TEMIS_URL)
-}
-
-/// The vault secret and the domain it may go to, for the service `base_url` names.
-pub fn key_for(base_url: Option<&str>) -> (&'static str, &'static str) {
-    if is_temis(base_url) {
-        ("temis", "api.imontes.dev")
-    } else {
-        (SECRET, DOMAIN)
-    }
+pub(crate) fn is_retired_temis(base_url: Option<&str>) -> bool {
+    base_url.is_some_and(|b| b.trim().trim_end_matches('/') == RETIRED_TEMIS_URL)
 }
 
 /// The adapter script: the copy that travels inside this binary, written private and refreshed
@@ -69,19 +62,9 @@ fn adapter_path(dirs: &Dirs) -> Res<PathBuf> {
 /// The client over `script`; the key is asked of the vault at `socket` on every call and kept
 /// nowhere.
 fn build_client(script: PathBuf, socket: &Path, base_url: Option<String>) -> Arc<Jev> {
-    let (secret, domain) = key_for(base_url.as_deref());
     let vault = VaultClient::new(socket).with_timeout(Duration::from_secs(2));
-    // Temis refuses `jev-latest`.
-    let model = if is_temis(base_url.as_deref()) {
-        clio_memory::temis::DEFAULT_MODEL.into()
-    } else {
-        JevConfig::default().model
-    };
     Arc::new(Jev::new(
-        JevConfig {
-            model,
-            ..JevConfig::default()
-        },
+        JevConfig::default(),
         Box::new(Process {
             python: "python3".into(),
             script,
@@ -89,7 +72,7 @@ fn build_client(script: PathBuf, socket: &Path, base_url: Option<String>) -> Arc
         }),
         Box::new(move || {
             vault
-                .resolve(secret, TOOL, domain, "")
+                .resolve(SECRET, TOOL, DOMAIN, "")
                 .map(|v| v.expose().to_owned())
                 .map_err(|e| e.to_string())
         }),
@@ -1031,15 +1014,15 @@ mod tests {
         assert!(toolhost_env(&d, &local_cfg()).is_empty());
     }
 
-    // The setup keeps Iván's address when it turns local on (for a Clio 0.12 still running):
-    // under `local` it is ignored, judged here, with no adapter and no key from the vault.
+    // The setup keeps the retired Temis address when it turns local on (for a Clio 0.12 still
+    // running): under `local` it is ignored, judged here, with no adapter and no key from the vault.
     #[test]
     fn a_local_judge_ignores_the_address_left_behind() {
         if no_runtime() {
             return;
         }
         let cfg = JevCfg {
-            base_url: Some(TEMIS_URL.into()),
+            base_url: Some(RETIRED_TEMIS_URL.into()),
             ..local_cfg()
         };
         let t = tempfile::tempdir().unwrap();
@@ -1054,16 +1037,16 @@ mod tests {
     }
 
     #[test]
-    fn temis_gets_its_own_key_and_everything_else_jevs() {
-        let temis = ("temis", "api.imontes.dev");
-        assert_eq!(key_for(Some("https://api.imontes.dev/temis")), temis);
-        assert_eq!(key_for(Some("https://api.imontes.dev/temis/")), temis);
+    fn only_the_retired_temis_address_is_recognised_as_it() {
+        for old in [RETIRED_TEMIS_URL, "https://api.imontes.dev/temis/ "] {
+            assert!(is_retired_temis(Some(old)), "{old}");
+        }
         for other in [
             None,
-            Some("http://127.0.0.1:9"),
+            Some("https://api.typesafe.ai"),
             Some("https://api.imontes.dev/temis/x"),
         ] {
-            assert_eq!(key_for(other), (SECRET, DOMAIN), "{other:?}");
+            assert!(!is_retired_temis(other), "{other:?}");
         }
     }
 
