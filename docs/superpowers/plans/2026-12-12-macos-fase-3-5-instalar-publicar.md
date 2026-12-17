@@ -57,7 +57,7 @@ publicar, Iván instala desde una carpeta con los binarios de una corrida manual
 - [x] **Paso 2.** En `install.sh`, `Darwin) os=apple-darwin ;;` y el rechazo de Intel después de
   saber el procesador. Nada más cambia: `shasum` ya está previsto, y la línea del `PATH` en
   `~/.zshrc` también.
-- [ ] **Paso 3.** Correr el instalador con el `sh` de macOS (es bash 3.2 en modo POSIX): la prueba
+- [x] **Paso 3.** Correr el instalador con el `sh` de macOS (es bash 3.2 en modo POSIX): la prueba
   de arranque de la tarea 6 lo hace en el runner.
 - [x] **Paso 4.** Commit: `feat(install): la línea de instalación funciona en un Mac con Apple Silicon`.
 
@@ -127,12 +127,12 @@ Por cada línea que `doctor` dice en Linux, su par en macOS con el mismo nivel:
 **Files:**
 - Modify: `.github/workflows/release.yml`
 
-- [ ] **Paso 1.** `checks`, `attacks` y `chaos` pasan a una matriz `[ubuntu-latest, macos-latest]`.
+- [x] **Paso 1.** `checks`, `attacks` y `chaos` pasan a una matriz `[ubuntu-latest, macos-latest]`.
   En macOS, el mismo paso de `ci.yml` que prueba `sandbox-exec` y pone `CLIO_REQUIRE_JAIL=1`, y el
   de Pi con `CLIO_REQUIRE_PI=1`.
-- [ ] **Paso 2.** `bench` se queda en Linux (mide costo y éxito con una cinta grabada; no depende
+- [x] **Paso 2.** `bench` se queda en Linux (mide costo y éxito con una cinta grabada; no depende
   del sistema). Decirlo en un comentario del flujo.
-- [ ] **Paso 3.** El comentario de cabecera de `release.yml` y el paso `review` dicen ahora los dos
+- [x] **Paso 3.** El comentario de cabecera de `release.yml` y el paso `review` dicen ahora los dos
   sistemas.
 - [ ] **Paso 4.** Verificar con una corrida manual (`workflow_dispatch`): compila y prueba todo y
   no publica nada.
@@ -142,12 +142,12 @@ Por cada línea que `doctor` dice en Linux, su par en macOS con el mismo nivel:
 **Files:**
 - Modify: `.github/workflows/release.yml` (trabajos `build` y `smoke`), `CONTRIBUTING.md`
 
-- [ ] **Paso 1.** En `build`, una entrada más: `target: aarch64-apple-darwin`, `os: macos-latest`.
+- [x] **Paso 1.** En `build`, una entrada más: `target: aarch64-apple-darwin`, `os: macos-latest`.
   Compila nativo, sin `zigbuild`:
   `cargo build --release --locked -p clio-brain --bin clio -p clio-vault --bin clio-vault --target aarch64-apple-darwin`,
   con `MACOSX_DEPLOYMENT_TARGET` fijado (la versión mínima de macOS que se promete; es el par del
   `glibc 2.28` de Linux). Los pasos de Zig llevan `if: runner.os == 'Linux'`.
-- [ ] **Paso 2.** En `smoke`, la entrada de macOS:
+- [x] **Paso 2.** En `smoke`, la entrada de macOS:
   - `--version` es la de la publicación;
   - la versión mínima que pide el binario no pasa de la prometida
     (`vtool -show-build` o `otool -l`, leyendo `minos`);
@@ -159,8 +159,8 @@ Por cada línea que `doctor` dice en Linux, su par en macOS con el mismo nivel:
 - [ ] **Paso 3.** El trabajo `release` no cambia: `clio-*` ya recoge los cuatro binarios para
   `SHA256SUMS`, la atestación y la publicación. Comprobarlo en la corrida manual mirando los
   artefactos.
-- [ ] **Paso 4.** `CONTRIBUTING.md` («Cutting a release»): el paso 3 nombra macOS.
-- [ ] **Paso 5.** Commit: `feat(release): cada publicación trae el binario de macOS`.
+- [x] **Paso 4.** `CONTRIBUTING.md` («Cutting a release»): el paso 3 nombra macOS.
+- [x] **Paso 5.** Commit: `feat(release): cada publicación trae el binario de macOS`.
 
 ### Task 7: Firma
 
@@ -185,11 +185,11 @@ firma mínima que pone el enlazador, sin cuenta de desarrollador de Apple.
 `docs/open-decisions.md` dice que el flujo interactivo del TUI se cuelga en el CI de macOS y que no
 se pudo depurar sin un Mac. Para la paridad tienen que correr.
 
-- [ ] **Paso 1.** Reproducir en el runner con un flujo temporal y `--nocapture`, con un tope de
+- [x] **Paso 1.** Reproducir en el runner con un flujo temporal y `--nocapture`, con un tope de
   tiempo por prueba que imprima en qué paso se quedó.
-- [ ] **Paso 2.** Si el runner no basta, pedirle a Iván en la fase 5 que corra
+- [x] **Paso 2.** (No hizo falta: el runner lo reprodujo.) Si el runner no basta, pedirle a Iván en la fase 5 que corra
   `cargo test -p clio-brain pty_ -- --nocapture` en su Mac y pegue la salida.
-- [ ] **Paso 3.** Arreglar, quitar la marca de solo-Linux y borrar la entrada de
+- [x] **Paso 3.** Arreglar, quitar la marca de solo-Linux y borrar la entrada de
   `open-decisions.md`. Commit: `fix(tui): las pruebas interactivas corren en macOS`.
 
 ---
@@ -200,7 +200,7 @@ se pudo depurar sin un Mac. Para la paridad tienen que correr.
 
 - [ ] **Paso 1.** Una corrida manual de `release.yml` sobre la rama. Sus artefactos son los
   binarios, sin publicar.
-- [ ] **Paso 2.** Instrucciones para Iván, en el PR:
+- [x] **Paso 2.** Instrucciones para Iván, en el PR:
 
   ```sh
   gh run download <id> --repo i-montes/clio --dir ~/clio-dist
@@ -240,7 +240,7 @@ Iván la corre y marca. Lo que falle vuelve a su fase como una tarea nueva.
   vuelve a pedir permisos de privacidad.
 - [ ] Mirar si macOS pidió algún permiso (Documentos, Escritorio, Descargas, Automatización) y
   cuándo: con el chat abierto, y con `clio` corriendo solo.
-- [ ] `cargo test -p clio-brain pty_ -- --nocapture`, si la tarea 8 lo pidió.
+- [x] `cargo test -p clio-brain pty_ -- --nocapture`, si la tarea 8 lo pidió (no lo pidió).
 
 ### Task 11: Abrir macOS
 

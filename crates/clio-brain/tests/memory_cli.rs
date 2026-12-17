@@ -154,8 +154,6 @@ impl Env {
     }
 }
 
-// On macOS CI the long pty sequences did not finish; the interactive tests run on Linux only.
-#[cfg(target_os = "linux")]
 #[test]
 fn pty_the_memory_screen_opens_searches_goes_back_and_restores_the_terminal() {
     let e = Env::new(true);
