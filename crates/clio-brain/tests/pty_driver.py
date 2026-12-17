@@ -27,6 +27,10 @@ ALT_ON, ALT_OFF = b"\x1b[?1049h", b"\x1b[?1049l"
 # when it gives the terminal back. (The names say "legacy": it was the legacy mode until 2026-11-28.)
 LEGACY_PUSH, LEGACY_POP = b"\x1b[>1u", b"\x1b[<1u"
 CHILDREN = []
+# The terminal of the `clio` running now: the driver keeps reading it while it waits (see `idle`).
+FD = None
+# What `clio` read, handled and drew (debug builds): its end is printed when a scenario hangs.
+TRACE = os.path.join(os.path.dirname(cfg["cwd"]), "tui.trace")
 
 
 def kill_children():
@@ -37,10 +41,20 @@ def kill_children():
             pass
 
 
+def trace_tail():
+    try:
+        with open(TRACE, errors="replace") as f:
+            return f.read()[-1500:]
+    except OSError:
+        return None
+
+
 def on_alarm(*_):
-    # Never hang a test run: whatever went wrong, kill the children and say so.
+    # Never hang a test run: whatever went wrong, kill the children and say so, with how far the
+    # scenario got (what it already checked), what the screen last showed and the TUI's trace.
     kill_children()
-    print(json.dumps({"timeout": True}), flush=True)
+    tail = "".join(c if c.isprintable() else "." for c in buf[-500:].decode("utf-8", "replace"))
+    print(json.dumps({"timeout": True, "so_far": out, "screen_tail": tail, "trace": trace_tail()}), flush=True)
     os._exit(3)
 
 
@@ -49,13 +63,15 @@ signal.alarm(110)
 
 
 def spawn(extra_env=None, args=()):
-    env = dict(cfg["env"], **(extra_env or {}))
+    global FD
+    env = dict(cfg["env"], CLIO_TUI_TRACE=TRACE, **(extra_env or {}))
     pid, fd = pty.fork()
     if pid == 0:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
         os.chdir(cfg["cwd"])
         os.execve(cfg["clio"], ["clio", *args], env)
     CHILDREN.append(pid)
+    FD = fd
     return pid, fd
 
 
@@ -81,6 +97,16 @@ def drain(fd):
     pump(fd, lambda: False, 0.5)
 
 
+def idle(secs):
+    # A pause that keeps reading the terminal, as a real one does: a macOS terminal holds little
+    # output, and a program whose output nobody reads stops at its next write and never sees the
+    # next key.
+    if FD is None:
+        time.sleep(secs)
+    else:
+        pump(FD, lambda: False, secs)
+
+
 def modes(fd):
     try:
         lf = termios.tcgetattr(fd)[3]
@@ -95,7 +121,7 @@ def wait_for(path_fn, timeout=25.0):
         v = path_fn()
         if v:
             return v
-        time.sleep(0.1)
+        idle(0.1)
     return None
 
 
@@ -129,6 +155,7 @@ def finish(pid, fd, timeout=20.0):
         SCREEN_TAIL = "".join(c if c.isprintable() else "." for c in buf[-500:].decode("utf-8", "replace"))
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
+        out["trace"] = trace_tail()
         return "timeout"
     drain(fd)
     return os.waitstatus_to_exitcode(status)
@@ -137,7 +164,7 @@ def finish(pid, fd, timeout=20.0):
 def type_text(fd, s):
     for ch in s:
         os.write(fd, ch.encode())
-        time.sleep(0.01)
+        idle(0.01)
 
 
 def latest_run():
@@ -182,7 +209,7 @@ elif scenario == "typeahead":
     pid, fd = spawn(args=["apply", run])
     os.write(fd, b"s\n")
     out["asked"] = pump(fd, lambda: b"[y/N]" in buf)
-    time.sleep(0.3)
+    idle(0.3)
     os.write(fd, b"\n")  # a person who really answers: no
     out["code"] = finish(pid, fd)
     out["untouched"] = read(cfg["app_py"]) == cfg["old"]
@@ -207,42 +234,42 @@ elif scenario == "help_when_piped":
 elif scenario in ("live", "cancel"):
     pid, fd = spawn()
     pump(fd, lambda: b"recent" in buf)
-    time.sleep(0.3)
+    idle(0.3)
     os.write(fd, b"n")
-    time.sleep(0.3)
+    idle(0.3)
     type_text(fd, "arregla total en app.py")
-    time.sleep(0.8)  # the folder check
+    idle(0.8)  # the folder check
     os.write(fd, b"\r")
     if scenario == "live":
         out["summary"] = bool(wait_for(lambda: read(os.path.join(latest_run() or "/nonexistent", "summary.json"))))
-        time.sleep(0.6)
+        idle(0.6)
         os.write(fd, b"\r")  # open the detail
-        time.sleep(0.8)
+        idle(0.8)
         os.write(fd, b"a")  # asks
-        time.sleep(0.6)
+        idle(0.6)
         out["asked_before_apply"] = read(cfg["app_py"]) == cfg["old"]
         os.write(fd, b"y")
         out["applied"] = bool(wait_for(lambda: read(cfg["app_py"]) == cfg["new"]))
-        time.sleep(0.8)
+        idle(0.8)
         os.write(fd, b"u")
-        time.sleep(0.4)
+        idle(0.4)
         out["asked_before_undo"] = read(cfg["app_py"]) == cfg["new"]
         os.write(fd, b"y")
         out["undone"] = bool(wait_for(lambda: read(cfg["app_py"]) == cfg["old"]))
-        time.sleep(0.6)
+        idle(0.6)
         os.write(fd, b"\x1b")
-        time.sleep(0.4)
+        idle(0.4)
         os.write(fd, b"q")
     else:
         # The adapter is slow: cancel while the first step is in progress.
         out["started"] = bool(wait_for(lambda: latest_run() and os.path.exists(os.path.join(latest_run(), "manifest.json"))))
-        time.sleep(0.8)
+        idle(0.8)
         os.write(fd, b"\x1b")
         s = wait_for(lambda: read(os.path.join(latest_run() or "/nonexistent", "summary.json")), 30)
         out["ending"] = json.loads(s)["ending"] if s else None
-        time.sleep(0.6)
+        idle(0.6)
         os.write(fd, b"\x1b")  # back to the home screen
-        time.sleep(0.4)
+        idle(0.4)
         os.write(fd, b"q")
     out["code"] = finish(pid, fd)
     out["after"] = modes(fd)
@@ -270,13 +297,13 @@ elif scenario in ("views", "debug_env"):
         os.write(fd, b"?")
         out["help"] = pump(fd, lambda: b"keys" in buf[mark:], 8)
         os.write(fd, b"?")
-        time.sleep(0.2)
+        idle(0.2)
         os.write(fd, b"\x1b")  # back to the home screen
-        time.sleep(0.2)
+        idle(0.2)
         os.write(fd, b"\x0c")  # Ctrl-L: redraw
-        time.sleep(0.3)
+        idle(0.3)
         os.write(fd, b"\x04")  # debug off
-        time.sleep(0.2)
+        idle(0.2)
     os.write(fd, b"q")
     out["code"] = finish(pid, fd)
     out["alt_off_after_on"] = buf.rfind(ALT_OFF) > buf.find(ALT_ON) >= 0
@@ -291,13 +318,13 @@ elif scenario == "memory":
     out["pending_section"] = b"forgotten" in buf[mark:]
     mark = len(buf)
     os.write(fd, b"/")
-    time.sleep(0.2)
+    idle(0.2)
     type_text(fd, "zafiro")
     out["search_counts"] = pump(fd, lambda: b"1 match" in buf[mark:], 8)
     os.write(fd, b"\r")  # leave the search box, keep the filter
-    time.sleep(0.2)
+    idle(0.2)
     os.write(fd, b"\x1b")  # clears the filter
-    time.sleep(0.2)
+    idle(0.2)
     mark = len(buf)
     os.write(fd, b"\x1b")  # back to the home screen
     out["back_home"] = pump(fd, lambda: b"recent" in buf[mark:], 8)

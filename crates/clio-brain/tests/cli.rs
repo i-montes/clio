@@ -1113,8 +1113,6 @@ fn pty_what_was_typed_before_apply_asks_does_not_answer() {
     assert_eq!(v["untouched"], true, "typeahead applied the run: {v}");
 }
 
-// On macOS CI `q` did not leave after the key sequence (timeout); it needs a Mac to debug, so Linux only.
-#[cfg(target_os = "linux")]
 #[test]
 fn pty_debug_context_usage_help_and_redraw_keys_work_and_the_terminal_is_restored() {
     let e = Env::new();
@@ -1172,9 +1170,6 @@ fn pty_with_stdout_piped_it_prints_help_and_exits_0() {
     assert_eq!(v["escapes"], false, "{v}");
 }
 
-// The interactive job flow stalls on macOS CI (a scenario sat past 110 s); it needs a Mac to debug,
-// so it is verified on Linux only. The open/quit/panic/piped-help scenarios do run on macOS.
-#[cfg(target_os = "linux")]
 #[test]
 fn pty_a_job_runs_from_the_tui_and_apply_and_undo_ask_first() {
     let e = Env::new();
@@ -1197,9 +1192,6 @@ fn pty_a_job_runs_from_the_tui_and_apply_and_undo_ask_first() {
     );
 }
 
-// The interactive job flow stalls on macOS CI (a scenario sat past 110 s); it needs a Mac to debug,
-// so it is verified on Linux only. The open/quit/panic/piped-help scenarios do run on macOS.
-#[cfg(target_os = "linux")]
 #[test]
 fn pty_cancelling_a_live_run_leaves_it_cancelled_and_the_original_untouched() {
     let e = Env::new();
