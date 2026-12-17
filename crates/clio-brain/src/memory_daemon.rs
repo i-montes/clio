@@ -162,8 +162,9 @@ fn own_judge(_: &Path) -> Ask {
     Box::new(|_| Err("clio was built without granite".into()))
 }
 
-/// The version of the clio-memory library Clio is built with (the pin in Cargo.toml).
-const LIBRARY: &str = "0.18.2";
+/// The version of the clio-memory library Clio is built with (the pin in Cargo.toml); the setup
+/// installs the binary of the same release.
+pub const LIBRARY: &str = "0.18.2";
 
 /// Whether to connect, from the `status` of the daemon of the folder (asked without launching
 /// one; `status` never makes it leave). A daemon older than [`LIBRARY`] would leave on the first
