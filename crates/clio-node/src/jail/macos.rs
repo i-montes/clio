@@ -10,6 +10,10 @@ use super::guard::{Guard, own_processes, ulimits};
 use super::{Job, Limits, ScratchDir, find_in_trusted};
 use crate::seatbelt::Profile;
 
+/// Where Clio takes the programs it relies on: the system's own folders (sealed by SIP), never
+/// `/usr/local` or `/opt`, which Homebrew and other installers write without root.
+pub(super) const TRUSTED_DIRS: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const ENV: &str = "/usr/bin/env";
 

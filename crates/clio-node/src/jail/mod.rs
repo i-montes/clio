@@ -25,7 +25,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
 
-const TRUSTED_DIRS: [&str; 3] = ["/usr/bin", "/bin", "/usr/local/bin"];
+/// The system folders a program Clio relies on is taken from: the system's own (`os`).
+use os::TRUSTED_DIRS;
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -566,6 +567,19 @@ impl Drop for ScratchDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The programs the jail relies on come from root's folders only: on macOS never `/usr/local`
+    // or `/opt`, which installers such as Homebrew write without root.
+    #[test]
+    fn the_trusted_folders_are_the_systems_own() {
+        for d in TRUSTED_DIRS {
+            assert!(!d.starts_with("/opt") && !d.contains("homebrew"), "{d}");
+            if cfg!(target_os = "macos") {
+                assert!(!d.starts_with("/usr/local"), "{d}");
+            }
+        }
+        assert!(find_in_trusted("true").is_some());
+    }
 
     // Every jailed command and every launcher run (`bwrap`, `sudo systemd-run`) goes through
     // `run_command`: run inside a terminal of its own, what it starts cannot open that terminal;
