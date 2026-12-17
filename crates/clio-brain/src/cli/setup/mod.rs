@@ -173,8 +173,9 @@ impl Sys {
                 fake: true,
             };
         }
-        Self {
-            dirs: [
+        // macOS: the system's own folders only, never Homebrew's nor `/usr/local`.
+        let dirs: &[&str] = if linux {
+            &[
                 "/usr/local/sbin",
                 "/usr/local/bin",
                 "/usr/sbin",
@@ -182,8 +183,11 @@ impl Sys {
                 "/sbin",
                 "/bin",
             ]
-            .map(PathBuf::from)
-            .to_vec(),
+        } else {
+            &["/usr/sbin", "/usr/bin", "/sbin", "/bin"]
+        };
+        Self {
+            dirs: dirs.iter().map(PathBuf::from).collect(),
             linger: "/var/lib/systemd/linger".into(),
             userns: "/proc/sys/kernel/apparmor_restrict_unprivileged_userns".into(),
             apparmor: "/etc/apparmor.d".into(),
@@ -195,13 +199,23 @@ impl Sys {
         }
     }
 
+    /// The program that builds the jail: `bwrap` on Linux, Seatbelt's `sandbox-exec` on macOS.
+    pub fn jail_program(&self) -> &'static str {
+        if self.linux { "bwrap" } else { "sandbox-exec" }
+    }
+
     /// Whether Pi's jail starts here (switched off on purpose counts: the person chose it).
     pub fn jail_ready(&self) -> bool {
         use clio_brain::pi::jail::{Status, status};
         if self.fake {
-            return self.find("bwrap").is_some_and(|b| {
+            let args: &[&str] = if self.linux {
+                &["--ro-bind", "/", "/", "true"]
+            } else {
+                &["-p", "(version 1)(allow default)", "/usr/bin/true"]
+            };
+            return self.find(self.jail_program()).is_some_and(|b| {
                 clio_core::child::command(b)
-                    .args(["--ro-bind", "/", "/", "true"])
+                    .args(args)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
@@ -224,6 +238,20 @@ impl Sys {
             .flatten()
             .flatten()
             .any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains("/usr/bin/bwrap")))
+    }
+
+    /// Apple's command line tools are installed (`xcode-select -p` answers): the jail runs
+    /// Python and git from them.
+    pub fn apple_tools(&self) -> bool {
+        self.find("xcode-select").is_some_and(|x| {
+            clio_core::child::command(x)
+                .arg("-p")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
     }
 
     pub fn find(&self, name: &str) -> Option<PathBuf> {
@@ -280,7 +308,8 @@ pub struct Found {
     pub version: Option<String>,
     pub vault: bool,
     pub timer: bool,
-    pub bwrap: bool,
+    /// The jail's program, and whether it is here.
+    pub jail: (&'static str, bool),
 }
 
 /// The version the installer last left, in `<data>/version`.
@@ -298,7 +327,7 @@ impl Found {
                 .filter(|v| fetch::version(v).is_some()),
             vault: dirs.data.join("vault.bin").exists(),
             timer: super::timer::files_exist(&dirs.home),
-            bwrap: sys.find("bwrap").is_some(),
+            jail: (sys.jail_program(), sys.find(sys.jail_program()).is_some()),
         }
     }
 }

@@ -51,15 +51,15 @@ publicar, Iván instala desde una carpeta con los binarios de una corrida manual
 **Files:**
 - Modify: `install.sh`, `crates/clio-brain/tests/install_sh.rs`
 
-- [ ] **Paso 1 (prueba primero).** En `install_sh.rs`, con un `uname` de mentira: `Darwin arm64`
+- [x] **Paso 1 (prueba primero).** En `install_sh.rs`, con un `uname` de mentira: `Darwin arm64`
   elige `aarch64-apple-darwin`; `Darwin x86_64` falla con «Clio todavía no funciona en un Mac con
   procesador Intel · Clio does not run on an Intel Mac yet» y no instala nada.
-- [ ] **Paso 2.** En `install.sh`, `Darwin) os=apple-darwin ;;` y el rechazo de Intel después de
+- [x] **Paso 2.** En `install.sh`, `Darwin) os=apple-darwin ;;` y el rechazo de Intel después de
   saber el procesador. Nada más cambia: `shasum` ya está previsto, y la línea del `PATH` en
   `~/.zshrc` también.
 - [ ] **Paso 3.** Correr el instalador con el `sh` de macOS (es bash 3.2 en modo POSIX): la prueba
   de arranque de la tarea 6 lo hace en el runner.
-- [ ] **Paso 4.** Commit: `feat(install): la línea de instalación funciona en un Mac con Apple Silicon`.
+- [x] **Paso 4.** Commit: `feat(install): la línea de instalación funciona en un Mac con Apple Silicon`.
 
 ### Task 2: `clio setup` en macOS
 
@@ -67,25 +67,25 @@ publicar, Iván instala desde una carpeta con los binarios de una corrida manual
 - Modify: `crates/clio-brain/src/cli/setup/{mod.rs,steps.rs,questions.rs,fetch.rs,text.rs}`,
   `crates/clio-brain/src/cli/setup/os/macos.rs`, `crates/clio-brain/src/cli/setup/tests.rs`
 
-- [ ] **Paso 1.** `Sys::from_env` en macOS: las carpetas del sistema de arriba, sin `linger`, sin
+- [x] **Paso 1.** `Sys::from_env` en macOS: las carpetas del sistema de arriba, sin `linger`, sin
   AppArmor. Los campos que solo son de Linux viven en `os/linux.rs` (fase 0).
-- [ ] **Paso 2.** `system_steps()` de macOS: no hay momento de `sudo` (no hay nada que instalar: la
+- [x] **Paso 2.** `system_steps()` de macOS: no hay momento de `sudo` (no hay nada que instalar: la
   jaula y `launchd` vienen con el sistema). Un único requisito: las herramientas de línea de
   comandos de Apple (`/usr/bin/xcode-select -p` sale 0). Si faltan, setup lo dice con el comando
   (`xcode-select --install`) y sigue; `run_tests` queda sin ofrecer hasta que estén.
-- [ ] **Paso 3.** `ask_mcp` y los paquetes del navegador hoy se saltan fuera de Linux
+- [x] **Paso 3.** `ask_mcp` y los paquetes del navegador hoy se saltan fuera de Linux
   (`!self.sys.linux`). En macOS se ofrecen: el navegador de pruebas se descarga
   (`chrome-mac-arm64`) con su suma fijada en `fetch.rs`, como los de Linux, y no pide paquetes del
   sistema.
-- [ ] **Paso 4.** Lo que se descarga: Node (`darwin-arm64` ya está en `NODE_SUMS`), clio-memory,
+- [x] **Paso 4.** Lo que se descarga: Node (`darwin-arm64` ya está en `NODE_SUMS`), clio-memory,
   ONNX Runtime y Temis. Para cada uno, comprobar que hay entrada y suma para `darwin-arm64` y que
   el archivo existe de verdad en su origen; una entrada que falte se añade con su suma verificada
   contra la fuente oficial, nunca copiada de otro sitio.
-- [ ] **Paso 5.** Las preguntas: el baúl que se abre solo (fase 2), el timer. Las de linger no
+- [x] **Paso 5.** Las preguntas: el baúl que se abre solo (fase 2), el timer. Las de linger no
   salen.
-- [ ] **Paso 6.** Las pruebas de setup con `CLIO_TEST_SYSTEM` tienen su par de macOS (un sistema de
+- [x] **Paso 6.** Las pruebas de setup con `CLIO_TEST_SYSTEM` tienen su par de macOS (un sistema de
   mentira con `sandbox-exec`, `launchctl` y `security`).
-- [ ] **Paso 7.** Verificar en el CI de macOS: `clio setup --yes` contra una carpeta de hogar
+- [x] **Paso 7.** Verificar en el CI de macOS: `clio setup --yes` contra una carpeta de hogar
   temporal llega al final. Commit: `feat(setup): la instalación funciona en macOS`.
 
 ### Task 3: `doctor` en macOS
@@ -95,28 +95,28 @@ publicar, Iván instala desde una carpeta con los binarios de una corrida manual
 
 Por cada línea que `doctor` dice en Linux, su par en macOS con el mismo nivel:
 
-- [ ] La jaula de Pi, el lanzador del modo host y `run_tests` (fase 1, tarea 12).
-- [ ] El timer: montado, apagado por la persona, o no montado (`launchctl print`).
-- [ ] El sello: sellado y disponible, o por qué no.
-- [ ] El notificador.
-- [ ] Las herramientas de Apple.
-- [ ] Quién escucha en los puertos de Clio (`clio_core::sys::tcp_listeners`).
-- [ ] La memoria: ya tiene su rama de macOS (`com.clio-memory.sleep.plist`); comprobar que sigue.
-- [ ] Una prueba que corre `doctor` en un hogar de mentira de macOS y compara las líneas.
-- [ ] Commit: `feat(doctor): doctor revisa lo mismo en macOS`.
+- [x] La jaula de Pi, el lanzador del modo host y `run_tests` (fase 1, tarea 12).
+- [x] El timer: montado, apagado por la persona, o no montado (`launchctl print`).
+- [x] El sello: sellado y disponible, o por qué no.
+- [x] El notificador.
+- [x] Las herramientas de Apple.
+- [x] Quién escucha en los puertos de Clio (`clio_core::sys::tcp_listeners`).
+- [x] La memoria: ya tiene su rama de macOS (`com.clio-memory.sleep.plist`); comprobar que sigue.
+- [x] Una prueba que corre `doctor` en un hogar de mentira de macOS y compara las líneas.
+- [x] Commit: `feat(doctor): doctor revisa lo mismo en macOS`.
 
 ### Task 4: `clio update` en macOS
 
 **Files:**
 - Modify: `crates/clio-brain/src/cli/update.rs`
 
-- [ ] **Paso 1.** Leer `update.rs` entero: toma el nombre del binario de `fetch::target()`, que ya
+- [x] **Paso 1.** Leer `update.rs` entero: toma el nombre del binario de `fetch::target()`, que ya
   conoce macOS. Comprobar cada paso con macOS en mente: la descarga, la suma, el cambio del
   binario por renombrado, y lo que hace después (preguntas de setup pendientes, timer).
-- [ ] **Paso 2.** Con el LaunchAgent cargado: el `.plist` nombra la ruta de `clio`, que no cambia,
+- [x] **Paso 2.** Con el LaunchAgent cargado: el `.plist` nombra la ruta de `clio`, que no cambia,
   así que no hay que recargarlo. Una prueba lo dice.
-- [ ] **Paso 3.** Los modelos y Temis que `update` descarga: sus entradas de macOS (tarea 2).
-- [ ] **Paso 4.** Commit: `feat(update): clio update funciona en macOS`.
+- [x] **Paso 3.** Los modelos y Temis que `update` descarga: sus entradas de macOS (tarea 2).
+- [x] **Paso 4.** Commit: `feat(update): clio update funciona en macOS`.
 
 ---
 

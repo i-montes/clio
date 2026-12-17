@@ -89,6 +89,9 @@ pub struct Archive {
     pub url: String,
     pub sha256: String,
     pub version: String,
+    /// Chromium: its program inside the archive's folder, when it is not `chrome` there.
+    #[serde(default)]
+    pub program: Option<String>,
 }
 
 /// clio-memory's release: its folder of files and the SHA-256 of its `SHA256SUMS`.
@@ -158,6 +161,7 @@ impl Pins {
                 ),
                 sha256: (*sha).into(),
                 version: NODE_VERSION.into(),
+                program: None,
             })
         });
         let memory = target().map(|t| MemoryPin {
@@ -175,6 +179,7 @@ impl Pins {
                 url: f.url.clone(),
                 sha256: f.sha256.clone(),
                 version: c.revision.clone(),
+                program: f.program.clone(),
             })
         });
         Self {
@@ -635,8 +640,12 @@ pub fn install_browser(data: &Path, a: &Archive, on: &mut dyn FnMut(u64)) -> FRe
         let [top] = top.as_slice() else {
             return Err(Fail::Other(format!("could not unpack {}", name_of(&a.url))));
         };
-        if !ok || !top.join(CHROME).is_file() {
+        let program = a.program.as_deref().unwrap_or(CHROME);
+        if !ok || !top.join(program).is_file() {
             return Err(Fail::Other(format!("could not unpack {}", name_of(&a.url))));
+        }
+        if program != CHROME {
+            chrome_launcher(top, program)?;
         }
         std::fs::write(top.join(BROWSER_MARK), &a.sha256)
             .map_err(|e| crate::cli::io_err(top, &e))?;
@@ -648,6 +657,27 @@ pub fn install_browser(data: &Path, a: &Archive, on: &mut dyn FnMut(u64)) -> FRe
     let _ = std::fs::remove_dir_all(&staging);
     r?;
     Ok(true)
+}
+
+/// `chrome` in `top`: a script that starts `program` (a path inside `top`, the catalog's) by its
+/// real path, where Chromium looks for what it brings (macOS's app finds its framework so).
+fn chrome_launcher(top: &Path, program: &str) -> FRes<()> {
+    let plain = !program.contains('\'')
+        && Path::new(program)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !plain {
+        return Err(Fail::Other(format!(
+            "{program}: not a path inside the archive"
+        )));
+    }
+    let p = top.join(CHROME);
+    std::fs::write(
+        &p,
+        format!("#!/bin/sh\nexec \"${{0%/*}}\"/'{program}' \"$@\"\n"),
+    )
+    .map_err(|e| crate::cli::io_err(&p, &e))?;
+    crate::cli::set_mode(&p, 0o755).map_err(Fail::Other)
 }
 
 /// The libraries `program` needs that this system does not have, as `ldd` names them.

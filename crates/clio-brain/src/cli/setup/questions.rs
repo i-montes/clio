@@ -74,7 +74,7 @@ pub const QUESTIONS: [Question; 4] = [
         step: Step::Mcp,
         pending: |d| {
             let seen = load(d).remove("mcp").map(|r| r.seen).unwrap_or_default();
-            cfg!(target_os = "linux") && offered(d).iter().any(|n| !seen.contains(n))
+            offered(d).iter().any(|n| !seen.contains(n))
         },
         ask: |r| {
             let seen = catalog_seen(&r.dirs);

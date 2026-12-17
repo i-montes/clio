@@ -529,6 +529,7 @@ fn node_tarball(dir: &Path, version: &str) -> Archive {
         url: file.display().to_string(),
         sha256: sha(&std::fs::read(&file).unwrap()),
         version: version.into(),
+        program: None,
     }
 }
 
@@ -1458,11 +1459,97 @@ fn the_apparmor_profile_is_written_only_when_the_jail_needs_it() {
     assert!(!sys_dir.join("calls.log").exists());
 }
 
+/// A fake Mac: `sandbox-exec` starts when `jail` exists, `xcode-select -p` answers when `tools`
+/// does; `sudo`, `apt-get` and `loginctl` only log (none may run).
+fn mac_sys(dir: &Path) -> Sys {
+    let log = "D=$(dirname \"$0\"); echo \"$(basename \"$0\") $*\" >> \"$D/calls.log\"";
+    for p in ["sudo", "apt-get", "loginctl"] {
+        script(&dir.join(p), log);
+    }
+    script(
+        &dir.join("sandbox-exec"),
+        "[ -e \"$(dirname \"$0\")/jail\" ]",
+    );
+    script(
+        &dir.join("xcode-select"),
+        "[ -e \"$(dirname \"$0\")/tools\" ]",
+    );
+    Sys {
+        linux: false,
+        ..fake_sys(dir)
+    }
+}
+
+// A Mac installs nothing and runs no `sudo`: the jail comes with the system. Apple's command line
+// tools are what it needs (`xcode-select -p`): without them, or with a jail that does not start,
+// the row says what to do and the chat does not open.
+#[test]
+fn a_mac_runs_no_sudo_and_needs_apples_command_line_tools() {
+    let t = tempfile::tempdir().unwrap();
+    let sys_dir = t.path().join("sys");
+    let system = |r: &mut super::steps::Run<'_>| {
+        r.opts.yes = true;
+        r.ask_all(&[Step::System]);
+        r.all(&[Step::System]);
+        r.blocked
+    };
+    let mut ui = FakeUi::default();
+    let blocked = system(&mut run_on(t.path(), mac_sys(&sys_dir), &mut ui));
+    assert_eq!(blocked, Some(M::LeftAppleTools));
+    assert_eq!(
+        ui.rows[&0],
+        St::Warn(M::NoteAppleTools.get(Lang::En).into())
+    );
+    std::fs::write(sys_dir.join("tools"), "").unwrap();
+    let blocked = system(&mut run_on(t.path(), mac_sys(&sys_dir), &mut ui));
+    assert_eq!(blocked, Some(M::LeftJailMac));
+    std::fs::write(sys_dir.join("jail"), "").unwrap();
+    let blocked = system(&mut run_on(t.path(), mac_sys(&sys_dir), &mut ui));
+    assert_eq!(blocked, None);
+    assert_eq!(ui.rows[&0], St::Done(M::NoteMac.get(Lang::En).into()));
+    assert!(
+        !sys_dir.join("calls.log").exists(),
+        "sudo, apt or loginctl ran"
+    );
+}
+
+// On a Mac the system's programs come from its own folders, never Homebrew's or /usr/local.
+#[test]
+fn the_system_programs_come_from_the_systems_folders() {
+    if super::test_system().is_some() {
+        return;
+    }
+    let sys = Sys::from_env();
+    let local = |d: &PathBuf| d.starts_with("/usr/local") || d.starts_with("/opt");
+    assert_eq!(sys.dirs.iter().any(local), sys.linux, "{:?}", sys.dirs);
+    if !sys.linux {
+        assert_eq!(
+            sys.dirs,
+            ["/usr/sbin", "/usr/bin", "/sbin", "/bin"].map(PathBuf::from)
+        );
+    }
+}
+
 // ---- the MCP catalog ---------------------------------------------------------------------------
 
-/// A Chromium archive as Playwright publishes it (`chrome-linux/chrome` inside a zip), made with
-/// Python's `zipfile`; `None` (the test says it was skipped) without `python3` or `unzip`.
-fn chromium_zip(dir: &Path, revision: &str) -> Option<Archive> {
+// A Mac is offered the catalog too: Playwright needs no system package there.
+#[test]
+fn a_mac_is_offered_the_catalog_and_playwright_needs_no_package() {
+    let t = tempfile::tempdir().unwrap();
+    let mut ui = FakeUi {
+        answers: [Answer::Checks(vec![true])].into(),
+        ..FakeUi::default()
+    };
+    let mut r = run_on(t.path(), mac_sys(&t.path().join("sys")), &mut ui);
+    assert_eq!(r.ask_mcp().as_deref(), Some("playwright"));
+    assert_eq!(r.answers.mcp.len(), 1);
+    assert!(r.answers.packages.is_empty() && r.answers.mcp_left.is_none());
+}
+
+/// A Chromium archive as Playwright publishes it (`chrome-linux/chrome` inside a zip, or with
+/// `program` the macOS app's), made with Python's `zipfile`; `None` (the test says it was
+/// skipped) without `python3` or `unzip`.
+fn chromium_zip(dir: &Path, revision: &str, program: Option<&str>) -> Option<Archive> {
     let path = std::env::var("PATH").unwrap_or_default();
     let have = |p: &str| clio_brain::pi::install::find_in_path(p, &path).is_some();
     if !have("python3") || !have("unzip") {
@@ -1471,8 +1558,9 @@ fn chromium_zip(dir: &Path, revision: &str) -> Option<Archive> {
     }
     let src = dir.join("src");
     script(
-        &src.join("chrome-linux64").join(fetch::CHROME),
-        "echo chromium",
+        &src.join("chrome-linux64")
+            .join(program.unwrap_or(fetch::CHROME)),
+        "echo chromium \"$@\"",
     );
     let file = dir.join("chromium-linux.zip");
     let ok = std::process::Command::new("python3")
@@ -1487,6 +1575,7 @@ fn chromium_zip(dir: &Path, revision: &str) -> Option<Archive> {
         url: file.display().to_string(),
         sha256: sha(&std::fs::read(&file).unwrap()),
         version: revision.into(),
+        program: program.map(str::to_owned),
     })
 }
 
@@ -1495,7 +1584,7 @@ fn chromium_zip(dir: &Path, revision: &str) -> Option<Archive> {
 #[test]
 fn chromium_is_verified_unpacked_and_moved_in_once() {
     let t = tempfile::tempdir().unwrap();
-    let Some(mut a) = chromium_zip(t.path(), "1255") else {
+    let Some(mut a) = chromium_zip(t.path(), "1255", None) else {
         return;
     };
     let data = t.path().join("data");
@@ -1519,6 +1608,47 @@ fn chromium_is_verified_unpacked_and_moved_in_once() {
     assert_eq!(mode & 0o077, 0, "private");
     assert!(!fetch::install_browser(&data, &a, &mut |_| {}).unwrap());
     assert!(fetch::missing_libs(&chrome).is_empty());
+}
+
+// macOS's Chromium is inside its app (the catalog names the program): `chrome` beside it starts it
+// by its real path, with the arguments Playwright gives; a program outside the archive is refused.
+#[test]
+fn a_chromium_whose_program_is_inside_an_app_gets_a_chrome_that_starts_it() {
+    let t = tempfile::tempdir().unwrap();
+    let app = "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+    let Some(a) = chromium_zip(t.path(), "1255", Some(app)) else {
+        return;
+    };
+    let data = t.path().join("data");
+    assert!(fetch::install_browser(&data, &a, &mut |_| {}).unwrap());
+    let chrome = data.join("browsers/chromium-1255").join(fetch::CHROME);
+    let out = std::process::Command::new(&chrome)
+        .args(["--headless", "a b"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "chromium --headless a b",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!fetch::install_browser(&data, &a, &mut |_| {}).unwrap());
+    // Outside the archive's folder (`/bin/sh` is there, on any system), and a quote that would
+    // end the launcher's.
+    let quoted = tempfile::tempdir().unwrap();
+    let Some(q) = chromium_zip(quoted.path(), "1255", Some("it's")) else {
+        return;
+    };
+    for (i, bad) in ["/bin/sh", "../outside", "it's"].into_iter().enumerate() {
+        let mut b = if bad == "it's" { q.clone() } else { a.clone() };
+        b.program = Some(bad.into());
+        let data = t.path().join(format!("bad-{i}"));
+        assert!(
+            fetch::install_browser(&data, &b, &mut |_| {}).is_err(),
+            "{bad}"
+        );
+        assert!(!data.join("browsers/chromium-1255").exists(), "{bad}");
+    }
 }
 
 // What Chromium lacks becomes the packages of this system's names (Ubuntu 24.04 and Debian 13 took
@@ -1865,11 +1995,7 @@ fn a_question_is_pending_only_while_it_could_be_asked() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs(t.path());
     std::fs::create_dir_all(&d.data).unwrap();
-    let fresh: Vec<&str> = if cfg!(target_os = "linux") {
-        vec!["vault", "model", "mcp"]
-    } else {
-        vec!["vault", "model"]
-    };
+    let fresh = vec!["vault", "model", "mcp"];
     assert_eq!(questions::pending(&d), fresh);
     // The vault left for later: the model has no vault to keep a key in.
     questions::note(&d, vec![("vault", Record::new("later"))]);
@@ -1887,10 +2013,7 @@ fn a_question_is_pending_only_while_it_could_be_asked() {
         ..Record::new("no")
     };
     questions::note(&d, vec![("mcp", seen(names.len() - 1))]);
-    assert_eq!(
-        questions::pending(&d).contains(&"mcp"),
-        cfg!(target_os = "linux")
-    );
+    assert!(questions::pending(&d).contains(&"mcp"));
     questions::note(&d, vec![("mcp", seen(names.len()))]);
     assert!(questions::pending(&d).is_empty());
     // An answers.json it cannot read counts as none.

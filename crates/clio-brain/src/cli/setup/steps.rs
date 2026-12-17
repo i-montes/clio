@@ -274,7 +274,7 @@ pub struct Answers {
     /// The catalog servers ticked, each with its token (`None`: later, or none needed).
     pub(super) mcp: Vec<(String, Option<SecretValue>)>,
     /// A ticked server that cannot be installed here, and why.
-    mcp_left: Option<String>,
+    pub(super) mcp_left: Option<String>,
     /// System packages a ticked server needs (Chromium's libraries, `unzip`): the sudo moment's.
     pub(super) packages: Vec<String>,
     /// What the person answered at the screen, by question id: noted when the steps end.
@@ -528,7 +528,7 @@ impl Run<'_> {
     /// names ticked (`no`: none).
     pub(super) fn ask_mcp(&mut self) -> Option<String> {
         use crate::cli::mcp_servers;
-        if self.opts.yes || !self.sys.linux {
+        if self.opts.yes {
             return None;
         }
         let offer = mcp_servers::offered(&self.dirs);
@@ -603,6 +603,10 @@ impl Run<'_> {
     /// What this system must install for Chromium to start: the packages of its missing libraries
     /// and `unzip`; `None` when libraries are missing and their packages are not known here.
     fn browser_packages(&self) -> Option<Vec<String>> {
+        // macOS: Chromium brings its own frameworks, and `unzip` comes with the system.
+        if !self.sys.linux {
+            return Some(Vec::new());
+        }
         let known = self
             .sys
             .find("ldconfig")
@@ -858,7 +862,7 @@ impl Run<'_> {
     /// `blocked` says what to ask an administrator for.
     fn sudo_moment(&mut self) -> Out {
         if !self.sys.linux {
-            return Out::Skip(self.t(M::NoteMac));
+            return self.mac_system();
         }
         let bwrap = self.sys.find("bwrap").is_none();
         let linger = self.sys.linger_off();
@@ -920,6 +924,21 @@ impl Run<'_> {
             Out::Done(_) => Out::Warn(self.t(M::NoteNoJail)),
             o => o,
         }
+    }
+
+    /// macOS: nothing to install and no `sudo` (the jail and launchd come with the system). The jail
+    /// needs Apple's command line tools: without them, or without a jail that starts, Clio does not
+    /// start, and the end says what to do.
+    fn mac_system(&mut self) -> Out {
+        if !self.sys.apple_tools() {
+            self.blocked = Some(M::LeftAppleTools);
+            return Out::Warn(self.t(M::NoteAppleTools));
+        }
+        if !self.sys.jail_ready() {
+            self.blocked = Some(M::LeftJailMac);
+            return Out::Warn(self.t(M::NoteNoJail));
+        }
+        Out::Done(self.t(M::NoteMac))
     }
 
     /// `(bwrap, browser)`: bubblewrap, and what Chromium needs, are to be installed.

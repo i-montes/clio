@@ -27,7 +27,7 @@ clio_install() {
     fi
     case "$(uname -s)" in
         Linux) os=unknown-linux-gnu ;;
-        Darwin) fail "macOS todavía no es compatible" "macOS is not supported yet" ;;
+        Darwin) os=apple-darwin ;;
         *) fail "Clio no funciona en $(uname -s)" "Clio does not run on $(uname -s)" ;;
     esac
     case "$(uname -m)" in
@@ -35,6 +35,9 @@ clio_install() {
         aarch64 | arm64) cpu=aarch64 ;;
         *) fail "Clio no funciona en un procesador $(uname -m)" "Clio does not run on a $(uname -m) processor" ;;
     esac
+    # The first macOS release is Apple Silicon's only.
+    [ "$os-$cpu" = apple-darwin-x86_64 ] &&
+        fail "Clio todavía no funciona en un Mac con procesador Intel" "Clio does not run on an Intel Mac yet"
     target="$cpu-$os"
 
     command -v curl >/dev/null 2>&1 || fail "hace falta curl" "curl is needed"

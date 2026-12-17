@@ -170,6 +170,63 @@ fn doctor_says_what_pis_jail_is_on_this_machine() {
     );
 }
 
+// The same doctor on each system, in that system's own words: no line names the other system's
+// programs, and the two jails' lines are there. Pi's is ready or a failure; on a Mac, where nothing
+// is installed for it, so is run_tests' (never only a warning where Linux would fail).
+#[test]
+fn doctor_says_the_same_in_this_systems_own_words() {
+    let e = Env::new();
+    let o = e.try_clio(&["doctor", "--json"]);
+    let r: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let checks = r["checks"].as_array().unwrap();
+    let said = |c: &serde_json::Value| {
+        format!(
+            "{} {}",
+            c["message"].as_str().unwrap_or(""),
+            c["hint"].as_str().unwrap_or("")
+        )
+    };
+    let other: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "bwrap",
+            "bubblewrap",
+            "notify-send",
+            "systemctl",
+            "loginctl",
+            "linger",
+            "apt-get",
+        ]
+    } else {
+        &[
+            "sandbox-exec",
+            "Seatbelt",
+            "launchctl",
+            "LaunchAgent",
+            "osascript",
+            "xcode-select",
+            "Keychain",
+        ]
+    };
+    for c in checks {
+        for w in other {
+            assert!(!said(c).contains(w), "{w}: {}", said(c));
+        }
+    }
+    let level = |start: &str| {
+        checks
+            .iter()
+            .find(|c| c["message"].as_str().unwrap_or("").starts_with(start))
+            .and_then(|c| c["level"].as_str())
+            .unwrap_or_else(|| panic!("no {start} line: {r}"))
+            .to_owned()
+    };
+    assert!(["pass", "fail"].contains(&level("Pi jail").as_str()), "{r}");
+    let jail = level("jail: ");
+    if cfg!(target_os = "macos") {
+        assert!(["pass", "fail"].contains(&jail.as_str()), "{r}");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The vault's own values (S-18, S-58): `doctor` asks the running vault whether any value it keeps
 // is in what Clio wrote. The key patterns cannot know a value the vault holds that looks like
