@@ -2003,6 +2003,25 @@ fn connect_claude_sign_in_that_fails_by_itself_still_asks_for_the_token() {
     assert!(out.contains("key for claude stored in the vault"), "{out}");
 }
 
+// A sign-in that shows the token and ends by itself: the screen (with the token) is cleared only
+// after the token was asked for, so it can still be copied.
+#[test]
+fn connect_claude_clears_the_screen_only_after_the_token_was_asked() {
+    let e = Env::new();
+    e.fake_bridge();
+    e.fake_setup_token("echo SHOWN-TOKEN; exit 0");
+    let _v = e.vault();
+    let o = e.with_stdin(&["connect", "claude"], "\nsk-ant-oat01-decoy-token\n", &[]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success(), "{}", all_text(&o));
+    let at = |s: &str| {
+        out.find(s)
+            .unwrap_or_else(|| panic!("{s:?} not in {out:?}"))
+    };
+    assert!(at("SHOWN-TOKEN") < at("Paste the token"), "{out:?}");
+    assert!(at("Paste the token") < at("\x1b[3J"), "{out:?}");
+}
+
 #[test]
 fn connect_claude_trims_stores_and_switches() {
     let e = Env::new();
