@@ -142,7 +142,8 @@ fn profile(j: &PiJail, l: &Launch) -> Result<String, String> {
         p.read(s)?;
     }
     // The working copy, read-only. In host mode the working folder is the person's home: Pi
-    // stands there and sees nothing in it (bwrap puts an empty folder over it).
+    // stands there and sees only the names in it, which Claude Code needs to start (bwrap puts
+    // an empty folder over it; Seatbelt cannot).
     if host_mode(l) {
         p.there(&l.cwd)?;
     } else {

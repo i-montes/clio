@@ -435,6 +435,54 @@ fn pi_starts_with_the_claude_bridge_inside_the_jail() {
     assert!(p.jail.as_ref().unwrap().egress_denied().is_empty());
 }
 
+// Host mode with the claude connector, as on a real machine: Pi's folder is the person's home and
+// Clio's data, with the bridge's launcher, sits under it. The home turns read-only in the jail,
+// and the launcher is mounted before that (bwrap cannot make a mount point in a read-only folder:
+// the self-test failed and Pi did not start).
+#[test]
+fn in_host_mode_the_claude_jail_prepares_with_clios_data_under_the_home() {
+    let test = "pi jail: host mode with the claude connector";
+    let Some(node) = pi_support::need(test, true) else {
+        return;
+    };
+    let dir = pi_support::repo().join("adapters/pi");
+    let Some(claude) = clio_brain::pi::install::claude_code_bin(&dir) else {
+        assert!(
+            std::env::var("CLIO_REQUIRE_PI").as_deref() != Ok("1"),
+            "CLIO_REQUIRE_PI=1 and Claude Code is not installed"
+        );
+        eprintln!(
+            "SKIPPED {test}: Claude Code is missing (cd adapters/pi && npm ci --ignore-scripts)"
+        );
+        return;
+    };
+    let mut rig = Rig::new(node);
+    rig.paths = clio_brain::pi::PiPaths::under_data(&rig.proj.join(".local/share/clio"));
+    let mut l = rig.launch("http://127.0.0.1:1/v1", None);
+    l.paths = rig.paths.clone();
+    l.provider = clio_brain::connector::by_name("claude")
+        .unwrap()
+        .pi_launch_provider("claude-sonnet-5-5");
+    l.extra_env = vec![(clio_brain::pi::session::HOST_ENV.into(), "1".into())];
+    // What every bridge launch writes first: the policy and the launcher.
+    clio_brain::pi::launch::reset_claude_settings(&rig.paths, &claude).unwrap();
+    let Some(j) = jail_for(test, &rig, &l) else {
+        return;
+    };
+    let out = run(
+        &j,
+        &l,
+        &[
+            "/bin/sh",
+            "-c",
+            "cat \"$0\"; touch \"$PWD/x\" || echo READ-ONLY",
+            &rig.paths.claude_launcher().display().to_string(),
+        ],
+    );
+    assert!(out.contains("--managed-settings"), "{out}");
+    assert!(out.contains("READ-ONLY"), "{out}");
+}
+
 /// Claude Code settings that run code when it starts: hooks that leave a mark in HOME.
 fn hooks(tag: &str) -> String {
     let hook = |event: &str| {
