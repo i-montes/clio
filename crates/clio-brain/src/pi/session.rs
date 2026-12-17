@@ -95,8 +95,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@28";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@28.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@29";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@29.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -919,7 +919,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 31\n"));
-        assert!(HOST_PROMPT.starts_with("version: 28\n"));
+        assert!(HOST_PROMPT.starts_with("version: 29\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1781,15 +1781,34 @@ mod tests {
         );
     }
 
+    // `clio-host@29` is `@28` with one change in its bypass line: the decisions heading is written
+    // only when something was left to the person, never with an empty list.
+    #[test]
+    fn the_host_prompt_29_writes_its_decisions_heading_only_when_there_are_some() {
+        let (was, new) = (file("clio-host@28.md"), file("clio-host@29.md"));
+        assert_eq!(
+            (HOST_PROMPT_NAME, HOST_PROMPT),
+            ("clio-host@29", new.as_str())
+        );
+        assert_eq!(
+            new.replacen("version: 29", "version: 28", 1).replacen(
+                "When you stop and something was left to the person, end with",
+                "When you stop, end with",
+                1
+            ).replacen(
+                " When nothing was left to them, leave that heading out: never an empty list or \"none\".",
+                "",
+                1
+            ),
+            was
+        );
+    }
+
     // `clio-host@28` is `@27` with one change in its bypass line: the heading the model ends with,
     // "Decisions left to you:", is written in the person's language, not copied in English.
     #[test]
     fn the_host_prompt_28_only_writes_its_decisions_heading_in_the_persons_language() {
         let (was, new) = (file("clio-host@27.md"), file("clio-host@28.md"));
-        assert_eq!(
-            (HOST_PROMPT_NAME, HOST_PROMPT),
-            ("clio-host@28", new.as_str())
-        );
         assert_eq!(
             new.replacen("version: 28", "version: 27", 1).replacen(
                 "end with the heading \"Decisions left to you:\" written in the person's language",
@@ -1960,7 +1979,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@28", "clio-agent@31")
+            ("clio-host@29", "clio-agent@31")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);
