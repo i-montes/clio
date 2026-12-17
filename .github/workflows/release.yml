@@ -1,9 +1,10 @@
 name: release
 
 # 077: before a release, everything the PR checks run, plus the bench, the attacks, the chaos
-# run and the human review of the gateway, the vault and the node signatures. The `review` job
-# uses the `release-review` environment, whose required reviewer is the owner: the release waits
-# there until a person approves it. Before approving, read what changed in the sensitive paths:
+# run and the human review of the gateway, the vault and the node signatures. `checks`, `attacks`
+# and `chaos` run on Linux and on macOS. The `review` job uses the `release-review` environment,
+# whose required reviewer is the owner: the release waits there until a person approves it.
+# Before approving, read what changed in the sensitive paths:
 #   git diff <last tag>..<this tag> -- crates/clio-gateway crates/clio-vault crates/clio-node apps/pwa
 # Never create that environment without a required reviewer: it would approve itself.
 #
@@ -45,13 +46,21 @@ jobs:
             echo "::error::the tag is $TAG but Cargo.toml says version $v"
             exit 1
           fi
+  # `checks`, `attacks` and `chaos` run on Linux and on macOS, with the same steps as ci.yml's
+  # `rust` job: a release carries both systems' binaries, so both pass every gate.
   checks:
-    runs-on: ubuntu-latest
+    strategy:
+      # One OS failing must not hide the other's result: a cancelled job verified nothing.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # bubblewrap plus Ubuntu's userns restriction lifted (throwaway runner), then probe: jail tests mandatory if it works.
       - name: Jail (bubblewrap) probe
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap openssh-client openssh-server
           # The runner's home is throwaway; the jail binds Clio's stand-in only over an existing ~/.ssh.
@@ -63,13 +72,20 @@ jobs:
           else
             echo "::warning::bwrap or user namespaces are NOT available on this runner: the jail tests are skipped, not verified here"
           fi
+      # macOS has nothing to install: `sandbox-exec` is the system's. If it does not start here,
+      # something is wrong, and the job fails instead of skipping the jail tests.
+      - name: Jail (Seatbelt) probe
+        if: runner.os == 'macOS'
+        run: /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
       # Real-Pi tests (attacks 38 to 49) and the MCP bridge's tests are mandatory: Node 22.21+, Pi
       # and the bridge's SDK from their lockfiles, without install scripts (S-42).
       - name: Node and Pi for the real-Pi tests
+        if: runner.os == 'Linux'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
       - name: Pi from the lockfile
+        if: runner.os == 'Linux'
         working-directory: adapters/pi
         run: |
           npm ci --ignore-scripts
@@ -78,7 +94,25 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features --no-fail-fast
+      # macOS, as in ci.yml: the Seatbelt jails, mandatory, with the real Node and Pi, the real
+      # launchd and the real login Keychain. After the workspace's tests on purpose.
+      - name: Node and Pi for Pi's jail (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: The Seatbelt jails, for real (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          (cd adapters/pi && npm ci --ignore-scripts)
+          CLIO_REQUIRE_JAIL=1 CLIO_REQUIRE_PI=1 cargo test --locked -p clio-brain --all-features --test pi_jail
+          CLIO_REQUIRE_JAIL=1 cargo test --locked -p clio-node --all-features --test jail --test host
+          CLIO_REQUIRE_LAUNCHD=1 cargo test --locked -p clio-brain --all-features --bin clio timer::macos
+          CLIO_REQUIRE_KEYCHAIN=1 cargo test --locked -p clio-brain --all-features --bin clio vault_seal::macos
+      # It reads the repository, not the system: once is enough.
       - run: scripts/rule-coverage.sh
+        if: runner.os == 'Linux'
+      # On macOS this is bash 3.2 in POSIX mode, the `sh` a Mac runs the one-line install with.
       - run: sh -n install.sh
   # S-42 and S-70, as CI's `bridge-lock`: the MCP bridge, the program that holds every remote
   # server's token: its SDK only from the lockfile, without install scripts, audited, and its own
@@ -101,6 +135,8 @@ jobs:
         working-directory: mcp/bridge
       - run: node --test test/*.test.mjs
         working-directory: mcp/bridge
+  # Linux only: it replays a recorded tape and measures success and cost, which do not depend on
+  # the system.
   bench:
     runs-on: ubuntu-latest
     steps:
@@ -113,13 +149,21 @@ jobs:
           --prices testing/bench/prices.json --repeats 3
           --baseline testing/bench/baseline.json --thresholds testing/bench/thresholds.json
   attacks:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --locked -p clio-attacks
   chaos:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -128,7 +172,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: release-review
     steps:
-      - run: echo "A person approved this release after reading the changes to the gateway, the vault, the node signatures and the PWA."
+      - run: echo "A person approved this release, for Linux and macOS, after reading the changes to the gateway, the vault, the node signatures and the PWA."
 
   build:
     needs: [version, checks, bridge-lock, bench, attacks, chaos, review]
