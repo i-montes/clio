@@ -90,13 +90,19 @@ fn local_model(home: &Path) -> Option<PathBuf> {
     (is_installed(home, &TEMIS) && runtime_library(home).is_file()).then(|| home.join(TEMIS.dir))
 }
 
+/// How long a local judge's answer is waited for. A cold one starts the memory's daemon (which
+/// leaves after 10 idle minutes) and loads Temis first, which takes longer than the remote limit of
+/// 3 s: a call past it is no answer, and the whole conversation is marked as unjudged.
+const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The client over the local judge: no key, no network, and no budget (it costs nothing), with
-/// the same time limit and breaker as the remote one.
+/// the remote one's breaker and a limit that allows loading Temis ([`LOCAL_TIMEOUT`]).
 fn build_local(judge: Arc<LocalJudge>) -> Arc<Jev> {
     Arc::new(Jev::new(
         JevConfig {
             model: clio_memory::temis::DEFAULT_MODEL.into(),
             daily_tokens: u64::MAX,
+            timeout: LOCAL_TIMEOUT,
             ..JevConfig::default()
         },
         Box::new(Local {
@@ -988,6 +994,22 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 10);
         assert_eq!(seen[0]["model"], clio_memory::temis::DEFAULT_MODEL);
+    }
+
+    // A cold local judge (its daemon starting, Temis loading) answers past the remote 3 s limit:
+    // that answer is taken, not counted as none (which marks the whole conversation).
+    #[test]
+    fn a_cold_local_judge_is_waited_for() {
+        use clio_brain::memory_daemon::{Ask, LocalJudge};
+        use clio_jev::{Clean, Questions};
+        let own: Ask = Box::new(|_| {
+            std::thread::sleep(Duration::from_secs(4));
+            Ok(json!({"model": "temis-0.2.0", "answers": {"x": {"type": "noul", "noul": 0.1}}}))
+        });
+        let jev = build_local(Arc::new(LocalJudge::new(None, own)));
+        let state = Clean::new(json!({"text": "hola"}), &|t| t.to_owned());
+        let qs = Questions::new().noul("x", "Yes?").unwrap();
+        assert!(jev.ask(&state, &qs).is_ok());
     }
 
     #[test]
