@@ -9,10 +9,10 @@ name: release
 # Never create that environment without a required reviewer: it would approve itself.
 #
 # Only after every gate and the review: `clio` and `clio-vault` are built for Linux x86_64 and
-# aarch64, smoke-tested, attested, and published with `VERSION`, `SHA256SUMS` and `install.sh`
-# (what the one-line install and `clio update` read). macOS is not released until it has been run
-# end to end (CI still builds and tests it). A manual run builds and tests but publishes nothing;
-# only a pushed `v*` tag publishes.
+# aarch64 and for macOS on Apple Silicon, smoke-tested, attested, and published with `VERSION`,
+# `SHA256SUMS` and `install.sh` (what the one-line install and `clio update` read). If any binary
+# fails, none is published. A manual run builds and tests but publishes nothing; only a pushed `v*`
+# tag publishes.
 
 on:
   push:
@@ -98,7 +98,7 @@ jobs:
       # launchd and the real login Keychain. After the workspace's tests on purpose.
       - name: Node and Pi for Pi's jail (macOS)
         if: runner.os == 'macOS'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
       - name: The Seatbelt jails, for real (macOS)
@@ -184,6 +184,8 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -194,13 +196,23 @@ jobs:
       # 22.04's 2.35 and Debian 12's 2.36. Not musl: clio-memory loads ONNX Runtime, a glibc
       # library, at run time.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        if: runner.os == 'Linux'
         with:
           version: 0.14.1
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        if: runner.os == 'Linux'
         with:
           tool: cargo-zigbuild
       - name: Build (Linux, glibc 2.28)
+        if: runner.os == 'Linux'
         run: cargo zigbuild --release --locked -p clio-brain --bin clio -p clio-vault --bin clio-vault --target "${{ matrix.target }}.2.28"
+      # macOS 14 or newer, the pair of glibc 2.28: the ONNX Runtime clio-memory downloads for a Mac
+      # is built for macOS 14 (its wheel is `macosx_14_0`), so nothing older could run Clio.
+      - name: Build (macOS, 14.0 or newer)
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: cargo build --release --locked -p clio-brain --bin clio -p clio-vault --bin clio-vault --target "${{ matrix.target }}"
       - name: Name the binaries as their assets
         run: |
           mkdir dist
@@ -214,8 +226,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Each binary runs on its own architecture: `--version` is the release's; it needs no glibc newer
-  # than 2.28 and starts in Ubuntu 22.04 and Debian 12; install.sh installs it from a release folder.
+  # Each binary runs on its own architecture: `--version` is the release's; on Linux it needs no
+  # glibc newer than 2.28 and starts in Ubuntu 22.04 and Debian 12; on macOS it asks for no macOS
+  # newer than 14.0 and links only the system's libraries; install.sh installs it from a release
+  # folder.
   smoke:
     needs: build
     strategy:
@@ -226,6 +240,8 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            os: macos-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -243,6 +259,7 @@ jobs:
           echo "$got"
           [ "$got" = "$want" ] || { echo "::error::expected '$want'"; exit 1; }
       - name: It needs glibc 2.28 or older, and starts on Ubuntu 22.04 and Debian 12
+        if: runner.os == 'Linux'
         run: |
           for b in clio clio-vault; do
             f="dist/$b-${{ matrix.target }}"
@@ -259,11 +276,30 @@ jobs:
             out=$(docker run --rm --network none -v "$PWD/dist:/dist:ro" "$image" "/dist/clio-vault-${{ matrix.target }}" 2>&1 || true)
             case "$out" in clio-vault:*) ;; *) echo "::error::clio-vault on $image: $out"; exit 1 ;; esac
           done
+      - name: It needs macOS 14.0 or older, links only the system's libraries, and starts
+        if: runner.os == 'macOS'
+        run: |
+          for b in clio clio-vault; do
+            f="dist/$b-${{ matrix.target }}"
+            minos=$(vtool -show-build "$f" | awk '$1 == "minos" { print $2 }')
+            echo "$b: minos ${minos:-none}"
+            # x.y, no newer than 14.0
+            echo "$minos" | awk -F. '{ exit !($1 != "" && ($1 < 14 || ($1 == 14 && $2 + 0 == 0))) }' ||
+              { echo "::error::$b asks for macOS ${minos:-?}, newer than 14.0"; exit 1; }
+            otool -L "$f"
+            other=$(otool -L "$f" | tail -n +2 | awk '{ print $1 }' | grep -Ev '^/(usr/lib|System)/' || true)
+            [ -z "$other" ] || { echo "::error::$b links libraries outside the system: $other"; exit 1; }
+          done
+          "dist/clio-${{ matrix.target }}" setup --help
+          # With no arguments clio-vault answers with its own error: it loaded and ran.
+          out=$("dist/clio-vault-${{ matrix.target }}" 2>&1 || true)
+          case "$out" in clio-vault:*) ;; *) echo "::error::clio-vault: $out"; exit 1 ;; esac
       - name: install.sh installs them from a release folder
         run: |
           cd dist
           cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "clio-brain") | .version' > VERSION
-          sha256sum clio-* > SHA256SUMS
+          # shasum: a Mac has no sha256sum; the lines are the same.
+          shasum -a 256 clio-* > SHA256SUMS
           cd ..
           CLIO_RELEASE_BASE="$PWD/dist" sh install.sh </dev/null
           "$HOME/.local/bin/clio" --version
