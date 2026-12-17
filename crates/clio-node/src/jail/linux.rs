@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use super::{Job, Limits, find_in_trusted};
 
 /// Oldest `bwrap` accepted: 0.8.0 added `--disable-userns`, which we require.
+/// Where Clio takes the programs it relies on: root's folders, never the `PATH`.
+pub(super) const TRUSTED_DIRS: [&str; 3] = ["/usr/bin", "/bin", "/usr/local/bin"];
+
 const MIN_BWRAP: (u32, u32, u32) = (0, 8, 0);
 /// `--size` for `--tmpfs` arrived in 0.9.0; older versions run with an unbounded `/tmp`.
 const SIZE_BWRAP: (u32, u32, u32) = (0, 9, 0);
