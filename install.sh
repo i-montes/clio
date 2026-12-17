@@ -140,9 +140,13 @@ clio_install() {
             ;;
     esac
     # `curl | sh` gives the script, not the person, as standard input: the setup reads the terminal.
-    if (: </dev/tty) 2>/dev/null; then
+    # By its own name (`/dev/ttys003`), not `/dev/tty`: macOS cannot wait for keys on `/dev/tty`,
+    # so the screens would never get one.
+    term=$(tty <&2 2>/dev/null) || term=''
+    case "$term" in /dev/?*) ;; *) term=/dev/tty ;; esac
+    if (: <"$term") 2>/dev/null; then
         # --fresh: what was just installed is not looked for again.
-        exec "$bin/clio" setup --fresh </dev/tty
+        exec "$bin/clio" setup --fresh <"$term"
     fi
     printf '%s setup\n' "$bin/clio"
 }
