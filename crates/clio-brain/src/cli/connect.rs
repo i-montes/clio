@@ -246,10 +246,9 @@ fn sign_in_with(mut cmd: std::process::Command, before: &str, ask: &str) -> Opti
         let _ = tcsetattr(&stdin, OptionalActions::Now, t);
     }
     // What a killed full-screen program leaves on: cursor hidden, bracketed paste, kitty keyboard
-    // flags, modifyOtherKeys, the mouse. Then the screen, then its scrollback.
-    print!(
-        "\x1b[?25h\x1b[?2004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[H\x1b[2J\x1b[3J"
-    );
+    // flags, modifyOtherKeys, the mouse. The screen stays: the token may still be on it, to copy
+    // (Claude Code can end by itself once it shows it); it is cleared once the token was read.
+    print!("\x1b[?25h\x1b[?2004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l");
     let _ = std::io::stdout().flush();
     unregister(stop);
     let sig = got.swap(0, Ordering::Relaxed);
@@ -262,6 +261,9 @@ fn sign_in_with(mut cmd: std::process::Command, before: &str, ask: &str) -> Opti
     // Ctrl-C is still caught while asking: Enter on an empty line is the way to leave.
     let line = vault::read_secret("token").ok();
     unregister(int);
+    // The screen, then its scrollback: the token was on them.
+    print!("\x1b[H\x1b[2J\x1b[3J");
+    let _ = std::io::stdout().flush();
     line.filter(|l| !l.trim().is_empty())
 }
 
