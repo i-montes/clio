@@ -3179,3 +3179,10 @@ fn an_update_frees_what_reads_with_no_question() {
     assert_eq!(config_of(&d)["round"]["every_hours"], 2);
     assert_eq!(super::questions::pending(&d), waiting, "it asks nothing");
 }
+
+// The clio-memory binary the setup installs is the release the library was built with: a daemon
+// older than the library makes Clio load the model itself, one newer is not what was tested.
+#[test]
+fn the_memory_binary_is_the_release_of_the_library() {
+    assert_eq!(fetch::MEMORY_VERSION, clio_brain::memory_daemon::LIBRARY);
+}
