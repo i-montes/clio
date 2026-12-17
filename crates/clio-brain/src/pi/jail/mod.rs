@@ -723,6 +723,14 @@ mod tests {
             ])
             .unwrap();
             assert!(empty < agent && agent < ro, "{connector}: {a:?}");
+            // The launcher too: it sits under the home, and bwrap cannot create its mount
+            // point in a read-only folder.
+            if connector == "claude" {
+                let launcher = s(&l.paths.claude_launcher());
+                let at_launcher =
+                    at(&["--ro-bind".into(), launcher.clone(), launcher]).expect("the launcher");
+                assert!(empty < at_launcher && at_launcher < ro, "{a:?}");
+            }
             assert_eq!(at(&["--chdir".into(), s(&home)]), Some(a.len() - 2));
             // Nothing of the person's `.claude` or `.mcp.json` to cover: it is not there.
             assert!(

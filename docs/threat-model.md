@@ -122,7 +122,7 @@ In host mode (`"mode": "host"`, `clio --host`, and the factory mode since 2026-1
 
 **What is still contained:**
 
-- **Pi stays in its jail** (ADR 0009): in host mode its working folder is an empty folder; it sees neither your files, nor the vault, nor the network except the provider. Only the tool service acts.
+- **Pi stays in its jail** (ADR 0009): in host mode its working folder is an empty folder (on macOS, where Seatbelt cannot cover it, your home with only the names directly in it listed; nothing in it opened); it sees neither your files, nor the vault, nor the network except the provider. Only the tool service acts.
 - **Clio's folders** (configuration, data, runtime, the memory): the file tools refuse them by direct path, by link and by `..` (`host/control`), a command that names them is set aside (`control`), and a command sees them empty and read-only (except as said above).
 - **Fail closed.** Without a launcher that passes its self-test (Clio's folders masked, network cut without `network`) there is no `exec`; it never runs unmasked.
 - **Four classes need the person's approval** (delete, spend, send, control): outside a permission window they are set aside and do not run until the person says yes (the one box at the end of the turn, `/pending` or `clio approve`), they run once and exactly as saved (same hash), and they expire after 24 hours. Inside a window `delete`, `spend` and `send` may run without the person, `control` never: see "The permission window" below.

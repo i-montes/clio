@@ -128,8 +128,9 @@ impl Profile {
         Ok(self)
     }
 
-    /// The folder exists, and so does the way to it, but nothing in it is seen or read: a
-    /// process may stand there (its working folder) and see an empty one.
+    /// The folder exists, and so does the way to it, and a process may stand there (its working
+    /// folder): it can open it and list its names, as `getcwd` and Claude Code need, but nothing
+    /// in it is seen or read (not even a name's metadata).
     pub fn there(&mut self, path: &Path) -> Result<&mut Self, String> {
         self.rules.push(Rule::There(canonical(path)?));
         Ok(self)
@@ -301,7 +302,10 @@ impl Profile {
                 Rule::Own(p) => out += &writable(p),
                 Rule::Deny(p) => out += &hidden(p),
                 Rule::There(p) => {
-                    out += &format!("(allow file-read-metadata (literal {}))\n", lit(p));
+                    out += &format!(
+                        "(allow file-read-metadata file-read-data (literal {}))\n",
+                        lit(p)
+                    );
                     out += &on_the_way(p);
                 }
                 Rule::Sockets(p) => {
@@ -773,7 +777,7 @@ mod tests {
     }
 
     // A strict profile shows no file's metadata but what it opens and the way there; a folder
-    // that is only `there` exists, and nothing in it does.
+    // that is only `there` exists and lists its names, and nothing in it is opened.
     #[test]
     fn a_strict_profile_shows_only_what_it_opens_and_a_folder_that_is_only_there() {
         let (_t, root) = dir();
@@ -791,7 +795,7 @@ mod tests {
             .iter()
             .position(|l| {
                 *l == format!(
-                    "(allow file-read-metadata (literal \"{}\"))",
+                    "(allow file-read-metadata file-read-data (literal \"{}\"))",
                     home.display()
                 )
             })

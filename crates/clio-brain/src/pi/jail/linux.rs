@@ -123,13 +123,16 @@ pub(super) fn args(j: &PiJail, l: &Launch) -> Vec<String> {
     if let Some(s) = &l.skills {
         bind(&mut a, "--ro-bind", s);
     }
-    if host {
-        a.extend(["--remount-ro".into(), cwd.clone()]);
-    } else {
+    if !host {
         bind(&mut a, "--ro-bind", &l.cwd);
     }
     if l.provider.extension.is_some() {
         claude_masks(&mut a, l, host);
+    }
+    // Last: the launcher may sit under the empty home, and bwrap cannot create its mount point
+    // once that is read-only.
+    if host {
+        a.extend(["--remount-ro".into(), cwd.clone()]);
     }
     a.extend(["--chdir".into(), cwd]);
     a
