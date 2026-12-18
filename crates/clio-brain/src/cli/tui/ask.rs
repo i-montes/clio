@@ -971,7 +971,9 @@ impl BlockAsk {
                 plain: None,
                 skill: Some(SkillAsk {
                     description: clean(description),
-                    reason: clean(p.reason.as_deref().unwrap_or("")),
+                    reason: clean(&crate::cli::pending::reason_shown(
+                        p.reason.as_deref().unwrap_or(""),
+                    )),
                     update: p.args["update"].as_bool() == Some(true),
                     skill_md: sanitize::multiline(md),
                     files: files
@@ -1064,7 +1066,10 @@ impl BlockAsk {
                 crate::tr!(
                     "por qué te espera: {}",
                     "why it waits for you: {}",
-                    sanitize::line(p.reason.as_deref().unwrap_or("")).trim()
+                    sanitize::line(&crate::cli::pending::reason_shown(
+                        p.reason.as_deref().unwrap_or("")
+                    ))
+                    .trim()
                 ),
             ),
             (

@@ -192,9 +192,9 @@ pub const ROUND_MCP_MAX_ARGS: usize = 2048;
 /// What a round given no connected apps is told by the MCP tools.
 pub const ROUND_NO_MCP: &str = "this round reads no connected app: leave them out of your report";
 /// Why what a round would send out waits for the person.
-pub(crate) const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
+pub const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
 /// Why a round's change to a unit waits for the person.
-const ROUND_UNITS: &str = "a round changes no service";
+pub const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
 const ROUND_REFUSED: [&str; 19] = [
     "fs_write",

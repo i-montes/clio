@@ -275,7 +275,8 @@ pub fn decisions_note(kept: &[(String, String, String)]) -> String {
             Some(_) => format!("{}…", what[..79].iter().collect::<String>()),
             None => what.into_iter().collect(),
         };
-        let (id, why) = (super::app::clean(id), super::app::clean(why));
+        let why = crate::cli::pending::reason_shown(why);
+        let (id, why) = (super::app::clean(id), super::app::clean(&why));
         out += &format!("\n· {id} · {what} · {why}");
     }
     if kept.len() > NOTE_MAX {
@@ -339,20 +340,21 @@ pub fn yes_says(hours: u64, (suspect, judge_off): (bool, bool)) -> String {
 }
 
 /// An item labelled `class` («class» or «class · reason», `pending::label`) is one a window
-/// never answers (`grant::covers`, read back from the label). A request about what Clio created
-/// (`manage`, its box says so) always asks only when it carries a reason; what a round set aside
-/// (named so, `round::with_origin`) always asks (S-71).
+/// never answers (`grant::covers`, read back from the label, its reason as shown). A request about
+/// what Clio created (`manage`, its box says so) always asks only when it carries a reason; what
+/// a round set aside (named so, `round::with_origin`) always asks (S-71).
 fn always_asks(class: &str, manage: bool) -> bool {
+    use crate::cli::pending::reason_shown as shown;
     let inner = class.trim_start_matches('«').trim_end_matches('»');
     let (name, reason) = inner
         .split_once(" · ")
         .map_or((inner, None), |(n, r)| (n, Some(r)));
     match name {
-        _ if reason.is_some_and(|r| r.starts_with(crate::cli::round::ORIGIN)) => true,
+        _ if reason.is_some_and(|r| r.starts_with(&shown(crate::cli::round::ORIGIN))) => true,
         // What a turn nobody was at kept for the person (S-81): never a window's.
-        _ if reason == Some(clio_toolhost::grant::AWAY_KEPT) => true,
+        _ if reason == Some(&shown(clio_toolhost::grant::AWAY_KEPT)) => true,
         _ if manage => reason.is_some(),
-        "send" => reason.is_some_and(|r| r != clio_toolhost::mcp::ASK_TOOL),
+        "send" => reason.is_some_and(|r| r != shown(clio_toolhost::mcp::ASK_TOOL)),
         n => ["control", "secret", "memory", "service", "mcp"].contains(&n),
     }
 }
@@ -416,6 +418,7 @@ pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Opt
             )
             .to_owned(),
             Some(why) if bypass => {
+                let why = crate::cli::pending::reason_shown(why);
                 crate::tr!(" · bypass te lo deja a ti: {why}", " · bypass leaves it to you: {why}")
             }
             // Bypass would answer it, and did not: it was tried and failed, or turned on since.
@@ -2229,6 +2232,116 @@ mod tests {
             assert!(cmds.is_empty() && n.confirm.is_some(), "{cmds:?}");
             a = n;
         }
+    }
+
+    /// What the chat's detail items say, row by row.
+    fn details(a: &App) -> String {
+        a.chat
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Detail(rows) => Some(
+                    rows.iter()
+                        .map(|(_, r)| r.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    // With Spanish as Clio's language, the detail in the chat says why each item waits in
+    // Spanish, for every class: its label, and the row of a skill or an MCP call; the tool host's
+    // English is not left. Which always ask is read from the Spanish label as from the English.
+    #[test]
+    fn the_detail_says_why_each_item_waits_in_spanish() {
+        use crate::cli::pending::reason_shown;
+        use crate::cli::pending::tests::{every_class, waiting_with};
+        let spanish = Some(crate::cli::setup::text::Lang::Es);
+        let mut all = every_class();
+        let away = clio_toolhost::grant::AWAY_KEPT.to_owned();
+        let round = format!("{} 10:00", crate::cli::round::ORIGIN);
+        let call = serde_json::json!({"server": "github", "tool": "create_issue", "arguments": {}, "version": "1"});
+        all.push(("spend", "exec", serde_json::json!({"command": "pay"}), away));
+        all.push((
+            "delete",
+            "exec",
+            serde_json::json!({"command": "rm x"}),
+            round,
+        ));
+        let ask = clio_toolhost::mcp::ASK_TOOL.to_owned();
+        all.push(("send", "mcp_call", call, ask.clone()));
+        for (class, tool, args, why) in all {
+            // `always_asks`: a round's item, one kept while nobody was there, a request about
+            // what Clio created that carries a reason, a call not of an `ask` tool, and its classes.
+            let always = why.starts_with(crate::cli::round::ORIGIN)
+                || why == clio_toolhost::grant::AWAY_KEPT
+                || tool == "skill_manage"
+                || match class {
+                    "send" => why != ask,
+                    c => ["control", "memory", "service", "mcp"].contains(&c),
+                };
+            crate::cli::words::here(spanish);
+            let k = super::super::pick(&waiting_with(class, tool, args, Some(&why)), false);
+            let (a, _) = feed(idle(), vec![asks(vec![(&k.id, &k.what, k.block)])]);
+            let text = details(&a);
+            let es = reason_shown(&why);
+            crate::cli::words::here(None);
+            assert!(text.contains(&format!("«{class} · {es}»")), "{text}");
+            assert!(!text.contains(&why), "{text}");
+            if matches!(tool, "skill_write" | "mcp_call") {
+                assert!(text.contains(&format!("por qué te espera: {es}")), "{text}");
+            }
+            assert_eq!(
+                text.contains("este siempre te pregunta"),
+                always,
+                "{class} {why}: {text}"
+            );
+        }
+    }
+
+    // Under bypass, why it leaves an item to the person is Spanish in the box and in the note of
+    // the decisions left, with Spanish as Clio's language.
+    #[test]
+    fn why_bypass_leaves_an_item_is_spanish_in_the_chat() {
+        use crate::cli::pending::reason_shown;
+        use crate::cli::pending::tests::waiting_with;
+        let kept = clio_toolhost::grant::BLOCK_KEPT;
+        let p = waiting_with(
+            "memory",
+            "memory_block_edit",
+            serde_json::json!({"name": "preferencias", "action": "add", "text": "café"}),
+            None,
+        );
+        crate::cli::words::here(Some(crate::cli::setup::text::Lang::Es));
+        let k = super::super::pick(&p, false);
+        let mut a = idle();
+        a.chat.approvals.bypass = true;
+        let (a, _) = feed(
+            a,
+            vec![
+                Input::Bg(Bg::BypassKeeps(
+                    "sid".into(),
+                    vec![(k.id.clone(), kept.into())],
+                )),
+                asks(vec![(&k.id, &k.what, k.block)]),
+            ],
+        );
+        let es = reason_shown(kept);
+        crate::cli::words::here(None);
+        let text = details(&a);
+        assert!(
+            text.contains(&format!("bypass te lo deja a ti: {es}")),
+            "{text}"
+        );
+        let note = notes(&a).join("\n");
+        assert!(note.contains(&es), "{note}");
+        assert!(
+            !text.contains(kept) && !note.contains(kept),
+            "{text}\n{note}"
+        );
     }
 
     // The detail of what is approved is the person's to read: it never goes to the model, in

@@ -20,11 +20,27 @@ pub fn set(l: Lang) {
 }
 
 pub fn lang() -> Lang {
+    #[cfg(test)]
+    if let Some(l) = HERE.get() {
+        return l;
+    }
     if SPANISH.load(Ordering::Relaxed) {
         Lang::Es
     } else {
         Lang::En
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static HERE: std::cell::Cell<Option<Lang>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests: `l` for this thread alone (`None`: the process's again), so a test in Spanish leaves
+/// the others, run at the same time, in English.
+#[cfg(test)]
+pub fn here(l: Option<Lang>) {
+    HERE.set(l);
 }
 
 /// `es` in Spanish, `en` otherwise.

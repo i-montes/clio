@@ -46,6 +46,8 @@ pub use remote::{Remote, RemoteAuth};
 pub const MANIFEST: &str = "mcp.json";
 /// Why a call of an `ask` tool waits: the one MCP call a permission window may answer.
 pub const ASK_TOOL: &str = "this tool of the server may change something";
+/// Why a call of a tool that changed since the person confirmed it waits (`flagged`).
+pub const TOOL_CHANGED: &str = "the tool changed since the person confirmed it";
 /// S-84: why a call naming guests, a notice to them or a folder waits (Clio's catalog's
 /// `rules`): the item's own reason, so neither bypass nor a window answers it
 /// (`grant::bypass_keeps`).
@@ -2468,7 +2470,7 @@ impl ToolHost {
         } else if self.mcp_confirms(server, tool) {
             Some(crate::grant::SERVER_CONFIRMS)
         } else if t.flagged {
-            Some("the tool changed since the person confirmed it")
+            Some(TOOL_CHANGED)
         } else if asks {
             Some(ASK_TOOL)
         } else {
