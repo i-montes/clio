@@ -468,9 +468,41 @@ fn ask_piece(dirs: &Dirs, bin: &std::path::Path, lang: Lang, ui: &mut dyn Ui) {
     let _ = reap(&mut child, Instant::now() + Duration::from_secs(5));
 }
 
+/// What clio-memory's Spanish `text` holds where Clio's Spanish entry for `m` has its `{}`.
+fn data_in(m: M, text: &str) -> Option<&str> {
+    let (head, tail) = m.get(Lang::Es).split_once("{}")?;
+    text.strip_prefix(head)?.strip_suffix(tail)
+}
+
+/// The two cloud questions that carry data in clio-memory's text (a device's name, a count), in
+/// English with that data; `None` when the text is not shaped as clio-memory words it.
+fn english_with_data(key: &str, text: &str) -> Option<String> {
+    match key {
+        "cloud.take_over" => {
+            Some(M::CloudTakeOver.fill(Lang::En, &[data_in(M::CloudTakeOver, text)?]))
+        }
+        "cloud.restore_without_secrets" if text == M::CloudRestoreOne.get(Lang::Es) => {
+            Some(M::CloudRestoreOne.get(Lang::En).to_owned())
+        }
+        "cloud.restore_without_secrets" => {
+            let n = data_in(M::CloudRestoreMany, text)?;
+            let plural =
+                n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u64>().is_ok_and(|n| n > 1);
+            plural.then(|| M::CloudRestoreMany.fill(Lang::En, &[n]))
+        }
+        _ => None,
+    }
+}
+
 /// A piece's words in `lang`. Spanish: clio-memory's own, which carry its counts and names.
-/// English: Clio's by the stable key; a key Clio does not know keeps the piece's words.
+/// English: Clio's by the stable key; a key Clio does not know, or a question whose data Clio
+/// cannot read from the text, keeps the piece's words rather than lose that data.
 fn piece_text(lang: Lang, key: Option<&str>, text: &str) -> String {
+    if lang == Lang::En
+        && let Some(t) = key.and_then(|k| english_with_data(k, text))
+    {
+        return t;
+    }
     let m = match key {
         Some("cloud.question") => M::CloudQuestion,
         Some("cloud.create") => M::CloudCreate,
@@ -484,8 +516,6 @@ fn piece_text(lang: Lang, key: Option<&str>, text: &str) -> String {
         Some("cloud.account") => M::CloudAccount,
         Some("cloud.upload_secrets") => M::CloudUploadSecrets,
         Some("cloud.set_aside") => M::CloudSetAside,
-        Some("cloud.restore_without_secrets") => M::CloudRestoreWithoutSecrets,
-        Some("cloud.take_over") => M::CloudTakeOver,
         _ => return text.to_owned(),
     };
     match lang {
