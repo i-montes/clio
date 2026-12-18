@@ -49,6 +49,7 @@ pub enum Run {
     Mcp,
     Copy,
     Memory,
+    Web,
     Doctor,
     Help,
     Mouse,
@@ -135,6 +136,9 @@ fn spanish(what: &str) -> Option<&'static str> {
         }
         "copy the last answer (OSC 52)" => "copiar la última respuesta (OSC 52)",
         "open the memory" => "abrir la memoria",
+        "open Clio's page in your browser (clio web)" => {
+            "abrir la página de Clio en tu navegador (clio web)"
+        }
         "check the installation" => "revisar la instalación",
         "keys and commands" => "teclas y comandos",
         "the chat takes the mouse (on, by default), or the terminal does (off)" => {
@@ -359,6 +363,14 @@ pub const COMMANDS: &[Command] = &[
         Run::Copy,
     ),
     c("memory", &[], "", "open the memory", false, Run::Memory),
+    c(
+        "web",
+        &[],
+        "",
+        "open Clio's page in your browser (clio web)",
+        false,
+        Run::Web,
+    ),
     c(
         "doctor",
         &[],
@@ -996,6 +1008,7 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
             }
         },
         Run::Memory => super::memory::opened(app),
+        Run::Web => vec![Cmd::Web],
         Run::Doctor => {
             app.screen = Screen::Doctor;
             app.doctor.loading = true;

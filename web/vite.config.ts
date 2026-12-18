@@ -20,6 +20,7 @@ export default defineConfig({
       injectRegister: "script",
       includeAssets: ["favicon.svg"],
       manifest: {
+        id: "/",
         name: "Clio",
         short_name: "Clio",
         description: "Clio's page: how she stands, and everything you can set.",
