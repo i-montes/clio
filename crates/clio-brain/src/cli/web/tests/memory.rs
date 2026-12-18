@@ -219,7 +219,7 @@ fn the_graph_has_every_memory_and_relation() {
     assert!(!edges.is_empty());
     assert_eq!(edges, want_edges);
     assert!(edges.iter().all(|e| e.2 != "not_conflict"));
-    assert_eq!(g["capabilities"]["sectors"], false);
+    assert_eq!(g["capabilities"]["sectors"], true);
     assert_eq!(g["capabilities"]["near"], false);
     let find = |id: i64| {
         g["nodes"]
