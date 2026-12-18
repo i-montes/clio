@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use clio_brain::connector::{self, CONNECTORS};
 use clio_brain::pi::launch::Secret;
-use clio_toolhost::grant;
 use clio_vault::{Scrubber, SecretValue};
 use serde_json::{Value, json};
 
@@ -185,43 +184,39 @@ pub(crate) fn delicate(d: &Dirs, method: &str, path: &str, body: &mut Vec<u8>) -
             });
             match (items, v["window"].as_bool()) {
                 (Some(i), Some(window)) if !i.is_empty() => approve(d, &s, &i, window),
-                _ => err(400, "items: [{id, digest}] and window: true or false"),
+                _ => err(
+                    400,
+                    &crate::tr!(
+                        "items: [{{id, digest}}] y window: true o false",
+                        "items: [{{id, digest}}] and window: true or false"
+                    ),
+                ),
             }
         }
         ("POST", ["pending", id, "approve"]) => match v["window"].as_bool() {
             Some(window) => approve(d, &s, &[((*id).to_owned(), str_of(&v["digest"]))], window),
-            None => err(400, "window: true or false"),
+            None => err(
+                400,
+                &crate::tr!("window: true o false", "window: true or false"),
+            ),
         },
         ("POST", ["pending", id, "reject"]) => reject(d, &s, id),
         ("POST", ["pending", id, "secret"]) => match take_secret(&mut v, "value") {
             Some(value) => answer_secret(d, &s, id, &str_of(&v["digest"]), &value),
-            None => err(400, "value: the secret"),
+            None => err(400, &crate::tr!("value: el secreto", "value: the secret")),
         },
         ("POST", ["bypass"]) => match v["on"].as_bool() {
             // The judge off, a late flag: refused, as the chat's box refuses it. The page is no
             // conversation, so it has no marks of its own to end.
             Some(true) => said(
                 &s,
-                pending::bypass_on(d, &pending::Marks::default()).map(|_| {
-                    format!(
-                        "bypass is on: Clio asks you nothing, her judge decides in your place, with no end, until you turn it off. {}",
-                        pending::BYPASS_KEEPS
-                    )
-                }),
+                pending::bypass_on(d, &pending::Marks::default())
+                    .map(|_| pending::bypass_is_on("")),
             ),
             Some(false) => said(&s, pending::bypass_off(d).map(|l| l.join("\n"))),
-            None => err(400, "on: true or false"),
+            None => err(400, &crate::tr!("on: true o false", "on: true or false")),
         },
-        ("POST", ["grant", "off"]) => said(
-            &s,
-            grant::close(&pending::state(d), grant::BY_PERSON).map(|w| {
-                match w {
-                    Some(_) => "the permission window is closed: Clio asks again for everything",
-                    None => "no permission window is open",
-                }
-                .to_owned()
-            }),
-        ),
+        ("POST", ["grant", "off"]) => said(&s, pending::grant_off(d).map(str::to_owned)),
         ("GET", ["keys"]) => (200, keys(d)),
         ("POST", ["keys"]) => {
             let key = take_secret(&mut v, "key");
@@ -229,7 +224,7 @@ pub(crate) fn delicate(d: &Dirs, method: &str, path: &str, body: &mut Vec<u8>) -
         }
         ("GET", ["vault"]) => (200, vault_state(d, &s)),
         ("POST", ["vault", verb]) => vault_act(d, &s, verb, &mut v),
-        _ => err(404, "not found"),
+        _ => err(404, &crate::tr!("no existe", "not found")),
     })
 }
 
@@ -249,13 +244,17 @@ fn approve(d: &Dirs, s: &Scrubber, items: &[(String, String)], window: bool) -> 
         let Some(item) = list.iter().find(|i| i["id"] == id.as_str()) else {
             return err(
                 404,
-                &format!("{id} does not wait any more: nothing was approved"),
+                &crate::tr!(
+                    "{id} ya no espera: no se aprobó nada",
+                    "{id} does not wait any more: nothing was approved"
+                ),
             );
         };
         if item["digest"] != digest.as_str() {
             return err(
                 409,
-                &format!(
+                &crate::tr!(
+                    "{id} no es lo que mostró la página (cambió desde entonces): no se aprobó nada; míralo otra vez",
                     "{id} is not what the page showed (it changed since): nothing was approved; look at it again"
                 ),
             );
@@ -263,7 +262,10 @@ fn approve(d: &Dirs, s: &Scrubber, items: &[(String, String)], window: bool) -> 
         if !item["secret"].is_null() {
             return err(
                 400,
-                &format!("{id} asks for a secret: it is answered with its field"),
+                &crate::tr!(
+                    "{id} pide un secreto: se responde con su campo",
+                    "{id} asks for a secret: it is answered with its field"
+                ),
             );
         }
         suspect |= item["suspect"] == true;
@@ -304,7 +306,7 @@ fn reject(d: &Dirs, s: &Scrubber, id: &str) -> Out {
     }
     said(
         s,
-        pending::reject(d, id).map(|p| format!("rejected {}", p.id)),
+        pending::reject(d, id).map(|p| crate::tr!("rechazado {}", "rejected {}", p.id)),
     )
 }
 
@@ -318,16 +320,29 @@ fn answer_secret(d: &Dirs, s: &Scrubber, id: &str, digest: &str, value: &SecretV
     match item {
         None => err(
             404,
-            &format!("{id} does not wait any more: nothing was stored"),
+            &crate::tr!(
+                "{id} ya no espera: no se guardó nada",
+                "{id} does not wait any more: nothing was stored"
+            ),
         ),
-        Some(i) if i["secret"].is_null() => err(400, &format!("{id} is not a secret request")),
+        Some(i) if i["secret"].is_null() => err(
+            400,
+            &crate::tr!("{id} no pide un secreto", "{id} is not a secret request"),
+        ),
         Some(i) if i["digest"] != digest => err(
             409,
-            &format!("{id} is not what the page showed (it changed since): nothing was stored"),
+            &crate::tr!(
+                "{id} no es lo que mostró la página (cambió desde entonces): no se guardó nada",
+                "{id} is not what the page showed (it changed since): nothing was stored"
+            ),
         ),
-        Some(_) if value.expose().trim().is_empty() => {
-            err(400, "nothing typed: nothing was stored")
-        }
+        Some(_) if value.expose().trim().is_empty() => err(
+            400,
+            &crate::tr!(
+                "no escribiste nada: no se guardó nada",
+                "nothing typed: nothing was stored"
+            ),
+        ),
         Some(_) => said(s, pending::answer_secret(d, id, Some(value))),
     }
 }
@@ -366,17 +381,33 @@ fn keys(d: &Dirs) -> Value {
 /// short call says whether it answers. The answer says only that: never the key.
 fn set_model(d: &Dirs, s: &Scrubber, name: &str, model: &str, key: Option<SecretValue>) -> Out {
     let Some(c) = connector::by_name(name) else {
-        return err(400, "connector: opencode or anthropic-api");
+        return err(
+            400,
+            &crate::tr!(
+                "connector: opencode o anthropic-api",
+                "connector: opencode or anthropic-api"
+            ),
+        );
     };
     if c.name == "claude" {
         return err(
             400,
-            "the claude connector signs in with your subscription at a terminal: clio connect claude",
+            &crate::tr!(
+                "el conector claude entra con tu suscripción en una terminal: clio connect claude",
+                "the claude connector signs in with your subscription at a terminal: clio connect claude"
+            ),
         );
     }
     let (known, _) = tui::models(d, None, c).unwrap_or_default();
     if !known.iter().any(|k| k == model) {
-        return err(400, &format!("{} has no model \"{model}\"", c.name));
+        return err(
+            400,
+            &crate::tr!(
+                "{} no tiene el modelo «{model}»",
+                "{} has no model \"{model}\"",
+                c.name
+            ),
+        );
     }
     let key = key.map(|k| SecretValue::new(k.expose().trim().to_owned()));
     if let Some(k) = &key
@@ -384,11 +415,12 @@ fn set_model(d: &Dirs, s: &Scrubber, name: &str, model: &str, key: Option<Secret
     {
         return err(
             422,
-            &format!(
+            &crate::tr!(
+                "esa no es una llave de {} (debe empezar por {}): no se guardó nada",
                 "that is not a {} key (it must start with {}): nothing was stored",
                 c.name,
                 if c.key_prefix.is_empty() {
-                    "something"
+                    crate::cli::words::pick("algo", "something")
                 } else {
                     c.key_prefix
                 }
@@ -401,7 +433,11 @@ fn set_model(d: &Dirs, s: &Scrubber, name: &str, model: &str, key: Option<Secret
         match &key {
             Some(k) => connect::store_key(d, c, k)?,
             None if !vault::has_model_key(d, c) => {
-                return Err(format!("{} has no key yet: write it", c.name));
+                return Err(crate::tr!(
+                    "{} aún no tiene llave: escríbela",
+                    "{} has no key yet: write it",
+                    c.name
+                ));
             }
             None => {}
         }
@@ -419,8 +455,16 @@ fn set_model(d: &Dirs, s: &Scrubber, name: &str, model: &str, key: Option<Secret
     .and_then(|k| connect::probe(d, cfg, c, model, &k).map_err(|e| e.replace(k.expose(), "***")));
     let answered = probe.is_ok();
     let line = match probe {
-        Ok(()) => format!("connected: {} / {model} answered", c.name),
-        Err(e) => format!("saved, but {} / {model} did not answer: {e}", c.name),
+        Ok(()) => crate::tr!(
+            "conectado: {} / {model} respondió",
+            "connected: {} / {model} answered",
+            c.name
+        ),
+        Err(e) => crate::tr!(
+            "guardada, pero {} / {model} no respondió: {e}",
+            "saved, but {} / {model} did not answer: {e}",
+            c.name
+        ),
     };
     let mut out = said(s, Ok(line));
     out.1["answered"] = json!(answered);
@@ -458,12 +502,16 @@ fn vault_act(d: &Dirs, s: &Scrubber, verb: &str, v: &mut Value) -> Out {
     match verb {
         "open" | "seal" => {
             let Some(pass) = take_secret(v, "passphrase").filter(|p| !p.expose().is_empty()) else {
-                return err(400, "passphrase: the vault's");
+                return err(
+                    400,
+                    &crate::tr!("passphrase: la del baúl", "passphrase: the vault's"),
+                );
             };
             if verb == "open" {
                 return said(
                     s,
-                    vault::start_with(d, &pass).map(|_| "the vault is open".into()),
+                    vault::start_with(d, &pass)
+                        .map(|_| crate::tr!("el baúl está abierto", "the vault is open")),
                 );
             }
             if !vault_seal::available() {
@@ -472,22 +520,35 @@ fn vault_act(d: &Dirs, s: &Scrubber, verb: &str, v: &mut Value) -> Out {
             said(
                 s,
                 vault::seal_checked(d, &pass, vault_seal::seal).map(|()| {
-                    "sealed to this machine and this user: the vault opens by itself".into()
+                    crate::tr!(
+                        "sellado a esta máquina y este usuario: el baúl se abre solo",
+                        "sealed to this machine and this user: the vault opens by itself"
+                    )
                 }),
             )
         }
         "put" => {
             let (name, dest) = (str_of(&v["name"]), str_of(&v["dest"]));
             let Some(value) = take_secret(v, "value").filter(|x| !x.expose().is_empty()) else {
-                return err(400, "value: the secret");
+                return err(400, &crate::tr!("value: el secreto", "value: the secret"));
             };
             if !clio_vault::valid_name(&name) {
-                return err(400, "name: up to 64 lowercase letters, digits, -, _ or .");
+                return err(
+                    400,
+                    &crate::tr!(
+                        "name: hasta 64 minúsculas, cifras, -, _ o .",
+                        "name: up to 64 lowercase letters, digits, -, _ or ."
+                    ),
+                );
             }
             said(
                 s,
-                vault::put(d, &name, &dest, &value)
-                    .map(|()| format!("{name} is stored; it may go only to {dest}")),
+                vault::put(d, &name, &dest, &value).map(|()| {
+                    crate::tr!(
+                        "{name} quedó guardado; solo puede ir a {dest}",
+                        "{name} is stored; it may go only to {dest}"
+                    )
+                }),
             )
         }
         "forget" => {
@@ -496,13 +557,19 @@ fn vault_act(d: &Dirs, s: &Scrubber, verb: &str, v: &mut Value) -> Out {
                 s,
                 vault::forget(d, &name).map(|was| {
                     if was {
-                        format!("{name} is forgotten: it is never given again")
+                        crate::tr!(
+                            "{name} quedó olvidado: no se vuelve a dar nunca",
+                            "{name} is forgotten: it is never given again"
+                        )
                     } else {
-                        format!("there is no secret named {name}")
+                        crate::tr!(
+                            "no hay ningún secreto llamado {name}",
+                            "there is no secret named {name}"
+                        )
                     }
                 }),
             )
         }
-        _ => err(404, "not found"),
+        _ => err(404, &crate::tr!("no existe", "not found")),
     }
 }

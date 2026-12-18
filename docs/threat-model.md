@@ -196,7 +196,7 @@ What is now judged or marked:
 
 ### The permission window: a yes is worth four hours (S-36)
 
-When the person says yes in the approval box (or with `clio approve` at a terminal, or with the second yes of the page's box, S-87), Clio may approve by herself, for `approvals.grant_hours` (4 by default; 0 turns it off), **what ends with the act**. Said plainly: **inside a window, those actions of a fooled model run without the person.**
+When the person says yes in the approval box (or with `clio approve` at a terminal, or with the second yes of the page's box, S-88), Clio may approve by herself, for `approvals.grant_hours` (4 by default; 0 turns it off), **what ends with the act**. Said plainly: **inside a window, those actions of a fooled model run without the person.**
 
 What runs without the person inside a window (and only what was set aside after it opened):
 
@@ -228,7 +228,7 @@ What it does **not** limit: what a deletion destroyed or what was sent is not un
 
 ### Bypass: the person's standing yes (S-72)
 
-`/bypass on` in the chat, and only its box or the page's own (S-87) (the approval timing; no command, tool, MCP call or config key turns it on; never from a conversation the judge marked `suspect`), makes Clio approve by herself everything that would ask the person, with no end, until the person turns it off or the judge flags an injection. It is kept as a window is (`<data>/host/bypass.json`, its record `<data>/host/bypass/<id>.jsonl`, written only by the person's `clio`, refused to the file tools), and it is on only while its record starts with this same bypass: a missing or damaged file, or one written by hand, is off everywhere. It outlives restarts and has no clock. Every act is recorded before it runs and its outcome after, in fixed words. While it is on no window opens.
+`/bypass on` in the chat, and only its box or the page's own (S-88) (the approval timing; no command, tool, MCP call or config key turns it on; never from a conversation the judge marked `suspect`), makes Clio approve by herself everything that would ask the person, with no end, until the person turns it off or the judge flags an injection. It is kept as a window is (`<data>/host/bypass.json`, its record `<data>/host/bypass/<id>.jsonl`, written only by the person's `clio`, refused to the file tools), and it is on only while its record starts with this same bypass: a missing or damaged file, or one written by hand, is off everywhere. It outlives restarts and has no clock. Every act is recorded before it runs and its outcome after, in fixed words. While it is on no window opens.
 
 **It is offered, never turned on by itself.** At the end of a new install's first conversation (when the memory holds the entry `First day: done.` and a turn of the person's own host-mode chat ends), Clio's code, not the model, puts this same box on screen, once, after one line that says it is the same switch as `/bypass on`: the same words, the same approval timing, and only the person's yes in it turns bypass on. A model that writes that entry early only brings the box early; one the person never sees is not counted as offered, and a refusal leaves bypass off and is not asked again. An older install is never offered it, and the first conversation is presented again at most five openings, then it is over with no offer.
 
@@ -461,7 +461,7 @@ What stands in its way:
 - **The person's way out.** `clio vault seal --remove` deletes the seal and the vault asks for the passphrase again after a restart. `clio vault recovery` shows the sealed passphrase at a terminal, to take the vault to another machine (restoring `vault.bin` there asks for it). Without `systemd-creds` from systemd 256, nothing is sealed and nothing asks.
 - **What it does not defend.** What the word match does not see, a tool name or option built at run time (by a variable or a command substitution, a glob in the tool's name), run through a launcher that starts code outside the jail (where Clio's folders are not masked), would under bypass be judged like any other `control` line, and the master passphrase is not among the values the output scrubber knows (hardening that needs `crates/clio-vault`, left for the person): the judge would be the only guard. After a restart the vault opens only when something runs: the services timer, which on a machine nobody logs in to needs `loginctl enable-linger` (`clio doctor` warns when the vault is sealed and lingering is off). A passphrase the person later changes leaves the seal stale: it fails once, says so (and that `clio vault seal` mends it), and `run-due` does not try again until the next boot.
 
-### The page (`clio web`): the person's controls in a browser (S-87)
+### The page (`clio web`): the person's controls in a browser (S-88)
 
 `clio web` puts the person's controls on a page: approving what waits, bypass and the permission window, the model's key and the vault. **The model's `bash` reaches 127.0.0.1 too**, so listening there protects nothing by itself; what makes a request the person's is that it proves it comes from their browser:
 

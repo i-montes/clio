@@ -974,22 +974,36 @@ pub fn summary_record(w: &grant::Window, acts: &[grant::Act]) -> String {
     out.join("\n")
 }
 
+/// The person's `/grant off` (the chat's, `clio grant off`'s and the page's): closes the open
+/// window, and says so.
+pub fn grant_off(dirs: &Dirs) -> Res<&'static str> {
+    Ok(match grant::close(&state(dirs), grant::BY_PERSON)? {
+        Some(_) => pick(
+            "la ventana de permiso se cerró: Clio vuelve a preguntarte todo",
+            "the permission window is closed: Clio asks again for everything",
+        ),
+        None => pick(
+            "no hay ninguna ventana de permiso abierta",
+            "no permission window is open",
+        ),
+    })
+}
+
+/// What the chat's box and the page say once bypass is on; `ended`, the conversation's marks
+/// it ended (the chat's alone).
+pub fn bypass_is_on(ended: &str) -> String {
+    crate::tr!(
+        "bypass encendido: Clio no te pregunta nada, su juez decide en tu lugar, sin fin, hasta /bypass off.{ended} {}",
+        "bypass is on: Clio asks you nothing, her judge decides in your place, with no end, until /bypass off.{ended} {}",
+        BYPASS_KEEPS
+    )
+}
+
 /// `clio grant [off]`: the window now and the last five, each with what it approved; `off`
 /// closes the open one.
 pub fn grant_cmd(dirs: &Dirs, off: bool) -> Res<()> {
-    let st = state(dirs);
     if off {
-        let said = match grant::close(&st, grant::BY_PERSON)? {
-            Some(_) => pick(
-                "la ventana de permiso se cerró: Clio vuelve a preguntarte todo",
-                "the permission window is closed: Clio asks again for everything",
-            ),
-            None => pick(
-                "no hay ninguna ventana de permiso abierta",
-                "no permission window is open",
-            ),
-        };
-        println!("{said}");
+        println!("{}", grant_off(dirs)?);
         return Ok(());
     }
     println!("{}", grant_line(dirs));
@@ -2696,7 +2710,7 @@ pub(crate) mod tests {
             ("Cmd::BypassOn {", "cli/tui/mod.rs"),
             ("grant::bypass_on(", "cli/pending.rs"),
             ("pending::bypass_on(", "cli/tui/mod.rs"),
-            // The page's own yes in its bypass box (S-87): behind its session and CSRF key.
+            // The page's own yes in its bypass box (S-88): behind its session and CSRF key.
             ("pending::bypass_on(", "cli/web/api.rs"),
         ]
         .into_iter()
@@ -2980,7 +2994,7 @@ pub(crate) mod tests {
             .map(|(f, _)| f.as_str())
             .collect();
         callers.sort_unstable();
-        // The page's yes (S-87), with the window's option only, as the chat's.
+        // The page's yes (S-88), with the window's option only, as the chat's.
         assert_eq!(
             callers,
             ["cli/pending.rs", "cli/tui/mod.rs", "cli/web/api.rs"],

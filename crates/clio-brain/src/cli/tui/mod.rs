@@ -2135,20 +2135,8 @@ impl Ctx {
                 let session = self.current_chat();
                 self.spawn(
                     move |d, tx| {
-                        let st = super::pending::state(d);
                         let text = if arg == "off" {
-                            match clio_toolhost::grant::close(&st, clio_toolhost::grant::BY_PERSON)? {
-                                Some(_) => words::pick(
-                                    "la ventana de permiso está cerrada: Clio vuelve a preguntar por todo",
-                                    "the permission window is closed: Clio asks again for everything",
-                                )
-                                .to_owned(),
-                                None => words::pick(
-                                    "no hay ninguna ventana de permiso abierta",
-                                    "no permission window is open",
-                                )
-                                .to_owned(),
-                            }
+                            super::pending::grant_off(d)?.to_owned()
                         } else {
                             super::pending::grant_line(d)
                         };
@@ -2228,10 +2216,7 @@ impl Ctx {
                         if let Some(s) = &session {
                             send_grant(d, &id, s.as_ref(), tx);
                         }
-                        Ok::<_, String>(format!(
-                            "bypass is on: Clio asks you nothing, her judge decides in your place, with no end, until /bypass off.{ended} {}",
-                            super::pending::BYPASS_KEEPS
-                        ))
+                        Ok::<_, String>(super::pending::bypass_is_on(&ended))
                     },
                     |r| Bg::GrantSaid(r.and_then(|x| x)),
                 );
