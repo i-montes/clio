@@ -568,21 +568,34 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
         sections.push((
             pick("la pregunta de aprobación", "the approval question"),
             pairs(&[
-                (pick("y, luego Enter", "y then Enter"), pick("córrelo", "run it")),
-                (pick("n o Esc", "n or Esc"), pick("recházalo", "reject it")),
+                (
+                    pick("↑↓ y Enter", "↑↓ then Enter"),
+                    pick("elige; «Sí» va marcada", "choose; «Yes» is marked"),
+                ),
+                ("1 2 3", pick("esa respuesta", "that answer")),
+                (pick("y o n", "y or n"), pick("sí o no", "yes or no")),
+                ("Esc", "no"),
+                (
+                    pick("PgUp PgDn, la rueda", "PgUp PgDn, the wheel"),
+                    pick("mueven el chat", "move the chat"),
+                ),
             ]),
             vec![
+                pick(
+                    "Lo que pide está entero en el chat, arriba de la pregunta.",
+                    "What it asks is whole in the chat, above the question.",
+                ),
                 pick(
                     "Escucha la primera tecla tras un segundo en pantalla y un segundo sin escribir.",
                     "It hears the first key after a second on screen and a second without typing.",
                 ),
                 pick(
-                    "Con la y pulsada, Enter lo corre de inmediato.",
-                    "With the y pressed, Enter runs it at once.",
+                    "Tras una flecha, Enter responde de inmediato; otra tecla no responde nada y el segundo vuelve a empezar.",
+                    "After an arrow, Enter answers at once; another key answers nothing and the second starts again.",
                 ),
                 pick(
-                    "Otra tecla después de la y la deshace y el segundo vuelve a empezar.",
-                    "Another key after the y undoes it and the second starts again.",
+                    "La opción 2, cuando está, además abre la ventana de permiso.",
+                    "Option 2, when there, also opens the permission window.",
                 ),
             ],
         ));

@@ -1382,7 +1382,7 @@ mod tests {
         a.confirm = Some(c);
         let (a, cmds) = feed(a, vec![ctrl('t')]);
         let c = a.confirm.as_ref().expect("the box stays");
-        assert_eq!((c.id.as_str(), c.armed), ("a1b2", false));
+        assert_eq!((c.id.as_str(), c.ready), ("a1b2", false));
         assert!(!a.panel && a.answering == 0 && cmds.is_empty(), "{cmds:?}");
     }
 

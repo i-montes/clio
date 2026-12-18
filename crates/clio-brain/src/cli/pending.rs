@@ -294,7 +294,7 @@ fn bypass_refused(dirs: &Dirs, late: bool) -> Res<()> {
     Ok(())
 }
 
-/// The `/bypass on` box: the approval timing (a quiet second, `y` then Enter; a paste or a
+/// The `/bypass on` question: the approval timing (a quiet second, then a yes; a paste or a
 /// click never answers). Not with the judge off, after a late flag, nor when it is on already.
 /// In a conversation with marks (`marks`, its line) it says them first: a yes ends them.
 pub fn bypass_ask(
@@ -521,14 +521,20 @@ pub fn bypass_cmd(dirs: &Dirs, arg: Option<&str>) -> Res<()> {
     Ok(())
 }
 
-/// The person said yes to `ids` in an approval box or with `clio approve`, and the first of them
-/// was approved: a permission window of `approvals.grant_hours` opens (none when it is 0, when
-/// one is open already, when the judge is off, or when the session the yes belongs to is
-/// `suspect`: a yes there approves only what it lists). The only two callers are the chat's
-/// answer to a box (`Ctx::answer`) and `approve_cmd` at a terminal: nothing the model, a tool, a
-/// review, a notice, a summary turn or a piped `clio approve` reaches opens a window.
-pub fn person_said_yes(dirs: &Dirs, ids: &[String], suspect: bool) -> Option<grant::Window> {
-    if suspect || !judge_on(dirs) {
+/// The person said yes to `ids` in an approval question or with `clio approve`, and the first of
+/// them was approved: a permission window of `approvals.grant_hours` opens if the person chose it
+/// (`window`: the chat's option 2; `clio approve` at a terminal always does), and none when it
+/// is 0, when one is open already, when the judge is off, or when the session the yes belongs
+/// to is `suspect`: a yes there approves only what it lists. The only two callers are the chat's
+/// answer to a question (`Ctx::answer`) and `approve_cmd` at a terminal: nothing the model, a
+/// tool, a review, a notice, a summary turn or a piped `clio approve` reaches opens a window.
+pub fn person_said_yes(
+    dirs: &Dirs,
+    ids: &[String],
+    suspect: bool,
+    window: bool,
+) -> Option<grant::Window> {
+    if !window || suspect || !judge_on(dirs) {
         return None;
     }
     grant::open(&state(dirs), grant_hours(dirs), ids)
@@ -1123,7 +1129,7 @@ fn approve_cmd_with(
     // MCP call closed as not run opens none, as in the chat.
     let ran = !pending::not_run(&p);
     let opened = (tty && ran)
-        .then(|| person_said_yes(dirs, &[id.to_owned()], suspect))
+        .then(|| person_said_yes(dirs, &[id.to_owned()], suspect, true))
         .flatten();
     if ran && opened.is_none() && grant_hours(dirs) > 0 && grant::current(&state(dirs)).is_none() {
         if !tty {
@@ -2142,29 +2148,29 @@ mod tests {
         std::fs::create_dir_all(state(&d)).unwrap();
         assert_eq!(grant_hours(&d), 4, "no config: the default");
         // No config: the judge is off, so no window.
-        assert!(person_said_yes(&d, &["a1".into()], false).is_none());
+        assert!(person_said_yes(&d, &["a1".into()], false, true).is_none());
         with_cfg(&d, 4, false);
-        assert!(person_said_yes(&d, &["a1".into()], false).is_none());
+        assert!(person_said_yes(&d, &["a1".into()], false, true).is_none());
         assert!(
             grant_line(&d).contains("the judge is off"),
             "{}",
             grant_line(&d)
         );
         with_hours(&d, 0);
-        assert!(person_said_yes(&d, &["a1".into()], false).is_none());
+        assert!(person_said_yes(&d, &["a1".into()], false, true).is_none());
         assert!(grant::current(&state(&d)).is_none());
         assert!(grant_line(&d).contains("every item asks"));
         with_hours(&d, 4);
         assert!(
-            person_said_yes(&d, &["a1".into()], true).is_none(),
+            person_said_yes(&d, &["a1".into()], true, true).is_none(),
             "suspect"
         );
         assert!(grant::current(&state(&d)).is_none());
-        let w = person_said_yes(&d, &["a1".into(), "b2".into()], false).unwrap();
+        let w = person_said_yes(&d, &["a1".into(), "b2".into()], false, true).unwrap();
         assert_eq!(w.ends_ms - w.opened_ms, 4 * 3_600_000);
         assert_eq!(w.by, ["a1", "b2"]);
         assert!(
-            person_said_yes(&d, &["c3".into()], false).is_none(),
+            person_said_yes(&d, &["c3".into()], false, true).is_none(),
             "never extended"
         );
         assert_eq!(grant::current(&state(&d)).unwrap().ends_ms, w.ends_ms);
@@ -2188,11 +2194,25 @@ mod tests {
         assert!(grant::current(&state(&d)).is_none());
         // A window found open with the judge off closes at once.
         with_hours(&d, 4);
-        person_said_yes(&d, &["d4".into()], false).unwrap();
+        person_said_yes(&d, &["d4".into()], false, true).unwrap();
         with_cfg(&d, 4, false);
         assert!(window_now(&d).is_none());
         let closed = grant::read(&state(&d)).unwrap();
         assert_eq!(closed.why.as_deref(), Some(grant::JUDGE_OFF));
+    }
+
+    // S-36: the chat's question has two yeses: option 1 approves what it lists and opens no
+    // window; only option 2 (`window`) opens one, under the same rules as before.
+    #[test]
+    fn a_yes_without_the_window_option_opens_none() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        std::fs::create_dir_all(state(&d)).unwrap();
+        with_hours(&d, 4);
+        assert!(person_said_yes(&d, &["a1".into()], false, false).is_none());
+        assert!(grant::current(&state(&d)).is_none());
+        let w = person_said_yes(&d, &["a1".into()], false, true).unwrap();
+        assert_eq!(w.by, ["a1"]);
     }
 
     // S-36: `clio approve` opens a window only at a terminal, with the judge on, and only once
@@ -2460,7 +2480,7 @@ mod tests {
         assert!(bypass_line(&d).starts_with("bypass is on since"));
         assert!(bypass_notes(&d).is_empty(), "nothing approved yet");
         // No window opens from a yes while it is on.
-        assert!(person_said_yes(&d, &["a1".into()], false).is_none());
+        assert!(person_said_yes(&d, &["a1".into()], false, true).is_none());
         let mut p: Pending = serde_json::from_value(serde_json::json!({"id": "c0",
             "class": "delete", "tool": "exec", "args": {"command": "rm -r /srv/old.bak"},
             "hash": "", "what": "", "run": "r1", "session": "s1", "created_ms": 0,
@@ -2593,7 +2613,7 @@ mod tests {
         let d = dirs_in(t.path());
         std::fs::create_dir_all(state(&d)).unwrap();
         with_hours(&d, 4);
-        assert!(person_said_yes(&d, &["a1".into()], false).is_some());
+        assert!(person_said_yes(&d, &["a1".into()], false, true).is_some());
         let m = agent_in(&d);
         let first = agent_item(&d, &m, json!({}));
         let keep = agent_item(&d, &m, json!({"trial": "r", "verdict": "tried"}));

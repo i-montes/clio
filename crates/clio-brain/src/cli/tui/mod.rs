@@ -1607,11 +1607,11 @@ impl Ctx {
         }
     }
 
-    /// The person's answer to one box (`ids`, in the order shown), one after another in one
-    /// worker. A yes opens the permission window once the first of them was approved
-    /// (`pending::person_said_yes`: the only place in the chat that opens one), unless the
-    /// session is `suspect` or the judge is off; none approved, none opens.
-    fn answer(&self, ids: Vec<String>, yes: bool) {
+    /// The person's answer to one question (`ids`, in the order shown), one after another in one
+    /// worker. A yes with the window's option (`window`) opens the permission window once the
+    /// first of them was approved (`pending::person_said_yes`: the only place in the chat that
+    /// opens one), unless the session is `suspect` or the judge is off; none approved, none opens.
+    fn answer(&self, ids: Vec<String>, yes: bool, window: bool) {
         let Some((session, sid)) = self.current_chat_id() else {
             for _ in &ids {
                 self.send(Bg::ChatAnswered(
@@ -1676,7 +1676,7 @@ impl Ctx {
                     if !opened && r.is_ok() {
                         opened = true;
                         if let Some(w) =
-                            super::pending::person_said_yes(d, &ids, session.suspect())
+                            super::pending::person_said_yes(d, &ids, session.suspect(), window)
                         {
                             let _ = tx.send(Input::Bg(Bg::GrantSaid(Ok(crate::tr!(
                                 "ventana de permiso abierta: hasta las {} ({}) Clio aprueba sola lo que borra, gasta o envía, las llamadas MCP `ask`, las skills, y encender, volver atrás o quitar lo que ella creó; control, los secretos, tus bloques, los servicios nuevos y los servidores MCP siguen preguntándote. Al terminar recibes un resumen · /grant off la cierra",
@@ -2060,8 +2060,8 @@ impl Ctx {
                     );
                 }
             }
-            Cmd::ChatAnswer { id, yes } => self.answer(vec![id], yes),
-            Cmd::ChatAnswers { ids, yes } => self.answer(ids, yes),
+            Cmd::ChatAnswer { id, yes, window } => self.answer(vec![id], yes, window),
+            Cmd::ChatAnswers { ids, yes, window } => self.answer(ids, yes, window),
             Cmd::Grant { arg, session: id } => {
                 let session = self.current_chat();
                 self.spawn(

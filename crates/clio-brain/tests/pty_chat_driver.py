@@ -33,8 +33,7 @@ W = {
     "welcome": "How can I help?",
     "idle": "Enter send",
     "busy": ["working", "starting"],
-    "box": "y then Enter",
-    "armed": "other key",
+    "box": "above in the chat",
     "waiting": "waiting for approval",
     "approvals_turn": "turn started by the approvals",
 }
@@ -526,19 +525,18 @@ elif scenario == "review":
     out["code"] = wait_exit(fd, pid)
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "approve":
-    # Host mode: a turn whose write is set aside (cfg "ask" / "answer"), the box Clio opens once
-    # the chat is idle, approved (`y`, then Enter), and the turn that approval starts (cfg
-    # "after": what the model answers in it); then leave.
+    # Host mode: a turn whose write is set aside (cfg "ask" / "answer"), the question Clio opens
+    # under the chat once it is idle, approved (Enter on its first yes, once its quiet second is
+    # over), and the turn that approval starts (cfg "after": what the model answers in it); then
+    # leave.
     out["opened"] = open_new_chat(fd)
     out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
     out["box"] = wait_screen(fd, W["box"], 30)
     # The status line's count comes from its own check, a moment after the box: read both.
     wait_screen(fd, W["waiting"], 10)
     out["box_text"] = screen()
-    time.sleep(1.5)  # the box hears its first key after a quiet second
-    send(fd, b"y")
-    out["armed"] = wait_screen(fd, W["armed"], 10)
-    send(fd, ENTER)
+    time.sleep(1.5)  # the question hears its first key after a quiet second
+    send(fd, ENTER)  # its first answer, marked: yes
     out["approvals_turn"] = wait_screen(fd, W["approvals_turn"], 30)
     out["after"] = wait_screen(fd, cfg["after"], 60) and idle(fd)
     if not out["after"]:
@@ -590,17 +588,9 @@ elif scenario == "word":
     if cfg.get("then"):
         out["then"] = ask(fd, cfg["then"], cfg["then_answer"])
     if cfg.get("approve"):
-        out["write_box"] = wait_screen(fd, "y then Enter", 30)
-        # `y` arms a long box only once its end was shown.
-        for _ in range(10):
-            if "more below" not in screen():
-                break
-            send(fd, b"\x1b[6~")  # PageDown
-            pump(fd, 0.3)
-        time.sleep(1.5)  # the box hears its first key after a quiet second
-        send(fd, b"y")
-        out["armed"] = wait_screen(fd, "other key", 10)
-        send(fd, ENTER)
+        out["write_box"] = wait_screen(fd, W["box"], 30)
+        time.sleep(1.5)  # the question hears its first key after a quiet second
+        send(fd, ENTER)  # its first answer, marked: yes
         # The approved server's own key, asked in its box (it always comes): declined.
         out["declined"] = wait_screen(fd, "Clio asks you to store the secret", 60)
         if out["declined"]:
@@ -616,7 +606,7 @@ elif scenario == "word":
         s = screen()
         if "store the secret mcp-github-key" in s:
             out["box"] = "key"
-        elif "y then Enter" in s and "«mcp · conectar GitHub»" in s:
+        elif W["box"] in s and "«mcp · conectar GitHub»" in s:
             out["box"] = "proposal"
         else:
             pump(fd)
@@ -852,22 +842,22 @@ elif scenario == "wake_chat":
         out["screen"] = screen()
     if cfg.get("reject"):
         # What the wake's turn set aside, in the box Clio opens once the chat is idle: refused.
-        out["box"] = wait_screen(fd, "n or Esc no", 30)
+        out["box"] = wait_screen(fd, "Esc no", 30)
         out["box_says"] = cfg["reject"] in screen()
         time.sleep(1.5)  # the box hears its first key after a quiet second
         send(fd, ESC)
-        out["box_closed"] = wait_screen(fd, IDLE, 15, absent=["n or Esc no"])
+        out["box_closed"] = wait_screen(fd, IDLE, 15, absent=["Esc no"])
     if cfg.get("then"):
         out["then_answered"] = ask(fd, cfg["then"], cfg["then_answer"], 90)
         if not out["then_answered"]:
             out["screen"] = screen()
         if cfg.get("reject"):
             # The person's own turn set one aside too, and its box does not say nobody was there.
-            out["second_box"] = wait_screen(fd, "n or Esc no", 30)
+            out["second_box"] = wait_screen(fd, "Esc no", 30)
             out["second_box_says"] = cfg["reject"] in screen()
             time.sleep(1.5)
             send(fd, ESC)
-            out["second_box_closed"] = wait_screen(fd, IDLE, 15, absent=["n or Esc no"])
+            out["second_box_closed"] = wait_screen(fd, IDLE, 15, absent=["Esc no"])
     end = time.time() + cfg.get("linger", 0)
     while time.time() < end:
         pump(fd)

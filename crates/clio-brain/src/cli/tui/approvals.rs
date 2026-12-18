@@ -1,8 +1,9 @@
-//! The approvals in the chat. When a turn ends with items waiting, ONE box lists every waiting
-//! item of this conversation the window cannot answer, each as its own box shows it, and says
-//! what a yes does: it approves all of it and lets Clio approve by herself, for
-//! `approvals.grant_hours`, what ends with the act (delete, spend, send, an `ask` MCP call, a
-//! skill), with a summary when they end. Under an open window what was set aside after it opened
+//! The approvals in the chat. When a turn ends with items waiting, ONE question asks for every
+//! waiting item of this conversation the window cannot answer: each item goes whole into the chat
+//! (an item the model never sees), with what a yes does, and the question waits where the
+//! composer was, its options `Sí` (marked), `Sí, y durante 4 h…` and `No`. The first approves all
+//! of it; the second also lets Clio approve by herself, for `approvals.grant_hours`, what ends
+//! with the act (delete, spend, send, an `ask` MCP call, a skill), with a summary when they end. Under an open window what was set aside after it opened
 //! and it may answer is approved by it (`Session::grant`); control, a secret, a block change, a
 //! service or an MCP server always asks, as in a `suspect` session or with the judge off. When
 //! the window ends Clio starts one turn to sum up what she did under it. Under bypass (`/bypass
@@ -10,7 +11,12 @@
 //! the person's place is answered as it is asked, and the box holds only what it leaves to the
 //! person; the status line says `bypass on`.
 
-use super::app::{Action, App, Cmd, Confirm, Screen, chat_waits};
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Padding, Paragraph};
+
+use super::app::{Action, App, Cmd, Confirm, Reply, Screen, chat_waits};
 use super::ask::{BlockAsk, Part};
 use super::chat::Item;
 
@@ -301,48 +307,33 @@ fn open_box(app: &mut App, new: Vec<(String, String, Option<BlockAsk>)>) {
     super::app::next_ask(app);
 }
 
-/// What a yes in the box does, in plain words: its first row, and the key hint's words (`base`:
-/// what `y` does to the items, ` yes to all` or a lone item's own words).
-pub fn yes_says(hours: u64, (suspect, judge_off): (bool, bool), base: &str) -> (String, String) {
+/// What a yes does, in plain words: the first row of what the chat shows of the items, above the
+/// question with its options.
+pub fn yes_says(hours: u64, (suspect, judge_off): (bool, bool)) -> String {
     if suspect {
-        return (
-            crate::cli::words::pick(
-                "Sí aprueba solo lo que está en la lista: esta sesión leyó contenido que intentó dar órdenes, así que no se abre ninguna ventana de permiso.",
-                "Yes approves only what is listed: this session read content that tried to give orders, so no permission window opens.",
-            )
-            .into(),
-            crate::tr!("{base} (sin ventana)", "{base} (no window opens)"),
-        );
+        return crate::cli::words::pick(
+            "Sí aprueba solo lo que está en la lista: esta sesión leyó contenido que intentó dar órdenes, así que no se abre ninguna ventana de permiso.",
+            "Yes approves only what is listed: this session read content that tried to give orders, so no permission window opens.",
+        )
+        .into();
     }
     if judge_off && hours > 0 {
-        return (
-            crate::cli::words::pick(
-                "El juez está apagado: esto aprueba solo lo que está en la lista.",
-                "The judge is off: this approves only what is listed.",
-            )
-            .into(),
-            crate::tr!("{base} (sin ventana)", "{base} (no window opens)"),
-        );
+        return crate::cli::words::pick(
+            "El juez está apagado: esto aprueba solo lo que está en la lista.",
+            "The judge is off: this approves only what is listed.",
+        )
+        .into();
     }
     match hours {
-        0 => (
-            crate::cli::words::pick(
-                "Sí aprueba todo esto; Clio vuelve a preguntar por lo siguiente.",
-                "Yes approves all of this; Clio asks again for the next one.",
-            )
-            .into(),
-            base.to_owned(),
-        ),
-        h => (
-            crate::tr!(
-                "Sí aprueba todo esto y, durante {h} hora{}, deja que Clio apruebe sola lo que borra, gasta o envía, las llamadas MCP `ask`, las skills, y encender, volver atrás o quitar lo que ella creó; control, tus bloques, los servicios nuevos y los servidores MCP siguen preguntándote. Al terminar recibes un resumen.",
-                "Yes approves all of this and, for the next {h} hour{}, lets Clio approve by herself what deletes, spends or sends, `ask` MCP calls, skills, and turning what she created back on, back or away; control, your blocks, new services and MCP servers still ask you. You get a summary when they end.",
-                if h == 1 { "" } else { "s" }
-            ),
-            crate::tr!(
-                "{base}, luego {h} h sin preguntar",
-                "{base}, then {h} h without asking"
-            ),
+        0 => crate::cli::words::pick(
+            "Sí aprueba todo esto; Clio vuelve a preguntar por lo siguiente.",
+            "Yes approves all of this; Clio asks again for the next one.",
+        )
+        .into(),
+        h => crate::tr!(
+            "Sí aprueba todo esto, y nada más. La segunda opción, «Sí, y durante {h} h no me preguntes por cosas así», además deja que Clio apruebe sola, durante {h} hora{}, lo que borra, gasta o envía, las llamadas MCP `ask`, las skills, y encender, volver atrás o quitar lo que ella creó; control, tus bloques, los servicios nuevos y los servidores MCP siguen preguntándote. Al terminar recibes un resumen.",
+            "Yes approves all of this, and nothing else. The second option, «Yes, and for {h} h don't ask me about things like this», also lets Clio approve by herself, for the next {h} hour{}, what deletes, spends or sends, `ask` MCP calls, skills, and turning what she created back on, back or away; control, your blocks, new services and MCP servers still ask you. You get a summary when they end.",
+            if h == 1 { "" } else { "s" }
         ),
     }
 }
@@ -366,9 +357,9 @@ fn always_asks(class: &str, manage: bool) -> bool {
     }
 }
 
-/// ONE box for what waits (`items`: id, «class» and what, and its own box when it has one):
-/// what a yes does on top, then each item whole, as its own box shows it, scrolled, never cut.
-/// Answered once for all of them.
+/// ONE question for what waits (`items`: id, «class» and what, and its own rows when it has
+/// them): what a yes does on top, then each item whole, as its own box shows it, never cut (all
+/// of it goes into the chat, `to_chat`). Answered once for all of them.
 pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Option<Confirm> {
     let suspect = app.chat.approvals.suspect
         || items
@@ -382,17 +373,15 @@ pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Opt
     };
     let hours = app.chat.approvals.hours.unwrap_or(4);
     let bypass = app.chat.approvals.bypass;
-    let (head, yes) = if bypass {
-        (
-            crate::cli::words::pick(
-                "Sí aprueba todo esto. Bypass está activo y te deja estos a ti: cada uno dice por qué.",
-                "Yes approves all of this. Bypass is on, and leaves these to you: each says why.",
-            )
-            .to_owned(),
-            base.clone(),
+    let judge_off = app.chat.approvals.judge_off;
+    let head = if bypass {
+        crate::cli::words::pick(
+            "Sí aprueba todo esto. Bypass está activo y te deja estos a ti: cada uno dice por qué.",
+            "Yes approves all of this. Bypass is on, and leaves these to you: each says why.",
         )
+        .to_owned()
     } else {
-        yes_says(hours, (suspect, app.chat.approvals.judge_off), &base)
+        yes_says(hours, (suspect, judge_off))
     };
     let mut rows = vec![(Part::Head, head)];
     let mut ids: Vec<String> = Vec::new();
@@ -453,13 +442,188 @@ pub fn one_box(app: &App, items: Vec<(String, String, Option<BlockAsk>)>) -> Opt
         ids.push(id);
     }
     let first = ids.first()?.clone();
-    let mut b = BlockAsk::rows("approval", rows, &yes);
+    let mut b = BlockAsk::rows("approval", rows, &base);
     b.suspect = suspect;
     let mut c = Confirm::new(Action::Approve, first, 0, what_of(&ids));
+    // Its second option opens a window only where a yes would open one.
+    c.window = (hours > 0 && !suspect && !judge_off && !bypass).then_some(hours);
     c.more = ids.split_off(1);
     c.session.clone_from(&app.chat.session_id);
     c.block = Some(b);
     Some(c)
+}
+
+/// A question under the approval timing rule came on screen: what it asks goes whole into the
+/// chat, as an item of its own that the model never sees, and the chat shows its start (S-36).
+pub fn to_chat(app: &mut App, c: &Confirm) {
+    let mut rows = match c.action {
+        Action::Approve if c.more.is_empty() => vec![(
+            Part::Head,
+            crate::tr!("Clio apartó {}.", "Clio set aside {}.", c.id),
+        )],
+        Action::Approve => vec![(
+            Part::Head,
+            crate::tr!(
+                "Clio apartó {} elementos.",
+                "Clio set aside {} items.",
+                c.more.len() + 1
+            ),
+        )],
+        Action::ConfirmMcp => vec![(
+            Part::Head,
+            crate::tr!(
+                "¿Confirmar las herramientas del servidor MCP «{}» y encenderlo? Estas descripciones son texto suyo:",
+                "Confirm the tools of the MCP server «{}» and turn it on? These descriptions are its own text:",
+                super::app::clean(&c.id)
+            ),
+        )],
+        _ => vec![],
+    };
+    match &c.block {
+        Some(b) => rows.extend(b.parts()),
+        // A set-aside action alone (`«delete» …`): its class, the command under it.
+        None => match c.workspace.split_once('»') {
+            Some((class, rest)) if class.starts_with('«') => {
+                rows.push((Part::Warn, format!("{class}»")));
+                rows.push((Part::Text, rest.trim().to_owned()));
+            }
+            _ => rows.push((Part::Text, c.workspace.clone())),
+        },
+    }
+    let rows = rows
+        .into_iter()
+        .map(|(p, t)| (p, super::sanitize::multiline(&t)))
+        .collect();
+    app.chat.items.push(Item::Detail(rows));
+    app.chat.show_start_of_last();
+}
+
+/// The question's first row: what it is, and that what it asks is in the chat.
+fn question_head(c: &Confirm) -> String {
+    match c.action {
+        Action::Approve if c.more.is_empty() => crate::tr!(
+            "Clio pide tu visto bueno para {}, arriba en el chat",
+            "Clio asks for your OK on {}, above in the chat",
+            super::app::clean(&c.id)
+        ),
+        Action::Approve => crate::tr!(
+            "Clio pide tu visto bueno para {} cosas, arriba en el chat",
+            "Clio asks for your OK on {} things, above in the chat",
+            c.more.len() + 1
+        ),
+        Action::ConfirmMcp => crate::tr!(
+            "¿Confirmar las herramientas del servidor MCP «{}» y encenderlo? Están arriba en el chat",
+            "Confirm the tools of the MCP server «{}» and turn it on? They are above in the chat",
+            super::app::clean(&c.id)
+        ),
+        _ => crate::cli::words::pick(
+            "¿Activar bypass? Lo que hace está arriba en el chat",
+            "Turn bypass on? What it does is above in the chat",
+        )
+        .into(),
+    }
+}
+
+/// The words of answer `r`.
+fn reply_words(c: &Confirm, r: Reply) -> String {
+    match r {
+        Reply::Yes => {
+            let yes = c.block.as_ref().map_or(
+                crate::cli::words::pick("sí, córrelo", "yes, run it"),
+                |b| b.yes().trim(),
+            );
+            let mut cs = yes.chars();
+            cs.next()
+                .map(|f| f.to_uppercase().chain(cs).collect())
+                .unwrap_or_default()
+        }
+        Reply::Window => crate::tr!(
+            "Sí, y durante {} h no me preguntes por cosas así",
+            "Yes, and for {} h don't ask me about things like this",
+            c.window.unwrap_or(0)
+        ),
+        Reply::No if c.action == Action::Approve && !c.more.is_empty() => {
+            crate::cli::words::pick("No a todo", "No to all").into()
+        }
+        Reply::No if c.action == Action::Approve => {
+            crate::cli::words::pick("No, recházalo", "No, reject it").into()
+        }
+        Reply::No => {
+            crate::cli::words::pick("No, déjalo como está", "No, leave it as it is").into()
+        }
+    }
+}
+
+/// The question's rows at `w` columns: what it is, its options (the marked one across the
+/// width), the wait for the quiet second, and the keys.
+fn question_rows(app: &App, c: &Confirm, w: usize) -> Vec<Line<'static>> {
+    let t = app.theme;
+    let mut rows = super::app::wrap_line(Line::from(Span::styled(question_head(c), t.bold())), w);
+    for (i, r) in c.choices().into_iter().enumerate() {
+        let label = format!("{}  {}", i + 1, reply_words(c, r));
+        rows.push(super::ask::row(t, &label, i == c.sel, w));
+    }
+    if !c.ready && !app.quiet() {
+        rows.push(Line::from(Span::styled(
+            crate::cli::words::pick(
+                "espera un segundo sin escribir para responder…",
+                "wait a second without typing to answer…",
+            ),
+            t.dim(),
+        )));
+    }
+    let d = format!("   {}   ", t.dot());
+    let hint = Line::from(vec![
+        Span::styled(format!("{}{} Enter", t.up(), t.down()), t.key()),
+        Span::styled(
+            crate::tr!(" o 1-{}", " or 1-{}", c.choices().len()),
+            t.key(),
+        ),
+        Span::styled(crate::cli::words::pick(" elegir", " choose"), t.dim()),
+        Span::styled(d.clone(), t.dim()),
+        Span::styled(
+            crate::cli::words::pick("la rueda o PgUp/PgDn", "the wheel or PgUp/PgDn"),
+            t.key(),
+        ),
+        Span::styled(
+            crate::cli::words::pick(" mueven el chat", " move the chat"),
+            t.dim(),
+        ),
+        Span::styled(d, t.dim()),
+        Span::styled("Esc", t.key()),
+        Span::styled(" no", t.dim()),
+    ]);
+    rows.extend(super::app::wrap_line(hint, w));
+    rows
+}
+
+/// The columns of text inside the question on `width` columns.
+fn question_w(width: u16) -> usize {
+    usize::from(width.saturating_sub(4)).max(1)
+}
+
+/// The rows the question takes on `width` columns, its border included.
+pub fn question_height(app: &App, c: &Confirm, width: u16) -> u16 {
+    let rows = question_rows(app, c, question_w(width)).len();
+    u16::try_from(rows + 2).unwrap_or(u16::MAX)
+}
+
+/// The question where the composer is: the chat above stays on screen and scrolls.
+pub fn draw_question(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
+    let t = app.theme;
+    let title = if c.action == Action::Approve {
+        crate::cli::words::pick(" Aprobación ", " Approval ")
+    } else {
+        crate::cli::words::pick(" Confirmar ", " Confirm ")
+    };
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_set(t.border())
+        .border_style(t.warn())
+        .padding(Padding::horizontal(1))
+        .title(Span::styled(title, t.bold()));
+    let rows = question_rows(app, c, question_w(area.width));
+    f.render_widget(Paragraph::new(rows).block(block), area);
 }
 
 fn what_of(ids: &[String]) -> String {
@@ -801,7 +965,7 @@ mod tests {
         assert_eq!((c.id.as_str(), c.more.is_empty()), ("a1b2", true));
         let text = screen_text(&a, 100, 30);
         assert!(text.contains("rm -r /srv/old"), "{text}");
-        assert!(text.contains("next 4 hours"), "{text}");
+        assert!(text.contains("for 4 h don't ask me"), "{text}");
 
         // S-70: an MCP server's proposal opens its whole box, facts and grants.
         let mut p = Pick::new("e7f8", "«mcp» install the MCP server «github»");
@@ -810,8 +974,8 @@ mod tests {
         let c = a.confirm.as_ref().unwrap();
         assert_eq!((c.action, c.id.as_str()), (Action::Approve, "e7f8"));
 
-        // An MCP tool's call opens the box of its whole arguments, and the seen-the-end rule
-        // holds from `/pending` too: `y` does not arm until the end was on screen.
+        // An MCP tool's call puts its whole arguments in the chat from `/pending` too, and the
+        // question keeps the quiet second.
         let long: serde_json::Map<_, _> = (0..40)
             .map(|i| (format!("k{i:02}"), serde_json::json!(format!("value {i}"))))
             .collect();
@@ -824,17 +988,17 @@ mod tests {
         let c = a.confirm.as_ref().unwrap();
         assert_eq!((c.action, c.id.as_str()), (Action::Approve, "c1d2e3f4"));
         let t0 = a.now_ms;
+        let (a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
+        assert!(cmds.is_empty(), "{cmds:?}");
         let (a, seen, t) = read_to_the_end(a, 70, 16, t0 + 2_000);
         assert!(seen.contains("\"k39\": \"value 39\""), "{seen}");
-        let (_, cmds) = feed(
-            a,
-            vec![Input::Tick(t + 2_000), ch('y'), key(KeyCode::Enter)],
-        );
+        let (_, cmds) = feed(a, vec![Input::Tick(t + 2_000), key(KeyCode::Enter)]);
         assert_eq!(
             cmds,
             vec![Cmd::ChatAnswer {
                 id: "c1d2e3f4".into(),
-                yes: true
+                yes: true,
+                window: false,
             }]
         );
     }
@@ -855,9 +1019,9 @@ mod tests {
         ])
     }
 
-    // S-36 S-70: three items of different kinds wait: ONE box lists each whole, as its own box
-    // shows it, under what a yes does; `y` arms only once the end was on screen and the quiet
-    // second passed; `y` then Enter answers all of them yes, once; then ONE turn.
+    // S-36 S-70: three items of different kinds wait: ONE question, and the chat lists each whole,
+    // as its own box shows it, under what a yes does; nothing answers before the quiet second;
+    // then Enter answers all of them yes, once; then ONE turn.
     #[test]
     fn one_box_holds_every_waiting_item_and_is_answered_once() {
         let (a, _) = feed(idle(), vec![three(), three()]);
@@ -869,7 +1033,7 @@ mod tests {
         let (a, seen, t) = read_to_the_end(a, 80, 16, t0 + 2_000);
         let seen = seen.split_whitespace().collect::<Vec<_>>().join(" ");
         for s in [
-            "Yes approves all of this and, for the next 4 hours, lets Clio approve by herself what deletes, spends or sends, `ask` MCP calls, skills, and turning what she created back on, back or away; control, your blocks, new services and MCP servers still ask you. You get a summary when they end.",
+            "Yes approves all of this, and nothing else. The second option, «Yes, and for 4 h don't ask me about things like this», also lets Clio approve by herself, for the next 4 hours, what deletes, spends or sends, `ask` MCP calls, skills, and turning what she created back on, back or away; control, your blocks, new services and MCP servers still ask you. You get a summary when they end.",
             "1 of 3 · a1b2 · «delete»",
             "rm -r /srv/old",
             "2 of 3 · e7f8 · «mcp» · this one always asks you",
@@ -878,22 +1042,13 @@ mod tests {
         ] {
             assert!(seen.contains(s), "{s}: {seen}");
         }
-        let (a, cmds) = feed(a, vec![ch('y')]);
+        let (a, cmds) = feed(a, vec![ch('y'), key(KeyCode::Enter)]);
         assert!(
-            cmds.is_empty() && !a.confirm.as_ref().unwrap().armed,
+            cmds.is_empty() && !a.confirm.as_ref().unwrap().ready,
             "quiet second"
         );
-        let (mut a, cmds) = feed(
-            a,
-            vec![Input::Tick(t + 2_000), ch('y'), key(KeyCode::Enter)],
-        );
-        assert_eq!(
-            cmds,
-            vec![Cmd::ChatAnswers {
-                ids: vec!["a1b2".into(), "e7f8".into(), "c1d2e3f4".into()],
-                yes: true
-            }]
-        );
+        let (mut a, cmds) = feed(a, vec![Input::Tick(t + 2_000), key(KeyCode::Enter)]);
+        assert_eq!(cmds, all_three(true, false));
         assert_eq!(a.answering, 3);
         assert!(a.confirm.is_none());
         a.answering = 3;
@@ -909,45 +1064,37 @@ mod tests {
         );
         assert_eq!(approvals_turns(&cmds), 1, "{cmds:?}");
 
-        // `n` (and Esc) is no to all, after the quiet second: no need to read to the end for a no.
+        // `n` (and Esc) is no to all, after the quiet second.
         for k in [ch('n'), key(KeyCode::Esc)] {
             let (a, _) = feed(idle(), vec![three()]);
             let t = a.now_ms + 2_000;
             let (_, cmds) = feed(a, vec![Input::Tick(t), k]);
-            assert_eq!(
-                cmds,
-                vec![Cmd::ChatAnswers {
-                    ids: vec!["a1b2".into(), "e7f8".into(), "c1d2e3f4".into()],
-                    yes: false
-                }]
-            );
+            assert_eq!(cmds, all_three(false, false));
         }
     }
 
-    // What a yes does, in the box's first row and the keys: a window of `grant_hours` over what
-    // ends with the act, none at 0 (each item asked), none in a session the judge flagged, none
-    // with the judge off. An item a window never answers says so in its row.
+    // What a yes does, in the first row in the chat: option 1 approves what is listed; option 2
+    // also opens a window of `grant_hours` over what ends with the act. No window at 0 (each item
+    // asked), in a session the judge flagged, or with the judge off. An item a window never
+    // answers says so in its row.
     #[test]
-    fn what_a_yes_does_is_said_in_the_box() {
-        let (h, k) = super::yes_says(4, (false, false), " yes to all");
+    fn what_a_yes_does_is_said_in_the_chat() {
+        let h = super::yes_says(4, (false, false));
         assert_eq!(
             h,
-            "Yes approves all of this and, for the next 4 hours, lets Clio approve by herself what deletes, spends or sends, `ask` MCP calls, skills, and turning what she created back on, back or away; control, your blocks, new services and MCP servers still ask you. You get a summary when they end."
+            "Yes approves all of this, and nothing else. The second option, «Yes, and for 4 h don't ask me about things like this», also lets Clio approve by herself, for the next 4 hours, what deletes, spends or sends, `ask` MCP calls, skills, and turning what she created back on, back or away; control, your blocks, new services and MCP servers still ask you. You get a summary when they end."
         );
-        assert_eq!(k, " yes to all, then 4 h without asking");
-        let (h, k) = super::yes_says(0, (false, false), " yes to all");
+        let h = super::yes_says(0, (false, false));
         assert!(h.contains("asks again for the next one"), "{h}");
-        assert_eq!(k, " yes to all");
-        let (h, _) = super::yes_says(4, (true, false), " yes to all");
+        let h = super::yes_says(4, (true, false));
         assert!(h.contains("no permission window opens"), "{h}");
-        let (h, k) = super::yes_says(4, (false, true), " yes to all");
+        let h = super::yes_says(4, (false, true));
         assert_eq!(h, "The judge is off: this approves only what is listed.");
-        assert_eq!(k, " yes to all (no window opens)");
         let mut a = idle();
         a.chat.approvals.hours = Some(0);
         let (a, _) = feed(a, vec![deletes(&["a1"])]);
         let text = screen_text(&a, 100, 30);
-        assert!(!text.contains("without asking"), "{text}");
+        assert!(!text.contains("don't ask me"), "{text}");
         // Control, a block change, a changed MCP tool: "always asks"; a delete, an ask call: not.
         assert!(super::always_asks("«control»", false));
         // S-81: what a turn nobody was at kept, a spend too.
@@ -1325,42 +1472,39 @@ mod tests {
             None,
         );
         let a = manage_box(&remove);
-        let text = screen_text(&a, 120, 30)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let words = |a: &App| {
+            screen_text(a, 120, 30)
+                .split_whitespace()
+                .filter(|w| !matches!(*w, "│" | "┃"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let text = words(&a);
         for s in [
             "m1a2b3c4 · «service»",
-            "Remove the service «disk-check» (version 2): its versions, record,",
-            "state and runs go to removed/, where they are kept?",
+            "Remove the service «disk-check» (version 2): its versions, record, state and runs go to removed/, where they are kept?",
             "Clio's reason: Replaced",
-            "yes, remove it, then 4 h without asking",
+            "1 Yes, remove it",
+            "2 Yes, and for 4 h don't ask me about things like this",
         ] {
             assert!(text.contains(s), "{s}: {text}");
         }
         assert!(!text.contains("always asks you"), "{text}");
         assert!(
-            !a.confirm.as_ref().unwrap().armed,
-            "the quiet second, as any box"
+            !a.confirm.as_ref().unwrap().ready,
+            "the quiet second, as any question"
         );
         let undo = manage_item(
             "skill_manage",
             serde_json::json!({"name": "disk-report", "action": "undo", "why": "It broke", "version": 3, "to": 2}),
             None,
         );
-        let words = |a: &App| {
-            screen_text(a, 120, 30)
-                .split_whitespace()
-                .filter(|w| *w != "│")
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
         let text = words(&manage_box(&undo));
         assert!(
             text.contains("Take the skill «disk-report» back to version 2 (it is at version 3"),
             "{text}"
         );
-        assert!(text.contains("yes, go back"), "{text}");
+        assert!(text.contains("Yes, go back"), "{text}");
         let on = manage_item(
             "mcp_manage",
             serde_json::json!({"name": "github", "action": "on", "why": "Issues", "version": 1, "off": "turned off by the person"}),
@@ -1371,7 +1515,7 @@ mod tests {
             "«mcp · the person turned it off: only they turn it back",
             "this one always asks you",
             "Turn the MCP server «github» back on (version 1; now it is turned",
-            "yes, turn it on",
+            "Yes, turn it on",
         ] {
             assert!(text.contains(s), "{s}: {text}");
         }
@@ -1409,7 +1553,7 @@ mod tests {
                 crate::cli::pending::label(&p),
                 crate::cli::pending::what(&p)
             );
-            a.confirm = super::one_box(
+            let c = super::one_box(
                 &a,
                 vec![(
                     p.id.clone(),
@@ -1417,6 +1561,7 @@ mod tests {
                     super::super::ask::BlockAsk::new(&p, false),
                 )],
             );
+            super::super::tests_gallery::show(&mut a, c);
             a.now_ms = 300_000;
             a.last_key_ms = Some(0);
             let (_, seen, _) = read_to_the_end(a, 120, 30, 302_000);
@@ -1437,7 +1582,7 @@ mod tests {
                 } else {
                     "a permission window never answers this one: it asks you"
                 },
-                "yes, try it",
+                "Yes, try it",
             ] {
                 assert!(seen.contains(s), "bypass {bypass}: {s}: {seen}");
             }
@@ -1852,5 +1997,246 @@ mod tests {
         );
         // Told once: opening A again says it no more.
         assert!(a.elsewhere.is_empty());
+    }
+
+    // ---------------------------------------------------------- the question under the chat
+
+    fn wheel(kind: crossterm::event::MouseEventKind, column: u16, row: u16) -> Input {
+        Input::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        })
+    }
+
+    fn all_three(yes: bool, window: bool) -> Vec<Cmd> {
+        vec![Cmd::ChatAnswers {
+            ids: vec!["a1b2".into(), "e7f8".into(), "c1d2e3f4".into()],
+            yes,
+            window,
+        }]
+    }
+
+    // S-36: the question waits where the composer was, its options marked by ↑/↓ or picked by
+    // their digit, `Sí` first and marked: after the quiet second Enter is option 1, a yes that
+    // opens no window; option 2 is the yes that opens one; 3, `n` or Esc say no.
+    #[test]
+    fn the_question_under_the_chat_answers_with_its_options() {
+        for (keys, want) in [
+            (vec![key(KeyCode::Enter)], all_three(true, false)),
+            (vec![ch('1')], all_three(true, false)),
+            (vec![ch('y')], all_three(true, false)),
+            (
+                vec![key(KeyCode::Down), key(KeyCode::Enter)],
+                all_three(true, true),
+            ),
+            (vec![ch('2')], all_three(true, true)),
+            (vec![ch('3')], all_three(false, false)),
+            (vec![ch('n')], all_three(false, false)),
+            (vec![key(KeyCode::Esc)], all_three(false, false)),
+            (
+                vec![
+                    key(KeyCode::Down),
+                    key(KeyCode::Down),
+                    key(KeyCode::Down),
+                    key(KeyCode::Enter),
+                ],
+                all_three(false, false),
+            ),
+        ] {
+            let (a, _) = feed(idle(), vec![three()]);
+            let mut inputs = vec![Input::Tick(a.now_ms + 2_000)];
+            inputs.extend(keys);
+            let (a, cmds) = feed(a, inputs);
+            assert_eq!(cmds, want);
+            assert!(a.confirm.is_none());
+        }
+        // Before the quiet second neither Enter nor 1 answers; a key within it starts it again.
+        let (a, _) = feed(idle(), vec![three()]);
+        let t0 = a.now_ms;
+        let text = screen_text(&a, 100, 30);
+        for s in [
+            "Clio asks for your OK on 3 things, above in the chat",
+            "1  Yes to all",
+            "2  Yes, and for 4 h don't ask me about things like this",
+            "3  No to all",
+            "wait a second without typing to answer",
+        ] {
+            assert!(text.contains(s), "{s}\n{text}");
+        }
+        let (a, cmds) = feed(
+            a,
+            vec![
+                key(KeyCode::Enter),
+                ch('1'),
+                Input::Tick(t0 + 900),
+                key(KeyCode::Enter),
+                Input::Tick(t0 + 1_500),
+                key(KeyCode::Enter),
+                ch('1'),
+            ],
+        );
+        assert!(cmds.is_empty() && a.confirm.is_some(), "{cmds:?}");
+        let (_, cmds) = feed(a, vec![Input::Tick(t0 + 3_000), key(KeyCode::Enter)]);
+        assert_eq!(cmds, all_three(true, false));
+        // After the quiet second a stray key (the start of a word) takes nothing and the quiet
+        // second starts again: the rest of the word never answers.
+        let (a, _) = feed(idle(), vec![three()]);
+        let t = a.now_ms + 2_000;
+        let (a, cmds) = feed(a, vec![Input::Tick(t), ch('h'), ch('e'), ch('y')]);
+        assert!(cmds.is_empty() && a.confirm.is_some(), "{cmds:?}");
+        // A paste never answers.
+        let (a, cmds) = feed(a, vec![Input::Tick(t + 2_000), Input::Paste("1\n".into())]);
+        assert!(cmds.is_empty() && a.confirm.is_some(), "{cmds:?}");
+    }
+
+    // The window's option is there only where a yes would open one today: hours over 0, a
+    // session the judge did not flag, the judge on, bypass off. Without it, the options are
+    // yes and no, and the second is the no.
+    #[test]
+    fn the_window_option_is_offered_only_where_a_window_would_open() {
+        let label = "don't ask me about things like this";
+        let (a, _) = feed(idle(), vec![deletes(&["a1"])]);
+        assert_eq!(a.confirm.as_ref().unwrap().window, Some(4));
+        assert!(screen_text(&a, 100, 30).contains(label));
+        let sets: [fn(&mut App); 4] = [
+            |a| a.chat.approvals.suspect = true,
+            |a| a.chat.approvals.judge_off = true,
+            |a| a.chat.approvals.hours = Some(0),
+            |a| a.chat.approvals.bypass = true,
+        ];
+        for set in sets {
+            let open = || {
+                let mut a = idle();
+                set(&mut a);
+                feed(a, vec![deletes(&["a1"])]).0
+            };
+            let a = open();
+            assert_eq!(a.confirm.as_ref().unwrap().window, None);
+            let text = screen_text(&a, 100, 30);
+            assert!(!text.contains(label), "{text}");
+            let t = a.now_ms + 2_000;
+            let no = vec![Cmd::ChatAnswer {
+                id: "a1".into(),
+                yes: false,
+                window: false,
+            }];
+            let (_, cmds) = feed(a, vec![Input::Tick(t), ch('2')]);
+            assert_eq!(cmds, no);
+            let (_, cmds) = feed(
+                open(),
+                vec![Input::Tick(t), key(KeyCode::Down), key(KeyCode::Enter)],
+            );
+            assert_eq!(cmds, no);
+        }
+        // An item from a flagged session flags the whole question.
+        let mut b = skill_ask(&skill_md("1. Say hello."), &[], "outside", true);
+        b.suspect = true;
+        let (a, _) = feed(
+            idle(),
+            vec![asks(vec![("e5f6", "«skill» register", Some(b))])],
+        );
+        assert_eq!(a.confirm.as_ref().unwrap().window, None);
+    }
+
+    // S-36: what is approved is in the chat, whole, as its own item: the chat jumps to its start;
+    // the wheel and PgUp/PgDn move the chat under the open question and answer nothing; a click
+    // answers nothing either.
+    #[test]
+    fn the_wheel_and_the_page_keys_move_the_chat_under_the_question() {
+        let mut a = idle();
+        for i in 0..60 {
+            a.chat.items.push(Item::Note(format!("note {i}")));
+        }
+        let (a, _) = feed(a, vec![three()]);
+        assert!(matches!(a.chat.items.last(), Some(Item::Detail(_))));
+        let text = screen_text(&a, 100, 24);
+        assert!(
+            text.contains("Clio set aside 3 items."),
+            "the chat shows its start\n{text}"
+        );
+        let s0 = a.chat.scroll.get();
+        assert!(s0 > 0 && s0 < a.chat.scroll_max.get(), "{s0}");
+        let t = a.now_ms + 2_000;
+        let (a, cmds) = feed(
+            a,
+            vec![
+                Input::Tick(t),
+                wheel(crossterm::event::MouseEventKind::ScrollUp, 50, 5),
+            ],
+        );
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(a.chat.scroll.get(), s0 + 3);
+        let (a, cmds) = feed(
+            a,
+            vec![wheel(crossterm::event::MouseEventKind::ScrollDown, 50, 5)],
+        );
+        assert!(cmds.is_empty() && a.confirm.is_some());
+        assert_eq!(a.chat.scroll.get(), s0);
+        let (a, cmds) = feed(a, vec![key(KeyCode::PageDown)]);
+        assert!(cmds.is_empty() && a.confirm.is_some());
+        assert!(a.chat.scroll.get() < s0);
+        let (a, cmds) = feed(a, vec![key(KeyCode::PageUp)]);
+        assert!(cmds.is_empty() && a.confirm.is_some());
+        assert_eq!(a.chat.scroll.get(), s0);
+        // A click anywhere, on the options too, answers nothing.
+        let text = screen_text(&a, 100, 24);
+        let (x, y) = text
+            .lines()
+            .enumerate()
+            .find_map(|(y, l)| Some((l.find("Yes to all")?, y)))
+            .unwrap();
+        let mut a = a;
+        for (x, y) in [(x, y), (50, 5)] {
+            let (n, cmds) = feed(
+                a,
+                vec![
+                    Input::Tick(t + 10_000),
+                    wheel(
+                        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                        u16::try_from(x).unwrap(),
+                        u16::try_from(y).unwrap(),
+                    ),
+                ],
+            );
+            assert!(cmds.is_empty() && n.confirm.is_some(), "{cmds:?}");
+            a = n;
+        }
+    }
+
+    // The detail of what is approved is the person's to read: it never goes to the model, in
+    // the turn the answers start or in the person's next message.
+    #[test]
+    fn the_detail_in_the_chat_never_reaches_the_model() {
+        let (a, _) = feed(idle(), vec![deletes(&["a1b2"])]);
+        assert!(matches!(
+            a.chat.items.last(),
+            Some(Item::Detail(rows)) if rows.iter().any(|(_, r)| r.contains("rm -r /srv/old"))
+        ));
+        let t = a.now_ms + 2_000;
+        let (a, mut cmds) = feed(a, vec![Input::Tick(t), key(KeyCode::Enter)]);
+        let (mut a, more) = feed(a, vec![answered(Ok("approved a1b2: done"))]);
+        cmds.extend(more);
+        assert_eq!(approvals_turns(&cmds), 1, "{cmds:?}");
+        a.chat.running = false;
+        let mut inputs: Vec<Input> = "hola".chars().map(ch).collect();
+        inputs.push(key(KeyCode::Enter));
+        let (_, more) = feed(a, inputs);
+        cmds.extend(more);
+        let sent: Vec<&String> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                Cmd::ChatSend { text } | Cmd::ChatSteer { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(sent.iter().any(|t| t.as_str() == "hola"), "{cmds:?}");
+        assert!(
+            !sent
+                .iter()
+                .any(|t| t.contains("rm -r") || t.contains("set aside")),
+            "{sent:?}"
+        );
     }
 }
