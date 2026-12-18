@@ -56,4 +56,12 @@ export const memoryApi = {
     api("/api/memory/relations", OkSchema, { method: "DELETE", body: { source, target } }),
   block: (body: { op: "add" | "replace" | "remove"; block: string; id?: number; text?: string }) =>
     api("/api/memory/blocks", BlocksSchema, { method: "PATCH", body }),
+  /** The person's sectors: made with their memories, renamed and recoloured, changed, deleted. */
+  sector: {
+    create: (body: { name: string; color: string; memories: number[] }) => write("/api/memory/sectors", "POST", body),
+    update: (id: number, body: { name: string; color: string }) => write(`/api/memory/sectors/${id}`, "PATCH", body),
+    change: (id: number, body: { add?: number[]; remove?: number[] }) =>
+      write(`/api/memory/sectors/${id}/memories`, "POST", body),
+    remove: (id: number) => write(`/api/memory/sectors/${id}`, "DELETE", {}),
+  },
 };

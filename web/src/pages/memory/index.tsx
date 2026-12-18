@@ -11,6 +11,7 @@ import { activeFilters, FilterButton, FilterCard, Legend, SearchBox, ViewButtons
 import { nodeKey, titleOf } from "./graph";
 import { DARK, type Group, LIGHT, MemoryMap } from "./map";
 import { Panel, RelateDialog, why } from "./panel";
+import { PickBar, SectorDialog } from "./sectors";
 import { useMap } from "./store";
 
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
@@ -63,7 +64,7 @@ function Toasts() {
 function Explorer() {
   const t = useT().memory;
   const near = useMap((s) => s.near);
-  const { data, error, isLoading } = useGraph(near);
+  const { data, error } = useGraph(near);
   const { selected, select, filters, focus, setFocus } = useMap();
   const dark = useDark();
   const [query, setQuery] = useState("");
@@ -104,7 +105,9 @@ function Explorer() {
         </Alert>
       </div>
     );
-  if (isLoading || !data)
+  // Only the first time: read again after a change, the map keeps showing (and keeps its camera
+  // and its open legend) until the new data replaces it.
+  if (!data)
     return (
       <div className="relative flex size-full items-center justify-center overflow-hidden" aria-busy="true">
         <div className="memory-loading absolute inset-0" aria-hidden />
@@ -155,10 +158,11 @@ function Explorer() {
               </button>
             )}
           </div>
-          {filtersOpen && <FilterCard projects={projects} onClose={() => setFiltersOpen(false)} />}
+          {filtersOpen && <FilterCard projects={projects} sectors={data.sectors} onClose={() => setFiltersOpen(false)} />}
+          <PickBar sectors={data.sectors} />
           <div className="mt-auto flex items-end justify-between gap-3">
             <div className="flex min-w-0 flex-col items-start gap-2">
-              <Legend nodes={data.nodes} groups={groups} canNear={data.capabilities.near} nearPartial={!!data.near_partial} />
+              <Legend nodes={data.nodes} groups={groups} sectors={data.sectors} canNear={data.capabilities.near} nearPartial={!!data.near_partial} />
               <p className="pointer-events-auto rounded-md bg-card/80 px-2 py-1 text-xs text-muted-foreground tabular-nums backdrop-blur">
                 {fill(t.counts, {
                   nodes: data.nodes.length.toLocaleString(),
@@ -175,10 +179,11 @@ function Explorer() {
         </div>
         {node && (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex max-h-[62svh] flex-col md:inset-y-4 md:right-4 md:left-auto md:max-h-none md:w-96">
-            <Panel key={node.id} node={node} onClose={() => select(null)} />
+            <Panel key={node.id} node={node} sectors={data.sectors} onClose={() => select(null)} />
           </div>
         )}
         <RelateDialog titleOf={name} />
+        <SectorDialog />
         <Toasts />
       </MemoryMap>
     </div>

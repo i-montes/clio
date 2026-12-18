@@ -4,6 +4,7 @@ import {
   Filter,
   Maximize,
   Minus,
+  Pencil,
   Plus,
   RotateCcw,
   Save,
@@ -13,16 +14,17 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
-import { ACTORS, CATEGORIES, type MemoryNode } from "../../api/schemas";
+import { ACTORS, CATEGORIES, type MemoryNode, type Sector } from "../../api/schemas";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Select } from "../../components/ui/select";
 import { Tooltip } from "../../components/ui/tooltip";
 import { fill, useT } from "../../i18n";
 import { cn } from "../../lib/utils";
-import { nodeKey, titleOf } from "./graph";
+import { type EdgeAttrs, nodeKey, type NodeAttrs, titleOf } from "./graph";
 import { fold, type Group } from "./map";
 import { CategoryDot } from "./panel";
+import { SectorDot } from "./sectors";
 import { noFilters, useMap } from "./store";
 
 /** The search box: `/` focuses it, Enter (or a click) flies to the memory found. */
@@ -171,7 +173,7 @@ function Chip({
 const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
 /** The filters, in a card that opens from the toolbar. */
-export function FilterCard({ projects, onClose }: { projects: string[]; onClose: () => void }) {
+export function FilterCard({ projects, sectors, onClose }: { projects: string[]; sectors: Sector[]; onClose: () => void }) {
   const t = useT().memory;
   const { filters, setFilters } = useMap();
   return (
@@ -197,6 +199,18 @@ export function FilterCard({ projects, onClose }: { projects: string[]; onClose:
           ))}
         </div>
       </fieldset>
+      {sectors.length > 0 && (
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-2 text-xs font-semibold text-muted-foreground uppercase">{t.sectors.title}</legend>
+          <div className="flex flex-wrap gap-1.5">
+            {sectors.map((s) => (
+              <Chip key={s.id} on={filters.sectors.includes(s.id)} onClick={() => setFilters({ sectors: toggle(filters.sectors, s.id) })}>
+                <SectorDot color={s.color} /> {s.name}
+              </Chip>
+            ))}
+          </div>
+        </fieldset>
+      )}
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-2 text-xs font-semibold text-muted-foreground uppercase">{t.actor}</legend>
         <div className="flex flex-wrap gap-1.5">
@@ -253,7 +267,12 @@ export function FilterCard({ projects, onClose }: { projects: string[]; onClose:
 }
 
 export const activeFilters = (f: ReturnType<typeof useMap.getState>["filters"]) =>
-  f.categories.length + f.actors.length + (f.project ? 1 : 0) + (f.pinnedOnly ? 1 : 0) + (f.days ? 1 : 0);
+  f.categories.length +
+  f.actors.length +
+  f.sectors.length +
+  (f.project ? 1 : 0) +
+  (f.pinnedOnly ? 1 : 0) +
+  (f.days ? 1 : 0);
 
 /** Zoom, fit and lay out again. */
 export function ViewButtons({ onRelayout, laying }: { onRelayout: () => void; laying: boolean }) {
@@ -291,16 +310,31 @@ export function ViewButtons({ onRelayout, laying }: { onRelayout: () => void; la
 export function Legend({
   nodes,
   groups,
+  sectors,
   canNear,
   nearPartial,
 }: {
   nodes: MemoryNode[];
   groups: Group[];
+  sectors: Sector[];
   canNear: boolean;
   nearPartial: boolean;
 }) {
   const t = useT().memory;
-  const { colorBy, setColorBy, near, setNear, group, setGroup, filters, setFilters } = useMap();
+  const sigma = useSigma<NodeAttrs, EdgeAttrs>();
+  const { colorBy, setColorBy, near, setNear, group, setGroup, sector, setSector, filters, setFilters, setSectorForm } = useMap();
+  const picked = groups.find((g) => g.id === group);
+  // A suggested group becomes a sector with its memories, its words for a name and its colour.
+  const saveGroup = (g: Group) =>
+    setSectorForm({
+      mode: "new",
+      members: sigma
+        .getGraph()
+        .filterNodes((_, a) => a.group === g.id)
+        .map(Number),
+      name: g.name.slice(0, 60),
+      color: g.color,
+    });
   const [open, setOpen] = useState(false);
   const counts = useMemo(() => {
     const c = new Map<string, number>();
@@ -321,8 +355,8 @@ export function Legend({
       </button>
       {open && (
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto border-t px-3.5 py-3">
-          <div className="grid grid-cols-2 rounded-lg bg-muted p-0.5 text-xs font-medium" role="radiogroup" aria-label={t.colorBy}>
-            {(["category", "group"] as const).map((c) => (
+          <div className="grid grid-cols-3 rounded-lg bg-muted p-0.5 text-xs font-medium" role="radiogroup" aria-label={t.colorBy}>
+            {(["category", "sector", "group"] as const).map((c) => (
               <button
                 key={c}
                 type="button"
@@ -331,7 +365,7 @@ export function Legend({
                 onClick={() => setColorBy(c)}
                 className={cn("rounded-md px-2 py-1.5", colorBy === c ? "bg-card shadow-xs" : "text-muted-foreground")}
               >
-                {c === "category" ? t.byCategory : t.byGroup}
+                {c === "category" ? t.byCategory : c === "sector" ? t.bySector : t.byGroup}
               </button>
             ))}
           </div>
@@ -358,6 +392,40 @@ export function Legend({
                 );
               })}
             </ul>
+          ) : colorBy === "sector" ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-xs text-muted-foreground">{t.sectors.help}</p>
+              {sectors.length === 0 ? (
+                <p className="text-sm text-muted-foreground">{t.sectors.none}</p>
+              ) : (
+                <ul className="flex flex-col gap-0.5">
+                  {sectors.map((s) => (
+                    <li key={s.id} className="flex items-center">
+                      <button
+                        type="button"
+                        onClick={() => setSector(sector === s.id ? null : s.id)}
+                        aria-pressed={sector === s.id}
+                        className={cn("flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left text-sm hover:bg-accent", sector === s.id && "bg-accent font-medium")}
+                      >
+                        <SectorDot color={s.color} />
+                        <span className="min-w-0 flex-1 truncate">{s.name}</span>
+                        <span className="text-xs text-muted-foreground tabular-nums">{s.size}</span>
+                      </button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-7 shrink-0"
+                        onClick={() => setSectorForm({ mode: "edit", id: s.id, name: s.name, color: s.color })}
+                        aria-label={fill(t.sectors.edit, { name: s.name })}
+                        title={fill(t.sectors.edit, { name: s.name })}
+                      >
+                        <Pencil />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           ) : (
             <div className="flex flex-col gap-2">
               <p className="text-xs text-muted-foreground">{t.groupsHelp}</p>
@@ -380,11 +448,17 @@ export function Legend({
               {groups.length > big.length && (
                 <p className="text-xs text-muted-foreground">{fill(t.otherGroups, { n: String(groups.length - big.length) })}</p>
               )}
-              <Tooltip id="sector-soon" text={t.sectorSoon} className="self-start">
-                <Button size="sm" variant="outline" disabled aria-describedby="sector-soon" className="pointer-events-none">
+              {picked ? (
+                <Button size="sm" variant="outline" className="self-start" onClick={() => saveGroup(picked)}>
                   <Save /> {t.saveSector}
                 </Button>
-              </Tooltip>
+              ) : (
+                <Tooltip id="sector-pick-group" text={t.pickGroup} className="self-start">
+                  <Button size="sm" variant="outline" disabled aria-describedby="sector-pick-group" className="pointer-events-none">
+                    <Save /> {t.saveSector}
+                  </Button>
+                </Tooltip>
+              )}
             </div>
           )}
           <div className="flex flex-col gap-1.5 border-t pt-3">

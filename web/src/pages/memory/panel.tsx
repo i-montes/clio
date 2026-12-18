@@ -8,6 +8,7 @@ import {
   Pin,
   PinOff,
   Sparkles,
+  Tags,
   Trash2,
   Unlink,
   X,
@@ -22,6 +23,7 @@ import {
   MemoryEditSchema,
   type MemoryNode,
   RELATIONS,
+  type Sector,
 } from "../../api/schemas";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -34,6 +36,7 @@ import { cn } from "../../lib/utils";
 import { useUi } from "../../store/ui";
 import { memoryApi, refresh, refreshGraph, useMemory } from "./api";
 import { CATEGORY_COLORS, movePosition, NO_CATEGORY, nodeKey, RELATION_COLORS, titleOf } from "./graph";
+import { MemorySectors } from "./sectors";
 import { useMap } from "./store";
 
 const date = (s: number) =>
@@ -78,7 +81,7 @@ function Jump({ id, title, aside }: { id: number; title: string; aside?: ReactNo
 }
 
 /** A memory chosen on the map: its text, its data, its links, and what the person can do. */
-export function Panel({ node, onClose }: { node: MemoryNode; onClose: () => void }) {
+export function Panel({ node, sectors, onClose }: { node: MemoryNode; sectors: Sector[]; onClose: () => void }) {
   const t = useT().memory;
   const key = nodeKey(node.id);
   const { data, error, isLoading } = useMemory(key);
@@ -258,6 +261,9 @@ export function Panel({ node, onClose }: { node: MemoryNode; onClose: () => void
                 </>
               )}
             </dl>
+            <Section title={t.sectors.title} icon={Tags}>
+              <MemorySectors node={node} sectors={sectors} />
+            </Section>
             <Section title={t.relationsTitle} icon={GitBranch}>
               {data.relations.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{t.none}</p>

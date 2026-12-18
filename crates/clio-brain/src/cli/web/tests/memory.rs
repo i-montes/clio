@@ -219,7 +219,7 @@ fn the_graph_has_every_memory_and_relation() {
     assert!(!edges.is_empty());
     assert_eq!(edges, want_edges);
     assert!(edges.iter().all(|e| e.2 != "not_conflict"));
-    assert_eq!(g["capabilities"]["sectors"], false);
+    assert_eq!(g["capabilities"]["sectors"], true);
     assert_eq!(g["capabilities"]["near"], false);
     let find = |id: i64| {
         g["nodes"]
@@ -564,6 +564,7 @@ fn every_memory_address_needs_the_session() {
         "/api/memory/graph",
         "/api/memory/graph?near=1",
         "/api/memory/blocks",
+        "/api/memory/sectors",
         &one,
     ];
     for p in reads {
@@ -581,6 +582,10 @@ fn every_memory_address_needs_the_session() {
         ("POST", "/api/memory/relations"),
         ("DELETE", "/api/memory/relations"),
         ("PATCH", "/api/memory/blocks"),
+        ("POST", "/api/memory/sectors"),
+        ("PATCH", "/api/memory/sectors/1"),
+        ("DELETE", "/api/memory/sectors/1"),
+        ("POST", "/api/memory/sectors/1/memories"),
     ];
     let origin = auth::origin(r.port);
     let json_h = ("Content-Type", "application/json");
@@ -598,8 +603,29 @@ fn every_memory_address_needs_the_session() {
         ];
         assert_eq!(call(r.port, m, p, &no_origin, "{}").status, 403, "{m} {p}");
     }
+    // A whole sector, without the key or without its `Origin`, is not made.
+    let sector = json!({"name": "Fuera", "color": "#000000", "memories": [ids[0].0]}).to_string();
+    let no_key = [
+        ("Origin", origin.as_str()),
+        json_h,
+        ("Cookie", s.0.as_str()),
+    ];
+    let no_origin = [
+        json_h,
+        ("Cookie", s.0.as_str()),
+        (auth::HEADER, s.1.as_str()),
+    ];
+    assert_eq!(
+        call(r.port, "POST", "/api/memory/sectors", &no_key, &sector).status,
+        401
+    );
+    assert_eq!(
+        call(r.port, "POST", "/api/memory/sectors", &no_origin, &sector).status,
+        403
+    );
     // Nothing changed.
     assert_eq!(link(&d).get(ids[0]).unwrap().state, State::Active);
+    assert!(link(&d).sectors().unwrap().is_empty());
 }
 
 /// Vectors from words: memories that share words are near.
@@ -736,5 +762,244 @@ fn synthetic_fixture() {
         ("vigilancia", "Avisar si el CI de clio falla en main."),
     ] {
         l.block_add(b, text).unwrap();
+    }
+}
+
+/// The page's sectors as `(name, color, members)`, from `/api/memory/sectors`.
+fn sectors_of(r: &Running, s: &(String, String)) -> Vec<(String, String, Vec<i64>)> {
+    read_json(r, "/api/memory/sectors", s)["sectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            let members = x["members"].as_array().unwrap();
+            (
+                x["name"].as_str().unwrap().to_owned(),
+                x["color"].as_str().unwrap().to_owned(),
+                members.iter().map(|m| m.as_i64().unwrap()).collect(),
+            )
+        })
+        .collect()
+}
+
+/// The sectors each node of the map says it is in.
+fn node_sectors(g: &Value) -> std::collections::BTreeMap<i64, Vec<i64>> {
+    g["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            let s = n["sectors"].as_array().unwrap();
+            (
+                n["id"].as_i64().unwrap(),
+                s.iter().map(|x| x.as_i64().unwrap()).collect(),
+            )
+        })
+        .collect()
+}
+
+// A sector made from a selection is read back on the map: each of its memories says so, the map
+// lists it with its name, color and size, and it is renamed, recolored, changed and deleted from
+// the page. A memory can be in two.
+#[test]
+fn a_sector_is_made_read_back_changed_and_deleted() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let ids = synthetic(&d, 6, 0);
+    let r = start(&d);
+    let s = login(&r);
+    let made = |body: Value| {
+        let got = send(&r, "POST", "/api/memory/sectors", &s, &body);
+        assert_eq!(got.status, 200, "{body}: {}", got.body);
+        serde_json::from_str::<Value>(&got.body).unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let work =
+        made(json!({"name": " Trabajo ", "color": "#3366FF", "memories": [ids[0].0, ids[1].0]}));
+    let home = made(json!({"name": "Casa", "color": "#00aa00", "memories": [ids[1].0]}));
+    let g = read_json(&r, "/api/memory/graph", &s);
+    assert_eq!(g["capabilities"]["sectors"], true);
+    let listed: Vec<(i64, &str, &str, u64)> = g["sectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            (
+                x["id"].as_i64().unwrap(),
+                x["name"].as_str().unwrap(),
+                x["color"].as_str().unwrap(),
+                x["size"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (work, "Trabajo", "#3366ff", 2),
+            (home, "Casa", "#00aa00", 1)
+        ]
+    );
+    let of = node_sectors(&g);
+    assert_eq!(of[&ids[0].0], [work]);
+    assert_eq!(of[&ids[1].0], [work, home]);
+    assert!(of[&ids[2].0].is_empty());
+
+    let at = |id: i64| format!("/api/memory/sectors/{id}");
+    let got = send(
+        &r,
+        "PATCH",
+        &at(work),
+        &s,
+        &json!({"name": "Oficina", "color": "#112233"}),
+    );
+    assert_eq!(got.status, 200, "{}", got.body);
+    let got = send(
+        &r,
+        "POST",
+        &format!("{}/memories", at(work)),
+        &s,
+        &json!({"add": [ids[2].0], "remove": [ids[0].0]}),
+    );
+    assert_eq!(got.status, 200, "{}", got.body);
+    assert_eq!(
+        sectors_of(&r, &s),
+        [
+            ("Oficina".into(), "#112233".into(), vec![ids[1].0, ids[2].0]),
+            ("Casa".into(), "#00aa00".into(), vec![ids[1].0]),
+        ]
+    );
+    let got = send(&r, "DELETE", &at(home), &s, &json!({}));
+    assert_eq!(got.status, 200, "{}", got.body);
+    let of = node_sectors(&read_json(&r, "/api/memory/graph", &s));
+    assert_eq!(of[&ids[1].0], [work]);
+    assert_eq!(send(&r, "DELETE", &at(home), &s, &json!({})).status, 404);
+    // The memories stay where they were.
+    assert_eq!(link(&d).get(ids[1]).unwrap().state, State::Active);
+}
+
+// The engine's refusals come back as 422 with its reason, and nothing is left half made: a name
+// that looks like a key, a taken one, a bad color, a memory that is not active.
+#[test]
+fn a_bad_sector_is_refused_and_nothing_is_left() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let ids = synthetic(&d, 4, 0);
+    link(&d).forget_as_person(ids[3]).unwrap();
+    let r = start(&d);
+    let s = login(&r);
+    let create = |body: Value| send(&r, "POST", "/api/memory/sectors", &s, &body);
+    // Made here, not written in the source: no scanner should take it for a real one.
+    // Short enough for a name (60 characters).
+    let key = format!("ghp_{}", "Q7".repeat(18));
+    let got = create(json!({"name": key, "color": "#000000"}));
+    assert_eq!(got.status, 422, "{}", got.body);
+    assert!(got.body.contains("key"), "{}", got.body);
+    assert!(!got.body.contains(&key));
+    let got = create(json!({"name": "Rojo", "color": "red"}));
+    assert_eq!(got.status, 422, "{}", got.body);
+    assert!(got.body.contains("#rrggbb"), "{}", got.body);
+    // A memory not active: the sector it was to go in is not left behind.
+    let got =
+        create(json!({"name": "Viejo", "color": "#000000", "memories": [ids[0].0, ids[3].0]}));
+    assert_eq!(got.status, 422, "{}", got.body);
+    assert!(sectors_of(&r, &s).is_empty());
+    assert_eq!(
+        create(json!({"name": "Uno", "color": "#000000"})).status,
+        200
+    );
+    let got = create(json!({"name": "UNO", "color": "#ffffff"}));
+    assert_eq!(got.status, 422, "{}", got.body);
+    assert_eq!(sectors_of(&r, &s).len(), 1);
+    let got = send(
+        &r,
+        "PATCH",
+        "/api/memory/sectors/999",
+        &s,
+        &json!({"name": "x", "color": "#000000"}),
+    );
+    assert_eq!(got.status, 404, "{}", got.body);
+    let got = send(&r, "POST", "/api/memory/sectors", &s, &json!({"name": "x"}));
+    assert_eq!(got.status, 400, "{}", got.body);
+}
+
+// The engine's sector refusals, in the person's Spanish.
+#[test]
+fn a_sector_refusal_comes_in_the_persons_language() {
+    use super::super::super::setup::text::Lang;
+    use clio_brain::memory_link::explain;
+    let cases = [
+        (
+            explain(&clio_memory::Error::Sector(
+                "the sector name looks like a key or token",
+            )),
+            "el nombre del sector parece una llave o un token",
+        ),
+        (
+            explain(&clio_memory::Error::Sector("another sector has that name")),
+            "ya hay un sector con ese nombre",
+        ),
+        (
+            explain(&clio_memory::Error::InvalidState),
+            "esa memoria no está activa: no entra en un sector",
+        ),
+        (
+            explain(&clio_memory::Error::NotAllowed),
+            "solo tú cambias los sectores",
+        ),
+    ];
+    super::super::super::words::here(Some(Lang::Es));
+    let es: Vec<String> = cases
+        .iter()
+        .map(|(en, _)| super::super::memory::said(en.clone()))
+        .collect();
+    super::super::super::words::here(Some(Lang::En));
+    let en: Vec<String> = cases
+        .iter()
+        .map(|(en, _)| super::super::memory::said(en.clone()))
+        .collect();
+    super::super::super::words::here(None);
+    assert_eq!(es, cases.iter().map(|c| c.1).collect::<Vec<_>>());
+    assert_eq!(en, cases.iter().map(|c| c.0.clone()).collect::<Vec<_>>());
+}
+
+// The person's writes (`*_as_person`, the sectors among them) are the page's alone: no tool of
+// the model, no chat command and no service calls one.
+#[test]
+fn only_the_page_calls_the_persons_writes() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = std::collections::BTreeSet::new();
+    let mut todo = vec![src.clone()];
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+                continue;
+            }
+            let rel = p.strip_prefix(&src).unwrap().display().to_string();
+            // Where they are made, and the tests.
+            if rel == "memory_link.rs" || rel.contains("tests") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap_or_default();
+            let code = text.split("mod tests {").next().unwrap_or("");
+            for (at, _) in code.match_indices("_as_person(") {
+                let start = code[..at]
+                    .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .map_or(0, |i| i + 1);
+                found.insert((code[start..at].to_owned(), rel.clone()));
+            }
+        }
+    }
+    let files: std::collections::BTreeSet<&str> = found.iter().map(|(_, f)| f.as_str()).collect();
+    assert_eq!(files, ["cli/web/memory.rs"].into(), "{found:?}");
+    for f in [
+        "create_sector",
+        "update_sector",
+        "delete_sector",
+        "change_sector",
+    ] {
+        assert!(found.iter().any(|(n, _)| n == f), "{f}: {found:?}");
     }
 }

@@ -12,7 +12,9 @@ use clio_brain::memory_link::{
     BLOCK_ENTRY_CHARS, BLOCK_NAMES, EmbedModel, MemoryLink, Place, clean_text, explain, kind_label,
     origin_label,
 };
-use clio_memory::{Category, Error, MemoryId, MemoryRow, OpId, OpKind, Relation, State};
+use clio_memory::{
+    Category, Error, MemoryId, MemoryRow, OpId, OpKind, Relation, Sector, SectorId, State,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tiny_http::Method;
@@ -89,7 +91,12 @@ impl Explorer {
                     Ok(json!({"ok": true}))
                 })
             }),
-            _ => self.one(dirs, method, rest, body),
+            _ => match rest.strip_prefix("/sectors") {
+                Some(more) if more.is_empty() || more.starts_with('/') => {
+                    sectors(dirs, method, more, body)
+                }
+                _ => self.one(dirs, method, rest, body),
+            },
         };
         match out {
             Ok(v) => Reply::json(200, &v),
@@ -144,7 +151,7 @@ impl Explorer {
         let model = if near { &self.model } else { &none };
         let Some(link) = open_read(dirs, model)? else {
             return Ok(json!({
-                "nodes": [], "edges": [], "near": [],
+                "nodes": [], "edges": [], "near": [], "sectors": [],
                 "capabilities": {"sectors": false, "near": false},
             }));
         };
@@ -167,7 +174,8 @@ impl Explorer {
             "edges": g.edges,
             "near": near_edges.0,
             "near_partial": near_edges.1,
-            "capabilities": {"sectors": false, "near": link.has_embeddings()},
+            "sectors": g.sectors,
+            "capabilities": {"sectors": true, "near": link.has_embeddings()},
         }))
     }
 
@@ -231,7 +239,14 @@ impl Explorer {
             .get(&id)
             .copied()
             .unwrap_or(0);
-        let mut memory = node(&link, &row, pinned, uses, link.block_of(id)?);
+        let sectors: Vec<i64> = link
+            .engine()
+            .sectors_of(id)
+            .map_err(|e| explain(&e))?
+            .iter()
+            .map(|s| s.id.0)
+            .collect();
+        let mut memory = node(&link, &row, pinned, uses, link.block_of(id)?, &sectors);
         memory["text"] = clean_text(&row.content).into();
         memory["source"] = row.source.as_deref().map(clean_text).into();
         memory["actor_name"] = clean_text(&link.actor_name(row.actor)).into();
@@ -295,7 +310,14 @@ fn clip(s: &str, max: usize) -> String {
 }
 
 /// A node of the map.
-fn node(link: &MemoryLink, r: &MemoryRow, pinned: bool, uses: u32, block: Option<&str>) -> Value {
+fn node(
+    link: &MemoryLink,
+    r: &MemoryRow,
+    pinned: bool,
+    uses: u32,
+    block: Option<&str>,
+    sectors: &[i64],
+) -> Value {
     let (place, project) = match link.place_of(r.scope) {
         Some(Place::Personal) => ("personal", None),
         Some(Place::Lessons) => ("lessons", MemoryLink::learned_in(r).map(clean_text)),
@@ -317,6 +339,7 @@ fn node(link: &MemoryLink, r: &MemoryRow, pinned: bool, uses: u32, block: Option
         "uses": uses,
         "at": r.known_since,
         "block": block,
+        "sectors": sectors,
     })
 }
 
@@ -324,6 +347,8 @@ struct Graph {
     ids: Vec<MemoryId>,
     nodes: Vec<Value>,
     edges: Vec<Value>,
+    /// Each sector with how many of its memories are on the map.
+    sectors: Vec<Value>,
 }
 
 fn graph_of(link: &MemoryLink) -> Result<Graph, Fail> {
@@ -341,6 +366,21 @@ fn graph_of(link: &MemoryLink) -> Result<Graph, Fail> {
     for name in BLOCK_NAMES {
         blocks.extend(link.block_rows(name)?.into_iter().map(|r| (r.id, name)));
     }
+    let mut in_sectors: HashMap<MemoryId, Vec<i64>> = HashMap::new();
+    let mut sectors = Vec::new();
+    for s in link.sectors()? {
+        let on: Vec<MemoryId> = s
+            .members
+            .into_iter()
+            .filter(|m| known.contains(m))
+            .collect();
+        for m in &on {
+            in_sectors.entry(*m).or_default().push(s.id.0);
+        }
+        sectors.push(json!({
+            "id": s.id.0, "name": clean_text(&s.name), "color": s.color, "size": on.len(),
+        }));
+    }
     let nodes = rows
         .iter()
         .map(|r| {
@@ -351,6 +391,7 @@ fn graph_of(link: &MemoryLink) -> Result<Graph, Fail> {
                 pinned.contains(&r.id),
                 uses,
                 blocks.get(&r.id).copied(),
+                in_sectors.get(&r.id).map_or(&[], Vec::as_slice),
             )
         })
         .collect();
@@ -366,7 +407,12 @@ fn graph_of(link: &MemoryLink) -> Result<Graph, Fail> {
             })
         })
         .collect();
-    Ok(Graph { ids, nodes, edges })
+    Ok(Graph {
+        ids,
+        nodes,
+        edges,
+        sectors,
+    })
 }
 
 type Relations = Vec<(MemoryId, MemoryId, Relation, String, f64)>;
@@ -552,4 +598,135 @@ fn block_edit(dirs: &Dirs, e: &BlockEdit) -> Out {
         }
         blocks(l)
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewSector {
+    name: String,
+    color: String,
+    #[serde(default)]
+    memories: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SectorEdit {
+    name: String,
+    color: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SectorChange {
+    #[serde(default)]
+    add: Vec<i64>,
+    #[serde(default)]
+    remove: Vec<i64>,
+}
+
+fn memory_ids(v: &[i64]) -> Vec<MemoryId> {
+    v.iter().copied().map(MemoryId).collect()
+}
+
+fn sector_json(s: &Sector) -> Value {
+    json!({
+        "id": s.id.0, "name": clean_text(&s.name), "color": s.color, "at": s.at,
+        "members": s.members.iter().map(|m| m.0).collect::<Vec<_>>(),
+    })
+}
+
+/// `/api/memory/sectors` (list, make), `/sectors/{id}` (rename and recolor, delete) and
+/// `/sectors/{id}/memories` (put in, take out), as the person. `rest` follows `/sectors`.
+fn sectors(dirs: &Dirs, method: &Method, rest: &str, body: &[u8]) -> Out {
+    let mut parts = rest.trim_start_matches('/').splitn(2, '/');
+    let id = match parts.next().filter(|s| !s.is_empty()) {
+        Some(s) => Some(SectorId(s.parse().map_err(|_| Fail::Missing)?)),
+        None => None,
+    };
+    let ok = || Ok(json!({"ok": true}));
+    let out = match (method, id, parts.next()) {
+        (Method::Get, None, None) => match open_read(dirs, &EmbedModel::none())? {
+            Some(l) => {
+                Ok(json!({"sectors": l.sectors()?.iter().map(sector_json).collect::<Vec<_>>()}))
+            }
+            None => Ok(json!({"sectors": []})),
+        },
+        (Method::Post, None, None) => parse::<NewSector>(body).and_then(|n| {
+            write(dirs, |l| {
+                let id = l.create_sector_as_person(&n.name, &n.color)?;
+                if let Err(why) = l.change_sector_as_person(id, &memory_ids(&n.memories), &[]) {
+                    // Made whole or not at all: a refused memory leaves no empty sector behind.
+                    let _ = l.delete_sector_as_person(id);
+                    return Err(why);
+                }
+                Ok(json!({"ok": true, "id": id.0}))
+            })
+        }),
+        (Method::Patch, Some(id), None) => parse::<SectorEdit>(body).and_then(|e| {
+            write(dirs, |l| {
+                l.update_sector_as_person(id, &e.name, &e.color)?;
+                ok()
+            })
+        }),
+        (Method::Delete, Some(id), None) => write(dirs, |l| {
+            l.delete_sector_as_person(id)?;
+            ok()
+        }),
+        (Method::Post, Some(id), Some("memories")) => parse::<SectorChange>(body).and_then(|c| {
+            write(dirs, |l| {
+                l.change_sector_as_person(id, &memory_ids(&c.add), &memory_ids(&c.remove))?;
+                ok()
+            })
+        }),
+        _ => Err(Fail::Missing),
+    };
+    // A sector (or a memory) that is not there is a 404; the rest in the person's language.
+    out.map_err(|f| match f {
+        Fail::Refused(why) if why == explain(&Error::NotFound) => Fail::Missing,
+        Fail::Refused(why) => Fail::Refused(said(why)),
+        f => f,
+    })
+}
+
+/// The engine's refusals of a sector, which it words in English, in the person's language.
+pub(super) fn said(why: String) -> String {
+    const ES: [(&str, &str); 9] = [
+        (
+            "a sector needs a name, without spaces around it",
+            "un sector necesita un nombre",
+        ),
+        (
+            "a sector name is at most 60 characters, on one line",
+            "el nombre de un sector tiene como mucho 60 caracteres, en una sola línea",
+        ),
+        (
+            "the sector name looks like a key or token",
+            "el nombre del sector parece una llave o un token",
+        ),
+        (
+            "a sector color is #rrggbb",
+            "el color de un sector es #rrggbb",
+        ),
+        ("there are already 100 sectors", "ya hay 100 sectores"),
+        (
+            "a sector holds at most 10000 memories",
+            "un sector tiene como mucho 10 000 memorias",
+        ),
+        (
+            "another sector has that name",
+            "ya hay un sector con ese nombre",
+        ),
+        (
+            "the memory is not in a state that allows it",
+            "esa memoria no está activa: no entra en un sector",
+        ),
+        ("not allowed for this actor", "solo tú cambias los sectores"),
+    ];
+    if crate::cli::words::lang() != crate::cli::setup::text::Lang::Es {
+        return why;
+    }
+    ES.iter()
+        .find(|(en, _)| *en == why)
+        .map_or(why, |(_, es)| (*es).to_owned())
 }

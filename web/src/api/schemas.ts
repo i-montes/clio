@@ -429,6 +429,16 @@ export const MemoryNodeSchema = z.object({
   uses: z.number().int().nonnegative(),
   at: z.number(),
   block: z.enum(BLOCKS).nullable(),
+  /** The sectors it is in. */
+  sectors: z.array(z.number().int()),
+});
+
+export const SectorSchema = z.object({
+  id: z.number().int(),
+  name: z.string(),
+  color: z.string().regex(/^#[0-9a-f]{6}$/),
+  /** How many of its memories are on the map. */
+  size: z.number().int().nonnegative(),
 });
 
 export const MemoryEdgeSchema = z.object({
@@ -444,6 +454,7 @@ export const GraphSchema = z.object({
   edges: z.array(MemoryEdgeSchema),
   near: z.array(MemoryEdgeSchema),
   near_partial: z.boolean().optional(),
+  sectors: z.array(SectorSchema),
   capabilities: z.object({ sectors: z.boolean(), near: z.boolean() }),
 });
 
@@ -505,6 +516,7 @@ export const MemoryEditSchema = z.object({
 export type MemoryNode = z.infer<typeof MemoryNodeSchema>;
 export type MemoryEdge = z.infer<typeof MemoryEdgeSchema>;
 export type Graph = z.infer<typeof GraphSchema>;
+export type Sector = z.infer<typeof SectorSchema>;
 export type MemoryDetail = z.infer<typeof MemoryDetailSchema>;
 export type Blocks = z.infer<typeof BlocksSchema>;
 export type Category = (typeof CATEGORIES)[number];
