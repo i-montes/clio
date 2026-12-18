@@ -1030,6 +1030,63 @@ fn last_error(root: &Path, name: &str) -> Option<String> {
         })
 }
 
+/// An installed server as `clio mcp list` and the page show it.
+pub(crate) struct Listed {
+    pub name: String,
+    /// `on`, or why it is off, in the screen's language.
+    pub state: String,
+    /// On, and its tools confirmed.
+    pub on: bool,
+    pub confirmed: bool,
+    pub remote: bool,
+    /// A remote server signs in (OAuth or a key).
+    pub signs_in: bool,
+    /// `package@version`, or a remote server's address.
+    pub source: String,
+    pub hosts: String,
+    pub description: String,
+    pub tools: Vec<Tool>,
+    pub last_error: Option<String>,
+}
+
+/// Every installed server, by name.
+pub(crate) fn servers(d: &Dirs) -> Vec<Listed> {
+    let root = root(d);
+    m::names(&root)
+        .into_iter()
+        .map(|n| {
+            let st = m::load_state(&root, &n);
+            let mf = m::current_manifest(&root, &n);
+            let rec = skills::record(&root, &n);
+            let confirmed = st.as_ref().is_some_and(|s| s.confirmed);
+            Listed {
+                state: state_word(&root, &n),
+                on: confirmed && rec.as_ref().is_some_and(|r| r.enabled),
+                confirmed,
+                remote: mf.as_ref().is_some_and(|m| m.remote.is_some()),
+                signs_in: mf.as_ref().is_some_and(|m| {
+                    m.remote
+                        .as_ref()
+                        .is_some_and(|r| r.auth != m::remote::RemoteAuth::None)
+                }),
+                source: match (&st, &mf) {
+                    (_, Some(m)) if m.remote.is_some() => m.source(),
+                    (Some(s), _) => format!("{}@{}", s.package, s.version),
+                    _ => "?".into(),
+                },
+                hosts: mf
+                    .as_ref()
+                    .map(|m| hosts_text(&m.network))
+                    .unwrap_or_default(),
+                description: mf.map(|m| m.description).unwrap_or_default(),
+                tools: st.map(|s| s.tools).unwrap_or_default(),
+                last_error: last_error(&root, &n),
+                name: n,
+            }
+        })
+        .collect()
+}
+
 pub fn list_lines(d: &Dirs) -> Vec<String> {
     let root = root(d);
     let names = m::names(&root);
@@ -1043,26 +1100,19 @@ pub fn list_lines(d: &Dirs) -> Vec<String> {
         ];
     }
     let mut out = vec![];
-    for n in names {
-        let st = m::load_state(&root, &n);
-        let mf = m::current_manifest(&root, &n);
+    for l in servers(d) {
         out.push(tr!(
-            "{n}  {}  {}  hosts: {}",
-            "{n}  {}  {}  hosts: {}",
-            state_word(&root, &n),
-            match (&st, &mf) {
-                (_, Some(m)) if m.remote.is_some() => m.source(),
-                (Some(s), _) => format!("{}@{}", s.package, s.version),
-                _ => "?".into(),
-            },
-            mf.as_ref()
-                .map(|m| hosts_text(&m.network))
-                .unwrap_or_default()
+            "{}  {}  {}  hosts: {}",
+            "{}  {}  {}  hosts: {}",
+            l.name,
+            l.state,
+            l.source,
+            l.hosts
         ));
-        for t in st.iter().flat_map(|s| &s.tools) {
+        for t in &l.tools {
             out.push(tool_line(t));
         }
-        if let Some(e) = last_error(&root, &n) {
+        if let Some(e) = &l.last_error {
             out.push(tr!("  último error: {e}", "  last error: {e}"));
         }
     }
@@ -1231,7 +1281,7 @@ pub fn confirm(d: &Dirs, name: &str, shown: &str) -> Res<String> {
     ))
 }
 
-fn set_on(d: &Dirs, name: &str, on: bool) -> Res<String> {
+pub(crate) fn set_on(d: &Dirs, name: &str, on: bool) -> Res<String> {
     set_on_by(d, name, on, skills::OFF_BY_PERSON)
 }
 
@@ -1570,7 +1620,7 @@ pub fn catalog_lines(d: &Dirs) -> Vec<String> {
 }
 
 /// Catalog server `e`'s lines in `catalog_lines`, and whether it is installed (under `root`).
-fn catalog_line(e: &clio_toolhost::catalog::Entry, root: &Path) -> Vec<String> {
+pub(crate) fn catalog_line(e: &clio_toolhost::catalog::Entry, root: &Path) -> Vec<String> {
     let m = clio_toolhost::catalog::manifest(e, root);
     // Under its name, or a name it had: a machine keeps a server under the name it installed.
     let mine = std::iter::once(&e.name).chain(&e.was).find_map(|n| {

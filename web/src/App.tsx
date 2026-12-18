@@ -12,6 +12,12 @@ import { Toaster } from "./components/ui/toast";
 import { useT } from "./i18n";
 import { Approvals } from "./pages/approvals";
 import { Login } from "./pages/login";
+import { AwayPage } from "./pages/parts/away";
+import { McpPage } from "./pages/parts/mcp";
+import { PartsRoundPage } from "./pages/parts/round";
+import { ServicesPage } from "./pages/parts/services";
+import { SkillsPage } from "./pages/parts/skills";
+import { WakesPage } from "./pages/parts/wakes";
 import { Settings } from "./pages/settings";
 import { Soon } from "./pages/soon";
 import { ActivityPage } from "./pages/state/activity";
@@ -68,7 +74,12 @@ function Shell() {
         />
         <Route path="settings" element={<Settings />} />
         <Route path="settings/:section" element={<Settings />} />
-        <Route path="parts" element={<Soon page="parts" />} />
+        <Route path="parts" element={<McpPage />} />
+        <Route path="parts/skills" element={<SkillsPage />} />
+        <Route path="parts/services" element={<ServicesPage />} />
+        <Route path="parts/wakes" element={<WakesPage />} />
+        <Route path="parts/round" element={<PartsRoundPage />} />
+        <Route path="parts/away" element={<AwayPage />} />
         <Route path="state/doctor" element={<DoctorPage />} />
         <Route path="state/activity" element={<ActivityPage />} />
         <Route path="state/round" element={<RoundPage />} />

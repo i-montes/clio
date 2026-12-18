@@ -16,12 +16,11 @@ const tabs = [
   { to: "/state/usage", key: "usage" },
 ] as const;
 
-/** The Estado's own tabs: a row that scrolls sideways on a phone. */
-export function StateTabs() {
-  const t = useT().estado.tabs;
+/** A row of tabs under a page's title: it scrolls sideways on a phone. */
+export function TabRow({ label, items }: { label: string; items: readonly { to: string; label: string }[] }) {
   return (
-    <nav aria-label={t.overview} className="-mx-4 flex gap-1 overflow-x-auto border-b px-4 md:mx-0 md:px-0">
-      {tabs.map(({ to, key }) => (
+    <nav aria-label={label} className="-mx-4 flex gap-1 overflow-x-auto border-b px-4 md:mx-0 md:px-0">
+      {items.map(({ to, label }) => (
         <NavLink
           key={to}
           to={to}
@@ -33,11 +32,17 @@ export function StateTabs() {
             )
           }
         >
-          {t[key]}
+          {label}
         </NavLink>
       ))}
     </nav>
   );
+}
+
+/** The Estado's own tabs. */
+export function StateTabs() {
+  const t = useT().estado.tabs;
+  return <TabRow label={t.overview} items={tabs.map(({ to, key }) => ({ to, label: t[key] }))} />;
 }
 
 /** An Estado page: the tabs, its title and what it shows. */
@@ -45,16 +50,19 @@ export function StatePage({
   title,
   subtitle,
   aside,
+  nav,
   children,
 }: {
   title: string;
   subtitle: string;
   aside?: ReactNode;
+  /** The tabs above it: the Estado's unless given. */
+  nav?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <div className="flex flex-col gap-6">
-      <StateTabs />
+      {nav ?? <StateTabs />}
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div className="flex flex-col gap-1">
           <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>

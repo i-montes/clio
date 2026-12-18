@@ -1074,6 +1074,27 @@ fn add(d: &Dirs, args: &[String]) -> Res<()> {
     )
 }
 
+/// The skills of `source` (those in `names`, when some are given) found, judged and checked as
+/// `clio skills add` finds them, with no terminal: what a page shows before the person's yes.
+/// A relative folder is under the home. Nothing is added.
+pub(crate) fn found(d: &Dirs, source: &str, names: &[String]) -> Res<Vec<Value>> {
+    let (port, clean) = outside(d, &super::home::Config::load(d)?);
+    clio_toolhost::skill_add::prepare(
+        source,
+        names,
+        &clio_toolhost::skill_add::Ctx {
+            home: &d.home,
+            base: &d.home,
+            root: &root(d),
+            staging: &d.data.join("staging"),
+            judge: &at_terminal(&port, false),
+            most: None,
+            clean: &*clean,
+            get: &clio_toolhost::skill_add::curl,
+        },
+    )
+}
+
 /// The judge of the person's `clio` for a skill from outside, and the same filter as the tool
 /// host's (`try_clean`): what it would change is a secret's shape.
 fn outside(d: &Dirs, cfg: &super::home::Config) -> Outside {

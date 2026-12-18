@@ -22,7 +22,7 @@ pub fn lines(d: &Dirs) -> Vec<String> {
     all.iter().map(|w| line(d, w)).collect()
 }
 
-fn line(d: &Dirs, w: &Wake) -> String {
+pub(crate) fn line(d: &Dirs, w: &Wake) -> String {
     let state = match &w.state {
         WakeState::Waiting => pick("esperando", "waiting").to_owned(),
         WakeState::Fired { at_ms } => tr!("corrió {}", "ran {}", local_stamp(*at_ms)),
@@ -39,7 +39,7 @@ fn line(d: &Dirs, w: &Wake) -> String {
 }
 
 /// Cancels wake `id`: what to say.
-fn cancel(d: &Dirs, id: &str) -> Result<String, String> {
+pub(crate) fn cancel(d: &Dirs, id: &str) -> Result<String, String> {
     wakes::cancel(&wakes_dir(d), id)
         .map(|w| tr!("despertar «{}» cancelado", "wake «{}» cancelled", w.name))
 }

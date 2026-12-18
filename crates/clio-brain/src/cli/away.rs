@@ -1737,9 +1737,47 @@ pub fn lines(d: &Dirs) -> Vec<String> {
     out
 }
 
+/// `clio away stop`: the away run working now is asked to stop. What to say.
+pub(crate) fn stop(d: &Dirs) -> Res<String> {
+    let r = working(&root(d)).filter(|r| valid_id(&r.run)).ok_or(pick(
+        "ahora no trabaja ninguna corrida sin ti",
+        "no away run is working now",
+    ))?;
+    write_private(&d.runs.join(&r.run).join(AWAY_STOP), b"")?;
+    Ok(crate::tr!(
+        "se pidió a la corrida sin ti en {} que pare; termina en menos de 20 s",
+        "asked the away run in {} to stop; it ends within 20 s",
+        r.run
+    ))
+}
+
+/// `clio away off` (`off`) and `on`: whether Clio goes on by herself while the person is not at
+/// the chat. What to say.
+pub(crate) fn set_off(d: &Dirs, off: bool) -> Res<String> {
+    let root = root(d);
+    if off {
+        mkdir_private(&root)?;
+        write_private(&root.join(OFF), b"")?;
+        return Ok(pick(
+            "Clio ya no sigue sola mientras no estás en el chat",
+            "Clio no longer goes on by herself while you are not at the chat",
+        )
+        .into());
+    }
+    match fs::remove_file(root.join(OFF)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&root.join(OFF), &e)),
+    }
+    Ok(pick(
+        "Clio vuelve a seguir sola mientras no estás en el chat",
+        "Clio goes on by herself again while you are not at the chat",
+    )
+    .into())
+}
+
 /// `clio away [stop | off | on | run <run> <why>]`.
 pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
-    let root = root(d);
     match args.first().map(String::as_str) {
         None | Some("list") => {
             for l in lines(d) {
@@ -1748,46 +1786,15 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             Ok(())
         }
         Some("stop") => {
-            let r = working(&root).filter(|r| valid_id(&r.run)).ok_or(pick(
-                "ahora no trabaja ninguna corrida sin ti",
-                "no away run is working now",
-            ))?;
-            write_private(&d.runs.join(&r.run).join(AWAY_STOP), b"")?;
-            println!(
-                "{}",
-                crate::tr!(
-                    "se pidió a la corrida sin ti en {} que pare; termina en menos de 20 s",
-                    "asked the away run in {} to stop; it ends within 20 s",
-                    r.run
-                )
-            );
+            println!("{}", stop(d)?);
             Ok(())
         }
         Some("off") => {
-            mkdir_private(&root)?;
-            write_private(&root.join(OFF), b"")?;
-            println!(
-                "{}",
-                pick(
-                    "Clio ya no sigue sola mientras no estás en el chat",
-                    "Clio no longer goes on by herself while you are not at the chat"
-                )
-            );
+            println!("{}", set_off(d, true)?);
             Ok(())
         }
         Some("on") => {
-            match fs::remove_file(root.join(OFF)) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(io_err(&root.join(OFF), &e)),
-            }
-            println!(
-                "{}",
-                pick(
-                    "Clio vuelve a seguir sola mientras no estás en el chat",
-                    "Clio goes on by herself again while you are not at the chat"
-                )
-            );
+            println!("{}", set_off(d, false)?);
             Ok(())
         }
         Some("run") => {

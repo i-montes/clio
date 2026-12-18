@@ -7,7 +7,9 @@ z.config({ jitless: true });
 // Every answer of `clio web`'s API. One that does not fit is an error on the page, never half
 // the data.
 
-export const LoginSchema = z.object({ csrf: z.string().regex(/^[0-9a-f]{64}$/) });
+export const LoginSchema = z.object({
+  csrf: z.string().regex(/^[0-9a-f]{64}$/),
+});
 
 export const OkSchema = z.object({ ok: z.literal(true) });
 
@@ -45,10 +47,22 @@ const Words = z.object({ es: z.string(), en: z.string() });
 
 export const FieldSchema = z.object({
   name: z.string(),
-  kind: z.enum(["bool", "int", "float", "text", "choice", "multi", "command", "provider", "model"]),
+  kind: z.enum([
+    "bool",
+    "int",
+    "float",
+    "text",
+    "choice",
+    "multi",
+    "command",
+    "provider",
+    "model",
+  ]),
   optional: z.boolean(),
   sensitive: z.boolean(),
-  unit: z.enum(["micro_usd", "seconds", "minutes", "hours", "tokens", "bytes"]).nullable(),
+  unit: z
+    .enum(["micro_usd", "seconds", "minutes", "hours", "tokens", "bytes"])
+    .nullable(),
   default: z.unknown(),
   value: z.unknown(),
   label: Words,
@@ -96,17 +110,30 @@ export const DoctorReportSchema = z.object({
           available: z.boolean(),
           reason: z.string().optional(),
           launcher: z.string().nullable().optional(),
-          checks: z.array(z.object({ name: z.string(), passed: z.boolean(), detail: z.string() })),
+          checks: z.array(
+            z.object({
+              name: z.string(),
+              passed: z.boolean(),
+              detail: z.string(),
+            }),
+          ),
         })
         .nullable(),
       checks: z.array(
-        z.object({ level: z.enum(["pass", "warn", "fail"]), message: z.string(), hint: z.string().nullable() }),
+        z.object({
+          level: z.enum(["pass", "warn", "fail"]),
+          message: z.string(),
+          hint: z.string().nullable(),
+        }),
       ),
     })
     .nullable(),
 });
 
-const RowSchema = z.object({ kind: z.enum(["head", "label", "text", "warn"]), text: z.string() });
+const RowSchema = z.object({
+  kind: z.enum(["head", "label", "text", "warn"]),
+  text: z.string(),
+});
 
 export const PendingItemSchema = z.object({
   id: z.string(),
@@ -116,7 +143,9 @@ export const PendingItemSchema = z.object({
   reason: z.string().nullable(),
   what: z.string(),
   rows: z.array(RowSchema).nullable(),
-  secret: z.object({ name: z.string(), dest: z.string(), why: z.string() }).nullable(),
+  secret: z
+    .object({ name: z.string(), dest: z.string(), why: z.string() })
+    .nullable(),
   suspect: z.boolean(),
   keeps: z.string().nullable(),
   created_ms: Ms,
@@ -176,7 +205,9 @@ export const RoundsSchema = z.object({
   ),
 });
 
-const HistorySchema = z.array(z.object({ head: z.string(), acts: z.array(z.string()) }));
+const HistorySchema = z.array(
+  z.object({ head: z.string(), acts: z.array(z.string()) }),
+);
 
 export const GrantSchema = z.object({
   line: z.string(),
@@ -192,14 +223,146 @@ export const BypassSchema = z.object({
   history: HistorySchema,
 });
 
-const Caps = z.object({ cost_micro_usd: z.number().int().nullable(), steps: z.number().int().nullable() });
+const Caps = z.object({
+  cost_micro_usd: z.number().int().nullable(),
+  steps: z.number().int().nullable(),
+});
 
 export const UsageSchema = z.object({
   host: z.boolean(),
-  today: z.object({ cost_micro_usd: z.number().int(), steps: z.number().int() }).nullable(),
+  today: z
+    .object({ cost_micro_usd: z.number().int(), steps: z.number().int() })
+    .nullable(),
   caps: Caps,
   run: Caps,
 });
 
 export type PendingItem = z.infer<typeof PendingItemSchema>;
 export type DoctorReport = z.infer<typeof DoctorReportSchema>;
+
+// ---- Piezas ----
+
+/** What an action said: a line, or why it was refused. */
+export const SaidSchema = z.object({ said: z.string() });
+
+/** A job the page started on Clio's side: running, or what it said or why it failed. */
+export const JobSchema = z.object({
+  running: z.boolean(),
+  said: z.string().nullable(),
+  error: z.string().nullable(),
+});
+
+export type Row = z.infer<typeof RowSchema>;
+
+export const McpListSchema = z.object({
+  servers: z.array(
+    z.object({
+      name: z.string(),
+      state: z.string(),
+      on: z.boolean(),
+      confirmed: z.boolean(),
+      remote: z.boolean(),
+      signs_in: z.boolean(),
+      source: z.string(),
+      hosts: z.string(),
+      description: z.string(),
+      tools: z.array(
+        z.object({
+          name: z.string(),
+          free: z.boolean(),
+          flagged: z.boolean(),
+          read_only: z.boolean(),
+          means: z.string(),
+          description: z.string(),
+        }),
+      ),
+      last_error: z.string().nullable(),
+    }),
+  ),
+  catalog: z.array(
+    z.object({
+      name: z.string(),
+      lines: z.array(z.string()),
+      installed: z.boolean(),
+    }),
+  ),
+});
+export type McpServer = z.infer<typeof McpListSchema>["servers"][number];
+
+export const McpShowSchema = z.object({
+  lines: z.array(z.string()),
+  logs: z.array(z.string()),
+  confirm: z
+    .object({ rows: z.array(RowSchema), digest: z.string() })
+    .nullable(),
+});
+
+export const McpAddSchema = z.object({
+  said: z.string(),
+  id: z.string(),
+  rows: z.array(z.string()),
+});
+
+export const LoginStateSchema = z.object({
+  running: z.boolean(),
+  note: z.string().nullable(),
+  url: z.string().nullable(),
+  said: z.string().nullable(),
+  error: z.string().nullable(),
+});
+
+const RecordSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  enabled: z.boolean(),
+  off: z.string().nullable(),
+  version: z.number().int(),
+  versions: z.number().int(),
+  failures: z.number().int(),
+});
+export type PartRecord = z.infer<typeof RecordSchema>;
+
+export const SkillsSchema = z.object({ skills: z.array(RecordSchema) });
+
+export const SkillShowSchema = z.object({
+  items: z.array(
+    z.object({
+      name: z.string(),
+      sha256: z.string(),
+      rows: z.array(RowSchema),
+      files: z.array(z.object({ path: z.string(), text: z.string() })),
+      resources: z.array(
+        z.object({ path: z.string(), size: z.number().int().nonnegative() }),
+      ),
+    }),
+  ),
+});
+export type SkillShown = z.infer<typeof SkillShowSchema>["items"][number];
+
+export const ServicesSchema = z.object({
+  services: z.array(RecordSchema.extend({ run: JobSchema })),
+  lines: z.array(z.string()),
+  timer: z.boolean(),
+});
+
+export const LinesSchema = z.object({
+  lines: z.array(z.string()),
+  logs: z.array(z.string()),
+});
+
+export const WakesSchema = z.object({
+  wakes: z.array(
+    z.object({
+      id: z.string(),
+      line: z.string(),
+      waiting: z.boolean(),
+      at_ms: Ms,
+      note: z.string(),
+    }),
+  ),
+});
+
+export const AwaySchema = z.object({
+  off: z.boolean(),
+  lines: z.array(z.string()),
+});
