@@ -1,5 +1,5 @@
 import { CircleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Route, Routes } from "react-router";
 
 import { api, ApiError, closed, useClioState } from "./api/client";
@@ -27,6 +27,9 @@ import { RoundPage } from "./pages/state/round";
 import { UsagePage } from "./pages/state/usage";
 import { Status } from "./pages/status";
 import { useUi } from "./store/ui";
+
+// The memory's map brings WebGL and its layout: loaded only when it is opened.
+const Memory = lazy(() => import("./pages/memory").then((m) => ({ default: m.Memory })));
 
 /** Everything but the login: the page while there is a server and a session. */
 function Shell() {
@@ -87,7 +90,14 @@ function Shell() {
         <Route path="state/usage" element={<UsagePage />} />
         <Route path="approvals" element={<Approvals />} />
         <Route path="keys" element={<Soon page="keys" />} />
-        <Route path="memory" element={<Soon page="memory" />} />
+        <Route
+          path="memory"
+          element={
+            <Suspense fallback={null}>
+              <Memory />
+            </Suspense>
+          }
+        />
         <Route path="*" element={<Status />} />
       </Route>
     </Routes>

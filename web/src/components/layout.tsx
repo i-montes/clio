@@ -74,6 +74,8 @@ function Brand() {
 export function Layout({ onStop }: { onStop: () => void }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  // The memory's map takes the whole page; the rest read as a column.
+  const full = useLocation().pathname.startsWith("/memory");
   const stop = (
     <Button variant="ghost" size="icon" onClick={onStop} title={t.stop} aria-label={t.stop}>
       <Power />
@@ -114,7 +116,7 @@ export function Layout({ onStop }: { onStop: () => void }) {
           </div>
         )}
       </header>
-      <main className="mx-auto w-full max-w-5xl px-4 py-6 md:px-10 md:py-10">
+      <main className={full ? "min-w-0" : "mx-auto w-full max-w-5xl px-4 py-6 md:px-10 md:py-10"}>
         <Outlet />
       </main>
     </div>

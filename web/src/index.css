@@ -89,3 +89,73 @@
       sans-serif;
   }
 }
+
+/* The memory's map. Colours live here, never in style attributes: the CSP takes no inline
+   style. They match `pages/memory/graph.ts`. */
+.memory-map {
+  --sigma-background-color: transparent;
+}
+.map-light {
+  background: radial-gradient(circle at 50% 40%, #ffffff 0%, var(--background) 70%);
+}
+.map-dark {
+  background: radial-gradient(circle at 50% 40%, #1d1a18 0%, var(--background) 70%);
+}
+.memory-loading {
+  background-image: radial-gradient(var(--border) 1.5px, transparent 1.5px);
+  background-size: 22px 22px;
+  animation: memory-pulse 1.6s ease-in-out infinite;
+}
+@keyframes memory-pulse {
+  50% {
+    opacity: 0.4;
+  }
+}
+.cat-decision { background: #3b82f6; }
+.cat-architecture { background: #8b5cf6; }
+.cat-bugfix { background: #ef4444; }
+.cat-pattern { background: #10b981; }
+.cat-config { background: #eab308; }
+.cat-discovery { background: #06b6d4; }
+.cat-preference { background: #f97316; }
+.cat-learning { background: #d946ef; }
+.cat-profile { background: #ec4899; }
+.cat-none { background: #a8a29e; }
+.group-0 { background: #2563eb; }
+.group-1 { background: #16a34a; }
+.group-2 { background: #dc2626; }
+.group-3 { background: #9333ea; }
+.group-4 { background: #ea580c; }
+.group-5 { background: #0891b2; }
+.group-6 { background: #ca8a04; }
+.group-7 { background: #db2777; }
+.group-8 { background: #4f46e5; }
+.group-9 { background: #65a30d; }
+.group-10 { background: #0d9488; }
+.group-11 { background: #c026d3; }
+.actor-mark {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+}
+.actor-persona {
+  box-shadow: 0 0 0 2px var(--foreground);
+}
+.actor-externo {
+  background: transparent;
+  box-shadow: inset 0 0 0 3px var(--muted-foreground);
+}
+[data-relation="related"], .relation-chip[data-type="related"] { --rel: #78716c; }
+[data-relation="compatible"], .relation-chip[data-type="compatible"] { --rel: #10b981; }
+[data-relation="scoped"], .relation-chip[data-type="scoped"] { --rel: #3b82f6; }
+[data-relation="conflicts_with"], .relation-chip[data-type="conflicts_with"] { --rel: #ef4444; }
+[data-relation] {
+  background: var(--rel);
+}
+.relation-chip {
+  color: var(--rel, var(--muted-foreground));
+  background: color-mix(in oklab, var(--rel, var(--muted-foreground)) 14%, transparent);
+}

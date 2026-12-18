@@ -38,6 +38,8 @@ const MAX_NOTES: usize = 4;
 
 /// The name the judge (Jev) signs its relations with, as the engine names its actor.
 const JUDGE_NAME: &str = "jev";
+/// The name the person signs their relations with (the page's map), as their actor.
+pub const PERSON_NAME: &str = "persona";
 
 /// Refusals a close lists one by one.
 const MAX_REJECTED: usize = 20;
@@ -1146,6 +1148,76 @@ impl MemoryLink {
             )
             .map(|_| ())
             .map_err(|e| explain(&e))
+    }
+
+    /// The person corrects `old` (the page's editor): the new text, title and category replace
+    /// exactly that memory, in its place and of its kind, signed by the person (origin `user`).
+    /// The old one stays in the log as replaced, and a revert brings it back. The engine takes
+    /// an identical text for a no-op, title and category included.
+    pub fn update_as_person(
+        &self,
+        old: MemoryId,
+        text: &str,
+        title: Option<&str>,
+        category: Option<Category>,
+    ) -> Res<Outcome> {
+        self.need_write()?;
+        let row = self.get(old)?;
+        let p = Proposal {
+            scope: row.scope,
+            actor: self.actors.persona,
+            kind: row.kind,
+            content: clean_text(text),
+            topic_key: None,
+            origin: Origin::User,
+            session: None,
+            episode: None,
+            source: Some("persona".into()),
+            valid_from: None,
+            valid_to: None,
+            title: title
+                .map(|t| clip(&clean_text(t), TITLE_CHARS))
+                .filter(|t| !t.is_empty()),
+            category,
+        };
+        let o = self.engine.replace(old, p).map_err(|e| explain(&e))?;
+        if o.kind == OpKind::Update {
+            // Best effort, as the agent's correction: a relation that does not follow is a note lost.
+            let _ = self.engine.copy_relations(old, o.memory);
+        }
+        Ok(o)
+    }
+
+    /// The person forgets `id`: to quarantine, its record kept; a revert brings it back.
+    pub fn forget_as_person(&self, id: MemoryId) -> Res<OpId> {
+        self.need_write()?;
+        self.get(id)?;
+        self.engine
+            .forget(id, self.actors.persona, "forgotten by the person")
+            .map_err(|e| explain(&e))
+    }
+
+    /// The person says how `source` stands to `target`; it replaces any earlier verdict on that
+    /// pair, the judge's included.
+    pub fn relate_as_person(
+        &self,
+        source: MemoryId,
+        target: MemoryId,
+        relation: Relation,
+    ) -> Res<()> {
+        self.need_write()?;
+        self.get(source)?;
+        self.get(target)?;
+        self.engine
+            .relate(source, target, relation, PERSON_NAME, 1.0)
+            .map_err(|e| explain(&e))
+    }
+
+    /// The person takes the relation of the pair away. The engine keeps one verdict per pair and
+    /// has no way to delete it: the person's «no relation» is written as `not_conflict`, which
+    /// nothing shows as a link (the notes and the map skip it).
+    pub fn unrelate_as_person(&self, source: MemoryId, target: MemoryId) -> Res<()> {
+        self.relate_as_person(source, target, Relation::NotConflict)
     }
 
     /// Only the person promotes; the agent has no way to reach this.

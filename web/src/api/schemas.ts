@@ -366,3 +366,114 @@ export const AwaySchema = z.object({
   off: z.boolean(),
   lines: z.array(z.string()),
 });
+
+// The memory explorer (`/api/memory/…`).
+
+export const CATEGORIES = [
+  "decision",
+  "architecture",
+  "bugfix",
+  "pattern",
+  "config",
+  "discovery",
+  "preference",
+  "learning",
+  "profile",
+] as const;
+export const ACTORS = ["persona", "agente", "externo"] as const;
+export const RELATIONS = ["related", "compatible", "scoped", "conflicts_with"] as const;
+export const BLOCKS = ["identidad", "reglas", "preferencias", "vigilancia"] as const;
+
+export const MemoryNodeSchema = z.object({
+  id: z.number().int(),
+  title: z.string().nullable(),
+  text: z.string(),
+  category: z.enum(CATEGORIES).nullable(),
+  kind: z.string(),
+  place: z.enum(["personal", "lessons", "project"]),
+  project: z.string().nullable(),
+  actor: z.enum(ACTORS),
+  pinned: z.boolean(),
+  uses: z.number().int().nonnegative(),
+  at: z.number(),
+  block: z.enum(BLOCKS).nullable(),
+});
+
+export const MemoryEdgeSchema = z.object({
+  source: z.number().int(),
+  target: z.number().int(),
+  type: z.string(),
+  by: z.string().optional(),
+  weight: z.number(),
+});
+
+export const GraphSchema = z.object({
+  nodes: z.array(MemoryNodeSchema),
+  edges: z.array(MemoryEdgeSchema),
+  near: z.array(MemoryEdgeSchema),
+  near_partial: z.boolean().optional(),
+  capabilities: z.object({ sectors: z.boolean(), near: z.boolean() }),
+});
+
+const Linked = z.object({ id: z.number().int(), title: z.string() });
+
+export const MemoryDetailSchema = z.object({
+  memory: MemoryNodeSchema.extend({
+    source: z.string().nullable(),
+    actor_name: z.string(),
+    valid_from: z.number(),
+  }),
+  relations: z.array(
+    Linked.extend({
+      source: z.number().int(),
+      target: z.number().int(),
+      type: z.string(),
+      by: z.string(),
+      weight: z.number(),
+    }),
+  ),
+  near: z.array(Linked.extend({ score: z.number() })),
+  timeline: z.array(Linked.extend({ at: z.number() })),
+  history: z.array(
+    z.object({
+      op: z.number().int(),
+      kind: z.string(),
+      actor: z.string(),
+      at: z.number(),
+      reverts: z.number().int().nullable(),
+      memory: z.number().int().nullable(),
+      other: z.string().nullable(),
+    }),
+  ),
+});
+
+export const MemoryWriteSchema = z.object({
+  ok: z.literal(true),
+  id: z.number().int().optional(),
+  op: z.number().int().nullable().optional(),
+});
+
+export const BlocksSchema = z.object({
+  blocks: z.array(
+    z.object({
+      name: z.enum(BLOCKS),
+      entries: z.array(z.object({ id: z.number().int(), text: z.string() })),
+    }),
+  ),
+  entry_chars: z.number().int().positive(),
+});
+
+/** What the person types in the editor: the same limits the memory has. */
+export const MemoryEditSchema = z.object({
+  text: z.string().trim().min(1).max(4000),
+  title: z.string().trim().max(120),
+  category: z.enum(CATEGORIES).or(z.literal("")),
+});
+
+export type MemoryNode = z.infer<typeof MemoryNodeSchema>;
+export type MemoryEdge = z.infer<typeof MemoryEdgeSchema>;
+export type Graph = z.infer<typeof GraphSchema>;
+export type MemoryDetail = z.infer<typeof MemoryDetailSchema>;
+export type Blocks = z.infer<typeof BlocksSchema>;
+export type Category = (typeof CATEGORIES)[number];
+export type Actor = (typeof ACTORS)[number];
