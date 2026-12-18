@@ -2031,6 +2031,24 @@ description: "The first conversation with a new person: who they are, connecting
         // Step 7 names the panel's key (plan 8 built the panel).
         assert!(flat.contains("Ctrl-T for the panel"));
         assert!(!flat.contains("update_event"));
+        // S-87: every step that writes comes before the first look reads mail or the calendar:
+        // what the first day approves by itself needs a conversation that read no outside text.
+        let at: Vec<usize> = [
+            "1. **Who you are.**",
+            "2. **Their accounts.**",
+            "3. **What to watch.**",
+            "4. **The calendar.**",
+            "5. **A first look.**",
+            "6. **Three suggestions.**",
+            "7. **How you work.**",
+            "8. **The vault.**",
+            "9. **The end.**",
+        ]
+        .iter()
+        .map(|s| flat.find(s).unwrap_or_else(|| panic!("{s}")))
+        .collect();
+        assert!(at.is_sorted(), "{at:?}");
+        assert!(flat.contains("If they say no, go on with step 3 and skip steps 4 and 5."));
     }
 
     // Every tool the skill names is one Clio has, in the host's set or the memory's.

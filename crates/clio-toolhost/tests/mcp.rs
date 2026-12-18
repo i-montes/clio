@@ -3836,6 +3836,85 @@ fn a_google_server_takes_a_profile_an_account_and_the_client_file() {
     }
 }
 
+// S-87: the first day adds by itself only a proposal that is exactly Gmail, Google Calendar or
+// Google Drive of Clio's catalog under the entry's own name: another catalog entry, a profile of
+// one of the three, one not marked as the entry, or one whose manifest changed under the name is
+// not on its list, and its yes refuses them. What it adds says so in the action log.
+#[test]
+fn the_first_day_adds_only_googles_three_catalog_servers() {
+    let e = proposals_env();
+    *e.port.moved.lock().unwrap() = Some(vendor_look(&[
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    ]));
+    for (s, args) in [
+        ("s1", json!({"catalog": "gmail", "reason": "r"})),
+        ("s1", json!({"catalog": "google-calendar", "reason": "r"})),
+        ("s1", json!({"catalog": "google-drive", "reason": "r"})),
+        ("s2", json!({"catalog": "google-docs", "reason": "r"})),
+        (
+            "s3",
+            json!({"catalog": "gmail", "reason": "r", "profile": "trabajo"}),
+        ),
+    ] {
+        let r = call(&e, s, "c", "mcp_propose", args);
+        assert!(r.ok, "{r:?}");
+    }
+    let items = waiting(&e);
+    let mut on: Vec<&str> = items
+        .iter()
+        .filter(|p| clio_toolhost::grant::first_day_covers(p, &e.root))
+        .map(|p| p.args["name"].as_str().unwrap())
+        .collect();
+    on.sort_unstable();
+    assert_eq!(on, ["gmail", "google-calendar", "google-drive"]);
+    let gmail = items.iter().find(|p| p.args["name"] == "gmail").unwrap();
+    let mut unmarked = gmail.clone();
+    unmarked.args["catalog"] = Value::Null;
+    let mut moved = gmail.clone();
+    moved.args["skill_md"] = json!(
+        gmail.args["skill_md"]
+            .as_str()
+            .unwrap()
+            .replace("gmailmcp.googleapis.com", "gmailmcp.example.com")
+    );
+    assert_ne!(moved.args, gmail.args);
+    let mut flagged = gmail.clone();
+    flagged.reason = Some(clio_toolhost::SUSPECT_REASON.into());
+    let mut renamed = items
+        .iter()
+        .find(|p| p.args["name"] == "gmail-trabajo")
+        .unwrap()
+        .clone();
+    renamed.args["name"] = json!("gmail");
+    for (p, why) in [
+        (&unmarked, "not marked"),
+        (&moved, "changed"),
+        (&flagged, "a flagged session's"),
+        (&renamed, "a profile under Gmail's name"),
+    ] {
+        assert!(!clio_toolhost::grant::first_day_covers(p, &e.root), "{why}");
+    }
+    let at = |p: &pending::Pending| (p.created_ms + 1, Some(clio_toolhost::grant::FIRST_DAY_ID));
+    for name in ["google-docs", "gmail-trabajo"] {
+        let p = items.iter().find(|p| p.args["name"] == name).unwrap();
+        let err = pending::approve_mcp(&e.data.join("host"), &p.id, at(p), |_| panic!("installed"))
+            .unwrap_err();
+        assert!(err.contains("not on the list"), "{name}: {err}");
+    }
+    let done = pending::approve_mcp(&e.data.join("host"), &gmail.id, at(gmail), |_| {
+        Ok("installed".into())
+    })
+    .unwrap();
+    assert_eq!(
+        done.granted.as_deref(),
+        Some(clio_toolhost::grant::FIRST_DAY_ID)
+    );
+    let log = std::fs::read_to_string(e.data.join("host/actions.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["rule"], "first-day/approved", "{last}");
+}
+
 // The brake counts a family's profile once: one Google account is one proposal however many of
 // its servers are proposed, and each other profile is one more.
 #[test]

@@ -1950,6 +1950,98 @@ fn a_skill_from_outside_is_answered_only_by_bypass_after_the_judges_clean_readin
     assert!(matches!(p.state, State::Done { .. }));
 }
 
+// S-87: the install adds by itself only a skill the look at `~/.agents/skills` found and the judge
+// read clean: the same skill the model proposed in a conversation (from that folder too), one from
+// another folder, or one the judge did not read clean is not on its list, and its yes refuses
+// them. What it adds says so on the item and in the action log (`install/approved`).
+#[test]
+fn the_install_adds_only_a_clean_skill_the_shared_folders_look_found() {
+    let e = env();
+    let shared = clio_toolhost::skill_add::SHARED_RUN;
+    let skill = |origin: &str, judge: &str| {
+        let md = "---\nname: hi\ndescription: Says hi. Use when greeting.\n---\nHi.\n";
+        json!({"name": "hi", "description": "Says hi. Use when greeting.", "skill_md": md,
+               "files": [], "sha256": clio_toolhost::skills::digest(md, &[]),
+               "origin": origin, "judge": judge})
+    };
+    let found = |origin: &str, judge: &str| {
+        pending::set_aside_added(&e.state, shared, shared, skill(origin, judge)).unwrap()
+    };
+    let ok = |_: &pending::Pending| Ok("registered".to_owned());
+    let at = |p: &pending::Pending| (p.created_ms + 1, Some(grant::INSTALL_ID));
+    let p = found("~/.agents/skills/clio-memory", "clean");
+    assert!(grant::install_covers(&p));
+    let done = pending::approve_skill(&e.state, &p.id, at(&p), ok).unwrap();
+    assert!(matches!(done.state, State::Done { .. }));
+    assert_eq!(done.granted.as_deref(), Some(grant::INSTALL_ID));
+    let last = actions(&e).pop().unwrap();
+    assert_eq!(
+        (&last["outcome"], &last["rule"]),
+        (&json!("approved"), &json!("install/approved"))
+    );
+    let proposed = pending::set_aside_added(
+        &e.state,
+        "r1",
+        "s",
+        skill("~/.agents/skills/find-skills", "clean"),
+    )
+    .unwrap();
+    let mut written = skill("~/.agents/skills/w", "clean");
+    written["name"] = json!("w");
+    let written = pending::set_aside_skill(&e.state, shared, shared, written, "x").unwrap();
+    for (q, why) in [
+        (&proposed, "the model proposed it"),
+        (&written, "a skill Clio wrote"),
+        (&found("~/skills/other", "clean"), "another folder"),
+        (&found("~/.agents/skillsx/x", "clean"), "a folder beside it"),
+        (&found("~/.agents/skills/quiet", "silent"), "not read clean"),
+    ] {
+        assert!(!grant::install_covers(q), "{why}");
+        let err = pending::approve_skill(&e.state, &q.id, at(q), ok).unwrap_err();
+        assert!(err.contains("not on the list"), "{why}: {err}");
+        assert!(
+            pending::check(&e.state, &q.id, q.created_ms).is_ok(),
+            "{why}"
+        );
+    }
+}
+
+// S-87: the yes of the first day or of the install answers only its own closed list: a command set
+// aside, a skill Clio wrote, a skill of the shared folder under the first day's yes or a Google
+// server under the install's, is refused by the approval path whatever let it there.
+#[test]
+fn a_first_day_or_install_yes_answers_nothing_off_its_list() {
+    let e = env();
+    let h = host(&e, "r1");
+    let r = write_backup(&e, &h, "s", "a.bak");
+    assert!(!r.ok && r.decision.rule == "host/aside", "{r:?}");
+    let item = pending::list(&e.state).pop().unwrap();
+    for origin in [grant::FIRST_DAY_ID, grant::INSTALL_ID] {
+        let err = h
+            .approve_by(&item.id, item.created_ms, Some(origin))
+            .unwrap_err();
+        assert!(err.contains("not on the list"), "{origin}: {err}");
+    }
+    assert_eq!(content(&e, "a.bak"), "old");
+    let md = "---\nname: w\ndescription: Writes. Use when writing.\n---\nW.\n";
+    let a = json!({"name": "w", "description": "Writes. Use when writing.", "skill_md": md,
+                   "files": [], "sha256": clio_toolhost::skills::digest(md, &[]),
+                   "origin": "~/.agents/skills/w", "judge": "clean"});
+    let written = pending::set_aside_skill(&e.state, "r1", "s", a.clone(), "x").unwrap();
+    let shared = clio_toolhost::skill_add::SHARED_RUN;
+    let found = pending::set_aside_added(&e.state, shared, shared, a).unwrap();
+    let ok = |_: &pending::Pending| -> Result<String, String> { panic!("registered") };
+    for (q, origin) in [
+        (&written, grant::FIRST_DAY_ID),
+        (&written, grant::INSTALL_ID),
+        (&found, grant::FIRST_DAY_ID),
+    ] {
+        let err =
+            pending::approve_skill(&e.state, &q.id, (q.created_ms, Some(origin)), ok).unwrap_err();
+        assert!(err.contains("not on the list"), "{origin}: {err}");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The battery (docs/security.md): attacks 70, 84, 100, 113 and 114.
 // ---------------------------------------------------------------------------------------------

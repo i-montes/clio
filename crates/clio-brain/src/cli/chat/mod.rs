@@ -213,6 +213,13 @@ pub trait Session: Send + Sync {
     fn on_word(&self, _id: &str) -> Option<Result<String, String>> {
         None
     }
+    /// Item `id` approved by itself on the first day or at the install (S-87): on their closed
+    /// lists (`grant::first_day_covers`, `grant::install_covers`), with every condition taken from
+    /// Clio's own state (`HostSide::first_day`), once. `None`: not such an item. What the chat
+    /// says, or why it failed.
+    fn first_day(&self, _id: &str) -> Option<Result<String, String>> {
+        None
+    }
     /// What the permission window or bypass approved in this session that the chat has not said
     /// yet, one quiet note each.
     fn granted_news(&self) -> Vec<String> {

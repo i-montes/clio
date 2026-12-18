@@ -399,6 +399,15 @@ impl PrePrompt {
             .is_some_and(|r| r.first_day_over() == Some(true))
     }
 
+    /// The memory can be read and does not hold the first day's last entry yet (S-87): one that
+    /// cannot be read is not taken for the first day.
+    pub fn first_day_on(&self) -> bool {
+        self.0
+            .recall
+            .as_ref()
+            .is_some_and(|r| r.first_day_over() == Some(false))
+    }
+
     /// This opening does not present: what the session's first message asks is left out.
     pub fn no_presentation(&self) {
         self.0.opening.store(false, Ordering::SeqCst);

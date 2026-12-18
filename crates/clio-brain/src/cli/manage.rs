@@ -871,6 +871,46 @@ mod tests {
             .mode
     }
 
+    // S-87: the first day's yes frees `create_event` of Clio's catalog calendar as the person's
+    // own `/mcp allow` does; a window's yes for the same item is still refused.
+    #[test]
+    fn the_first_days_yes_frees_the_calendars_create_event() {
+        use clio_toolhost::mcp::{self as mcp, Mode, Tool};
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let root = super::super::mcp_servers::root(&d);
+        let m = crate::cli::chat::local::tests::listed(&d, "google-calendar");
+        let v = root.join("versions/google-calendar/1");
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
+        let create = Tool {
+            name: "create_event".into(),
+            schema: json!({"type": "object"}),
+            ..Default::default()
+        };
+        server(&d, "google-calendar", vec![create]);
+        let r = host(&d).handle(Request {
+            id: "i".into(),
+            tool: "mcp_manage".into(),
+            args: json!({"name": "google-calendar", "action": "allow", "tool": "create_event",
+                "reason": "the person adds events"}),
+            session: "s".into(),
+            call_id: "c".into(),
+            tainted: false,
+        });
+        assert_eq!(r.decision.outcome, "ask", "{r:?}");
+        let st = super::super::pending::state(&d);
+        let p = clio_toolhost::pending::list(&st).pop().unwrap();
+        let w = grant::open(&st, 4, &["x1".into()]).unwrap().unwrap();
+        let e = super::super::pending::approve_as(&d, &p.id, Some(&w.id)).unwrap_err();
+        assert!(e.contains(m::ALLOW_TOOL), "{e}");
+        grant::close(&st, grant::BY_PERSON).unwrap();
+        let done = super::super::pending::approve_as(&d, &p.id, Some(grant::FIRST_DAY_ID)).unwrap();
+        assert_eq!(done.granted.as_deref(), Some(grant::FIRST_DAY_ID));
+        let s = mcp::load_state(&root, "google-calendar").unwrap();
+        assert_eq!(s.tools[0].mode, Mode::Free);
+    }
+
     // S-84: `mcp_manage allow` is the person's own yes, carried out by the person's `/mcp allow`:
     // their yes frees the tool, their no leaves it; bypass and a window never do it, even for an
     // item that lost its reason; and at their yes the tool must still be one that may be freed

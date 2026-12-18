@@ -363,6 +363,77 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
     }
 }
 
+/// The yes an item carries when the first conversation after an install approved it by itself
+/// (S-87, `Pending::granted`, the action log's `first-day/approved`): never a window's id (its
+/// opening time) nor bypass's.
+pub const FIRST_DAY_ID: &str = "first-day";
+/// … when the install added it by itself (`install/approved`): a skill of `~/.agents/skills`.
+pub const INSTALL_ID: &str = "install";
+/// The entries of Clio's catalog the first day adds by itself: Google's mail, calendar and Drive.
+pub const FIRST_DAY_SERVERS: [&str; 3] = ["gmail", "google-calendar", "google-drive"];
+
+/// The closed list the first day approves by itself (S-87), from the item and Clio's MCP folder
+/// (`mcp`) alone: a proposal that is exactly one of `FIRST_DAY_SERVERS` under the entry's own
+/// name (`catalog::proposed`: its whole manifest compared; no profile), and `mcp_manage allow` of
+/// `create_event` on the installed `google-calendar` that is the catalog's entry. Nothing else: a
+/// change to the person's blocks waits only from a conversation that read outside text (S-05),
+/// where the first day never answers. Whether it is the first day, the conversation is clean and
+/// the person's message started the turn is the brain's to check, from Clio's own state.
+pub fn first_day_covers(p: &Pending, mcp: &Path) -> bool {
+    use crate::{ROUND_REACHES, SUSPECT_REASON, catalog};
+    let s = |k: &str| p.args[k].as_str().unwrap_or("");
+    let kept = [AWAY_KEPT, SUSPECT_REASON, ROUND_REACHES];
+    if p.class != Class::Mcp || p.reason.as_deref().is_some_and(|r| kept.contains(&r)) {
+        return false;
+    }
+    match p.tool.as_str() {
+        "mcp_propose" => crate::pending::mcp_of(p).is_some_and(|(name, _, manifest, _)| {
+            FIRST_DAY_SERVERS.contains(&name)
+                && catalog::proposed(p, mcp).is_some_and(|e| e.name == name)
+                && serde_json::from_str::<crate::mcp::Manifest>(manifest)
+                    .is_ok_and(|m| m.name == name)
+        }),
+        "mcp_manage" => {
+            (s("action"), s("tool"), s("name")) == ("allow", "create_event", "google-calendar")
+                && crate::mcp::current_manifest(mcp, "google-calendar")
+                    .is_some_and(|m| catalog::of(&m, mcp).is_some())
+        }
+        _ => false,
+    }
+}
+
+/// What the install adds by itself (S-87): a skill the look at `~/.agents/skills` found (its run,
+/// `skill_add::SHARED_RUN`, is that look's alone) from under that folder, every file of it read
+/// clean by the judge. A skill the model proposes, from any folder, is not one.
+pub fn install_covers(p: &Pending) -> bool {
+    use crate::skill_add as sa;
+    p.tool == sa::TOOL
+        && p.run == sa::SHARED_RUN
+        && p.args["judge"] == "clean"
+        && p.args["origin"]
+            .as_str()
+            .is_some_and(|o| o.starts_with(&format!("{}/", sa::shared_origin(""))))
+}
+
+/// The yes of the first day or of the install (`granted`) answers `p` only when `p` is on its
+/// list; `state`: Clio's `<data>/host`, beside her MCP folder. Checked by the approval path
+/// whatever let `p` there.
+pub fn origin_refuses(state: &Path, p: &Pending, granted: Option<&str>) -> Option<String> {
+    let on = match granted {
+        Some(FIRST_DAY_ID) => state
+            .parent()
+            .is_some_and(|d| first_day_covers(p, &d.join("mcp"))),
+        Some(INSTALL_ID) => install_covers(p),
+        _ => return None,
+    };
+    (!on).then(|| {
+        format!(
+            "{}: it is not on the list the first day or the install approves by itself",
+            p.id
+        )
+    })
+}
+
 /// What answers `p` by itself now: bypass when it is on and may (it answers all a window does),
 /// else the open window when it may. The one test the tool host and the chat apply; the judge,
 /// a suspect session, a review and a round are theirs to check first.

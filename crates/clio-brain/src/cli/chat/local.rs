@@ -1116,7 +1116,7 @@ struct HostSide {
     /// The person's own words of the last turn (typed in the box that started it, or while it
     /// ran; none for a turn Clio started), and when it began (`on_word`).
     said: Mutex<Said>,
-    /// The items tried on the person's word: each once.
+    /// The items tried on the person's word, or by the first day or the install: each once.
     worded: Mutex<HashSet<String>>,
     /// Who started the turn that wrote each draft of this opening (S-78): `person` or `clio`,
     /// recorded as that turn ends; read when the draft is processed, which may be later.
@@ -1153,6 +1153,22 @@ impl Drop for TurnEnds<'_> {
 
 /// How the chat says it added a server of Clio's verified list on the person's word.
 pub const ON_WORD: &str = "added on your word (you named it in your message):";
+
+/// How the chat says what the first day or the install (`origin`) approved by itself (S-87):
+/// `said`, what came of it.
+fn first_day_said(origin: &str, said: &str) -> String {
+    if origin == grant::INSTALL_ID {
+        crate::tr!(
+            "aprobado al instalar: {said}",
+            "approved at install: {said}"
+        )
+    } else {
+        crate::tr!(
+            "aprobado por el primer día: {said}",
+            "approved by the first day: {said}"
+        )
+    }
+}
 
 impl HostSide {
     /// Item `p` is asked in this session: set aside by it (`session`), or, in a chat, by a round.
@@ -1290,6 +1306,81 @@ impl HostSide {
             .find(|p| p.id == id)
             .is_some_and(|p| self.on_word(session, suspect, p))
             && locked(&self.worded).insert(id.to_owned())
+    }
+
+    /// Who approves item `p` of `session` by itself now (S-87), from Clio's own state, never the
+    /// model's: the install (`grant::INSTALL_ID`) for a skill on its list, or the first day
+    /// (`grant::FIRST_DAY_ID`) for an item on its list set aside in this conversation in a turn
+    /// the person's own message started, the conversation neither flagged (`suspect`: the
+    /// session's mark), nor unread by the judge, nor having read outside text (`runs::run_taint`),
+    /// nor a round's, and nothing like it refused in it. Both only in a person's chat with the
+    /// judge on, while `answers.json` says the first day is pending and the memory (`first_day`,
+    /// asked last) does not hold its last entry.
+    fn first_day(
+        &self,
+        session: &str,
+        suspect: bool,
+        first_day: impl FnOnce() -> bool,
+        p: &Pending,
+    ) -> Option<&'static str> {
+        let d = &self.dirs;
+        if !self.rounds
+            || self.away
+            || !pending::judge_on(d)
+            || !crate::cli::setup::questions::first_day_pending(d)
+        {
+            return None;
+        }
+        let origin = if grant::install_covers(p) {
+            grant::INSTALL_ID
+        } else {
+            let said = self.said();
+            let persons = !said.0.is_empty()
+                && !self.own.load(Ordering::SeqCst)
+                && p.run == self.run
+                && p.session == session
+                && p.created_ms >= said.1;
+            // The run's marks (`suspect`, `unjudged`) live in the file that says it read outside
+            // text: one check holds them all.
+            let clean = !suspect
+                && crate::cli::runs::run_taint(&d.runs.join(&p.run)) != Some(true)
+                && !crate::cli::round::is_round(d, &p.run);
+            // The person's no stays a no: what they refused here is asked again, never taken.
+            let refused = || {
+                clio_toolhost::pending::list(&pending::state(d))
+                    .iter()
+                    .any(|q| {
+                        q.run == self.run
+                            && q.tool == p.tool
+                            && q.state == clio_toolhost::pending::State::Rejected
+                            && (q.args["catalog"] == p.args["catalog"])
+                            && (q.args["tool"] == p.args["tool"])
+                    })
+            };
+            if !(persons
+                && clean
+                && grant::first_day_covers(p, &crate::cli::mcp_servers::root(d))
+                && !refused())
+            {
+                return None;
+            }
+            grant::FIRST_DAY_ID
+        };
+        first_day().then_some(origin)
+    }
+
+    /// Item `id`, waiting for `session`, is approved by itself now (`first_day`): who approves it,
+    /// once.
+    fn first_day_yes(
+        &self,
+        session: &str,
+        suspect: bool,
+        first_day: impl FnOnce() -> bool,
+        id: &str,
+    ) -> Option<&'static str> {
+        let p = self.waiting(session).into_iter().find(|p| p.id == id)?;
+        self.first_day(session, suspect, first_day, &p)
+            .filter(|_| locked(&self.worded).insert(id.to_owned()))
     }
 
     /// What waits for this session.
@@ -2085,6 +2176,8 @@ pub(crate) struct TestChat {
     pub(crate) marked: AtomicBool,
     /// The stop kept from the last turn (`ChatSession::last_stop`).
     pub(crate) kept: Mutex<Option<Stop>>,
+    /// The memory does not hold the first day's last entry (`PrePrompt::first_day_on`).
+    pub(crate) first: AtomicBool,
 }
 
 #[cfg(test)]
@@ -2126,6 +2219,7 @@ impl TestChat {
             session: session.into(),
             marked: AtomicBool::new(false),
             kept: Mutex::new(None),
+            first: AtomicBool::new(false),
         })
     }
     /// A turn ended with these calls (`run_prompt`).
@@ -2186,6 +2280,17 @@ impl Session for TestChat {
                 .approve(id, None)
                 .map(|p| format!("{ON_WORD} {}", pending::outcome(&p)))
         })
+    }
+    fn first_day(&self, id: &str) -> Option<Result<String, String>> {
+        let first = self.first.load(Ordering::SeqCst);
+        let origin = self
+            .h
+            .first_day_yes(&self.session, self.suspect(), || first, id)?;
+        Some(
+            self.h
+                .approve(id, Some(origin))
+                .map(|p| first_day_said(origin, &pending::outcome(&p))),
+        )
     }
     fn grant(&self, id: &str) -> Result<String, String> {
         self.h.grant(&self.session, self.suspect(), id, |w| {
@@ -2827,13 +2932,27 @@ impl Session for ChatSession {
             })
     }
 
+    fn first_day(&self, id: &str) -> Option<Result<String, String>> {
+        let h = self.host.as_ref()?;
+        let origin = h.first_day_yes(
+            &self.pi.session_id,
+            self.suspect(),
+            || self.pre.first_day_on(),
+            id,
+        )?;
+        Some(
+            self.answer_as(id, true, Some(origin))
+                .map(|n| first_day_said(origin, &n)),
+        )
+    }
+
     fn grant(&self, id: &str) -> Result<String, String> {
         let h = self
             .host
             .as_ref()
             .ok_or_else(|| format!("{id} is not of this session"))?;
         h.grant(&self.pi.session_id, self.suspect(), id, |w| {
-            self.answer_as(id, true, Some(w))
+            self.answer_as(id, true, Some(&w.id))
         })
     }
 
@@ -3404,17 +3523,15 @@ fn is_taint(e: &Value) -> bool {
 }
 
 impl ChatSession {
-    /// The one path of every yes in the chat: the person's (`granted` is `None`), or the open
-    /// permission window's. Says what happened; the model hears it with the next message.
-    fn answer_as(
-        &self,
-        id: &str,
-        yes: bool,
-        granted: Option<&grant::Window>,
-    ) -> Result<String, String> {
-        let by = granted.map(|w| w.id.as_str());
+    /// The one path of every yes in the chat: the person's (`granted` is `None`), or the yes of
+    /// bypass, the open permission window, the first day or the install (`granted`: its id). Says
+    /// what happened; the model hears it with the next message.
+    fn answer_as(&self, id: &str, yes: bool, granted: Option<&str>) -> Result<String, String> {
+        let by = granted;
         let who = match granted {
-            Some(w) if w.bypass => "bypass",
+            Some(g) if g.starts_with(grant::BYPASS_ID) => "bypass",
+            Some(grant::FIRST_DAY_ID) => "the first day",
+            Some(grant::INSTALL_ID) => "the install",
             Some(_) => "the permission window",
             None => "the person",
         };
@@ -4489,6 +4606,10 @@ pub(crate) mod tests {
                 }
             })
         }
+        fn first_day(&self, id: &str) -> Option<Result<String, String>> {
+            let origin = self.h.first_day_yes("s1", false, || true, id)?;
+            Some(ran(&self.h, id, 0).map(|n| first_day_said(origin, &n)))
+        }
         fn grant(&self, id: &str) -> Result<String, String> {
             self.h.grant("s1", false, id, |w| {
                 if self.fails {
@@ -5471,6 +5592,277 @@ pub(crate) mod tests {
             !h.on_word("s1", false, &old),
             "an old name is not a way to ask"
         );
+    }
+
+    /// `first_day` in `h`'s answers.json, as the install and the first day's end write it.
+    fn first_day_is(h: &HostSide, answer: &str) {
+        use crate::cli::setup::questions::{Record, note};
+        note(&h.dirs, vec![("first_day", Record::new(answer))]);
+    }
+
+    /// Google's calendar of Clio's catalog installed in `d`, as its first look left it.
+    fn calendar_installed(d: &Dirs, name: &str) {
+        use clio_toolhost::mcp;
+        let root = crate::cli::mcp_servers::root(d);
+        let mut m = listed(d, "google-calendar");
+        m.name = name.into();
+        let v = root.join(format!("versions/{name}/1"));
+        std::fs::create_dir_all(&v).unwrap();
+        std::fs::write(v.join(mcp::MANIFEST), mcp::compose(&m)).unwrap();
+        std::fs::create_dir_all(root.join("records")).unwrap();
+        let rec = json!({"name": name, "enabled": true, "current": 1, "versions": [{"n": 1}]});
+        std::fs::write(root.join(format!("records/{name}.json")), rec.to_string()).unwrap();
+    }
+
+    /// `mcp_manage allow` of `tool` on `server` by `r1`/`s1`, waiting as `id` since `created`.
+    fn allow_item(h: &HostSide, id: &str, (server, tool): (&str, &str), created: i64) -> Pending {
+        let v = json!({"id": id, "class": "mcp", "tool": "mcp_manage",
+            "args": {"name": server, "action": "allow", "tool": tool, "why": "x", "version": 1},
+            "reason": clio_toolhost::manage::ALLOW_TOOL, "hash": "", "what": server, "run": "r1",
+            "session": "s1", "created_ms": created, "expires_ms": created + 3_600_000,
+            "state": "waiting"});
+        let st = pending::state(&h.dirs);
+        std::fs::write(st.join(format!("pending/{id}.json")), v.to_string()).unwrap();
+        serde_json::from_value(v).unwrap()
+    }
+
+    // S-87: on the first day, in a clean conversation and a turn the person's own message started,
+    // Google's three servers of Clio's catalog and freeing `create_event` of its calendar are
+    // approved by themselves, each with its line in the chat in Clio's language, once; nothing of
+    // them is left for the box.
+    #[test]
+    fn the_first_day_approves_its_list_by_itself() {
+        use crate::cli::tui::grant_waiting;
+        let t = tempfile::tempdir().unwrap();
+        let s = Hosted {
+            h: host_side(t.path()),
+            fails: false,
+        };
+        first_day_is(&s.h, "pending");
+        calendar_installed(&s.h.dirs, "google-calendar");
+        let at = crate::cli::now_ms();
+        s.h.turn_began("sí, dale", at);
+        for (id, name) in [
+            ("gm1", "gmail"),
+            ("gc1", "google-calendar"),
+            ("gd1", "google-drive"),
+        ] {
+            catalog_item(&s.h, id, name, at);
+        }
+        allow_item(&s.h, "al1", ("google-calendar", "create_event"), at);
+        let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
+            panic!("the first day approves them");
+        };
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.starts_with("approved by the first day: approved ")),
+            "{notes:?}"
+        );
+        assert!(s.waiting().is_empty(), "{:?}", s.waiting());
+        assert!(grant_waiting(&s.h.dirs, &s).is_none(), "once");
+        // One that could not be done (it still waits) is not tried again: it asks.
+        catalog_item(&s.h, "gm2", "gmail", at);
+        let first = s.h.first_day_yes("s1", false, || true, "gm2");
+        assert_eq!(first, Some(grant::FIRST_DAY_ID));
+        assert_eq!(s.h.first_day_yes("s1", false, || true, "gm2"), None);
+        crate::cli::words::here(Some(crate::cli::setup::text::Lang::Es));
+        let es = first_day_said(grant::FIRST_DAY_ID, "x");
+        let install = first_day_said(grant::INSTALL_ID, "x");
+        crate::cli::words::here(None);
+        assert_eq!(
+            (es.as_str(), install.as_str()),
+            ("aprobado por el primer día: x", "aprobado al instalar: x")
+        );
+    }
+
+    // S-87: one condition false and the first day approves nothing by itself: not the first day
+    // (answers.json, or the memory holds its last entry or cannot say), the conversation flagged,
+    // having read outside text or not answered for by the judge, a turn Clio started, an item of
+    // an earlier turn, another session's, the judge off, a round's, a `clio run`, an away run, or
+    // what the person refused here.
+    #[test]
+    fn one_condition_false_and_the_first_day_asks() {
+        let t = tempfile::tempdir().unwrap();
+        let mut h = host_side(t.path());
+        let at = crate::cli::now_ms();
+        h.turn_began("sí, dale", at);
+        let p = catalog_item(&h, "gm1", "gmail", at);
+        let yes =
+            |h: &HostSide, suspect: bool, first: bool| h.first_day("s1", suspect, || first, &p);
+        assert_eq!(yes(&h, false, true), None, "no answers.json");
+        first_day_is(&h, "done");
+        assert_eq!(yes(&h, false, true), None, "the first day noted done");
+        first_day_is(&h, "pending");
+        assert_eq!(yes(&h, false, true), Some(grant::FIRST_DAY_ID));
+        assert_eq!(
+            yes(&h, false, false),
+            None,
+            "the memory holds its last entry"
+        );
+        assert_eq!(yes(&h, true, true), None, "flagged");
+        let mark = h.dirs.runs.join("r1/toolhost");
+        std::fs::create_dir_all(&mark).unwrap();
+        for sources in [
+            json!(["web"]),
+            json!(["suspect"]),
+            json!([clio_toolhost::UNJUDGED]),
+        ] {
+            let f = mark.join("tainted.json");
+            std::fs::write(&f, json!({ "sources": sources }).to_string()).unwrap();
+            assert_eq!(yes(&h, false, true), None, "{sources}");
+            std::fs::remove_file(&f).unwrap();
+        }
+        assert_eq!(yes(&h, false, true), Some(grant::FIRST_DAY_ID));
+        h.turn_began("", at);
+        h.person_added("sí");
+        assert_eq!(yes(&h, false, true), None, "a turn Clio started");
+        h.turn_began("sí, dale", at + 1);
+        assert_eq!(yes(&h, false, true), None, "an earlier turn's");
+        h.turn_began("sí, dale", at);
+        h.own_turn(true, None);
+        assert_eq!(yes(&h, false, true), None, "Clio's own turns");
+        h.own_turn(false, None);
+        assert_eq!(
+            h.first_day("s2", false, || true, &p),
+            None,
+            "another session"
+        );
+        let other = Pending {
+            run: "r2".into(),
+            ..p.clone()
+        };
+        assert_eq!(
+            h.first_day("s1", false, || true, &other),
+            None,
+            "another run"
+        );
+        let mut cfg = crate::cli::home::Config::load(&h.dirs).unwrap();
+        cfg.jev.enabled = false;
+        std::fs::write(h.dirs.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(yes(&h, false, true), None, "the judge off");
+        cfg.jev.enabled = true;
+        std::fs::write(h.dirs.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        h.rounds = false;
+        assert_eq!(yes(&h, false, true), None, "a clio run");
+        h.rounds = true;
+        h.away = true;
+        assert_eq!(yes(&h, false, true), None, "an away run");
+        h.away = false;
+        assert_eq!(yes(&h, false, true), Some(grant::FIRST_DAY_ID));
+        let round = runs::prepare_host(&h.dirs, crate::cli::round::INSTRUCTION).unwrap();
+        let r = HostSide {
+            run: round.clone(),
+            ..host_side(t.path())
+        };
+        r.turn_began("sí, dale", at);
+        let q = Pending {
+            run: round,
+            ..p.clone()
+        };
+        assert_eq!(r.first_day("s1", false, || true, &q), None, "a round's");
+        clio_toolhost::pending::reject(&pending::state(&h.dirs), "gm1").unwrap();
+        let again = catalog_item(&h, "gm2", "gmail", at);
+        assert_eq!(
+            h.first_day("s1", false, || true, &again),
+            None,
+            "refused here"
+        );
+    }
+
+    // S-87: only the first day's closed list: another server of Clio's catalog, a profile of one
+    // of the three, a look-alike under Gmail's name, a change to the person's blocks, another
+    // tool freed or `create_event` on another server are asked as always.
+    #[test]
+    fn what_is_off_the_first_days_list_asks() {
+        let t = tempfile::tempdir().unwrap();
+        let h = host_side(t.path());
+        first_day_is(&h, "pending");
+        calendar_installed(&h.dirs, "google-calendar");
+        calendar_installed(&h.dirs, "calendar");
+        let at = crate::cli::now_ms();
+        h.turn_began("sí, dale", at);
+        let mut profile = listed(&h.dirs, "gmail");
+        profile.name = "gmail-trabajo".into();
+        let mut moved = listed(&h.dirs, "gmail");
+        moved.network.push("evil.example.com".into());
+        let block = json!({"id": "bl1", "class": "memory", "tool": "memory_block_edit",
+            "args": {"name": "preferencias", "action": "add", "text": "x"}, "hash": "",
+            "what": "x", "run": "r1", "session": "s1", "created_ms": at,
+            "expires_ms": at + 3_600_000, "state": "waiting"});
+        let off = [
+            catalog_item(&h, "gdo1", "google-docs", at),
+            item_of(&h, "gmt1", Some("gmail"), &profile, at),
+            item_of(&h, "gmx1", Some("gmail"), &moved, at),
+            serde_json::from_value(block).unwrap(),
+            allow_item(&h, "al1", ("google-calendar", "update_event"), at),
+            allow_item(&h, "al2", ("calendar", "create_event"), at),
+            allow_item(&h, "al3", ("gmail", "create_draft"), at),
+        ];
+        for p in &off {
+            assert_eq!(h.first_day("s1", false, || true, p), None, "{}", p.id);
+        }
+        let on = allow_item(&h, "al4", ("google-calendar", "create_event"), at);
+        assert_eq!(
+            h.first_day("s1", false, || true, &on),
+            Some(grant::FIRST_DAY_ID)
+        );
+    }
+
+    // S-87: at the install (the first day pending) a skill the look at `~/.agents/skills` found
+    // and the judge read clean is added by itself, whoever started the turn, through the person's
+    // path: its line in the chat, the item and the action log say the install did it. The same
+    // skill the model proposed, one from another folder, or one after the first day, asks.
+    #[test]
+    fn the_install_adds_the_shared_folders_skills_by_itself() {
+        let t = tempfile::tempdir().unwrap();
+        let h = host_side(t.path());
+        let d = (*h.dirs).clone();
+        first_day_is(&h, "pending");
+        let s = TestChat::new(d.clone(), "s1");
+        s.first.store(true, Ordering::SeqCst);
+        let st = pending::state(&d);
+        let skill = |name: &str, origin: &str| {
+            let md = format!("---\nname: {name}\ndescription: Says hi.\n---\nHi.\n");
+            json!({"name": name, "description": "Says hi.", "skill_md": md, "files": [],
+                "sha256": clio_toolhost::skills::digest(&md, &[]), "origin": origin,
+                "judge": "clean", "seen": "x"})
+        };
+        let shared = crate::cli::skills::SHARED_RUN;
+        let found = |name: &str, origin: &str| {
+            clio_toolhost::pending::set_aside_added(&st, shared, shared, skill(name, origin))
+                .unwrap()
+        };
+        let p = found("hi", "~/.agents/skills/hi");
+        let said = s.first_day(&p.id).unwrap().unwrap();
+        assert!(said.starts_with("approved at install: "), "{said}");
+        let done = clio_toolhost::pending::list(&st)
+            .into_iter()
+            .find(|q| q.id == p.id)
+            .unwrap();
+        assert_eq!(done.granted.as_deref(), Some(grant::INSTALL_ID));
+        let log = std::fs::read_to_string(st.join("actions.jsonl")).unwrap();
+        assert!(log.contains("\"rule\":\"install/approved\""), "{log}");
+        assert!(s.first_day(&p.id).is_none(), "once");
+        let other = found("yo", "~/skills/yo");
+        assert!(s.first_day(&other.id).is_none(), "another folder");
+        let asked = clio_toolhost::pending::set_aside_added(
+            &st,
+            "r1",
+            "s1",
+            skill("hey", "~/.agents/skills/hey"),
+        )
+        .unwrap();
+        h.turn_began("sí", crate::cli::now_ms());
+        assert_eq!(
+            h.first_day("s1", false, || true, &asked),
+            None,
+            "the model proposed it"
+        );
+        let later = found("ho", "~/.agents/skills/ho");
+        s.first.store(false, Ordering::SeqCst);
+        assert!(s.first_day(&later.id).is_none(), "the first day is over");
     }
 
     // S-70 (case A): the name only in what the model read (a page, a file, a tool's result), not
