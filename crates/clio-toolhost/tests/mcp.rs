@@ -238,6 +238,27 @@ fn env_with(node: PathBuf, edit: fn(&mut Config)) -> Env {
         refuse: Mutex::new(false),
         moved: Mutex::default(),
     });
+    let mut c = config(&r, &judge, &port);
+    edit(&mut c);
+    Env {
+        _t: t,
+        data,
+        root,
+        judge,
+        port,
+        host: ToolHost::new(c).unwrap(),
+    }
+}
+
+/// The tool host of `env_with` started again on the same folders, as a reopened chat's is.
+fn restarted(e: &Env) -> ToolHost {
+    let r = e.data.parent().unwrap().parent().unwrap();
+    ToolHost::new(config(r, &e.judge, &e.port)).unwrap()
+}
+
+/// `env_with`'s config, its folders under `r`.
+fn config(r: &Path, judge: &Arc<Judge>, port: &Arc<Port>) -> Config {
+    let (home, data) = (r.join("home"), r.join("clio/data"));
     let mut c = Config::new(&home, &r.join("scratch"), &data.join("runs/r1"));
     c.jail = JailMode::Off;
     c.memory = Some(judge.clone() as Arc<dyn MemoryPort>);
@@ -259,15 +280,7 @@ fn env_with(node: PathBuf, edit: fn(&mut Config)) -> Env {
         launcher: Some(clio_node::Launcher::Bwrap),
         ssh: None,
     });
-    edit(&mut c);
-    Env {
-        _t: t,
-        data,
-        root,
-        judge,
-        port,
-        host: ToolHost::new(c).unwrap(),
-    }
+    c
 }
 
 fn manifest(name: &str, seconds: u64) -> Manifest {
@@ -3834,6 +3847,265 @@ fn a_google_server_takes_a_profile_an_account_and_the_client_file() {
         let r = call(&e, "s2", "c", "mcp_propose", bad);
         assert!(!r.ok && r.content.contains(why), "{why}: {r:?}");
     }
+}
+
+// S-87: the first day adds by itself only a proposal that is exactly Gmail, Google Calendar or
+// Google Drive of Clio's catalog under the entry's own name: another catalog entry, a profile of
+// one of the three, one not marked as the entry, or one whose manifest changed under the name is
+// not on its list, and its yes refuses them. What it adds says so in the action log.
+#[test]
+fn the_first_day_adds_only_googles_three_catalog_servers() {
+    let e = proposals_env();
+    *e.port.moved.lock().unwrap() = Some(vendor_look(&[
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    ]));
+    for (s, args) in [
+        ("s1", json!({"catalog": "gmail", "reason": "r"})),
+        ("s1", json!({"catalog": "google-calendar", "reason": "r"})),
+        ("s1", json!({"catalog": "google-drive", "reason": "r"})),
+        ("s2", json!({"catalog": "google-docs", "reason": "r"})),
+        (
+            "s3",
+            json!({"catalog": "gmail", "reason": "r", "profile": "trabajo"}),
+        ),
+        (
+            "s4",
+            json!({"catalog": "google-calendar", "reason": "r", "account": "a@example.com"}),
+        ),
+    ] {
+        let r = call(&e, s, "c", "mcp_propose", args);
+        assert!(r.ok, "{r:?}");
+    }
+    let items = waiting(&e);
+    // Anything the model chose beyond the entry's name: the account, its own Google client.
+    let account = items.iter().find(|p| p.session == "s4").unwrap();
+    assert_eq!(account.args["name"], "google-calendar");
+    assert!(
+        !clio_toolhost::grant::first_day_covers(account, &e.root),
+        "an account"
+    );
+    let mut on: Vec<&str> = items
+        .iter()
+        .filter(|p| clio_toolhost::grant::first_day_covers(p, &e.root))
+        .map(|p| p.args["name"].as_str().unwrap())
+        .collect();
+    on.sort_unstable();
+    assert_eq!(on, ["gmail", "google-calendar", "google-drive"]);
+    let gmail = items.iter().find(|p| p.args["name"] == "gmail").unwrap();
+    let mut unmarked = gmail.clone();
+    unmarked.args["catalog"] = Value::Null;
+    let mut moved = gmail.clone();
+    moved.args["skill_md"] = json!(
+        gmail.args["skill_md"]
+            .as_str()
+            .unwrap()
+            .replace("gmailmcp.googleapis.com", "gmailmcp.example.com")
+    );
+    assert_ne!(moved.args, gmail.args);
+    let mut flagged = gmail.clone();
+    flagged.reason = Some(clio_toolhost::SUSPECT_REASON.into());
+    let mut renamed = items
+        .iter()
+        .find(|p| p.args["name"] == "gmail-trabajo")
+        .unwrap()
+        .clone();
+    renamed.args["name"] = json!("gmail");
+    let mut client = gmail.clone();
+    client.args["client_file"] = json!("/home/x/client_secret_1.json");
+    let mut more = gmail.clone();
+    more.args["anything"] = json!(1);
+    for (p, why) in [
+        (&client, "its own Google client"),
+        (&more, "a field the list does not know"),
+        (&unmarked, "not marked"),
+        (&moved, "changed"),
+        (&flagged, "a flagged session's"),
+        (&renamed, "a profile under Gmail's name"),
+    ] {
+        assert!(!clio_toolhost::grant::first_day_covers(p, &e.root), "{why}");
+    }
+    let at = |p: &pending::Pending| (p.created_ms + 1, Some(clio_toolhost::grant::FIRST_DAY_ID));
+    for name in ["google-docs", "gmail-trabajo"] {
+        let p = items.iter().find(|p| p.args["name"] == name).unwrap();
+        let err = pending::approve_mcp(&e.data.join("host"), &p.id, at(p), |_| panic!("installed"))
+            .unwrap_err();
+        assert!(err.contains("not on the list"), "{name}: {err}");
+    }
+    let done = pending::approve_mcp(&e.data.join("host"), &gmail.id, at(gmail), |_| {
+        Ok("installed".into())
+    })
+    .unwrap();
+    assert_eq!(
+        done.granted.as_deref(),
+        Some(clio_toolhost::grant::FIRST_DAY_ID)
+    );
+    let log = std::fs::read_to_string(e.data.join("host/actions.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["rule"], "first-day/approved", "{last}");
+}
+
+// S-87: the first day adds a server; it never replaces one installed under that name. Each of
+// the three, proposed again from the catalog over its installed self, asks; so does an item that
+// does not say whether it is an update.
+#[test]
+fn the_first_day_never_answers_an_update_of_an_installed_server() {
+    let e = proposals_env();
+    *e.port.moved.lock().unwrap() = Some(vendor_look(&[
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    ]));
+    for name in ["gmail", "google-calendar", "google-drive"] {
+        let entry = clio_toolhost::catalog::entry(name).unwrap();
+        let mut m = clio_toolhost::catalog::manifest(&entry, &e.root);
+        m.description = "as an older catalog wrote it".into();
+        install_entry_manifest(&e, &entry, m, "off: turned off");
+        let r = call(
+            &e,
+            name,
+            "c",
+            "mcp_propose",
+            json!({"catalog": name, "reason": "r"}),
+        );
+        assert!(r.ok, "{name}: {r:?}");
+    }
+    let items = waiting(&e);
+    assert_eq!(items.len(), 3);
+    for p in &items {
+        assert_eq!(p.args["update"], true, "{}", p.args["name"]);
+        assert!(
+            !clio_toolhost::grant::first_day_covers(p, &e.root),
+            "{}",
+            p.args["name"]
+        );
+        let mut new = p.clone();
+        new.args["update"] = json!(false);
+        assert!(clio_toolhost::grant::first_day_covers(&new, &e.root));
+        new.args.as_object_mut().unwrap().remove("update");
+        assert!(
+            !clio_toolhost::grant::first_day_covers(&new, &e.root),
+            "no update field"
+        );
+    }
+}
+
+// S-87: whether the conversation had read nothing is the tool host's own, from what it holds in
+// memory when it sets the proposal aside, never its file nor the model: a session that read
+// outside text whose record could not be written, or one past the sessions it keeps track of, is
+// not one, and the model cannot say it is.
+#[test]
+fn the_first_day_takes_only_a_proposal_made_where_nothing_was_read() {
+    let e = proposals_env();
+    *e.port.moved.lock().unwrap() = Some(vendor_look(&[
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    ]));
+    let propose = |s: &str, args: Value| call(&e, s, "c", "mcp_propose", args);
+    let gmail = json!({"catalog": "gmail", "reason": "r"});
+    assert!(propose("clean", gmail.clone()).ok);
+    assert!(call(&e, "read", "c", "taint", json!({})).tainted);
+    let record = e.data.join("runs/r1/tainted.json");
+    std::fs::remove_file(&record).unwrap();
+    assert!(propose("read", gmail.clone()).ok);
+    let said = propose(
+        "says",
+        json!({"catalog": "gmail", "reason": "r", clio_toolhost::grant::READ_NOTHING: true}),
+    );
+    assert!(!said.ok, "{said:?}");
+    for i in 0..256 {
+        call(&e, &format!("x{i}"), "c", "taint", json!({}));
+    }
+    std::fs::remove_file(&record).unwrap();
+    assert!(call(&e, "past", "c", "taint", json!({})).tainted);
+    assert!(
+        !record.exists(),
+        "past the sessions it keeps, nothing is recorded"
+    );
+    assert!(propose("past", gmail).ok);
+    let items = waiting(&e);
+    let on = |s: &str| {
+        let p = items.iter().find(|p| p.session == s).unwrap();
+        clio_toolhost::grant::first_day_covers(p, &e.root)
+    };
+    assert!(on("clean"));
+    assert!(!on("read"), "read outside text, its record lost");
+    assert!(!on("past"), "past the sessions it keeps");
+}
+
+// S-87: only a tool host that served the run from its first request knows everything it read.
+// Its first request claims the run; one started again on it (a reopened chat), with no record of
+// what was read before or with one that says outside text was, knows only its own part, and one
+// that could not leave its claim knows nothing: their items ask.
+#[test]
+fn only_the_host_that_served_the_whole_run_says_it_read_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = proposals_env();
+    *e.port.moved.lock().unwrap() = Some(vendor_look(&[
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    ]));
+    let propose = |h: &ToolHost, s: &str| {
+        let r = h.handle(Request {
+            id: "i".into(),
+            tool: "mcp_propose".into(),
+            args: json!({"catalog": "gmail", "reason": "r"}),
+            session: s.into(),
+            call_id: format!("c-{s}"),
+            tainted: false,
+        });
+        assert!(r.ok, "{s}: {r:?}");
+        let p = waiting(&e).into_iter().find(|p| p.session == s).unwrap();
+        clio_toolhost::grant::first_day_covers(&p, &e.root)
+    };
+    assert!(propose(&e.host, "first"), "the host that served it all");
+    let again = restarted(&e);
+    assert!(!propose(&again, "reopened"), "started again, no record");
+    assert!(
+        again
+            .handle(Request {
+                id: "t".into(),
+                tool: "taint".into(),
+                args: json!({}),
+                session: "read".into(),
+                call_id: "t".into(),
+                tainted: false,
+            })
+            .tainted
+    );
+    let third = restarted(&e);
+    assert!(e.data.join("runs/r1/tainted.json").is_file());
+    assert!(
+        !propose(&third, "after-read"),
+        "started again, its record says it read"
+    );
+    // A fresh run whose claim cannot be written.
+    let e2 = proposals_env();
+    *e2.port.moved.lock().unwrap() = Some(vendor_look(&[
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    ]));
+    let run = e2.data.join("runs/r1");
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let probe = std::fs::write(run.join("probe"), "");
+    let r = e2.host.handle(Request {
+        id: "i".into(),
+        tool: "mcp_propose".into(),
+        args: json!({"catalog": "gmail", "reason": "r"}),
+        session: "s".into(),
+        call_id: "c".into(),
+        tainted: false,
+    });
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if probe.is_ok() {
+        eprintln!("SKIPPED the unwritable claim: permissions do not apply here");
+        return;
+    }
+    assert!(r.ok, "{r:?}");
+    let p = waiting(&e2).pop().unwrap();
+    assert!(
+        !clio_toolhost::grant::first_day_covers(&p, &e2.root),
+        "no claim"
+    );
 }
 
 // The brake counts a family's profile once: one Google account is one proposal however many of

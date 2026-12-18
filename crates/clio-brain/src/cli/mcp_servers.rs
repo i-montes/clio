@@ -4739,6 +4739,16 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
     }
 
     /// `add`'s words, as a chat's `/mcp add …` line (after `add`), proposed through `port`.
+    /// The model's item without the tool host's mark (S-87), which it must carry, read clean.
+    fn without_mark(mut p: Pending) -> Pending {
+        let m = p.args.as_object_mut().unwrap();
+        assert_eq!(
+            m.remove(clio_toolhost::grant::READ_NOTHING),
+            Some(json!(true))
+        );
+        p
+    }
+
     fn person_add(port: &Port, line: &str) -> Res<(Pending, Vec<String>)> {
         propose_add(port, mcp_args::parse_add(&mcp_args::words(line)?)?)
     }
@@ -4786,6 +4796,10 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let (p2, notes) = propose_add(&person, mcp_args::parse_add(&argv).unwrap()).unwrap();
         assert!(notes.is_empty());
         assert_eq!((p1.class, p1.tool.as_str()), (p2.class, p2.tool.as_str()));
+        // S-87: the tool host's mark of what the model's conversation had read is not the
+        // person's; the rest is the same item.
+        let p1 = without_mark(p1);
+        assert!(p2.args.get(clio_toolhost::grant::READ_NOTHING).is_none());
         assert_eq!(p1.args, p2.args);
         let (p3, _) = person_add(&person, "https://open.example.com/mcp open").unwrap();
         assert_eq!(p1.args, p3.args);
@@ -4944,6 +4958,8 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
         let (p2, notes) = person_add(&person, "fs -- npx -y @scope/pkg@1.2.3 /tmp").unwrap();
         assert!(notes.is_empty());
         assert_eq!((p1.class, p1.tool.as_str()), (p2.class, p2.tool.as_str()));
+        let p1 = without_mark(p1);
+        assert!(p2.args.get(clio_toolhost::grant::READ_NOTHING).is_none());
         assert_eq!(p1.args, p2.args);
         let mf: Manifest =
             serde_json::from_str(clio_toolhost::pending::mcp_of(&p2).unwrap().2).unwrap();

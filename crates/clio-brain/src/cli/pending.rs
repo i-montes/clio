@@ -1118,8 +1118,10 @@ pub fn approve_as(dirs: &Dirs, id: &str, granted: Option<&str>) -> Res<Pending> 
         // functions, and only if it is still what the box showed.
         pending::approve_manage(&state(dirs), id, at, |p| {
             // What only a window may not do (`on` of what the person turned off, a shipped
-            // skill's `remove`, a service's `undo`) bypass may: its own test let it here.
-            let window = granted.is_some_and(|g| !g.starts_with(grant::BYPASS_ID));
+            // skill's `remove`, a service's `undo`) bypass may: its own test let it here. The
+            // first day's yes reaches here only for the one tool on its list (S-87).
+            let window = granted
+                .is_some_and(|g| !g.starts_with(grant::BYPASS_ID) && g != grant::FIRST_DAY_ID);
             super::manage::carry_out(dirs, p, window)
         })?
     } else if pending::mcp_of(&p).is_some() {

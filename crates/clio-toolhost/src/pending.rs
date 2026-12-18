@@ -125,6 +125,9 @@ pub fn approve_block(
     granted: Option<&str>,
 ) -> Result<Pending, String> {
     let mut p = check(state, id, now_ms)?;
+    if let Some(why) = crate::grant::origin_refuses(state, &p, granted) {
+        return Err(why);
+    }
     let Some(b) = block_of(&p) else {
         return Err(format!("{id} is not a change to a block"));
     };
@@ -577,11 +580,13 @@ pub fn approve_manage(
     approve_made(state, id, (now_ms, granted), p.class, act)
 }
 
-/// The action log's rule for an approval: the person's own (`rule`), bypass's or a permission
-/// window's.
+/// The action log's rule for an approval: the person's own (`rule`), bypass's, the first day's,
+/// the install's (S-87) or a permission window's.
 fn approved_rule<'a>(granted: Option<&str>, rule: &'a str) -> &'a str {
     match granted {
         Some(g) if g.starts_with(crate::grant::BYPASS_ID) => "bypass/approved",
+        Some(crate::grant::FIRST_DAY_ID) => "first-day/approved",
+        Some(crate::grant::INSTALL_ID) => "install/approved",
         Some(_) => "grant/approved",
         None => rule,
     }
@@ -598,11 +603,17 @@ fn approve_made(
     if p.class != class {
         return Err(format!("{id} is not a {class}"));
     }
+    // S-87: the first day's and the install's yes answer only their closed lists.
+    if let Some(why) = crate::grant::origin_refuses(state, &p, granted) {
+        return Err(why);
+    }
     // Second lock (`grant` is the first): a skill from outside is the person's own yes, or
-    // bypass's for one the judge read clean in their place; never a window's.
+    // bypass's for one the judge read clean in their place, or the install's (on its list);
+    // never a window's.
     let bypass = granted.is_some_and(|g| g.starts_with(crate::grant::BYPASS_ID));
     if p.tool == crate::skill_add::TOOL
         && granted.is_some()
+        && granted != Some(crate::grant::INSTALL_ID)
         && !(bypass && p.args["judge"] == "clean" && p.run != crate::skill_add::SHARED_RUN)
     {
         return Err(format!(
@@ -621,9 +632,13 @@ fn approve_made(
             "{id} is an agent service: a window never answers it, and bypass only one that reaches none of the person's files (no reads, writes only a new folder that holds only what its trial wrote, web tools that only read on servers with no files) and whose draft was written in a turn the person's own message started"
         ));
     }
-    // Freeing a tool (`mcp_manage allow`, S-84) is the person's own yes: never bypass's or a
-    // window's, whatever let it here.
-    if granted.is_some() && crate::manage::is_manage(&p) && p.args["action"] == "allow" {
+    // Freeing a tool (`mcp_manage allow`, S-84) is the person's own yes, or the first day's for
+    // the one on its list (S-87): never bypass's or a window's, whatever let it here.
+    if granted.is_some()
+        && granted != Some(crate::grant::FIRST_DAY_ID)
+        && crate::manage::is_manage(&p)
+        && p.args["action"] == "allow"
+    {
         return Err(format!("{id} frees a tool: {}", crate::manage::ALLOW_TOOL));
     }
     if hash_of(&p.tool, &p.args) != p.hash {
@@ -1536,6 +1551,9 @@ impl ToolHost {
         let granted = granted.map(str::to_owned);
         let state = &h.cfg.state;
         let mut p = check(state, id, now_ms)?;
+        if let Some(why) = crate::grant::origin_refuses(state, &p, granted.as_deref()) {
+            return Err(why);
+        }
         if p.class == Class::Secret {
             return Err(format!(
                 "{id} asks for a secret: it is answered with the value, not run"

@@ -865,7 +865,8 @@ fn send_grant(d: &Dirs, session: &str, s: &dyn Session, tx: &Sender<Input>) {
     }));
 }
 
-/// The check's part for the person's word (`Session::on_word`, first), bypass and the window:
+/// The check's part for the first day and the install (`Session::first_day`, first), the
+/// person's word (`Session::on_word`), bypass and the window:
 /// each item of `s` they may answer and never tried (`pending::answers_later`) is approved by
 /// them through the person's path, once. What came of them is Clio's to tell: the notes of ONE
 /// `Bg::Acted` (one turn she starts by herself once the chat is idle) for all of this check's
@@ -874,6 +875,14 @@ pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Vec<String>> {
     let suspect = s.suspect();
     let mut acted: Option<Vec<String>> = None;
     for p in s.waiting() {
+        // On the first day's or the install's closed list, every condition met (S-87).
+        if let Some(r) = s.first_day(&p.id) {
+            acted.get_or_insert_with(Vec::new).push(match r {
+                Ok(n) => n,
+                Err(e) => format!("could not be done by itself: {e}; it asks you now"),
+            });
+            continue;
+        }
         // A server of the verified list the person named in this turn: their yes (S-70).
         if let Some(r) = s.on_word(&p.id) {
             acted.get_or_insert_with(Vec::new).push(match r {

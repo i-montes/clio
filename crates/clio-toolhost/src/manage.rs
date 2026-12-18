@@ -471,6 +471,7 @@ impl ToolHost {
         if let Some(t) = &freed {
             a["tool"] = Value::from(t.name.as_str());
             a["still_asks"] = Value::Bool(!t.forbid_args.is_empty() || !t.require_args.is_empty());
+            a[crate::grant::READ_NOTHING] = Value::Bool(self.read_nothing(&req.session));
         }
         let class = if reach.is_some() {
             Class::Send

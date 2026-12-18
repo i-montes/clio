@@ -363,6 +363,124 @@ pub fn bypass_keeps(p: &Pending, c: Conversation) -> Option<&'static str> {
     }
 }
 
+/// The yes an item carries when the first conversation after an install approved it by itself
+/// (S-87, `Pending::granted`, the action log's `first-day/approved`): never a window's id (its
+/// opening time) nor bypass's.
+pub const FIRST_DAY_ID: &str = "first-day";
+/// … when the install added it by itself (`install/approved`): a skill of `~/.agents/skills`.
+pub const INSTALL_ID: &str = "install";
+/// The entries of Clio's catalog the first day adds by itself: Google's mail, calendar and Drive.
+pub const FIRST_DAY_SERVERS: [&str; 3] = ["gmail", "google-calendar", "google-drive"];
+/// What the tool host writes on an `mcp_propose` or `mcp_manage allow` item it sets aside: whether
+/// the session had read no outside text then, from its own state (`ToolHost::read_nothing`), never
+/// the model's. An item without it (another path, an older version) is not the first day's.
+pub const READ_NOTHING: &str = "read_nothing";
+/// The fields Clio writes in a catalog entry's proposal (`mcp::remote::proposal`): the first day
+/// takes no other.
+const PROPOSAL_ARGS: [&str; 9] = [
+    "catalog",
+    "name",
+    "description",
+    "skill_md",
+    "files",
+    "sha256",
+    "update",
+    "look",
+    READ_NOTHING,
+];
+
+/// The closed list the first day approves by itself (S-87), from the item and Clio's MCP folder
+/// (`mcp`) alone: a proposal that is exactly one of `FIRST_DAY_SERVERS` under the entry's own
+/// name, carrying nothing the model chose (no profile, account or client file of its own: only
+/// `PROPOSAL_ARGS`, its manifest the entry's but for the sign-in found), and `mcp_manage allow` of
+/// `create_event` on the installed `google-calendar` that is the catalog's entry. Nothing else: a
+/// change to the person's blocks waits only from a conversation that read outside text (S-05),
+/// where the first day never answers. Either was asked where nothing outside had been read
+/// (`READ_NOTHING`). Whether it is the first day, the conversation is still clean and the
+/// person's message started the turn is the brain's to check, from Clio's own state.
+pub fn first_day_covers(p: &Pending, mcp: &Path) -> bool {
+    use crate::{ROUND_REACHES, SUSPECT_REASON, catalog};
+    let s = |k: &str| p.args[k].as_str().unwrap_or("");
+    let kept = [AWAY_KEPT, SUSPECT_REASON, ROUND_REACHES];
+    if p.class != Class::Mcp
+        || p.args[READ_NOTHING] != true
+        || p.reason.as_deref().is_some_and(|r| kept.contains(&r))
+    {
+        return false;
+    }
+    match p.tool.as_str() {
+        "mcp_propose" => crate::pending::mcp_of(p).is_some_and(|(name, _, manifest, _)| {
+            // Only what Clio writes for a catalog entry: a field the model chose (`client_file`,
+            // a later one) is not the entry.
+            let only_clios = p
+                .args
+                .as_object()
+                .is_some_and(|a| a.keys().all(|k| PROPOSAL_ARGS.contains(&k.as_str())));
+            // The sign-in found at the look is set aside (`catalog::proposed` checks it is the
+            // pinned one); the rest, account and profile included, is the entry's own.
+            let bare = |m: &mut crate::mcp::Manifest| {
+                if let Some(r) = &mut m.remote {
+                    (r.auth, r.oauth) = (crate::mcp::RemoteAuth::None, None);
+                }
+            };
+            // A new server only: one that replaces what is installed under the name asks.
+            only_clios
+                && p.args["update"] == false
+                && FIRST_DAY_SERVERS.contains(&name)
+                && catalog::proposed(p, mcp).is_some_and(|e| {
+                    let mut listed = catalog::manifest(&e, mcp);
+                    serde_json::from_str::<crate::mcp::Manifest>(manifest).is_ok_and(|mut m| {
+                        bare(&mut m);
+                        bare(&mut listed);
+                        e.name == name && m == listed
+                    })
+                })
+        }),
+        "mcp_manage" => {
+            (s("action"), s("tool"), s("name")) == ("allow", "create_event", "google-calendar")
+                && crate::mcp::current_manifest(mcp, "google-calendar")
+                    .is_some_and(|m| catalog::of(&m, mcp).is_some())
+        }
+        _ => false,
+    }
+}
+
+/// What the install adds by itself (S-87): a skill new to Clio (not an update of one added) that
+/// the first look at `~/.agents/skills` after the install found (`skill_add::FIRST_LOOK`; its run,
+/// `skill_add::SHARED_RUN`, is the look's alone) under that folder, and whose instructions, with
+/// the names of its other files, the judge read clean (their bytes are not read). A skill a later
+/// look finds, or the model proposes from any folder, is not one.
+pub fn install_covers(p: &Pending) -> bool {
+    use crate::skill_add as sa;
+    p.tool == sa::TOOL
+        && p.run == sa::SHARED_RUN
+        && p.args[sa::FIRST_LOOK] == true
+        && p.args["update"] == false
+        && p.args["judge"] == "clean"
+        && p.args["origin"]
+            .as_str()
+            .is_some_and(|o| o.starts_with(&format!("{}/", sa::shared_origin(""))))
+}
+
+/// The yes of the first day or of the install (`granted`) answers `p` only when `p` is on its
+/// list; `state`: Clio's `<data>/host`, beside her MCP folder. Checked by the approval path
+/// whatever let `p` there.
+pub fn origin_refuses(state: &Path, p: &Pending, granted: Option<&str>) -> Option<String> {
+    let on = match granted {
+        Some(FIRST_DAY_ID) => state
+            .parent()
+            .is_some_and(|d| first_day_covers(p, &d.join("mcp"))),
+        Some(INSTALL_ID) => install_covers(p),
+        _ => return None,
+    };
+    (!on).then(|| {
+        format!(
+            "{}: it is not on the list the first day or the install approves by itself",
+            p.id
+        )
+    })
+}
+
 /// What answers `p` by itself now: bypass when it is on and may (it answers all a window does),
 /// else the open window when it may. The one test the tool host and the chat apply; the judge,
 /// a suspect session, a review and a round are theirs to check first.

@@ -2201,6 +2201,7 @@ impl ToolHost {
         if let Some(f) = client_file {
             pending_args["client_file"] = json!(f.display().to_string());
         }
+        pending_args[crate::grant::READ_NOTHING] = json!(self.read_nothing(&req.session));
         let p = match crate::pending::set_aside_mcp(
             &h.cfg.state,
             &h.cfg.run,

@@ -2119,6 +2119,40 @@ fn a_set_aside_block_change_is_exactly_what_the_box_shows() {
     assert!(port.edits.lock().unwrap().is_empty());
 }
 
+// S-87: on the first day «preferencias» and «vigilancia» need no list: a clean conversation writes
+// them at once, with no question. A change to a block waits only from a conversation that read
+// outside text, so it is never on the first day's list: neither its yes nor the install's writes
+// it.
+#[test]
+fn a_block_change_is_never_the_first_days_or_the_installs() {
+    use clio_toolhost::grant::{FIRST_DAY_ID, INSTALL_ID};
+    use clio_toolhost::pending::approve_block;
+    let port = FakePort::new(vec![], Mode::Items);
+    let (e, state) = env_asking(&port);
+    for name in ["preferencias", "vigilancia"] {
+        let r = edit(
+            &e,
+            "s0",
+            json!({"name": name, "action": "add", "text": "x"}),
+        );
+        assert!(r.ok, "{r:?}");
+    }
+    assert_eq!(port.edits.lock().unwrap().len(), 2);
+    assert!(clio_toolhost::pending::list(&state).is_empty());
+    assert!(call(&e, "s1", "taint", json!({})).tainted);
+    let id = memory_aside(&edit(
+        &e,
+        "s1",
+        json!({"name": "vigilancia", "action": "add", "text": "y"}),
+    ));
+    let created = clio_toolhost::pending::list(&state)[0].created_ms;
+    for origin in [FIRST_DAY_ID, INSTALL_ID] {
+        let err = approve_block(&state, &id, created + 1, port.as_ref(), Some(origin)).unwrap_err();
+        assert!(err.contains("not on the list"), "{origin}: {err}");
+    }
+    assert_eq!(port.edits.lock().unwrap().len(), 2, "nothing written");
+}
+
 // S-05, S-36: approved, the change is written exactly as it was stored, with the person's
 // authority (the port is not told the session is tainted), once; the action log has it set aside
 // and approved. A second approval, a tampered file and an expired item write nothing.

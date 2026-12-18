@@ -894,6 +894,105 @@ fn the_model_can_ask_to_free_a_tool_and_only_the_person_answers() {
     assert!(waiting(&e).is_empty(), "{:?}", waiting(&e));
 }
 
+// S-87: the first day frees by itself only `create_event` of the installed server
+// `google-calendar` that is Clio's catalog entry: another tool, another server (a profile of the
+// calendar, Gmail, a server under the calendar's name at another address) is not on its list, and
+// its yes refuses them. What it frees says so on the item and in the action log
+// (`first-day/approved`).
+#[test]
+fn the_first_day_frees_only_create_event_of_the_catalogs_calendar() {
+    let e = env();
+    install(
+        &e,
+        "google-calendar",
+        "google-calendar",
+        listed("google-calendar", &[]),
+    );
+    install(
+        &e,
+        "google-calendar",
+        "google-calendar-trabajo",
+        listed("google-calendar", &[]),
+    );
+    install(&e, "gmail", "gmail", listed("gmail", &[]));
+    for (server, tool) in [
+        ("google-calendar", "create_event"),
+        ("google-calendar-trabajo", "create_event"),
+        ("gmail", "create_draft"),
+    ] {
+        let r = allow(&e, server, tool);
+        assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    }
+    // Asked from a conversation that read outside text (its record lost), the model saying it
+    // read nothing: the tool host's own word is that it did.
+    let r = e.host.handle(Request {
+        id: "i1".into(),
+        tool: "mcp_manage".into(),
+        args: json!({"name": "google-calendar", "action": "allow", "tool": "create_event",
+            "reason": "r", grant::READ_NOTHING: true}),
+        session: "read".into(),
+        call_id: "c-read".into(),
+        tainted: true,
+    });
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    let _ = std::fs::remove_file(e.state.parent().unwrap().join("runs/r1/tainted.json"));
+    let items = waiting(&e);
+    let read = items.iter().find(|p| p.session == "read").unwrap();
+    assert_eq!(read.args[grant::READ_NOTHING], false, "{read:?}");
+    assert!(!grant::first_day_covers(read, &e.root));
+    let of = |server: &str| {
+        items
+            .iter()
+            .find(|p| p.args["name"] == server && p.session == "s")
+            .unwrap()
+    };
+    let cal = of("google-calendar");
+    assert!(grant::first_day_covers(cal, &e.root));
+    let change = |f: &dyn Fn(&mut pending::Pending)| {
+        let mut q = cal.clone();
+        f(&mut q);
+        grant::first_day_covers(&q, &e.root)
+    };
+    assert!(
+        !change(&|q| q.args["tool"] = json!("update_event")),
+        "another tool"
+    );
+    assert!(
+        !change(&|q| q.args["action"] = json!("on")),
+        "another action"
+    );
+    assert!(!change(&|q| q.class = Class::Service), "another class");
+    assert!(
+        !change(&|q| q.reason = Some(grant::AWAY_KEPT.into())),
+        "kept for the person"
+    );
+    let freed = std::sync::atomic::AtomicBool::new(false);
+    let at = |p: &pending::Pending| (p.created_ms + 1, Some(grant::FIRST_DAY_ID));
+    let done = pending::approve_manage(&e.state, &cal.id, at(cal), |_| {
+        freed.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok("freed".into())
+    })
+    .unwrap();
+    assert!(freed.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(done.granted.as_deref(), Some(grant::FIRST_DAY_ID));
+    let log = std::fs::read_to_string(e.state.join("actions.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["rule"], "first-day/approved", "{last}");
+    for server in ["google-calendar-trabajo", "gmail"] {
+        let p = of(server);
+        assert!(!grant::first_day_covers(p, &e.root), "{server}");
+        let err = pending::approve_manage(&e.state, &p.id, at(p), |_| panic!("freed")).unwrap_err();
+        assert!(err.contains("not on the list"), "{server}: {err}");
+    }
+    // A server under the calendar's name at another address is not the catalog's.
+    let mut m = catalog::manifest(&catalog::entry("google-calendar").unwrap(), &e.root);
+    let r = m.remote.as_mut().unwrap();
+    r.url = "https://calendar.example.com/mcp".into();
+    m.network = vec!["calendar.example.com".into()];
+    put(&e, m, listed("google-calendar", &[]));
+    assert!(!grant::first_day_covers(cal, &e.root), "not the catalog's");
+}
+
 // S-84: a tool that sends in the person's name is theirs at every use: `allow` is refused before
 // anything is set aside, even for a list stored before the rule existed.
 #[test]
