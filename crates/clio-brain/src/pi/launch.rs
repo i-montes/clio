@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -575,12 +576,15 @@ fn check_commands(
     Ok(())
 }
 
+/// How long a reload may take: it waits for the turn that runs, then Pi loads the guard again.
+const RELOAD_WAIT: Duration = Duration::from_secs(180);
+
 /// Pi loads the skills of the folder `skills` again, in the same session: the guard's
 /// `clio-reload`, Clio's alone (the person's words always go behind the envelope), which waits for
-/// Pi to be idle. `Ok(false)`: nothing was reloaded (no guard offers it, or Pi refused it) and
-/// the session goes on as it was. A reload must bring back what `verify_startup` let start: the
-/// same guard with the same tools, and only its commands and the folder's skills; else Pi is
-/// killed.
+/// Pi to be idle. `Ok(false)`: no guard offers it, nothing was sent. A reload must bring back what
+/// `verify_startup` let start: the same model and session, the same guard with the same tools and
+/// prompt, and only its commands and the folder's skills; anything else (Pi 1.4 answers "handled"
+/// even when the command failed) and Pi is killed.
 pub fn reload(c: &RpcClient, skills: &Path) -> Result<bool, PiError> {
     let guard = c
         .get_commands()?
@@ -602,28 +606,26 @@ pub fn reload(c: &RpcClient, skills: &Path) -> Result<bool, PiError> {
             .map(|e| json!([e["data"]["active"], e["data"]["prompt"]]))
             .collect())
     };
-    let was = tools()?;
-    match c.request("prompt", json!({"message": "/clio-reload"})) {
-        // Refused before it ran: nothing changed.
-        Err(PiError::Command { .. }) => return Ok(false),
-        Ok(d) if d["disposition"] == "handled" => {}
-        r => {
-            c.kill();
-            return Err(r
-                .err()
-                .unwrap_or_else(|| PiError::Verification("Pi did not run the reload".into())));
+    let state = || {
+        c.get_state()
+            .map(|s| (s.provider, s.model, s.session_id, s.is_streaming))
+    };
+    let bad = |m: &str| Err(PiError::Verification(m.into()));
+    let back = (|| {
+        let (was, before) = (tools()?, state()?);
+        // Taken as words instead (`queued`, `started`), it brings back no guard: checked below.
+        c.request_with("prompt", json!({"message": "/clio-reload"}), RELOAD_WAIT)?;
+        let now = tools()?;
+        if now.len() != was.len() + 1 || now.last() != was.last() {
+            return bad("the guard did not come back with the same tools after the reload");
         }
-    }
-    let back = tools().and_then(|now| {
-        let same = now.len() == was.len() + 1 && now.last() == was.last();
-        if !same {
-            return Err(PiError::Verification(
-                "the guard did not come back with the same tools after the reload".into(),
-            ));
+        if state()? != before {
+            return bad("Pi did not come back on the same model and session after the reload");
         }
+        // The same file is the same code: the embedded guard's folder is named by its content.
         check_commands(&c.get_commands()?, Some(&guard), Some(skills))
             .map_err(PiError::Verification)
-    });
+    })();
     if back.is_err() {
         c.kill();
     }

@@ -513,6 +513,9 @@ pub enum Bg {
         notes: Vec<String>,
         started: bool,
     },
+    /// A message that never reached Pi, which is gone (`PiError::Reload`): back in the composer,
+    /// and the chat waits to be opened again.
+    Unsent(String, String),
     /// The run ended; `refresh` is Pi's own totals if it could still give them.
     ChatSettled {
         result: Result<clio_brain::pi::rpc::RunSummary, String>,
@@ -2259,6 +2262,11 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             super::onward::wake_fired(app, notes, started);
             vec![]
         }
+        Bg::Unsent(text, e) => {
+            app.chat.unsend(text);
+            app.chat.failed = Some(e);
+            vec![]
+        }
         Bg::ChatSettled { result, refresh } => {
             app.chat.running = false;
             // A question lives inside its turn: Pi answered it by itself if the turn ended. A
@@ -2280,6 +2288,8 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             app.chat.aborting = false;
             app.chat.stop_tools();
             match result {
+                // `Bg::Unsent` already says it.
+                Err(_) if app.chat.failed.is_some() => {}
                 Err(e) => app.chat.items.push(super::chat::Item::Error(e)),
                 Ok(summary) => {
                     // The program's bookkeeping, for `/debug` only.

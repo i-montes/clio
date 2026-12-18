@@ -69,6 +69,8 @@ const JUDGE = "clio-guard.judge";
 // Their result is Clio's own text, not outside data: neither wrapped nor marked.
 const SKILL_READ = "clio-guard.skill-read";
 const REWIND = "clio-guard.rewind";
+// The chat's title was asked: once per chat, whatever reloads or reopens it.
+const TITLED = "clio-guard.titled";
 // The only tools whose result can be a skill's file: the exemption never applies to another.
 const SKILL_READ_TOOLS = new Set(["read", "ls"]);
 /** The exact list of tools this extension registers and the only ones allowed to run. */
@@ -1394,8 +1396,9 @@ export default function clioGuard(pi: ExtensionAPI) {
 
 	// Skills from the next message (S-68): the chat sends it between turns when Clio's skills
 	// folder changed, and only Clio does (as `clio-rewind`). Pi loads this file again: the new
-	// runtime's `session_start` restores the session's mark and its skill reads from the entries;
-	// the checklist is the chat's own. Nothing after `reload`: this runtime is gone by then.
+	// runtime's `session_start` restores the session's mark, its skill reads and whether its title
+	// was asked from the entries; the checklist is the chat's own. Nothing after `reload`: this
+	// runtime is gone by then.
 	pi.registerCommand("clio-reload", {
 		description: "Clio: load the skills again",
 		handler: async (_args, ctx) => {
@@ -1423,6 +1426,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 			if (d.revoked === true) skillReads.delete(d.id);
 			else skillReads.add(d.id);
 		}
+		titled = ctx.sessionManager.getEntries().some((e) => e.type === "custom" && e.customType === TITLED);
 		pi.setActiveTools([...ACTIVE]);
 		// What the launcher checks at start: which tools are active and where each one comes from.
 		pi.appendEntry(TOOLS_ENTRY, {
@@ -1459,6 +1463,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 			// A turn Clio started (notices alone): the person's next one is titled.
 			if (!person) return;
 			titled = true;
+			pi.appendEntry(TITLED, { at: Date.now() });
 			const model = ctx.model;
 			if (!model) return;
 			const answer = textOf(messages.filter((m) => m.role === "assistant").at(-1)?.content);

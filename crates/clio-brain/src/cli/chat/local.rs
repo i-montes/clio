@@ -2294,13 +2294,14 @@ impl Session for ChatSession {
             });
         }
         // Skills added, changed, turned off or removed since Pi loaded them are the model's from
-        // this message: Pi reloads them first (the turn's start: none runs). Not reloaded, the
-        // old ones serve and the next message tries again.
+        // this message: Pi reloads them first (the turn's start: none runs). A guard that does not
+        // offer it keeps the old ones; a reload that fails killed Pi, and the message goes back.
         if let Some(root) = &self.skills {
             let live = clio_toolhost::skills::live(root);
             let now = crate::cli::skills::stamp(&live);
             if now != self.skills_seen.load(Ordering::SeqCst)
-                && launch::reload(&self.pi.client, &live)?
+                && launch::reload(&self.pi.client, &live)
+                    .map_err(|e| PiError::Reload(Box::new(e)))?
             {
                 self.skills_seen.store(now, Ordering::SeqCst);
             }

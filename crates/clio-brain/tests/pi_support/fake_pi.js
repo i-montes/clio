@@ -16,9 +16,10 @@
 // Env FAKE_PI_PIDFILE: writes its own pid and the pid of a `sleep` child (same group).
 // Env FAKE_PI_RELOAD (with FAKE_PI_GUARD, a file that stands for the guard): the guard offers
 // `clio-reload`, and `/clio-reload` reloads as it says: "ok" (the guard comes back and writes its
-// tools entry again), "refuse" (the prompt is refused), "broken" (handled, but no guard came back),
-// "extra" (back, with a command of another extension), "fewer" (back with fewer tools), "prompt"
-// (back with another prompt), "queued" (taken as a message, not run).
+// tools entry again), "refuse" (the handler throws: as Pi 1.4, an `extension_error` and "handled"),
+// "broken" (handled, but no guard came back), "extra" (back, with a command of another extension),
+// "fewer" (back with fewer tools), "prompt" (back with another prompt), "queued" (taken as a
+// message, not run), "model" (back on another model), "slow" (back after 32 s).
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 
@@ -48,11 +49,17 @@ const settle = (aborted) => { out({ type: "agent_end", messages: [], willRetry: 
 const ENVELOPE = /^<clio-context(?:o)?>\n[\s\S]*?<\/clio-context(?:o)?>\n\n/;
 function prompt(id, raw) {
   if (RELOAD && raw === "/clio-reload") {
-    if (RELOAD === "refuse") return resp(id, "prompt", null, false, "busy");
+    if (RELOAD === "refuse") {
+      out({ type: "extension_error", extensionPath: "command:clio-reload", event: "command", error: "busy" });
+      return resp(id, "prompt", { disposition: "handled" });
+    }
     if (RELOAD === "queued") return resp(id, "prompt", { disposition: "queued" });
-    reloaded = true;
-    if (RELOAD !== "broken") entries.push(toolsEntry(RELOAD === "fewer" ? ["read"] : ["read", "bash"], RELOAD === "prompt" ? "clio-agent@2" : undefined));
-    return resp(id, "prompt", { disposition: "handled" });
+    const back = () => {
+      reloaded = true;
+      if (RELOAD !== "broken") entries.push(toolsEntry(RELOAD === "fewer" ? ["read"] : ["read", "bash"], RELOAD === "prompt" ? "clio-agent@2" : undefined));
+      resp(id, "prompt", { disposition: "handled" });
+    };
+    return RELOAD === "slow" ? setTimeout(back, 32000) : back();
   }
   const msg = raw.replace(ENVELOPE, "");
   if (msg === "echo") {
@@ -153,7 +160,7 @@ function handle(line) {
       return;
     case "get_state": {
       // The response goes out in small pieces on purpose.
-      const s = JSON.stringify({ id, type: "response", command: "get_state", success: true, data: { model: { provider: "p", id: "m" }, sessionId: "s1", sessionFile: "/x/s1.jsonl", isStreaming: false, messageCount: 0 } }) + "\n";
+      const s = JSON.stringify({ id, type: "response", command: "get_state", success: true, data: { model: { provider: "p", id: reloaded && RELOAD === "model" ? "m2" : "m" }, sessionId: "s1", sessionFile: "/x/s1.jsonl", isStreaming: false, messageCount: 0 } }) + "\n";
       let i = 0;
       const t = setInterval(() => { process.stdout.write(s.slice(i, i + 7)); i += 7; if (i >= s.length) clearInterval(t); }, 5);
       return;

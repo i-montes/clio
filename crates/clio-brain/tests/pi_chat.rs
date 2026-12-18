@@ -795,6 +795,46 @@ fn a_skill_added_mid_session_is_there_from_the_next_message() {
     assert_eq!(starts, 2);
 }
 
+// S-68: a reload that fails kills Pi (fail closed); the message it was for never reached the
+// model and is back in the composer, and the chat says how to go on.
+#[test]
+fn a_failed_reload_gives_the_message_back() {
+    if can_run("skill_reload_fails", true).is_none() {
+        return;
+    }
+    let script = json!([{"text": "notas leídas. ¿Sigo?", "usage": [50, 4]}]);
+    let w = World::new_with(&script.to_string(), &["--log-body"]);
+    let md =
+        "---\nname: hola-casa\ndescription: \"Greets in the house style.\"\n---\n\nSay hola.\n";
+    let v = w.pty_with(
+        "skill_reload_fails",
+        json!({
+            "ask": "lee las notas", "answer": "notas leídas",
+            "skill": w.home().join(".local/share/clio-skills/hola-casa").display().to_string(),
+            "md": md,
+            // The guard's prompt: without it the guard does not load (fails closed).
+            "break": w.home().join(".local/share/clio/pi/prompts").display().to_string(),
+            "ask2": "saluda", "error": "did not go out",
+            "ask3": "hola otra vez", "held": "not ready yet",
+        }),
+        &[],
+        &decoy(),
+    );
+    ok(&v, &["opened", "answered", "said", "unsent", "held"]);
+    assert_eq!(v["code"], json!(0), "{v:#}");
+    assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
+    let asked = w
+        ._provider
+        .requests()
+        .into_iter()
+        .filter(|r| {
+            let b = r["body"].to_string();
+            b.contains("saluda") || b.contains("hola otra vez")
+        })
+        .count();
+    assert_eq!(asked, 0, "neither message reached the model");
+}
+
 #[test]
 fn killing_clio_with_sigkill_leaves_no_pi_and_no_toolhost() {
     if can_run("sigkill", true).is_none() {

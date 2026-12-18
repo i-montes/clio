@@ -503,6 +503,32 @@ elif scenario == "skill_now":
     send(fd, CTRL_C)  # idle: Ctrl-C leaves
     out["code"] = wait_exit(fd, pid)
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "skill_reload_fails":
+    # As "skill_now", but Pi cannot load the guard again (cfg "break": a folder whose files are
+    # spoilt in place, as Pi's jail holds them by inode): the chat says so (cfg "error") and the message (cfg "ask2") is in the composer
+    # only, Ctrl-U takes it away.
+    out["opened"] = open_new_chat(fd)
+    out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
+    os.makedirs(cfg["skill"])
+    with open(os.path.join(cfg["skill"], "SKILL.md"), "w") as f:
+        f.write(cfg["md"])
+    for n in os.listdir(cfg["break"]):
+        with open(os.path.join(cfg["break"], n), "w") as f:
+            f.write("spoilt\n")
+    type_text(fd, cfg["ask2"])
+    send(fd, ENTER)
+    out["said"] = wait_screen(fd, cfg["error"], 60) and cfg["ask2"] in screen()
+    send(fd, b"\x15")  # Ctrl-U: the composer is empty again
+    out["unsent"] = wait_screen(fd, cfg["error"], 10, absent=cfg["ask2"]) and screen().count(cfg["error"]) == 1
+    # Pi is gone: a new message stays in the composer until the conversation is opened again.
+    type_text(fd, cfg["ask3"])
+    send(fd, ENTER)
+    out["held"] = wait_screen(fd, cfg["held"], 10) and cfg["ask3"] in screen()
+    if not out["said"] or not out["unsent"] or not out["held"]:
+        out["screen"] = screen()
+    send(fd, CTRL_C)
+    out["code"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "shift_enter":
     # A terminal that tells keys apart sends Shift+Enter as `CSI 13;2u`: a new line, not a send.
     out["opened"] = open_new_chat(fd)

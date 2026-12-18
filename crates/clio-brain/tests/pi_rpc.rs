@@ -564,8 +564,9 @@ fn fake_reload(mode: &str) -> RpcClient {
 }
 
 // Skills from the next message (S-68): `/clio-reload` goes only to a guard that offers it (Pi would
-// take it for a message to the model otherwise), a refusal leaves the session as it was, and a
-// reload that does not bring back the same guard, with the same tools and nothing more, kills Pi.
+// take it for a message to the model otherwise), and a reload that does not bring back the same
+// guard, with the same tools and nothing more, on the same model, kills Pi. Pi 1.4 answers
+// "handled" even when the command failed (`refuse`): it is killed too.
 #[test]
 fn a_reload_goes_on_only_with_the_same_guard_back() {
     if need("a_reload_goes_on_only", false).is_none() {
@@ -576,14 +577,13 @@ fn a_reload_goes_on_only_with_the_same_guard_back() {
     let c = fake_reload("ok");
     assert!(reload(&c, skills.path()).unwrap());
     assert!(c.get_state().is_ok(), "Pi goes on");
-    let c = fake_reload("refuse");
-    assert!(!reload(&c, skills.path()).unwrap(), "nothing was reloaded");
-    assert!(c.get_state().is_ok(), "Pi goes on");
     // No guard offers it: nothing is sent, no turn starts.
     let c = fake(None);
     assert!(!reload(&c, skills.path()).unwrap());
     assert!(c.next_event(Duration::from_millis(300)).unwrap().is_none());
-    for mode in ["broken", "extra", "fewer", "prompt", "queued"] {
+    for mode in [
+        "refuse", "broken", "extra", "fewer", "prompt", "queued", "model",
+    ] {
         let c = fake_reload(mode);
         assert!(
             matches!(reload(&c, skills.path()), Err(PiError::Verification(_))),
@@ -591,4 +591,15 @@ fn a_reload_goes_on_only_with_the_same_guard_back() {
         );
         assert!(c.get_state().is_err(), "{mode}: Pi was killed");
     }
+}
+
+// A reload waits for the turn that runs and loads the guard again: longer than a command's 30 s.
+#[test]
+fn a_slow_reload_is_waited_for() {
+    if need("a_slow_reload_is_waited_for", false).is_none() {
+        return;
+    }
+    let skills = tempfile::tempdir().unwrap();
+    let c = fake_reload("slow");
+    assert!(clio_brain::pi::launch::reload(&c, skills.path()).unwrap());
 }

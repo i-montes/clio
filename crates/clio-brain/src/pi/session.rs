@@ -152,27 +152,50 @@ fn text(e: impl std::fmt::Display) -> String {
 }
 
 /// The guard: the checkout's own next to Pi's `node_modules` if there is one, else the copy that
-/// travels inside this binary, written beside the installed Pi (refreshed when the binary's
-/// differs). The result is the entry file, which is what `pi -e` and the launch checks take.
+/// travels inside this binary, written beside the installed Pi (`embedded_guard`). The result is the entry file, which is what `pi -e` and the launch checks take.
 pub fn ensure_guard(install: &PiInstall) -> Result<PathBuf, String> {
     let dir = install.dir.join("extensions/clio-guard");
-    let marker = dir.join(".clio-embedded");
-    let entry = |d: &Path| d.join("index.ts").canonicalize().map_err(text);
-    if dir.join("index.ts").is_file() && !marker.exists() {
-        return entry(&dir);
+    if dir.join("index.ts").is_file() && !dir.join(".clio-embedded").exists() {
+        return dir.join("index.ts").canonicalize().map_err(text);
     }
-    let sum: String = Sha256::digest(GUARD_FILES.map(|f| f.1).concat().as_bytes())
+    embedded_guard(&install.dir.join("extensions"), &GUARD_FILES)
+}
+
+/// This build's guard in a folder of its own, named by its content: Pi loads the guard again when
+/// it reloads the skills (S-68), and a `clio` of another build launching a Pi meanwhile writes
+/// its own folder, never this one.
+// shortcut: each build leaves its folder (a few hundred KB), clean them when Pi's install is.
+fn embedded_guard(ext: &Path, files: &[(&str, &str)]) -> Result<PathBuf, String> {
+    let sum: String = Sha256::digest(files.iter().map(|f| f.1).collect::<String>().as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    if std::fs::read_to_string(&marker).ok().as_deref() != Some(&sum) {
-        private_dir(&dir).map_err(text)?;
-        for (name, body) in GUARD_FILES {
-            write_private(&dir.join(name), body.as_bytes()).map_err(text)?;
+    let dir = ext.join(format!("clio-guard-{}", &sum[..16]));
+    let whole = |d: &Path| {
+        files
+            .iter()
+            .all(|(name, body)| std::fs::read_to_string(d.join(name)).is_ok_and(|b| b == *body))
+    };
+    if !whole(&dir) {
+        // Not this build's files (changed by hand): written again.
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(text)?;
         }
-        write_private(&marker, sum.as_bytes()).map_err(text)?;
+        // Whole or not at all: built aside, then put in place.
+        let tmp = ext.join(format!(".clio-guard-{}", random_token()?));
+        private_dir(&tmp).map_err(text)?;
+        for (name, body) in files {
+            write_private(&tmp.join(name), body.as_bytes()).map_err(text)?;
+        }
+        // Taken: another `clio` of this build put it in place first.
+        if std::fs::rename(&tmp, &dir).is_err() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+        if !whole(&dir) {
+            return Err(format!("could not write the guard in {}", dir.display()));
+        }
     }
-    entry(&dir)
+    dir.join("index.ts").canonicalize().map_err(text)
 }
 
 /// The line of a chat prompt where the person's blocks go.
@@ -788,6 +811,32 @@ mod tests {
         let mut carried: Vec<String> = GUARD_FILES.iter().map(|f| f.0.to_owned()).collect();
         carried.sort();
         assert_eq!(carried, on_disk);
+    }
+
+    // Skills from the next message (S-68): Pi loads the guard again from disk, so a `clio` of
+    // another build that launches a Pi meanwhile must not change the files this one loads.
+    #[test]
+    fn a_guard_of_another_build_never_changes_this_ones() {
+        let ext = tempfile::tempdir().unwrap();
+        let ours = embedded_guard(ext.path(), &GUARD_FILES).unwrap();
+        let mut other = GUARD_FILES;
+        other[0].1 = "// another build";
+        let theirs = embedded_guard(ext.path(), &other).unwrap();
+        assert_ne!(ours, theirs);
+        assert_eq!(std::fs::read_to_string(&ours).unwrap(), GUARD_FILES[0].1);
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), other[0].1);
+        assert_eq!(embedded_guard(ext.path(), &GUARD_FILES).unwrap(), ours);
+        // Changed by hand: written again.
+        std::fs::write(&ours, "// changed").unwrap();
+        assert_eq!(embedded_guard(ext.path(), &GUARD_FILES).unwrap(), ours);
+        assert_eq!(std::fs::read_to_string(&ours).unwrap(), GUARD_FILES[0].1);
+        // Written whole or not at all: no half-written folder is left beside them.
+        let mut names: Vec<_> = std::fs::read_dir(ext.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "{names:?}");
     }
 
     #[test]

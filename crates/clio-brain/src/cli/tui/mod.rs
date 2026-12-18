@@ -1612,9 +1612,11 @@ impl Ctx {
                 if let Some(w) = &mut wake {
                     w.start();
                 }
-                let result = session
-                    .run_prompt(&text, &cancel, &mut forward)
-                    .map_err(|e| e.to_string());
+                let result = session.run_prompt(&text, &cancel, &mut forward);
+                if let Err(e @ clio_brain::pi::PiError::Reload(_)) = &result {
+                    let _ = tx.send(Input::Bg(Bg::Unsent(text.clone(), e.to_string())));
+                }
+                let result = result.map_err(|e| e.to_string());
                 // A wake's turn ended: fired, given back to wait, or dropped (said here).
                 if let Some(w) = wake {
                     let ran = result.as_ref().map(|_| ()).map_err(String::as_str);
