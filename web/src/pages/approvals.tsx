@@ -12,6 +12,8 @@ import { Loading } from "./state/tabs";
 
 /** An item's rows as the chat's box draws them: the text whole, never cut. */
 function Rows({ item }: { item: PendingItem }) {
+  // A secret request is its box above: `what` is the command line's English summary of it.
+  if (!item.rows && item.secret) return null;
   if (!item.rows) {
     return (
       <pre className="max-h-[32rem] overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
@@ -53,6 +55,8 @@ function Rows({ item }: { item: PendingItem }) {
 
 function Item({ item }: { item: PendingItem }) {
   const t = useT().estado.approvals;
+  // The chat box's own first line, in Clio's language; a command is itself.
+  const head = item.rows?.find((r) => r.kind === "head")?.text;
   return (
     <Card className="gap-3">
       <CardContent className="flex flex-col gap-3">
@@ -63,7 +67,12 @@ function Item({ item }: { item: PendingItem }) {
             · {fill(t.since, { time: when(item.created_ms) })} · {fill(t.expires, { time: when(item.expires_ms) })}
           </span>
         </div>
-        {!item.secret && <p className="line-clamp-3 font-mono text-sm break-all">{item.what}</p>}
+        {!item.secret &&
+          (head ? (
+            <p className="line-clamp-3 text-sm font-medium break-words">{head}</p>
+          ) : (
+            <p className="line-clamp-3 font-mono text-sm break-all">{item.what}</p>
+          ))}
         {item.reason && <p className="text-sm text-muted-foreground">{item.reason}</p>}
         {item.suspect && (
           <Alert variant="destructive">
