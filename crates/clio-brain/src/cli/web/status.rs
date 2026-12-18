@@ -149,31 +149,36 @@ pub(crate) fn rounds(d: &Dirs) -> Value {
     })
 }
 
-fn history(h: Vec<(String, Vec<String>)>) -> Vec<Value> {
+fn history(s: &Scrubber, h: Vec<(String, Vec<String>)>) -> Vec<Value> {
     h.into_iter()
-        .map(|(head, acts)| json!({ "head": head, "acts": acts }))
+        .map(|(head, acts)| {
+            let acts: Vec<String> = acts.iter().map(|a| clean(s, a)).collect();
+            json!({ "head": clean(s, &head), "acts": acts })
+        })
         .collect()
 }
 
 /// `GET /api/grant`: the permission window now, as `clio grant` says it, and the last ones with
 /// what each approved.
 pub(crate) fn grant(d: &Dirs) -> Value {
+    let s = Scrubber::default();
     json!({
-        "line": pending::grant_line(d),
+        "line": clean(&s, &pending::grant_line(d)),
         "open": pending::window_now(d).map(|w| json!({ "ends_ms": w.ends_ms })),
         "hours": pending::grant_hours(d),
         "judge": pending::judge_on(d),
-        "windows": history(pending::window_history(d, WINDOWS)),
+        "windows": history(&s, pending::window_history(d, WINDOWS)),
     })
 }
 
 /// `GET /api/bypass`: whether it is on, as `/bypass` says it, and every bypass with what Clio
 /// approved under it (those count as seen, as `/bypass` counts them).
 pub(crate) fn bypass(d: &Dirs) -> Value {
+    let s = Scrubber::default();
     json!({
-        "line": pending::bypass_line(d),
+        "line": clean(&s, &pending::bypass_line(d)),
         "on": pending::bypass_now(d).map(|w| json!({ "since_ms": w.opened_ms })),
-        "history": history(pending::bypass_history(d, BYPASS_ACTS)),
+        "history": history(&s, pending::bypass_history(d, BYPASS_ACTS)),
     })
 }
 

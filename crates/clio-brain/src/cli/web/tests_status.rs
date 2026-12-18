@@ -175,3 +175,30 @@ fn the_estado_reads_what_the_command_line_reads() {
     assert_eq!(v["line"], "bypass is off");
     assert!(v["on"].is_null());
 }
+
+// What Clio approved by herself under a window or bypass comes as the chat lists it, and a
+// key-looking value in an act never comes out.
+#[test]
+fn the_acts_of_a_window_and_of_bypass_come_with_no_key() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let key = key();
+    let st = pending::state(&d);
+    std::fs::create_dir_all(&st).unwrap();
+    set_aside(&d, "bb01", "exec", json!({ "command": "true" }));
+    let p: clio_toolhost::pending::Pending =
+        serde_json::from_str(&std::fs::read_to_string(st.join("pending/bb01.json")).unwrap())
+            .unwrap();
+    let act = format!("curl -H 'x-api-key: {key}' https://api.example.com/v1");
+    use clio_toolhost::grant;
+    grant::open(&st, 2, &["person".into()]).unwrap();
+    grant::begin(&st, &p, &act).unwrap();
+    grant::bypass_on(&st).unwrap();
+    grant::Kind::Bypass.begin(&st, &p, &act).unwrap();
+    for (path, list) in [("/api/grant", "windows"), ("/api/bypass", "history")] {
+        let (body, v) = read(&d, path);
+        assert!(!body.contains(&key) && !body.contains("K4K4"), "{body}");
+        let acts = v[list][0]["acts"].to_string();
+        assert!(acts.contains("curl -H 'x-api-key: "), "{path}: {acts}");
+    }
+}
