@@ -172,7 +172,15 @@ correo o calendario: 1 quién eres, 2 cuentas, 3 qué vigilar, 4 el permiso del 
 5 el primer vistazo, 6 tres sugerencias, 7 cómo trabajas, 8 el baúl, 9 el final. Después de leer
 correo, la conversación ya leyó texto de fuera y vuelve a preguntar: no lo cambies.
 
-**Si la tarea 0 encontró algo fuera de esa lista** (otra clase, otro bloque u otro servidor), para y
+**Decidido por Iván tras la tarea 0 (2026-12-17):** las skills que el setup encuentra en
+`~/.agents/skills` (clase `«skill»`, hoy `clio-memory` y `find-skills`) se añaden solas al instalar,
+sin caja ni pendiente. Iván quitó `reverse-engineer-anything` de esa carpeta porque no la quiere: lo
+que está ahí es lo que él dejó. Solo las de esa carpeta y solo en la instalación (setup/primer día);
+una skill que Clio proponga después, o de otra carpeta, sigue preguntando. Cada una deja su línea
+(«aprobado al instalar: …») y queda en el registro. Prueba: una skill de `~/.agents/skills` en la
+instalación pasa sola; la misma fuera de la instalación, o de otra carpeta, pregunta.
+
+**Si la tarea 0 encontró algo más fuera de esa lista** (otra clase, otro bloque u otro servidor), para y
 pregúntale a Iván antes de añadirlo. Ensanchar lo que se aprueba solo es decisión suya.
 
 **Pruebas (primero, y por mutación):**
@@ -281,4 +289,105 @@ curl -fsSL https://github.com/i-montes/clio/releases/download/mac-prueba-1/insta
 
 ## Lo que se vio en el Mac
 
-(La tarea 0 lo llena.)
+Visto el 2026-12-17 en el Mac de Iván, con `clio 0.16.0` (`mac-prueba-1`):
+
+- **Los 3 ítems son de la clase `«skill»`**, no `«memory»` ni `«mcp»`: el setup encontró en
+  `~/.agents/skills` tres skills de fuera y las apartó para añadirlas: `clio-memory`, `find-skills`
+  y `reverse-engineer-anything`. Están fuera de la lista de la tarea 2: hay que preguntarle a Iván.
+- **El idioma no es el locale:** `ui.language = "es"` en `config.json`, `LANG=es_AR.UTF-8` y
+  `AppleLanguages = (es-BR, es-CO)`. Lo que sale en inglés es la razón de cada ítem, que viene
+  del toolhost (`«skill · a skill from outside is text Clio will read as her own…»`); el pie de
+  `clio pending` sí sale en español. La tarea 3 (`AppleLanguages`) no hace falta; lo que falta es
+  traducir esas razones.
+- `answers.json`: `first_day = "pending"`, `mcp = "later"` (vio `playwright`, `notion-local`,
+  `tavily`).
+- No se vieron otras paradas que pidan teclas raras fuera de la caja de aprobación.
+
+---
+
+## Tareas añadidas el 2026-12-17 (Iván, tras la tarea 0)
+
+Iván: «quiero que cuando baje para instalar simplemente se instale y que solamente pregunte las
+cosas que son necesarias, como la memoria». La tarea 3 (`AppleLanguages`) no se hace: el Mac ya
+está en español (ver «Lo que se vio en el Mac»).
+
+## Tarea 5 — Los motivos de lo apartado, en el idioma de Clio
+
+**Rama:** `fix/motivos-en-espanol`.
+
+El motivo de cada ítem (`«skill · a skill from outside is text Clio will read as her own…»`) viene
+de `clio-toolhost` solo en inglés, y sale así en la caja y en `clio pending` aunque
+`ui.language = "es"`. Tradúcelos donde se muestran (clio-brain), por su clase, con
+`words::pick`. El texto que va al registro y al modelo no cambia. Prueba: con `es`, `clio pending` y
+el detalle en el chat salen en español para cada clase.
+
+## Tarea 6 — Un setup sin paradas
+
+**Rama:** `feat/setup-sin-paradas`.
+
+Quita las pantallas que no deciden nada (`crates/clio-brain/src/cli/setup/`):
+- `found_page` («Clio no está instalado…», `screen.rs` ~668/786) en una instalación nueva;
+- la pantalla del plan («Esto es lo que voy a hacer» / «Enter empieza», `screen.rs` ~702);
+- «Hay un chat de Clio abierto. Ciérralo y pulsa Enter» (`screen.rs` ~691): espera sola, revisando
+  cada segundo, y lo dice en una línea;
+- la página final con «Enter abre el chat»: en una instalación nueva el chat se abre solo.
+- La pregunta «¿Cómo conectas tu suscripción?» (`steps.rs` ~1448): elegir la suscripción de
+  Claude es iniciar sesión al final. Pegar un token sigue en `clio connect claude` y `--key-file`.
+
+**Claude sin copiar ni pegar.** `claude_sign_in` (`connect.rs` ~180) corre `setup-token` bajo un
+pseudo-terminal con `script(1)` (sin dependencia nueva) y toma el `sk-ant-oat01-…` de su salida;
+la persona solo inicia sesión en el navegador. El token va directo al baúl como hoy, nunca a un
+archivo, argumento ni registro (la salida de `script` va a una tubería, no a un archivo; si
+`script` exige archivo, usa `/dev/null` y lee de la tubería). Si no aparece el token, cae a pedirlo
+como hoy. Limpia la pantalla igual que hoy.
+
+Se quedan las preguntas de verdad: el modelo, la memoria (la nube), «Quitar todo» y su
+confirmación, el sudo de Linux, la contraseña del baúl cuando hace falta.
+
+**Pruebas:** instalación nueva con `Plain`: ninguna pantalla espera una tecla salvo las preguntas de
+la lista; el token se toma de una salida falsa de `setup-token` (guion en la prueba) y llega al
+baúl, y no queda en ningún archivo; sin token en la salida, pide pegarlo. `docs/usage.md` al día.
+
+## Tarea 7 — «Quitar todo» quita todo
+
+**Rama:** `fix/quitar-todo`.
+
+Hoy deja: la clave del baúl en el Llavero de macOS (`vault_seal`), `~/.local/share/clio-skills/`,
+el temporizador de sueño de clio-memory (`com.clio-memory.sleep`), y el cableado de clio-memory en
+los agentes (MCP en Claude Code, su skill en `~/.claude/skills` y `~/.agents/skills`, la línea en
+`~/.claude/CLAUDE.md`).
+
+**Después** (`steps.rs` `remove_data` y vecinos):
+- antes de quitar los binarios, corre `~/.local/bin/clio-memory uninstall --yes` (con
+  `CLIO_MEMORY_AS_PERSON=1`, que `--data` exige), con `--data` en
+  «Quitar todo» (sin `--data` en «Quitar pero guardar mis datos»); si falla, sigue y lo dice;
+- `vault_seal::forget` en «Quitar todo»;
+- borra `~/.local/share/clio-skills/` en «Quitar todo».
+- **No toca la nube:** la base D1 y el Worker `clio-memory` de Cloudflare quedan, y la pantalla final
+  dice en una línea cómo borrarlos (`wrangler delete clio-memory`, `wrangler d1 delete clio-memory`).
+
+**Pruebas:** con un `clio-memory` falso, «Quitar todo» lo llama con `--data` y «Quitar pero guardar»
+sin él; la carpeta de skills se borra; el olvido del Llavero se llama (función inyectada). Docs:
+`docs/usage.md`.
+
+## Tarea 8 — Conectar la memoria con Wrangler, sin el link (repo clio-memory)
+
+**No es de este repo.** La hace la sesión de clio-memory con su propio plan, después de su PR #44
+(colmena). Acordado con ella el 2026-12-17: conectar por wrangler es otra forma de conseguir URL y
+llave, con la misma semántica que «Unirse» (un solo escritor; `take_over` solo si la persona lo
+elige); una sola función de auth para el Worker y la colmena; el nombre del equipo sale del hostname
+sin preguntar, con sufijo si choca; `uninstall --data` borra también `cloud.json`. Cuando salga la
+versión, Clio la fija (los 5 sitios de la tarea 4). Clio no cambia (le cede
+la terminal con `setup --ask`, o con el protocolo de la tarea 4).
+
+- En `cloud_flow::offer`, antes del menú: si `wrangler` está en el PATH (no `npx`), `whoami`
+  responde sin abrir el navegador y existe la base `clio-memory` con un escritor, la primera opción
+  es «Conectar con tu nube en Cloudflare (cuenta X, la escribe «equipo»)». El link y «Crear» siguen
+  como alternativas.
+- **La llave:** los secretos de Cloudflare no se leen, y rotar `CLIO_TOKEN` corta al otro equipo.
+  El Worker acepta una llave por equipo: el equipo nuevo genera la suya y guarda solo su sha256 en
+  una tabla nueva de D1 con `wrangler d1 execute --remote` (quien tiene la sesión de wrangler ya
+  puede leer D1 y redesplegar). El Worker acepta `CLIO_TOKEN` o un hash guardado. Sube
+  `WORKER_VERSION`; nunca el token en claro en D1.
+- La URL: guardada en `meta` de D1 al desplegar, o la que imprime `wrangler deploy`.
+- Luego sigue `restore()` y el traspaso de escritor de hoy.
