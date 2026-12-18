@@ -315,6 +315,18 @@ impl ToolHost {
             return self.manage_read(req, &k, &root, None);
         }
         let Some(rec) = skills::record(&root, name) else {
+            // A server whose install failed left its log, and no record: why it failed.
+            if k.class == Class::Mcp && action == "logs" && !mcp::events(&root, name).is_empty() {
+                if self.is_suspect(&req.session) {
+                    return self.manage_answer(
+                        req,
+                        false,
+                        "manage/plain",
+                        format!("«{name}» is not installed: its install failed, and /mcp logs {name} shows the person why"),
+                    );
+                }
+                return self.manage_read(req, &k, &root, Some((&json!({ "name": name }), action)));
+            }
             return self.manage_answer(
                 req,
                 false,

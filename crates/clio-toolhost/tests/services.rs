@@ -688,6 +688,35 @@ fn manage_records_or_sets_aside_and_never_writes_a_registry() {
     assert!(!manage(&copy, "s", "skill_manage", "notes", "status").ok);
 }
 
+// A server whose install failed has a log and no record: `logs` reads that log as any server's
+// (outside text that marks the session), so the model learns why instead of «there is no…». A
+// suspect session is told plainly, without the log; a name with neither is still missing.
+#[test]
+fn logs_of_a_server_that_failed_to_install_are_read() {
+    let e = env_with(true, true);
+    with_kinds(&e);
+    let mcp = e.data.join("mcp");
+    clio_toolhost::mcp::log_event(&mcp, "gmail", "bridge", "failed", "npm ci failed");
+    let r = manage(&e, "m", "mcp_manage", "gmail", "logs");
+    assert!(
+        r.ok && r.external && r.content.contains("bridge failed: npm ci failed"),
+        "{r:?}"
+    );
+    assert!(e.host.is_tainted("m"), "a server's log marks the session");
+    let r = manage(&e, "m", "mcp_manage", "gmail", "off");
+    assert_eq!(r.content, "there is no MCP server «gmail»", "{r:?}");
+    let r = manage(&e, "m", "mcp_manage", "nope", "logs");
+    assert_eq!(r.content, "there is no MCP server «nope»", "{r:?}");
+
+    call(&e, "x", "taint", json!({"suspect": true}));
+    let r = manage(&e, "x", "mcp_manage", "gmail", "logs");
+    assert!(
+        !r.content.contains("npm ci") && r.content.contains("/mcp logs gmail"),
+        "{r:?}"
+    );
+    assert!(waiting(&e).is_empty());
+}
+
 // S-36 S-69: in a `suspect` session every action but `status` is set aside and always asks;
 // at most 20 manage calls an hour per session.
 #[test]
