@@ -1153,7 +1153,8 @@ fn mouse_on_and_off() {
     a.mouse = true;
     let s = help(a);
     assert!(
-        s.contains("the mouse (on)") && s.contains("with Option (Mac) or Shift, selects text"),
+        s.contains("the mouse (on)")
+            && s.contains("selects the chat's text and, let go, copies it"),
         "{s}"
     );
 }

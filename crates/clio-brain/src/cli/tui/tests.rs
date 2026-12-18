@@ -1939,7 +1939,8 @@ fn the_first_message_survives_a_session_that_is_still_opening() {
 }
 
 // Review of the sessions bar: the terminal reports every move of the pointer, and each one drew the
-// whole screen. A move, a drag or a release is not an input; a click and the wheel are.
+// whole screen. A move, or another button's drag or release, is not an input; a click, the wheel
+// and the left button's drag and release (they select text) are.
 #[test]
 fn pointer_moves_are_not_inputs() {
     use crossterm::event::{Event, MouseButton, MouseEvent, MouseEventKind as M};
@@ -1953,12 +1954,18 @@ fn pointer_moves_are_not_inputs() {
     };
     for k in [
         M::Moved,
-        M::Drag(MouseButton::Left),
-        M::Up(MouseButton::Left),
+        M::Drag(MouseButton::Right),
+        M::Up(MouseButton::Right),
     ] {
         assert!(super::input_of(m(k)).is_none(), "{k:?}");
     }
-    for k in [M::Down(MouseButton::Left), M::ScrollDown, M::ScrollUp] {
+    for k in [
+        M::Down(MouseButton::Left),
+        M::Drag(MouseButton::Left),
+        M::Up(MouseButton::Left),
+        M::ScrollDown,
+        M::ScrollUp,
+    ] {
         assert!(super::input_of(m(k)).is_some(), "{k:?}");
     }
 }

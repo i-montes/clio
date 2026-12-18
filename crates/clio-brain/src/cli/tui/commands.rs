@@ -1013,8 +1013,8 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
             _ => {
                 let said = if app.mouse {
                     pick(
-                        "el ratón está encendido: el trackpad desplaza el chat y Option (Mac) o Shift y arrastrar selecciona texto; /mouse off se lo deja a la terminal",
-                        "the mouse is on: the trackpad scrolls the chat and Option (Mac) or Shift and drag selects text; /mouse off leaves it to the terminal",
+                        "el ratón está encendido: el trackpad desplaza el chat y arrastrar selecciona y copia texto; /mouse off se lo deja a la terminal",
+                        "the mouse is on: the trackpad scrolls the chat and dragging selects and copies text; /mouse off leaves it to the terminal",
                     )
                 } else {
                     pick(

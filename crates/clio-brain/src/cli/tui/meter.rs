@@ -625,8 +625,8 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
                 "Your own: a .md in ~/.config/clio/commands/; $ARGUMENTS is what you type after it.",
             ),
             pick(
-                "/copy usa OSC 52: solo copia en las terminales que lo permiten.",
-                "/copy uses OSC 52: it only copies in terminals that allow it.",
+                "/copy y lo que arrastras van al portapapeles del sistema y por OSC 52 (en las terminales que lo permiten).",
+                "/copy and what you drag go to the system's clipboard and through OSC 52 (in terminals that allow it).",
             ),
         ],
     ));
@@ -648,15 +648,15 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
                 (
                     pick("arrastrar", "drag"),
                     pick(
-                        "con Option (Mac) o Shift, selecciona texto",
-                        "with Option (Mac) or Shift, selects text",
+                        "selecciona texto del chat y, al soltar, lo copia",
+                        "selects the chat's text and, let go, copies it",
                     ),
                 ),
             ]),
             vec![
                 pick(
-                    "Un clic nunca responde una pregunta: solo las teclas.",
-                    "A click never answers a question: only the keys do.",
+                    "Un clic nunca responde una pregunta: solo las teclas. Esc suelta lo seleccionado.",
+                    "A click never answers a question: only the keys do. Esc lets go of a selection.",
                 ),
                 pick(
                     "/mouse off se lo deja a la terminal (se guarda en config.json).",

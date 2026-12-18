@@ -26,6 +26,7 @@ pub mod onward;
 pub mod panel;
 pub mod review;
 pub mod sanitize;
+pub mod select;
 pub mod sessions;
 pub mod status;
 pub mod subagents;
@@ -193,12 +194,39 @@ pub(crate) fn install_panic_hook() {
 
 /// The terminal's "set clipboard" sequence (OSC 52) for `text`, at most 64 KiB of it: base64, so
 /// nothing in the text can end the sequence or reach the terminal as a command.
+// shortcut: cut at 64 KiB (many terminals drop a longer one); the system's clipboard gets it whole.
 pub fn osc52(text: &str) -> String {
     let mut end = text.len().min(64 * 1024);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     format!("\x1b]52;c;{}\x07", base64(&text.as_bytes()[..end]))
+}
+
+/// `text` to the system's clipboard too, by the first of its programs that takes it
+/// (`desktop::COPY`), in the background; what it says is ignored, and the text is never logged.
+fn system_copy(text: String) {
+    let _ = std::thread::Builder::new()
+        .name("clio-worker".into())
+        .spawn(move || {
+            for (prog, args) in super::desktop::COPY {
+                let Ok(mut child) = clio_core::child::command(prog)
+                    .args(*args)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                else {
+                    continue;
+                };
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = std::io::Write::write_all(&mut stdin, text.as_bytes());
+                }
+                if child.wait().is_ok_and(|s| s.success()) {
+                    return;
+                }
+            }
+        });
 }
 
 /// Standard base64, padded.
@@ -546,15 +574,21 @@ impl Drop for SetOnDrop {
 }
 
 /// What a terminal event is to `update`, if anything. The terminal reports every move of the
-/// pointer (crossterm turns on any-motion tracking): a move, a drag or a release changes nothing,
-/// so it is dropped here and costs no frame.
+/// pointer (crossterm turns on any-motion tracking): a move, or another button's drag or release,
+/// changes nothing, so it is dropped here and costs no frame. The left button's select text.
 fn input_of(ev: Term) -> Option<Input> {
-    use crossterm::event::MouseEventKind as M;
+    use crossterm::event::{MouseButton, MouseEventKind as M};
     match ev {
         Term::Resize(..) => Some(Input::Resize),
         Term::Key(k) if k.kind != KeyEventKind::Release => Some(Input::Key(k)),
         Term::Paste(s) => Some(Input::Paste(s)),
-        Term::Mouse(m) if !matches!(m.kind, M::Moved | M::Drag(_) | M::Up(_)) => {
+        Term::Mouse(m)
+            if !matches!(m.kind, M::Moved | M::Drag(_) | M::Up(_))
+                || matches!(
+                    m.kind,
+                    M::Drag(MouseButton::Left) | M::Up(MouseButton::Left)
+                ) =>
+        {
             Some(Input::Mouse(m))
         }
         _ => None,
@@ -1776,6 +1810,7 @@ impl Ctx {
                 let mut out = std::io::stdout();
                 let _ = write!(out, "{}", osc52(&text));
                 let _ = out.flush();
+                system_copy(text);
             }
             Cmd::RunDoctor => self.spawn(
                 |d, _| super::doctor::collect(d),
