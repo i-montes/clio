@@ -203,6 +203,27 @@ pub fn live(d: &Dirs) -> PathBuf {
     th::live(&root(d))
 }
 
+/// What the live folder holds now, in one number: a chat whose Pi loaded another reloads it.
+pub fn stamp(live: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    use std::os::unix::fs::MetadataExt;
+    // Clio changes a skill only by putting a new folder in place (`install`) or removing it: the
+    // names and each folder's inode and time say every change.
+    let mut seen: Vec<_> = fs::read_dir(live)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some((e.file_name(), m.ino(), m.mtime(), m.mtime_nsec()))
+        })
+        .collect();
+    seen.sort();
+    let mut h = std::hash::DefaultHasher::new();
+    seen.hash(&mut h);
+    h.finish()
+}
+
 fn record_path(root: &Path, name: &str) -> PathBuf {
     root.join(th::RECORDS).join(format!("{name}.json"))
 }
@@ -714,7 +735,7 @@ fn known_kind(root: &Path, kind: Kind, name: &str) -> Res<Record> {
     })
 }
 
-/// `off` / `on`: what Pi loads from the next session, and whether its files read as Clio's.
+/// `off` / `on`: what Pi loads from the next message, and whether its files read as Clio's.
 pub fn set_enabled(root: &Path, name: &str, on: bool, why: &str) -> Res<String> {
     set_enabled_in(root, Kind::Skill, name, on, why)
 }
@@ -744,7 +765,7 @@ fn set_enabled_when(
     if kind == Kind::Skill && on && is_shipped(name) && record(root, name).is_none() {
         let n = install_shipped(root, name, shipped_files(name))?;
         return Ok(Some(format!(
-            "«{name}» is installed again as Clio ships it (version {n}): from the next session"
+            "«{name}» is installed again as Clio ships it (version {n}): from the next message"
         )));
     }
     let mut r = known_kind(root, kind, name)?;
@@ -768,7 +789,7 @@ fn set_enabled_when(
         "«{name}» is {}{}",
         if on { "on" } else { "off" },
         if kind == Kind::Skill {
-            ": from the next session"
+            ": from the next message"
         } else {
             ""
         }
@@ -806,7 +827,7 @@ pub(crate) fn undo_in(root: &Path, kind: Kind, name: &str) -> Res<String> {
     Ok(format!(
         "«{name}» is back to version {prev} (was {from}){}",
         if kind == Kind::Skill {
-            ": from the next session"
+            ": from the next message"
         } else {
             ""
         }
@@ -881,7 +902,7 @@ pub(crate) fn remove_in(root: &Path, kind: Kind, name: &str) -> Res<String> {
         "«{name}» was removed (kept in {}){}",
         to.display(),
         if kind == Kind::Skill {
-            ": from the next session"
+            ": from the next message"
         } else {
             ""
         }
@@ -928,7 +949,7 @@ pub fn apply_reports(root: &Path, toolhost_run: &Path) -> Vec<String> {
             r.off = Some(format!("failed {FAILS_TO_OFF} times in a row"));
             if uninstall(root, &r.name).is_ok() {
                 notes.push(format!(
-                    "the skill «{}» failed {FAILS_TO_OFF} times in a row and was turned off (from the next session): /skills on {} turns it back on, a reviewed new version does too",
+                    "the skill «{}» failed {FAILS_TO_OFF} times in a row and was turned off (from the next message): /skills on {} turns it back on, a reviewed new version does too",
                     r.name, r.name
                 ));
             }
@@ -1048,7 +1069,7 @@ pub fn register_found(root: &Path, a: &Value) -> Res<String> {
         });
     }
     Ok(format!(
-        "the skill «{}» is added (version {n}): available from the next session",
+        "the skill «{}» is added (version {n}): available from the next message",
         s("name")
     ))
 }
@@ -1300,7 +1321,7 @@ fn shared_look(
             .map(|done| {
                 done.map(|_| {
                     format!(
-                        "the skill «{}» is gone from ~/.agents/skills: Clio turned her copy off (from the next session); /skills on {} turns it back on",
+                        "the skill «{}» is gone from ~/.agents/skills: Clio turned her copy off (from the next message); /skills on {} turns it back on",
                         r.name, r.name
                     )
                 })
@@ -1312,7 +1333,7 @@ fn shared_look(
                 .map(|done| {
                     done.map(|_| {
                         format!(
-                            "the skill «{}» is back in ~/.agents/skills as you added it: it is on again (from the next session)",
+                            "the skill «{}» is back in ~/.agents/skills as you added it: it is on again (from the next message)",
                             r.name
                         )
                     })
@@ -2089,6 +2110,43 @@ description: "The first conversation with a new person: who they are, connecting
             .output()
             .unwrap();
         assert!(o.status.success(), "{o:?}");
+    }
+
+    // A chat reloads its skills when the live folder's stamp changes: every change Clio makes to
+    // it changes the stamp (a new skill, a new version, off, on, removed), and nothing else does.
+    #[test]
+    fn every_change_to_the_live_skills_changes_their_stamp() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("clio/skills");
+        let live = th::live(&root);
+        assert_eq!(register(&root, &new("yo", &md("yo", "a"), &[])).unwrap(), 1);
+        let mut seen = stamp(&live);
+        assert_eq!(stamp(&live), seen, "nothing changed");
+        let dir = |n: &str| fs::File::open(live.join(n)).unwrap();
+        let changes: [&dyn Fn(); 9] = [
+            &|| _ = register(&root, &new("tu", &md("tu", "a"), &[])).unwrap(),
+            &|| _ = register(&root, &new("yo", &md("yo", "b"), &[])).unwrap(),
+            &|| _ = set_enabled(&root, "yo", false, "test").unwrap(),
+            &|| _ = set_enabled(&root, "yo", true, "test").unwrap(),
+            &|| _ = remove(&root, "tu").unwrap(),
+            // The same folder at another time.
+            &|| dir("yo").set_modified(std::time::UNIX_EPOCH).unwrap(),
+            // Another folder at the same time: a new version within one tick of the clock.
+            &|| {
+                let was = fs::metadata(live.join("yo")).unwrap().modified().unwrap();
+                register(&root, &new("yo", &md("yo", "c"), &[])).unwrap();
+                dir("yo").set_modified(was).unwrap();
+            },
+            // A folder put in place under its name, as `install` renames it from a dot folder.
+            &|| fs::create_dir(live.join(".tmp-he")).unwrap(),
+            &|| fs::rename(live.join(".tmp-he"), live.join("he")).unwrap(),
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            change();
+            let now = stamp(&live);
+            assert_ne!(now, seen, "change {i} left the stamp as it was");
+            seen = now;
+        }
     }
 
     // S-68: the enabled skills are beside Clio's data, where a command may name them like any

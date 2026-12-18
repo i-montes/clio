@@ -63,7 +63,12 @@ pub enum PiError {
     /// A budget cap cut the run (S-47) and Pi did not stop when asked: it was killed. Its words
     /// are the chat's; a review, a subagent or a round words the cap with its own keys.
     Budget(crate::control::Stop),
+    /// Loading the skills again before a turn failed: Pi was killed and the turn never began.
+    Reload(Box<PiError>),
 }
+
+/// How `PiError::Reload` begins: the turn never reached the model.
+pub const RELOAD_FAILED: &str = "Pi could not load the skills again and was stopped";
 
 impl fmt::Display for PiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -82,6 +87,10 @@ impl fmt::Display for PiError {
                 f,
                 "the task was stopped: {} (Pi did not stop when asked and was ended: open this conversation again first)",
                 s.reason()
+            ),
+            Self::Reload(e) => write!(
+                f,
+                "{RELOAD_FAILED} ({e}): open this conversation again to go on"
             ),
         }
     }

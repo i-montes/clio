@@ -306,8 +306,8 @@ fn skill_ended(app: &mut App, rv: &Reviewed, outcome: &SkillOutcome) {
                 None => String::new(),
             };
             app.chat.items.push(Item::Note(crate::tr!(
-                "skill registrada: «{}»{}: {} · revisión: {verdict}{left} · disponible desde la próxima sesión (o cuando se reabra esta)",
-                "skill registered: «{}»{}: {} · review: {verdict}{left} · available from the next session (or when this one is reopened)",
+                "skill registrada: «{}»{}: {} · revisión: {verdict}{left} · disponible desde el próximo mensaje",
+                "skill registered: «{}»{}: {} · review: {verdict}{left} · available from the next message",
                 clean(name),
                 if *n > 1 {
                     crate::tr!(" (versión {n})", " (version {n})")

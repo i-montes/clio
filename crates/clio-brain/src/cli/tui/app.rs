@@ -513,6 +513,11 @@ pub enum Bg {
         notes: Vec<String>,
         started: bool,
     },
+    /// A message that never reached Pi, which is gone (`PiError::Reload`): back in the composer
+    /// (none for a turn of Clio's own), and the chat waits to be opened again (its row keeps it).
+    Unsent(String, String),
+    /// A message typed while a turn ran that Pi never took, and why.
+    SteerBack(String, String),
     /// The run ended; `refresh` is Pi's own totals if it could still give them.
     ChatSettled {
         result: Result<clio_brain::pi::rpc::RunSummary, String>,
@@ -2259,6 +2264,39 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             super::onward::wake_fired(app, notes, started);
             vec![]
         }
+        Bg::Unsent(text, e) => {
+            // A turn of Clio's own has no message to give back.
+            app.chat.failed = Some(if text.is_empty() {
+                e
+            } else {
+                app.chat.unsend(text);
+                crate::tr!(
+                    "{e}; tu mensaje no salió: está de vuelta donde escribes",
+                    "{e}; your message did not go out: it is back in the composer"
+                )
+            });
+            vec![]
+        }
+        Bg::SteerBack(text, e) => {
+            // After what is there: the turn's own message, given back too, may come first or later.
+            let c = &mut app.chat;
+            if let Some(i) = c
+                .items
+                .iter()
+                .rposition(|i| *i == super::chat::Item::User(text.clone()))
+            {
+                c.items.remove(i);
+                c.rendered.take();
+            }
+            let typed = std::mem::take(&mut c.input);
+            c.set_input(if typed.is_empty() {
+                text
+            } else {
+                format!("{typed}\n{text}")
+            });
+            app.flash = Some(e);
+            vec![]
+        }
         Bg::ChatSettled { result, refresh } => {
             app.chat.running = false;
             // A question lives inside its turn: Pi answered it by itself if the turn ended. A
@@ -2280,6 +2318,8 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             app.chat.aborting = false;
             app.chat.stop_tools();
             match result {
+                // `Bg::Unsent` already says it.
+                Err(_) if app.chat.failed.is_some() => {}
                 Err(e) => app.chat.items.push(super::chat::Item::Error(e)),
                 Ok(summary) => {
                     // The program's bookkeeping, for `/debug` only.
@@ -2736,8 +2776,8 @@ fn confirm_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
             crate::cli::words::pick("Deshacer los cambios de archivos de esta sesión en", "Undo this session's file changes in").to_owned()
         }
         Action::RemoveSkill => crate::tr!(
-            "¿Quitar la skill «{}»? Pi deja de cargarla desde la próxima sesión; sus versiones se guardan.",
-            "Remove the skill «{}»? Pi stops loading it from the next session; its versions are kept.",
+            "¿Quitar la skill «{}»? Pi deja de cargarla desde el próximo mensaje; sus versiones se guardan.",
+            "Remove the skill «{}»? Pi stops loading it from the next message; its versions are kept.",
             clean(&c.id)
         ),
         Action::RemoveService => crate::tr!(

@@ -1612,9 +1612,11 @@ impl Ctx {
                 if let Some(w) = &mut wake {
                     w.start();
                 }
-                let result = session
-                    .run_prompt(&text, &cancel, &mut forward)
-                    .map_err(|e| e.to_string());
+                let result = session.run_prompt(&text, &cancel, &mut forward);
+                if let Err(e @ clio_brain::pi::PiError::Reload(_)) = &result {
+                    let _ = tx.send(Input::Bg(Bg::Unsent(text.clone(), e.to_string())));
+                }
+                let result = result.map_err(|e| e.to_string());
                 // A wake's turn ended: fired, given back to wait, or dropped (said here).
                 if let Some(w) = wake {
                     let ran = result.as_ref().map(|_| ()).map_err(String::as_str);
@@ -2116,6 +2118,7 @@ impl Ctx {
             Cmd::SuggestionStarted(n) => super::suggestions::started(&self.dirs, n),
             Cmd::ChatSteer { text } => {
                 if let Some(session) = self.current_chat() {
+                    let back = text.clone();
                     self.spawn(
                         move |_, _| session.steer(&text).map_err(|e| e.to_string()),
                         |r| match r.and_then(|x| x) {
@@ -2124,7 +2127,8 @@ impl Ctx {
                                 "message sent to the agent",
                             )
                             .into())),
-                            Err(e) => Bg::Done(Err(e)),
+                            // Pi never took it: it is the person's again.
+                            Err(e) => Bg::SteerBack(back, e),
                         },
                     );
                 }

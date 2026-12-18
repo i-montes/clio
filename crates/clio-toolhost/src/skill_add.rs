@@ -2140,7 +2140,7 @@ impl crate::ToolHost {
         }
         let text = if later {
             format!(
-                "set aside from {origin}: {}. The judge read every file clean in the person's place, so Clio adds each by herself when this turn ends, under the person's bypass; then it is available from the next session, and you hear what came of it in a turn she starts by herself. Nothing is installed yet. Do not ask the person for it, and do not add them again meanwhile; go on with the rest.",
+                "set aside from {origin}: {}. The judge read every file clean in the person's place, so Clio adds each by herself when this turn ends, under the person's bypass; then it is available from the next message, and you hear what came of it in a turn she starts by herself. Nothing is installed yet. Do not ask the person for it, and do not add them again meanwhile; go on with the rest.",
                 set.join(", ")
             )
         } else if bypass && all_clean && self.is_unjudged(&req.session) {
@@ -2150,7 +2150,7 @@ impl crate::ToolHost {
             )
         } else {
             format!(
-                "set aside for the person, from {origin}: {}. Each is added only if the person says yes to it (never a permission window); then it is available from the next session. Nothing is installed yet. Do not add them again meanwhile; go on with the rest and say so at the end.",
+                "set aside for the person, from {origin}: {}. Each is added only if the person says yes to it (never a permission window); then it is available from the next message. Nothing is installed yet. Do not add them again meanwhile; go on with the rest and say so at the end.",
                 set.join(", ")
             )
         };

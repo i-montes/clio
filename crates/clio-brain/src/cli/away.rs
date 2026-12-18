@@ -1587,12 +1587,13 @@ impl Drop for WakeTurn {
     }
 }
 
-/// A failure that says nothing of the wake: the tool host or the judge did not answer.
+/// A failure that says nothing of the wake: the tool host or the judge did not answer, or Pi could
+/// not load the skills again before the turn (S-68).
 fn transient(e: &str) -> bool {
     matches!(
         e,
         super::jev::NOT_MARKED | super::jev::FINDINGS_NOT_MARKED | round::JUDGE_SILENT
-    )
+    ) || e.starts_with(clio_brain::pi::RELOAD_FAILED)
 }
 
 /// The line `run-due` prints for a turn it resumed.

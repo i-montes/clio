@@ -436,7 +436,7 @@ impl Pi {
         self.stderr.lock().unwrap().clone()
     }
 
-    fn send(&mut self, mut v: Value) -> String {
+    pub fn send(&mut self, mut v: Value) -> String {
         self.next += 1;
         let id = format!("c{}", self.next);
         v["id"] = json!(id);
@@ -466,6 +466,22 @@ impl Pi {
                 }
             }
         }
+    }
+
+    /// Every event and response until `last` says so, that one included.
+    pub fn until(&mut self, last: impl Fn(&Value) -> bool) -> Vec<Value> {
+        let mut seen = Vec::new();
+        while let Ok(e) = self.rx.recv_timeout(Duration::from_secs(60)) {
+            let done = last(&e);
+            seen.push(e);
+            if done {
+                return seen;
+            }
+        }
+        panic!(
+            "not seen in 60 s: {seen:#?}\nstderr:\n{}",
+            self.stderr_text()
+        )
     }
 
     /// Sends a prompt and returns every event until Pi settles.

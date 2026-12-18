@@ -87,16 +87,16 @@ pub const AGENT_SERVICE_GUARD_TOOLS: [&str; 8] = [
 ];
 /// What a chat registers on top (`CHAT_TOOL_NAMES`, S-73): never a child, a review or a round.
 pub const CHAT_GUARD_TOOLS: [&str; 1] = ["subagent"];
-pub const PROMPT_NAME: &str = "clio-agent@31";
-pub const PROMPT: &str = include_str!("../../../../prompts/system/clio-agent@31.md");
+pub const PROMPT_NAME: &str = "clio-agent@32";
+pub const PROMPT: &str = include_str!("../../../../prompts/system/clio-agent@32.md");
 /// The prompt of a host-mode session: the tools act on the person's real machine.
 /// What the tool host is taught to strike out (`CLIO_TOOLHOST_SCRUB_JSON`): the model's key.
 pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@29";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@29.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@30";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@30.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -152,27 +152,69 @@ fn text(e: impl std::fmt::Display) -> String {
 }
 
 /// The guard: the checkout's own next to Pi's `node_modules` if there is one, else the copy that
-/// travels inside this binary, written beside the installed Pi (refreshed when the binary's
-/// differs). The result is the entry file, which is what `pi -e` and the launch checks take.
+/// travels inside this binary, written beside the installed Pi (`embedded_guard`). The result is the entry file, which is what `pi -e` and the launch checks take.
 pub fn ensure_guard(install: &PiInstall) -> Result<PathBuf, String> {
     let dir = install.dir.join("extensions/clio-guard");
-    let marker = dir.join(".clio-embedded");
-    let entry = |d: &Path| d.join("index.ts").canonicalize().map_err(text);
-    if dir.join("index.ts").is_file() && !marker.exists() {
-        return entry(&dir);
+    if dir.join("index.ts").is_file() && !dir.join(".clio-embedded").exists() {
+        return dir.join("index.ts").canonicalize().map_err(text);
     }
-    let sum: String = Sha256::digest(GUARD_FILES.map(|f| f.1).concat().as_bytes())
+    embedded_guard(&install.dir.join("extensions"), &GUARD_FILES)
+}
+
+/// This build's guard in a folder of its own, named by its content: Pi loads the guard again when
+/// it reloads the skills (S-68), and a `clio` of another build launching a Pi meanwhile writes
+/// its own folder, never this one.
+// shortcut: each build leaves its folder (a few hundred KB), clean them when Pi's install is.
+fn embedded_guard(ext: &Path, files: &[(&str, &str)]) -> Result<PathBuf, String> {
+    let sum: String = Sha256::digest(files.iter().map(|f| f.1).collect::<String>().as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    if std::fs::read_to_string(&marker).ok().as_deref() != Some(&sum) {
-        private_dir(&dir).map_err(text)?;
-        for (name, body) in GUARD_FILES {
-            write_private(&dir.join(name), body.as_bytes()).map_err(text)?;
+    let dir = ext.join(format!("clio-guard-{}", &sum[..16]));
+    let whole = |d: &Path| {
+        files
+            .iter()
+            .all(|(name, body)| std::fs::read_to_string(d.join(name)).is_ok_and(|b| b == *body))
+    };
+    if !whole(&dir) {
+        sweep_built(ext);
+        // Changed by hand: written again. Checked once more, as another `clio` of this build may
+        // have just put it in place, whole.
+        if dir.exists() && !whole(&dir) {
+            std::fs::remove_dir_all(&dir).map_err(text)?;
         }
-        write_private(&marker, sum.as_bytes()).map_err(text)?;
+        // Whole or not at all: built aside, then put in place.
+        let tmp = ext.join(format!(".clio-guard-{}", random_token()?));
+        let built = private_dir(&tmp).map_err(text).and_then(|()| {
+            files.iter().try_for_each(|(name, body)| {
+                write_private(&tmp.join(name), body.as_bytes()).map_err(text)
+            })
+        });
+        // Not put in place (taken by another `clio` of this build): checked below.
+        if built.is_err() || std::fs::rename(&tmp, &dir).is_err() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+        built?;
+        if !whole(&dir) {
+            return Err(format!("could not write the guard in {}", dir.display()));
+        }
     }
-    entry(&dir)
+    dir.join("index.ts").canonicalize().map_err(text)
+}
+
+/// Guard folders left half built by a `clio` that died: one being built now is minutes younger.
+fn sweep_built(ext: &Path) {
+    let stale = |e: &std::fs::DirEntry| {
+        e.file_name().to_string_lossy().starts_with(".clio-guard-")
+            && e.metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|a| a > Duration::from_secs(600)))
+    };
+    for e in std::fs::read_dir(ext).into_iter().flatten().flatten() {
+        if stale(&e) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// The line of a chat prompt where the person's blocks go.
@@ -221,7 +263,11 @@ fn write_named_prompt(
     let dir = paths.root.join("prompts");
     private_dir(&dir).map_err(text)?;
     let p = dir.join(format!("{name}.md"));
-    write_private(&p, compose_prompt(body, entries).as_bytes()).map_err(text)?;
+    // Whole or not at all: an open chat's guard reads it again when Pi reloads its skills, while
+    // another chat that opens may be writing it.
+    let tmp = dir.join(format!(".{name}.md.{}", random_token()?));
+    write_private(&tmp, compose_prompt(body, entries).as_bytes()).map_err(text)?;
+    std::fs::rename(&tmp, &p).map_err(text)?;
     Ok(p)
 }
 
@@ -786,6 +832,73 @@ mod tests {
         assert_eq!(carried, on_disk);
     }
 
+    // Skills from the next message (S-68): Pi loads the guard again from disk, so a `clio` of
+    // another build that launches a Pi meanwhile must not change the files this one loads.
+    #[test]
+    fn a_guard_of_another_build_never_changes_this_ones() {
+        let ext = tempfile::tempdir().unwrap();
+        let ours = embedded_guard(ext.path(), &GUARD_FILES).unwrap();
+        let mut other = GUARD_FILES;
+        other[0].1 = "// another build";
+        let theirs = embedded_guard(ext.path(), &other).unwrap();
+        assert_ne!(ours, theirs);
+        assert_eq!(std::fs::read_to_string(&ours).unwrap(), GUARD_FILES[0].1);
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), other[0].1);
+        assert_eq!(embedded_guard(ext.path(), &GUARD_FILES).unwrap(), ours);
+        // Changed by hand: written again.
+        std::fs::write(&ours, "// changed").unwrap();
+        assert_eq!(embedded_guard(ext.path(), &GUARD_FILES).unwrap(), ours);
+        assert_eq!(std::fs::read_to_string(&ours).unwrap(), GUARD_FILES[0].1);
+        // Written whole or not at all: no half-written folder is left beside them.
+        let mut names: Vec<_> = std::fs::read_dir(ext.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "{names:?}");
+    }
+
+    // A guard folder being built is never left behind: not by a write that failed, and one left
+    // by a crash a while ago is swept at the next write; one being built right now is not.
+    #[test]
+    fn a_guard_folder_being_built_is_never_left_behind() {
+        let ext = tempfile::tempdir().unwrap();
+        let old = ext.path().join(".clio-guard-old");
+        let now = ext.path().join(".clio-guard-now");
+        for d in [&old, &now] {
+            std::fs::create_dir(d).unwrap();
+        }
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+        assert!(embedded_guard(ext.path(), &[("no/such/folder.ts", "x")]).is_err());
+        let mut names: Vec<_> = std::fs::read_dir(ext.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, [".clio-guard-now"]);
+    }
+
+    // Chats of the same build that open at once: each gets the guard, none takes another's away.
+    #[test]
+    fn launches_of_one_build_at_once_all_get_the_guard() {
+        for _ in 0..300 {
+            let ext = tempfile::tempdir().unwrap();
+            let all: Vec<_> = (0..8)
+                .map(|_| {
+                    let ext = ext.path().to_owned();
+                    std::thread::spawn(move || embedded_guard(&ext, &GUARD_FILES))
+                })
+                .collect();
+            for t in all {
+                t.join().unwrap().unwrap();
+            }
+        }
+    }
+
     #[test]
     fn the_guard_waits_for_an_mcp_call_longer_than_a_renewed_call() {
         let (_, index) = GUARD_FILES[0];
@@ -918,8 +1031,8 @@ mod tests {
     fn the_prompt_is_the_one_the_guard_checks() {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
-        assert!(PROMPT.starts_with("version: 31\n"));
-        assert!(HOST_PROMPT.starts_with("version: 29\n"));
+        assert!(PROMPT.starts_with("version: 32\n"));
+        assert!(HOST_PROMPT.starts_with("version: 30\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1781,15 +1894,42 @@ mod tests {
         );
     }
 
+    // `clio-host@30` and `clio-agent@32` are `@29` and `@31` with one change: a registered skill
+    // loads from the next message, no longer from the next session (the chat reloads Pi's skills).
+    #[test]
+    fn the_prompts_30_and_32_load_a_skill_from_the_next_message() {
+        for (name, prompt, was) in [
+            (HOST_PROMPT_NAME, HOST_PROMPT, "clio-host@29"),
+            (PROMPT_NAME, PROMPT, "clio-agent@31"),
+        ] {
+            let (old, new) = (
+                was.split('@').nth(1).unwrap(),
+                name.split('@').nth(1).unwrap(),
+            );
+            assert_eq!(prompt, file(&format!("{name}.md")));
+            assert_eq!(
+                prompt
+                    .replacen(&format!("version: {new}"), &format!("version: {old}"), 1)
+                    .replacen(
+                        "loads from the next message:",
+                        "loads from the next session:",
+                        1
+                    ),
+                file(&format!("{was}.md")),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            (HOST_PROMPT_NAME, PROMPT_NAME),
+            ("clio-host@30", "clio-agent@32")
+        );
+    }
+
     // `clio-host@29` is `@28` with one change in its bypass line: the decisions heading is written
     // only when something was left to the person, never with an empty list.
     #[test]
     fn the_host_prompt_29_writes_its_decisions_heading_only_when_there_are_some() {
         let (was, new) = (file("clio-host@28.md"), file("clio-host@29.md"));
-        assert_eq!(
-            (HOST_PROMPT_NAME, HOST_PROMPT),
-            ("clio-host@29", new.as_str())
-        );
         assert_eq!(
             new.replacen("version: 29", "version: 28", 1).replacen(
                 "When you stop and something was left to the person, end with",
@@ -1979,7 +2119,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@29", "clio-agent@31")
+            ("clio-host@30", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

@@ -549,3 +549,94 @@ fn a_compaction_between_turns_asks_for_the_summary_in_the_next_message() {
     let next = pre.prepare("sigue", "2026-11-04 00:10 -05:00").text;
     assert!(next.contains(COMPACTED_ASK), "{next}");
 }
+
+/// A fake Pi whose guard (this file, standing in for it) reloads as `mode` says (fake_pi.js).
+fn fake_reload(mode: &str) -> RpcClient {
+    let node = pi_support::node().unwrap();
+    let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi_support/fake_pi.js");
+    let mut cmd = clio_core::child::command(&node.path);
+    cmd.arg(&js)
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", node.dir().display()))
+        .env("FAKE_PI_RELOAD", mode)
+        .env("FAKE_PI_GUARD", &js);
+    RpcClient::spawn(&mut cmd).unwrap()
+}
+
+// Skills from the next message (S-68): `/clio-reload` goes only to a guard that offers it (Pi would
+// take it for a message to the model otherwise), and a reload that does not bring back the same
+// guard, with the same tools and nothing more, on the same model, kills Pi. Pi 1.4 answers
+// "handled" even when the command failed (`refuse`): it is killed too.
+#[test]
+fn a_reload_goes_on_only_with_the_same_guard_back() {
+    if need("a_reload_goes_on_only", false).is_none() {
+        return;
+    }
+    use clio_brain::pi::launch::reload;
+    let skills = tempfile::tempdir().unwrap();
+    let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi_support/fake_pi.js");
+    let go = Cancel::default();
+    let c = fake_reload("ok");
+    assert!(reload(&c, skills.path(), &js, &go).unwrap());
+    assert!(c.get_state().is_ok(), "Pi goes on");
+    // The guard on disk is not the one Pi runs (another folder, a checkout's changed): not sent.
+    let c = fake_reload("ok");
+    let other = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    assert!(!reload(&c, skills.path(), &other, &go).unwrap());
+    assert!(c.get_state().is_ok(), "Pi goes on");
+    assert!(
+        reload(&c, skills.path(), &js, &go).unwrap(),
+        "it was not sent before"
+    );
+    // No guard offers it: nothing is sent, no turn starts.
+    let c = fake(None);
+    assert!(!reload(&c, skills.path(), &js, &go).unwrap());
+    assert!(c.next_event(Duration::from_millis(300)).unwrap().is_none());
+    for mode in [
+        "refuse", "broken", "extra", "fewer", "prompt", "queued", "model",
+    ] {
+        let c = fake_reload(mode);
+        assert!(
+            matches!(
+                reload(&c, skills.path(), &js, &go),
+                Err(PiError::Verification(_))
+            ),
+            "{mode}"
+        );
+        assert!(c.get_state().is_err(), "{mode}: Pi was killed");
+    }
+}
+
+// A reload waits for the turn that runs and loads the guard again: longer than a command's 30 s.
+#[test]
+fn a_slow_reload_is_waited_for() {
+    if need("a_slow_reload_is_waited_for", false).is_none() {
+        return;
+    }
+    let skills = tempfile::tempdir().unwrap();
+    let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi_support/fake_pi.js");
+    let c = fake_reload("slow");
+    assert!(clio_brain::pi::launch::reload(&c, skills.path(), &js, &Cancel::default()).unwrap());
+}
+
+// Esc stops a reload that hangs: as any reload that did not come back, Pi is killed.
+#[test]
+fn a_reload_stops_when_cancelled() {
+    if need("a_reload_stops_when_cancelled", false).is_none() {
+        return;
+    }
+    let skills = tempfile::tempdir().unwrap();
+    let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi_support/fake_pi.js");
+    let c = fake_reload("slow");
+    let stop = Cancel::default();
+    let s = stop.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        s.cancel();
+    });
+    let t0 = Instant::now();
+    let r = clio_brain::pi::launch::reload(&c, skills.path(), &js, &stop);
+    assert!(matches!(r, Err(PiError::Cancelled)), "{r:?}");
+    assert!(t0.elapsed() < Duration::from_secs(10));
+    assert!(c.get_state().is_err(), "Pi was killed");
+}

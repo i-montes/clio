@@ -733,6 +733,17 @@ impl RpcClient {
         fields: Value,
         timeout: Duration,
     ) -> Result<Value, PiError> {
+        self.request_until(kind, fields, timeout, None)
+    }
+
+    /// `request_with` that also stops waiting (`PiError::Cancelled`) once `cancel` is raised.
+    pub fn request_until(
+        &self,
+        kind: &str,
+        fields: Value,
+        timeout: Duration,
+        cancel: Option<&Cancel>,
+    ) -> Result<Value, PiError> {
         let id = format!("clio-{}", self.next_id.fetch_add(1, Ordering::SeqCst));
         let (tx, rx) = mpsc::channel();
         self.pending
@@ -749,7 +760,24 @@ impl RpcClient {
             self.forget(&id);
             return Err(e);
         }
-        match rx.recv_timeout(timeout) {
+        let end = Instant::now() + timeout;
+        let got = loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let step = if cancel.is_some() {
+                left.min(Duration::from_millis(100))
+            } else {
+                left
+            };
+            match rx.recv_timeout(step) {
+                Err(RecvTimeoutError::Timeout) if cancel.is_some_and(Cancel::is_cancelled) => {
+                    self.forget(&id);
+                    return Err(PiError::Cancelled);
+                }
+                Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
+                r => break r,
+            }
+        };
+        match got {
             Ok(r) if r.success => Ok(r.data),
             Ok(r) => Err(PiError::Command {
                 command: kind.to_owned(),

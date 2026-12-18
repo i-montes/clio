@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::common::fake_model::{FakeModel, Turn, last_tool_text};
 use crate::common::*;
 use crate::stack::{call, system_text, taint_entries};
-use serde_json::json;
+use serde_json::{Value, json};
 
 const MD: &str = "---\nname: demo\ndescription: \"Says hello in the house style. Use when the person wants a greeting.\"\n---\n\nSay hello, then the date.\n\n## How to verify\n\ntrue\n";
 
@@ -189,4 +189,77 @@ fn nothing_the_model_does_writes_the_skills_folder() {
             .join("demo/owned")
             .exists()
     );
+}
+
+// The chat sends `clio-reload` only between turns; sent while one runs (Pi may still retry or
+// compact after the chat saw it end), it waits for the turn: the turn ends, then Pi reloads.
+#[test]
+fn a_reload_waits_for_the_turn_that_runs() {
+    let Some(node) = pi_available() else {
+        return;
+    };
+    let w = world();
+    let mut first = true;
+    let model = FakeModel::start(Box::new(move |_| {
+        if std::mem::take(&mut first) {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        Turn::Text("done".into())
+    }));
+    let o = Opts {
+        skills: Some(skills_of(&w)),
+        ..Opts::default()
+    };
+    let mut s = stack(&node, &w, &model, false, &o);
+    s.pi.send(json!({"type": "prompt", "message": "go"}));
+    s.pi.until(|e| e["type"] == "agent_start");
+    let id =
+        s.pi.send(json!({"type": "prompt", "message": "/clio-reload"}));
+    let seen =
+        s.pi.until(|e| e["type"] == "response" && e["id"] == id.as_str());
+    assert!(
+        seen.iter().any(|e| e["type"] == "agent_settled"),
+        "{seen:#?}"
+    );
+    assert_eq!(seen.last().unwrap()["data"]["disposition"], "handled");
+}
+
+// A chat's title is asked once per chat: a reload (S-68) starts the guard again, and a session
+// whose first title came back empty is not asked again after it.
+#[test]
+fn a_reload_does_not_ask_for_the_title_again() {
+    let Some(node) = pi_available() else {
+        return;
+    };
+    let w = world();
+    // The title comes back empty: the session stays without a name.
+    let model = FakeModel::start(Box::new(|req: &Value| {
+        Turn::Text(if req.to_string().contains("You name conversations") {
+            String::new()
+        } else {
+            "listo".into()
+        })
+    }));
+    let o = Opts {
+        skills: Some(skills_of(&w)),
+        person: true,
+        ..Opts::default()
+    };
+    let mut s = stack(&node, &w, &model, false, &o);
+    let titles = || {
+        model
+            .requests()
+            .iter()
+            .filter(|r| r.to_string().contains("You name conversations"))
+            .count()
+    };
+    s.pi.prompt("arregla el login");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(titles(), 1);
+    let id =
+        s.pi.send(json!({"type": "prompt", "message": "/clio-reload"}));
+    s.pi.until(|e| e["type"] == "response" && e["id"] == id.as_str());
+    s.pi.prompt("otra cosa");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(titles(), 1, "once per chat");
 }

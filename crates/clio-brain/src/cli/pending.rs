@@ -1194,7 +1194,7 @@ fn register_skill(dirs: &Dirs, p: &Pending) -> Res<String> {
         },
     )?;
     Ok(format!(
-        "the skill «{name}» is registered (version {n}): available from the next session"
+        "the skill «{name}» is registered (version {n}): available from the next message"
     ))
 }
 
