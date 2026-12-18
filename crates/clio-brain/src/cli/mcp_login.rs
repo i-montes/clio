@@ -1204,6 +1204,26 @@ pub fn chat(
     )
 }
 
+/// The page's sign-in of remote server `name`, on a worker: `show` gets the note and the address
+/// to open (the page opens it in a tab of its own); a key's box is not the page's, so a server
+/// that signs in with a key is told to sign in at the terminal or in the chat. One at a time, as
+/// the chat's.
+pub(crate) fn from_page(d: &Dirs, name: &str, show: &mut dyn FnMut(&str, &str)) -> Res<String> {
+    let _one = match ONE.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Err(ONE_AT_A_TIME.into()),
+    };
+    run(
+        d,
+        &[name],
+        &mut Person {
+            show,
+            ask: &mut |_| None,
+        },
+    )
+}
+
 /// Clio opens the sign-in (or the key's box) of remote server `name` by herself, as `/mcp login
 /// <name>` does in the chat (the pasted way where no browser can be opened), once the sign-in open
 /// before it ended; the action log says the model had her open it. `None`: it no longer waits.

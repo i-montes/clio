@@ -1244,6 +1244,15 @@ fn disable(d: &Dirs, tool: Option<&Path>) -> Res<Vec<String>> {
     super::timer::disable_in(&d.home, tool)
 }
 
+/// The person's `enable` (`on`) or `disable` of the services timer: what it says.
+pub(crate) fn timer_set(d: &Dirs, on: bool) -> Res<Vec<String>> {
+    if on {
+        enable(d, &exe()?, super::timer::tool().as_deref())
+    } else {
+        disable(d, super::timer::tool().as_deref())
+    }
+}
+
 fn exe() -> Res<PathBuf> {
     std::env::current_exe().map_err(|e| e.to_string())
 }
@@ -1312,7 +1321,7 @@ pub(crate) fn timer_active(home: &Path) -> bool {
 
 // ---- the person's commands ------------------------------------------------------------------
 
-fn list_lines(d: &Dirs) -> Vec<String> {
+pub(crate) fn list_lines(d: &Dirs) -> Vec<String> {
     let root = root(d);
     let now = now_ms();
     let mut out: Vec<String> = sv::status_list(&root, now, sv::local_offset(now))
@@ -1338,7 +1347,7 @@ fn list_lines(d: &Dirs) -> Vec<String> {
     out
 }
 
-fn show_lines(d: &Dirs, name: &str) -> Res<Vec<String>> {
+pub(crate) fn show_lines(d: &Dirs, name: &str) -> Res<Vec<String>> {
     let root = root(d);
     let rec = sv::record(&root, name).ok_or_else(|| format!("there is no service «{name}»"))?;
     let now = now_ms();
@@ -1509,7 +1518,7 @@ pub(crate) fn run_for_with(
     )))
 }
 
-fn run_now(d: &Dirs, name: &str) -> Res<String> {
+pub(crate) fn run_now(d: &Dirs, name: &str) -> Res<String> {
     let jail = service_jail().ok();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     run_now_with(d, name, jail.as_ref().and_then(|j| j.scope()), &exe)
@@ -1602,8 +1611,8 @@ pub fn cmd(d: &Dirs, args: &[String]) -> Res<()> {
             }
             say(skills::remove_in(&root, Kind::Service, &n))
         }
-        Some("enable") => print(enable(d, &exe()?, super::timer::tool().as_deref())?),
-        Some("disable") => print(disable(d, super::timer::tool().as_deref())?),
+        Some("enable") => print(timer_set(d, true)?),
+        Some("disable") => print(timer_set(d, false)?),
         Some("daemon") => print(super::timer::daemon(
             &exe()?,
             args.iter().any(|a| a == "--plist"),

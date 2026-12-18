@@ -1,7 +1,7 @@
 import { ChevronDown, CircleAlert, Hand, KeyRound, ShieldAlert, TriangleAlert } from "lucide-react";
 
 import { useLive } from "../api/client";
-import { type PendingItem, PendingSchema } from "../api/schemas";
+import { type PendingItem, PendingSchema, type Row } from "../api/schemas";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Badge } from "../components/ui/badge";
 import { Card, CardContent } from "../components/ui/card";
@@ -21,15 +21,21 @@ function Rows({ item }: { item: PendingItem }) {
       </pre>
     );
   }
-  // Consecutive text rows are one block: a file's lines read as the file.
-  const groups: { kind: string; text: string }[] = [];
-  for (const r of item.rows) {
+  return <RowList rows={item.rows} />;
+}
+
+/** The rows of the chat's box: consecutive text rows are one block, so a file reads as the file. */
+export function RowList({ rows, className }: { rows: Row[]; className?: string }) {
+  const groups: Row[] = [];
+  for (const r of rows) {
     const last = groups[groups.length - 1];
     if (r.kind === "text" && last?.kind === "text") last.text += `\n${r.text}`;
     else groups.push({ ...r });
   }
   return (
-    <div className="flex max-h-[40rem] flex-col gap-1.5 overflow-auto rounded-md border bg-muted/40 p-3 text-sm">
+    <div
+      className={cn("flex max-h-[40rem] flex-col gap-1.5 overflow-auto rounded-md border bg-muted/40 p-3 text-sm", className)}
+    >
       {groups.map((r, n) =>
         r.kind === "text" ? (
           <pre key={n} className="font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">

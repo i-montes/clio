@@ -10,11 +10,14 @@ mod api;
 mod assets;
 mod auth;
 mod config;
+mod parts;
 mod status;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_config;
+#[cfg(test)]
+mod tests_parts;
 #[cfg(test)]
 mod tests_status;
 
@@ -219,6 +222,7 @@ struct Server {
     code: auth::Code,
     doctor: Arc<Mutex<api::Doctor>>,
     collect: fn(&Dirs) -> Report,
+    parts: parts::Live,
 }
 
 /// Serves until the page asks to stop, nothing comes for `opts.idle`, or the code is used twice.
@@ -230,6 +234,7 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts, code: auth::
         code,
         doctor: Arc::default(),
         collect: opts.doctor,
+        parts: parts::Live::default(),
     };
     let mut last = std::time::Instant::now();
     loop {
@@ -333,7 +338,13 @@ impl Server {
             (Method::Post, "/api/shutdown") => {
                 (Reply::json(200, &json!({"ok": true})), Some(Stop::Asked))
             }
-            _ => (Reply::error(404, "not found"), None),
+            (m, _) => {
+                let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                match parts::route(&self.parts, &self.dirs, m.as_str(), path, &body) {
+                    Some((status, v)) => (Reply::json(status, &v), None),
+                    None => (Reply::error(404, "not found"), None),
+                }
+            }
         }
     }
 

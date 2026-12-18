@@ -1,0 +1,575 @@
+//! The page's Piezas: the MCP servers, the skills, the services, the wakes, the round and away,
+//! each with what the person may do with it. Every action calls the function the command line
+//! calls once the person said yes there; the page asks its own yes first (a removal, the tools
+//! to confirm, a skill to add), never a terminal.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use clio_toolhost::mcp::Mode;
+use serde_json::{Value, json};
+
+use super::super::home::Dirs;
+use super::super::skills::{self, Kind};
+use super::super::tui::ask::Part;
+use super::super::tui::sanitize;
+use super::super::{Res, away, mcp_login, mcp_servers, now_ms, round, services, wakes};
+
+/// What runs on a worker while the page asks how it goes: a sign-in, a round, a service's run.
+#[derive(Default)]
+pub(crate) struct Live {
+    login: Arc<Mutex<Option<Login>>>,
+    /// By `round` or `service:<name>`: `None` while it runs, then what it said or why it failed.
+    jobs: Arc<Mutex<HashMap<String, Job>>>,
+}
+
+/// A job: `None` while it runs.
+type Job = Option<Result<String, String>>;
+
+impl Live {
+    /// `work` on a worker under `key`, unless one runs there already.
+    fn start(&self, key: &str, work: impl FnOnce() -> Res<String> + Send + 'static) -> bool {
+        {
+            let mut jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+            if jobs.get(key).is_some_and(Option::is_none) {
+                return false;
+            }
+            jobs.insert(key.to_owned(), None);
+        }
+        let (jobs, key) = (Arc::clone(&self.jobs), key.to_owned());
+        std::thread::spawn(move || {
+            let done = work()
+                .map(|s| sanitize::multiline(&s))
+                .map_err(|e| sanitize::multiline(&e));
+            jobs.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key, Some(done));
+        });
+        true
+    }
+
+    /// `{running, said, error}` of the job under `key`.
+    fn job(&self, key: &str) -> Value {
+        let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+        let j = jobs.get(key);
+        json!({
+            "running": j.is_some_and(Option::is_none),
+            "said": j.and_then(|j| j.as_ref()?.as_ref().ok()),
+            "error": j.and_then(|j| j.as_ref()?.as_ref().err()),
+        })
+    }
+}
+
+/// A sign-in the page started: its server, the address to open, and how it ended.
+#[derive(Clone, Default)]
+struct Login {
+    name: String,
+    note: Option<String>,
+    url: Option<String>,
+    done: Option<Result<String, String>>,
+}
+
+/// An answer: its status and JSON.
+pub(crate) type Out = (u16, Value);
+
+fn said(r: Res<String>) -> Out {
+    match r {
+        Ok(s) => (200, json!({ "said": sanitize::multiline(&s) })),
+        Err(e) => (422, json!({ "error": sanitize::multiline(&e) })),
+    }
+}
+
+fn bad(why: &str) -> Out {
+    (400, json!({ "error": why }))
+}
+
+fn not_found() -> Out {
+    (404, json!({ "error": "not found" }))
+}
+
+fn rows(r: Vec<(Part, String)>) -> Vec<Value> {
+    r.into_iter()
+        .map(|(p, text)| {
+            let kind = match p {
+                Part::Head => "head",
+                Part::Label => "label",
+                Part::Text => "text",
+                Part::Warn => "warn",
+            };
+            json!({ "kind": kind, "text": sanitize::multiline(&text) })
+        })
+        .collect()
+}
+
+fn lines(r: Res<Vec<String>>) -> Value {
+    match r {
+        Ok(l) => json!(l.iter().map(|l| sanitize::line(l)).collect::<Vec<_>>()),
+        Err(e) => json!([sanitize::line(&e)]),
+    }
+}
+
+/// A part's name as Clio's stores take it (Pi's rules): nothing else reaches a function.
+fn name_ok(n: &str) -> bool {
+    clio_toolhost::skills::valid_name(n)
+}
+
+/// `/api/parts/...`: `None` when nothing here answers it.
+pub(crate) fn route(live: &Live, d: &Dirs, method: &str, path: &str, body: &Value) -> Option<Out> {
+    let rest = path.strip_prefix("/api/parts/")?;
+    let w: Vec<&str> = rest.split('/').collect();
+    let get = method == "GET";
+    let post = method == "POST";
+    Some(match (w.as_slice(), get, post) {
+        (["mcp"], true, _) => (200, mcp_list(d)),
+        (["mcp", "add"], _, true) => mcp_add(d, body),
+        (["mcp", n], true, _) if name_ok(n) => mcp_show(d, n),
+        (["mcp", n, "login"], true, _) if name_ok(n) => (200, login_state(live, n)),
+        (["mcp", n, verb], _, true) if name_ok(n) => mcp_act(live, d, n, verb, body),
+        (["skills"], true, _) => (200, skills_list(d)),
+        (["skills", "show"], _, true) => skills_show(d, body),
+        (["skills", "add"], _, true) => skills_add(d, body),
+        (["skills", n, verb], _, true) if name_ok(n) => {
+            kind_act(&skills::root(d), Kind::Skill, n, verb)
+        }
+        (["services"], true, _) => (200, services_list(live, d)),
+        (["services", "timer"], _, true) => match body["on"].as_bool() {
+            Some(on) => match services::timer_set(d, on) {
+                Ok(l) => (200, json!({ "said": l.join("\n") })),
+                Err(e) => said(Err(e)),
+            },
+            None => bad("on: true or false"),
+        },
+        (["services", n], true, _) if name_ok(n) => (
+            200,
+            json!({
+                "lines": lines(services::show_lines(d, n)),
+                "logs": lines(services::logs_lines(d, n)),
+            }),
+        ),
+        (["services", n, "run"], _, true) if name_ok(n) => service_run(live, d, n),
+        (["services", n, verb], _, true) if name_ok(n) => {
+            kind_act(&services::root(d), Kind::Service, n, verb)
+        }
+        (["wakes"], true, _) => (200, wakes_list(d)),
+        (["wakes", id, "cancel"], _, true) => said(wakes::cancel(d, id)),
+        (["round", "now"], _, true) => round_now(live, d),
+        (["round"], true, _) => (200, live.job("round")),
+        (["away"], true, _) => (
+            200,
+            json!({ "off": away::is_off(d), "lines": lines(Ok(away::lines(d))) }),
+        ),
+        (["away", "stop"], _, true) => said(away::stop(d)),
+        (["away", "off"], _, true) => said(away::set_off(d, true)),
+        (["away", "on"], _, true) => said(away::set_off(d, false)),
+        _ => not_found(),
+    })
+}
+
+// ---- MCP ---------------------------------------------------------------------------------------
+
+fn mcp_list(d: &Dirs) -> Value {
+    let root = mcp_servers::root(d);
+    let servers: Vec<Value> = mcp_servers::servers(d)
+        .into_iter()
+        .map(|l| {
+            let tools: Vec<Value> = l
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "name": sanitize::line(&t.name),
+                        "free": t.mode == Mode::Free,
+                        "flagged": t.flagged,
+                        "read_only": t.read_only,
+                        "means": mcp_servers::mode_text(t),
+                        "description": sanitize::multiline(&t.description),
+                    })
+                })
+                .collect();
+            json!({
+                "name": l.name,
+                "state": sanitize::line(&l.state),
+                "on": l.on,
+                "confirmed": l.confirmed,
+                "remote": l.remote,
+                "signs_in": l.signs_in,
+                "source": sanitize::line(&l.source),
+                "hosts": sanitize::line(&l.hosts),
+                "description": sanitize::line(&l.description),
+                "tools": tools,
+                "last_error": l.last_error.as_deref().map(sanitize::line),
+            })
+        })
+        .collect();
+    let catalog: Vec<Value> = clio_toolhost::catalog::catalog()
+        .servers
+        .iter()
+        .map(|e| {
+            json!({
+                "name": e.name,
+                "lines": mcp_servers::catalog_line(e, &root)
+                    .iter()
+                    .map(|l| sanitize::line(l.trim()))
+                    .collect::<Vec<_>>(),
+                // As `clio mcp add` reads it: one installed under a name its entry had counts.
+                "installed": mcp_servers::installed_as_catalog(
+                    d,
+                    &mcp_servers::installed_package(d, &e.name).unwrap_or_else(|| e.clone()),
+                ),
+            })
+        })
+        .collect();
+    json!({ "servers": servers, "catalog": catalog })
+}
+
+/// One server: `clio mcp show` and `logs`, and the tools to confirm with the digest of exactly
+/// that list (the page sends it back with the person's yes).
+fn mcp_show(d: &Dirs, n: &str) -> Out {
+    if skills::record(&mcp_servers::root(d), n).is_none() {
+        return not_found();
+    }
+    let confirm = mcp_servers::confirm_rows(d, n)
+        .ok()
+        .map(|(r, digest)| json!({ "rows": rows(r), "digest": digest }));
+    (
+        200,
+        json!({
+            "lines": lines(mcp_servers::show_lines(d, n, false)),
+            "logs": lines(mcp_servers::logs_lines(d, n)),
+            "confirm": confirm,
+        }),
+    )
+}
+
+fn mcp_act(live: &Live, d: &Dirs, n: &str, verb: &str, body: &Value) -> Out {
+    match verb {
+        "on" => said(mcp_servers::set_on(d, n, true)),
+        "off" => said(mcp_servers::set_on(d, n, false)),
+        "mode" => {
+            let mode = match body["mode"].as_str() {
+                Some("allow") => Mode::Free,
+                Some("ask") => Mode::Ask,
+                _ => return bad("mode: allow or ask"),
+            };
+            match body["tool"].as_str() {
+                Some(t) => said(mcp_servers::set_mode(d, n, t, mode)),
+                None => bad("tool: its name"),
+            }
+        }
+        "confirm" => match body["digest"].as_str() {
+            Some(shown) => match mcp_servers::confirm(d, n, shown) {
+                Ok(s) => said(Ok(s)),
+                // The list changed since the page showed it: shown again, never confirmed.
+                Err(e) => (409, json!({ "error": sanitize::multiline(&e) })),
+            },
+            None => bad("digest: the list shown"),
+        },
+        "remove" => {
+            if skills::record(&mcp_servers::root(d), n).is_none() {
+                return not_found();
+            }
+            said(mcp_servers::remove(d, n))
+        }
+        "logout" => said(mcp_login::logout(d, n)),
+        "login" => login_start(live, d, n),
+        _ => not_found(),
+    }
+}
+
+/// `clio mcp add <name>` of Clio's catalog: set aside as the person's ask, for their yes in
+/// Approvals (or `clio approve`); one already installed as the catalog has it is said so.
+fn mcp_add(d: &Dirs, body: &Value) -> Out {
+    let Some(name) = body["name"].as_str() else {
+        return bad("name: a catalog server");
+    };
+    let e = match mcp_servers::installed_package(d, name) {
+        Some(e) => e,
+        None => match mcp_servers::catalog_entry(name) {
+            Ok(e) => e,
+            Err(e) => return said(Err(e)),
+        },
+    };
+    if mcp_servers::installed_as_catalog(d, &e) {
+        return said(Err(crate::tr!(
+            "«{}» ya está instalado como lo trae el catálogo de Clio",
+            "«{}» is installed as Clio's catalog has it",
+            e.name
+        )));
+    }
+    match mcp_servers::propose_catalog(d, &e) {
+        Ok(p) => (
+            200,
+            json!({
+                "said": crate::tr!(
+                    "apartado {}: espera tu visto bueno en Aprobaciones (o clio approve {})",
+                    "set aside {}: it waits for your yes in Approvals (or clio approve {})",
+                    p.id,
+                    p.id
+                ),
+                "id": p.id,
+                "rows": mcp_servers::proposal_rows(&p)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|l| sanitize::line(l))
+                    .collect::<Vec<_>>(),
+            }),
+        ),
+        Err(e) => said(Err(e)),
+    }
+}
+
+/// A sign-in starts on a worker; the page asks `GET .../login` for the address to open and how
+/// it ended.
+fn login_start(live: &Live, d: &Dirs, n: &str) -> Out {
+    {
+        let mut l = live.login.lock().unwrap_or_else(PoisonError::into_inner);
+        if l.as_ref().is_some_and(|l| l.done.is_none()) {
+            return said(Err(mcp_login::ONE_AT_A_TIME.into()));
+        }
+        *l = Some(Login {
+            name: n.to_owned(),
+            ..Login::default()
+        });
+    }
+    let (slot, d, n) = (Arc::clone(&live.login), d.clone(), n.to_owned());
+    std::thread::spawn(move || {
+        let set = |f: &dyn Fn(&mut Login)| {
+            if let Some(l) = slot.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                f(l);
+            }
+        };
+        let done = mcp_login::from_page(&d, &n, &mut |note, url| {
+            set(&|l| {
+                l.note = Some(sanitize::multiline(note));
+                l.url = Some(url.to_owned());
+            });
+        });
+        set(&|l| l.done = Some(done.clone()));
+    });
+    (200, json!({ "said": crate::tr!("arrancó", "started") }))
+}
+
+fn login_state(live: &Live, n: &str) -> Value {
+    let l = live.login.lock().unwrap_or_else(PoisonError::into_inner);
+    match l.as_ref().filter(|l| l.name == n) {
+        None => json!({ "running": false, "note": null, "url": null, "said": null, "error": null }),
+        Some(l) => json!({
+            "running": l.done.is_none(),
+            "note": l.note,
+            // Only a web address: the page opens it in a tab of its own.
+            "url": l.url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://")),
+            "said": l.done.as_ref().and_then(|d| d.as_ref().ok()).map(|s| sanitize::multiline(s)),
+            "error": l.done.as_ref().and_then(|d| d.as_ref().err()).map(|s| sanitize::multiline(s)),
+        }),
+    }
+}
+
+// ---- skills and services -----------------------------------------------------------------------
+
+/// On, off, back a version or removed, as `clio skills` and `clio services` do.
+fn kind_act(root: &std::path::Path, kind: Kind, n: &str, verb: &str) -> Out {
+    if skills::record(root, n).is_none() {
+        return not_found();
+    }
+    said(match verb {
+        "on" => skills::set_enabled_in(root, kind, n, true, ""),
+        "off" => skills::set_enabled_in(root, kind, n, false, skills::OFF_BY_PERSON),
+        "undo" => skills::undo_in(root, kind, n),
+        "remove" => skills::remove_in(root, kind, n),
+        _ => return not_found(),
+    })
+}
+
+fn records(root: &std::path::Path) -> Vec<Value> {
+    skills::records(root)
+        .iter()
+        .map(|r| {
+            json!({
+                "name": r.name,
+                "description": sanitize::line(&r.description),
+                "enabled": r.enabled,
+                "off": r.off.as_deref().map(sanitize::line),
+                "version": r.current,
+                "versions": r.versions.len(),
+                "failures": r.failures,
+            })
+        })
+        .collect()
+}
+
+fn skills_list(d: &Dirs) -> Value {
+    json!({ "skills": records(&skills::root(d)) })
+}
+
+/// What `source` (and `names`) say in the body.
+fn source_of(body: &Value) -> Result<(String, Vec<String>), Out> {
+    let source = body["source"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| bad("source: a folder, owner/repo or a GitHub address"))?;
+    let names = body["names"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((source.trim().to_owned(), names))
+}
+
+/// `clio skills add --show`: every skill found, its rows and every file whole, cleaned; and the
+/// SHA-256 of each, which the person's yes sends back.
+fn skills_show(d: &Dirs, body: &Value) -> Out {
+    let (source, names) = match source_of(body) {
+        Ok(s) => s,
+        Err(o) => return o,
+    };
+    let items = match skills::found(d, &source, &names) {
+        Ok(i) => i,
+        Err(e) => return said(Err(e)),
+    };
+    let shown: Vec<Value> = items
+        .iter()
+        .map(|a| {
+            let s = |k: &str| a[k].as_str().unwrap_or("");
+            let mut files =
+                vec![json!({ "path": "SKILL.md", "text": sanitize::multiline(s("skill_md")) })];
+            files.extend(a["files"].as_array().into_iter().flatten().map(|f| {
+                json!({
+                    "path": sanitize::line(f["path"].as_str().unwrap_or("")),
+                    "text": sanitize::multiline(f["content"].as_str().unwrap_or("")),
+                })
+            }));
+            let resources: Vec<Value> = a["resources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| {
+                    json!({
+                        "path": sanitize::line(r["path"].as_str().unwrap_or("")),
+                        "size": r["size"].as_u64().unwrap_or(0),
+                    })
+                })
+                .collect();
+            json!({
+                "name": sanitize::line(s("name")),
+                "sha256": s("sha256"),
+                "rows": rows(super::super::tui::ask::added_rows(a)),
+                "files": files,
+                "resources": resources,
+            })
+        })
+        .collect();
+    (200, json!({ "items": shown }))
+}
+
+/// The person's yes to what `skills_show` showed (`shown`: each skill's SHA-256): the source is
+/// read again and added only if it is exactly that; a skill that changed since adds nothing.
+fn skills_add(d: &Dirs, body: &Value) -> Out {
+    let (source, names) = match source_of(body) {
+        Ok(s) => s,
+        Err(o) => return o,
+    };
+    let Some(shown) = body["shown"].as_array() else {
+        return bad("shown: the SHA-256 of each skill shown");
+    };
+    let shown: Vec<&str> = shown.iter().filter_map(Value::as_str).collect();
+    let items = match skills::found(d, &source, &names) {
+        Ok(i) => i,
+        Err(e) => return said(Err(e)),
+    };
+    let now: Vec<&str> = items
+        .iter()
+        .map(|a| a["sha256"].as_str().unwrap_or(""))
+        .collect();
+    if now.is_empty() || now != shown {
+        return (
+            409,
+            json!({ "error": crate::tr!(
+                "lo que hay en el origen no es lo que se mostró (cambió desde entonces): no se añadió nada; míralo otra vez",
+                "what is at the source is not what was shown (it changed since): nothing was added; show it again"
+            ) }),
+        );
+    }
+    let root = skills::root(d);
+    let mut out = Vec::new();
+    for a in &items {
+        match skills::register_found(&root, a) {
+            Ok(s) => out.push(s),
+            Err(e) => out.push(e),
+        }
+    }
+    said(Ok(out.join("\n")))
+}
+
+fn services_list(live: &Live, d: &Dirs) -> Value {
+    let root = services::root(d);
+    let mut list = records(&root);
+    for r in &mut list {
+        let key = format!("service:{}", r["name"].as_str().unwrap_or(""));
+        r["run"] = live.job(&key);
+    }
+    json!({
+        "services": list,
+        "lines": lines(Ok(services::list_lines(d))),
+        "timer": super::super::timer::files_exist(&d.home),
+    })
+}
+
+/// `clio services run <name>`, on a worker: a service may run for minutes. The list says when it
+/// ended and what it said; its log says the rest.
+fn service_run(live: &Live, d: &Dirs, n: &str) -> Out {
+    if skills::record(&services::root(d), n).is_none() {
+        return not_found();
+    }
+    let (d2, n2) = (d.clone(), n.to_owned());
+    if !live.start(&format!("service:{n}"), move || services::run_now(&d2, &n2)) {
+        return said(Err(crate::tr!(
+            "«{n}» ya está corriendo desde la página",
+            "«{n}» is running from the page already"
+        )));
+    }
+    (200, json!({ "said": crate::tr!("arrancó", "started") }))
+}
+
+// ---- wakes and the round -----------------------------------------------------------------------
+
+fn wakes_list(d: &Dirs) -> Value {
+    let all: Vec<Value> = clio_toolhost::wakes::list(&away::wakes_dir(d))
+        .iter()
+        .map(|w| {
+            json!({
+                "id": w.id,
+                "line": wakes::line(d, w),
+                "waiting": w.state == clio_toolhost::wakes::WakeState::Waiting,
+                "at_ms": w.at_ms,
+                "note": sanitize::multiline(&w.note),
+            })
+        })
+        .collect();
+    json!({ "wakes": all })
+}
+
+/// `clio round now`, on a worker: the page asks `GET /api/parts/round` until it ends, with what
+/// the command line prints; the round is then in `/api/rounds`.
+fn round_now(live: &Live, d: &Dirs) -> Out {
+    let d = d.clone();
+    let started = live.start("round", move || {
+        Ok(match round::run(&d, "person", now_ms())? {
+            Some(x) => std::iter::once(crate::tr!("ronda: {}", "round: {}", x.outcome))
+                .chain(x.notices)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            None => String::new(),
+        })
+    });
+    if !started {
+        return said(Err(crate::tr!(
+            "ya corre una ronda que pediste desde la página",
+            "a round from the page is running already"
+        )));
+    }
+    (200, json!({ "said": crate::tr!("arrancó", "started") }))
+}
