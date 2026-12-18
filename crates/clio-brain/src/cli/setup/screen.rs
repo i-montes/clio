@@ -718,12 +718,18 @@ pub fn wizard(
     ui.view.page = Page::Doing;
     opts.update = action == Action::Update;
     // Every question first; after the last answer nothing stops until the last screen.
-    let (failed, replaced, left, blocked) = {
+    let (failed, replaced, left, blocked, said) = {
         let mut r = super::run_with(dirs, lang, sys, pins, opts.clone(), &mut ui);
         r.ask_all(&steps);
         r.all(&steps);
         r.sign_in(&steps);
-        (r.failed, r.replaced, r.left, r.blocked)
+        (
+            r.failed,
+            r.replaced,
+            r.left,
+            r.blocked,
+            std::mem::take(&mut r.said),
+        )
     };
     if replaced {
         ui.close();
@@ -752,6 +758,10 @@ pub fn wizard(
     let chat = !failed && !removed && blocked.is_none();
     let go = !done_shown(opts.new_install, &end) || ui.show(page).is_some();
     ui.close();
+    // What clio-memory said as it left (what it took, writes never uploaded), kept in view.
+    for l in &said {
+        println!("clio-memory: {l}");
+    }
     if failed || blocked.is_some() {
         return Ok(1);
     }
@@ -869,7 +879,7 @@ pub fn done_page(dirs: &Dirs, lang: Lang, action: Action, end: &End) -> Page {
             vec![M::RemovedKept.fill(lang, &[&kept])],
         )
     } else if action == Action::RemoveAll {
-        (t(M::RemovedTitle), vec![])
+        (t(M::RemovedTitle), vec![t(M::RemovedCloud)])
     } else {
         (t(M::DoneTitle), end.left.map(left).into_iter().collect())
     };

@@ -147,6 +147,9 @@ pub enum Step {
     StopVault,
     RemoveTimer,
     RemoveNodePi,
+    /// clio-memory takes itself out of the agents (`clio-memory uninstall`); with `true`, its
+    /// memory too (`--data`).
+    RemoveMemory(bool),
     RemoveBinaries,
     RemoveData,
     RemoveModel,
@@ -172,6 +175,7 @@ impl Step {
             Self::StopVault => M::StStopVault,
             Self::RemoveTimer => M::StRemoveTimer,
             Self::RemoveNodePi => M::StRemoveNodePi,
+            Self::RemoveMemory(_) => M::StRemoveMemory,
             Self::RemoveBinaries => M::StRemoveBinaries,
             Self::RemoveData => M::StRemoveData,
             Self::RemoveModel => M::StRemoveModel,
@@ -207,11 +211,18 @@ impl Action {
                 Folders, System, Node, Pi, Memory, Vault, Model, Judge, Timer, Skills, Mcp, Bridge,
                 Doctor,
             ],
-            Self::RemoveKeep => vec![StopVault, RemoveTimer, RemoveNodePi, RemoveBinaries],
+            Self::RemoveKeep => vec![
+                StopVault,
+                RemoveTimer,
+                RemoveNodePi,
+                RemoveMemory(false),
+                RemoveBinaries,
+            ],
             Self::RemoveAll => vec![
                 StopVault,
                 RemoveTimer,
                 RemoveNodePi,
+                RemoveMemory(true),
                 RemoveBinaries,
                 RemoveData,
                 RemoveModel,
@@ -301,6 +312,9 @@ pub struct Run<'a> {
     pub changes: Vec<String>,
     /// The binaries were replaced: the rest must run under the new ones.
     pub replaced: bool,
+    /// What clio-memory's uninstall printed, line by line: said on the terminal once the screens
+    /// close (a row has room for one line).
+    pub said: Vec<String>,
 }
 
 impl Run<'_> {
@@ -473,6 +487,7 @@ impl Run<'_> {
             }
             Step::RemoveTimer => self.remove_timer(),
             Step::RemoveNodePi => self.remove_node_pi(),
+            Step::RemoveMemory(data) => Ok(self.remove_memory(data)),
             Step::RemoveBinaries => self.remove_binaries(),
             Step::RemoveData => self.remove_data(),
             Step::RemoveModel => {
@@ -1662,6 +1677,82 @@ impl Run<'_> {
         Ok(Out::Done(self.t(M::NoteRemoved)))
     }
 
+    /// clio-memory's own uninstall (its MCP, skills and line in each agent, its sleep, its daemon;
+    /// with `data` its memory, which it takes only from the person), then the memory's sleep timer
+    /// if it runs this `clio`, which goes with it. Whatever fails is said in the row; the removal
+    /// goes on.
+    fn remove_memory(&mut self, data: bool) -> Out {
+        let mut said = Vec::new();
+        let bin = self.dirs.home.join(".local/bin/clio-memory");
+        if bin.is_file() {
+            let mut c = clio_core::child::command(&bin);
+            c.args(["uninstall", "--yes"])
+                .env("CLIO_MEMORY_DATA", &self.dirs.data)
+                .stdin(Stdio::null());
+            if data {
+                c.arg("--data").env("CLIO_MEMORY_AS_PERSON", "1");
+            }
+            match c.output() {
+                Ok(o) => {
+                    let text = format!(
+                        "{}\n{}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    );
+                    let lines = text.lines().filter(|l| !l.trim().is_empty());
+                    self.said.extend(lines.map(sanitize::line));
+                    if !o.status.success() {
+                        let last = self.said.last().cloned().unwrap_or_default();
+                        said.push(self.f(M::NoteMemoryFailed, &[&last]));
+                    }
+                }
+                Err(e) => said.push(self.f(M::NoteMemoryFailed, &[&e.to_string()])),
+            }
+        } else {
+            said.push(self.t(M::NoteMemoryMissing));
+        }
+        if let Err(e) = self.remove_sleep() {
+            said.push(e);
+        }
+        if said.is_empty() {
+            Out::Done(self.t(M::NoteRemoved))
+        } else {
+            Out::Warn(sanitize::line(&said.join("; ")))
+        }
+    }
+
+    /// The memory's sleep timer, when it runs this `clio` (`clio memory setup sleep`); one of
+    /// clio-memory's own, or of another program, is not Clio's to remove.
+    fn remove_sleep(&self) -> Result<(), String> {
+        use clio_memory::setup::{SLEEP_LABEL, SLEEP_UNIT, launchd_plist, sleep_units};
+        let (exe, args) = (self.opts.bin.join("clio"), ["memory", "sleep"]);
+        let (file, ours) = if cfg!(target_os = "macos") {
+            let f = format!("Library/LaunchAgents/{SLEEP_LABEL}.plist");
+            (self.dirs.home.join(f), launchd_plist(&exe, &args))
+        } else {
+            let f = format!(".config/systemd/user/{SLEEP_UNIT}.service");
+            (self.dirs.home.join(f), sleep_units(&exe, &args).0)
+        };
+        if std::fs::read_to_string(file).ok() != Some(ours) {
+            return Ok(());
+        }
+        // launchctl and systemctl as the system has them (the tests' fake system has its own).
+        let run = |a: &[&str]| -> Result<(), String> {
+            let tool = self
+                .sys
+                .find(a[0])
+                .ok_or_else(|| format!("{}: not found", a[0]))?;
+            let ok = clio_core::child::command(&tool)
+                .args(&a[1..])
+                .stdin(Stdio::null())
+                .output()
+                .is_ok_and(|o| o.status.success());
+            ok.then_some(())
+                .ok_or_else(|| format!("{} failed", a.join(" ")))
+        };
+        clio_memory::setup::remove_sleep(&self.dirs.home, &run)
+    }
+
     /// The programs: clio, clio-vault, clio-memory, and the PATH line install.sh added.
     fn remove_binaries(&mut self) -> FRes<Out> {
         for name in fetch::BINARIES {
@@ -1677,13 +1768,20 @@ impl Run<'_> {
         Ok(Out::Done(self.t(M::NoteRemoved)))
     }
 
+    /// Clio's configuration and data, the enabled skills beside them, and the passphrase sealed to
+    /// this machine (the Keychain's item, on a Mac): its file is in the data.
     fn remove_data(&mut self) -> FRes<Out> {
+        let forgot = vault_seal::forget(&self.dirs);
         rm(&self.dirs.config)?;
+        rm(&crate::cli::skills::live(&self.dirs))?;
         rm(&self.dirs.data)?;
         if let Some(r) = &self.dirs.runtime {
             rm(r)?;
         }
-        Ok(Out::Done(self.t(M::NoteRemoved)))
+        Ok(match forgot {
+            Ok(_) => Out::Done(self.t(M::NoteRemoved)),
+            Err(e) => Out::Warn(sanitize::line(&e)),
+        })
     }
 }
 

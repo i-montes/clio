@@ -1091,6 +1091,8 @@ fn installed(home: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         (".local/share/clio/pi/agent/settings.json", b"{}"),
         (".local/share/clio/pi/home/.claude/x", b"login"),
         (".local/share/clio/skills/mine/SKILL.md", b"a skill"),
+        (".local/share/clio-skills/mine/SKILL.md", b"a skill"),
+        (".local/share/clio/vault.sealed", b"sealed here"),
         (".local/share/clio/services/watch/service.json", b"{}"),
         (".config/clio/mcp.json", b"{}"),
         // The model is kept with the data; the profile is the person's own file.
@@ -1129,17 +1131,52 @@ fn installed(home: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     {
         write(&home.join(".config/systemd/user").join(u), b"[Unit]");
     }
+    // The memory's sleep timer `clio memory setup sleep` installed: it runs this `clio`.
+    let (at, text) = sleep_timer(home, &home.join(".local/bin/clio"));
+    write(&at, text.as_bytes());
     kept
 }
 
-/// Runs `action`'s steps on an installed home with `systemctl` (a script's body); returns what
-/// Remove-keeping-data must keep, and the rows.
+/// The memory's sleep timer running `exe`, as clio-memory's library writes it: its file and text.
+fn sleep_timer(home: &Path, exe: &Path) -> (PathBuf, String) {
+    use clio_memory::setup::{SLEEP_LABEL, SLEEP_UNIT, launchd_plist, sleep_units};
+    let args = ["memory", "sleep"];
+    if cfg!(target_os = "macos") {
+        (
+            home.join(format!("Library/LaunchAgents/{SLEEP_LABEL}.plist")),
+            launchd_plist(exe, &args),
+        )
+    } else {
+        (
+            home.join(format!(".config/systemd/user/{SLEEP_UNIT}.service")),
+            sleep_units(exe, &args).0,
+        )
+    }
+}
+
+/// A `clio-memory` that notes each call (its arguments, `CLIO_MEMORY_AS_PERSON` and
+/// `CLIO_MEMORY_DATA`) in `log`, then runs `then`.
+fn uninstall_double(home: &Path, log: &Path, then: &str) {
+    script(
+        &home.join(".local/bin/clio-memory"),
+        &format!(
+            "echo \"$* | ${{CLIO_MEMORY_AS_PERSON:-}} | $CLIO_MEMORY_DATA\" >> '{}'\n{then}",
+            log.display()
+        ),
+    );
+}
+
+/// Runs `action`'s steps on an installed home, changed by `prep`, with `systemctl` (a script's
+/// body); returns what Remove-keeping-data must keep, the rows, and what clio-memory said.
+#[allow(clippy::type_complexity)]
 fn remove(
     home: &Path,
     action: Action,
     systemctl: &str,
-) -> (BTreeMap<PathBuf, Vec<u8>>, BTreeMap<usize, St>) {
+    prep: &dyn Fn(&Path),
+) -> (BTreeMap<PathBuf, Vec<u8>>, BTreeMap<usize, St>, Vec<String>) {
     let kept = installed(home);
+    prep(home);
     let d = dirs(home);
     let bin = home.join(".local/bin");
     let sys_dir = home.join("sys");
@@ -1166,25 +1203,133 @@ fn remove(
     );
     r.all(&action.steps());
     assert!(!r.failed, "{:?}", ui.rows);
+    let said = std::mem::take(&mut r.said);
+    drop(r);
     std::fs::remove_dir_all(&sys_dir).unwrap();
-    (kept, ui.rows)
+    (kept, ui.rows, said)
 }
 
+// clio-memory takes itself out of the agents and its sleep, as the person: without `--data` here.
 #[test]
 fn remove_keeping_data_leaves_exactly_the_data() {
-    let t = tempfile::tempdir().unwrap();
-    let (kept, _) = remove(t.path(), Action::RemoveKeep, "exit 0");
+    let (t, logs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let log = logs.path().join("memory.log");
+    let (kept, ..) = remove(t.path(), Action::RemoveKeep, "exit 0", &|h| {
+        uninstall_double(h, &log, "exit 0");
+    });
     assert_eq!(tree(t.path()), kept);
+    let data = dirs(t.path()).data.display().to_string();
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        format!("uninstall --yes |  | {data}\n")
+    );
 }
 
+// Everything of Clio's goes: clio-memory's wiring and memory (`--data`, which only the person may
+// ask for), the enabled skills, Clio's sleep timer and the sealed passphrase.
 #[test]
 fn remove_everything_leaves_only_the_persons_own_files() {
-    let t = tempfile::tempdir().unwrap();
-    remove(t.path(), Action::RemoveAll, "exit 0");
+    let (t, logs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let log = logs.path().join("memory.log");
+    let (.., said) = remove(t.path(), Action::RemoveAll, "exit 0", &|h| {
+        uninstall_double(
+            h,
+            &log,
+            "echo '3 writes were never uploaded'; echo 'memory deleted' >&2",
+        );
+    });
+    // What clio-memory said is kept for the person, every line.
+    assert_eq!(said, ["3 writes were never uploaded", "memory deleted"]);
     let after: Vec<(PathBuf, Vec<u8>)> = tree(t.path()).into_iter().collect();
     assert_eq!(
         after,
         [(PathBuf::from(".profile"), b"export EDITOR=vi\n".to_vec())]
+    );
+    let data = dirs(t.path()).data.display().to_string();
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        format!("uninstall --yes --data | 1 | {data}\n")
+    );
+}
+
+// A clio-memory that fails, or is not there, is said in its row; the removal goes on. A sleep
+// timer that runs another program is not Clio's to remove.
+#[test]
+fn a_failing_or_missing_clio_memory_does_not_stop_the_removal() {
+    let row = |rows: &BTreeMap<usize, St>| {
+        let i = Action::RemoveAll
+            .shown()
+            .iter()
+            .position(|s| matches!(s, Step::RemoveMemory(_)))
+            .unwrap();
+        rows[&i].clone()
+    };
+    let (t, logs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let log = logs.path().join("memory.log");
+    let (_, rows, _) = remove(t.path(), Action::RemoveAll, "exit 0", &|h| {
+        uninstall_double(h, &log, "echo 'Claude Code: could not write' >&2; exit 1");
+    });
+    assert!(
+        matches!(row(&rows), St::Warn(ref s) if s.contains("could not write")),
+        "{rows:?}"
+    );
+    assert!(!dirs(t.path()).data.exists());
+
+    let t = tempfile::tempdir().unwrap();
+    let other = sleep_timer(t.path(), Path::new("/opt/other/clio-memory"));
+    let (_, rows, _) = remove(t.path(), Action::RemoveAll, "exit 0", &|h| {
+        std::fs::remove_file(h.join(".local/bin/clio-memory")).unwrap();
+        let (at, _) = sleep_timer(h, &h.join(".local/bin/clio"));
+        std::fs::remove_file(at).unwrap();
+        write(&other.0, other.1.as_bytes());
+    });
+    assert!(
+        matches!(row(&rows), St::Warn(ref s) if s.contains("not there")),
+        "{rows:?}"
+    );
+    assert!(!dirs(t.path()).data.exists());
+    assert_eq!(std::fs::read_to_string(&other.0).unwrap(), other.1);
+}
+
+// The memory's cloud (a Worker and a D1 base on the person's Cloudflare) is never touched: the
+// last screen of Remove-everything says how to delete it.
+#[test]
+fn remove_everything_says_how_to_delete_the_cloud() {
+    let t = tempfile::tempdir().unwrap();
+    let end = screen::End {
+        failed: false,
+        blocked: None,
+        left: None,
+        new_path: false,
+    };
+    for lang in [Lang::Es, Lang::En] {
+        let lines = |a| match screen::done_page(&dirs(t.path()), lang, a, &end) {
+            Page::Done { lines, .. } => lines.join("\n"),
+            _ => unreachable!(),
+        };
+        let all = lines(Action::RemoveAll);
+        assert!(
+            all.contains("wrangler delete clio-memory")
+                && all.contains("wrangler d1 delete clio-memory"),
+            "{all}"
+        );
+        assert!(!lines(Action::RemoveKeep).contains("wrangler"));
+    }
+}
+
+// The passphrase sealed in the Keychain goes with everything else; the Keychain here is a double.
+#[cfg(target_os = "macos")]
+#[test]
+fn remove_everything_forgets_the_keychain_item() {
+    let (t, logs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (bin, log) = (logs.path().join("security"), logs.path().join("log"));
+    script(&bin, &format!("cat >> '{}'", log.display()));
+    crate::cli::vault_seal::macos::use_double(&bin);
+    remove(t.path(), Action::RemoveAll, "exit 0", &|_| {});
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        said.contains("delete-generic-password -a clio -s"),
+        "{said}"
     );
 }
 
@@ -1194,10 +1339,11 @@ fn remove_everything_leaves_only_the_persons_own_files() {
 #[test]
 fn a_timer_systemd_cannot_reach_is_removed_with_a_warning() {
     let t = tempfile::tempdir().unwrap();
-    let (_, rows) = remove(
+    let (_, rows, _) = remove(
         t.path(),
         Action::RemoveAll,
         "echo 'Failed to connect to bus: No such file or directory' >&2; exit 1",
+        &|_| {},
     );
     let i = Action::RemoveAll
         .shown()
