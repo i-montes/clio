@@ -84,7 +84,10 @@ fn bad(why: &str) -> Out {
 }
 
 fn not_found() -> Out {
-    (404, json!({ "error": "not found" }))
+    (
+        404,
+        json!({ "error": crate::cli::words::pick("no existe", "not found") }),
+    )
 }
 
 fn rows(r: Vec<(Part, String)>) -> Vec<Value> {
@@ -137,7 +140,10 @@ pub(crate) fn route(live: &Live, d: &Dirs, method: &str, path: &str, body: &Valu
                 Ok(l) => (200, json!({ "said": l.join("\n") })),
                 Err(e) => said(Err(e)),
             },
-            None => bad("on: true or false"),
+            None => bad(crate::cli::words::pick(
+                "on: true o false",
+                "on: true or false",
+            )),
         },
         (["services", n], true, _) if name_ok(n) => (
             200,
@@ -249,11 +255,16 @@ fn mcp_act(live: &Live, d: &Dirs, n: &str, verb: &str, body: &Value) -> Out {
             let mode = match body["mode"].as_str() {
                 Some("allow") => Mode::Free,
                 Some("ask") => Mode::Ask,
-                _ => return bad("mode: allow or ask"),
+                _ => {
+                    return bad(crate::cli::words::pick(
+                        "mode: allow o ask",
+                        "mode: allow or ask",
+                    ));
+                }
             };
             match body["tool"].as_str() {
                 Some(t) => said(mcp_servers::set_mode(d, n, t, mode)),
-                None => bad("tool: its name"),
+                None => bad(crate::cli::words::pick("tool: su nombre", "tool: its name")),
             }
         }
         "confirm" => match body["digest"].as_str() {
@@ -262,7 +273,10 @@ fn mcp_act(live: &Live, d: &Dirs, n: &str, verb: &str, body: &Value) -> Out {
                 // The list changed since the page showed it: shown again, never confirmed.
                 Err(e) => (409, json!({ "error": sanitize::multiline(&e) })),
             },
-            None => bad("digest: the list shown"),
+            None => bad(crate::cli::words::pick(
+                "digest: la lista que se mostró",
+                "digest: the list shown",
+            )),
         },
         "remove" => {
             if skills::record(&mcp_servers::root(d), n).is_none() {
@@ -280,7 +294,10 @@ fn mcp_act(live: &Live, d: &Dirs, n: &str, verb: &str, body: &Value) -> Out {
 /// Approvals (or `clio approve`); one already installed as the catalog has it is said so.
 fn mcp_add(d: &Dirs, body: &Value) -> Out {
     let Some(name) = body["name"].as_str() else {
-        return bad("name: a catalog server");
+        return bad(crate::cli::words::pick(
+            "name: un servidor del catálogo",
+            "name: a catalog server",
+        ));
     };
     let e = match mcp_servers::installed_package(d, name) {
         Some(e) => e,
@@ -406,7 +423,12 @@ fn source_of(body: &Value) -> Result<(String, Vec<String>), Out> {
     let source = body["source"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| bad("source: a folder, owner/repo or a GitHub address"))?;
+        .ok_or_else(|| {
+            bad(crate::cli::words::pick(
+                "source: una carpeta, dueño/repo o una dirección de GitHub",
+                "source: a folder, owner/repo or a GitHub address",
+            ))
+        })?;
     let names = body["names"]
         .as_array()
         .map(|a| {
@@ -473,7 +495,10 @@ fn skills_add(d: &Dirs, body: &Value) -> Out {
         Err(o) => return o,
     };
     let Some(shown) = body["shown"].as_array() else {
-        return bad("shown: the SHA-256 of each skill shown");
+        return bad(crate::cli::words::pick(
+            "shown: el SHA-256 de cada skill mostrada",
+            "shown: the SHA-256 of each skill shown",
+        ));
     };
     let shown: Vec<&str> = shown.iter().filter_map(Value::as_str).collect();
     let items = match skills::found(d, &source, &names) {

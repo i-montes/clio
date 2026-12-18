@@ -107,8 +107,10 @@ impl Live {
                     step: self.step,
                     reason: reason.clone(),
                 });
-                self.block()
-                    .note(Kind::Warn, &format!("protocol error: {reason}"));
+                self.block().note(
+                    Kind::Warn,
+                    &crate::tr!("error de protocolo: {reason}", "protocol error: {reason}"),
+                );
             }
             Event::Final => self.entries.push(Entry::Final { step: self.step }),
             Event::Tool {

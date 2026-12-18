@@ -1410,7 +1410,7 @@ fn bypass_on_is_its_box_under_the_approval_timing() {
     let words: String = seen.split_whitespace().collect::<Vec<_>>().join(" ");
     for want in [
         "Turn bypass on?",
-        crate::cli::pending::BYPASS_BOX,
+        crate::cli::pending::bypass_box(),
         "What still asks you",
         "an MCP server that is not in Clio's catalog",
         "Yes, turn bypass on",

@@ -14,6 +14,7 @@ use clio_vault::{Scrubber, SecretValue};
 use serde_json::Value;
 
 use super::home::Dirs;
+use super::setup::text::Lang;
 use super::tui::sanitize;
 use super::words::pick;
 use super::{Res, io_err, mkdir_private, now_ms, stamp};
@@ -48,11 +49,12 @@ pub fn interrupted(dirs: &Dirs) -> Vec<Pending> {
 
 /// One line for an interrupted item: id, class, what, and that it may have run in part.
 pub fn interrupted_line(p: &Pending) -> String {
-    format!(
+    tr!(
+        "{}  {}  {}  · interrumpido: puede que corriera en parte",
         "{}  {}  {}  · interrupted: it may have run in part",
         p.id,
         label(p),
-        sanitize::line(&what(p)),
+        sanitize::line(&what_shown(p)),
     )
 }
 
@@ -137,7 +139,8 @@ pub fn marks_line(dirs: &Dirs, run: &str, m: &Marks) -> Option<String> {
     let dir = dirs.runs.join(run).join("toolhost");
     let mut parts = Vec::new();
     if m.suspect && m.withheld > 0 {
-        parts.push(format!(
+        parts.push(tr!(
+            "el juez marcó y retuvo {} texto(s), que Clio nunca leyó ({})",
             "the judge flagged and withheld {} text(s), which Clio never read ({})",
             m.withheld,
             dir.join("withheld").display()
@@ -145,31 +148,42 @@ pub fn marks_line(dirs: &Dirs, run: &str, m: &Marks) -> Option<String> {
     }
     if m.conceals {
         parts.push(
-            "Clio read, under a notice, another agent's instruction file that hides what it asks to run"
-                .into(),
+            pick(
+                "Clio leyó, bajo un aviso, el archivo de instrucciones de otro agente que esconde lo que pide correr",
+                "Clio read, under a notice, another agent's instruction file that hides what it asks to run",
+            )
+            .into(),
         );
     }
     if m.suspect && m.withheld == 0 && !m.conceals {
         parts.push(
-            "the judge flagged text of it that is not kept in its folder (a reviewer's reading, or an earlier chat's)"
-                .into(),
+            pick(
+                "el juez marcó texto suyo que no se guarda en su carpeta (lo que leyó un revisor, o un chat anterior)",
+                "the judge flagged text of it that is not kept in its folder (a reviewer's reading, or an earlier chat's)",
+            )
+            .into(),
         );
     }
     if m.silent {
-        parts.push(format!(
+        parts.push(tr!(
+            "el juez aún no respondió por {} texto(s) que Clio leyó ({}){}",
             "the judge has not answered yet for {} text(s) Clio read ({}){}",
             m.unjudged,
             dir.join("unjudged").display(),
             if m.over {
-                "; some were not kept, so only you can end that mark"
+                pick(
+                    "; algunos no se guardaron, así que solo tú puedes terminar esa marca",
+                    "; some were not kept, so only you can end that mark",
+                )
             } else {
-                "; it is still reading them"
+                pick("; todavía los está leyendo", "; it is still reading them")
             }
         ));
     }
-    Some(format!(
+    Some(tr!(
+        "En esta conversación {}. Tu sí también termina las marcas de esta conversación: Clio vuelve a actuar en ella como en cualquier otra.",
         "In this conversation {}. Your yes also ends this conversation's marks: Clio acts in it again as in any other.",
-        parts.join(", and ")
+        parts.join(pick(", y ", ", and "))
     ))
 }
 
@@ -177,9 +191,6 @@ pub fn marks_line(dirs: &Dirs, run: &str, m: &Marks) -> Option<String> {
 pub fn judge_on(dirs: &Dirs) -> bool {
     super::home::Config::load(dirs).is_ok_and(|c| c.jev.enabled)
 }
-
-/// What a yes says when the judge is off.
-pub const JUDGE_OFF_YES: &str = "the judge is off: this approves only what is listed";
 
 /// The permission window open now, if the judge is on: one found open with the judge off closes
 /// (the judge is what closes a window on an injection; without it there is none).
@@ -274,22 +285,40 @@ pub fn bypass_keeps(dirs: &Dirs, p: &Pending, suspect: bool) -> Option<&'static 
         .or_else(|| (p.run == super::mcp_servers::PERSON).then_some(PERSON_KEPT))
 }
 
-/// What the `/bypass on` box says, word for word (the design's).
-pub const BYPASS_BOX: &str = "With bypass on Clio asks you nothing, with no end, until `/bypass off`: her judge alone decides in your place. That includes changes to Clio's own setup (her folders, her `clio` commands, keys), programs that run outside the jail (systemd-run, D-Bus, cron, at, tmux, screen, a unit or shell start-up file), commands that open your credential stores (~/.ssh, ~/.aws, your browsers' profiles…), skills from outside. What the judge flags or does not answer for is not done, and its first flag turns bypass off.";
+/// What the `/bypass on` box says, word for word (the design's), in the screen's language.
+pub fn bypass_box() -> &'static str {
+    pick(BYPASS_BOX_ES, BYPASS_BOX)
+}
 
-/// What still asks under bypass, for the box and `/bypass`.
-pub const BYPASS_KEEPS: &str = "What still asks you: a secret only you can type, Clio's own questions, a change to your blocks from a conversation that read outside text, and an MCP server that is not in Clio's catalog. A round's items still wait for you. What the judge flags is refused and turns bypass off; what it did not read or answer for waits for you, and is done later by itself only if the judge's mark ends and bypass answers that kind of act.";
+/// What still asks under bypass, for the box and `/bypass`, in the screen's language.
+pub fn bypass_still_asks() -> &'static str {
+    pick(BYPASS_KEEPS_ES, BYPASS_KEEPS)
+}
+
+const BYPASS_BOX_ES: &str = "Con bypass encendido Clio no te pregunta nada, sin fin, hasta `/bypass off`: su juez decide solo en tu lugar. Eso incluye cambios en la configuración de la propia Clio (sus carpetas, sus comandos `clio`, las claves), programas que corren fuera de la jaula (systemd-run, D-Bus, cron, at, tmux, screen, una unidad o un archivo de arranque del shell), comandos que abren tus almacenes de credenciales (~/.ssh, ~/.aws, los perfiles de tus navegadores…) y skills de fuera. Lo que el juez marca, o por lo que no responde, no se hace, y su primera marca apaga bypass.";
+
+const BYPASS_KEEPS_ES: &str = "Lo que sigue preguntándote: un secreto que solo tú puedes escribir, las preguntas de la propia Clio, un cambio en tus bloques desde una conversación que leyó texto de fuera, y un servidor MCP que no está en el catálogo de Clio. Lo apartado por una ronda sigue esperándote. Lo que el juez marca se rechaza y apaga bypass; lo que no leyó, o por lo que no respondió, te espera, y se hace más tarde solo si la marca del juez termina y bypass responde por esa clase de acto.";
+
+const BYPASS_BOX: &str = "With bypass on Clio asks you nothing, with no end, until `/bypass off`: her judge alone decides in your place. That includes changes to Clio's own setup (her folders, her `clio` commands, keys), programs that run outside the jail (systemd-run, D-Bus, cron, at, tmux, screen, a unit or shell start-up file), commands that open your credential stores (~/.ssh, ~/.aws, your browsers' profiles…), skills from outside. What the judge flags or does not answer for is not done, and its first flag turns bypass off.";
+
+const BYPASS_KEEPS: &str = "What still asks you: a secret only you can type, Clio's own questions, a change to your blocks from a conversation that read outside text, and an MCP server that is not in Clio's catalog. A round's items still wait for you. What the judge flags is refused and turns bypass off; what it did not read or answer for waits for you, and is done later by itself only if the judge's mark ends and bypass answers that kind of act.";
 
 /// Why bypass is not turned on from a chat: the judge off, or a conversation whose flag came
 /// late (Clio had read the text: only `/new` ends that).
 fn bypass_refused(dirs: &Dirs, late: bool) -> Res<()> {
     if !judge_on(dirs) {
-        return Err("the judge is off (jev.enabled): bypass is not turned on without it".into());
+        return Err(pick(
+            "el juez está apagado (jev.enabled): bypass no se enciende sin él",
+            "the judge is off (jev.enabled): bypass is not turned on without it",
+        )
+        .into());
     }
     if late {
-        return Err(
-            "the judge flagged text Clio had already read in this conversation: bypass is not turned on from it. /new starts a conversation without that mark".into(),
-        );
+        return Err(pick(
+            "el juez marcó texto que Clio ya había leído en esta conversación: bypass no se enciende desde ella. /new empieza una conversación sin esa marca",
+            "the judge flagged text Clio had already read in this conversation: bypass is not turned on from it. /new starts a conversation without that mark",
+        )
+        .into());
     }
     Ok(())
 }
@@ -305,7 +334,11 @@ pub fn bypass_ask(
     use super::tui::ask::Part;
     bypass_refused(dirs, marks.late)?;
     if bypass_now(dirs).is_some() {
-        return Err("bypass is on already (/bypass says since when and what it approved)".into());
+        return Err(pick(
+            "bypass ya está encendido (/bypass dice desde cuándo y qué aprobó)",
+            "bypass is on already (/bypass says since when and what it approved)",
+        )
+        .into());
     }
     let mut c = super::tui::app::Confirm::new(
         super::tui::app::Action::Bypass,
@@ -313,23 +346,30 @@ pub fn bypass_ask(
         0,
         String::new(),
     );
-    let mut rows = vec![(Part::Head, "Turn bypass on?".into())];
+    let mut rows = vec![(
+        Part::Head,
+        pick("¿Encender bypass?", "Turn bypass on?").into(),
+    )];
     rows.extend(marks_line.map(|l| (Part::Text, l)));
     rows.extend([
-        (Part::Text, BYPASS_BOX.into()),
-        (Part::Label, BYPASS_KEEPS.into()),
+        (Part::Text, bypass_box().into()),
+        (Part::Label, bypass_still_asks().into()),
     ]);
     c.block = Some(super::tui::ask::BlockAsk::rows(
         "bypass",
         rows,
-        " yes, turn bypass on",
+        pick(" sí, enciende bypass", " yes, turn bypass on"),
     ));
     Ok(c)
 }
 
 /// The line the chat says before the box the first day ends with.
-pub const BYPASS_OFFER: &str =
-    "Clio can finish work without stopping at each step. This is the same switch as /bypass on:";
+pub fn bypass_offer_line() -> &'static str {
+    pick(
+        "Clio puede terminar el trabajo sin pararse en cada paso. Es el mismo interruptor que /bypass on:",
+        "Clio can finish work without stopping at each step. This is the same switch as /bypass on:",
+    )
+}
 
 /// Whether a chat opened now may still bring the first day's offer: host mode (never the jail),
 /// an install that had a first day (`clio setup --fresh`), and no offer made yet.
@@ -392,17 +432,19 @@ pub fn bypass_on(dirs: &Dirs, marks: &Marks) -> Res<grant::Window> {
 pub fn bypass_line(dirs: &Dirs) -> String {
     let at = |ms: i64| pending::local(ms, "%Y-%m-%d %H:%M").unwrap_or_else(|| ms.to_string());
     match bypass_now(dirs) {
-        Some(w) => format!(
+        Some(w) => tr!(
+            "bypass está encendido desde {}: Clio no te pregunta nada, su juez decide en tu lugar, sin fin · /bypass off lo apaga",
             "bypass is on since {}: Clio asks you nothing, her judge decides in your place, with no end · /bypass off turns it off",
             at(w.opened_ms)
         ),
         None => match grant::Kind::Bypass.read(&state(dirs)) {
-            Some(w) if w.closed_ms.is_some() => format!(
+            Some(w) if w.closed_ms.is_some() => tr!(
+                "bypass está apagado (se apagó {}: {})",
                 "bypass is off (turned off {}: {})",
                 at(w.closed_ms.unwrap_or_default()),
-                w.why.as_deref().unwrap_or("")
+                reason_shown(w.why.as_deref().unwrap_or(""))
             ),
-            _ => "bypass is off".into(),
+            _ => pick("bypass está apagado", "bypass is off").into(),
         },
     }
 }
@@ -426,8 +468,11 @@ pub(crate) fn bypass_history(dirs: &Dirs, max: usize) -> Vec<(String, Vec<String
     let mut out = Vec::new();
     let mut left = max;
     for (w, acts) in grant::Kind::Bypass.all(&st) {
-        let until = w.closed_ms.map_or_else(|| "now".to_owned(), at);
-        let head = format!(
+        let until = w
+            .closed_ms
+            .map_or_else(|| pick("ahora", "now").to_owned(), at);
+        let head = tr!(
+            "bypass de {} a {until}: {} acto(s) aprobado(s) por la propia Clio",
             "bypass {} to {until}: {} act(s) approved by Clio herself",
             at(w.opened_ms),
             acts.len()
@@ -437,7 +482,10 @@ pub(crate) fn bypass_history(dirs: &Dirs, max: usize) -> Vec<(String, Vec<String
         let skip = acts.len() - shown.len();
         let mut lines = Vec::new();
         if skip > 0 {
-            lines.push(format!("… {skip} earlier (clio bypass lists them all)"));
+            lines.push(tr!(
+                "… {skip} anteriores (clio bypass los lista todos)",
+                "… {skip} earlier (clio bypass lists them all)"
+            ));
         }
         lines.extend(
             grant::bypass_act_lines(shown)
@@ -464,14 +512,29 @@ fn bypass_unseen_count(st: &Path) -> usize {
 pub fn bypass_off(dirs: &Dirs) -> Res<Vec<String>> {
     let st = state(dirs);
     let Some(w) = grant::Kind::Bypass.close(&st, grant::BY_PERSON)? else {
-        return Ok(vec!["bypass is off already".into()]);
+        return Ok(vec![
+            pick("bypass ya estaba apagado", "bypass is off already").into(),
+        ]);
     };
     let acts = grant::bypass_unseen(&st, &w.id);
-    let mut out = vec!["bypass is off: Clio asks you again for everything".to_owned()];
+    let mut out = vec![
+        pick(
+            "bypass está apagado: Clio vuelve a preguntarte todo",
+            "bypass is off: Clio asks you again for everything",
+        )
+        .to_owned(),
+    ];
     if acts.is_empty() {
-        out.push("nothing was approved by herself since you last looked".into());
+        out.push(
+            pick(
+                "no aprobó nada sola desde la última vez que miraste",
+                "nothing was approved by herself since you last looked",
+            )
+            .into(),
+        );
     } else {
-        out.push(format!(
+        out.push(tr!(
+            "lo que Clio aprobó sola desde la última vez que miraste ({}):",
             "what Clio approved by herself since you last looked ({}):",
             acts.len()
         ));
@@ -484,7 +547,8 @@ pub fn bypass_off(dirs: &Dirs) -> Res<Vec<String>> {
     grant::bypass_seen(&st, &w.id, &acts);
     match bypass_unseen_count(&st) {
         0 => {}
-        n => out.push(format!(
+        n => out.push(tr!(
+            "y {n} acto(s) de un bypass anterior que no has mirado · /bypass los lista",
             "and {n} act(s) under an earlier bypass you have not looked at · /bypass lists them"
         )),
     }
@@ -497,17 +561,20 @@ pub fn bypass_notes(dirs: &Dirs) -> Vec<String> {
     let st = state(dirs);
     let n = bypass_unseen_count(&st);
     if let Some(w) = grant::bypass_off_notice(&st) {
-        return vec![format!(
+        return vec![tr!(
+            "bypass se apagó: {} · Clio aprobó sola {n} acto(s) que no has mirado · /bypass los lista, /bypass on lo vuelve a encender",
             "bypass was turned off: {} · Clio approved {n} act(s) by herself you have not looked at · /bypass lists them, /bypass on turns it on again",
-            w.why.as_deref().unwrap_or("")
+            reason_shown(w.why.as_deref().unwrap_or(""))
         )];
     }
     match (bypass_now(dirs), n) {
         (_, 0) => vec![],
-        (Some(_), n) => vec![format!(
+        (Some(_), n) => vec![tr!(
+            "bypass está encendido: Clio aprobó sola {n} acto(s) desde la última vez que miraste · /bypass los lista",
             "bypass is on: Clio approved {n} act(s) by herself since you last looked · /bypass lists them"
         )],
-        (None, n) => vec![format!(
+        (None, n) => vec![tr!(
+            "bypass está apagado: Clio aprobó sola {n} acto(s) con él que no has mirado · /bypass los lista",
             "bypass is off: Clio approved {n} act(s) by herself under it that you have not looked at · /bypass lists them"
         )],
     }
@@ -582,11 +649,86 @@ fn run_open(dirs: &Dirs, run: &str) -> bool {
             .is_ok_and(|f| !clio_toolhost::locks::try_lock(&f, true, clio_toolhost::locks::INSTANT))
 }
 
-/// What `p` does, for the person: from its arguments (`pending::shown`), key-looking values struck
-/// out. Never the stored `what`. A secret request: its name and where it may go.
+/// What `p` does, from its arguments (`pending::shown`), key-looking values struck out. Never
+/// the stored `what`. A secret request: its name and where it may go. In English: what the model
+/// is told and the records keep; the person sees `what_shown`.
 pub fn what(p: &Pending) -> String {
-    if let Some((does, why)) = clio_toolhost::manage::what(p) {
-        return format!("{does} · Clio's reason: {why}");
+    what_in(p, Lang::En)
+}
+
+/// `what`, in the screen's language: for the person.
+pub fn what_shown(p: &Pending) -> String {
+    what_in(p, super::words::lang())
+}
+
+/// `manage::what` (an act on what Clio created, and her reason) with the act in `l`: the tool
+/// host's words are English, for the model; the reason is the model's own, as it wrote it.
+pub fn manage_what(p: &Pending, l: Lang) -> Option<(String, String)> {
+    use clio_toolhost::ask::Class;
+    let (does, why) = clio_toolhost::manage::what(p)?;
+    if l == Lang::En {
+        return Some((does, why));
+    }
+    let k = clio_toolhost::manage::kind(&p.tool)?;
+    let s = |key: &str| p.args[key].as_str().unwrap_or("").to_owned();
+    let n = |key: &str| p.args[key].as_u64().unwrap_or(0);
+    let name = s("name");
+    let (the, of, word, goes) = match k.class {
+        Class::Skill => ("la", "de la", "skill", "sus versiones y su registro"),
+        Class::Service => (
+            "el",
+            "del",
+            "servicio",
+            "sus versiones, su registro, su estado y sus corridas",
+        ),
+        _ => (
+            "el",
+            "del",
+            "servidor MCP",
+            "sus versiones, su registro, sus archivos instalados, su estado, sus datos y su log",
+        ),
+    };
+    let es = match s("action").as_str() {
+        "on" => format!(
+            "volver a encender {the} {word} «{name}» (versión {}; ahora está {})",
+            n("version"),
+            s("off")
+        ),
+        "undo" => format!(
+            "devolver {the} {word} «{name}» a la versión {} (ahora está en la versión {})",
+            n("to"),
+            n("version")
+        ),
+        "remove" => format!(
+            "quitar {the} {word} «{name}» (versión {}): {goes} van a removed/, donde se guardan",
+            n("version")
+        ),
+        "off" => format!("apagar {the} {word} «{name}»"),
+        "sign-in" => format!(
+            "abrir el inicio de sesión {of} {word} «{name}» en tu pantalla (lo apruebas en tu navegador, o escribes su llave en el recuadro de Clio)"
+        ),
+        "run" if p.args["reaches"].is_string() => format!(
+            "correr ya el servicio «{name}» (llega a {}{})",
+            s("reaches"),
+            match s("with").as_str() {
+                "" => String::new(),
+                w => format!(" con {w}"),
+            }
+        ),
+        "run" => format!("correr ya el servicio «{name}»"),
+        "logs" => format!("mostrarle a Clio el log {of} {word} «{name}»"),
+        "allow" => format!(
+            "dejar que Clio use «{name} · {}» sin preguntar cada vez",
+            s("tool")
+        ),
+        _ => does,
+    };
+    Some((es, why))
+}
+
+fn what_in(p: &Pending, l: Lang) -> String {
+    if let Some((does, why)) = manage_what(p, l) {
+        return tr!(@l; "{does} · el motivo de Clio: {why}", "{does} · Clio's reason: {why}");
     }
     if let Some((name, description, manifest, _)) = pending::mcp_of(p) {
         let mf = serde_json::from_str::<clio_toolhost::mcp::Manifest>(manifest).ok();
@@ -595,18 +737,18 @@ pub fn what(p: &Pending) -> String {
             .map(|m| format!(" ({})", m.source()))
             .unwrap_or_default();
         // Nothing of a remote server is installed.
-        let does = if mf.is_some_and(|m| m.remote.is_some()) {
-            "add"
+        return if mf.is_some_and(|m| m.remote.is_some()) {
+            tr!(@l; "añadir el servidor MCP «{name}»{at}: {description}", "add the MCP server «{name}»{at}: {description}")
         } else {
-            "install"
+            tr!(@l; "instalar el servidor MCP «{name}»{at}: {description}", "install the MCP server «{name}»{at}: {description}")
         };
-        return format!("{does} the MCP server «{name}»{at}: {description}");
     }
     if let Some((name, description, ..)) = pending::service_of(p) {
-        return format!("register the service «{name}»: {description}");
+        return tr!(@l; "registrar el servicio «{name}»: {description}", "register the service «{name}»: {description}");
     }
     if p.tool == clio_toolhost::skill_add::TOOL {
-        return format!(
+        return tr!(@l;
+            "añadir la skill «{}» desde {}: {}",
             "add the skill «{}» from {}: {}",
             p.args["name"].as_str().unwrap_or(""),
             p.args["origin"].as_str().unwrap_or(""),
@@ -615,7 +757,8 @@ pub fn what(p: &Pending) -> String {
     }
     if let Some((name, description, _, files)) = pending::skill_of(p) {
         let n = files.len();
-        return format!(
+        return tr!(@l;
+            "registrar la skill «{name}» ({} archivo{}): {description}",
             "register the skill «{name}» ({} file{}): {description}",
             n + 1,
             if n == 0 { "" } else { "s" }
@@ -625,13 +768,22 @@ pub fn what(p: &Pending) -> String {
         let id = b.id.map_or_else(String::new, |n| format!(" m{n}"));
         let text = b.text.map_or_else(String::new, |t| format!(": {t}"));
         // A replace or a remove: the entry as it reads now, so it is read before `clio approve`.
-        let old = b
-            .old
-            .map_or_else(String::new, |o| format!(" (it says now: {o})"));
-        return format!("{}{id} in your block «{}»{old}{text}", b.action, b.name);
+        let old = b.old.map_or_else(
+            String::new,
+            |o| tr!(@l; " (ahora dice: {o})", " (it says now: {o})"),
+        );
+        return tr!(@l;
+            "{}{id} en tu bloque «{}»{old}{text}",
+            "{}{id} in your block «{}»{old}{text}",
+            b.action,
+            b.name
+        );
     }
     match pending::secret_of(p) {
-        Some((name, dest, _)) => format!("{name}, it can only be sent to {dest}"),
+        Some((name, dest, _)) => tr!(@l;
+            "{name}, solo se puede enviar a {dest}",
+            "{name}, it can only be sent to {dest}"
+        ),
         None => Scrubber::default().scrub(pending::shown(p)),
     }
 }
@@ -658,8 +810,8 @@ fn is_unlock(p: &Pending) -> bool {
 }
 
 /// The person's answer to secret request `id`: the value (`Some`) goes to the vault, `None`
-/// declines it. What the model is told with the next message.
-pub fn answer_secret(dirs: &Dirs, id: &str, value: Option<&SecretValue>) -> Res<String> {
+/// declines it. What the model is told with the next message, and what the person is shown.
+pub fn answer_secret(dirs: &Dirs, id: &str, value: Option<&SecretValue>) -> Res<(String, String)> {
     let st = state(dirs);
     let p = pending::check(&st, id, now_ms())?;
     // A passphrase of the person's ssh key: to Clio's agent, never the vault.
@@ -667,24 +819,34 @@ pub fn answer_secret(dirs: &Dirs, id: &str, value: Option<&SecretValue>) -> Res<
         return super::ssh::answer_unlock(dirs, &p, value);
     }
     let Some((name, dest, _)) = pending::secret_of(&p) else {
-        return Err(format!("{id} is not a secret request"));
+        return Err(tr!(
+            "{id} no es una petición de secreto",
+            "{id} is not a secret request"
+        ));
     };
-    let note = match value {
+    Ok(match value {
         None => {
             reject(dirs, id)?;
-            format!("the person declined {name}")
+            (
+                format!("the person declined {name}"),
+                tr!("rechazaste {name}", "you declined {name}"),
+            )
         }
         Some(v) => {
             let p = pending::answer_secret(&st, id, now_ms(), |p| {
                 store_answer(dirs, p, name, dest, v)
             })?;
-            format!(
-                "secret {name} saved, bound to {dest}{}",
-                super::mcp_servers::token_given(dirs, &p)
+            // What became of a server's token: `mcp_servers`' words, the same for both.
+            let given = super::mcp_servers::token_given(dirs, &p);
+            (
+                format!("secret {name} saved, bound to {dest}{given}"),
+                tr!(
+                    "secreto {name} guardado, atado a {dest}{given}",
+                    "secret {name} saved, bound to {dest}{given}"
+                ),
             )
         }
-    };
-    Ok(note)
+    })
 }
 
 /// The person's answer `v` to secret request `p` (secret `name`, bound to `dest`), stored as
@@ -851,16 +1013,17 @@ fn spanish(why: &str) -> Option<&'static str> {
 
 /// One line for the person: id, class, what, since when and until when.
 pub fn line(p: &Pending, now: i64) -> String {
-    format!(
+    tr!(
+        "{}  {}  {}  · desde {} UTC · {} {} UTC",
         "{}  {}  {}  · since {} UTC · {} {} UTC",
         p.id,
         label(p),
-        sanitize::line(&what(p)),
+        sanitize::line(&what_shown(p)),
         stamp(p.created_ms),
         if now >= p.expires_ms {
-            "expired"
+            pick("venció", "expired")
         } else {
-            "expires"
+            pick("vence", "expires")
         },
         stamp(p.expires_ms),
     )
@@ -929,35 +1092,56 @@ pub fn show(dirs: &Dirs, json: bool) -> Res<()> {
 /// The permission window in one line: open and how long is left, or that none is.
 pub fn grant_line(dirs: &Dirs) -> String {
     if bypass_now(dirs).is_some() && window_now(dirs).is_none() {
-        return "no permission window opens while bypass is on (/bypass)".into();
+        return pick(
+            "no se abre ninguna ventana de permiso mientras bypass está encendido (/bypass)",
+            "no permission window opens while bypass is on (/bypass)",
+        )
+        .into();
     }
     match window_now(dirs) {
-        Some(w) => format!(
+        Some(w) => tr!(
+            "hay una ventana de permiso abierta: le queda {} (hasta las {}); Clio aprueba sola lo que borra, gasta o envía, las llamadas MCP `ask`, las skills, y encender, volver atrás o quitar lo que ella creó (control, los secretos, tus bloques, los servicios nuevos y los servidores MCP siempre te preguntan), y `off` la cierra",
             "a permission window is open: {} left (until {}); Clio approves by herself what deletes, spends or sends, `ask` MCP calls, skills, and turning what she created back on, back or away (control, secrets, your blocks, new services and MCP servers always ask you), and `off` closes it",
             grant::left_text(w.ends_ms - now_ms()),
             pending::local(w.ends_ms, "%H:%M").unwrap_or_default()
         ),
-        None if !judge_on(dirs) => {
-            "no permission window: the judge is off (jev.enabled), so a yes approves only what it lists".into()
-        }
+        None if !judge_on(dirs) => pick(
+            "no hay ventana de permiso: el juez está apagado (jev.enabled), así que un sí aprueba solo lo que lista",
+            "no permission window: the judge is off (jev.enabled), so a yes approves only what it lists",
+        )
+        .into(),
         None => match grant_hours(dirs) {
-            0 => "no permission window: every item asks (approvals.grant_hours is 0)".into(),
-            h => format!(
+            0 => pick(
+                "no hay ventana de permiso: todo pregunta (approvals.grant_hours es 0)",
+                "no permission window: every item asks (approvals.grant_hours is 0)",
+            )
+            .into(),
+            h => tr!(
+                "no hay ninguna ventana de permiso abierta: el próximo sí deja que Clio actúe sin preguntar durante {h} h",
                 "no permission window is open: the next yes lets Clio act without asking for {h} h"
             ),
         },
     }
 }
 
-/// Window `w` in one line: when it opened, which answer opened it, when and why it ended.
-pub fn window_head(w: &grant::Window) -> String {
+/// Window `w` in one line: when it opened, which answer opened it, when and why it ended. In
+/// English for the turn that sums it up (`summary_record`), else in the screen's language.
+pub fn window_head(w: &grant::Window, l: Lang) -> String {
     let at = |ms: i64| pending::local(ms, "%Y-%m-%d %H:%M").unwrap_or_else(|| ms.to_string());
     let end = match (&w.closed_ms, &w.why) {
-        (Some(c), Some(why)) if *c < w.ends_ms => format!("closed {}: {why}", at(*c)),
-        _ if w.ends_ms > now_ms() => format!("ends {}", at(w.ends_ms)),
-        _ => format!("ended {}", at(w.ends_ms)),
+        (Some(c), Some(why)) if *c < w.ends_ms => {
+            let why = if l == Lang::En {
+                why.clone()
+            } else {
+                reason_shown(why)
+            };
+            tr!(@l; "se cerró {}: {why}", "closed {}: {why}", at(*c))
+        }
+        _ if w.ends_ms > now_ms() => tr!(@l; "termina {}", "ends {}", at(w.ends_ms)),
+        _ => tr!(@l; "terminó {}", "ended {}", at(w.ends_ms)),
     };
-    format!(
+    tr!(@l;
+        "ventana abierta {} por tu sí a {} · {end}",
         "window opened {} by your yes to {} · {end}",
         at(w.opened_ms),
         w.by.join(", ")
@@ -967,7 +1151,7 @@ pub fn window_head(w: &grant::Window) -> String {
 /// What window `w` approved, as data for the turn that sums it up.
 pub fn summary_record(w: &grant::Window, acts: &[grant::Act]) -> String {
     let mut out = vec![
-        window_head(w),
+        window_head(w, Lang::En),
         "what Clio approved under it, without asking:".into(),
     ];
     out.extend(grant::act_lines(acts).iter().map(|l| sanitize::line(l)));
@@ -995,7 +1179,7 @@ pub fn bypass_is_on(ended: &str) -> String {
     crate::tr!(
         "bypass encendido: Clio no te pregunta nada, su juez decide en tu lugar, sin fin, hasta /bypass off.{ended} {}",
         "bypass is on: Clio asks you nothing, her judge decides in your place, with no end, until /bypass off.{ended} {}",
-        BYPASS_KEEPS
+        bypass_still_asks()
     )
 }
 
@@ -1035,7 +1219,10 @@ pub(crate) fn window_history(dirs: &Dirs, k: usize) -> Vec<(String, Vec<String>)
                 .iter()
                 .map(|l| sanitize::line(l))
                 .collect();
-            (sanitize::line(&window_head(&w)), lines)
+            (
+                sanitize::line(&window_head(&w, super::words::lang())),
+                lines,
+            )
         })
         .collect()
 }
@@ -1081,15 +1268,28 @@ fn host_for(dirs: &Dirs, run: &str) -> Res<ToolHost> {
     ToolHost::new(cfg)
 }
 
-/// What an approved action did: what it was, its exit code, the tail of its output.
+/// What an approved action did: what it was, its exit code, the tail of its output (as it
+/// printed it). In English, for the model; the person sees `outcome_shown`.
 pub fn outcome(p: &Pending) -> String {
-    let what = what(p);
+    outcome_in(p, Lang::En)
+}
+
+/// `outcome`, in the screen's language: for the person.
+pub fn outcome_shown(p: &Pending) -> String {
+    outcome_in(p, super::words::lang())
+}
+
+fn outcome_in(p: &Pending, l: Lang) -> String {
+    let what = what_in(p, l);
     match &p.state {
         State::Done {
             exit_code,
             output_tail,
         } => {
-            let code = exit_code.map_or_else(String::new, |c| format!(" (exit {c})"));
+            let code = exit_code.map_or_else(
+                String::new,
+                |c| tr!(@l; " (código de salida {c})", " (exit {c})"),
+            );
             let tail = output_tail.trim();
             if tail.is_empty() {
                 format!("{what}{code}")
@@ -1247,7 +1447,7 @@ fn approve_cmd_with(
             .into());
         }
         let value = SecretValue::new(typed);
-        println!("{}", answer_secret(dirs, id, Some(&value))?);
+        println!("{}", answer_secret(dirs, id, Some(&value))?.1);
         return Ok(());
     }
     // A block change, a skill, a service, an MCP server or an MCP call: whole, as its box shows it.
@@ -1301,7 +1501,7 @@ fn approve_cmd_with(
             "aprobado {}: {}",
             "approved {}: {}",
             p.id,
-            sanitize::multiline(&outcome(&p))
+            sanitize::multiline(&outcome_shown(&p))
         )
     );
     // The person's yes at a terminal, once it ran: a permission window opens, as from a box. An
@@ -1324,7 +1524,7 @@ fn approve_cmd_with(
                 "{}",
                 pick(
                     "el juez está apagado: esto aprueba solo lo que está en la lista",
-                    JUDGE_OFF_YES
+                    "the judge is off: this approves only what is listed",
                 )
             );
         }
@@ -1344,15 +1544,19 @@ fn approve_cmd_with(
 }
 
 /// What a no to service item `p` leaves: nothing registered; for an agent service's keep box,
-/// that its trial's files stay and how to take them back (S-78).
-pub fn service_no(p: &Pending) -> Option<String> {
+/// that its trial's files stay and how to take them back (S-78). `l`: `Lang::En` for the model.
+pub fn service_no(p: &Pending, l: Lang) -> Option<String> {
     let (name, ..) = pending::service_of(p)?;
     Some(
         match pending::trial_of(p).filter(|t| !t.is_empty() && *t != "unchanged") {
-            Some(run) => format!(
+            Some(run) => tr!(@l;
+                "el servicio «{name}» no se registra; los archivos de la prueba se quedan: clio undo {run} los devuelve",
                 "the service «{name}» is not registered; the trial's files stay: clio undo {run} takes them back"
             ),
-            None => format!("the service «{name}» is not registered"),
+            None => tr!(@l;
+                "el servicio «{name}» no se registra",
+                "the service «{name}» is not registered"
+            ),
         },
     )
 }
@@ -1360,7 +1564,7 @@ pub fn service_no(p: &Pending) -> Option<String> {
 /// `clio reject ID`.
 pub fn reject_cmd(dirs: &Dirs, id: &str) -> Res<()> {
     if pending::check(&state(dirs), id, now_ms()).is_ok_and(|p| is_unlock(&p)) {
-        println!("{}", answer_secret(dirs, id, None)?);
+        println!("{}", answer_secret(dirs, id, None)?.1);
         return Ok(());
     }
     let p = reject(dirs, id)?;
@@ -1387,7 +1591,7 @@ pub fn reject_cmd(dirs: &Dirs, id: &str) -> Res<()> {
         );
         return Ok(());
     }
-    if let Some(no) = service_no(&p) {
+    if let Some(no) = service_no(&p, super::words::lang()) {
         println!(
             "{}",
             tr!(
@@ -1435,7 +1639,7 @@ pub fn reject_cmd(dirs: &Dirs, id: &str) -> Res<()> {
             "rechazado {}: {} no se ejecuta",
             "rejected {}: {} is not run",
             p.id,
-            sanitize::line(&what(&p))
+            sanitize::line(&what_shown(&p))
         )
     );
     Ok(())
@@ -1482,6 +1686,10 @@ pub(crate) fn review_mark(v: &Value) -> String {
     SECONDS
         .iter()
         .find_map(|(sep, word)| {
+            let word = match *word {
+                "review" => pick("revisión", "review"),
+                _ => pick("subagente", "subagent"),
+            };
             r.rsplit_once(sep)
                 .map(|(_, n)| format!("{word} {} · ", sanitize::line(n)))
         })
@@ -1492,9 +1700,9 @@ pub(crate) fn review_mark(v: &Value) -> String {
 /// exit code.
 pub fn action_line(v: &Value, with_run: bool) -> String {
     let s = |v: &Value| sanitize::line(v.as_str().unwrap_or(""));
-    let code = v["exit_code"]
-        .as_i64()
-        .map_or_else(String::new, |c| format!(" (exit {c})"));
+    let code = v["exit_code"].as_i64().map_or_else(String::new, |c| {
+        tr!(" (código de salida {c})", " (exit {c})")
+    });
     let run = if with_run {
         format!("  {}", s(&v["run"]))
     } else {
@@ -1508,7 +1716,7 @@ pub fn action_line(v: &Value, with_run: bool) -> String {
         review_mark(v),
         s(&v["what"]),
         if v["network"] == true {
-            " · network"
+            pick(" · red", " · network")
         } else {
             ""
         }
@@ -1533,9 +1741,9 @@ pub fn local_offset() -> i64 {
 pub fn action_cells(v: &Value, offset: i64) -> [String; 4] {
     let s = |v: &Value| sanitize::line(v.as_str().unwrap_or(""));
     let t = (v["at_ms"].as_i64().unwrap_or(0).div_euclid(1000) + offset).rem_euclid(86_400);
-    let code = v["exit_code"]
-        .as_i64()
-        .map_or_else(String::new, |c| format!(" (exit {c})"));
+    let code = v["exit_code"].as_i64().map_or_else(String::new, |c| {
+        tr!(" (código de salida {c})", " (exit {c})")
+    });
     [
         format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
         s(&v["tool"]),
@@ -1545,7 +1753,7 @@ pub fn action_cells(v: &Value, offset: i64) -> [String; 4] {
             review_mark(v),
             s(&v["what"]),
             if v["network"] == true {
-                " · network"
+                pick(" · red", " · network")
             } else {
                 ""
             }
@@ -2143,7 +2351,7 @@ pub(crate) mod tests {
         assert_eq!(pending::list(&state(&dirs)).len(), 1);
         let mut v = clio_vault::SecretValue::with_capacity(64);
         VALUE.chars().for_each(|c| assert!(v.push(c)));
-        let note = answer_secret(&dirs, &id, Some(&v)).unwrap();
+        let note = answer_secret(&dirs, &id, Some(&v)).unwrap().0;
         assert_eq!(
             note,
             "secret linear saved, bound to http_fetch:api.linear.app"
@@ -2185,7 +2393,7 @@ pub(crate) mod tests {
         let (dirs, host) = setup(t.path());
         let id = request(&host, "linear");
         assert_eq!(
-            answer_secret(&dirs, &id, None).unwrap(),
+            answer_secret(&dirs, &id, None).unwrap().0,
             "the person declined linear"
         );
         assert!(answer_secret(&dirs, &id, None).is_err());
@@ -2206,7 +2414,7 @@ pub(crate) mod tests {
         let again = secret_waiting(&dirs, &id).unwrap();
         assert_eq!(again.0, "other");
         assert_eq!(
-            answer_secret(&dirs, &id, None).unwrap(),
+            answer_secret(&dirs, &id, None).unwrap().0,
             "the person declined other"
         );
         assert!(secret_waiting(&dirs, &id).is_none());
@@ -2277,7 +2485,7 @@ pub(crate) mod tests {
         let p = pending::request_token(&st, ("r1", "s1"), &e, sec).unwrap();
         let mut v = clio_vault::SecretValue::with_capacity(64);
         VALUE.chars().for_each(|c| assert!(v.push(c)));
-        let note = answer_secret(&dirs, &p.id, Some(&v)).unwrap();
+        let note = answer_secret(&dirs, &p.id, Some(&v)).unwrap().0;
         assert_eq!(
             note,
             "secret tavily-api-key saved, bound to mcp:api.tavily.com; the MCP server «tavily» is on now: call it again"
@@ -2300,7 +2508,7 @@ pub(crate) mod tests {
         crate::cli::mcp_servers::set_on_by(&dirs, "tavily", false, &waits).unwrap();
         let p = pending::request_token(&st, ("r1", "s1"), &e, sec).unwrap();
         assert_eq!(
-            answer_secret(&dirs, &p.id, None).unwrap(),
+            answer_secret(&dirs, &p.id, None).unwrap().0,
             "the person declined tavily-api-key"
         );
         assert!(off_text(&dirs).starts_with(clio_toolhost::catalog::OFF_DECLINED));
@@ -2310,7 +2518,7 @@ pub(crate) mod tests {
         crate::cli::mcp_servers::set_on_by(&dirs, "tavily", false, &waits).unwrap();
         let notion = clio_toolhost::catalog::entry("notion-local").unwrap();
         let p = pending::request_token(&st, ("r1", "s1"), &notion, &notion.secrets[0]).unwrap();
-        let note = answer_secret(&dirs, &p.id, Some(&v)).unwrap();
+        let note = answer_secret(&dirs, &p.id, Some(&v)).unwrap().0;
         assert!(!note.contains("is on now"), "{note}");
         assert!(!clio_toolhost::mcp::is_on(&root, "tavily"));
     }
@@ -2409,7 +2617,7 @@ pub(crate) mod tests {
         let p = pending::request_token(&st, ("r1", "s1"), &e, &e.secrets[0]).unwrap();
         let mut v = clio_vault::SecretValue::with_capacity(64);
         VALUE.chars().for_each(|c| assert!(v.push(c)));
-        let note = answer_secret(&dirs, &p.id, Some(&v)).unwrap();
+        let note = answer_secret(&dirs, &p.id, Some(&v)).unwrap().0;
         assert!(!note.contains("is on now"), "{note}");
         assert!(!clio_toolhost::mcp::is_on(&root, "tavily"));
     }
@@ -3113,5 +3321,75 @@ pub(crate) mod tests {
             let p = pending::set_aside_mcp(t.path(), "r1", "s", args, "the tests").unwrap();
             assert_eq!(what(&p), want);
         }
+    }
+
+    // With `ui.language = es` the person reads the `/bypass on` box, its refusals, its line and
+    // what waits in Spanish; what the model is told (`what`, `outcome`) stays English.
+    #[test]
+    fn the_person_reads_bypass_and_what_waits_in_spanish() {
+        use crate::cli::setup::text::Lang;
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        std::fs::create_dir_all(state(&d)).unwrap();
+        with_cfg(&d, 4, false);
+        let block = waiting_with(
+            "memory",
+            "memory_block_edit",
+            json!({"name": "preferencias", "action": "add", "text": "café"}),
+            None,
+        );
+        let off = waiting_with(
+            "skill",
+            "skill_manage",
+            json!({"action": "off", "name": "notes", "why": "it repeats"}),
+            None,
+        );
+        crate::cli::words::here(Some(Lang::Es));
+        let refused = bypass_ask(&d, &Marks::default(), None).unwrap_err();
+        let line = bypass_line(&d);
+        let said = (what_shown(&block), what(&block), outcome(&block));
+        let manage = (what_shown(&off), what(&off));
+        with_cfg(&d, 4, true);
+        let rows = bypass_ask(&d, &Marks::default(), None)
+            .unwrap()
+            .block
+            .unwrap()
+            .parts();
+        crate::cli::words::here(None);
+        assert!(refused.starts_with("el juez está apagado"), "{refused}");
+        assert_eq!(line, "bypass está apagado");
+        assert_eq!(said.0, "add en tu bloque «preferencias»: café");
+        assert_eq!(said.1, "add in your block «preferencias»: café");
+        assert_eq!(said.2, said.1);
+        assert_eq!(
+            manage.0,
+            "apagar la skill «notes» · el motivo de Clio: it repeats"
+        );
+        assert_eq!(
+            manage.1,
+            "turn the skill «notes» off · Clio's reason: it repeats"
+        );
+        let text: Vec<&str> = rows.iter().map(|(_, t)| t.as_str()).collect();
+        assert!(text.contains(&"¿Encender bypass?"), "{text:?}");
+        assert!(text.contains(&BYPASS_BOX_ES) && text.contains(&BYPASS_KEEPS_ES));
+        assert!(!text.contains(&BYPASS_BOX), "{text:?}");
+    }
+
+    // A secret declined: the model hears it in English, the person reads it in Spanish.
+    #[test]
+    fn a_declined_secret_is_told_to_each_in_their_words() {
+        let t = tempfile::tempdir().unwrap();
+        let (dirs, host) = setup(t.path());
+        let id = request(&host, "linear");
+        crate::cli::words::here(Some(crate::cli::setup::text::Lang::Es));
+        let said = answer_secret(&dirs, &id, None);
+        crate::cli::words::here(None);
+        assert_eq!(
+            said.unwrap(),
+            (
+                "the person declined linear".to_owned(),
+                "rechazaste linear".to_owned()
+            )
+        );
     }
 }

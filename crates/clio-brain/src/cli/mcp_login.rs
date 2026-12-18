@@ -3605,7 +3605,7 @@ mod tests {
         };
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(
-            notes[0].starts_with(crate::cli::chat::local::ON_WORD)
+            notes[0].starts_with(crate::cli::chat::local::on_word_said())
                 && notes[0].contains("is added, and off until the person has signed in"),
             "{notes:?}"
         );
@@ -3618,7 +3618,7 @@ mod tests {
             panic!("added on the person's word when the turn ends");
         };
         assert!(
-            notes[0].starts_with(crate::cli::chat::local::ON_WORD)
+            notes[0].starts_with(crate::cli::chat::local::on_word_said())
                 && notes[0].contains("is added, and off until its key")
                 && notes[0].contains("the person is asked for its key"),
             "{notes:?}"

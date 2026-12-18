@@ -891,10 +891,15 @@ impl BlockAsk {
             return Some(b);
         }
         // What the model asked of what it created: the act in plain words and Clio's reason.
-        if let Some((does, why)) = clio_toolhost::manage::what(p) {
+        if let Some((does, why)) = crate::cli::pending::manage_what(p, crate::cli::words::lang()) {
             let mut head = clean(&does);
-            if let Some(c) = head.get(..1) {
-                head = format!("{}{}?", c.to_uppercase(), &head[1..]);
+            if let Some(c) = head.chars().next() {
+                let rest = &head[c.len_utf8()..];
+                head = format!(
+                    "{}{}{rest}?",
+                    crate::cli::words::pick("¿", ""),
+                    c.to_uppercase()
+                );
             }
             // The box's label line already says why it always asks, when it does.
             let mut rows = vec![

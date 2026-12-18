@@ -478,16 +478,25 @@ type Changes = Vec<(&'static Field, Value)>;
 
 /// The changes asked, each field once, as the page's schema knows them.
 fn read_changes(body: &Value) -> Result<(Changes, bool), Refused> {
-    let o = body
-        .as_object()
-        .ok_or_else(|| bad(None, "the body is not a JSON object".into()))?;
+    let o = body.as_object().ok_or_else(|| {
+        bad(
+            None,
+            tr!(
+                "el cuerpo no es un objeto JSON",
+                "the body is not a JSON object"
+            ),
+        )
+    })?;
     let mut confirm = false;
     let mut out = Vec::new();
     for (s, fields) in o {
         if s == "confirm" {
-            confirm = fields
-                .as_bool()
-                .ok_or_else(|| bad(Some("confirm".into()), "confirm is true or false".into()))?;
+            confirm = fields.as_bool().ok_or_else(|| {
+                bad(
+                    Some("confirm".into()),
+                    tr!("confirm es true o false", "confirm is true or false"),
+                )
+            })?;
             continue;
         }
         if !SECTIONS.contains(&s.as_str()) {
@@ -657,10 +666,22 @@ pub(crate) fn patch_config(dirs: &Dirs, body: &Value) -> Result<Value, Refused> 
     let mut copy: Value = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .ok_or_else(|| bad(None, format!("{}: cannot be read", path.display())))?;
-    let root = copy
-        .as_object_mut()
-        .ok_or_else(|| bad(None, format!("{}: not a JSON object", path.display())))?;
+        .ok_or_else(|| {
+            bad(
+                None,
+                tr!("{}: no se puede leer", "{}: cannot be read", path.display()),
+            )
+        })?;
+    let root = copy.as_object_mut().ok_or_else(|| {
+        bad(
+            None,
+            tr!(
+                "{}: no es un objeto JSON",
+                "{}: not a JSON object",
+                path.display()
+            ),
+        )
+    })?;
     apply(root, &changes, model.as_ref());
     let sent = copy.clone();
     let cfg: Config =

@@ -102,30 +102,41 @@ fn reload_cmd(dirs: &Dirs) -> Res<()> {
 }
 
 /// The person's answer in the unlock box `p`: a passphrase goes to Clio's agent (askpass = this
-/// `clio`), never to the vault, one try; `None` declines. The note for the model.
-pub fn answer_unlock(dirs: &Dirs, p: &Pending, v: Option<&SecretValue>) -> Res<String> {
+/// `clio`), never to the vault, one try; `None` declines. The note for the model, and what the
+/// person is shown.
+pub fn answer_unlock(dirs: &Dirs, p: &Pending, v: Option<&SecretValue>) -> Res<(String, String)> {
+    use super::setup::text::Lang;
     let name = p.args["name"].as_str().unwrap_or_default();
     let st = super::pending::state(dirs);
+    let both = |say: &dyn Fn(Lang) -> String| (say(Lang::En), say(super::words::lang()));
     let Some(v) = v else {
         pending::reject(&st, &p.id)?;
-        return Ok(format!(
-            "the person declined ssh key {name}: it stays locked until the agent's next start"
-        ));
+        return Ok(both(&|l| {
+            crate::tr!(@l;
+                "rechazaste la llave ssh {name}: sigue bloqueada hasta el próximo arranque del agente",
+                "the person declined ssh key {name}: it stays locked until the agent's next start"
+            )
+        }));
     };
     let mut done = None;
     pending::answer_secret(&st, &p.id, now_ms(), |p| {
         done = Some(unlock(dirs, p, v));
         Ok(())
     })?;
-    Ok(match done {
-        Some(Ok(true)) => format!("the person unlocked ssh key {name}"),
-        Some(Ok(false)) => format!(
+    Ok(both(&|l| match &done {
+        Some(Ok(true)) => crate::tr!(@l;
+            "desbloqueaste la llave ssh {name}",
+            "the person unlocked ssh key {name}"
+        ),
+        Some(Ok(false)) => crate::tr!(@l;
+            "el recuadro de la llave ssh {name} lo pidió un arranque del agente ssh de Clio que ya terminó, así que la frase no se usó",
             "the box for ssh key {name} was asked by a start of Clio's ssh agent that has ended, so the passphrase was not used"
         ),
-        _ => format!(
+        _ => crate::tr!(@l;
+            "la frase de la llave ssh {name} no la desbloqueó: sigue bloqueada hasta clio ssh reload",
             "the passphrase for ssh key {name} did not unlock it: it stays locked until clio ssh reload"
         ),
-    })
+    }))
 }
 
 /// Into the agent the box was asked for. `Ok(false)`: that start has ended (the box is stale);

@@ -286,7 +286,7 @@ fn approve(d: &Dirs, s: &Scrubber, items: &[(String, String)], window: bool) -> 
         }
         let clean = |t: &str| s.scrub(&sanitize::multiline(t));
         done.push(match r {
-            Ok(p) => json!({ "id": id, "said": clean(&pending::outcome(&p)) }),
+            Ok(p) => json!({ "id": id, "said": clean(&pending::outcome_shown(&p)) }),
             Err(e) => json!({ "id": id, "error": clean(&e) }),
         });
     }
@@ -302,7 +302,7 @@ fn reject(d: &Dirs, s: &Scrubber, id: &str) -> Out {
         .iter()
         .any(|p| p.id == id && clio_toolhost::pending::secret_of(p).is_some());
     if secret {
-        return said(s, pending::answer_secret(d, id, None));
+        return said(s, pending::answer_secret(d, id, None).map(|n| n.1));
     }
     said(
         s,
@@ -343,7 +343,7 @@ fn answer_secret(d: &Dirs, s: &Scrubber, id: &str, digest: &str, value: &SecretV
                 "nothing typed: nothing was stored"
             ),
         ),
-        Some(_) => said(s, pending::answer_secret(d, id, Some(value))),
+        Some(_) => said(s, pending::answer_secret(d, id, Some(value)).map(|n| n.1)),
     }
 }
 
@@ -511,11 +511,12 @@ fn vault_act(d: &Dirs, s: &Scrubber, verb: &str, v: &mut Value) -> Out {
                 return said(
                     s,
                     vault::start_with(d, &pass)
+                        .map_err(vault::start_said)
                         .map(|_| crate::tr!("el baúl está abierto", "the vault is open")),
                 );
             }
             if !vault_seal::available() {
-                return err(422, vault_seal::UNAVAILABLE);
+                return err(422, vault_seal::unavailable());
             }
             said(
                 s,

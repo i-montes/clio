@@ -68,7 +68,10 @@ fn debug_clip(e: &Event) -> String {
 /// Adds `more` to a conversation item, up to `MAX_TEXT` for the item and `left` for the whole
 /// conversation, and says once that the rest was dropped. Returns the bytes added.
 fn append_capped(text: &mut String, more: &str, left: usize) -> usize {
-    const MARK: &str = "\n[… the rest was left out]";
+    let mark = crate::cli::words::pick(
+        "\n[… se dejó fuera el resto]",
+        "\n[… the rest was left out]",
+    );
     let room = MAX_TEXT.saturating_sub(text.len()).min(left);
     if more.len() <= room {
         text.push_str(more);
@@ -79,8 +82,8 @@ fn append_capped(text: &mut String, more: &str, left: usize) -> usize {
         end -= 1;
     }
     text.push_str(&more[..end]);
-    if !text.ends_with(MARK) {
-        text.push_str(MARK);
+    if !text.ends_with(mark) {
+        text.push_str(mark);
     }
     end
 }
@@ -1744,9 +1747,24 @@ fn status_line(app: &App, w: usize) -> Line<'static> {
             .filter(|i| matches!(i, Item::Assistant { .. }))
             .count();
         match new {
-            0 => format!("{} more below {} Ctrl-End", t.down(), t.dot()),
-            1 => format!("{} 1 new message {} Ctrl-End", t.down(), t.dot()),
-            n => format!("{} {n} new messages {} Ctrl-End", t.down(), t.dot()),
+            0 => crate::tr!(
+                "{} más abajo {} Ctrl-End",
+                "{} more below {} Ctrl-End",
+                t.down(),
+                t.dot()
+            ),
+            1 => crate::tr!(
+                "{} 1 mensaje nuevo {} Ctrl-End",
+                "{} 1 new message {} Ctrl-End",
+                t.down(),
+                t.dot()
+            ),
+            n => crate::tr!(
+                "{} {n} mensajes nuevos {} Ctrl-End",
+                "{} {n} new messages {} Ctrl-End",
+                t.down(),
+                t.dot()
+            ),
         }
     } else {
         String::new()

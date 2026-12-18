@@ -410,8 +410,10 @@ pub fn wake_fired(app: &mut App, notes: Vec<String>, started: bool) {
     let name = c.wakes.firing.take();
     if started {
         if let Some(name) = name {
-            c.items
-                .push(Item::Note(format!("Clio runs her wake «{name}»")));
+            c.items.push(Item::Note(crate::tr!(
+                "Clio corre su despertar «{name}»",
+                "Clio runs her wake «{name}»"
+            )));
         }
     } else {
         c.running = false;

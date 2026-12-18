@@ -45,7 +45,11 @@ fn vault_bin_from(env: Option<std::ffi::OsString>, exe: Option<PathBuf>) -> Res<
     exe.and_then(|e| e.parent().map(|d| d.join("clio-vault")))
         .filter(|p| p.is_file())
         .ok_or_else(|| {
-            "cannot find `clio-vault` next to `clio`: install both together (`just install`); it is not searched in the PATH, because it receives your master passphrase".into()
+            pick(
+                "no encuentro `clio-vault` junto a `clio`: instala los dos juntos (`just install`); no se busca en el PATH, porque recibe tu contraseña maestra",
+                "cannot find `clio-vault` next to `clio`: install both together (`just install`); it is not searched in the PATH, because it receives your master passphrase",
+            )
+            .into()
         })
 }
 
@@ -104,7 +108,8 @@ fn key_from(env: Option<String>, dirs: &Dirs, c: &Connector) -> Res<Secret> {
         return Ok(Secret::new(v));
     }
     let not_running = || {
-        format!(
+        tr!(
+            "el baúl no está en marcha: clio vault start (y luego clio connect {} si aún no guardaste la llave)",
             "the vault is not running: clio vault start (and then clio connect {} if you have not stored the key yet)",
             c.name
         )
@@ -118,12 +123,13 @@ fn key_from(env: Option<String>, dirs: &Dirs, c: &Connector) -> Res<Secret> {
         .resolve(c.secret, "model", c.domain, "")
         .map(|v| Secret::new(v.expose()))
         .map_err(|e| match e {
-            VaultError::Locked => "the vault is locked: clio vault start".to_owned(),
+            VaultError::Locked => locked_words().to_owned(),
             VaultError::NotFound
             | VaultError::Denied(_)
             | VaultError::Revoked
             | VaultError::Expired => {
-                format!(
+                tr!(
+                    "la llave de {0} no está en el baúl: clio connect {0}",
                     "the key for {0} is not in the vault: clio connect {0}",
                     c.name
                 )
@@ -216,7 +222,7 @@ fn start(dirs: &Dirs) -> Res<()> {
         "contraseña del baúl",
         "vault passphrase",
     ))?);
-    let pid = start_with(dirs, &pass)?;
+    let pid = start_with(dirs, &pass).map_err(start_said)?;
     println!(
         "{}",
         tr!(
@@ -261,7 +267,7 @@ fn ask_to_start_with(
             match sealed(dirs) {
                 Ok(true) => return,
                 Ok(false) => {}
-                Err(e) => eprintln!("{e}"),
+                Err(e) => eprintln!("{}", start_said(e)),
             }
         }
         let Ok(pass) = read() else { return };
@@ -269,12 +275,46 @@ fn ask_to_start_with(
             return;
         }
         if let Err(e) = start_with(dirs, &SecretValue::new(pass)) {
-            eprintln!("{e}");
+            eprintln!("{}", start_said(e));
         }
     }
 }
 
 const WRONG_PASSPHRASE: &str = "could not unlock the vault (wrong passphrase?): clio vault start";
+const NO_VAULT_SEALED: &str =
+    "there is a sealed passphrase but no vault to open: clio vault seal --remove";
+const STALE_SEAL: &str =
+    "the vault no longer opens with it (was its passphrase changed?): clio vault seal";
+
+/// A start's error (`start_with`, `start_sealed`) for the person, in the screen's language. Those
+/// keep English: `run-due` leaves them in a notice when the vault does not open by itself.
+pub fn start_said(e: String) -> String {
+    if super::words::lang() != super::setup::text::Lang::Es {
+        return e;
+    }
+    let sealed = "la contraseña sellada no abre en esta máquina";
+    match e.as_str() {
+        WRONG_PASSPHRASE => {
+            "no se pudo desbloquear el baúl (¿contraseña equivocada?): clio vault start".into()
+        }
+        NO_VAULT_SEALED => {
+            "hay una contraseña sellada pero ningún baúl que abrir: clio vault seal --remove".into()
+        }
+        _ => match e.strip_prefix(vault_seal::UNSEAL_FAILED) {
+            Some(rest) => {
+                let stale = format!(": {STALE_SEAL}");
+                if rest == stale {
+                    format!(
+                        "{sealed}: el baúl ya no abre con ella (¿cambió su contraseña?): clio vault seal"
+                    )
+                } else {
+                    format!("{sealed}{rest}")
+                }
+            }
+            None => e,
+        },
+    }
+}
 
 /// Opens the vault with the passphrase sealed to this machine (S-80): `Ok(false)` when nothing is
 /// sealed, `Ok(true)` when it is open (an open vault is left as it is, nothing decrypted). A seal
@@ -289,17 +329,12 @@ pub fn start_sealed(dirs: &Dirs) -> Res<bool> {
     };
     // `start_with` would make a new vault with the old passphrase of a vault that is gone.
     if state(dirs) == State::Missing {
-        return Err(
-            "there is a sealed passphrase but no vault to open: clio vault seal --remove".into(),
-        );
+        return Err(NO_VAULT_SEALED.into());
     }
     // Nobody typed this passphrase: a stale seal (the vault's was changed) says how to mend it.
     start_with(dirs, &pass).map_err(|e| {
         if e == WRONG_PASSPHRASE {
-            format!(
-                "{}: the vault no longer opens with it (was its passphrase changed?): clio vault seal",
-                vault_seal::UNSEAL_FAILED
-            )
+            format!("{}: {STALE_SEAL}", vault_seal::UNSEAL_FAILED)
         } else {
             e
         }
@@ -392,7 +427,7 @@ fn open_unattended_with(
 }
 
 fn start_sealed_cmd(dirs: &Dirs) -> Res<i32> {
-    if start_sealed(dirs)? {
+    if start_sealed(dirs).map_err(start_said)? {
         println!("{}", pick("baúl abierto", "vault open"));
         return Ok(0);
     }
@@ -451,7 +486,7 @@ fn seal_cmd(dirs: &Dirs, args: &[String]) -> Res<()> {
         return Ok(());
     }
     if !vault_seal::available() {
-        return Err(vault_seal::UNAVAILABLE.into());
+        return Err(vault_seal::unavailable().into());
     }
     let pass = SecretValue::new(read_secret(pick(
         "contraseña del baúl",
@@ -500,7 +535,7 @@ pub(crate) fn seal_checked(
         )
         .into());
     }
-    start_with(dirs, pass)?;
+    start_with(dirs, pass).map_err(start_said)?;
     seal(dirs, pass)
 }
 
@@ -560,7 +595,11 @@ fn start_lock(dir: &std::path::Path) -> Res<std::fs::File> {
     if clio_toolhost::locks::try_lock(&f, false, Duration::from_secs(60)) {
         Ok(f)
     } else {
-        Err("another clio vault start is still going: try again".into())
+        Err(pick(
+            "otro clio vault start sigue en curso: inténtalo de nuevo",
+            "another clio vault start is still going: try again",
+        )
+        .into())
     }
 }
 
@@ -592,7 +631,12 @@ pub fn start_with(dirs: &Dirs, pass: &SecretValue) -> Res<u32> {
             pass.expose(),
             std::sync::Arc::new(clio_core::SystemClock),
         )
-        .map_err(|e| format!("could not create the vault: {e}"))?;
+        .map_err(|e| {
+            tr!(
+                "no se pudo crear el baúl: {e}",
+                "could not create the vault: {e}"
+            )
+        })?;
     }
     for sock in [&p.gateway, &p.person] {
         let _ = std::fs::remove_file(sock); // stale socket of a dead server
@@ -635,7 +679,8 @@ pub fn start_with(dirs: &Dirs, pass: &SecretValue) -> Res<u32> {
     // Up means it accepts: the socket file exists a moment before the server listens on it.
     while std::os::unix::net::UnixStream::connect(&p.person).is_err() {
         if t.elapsed() > Duration::from_secs(10) {
-            return Err(abort(format!(
+            return Err(abort(tr!(
+                "el baúl no arrancó; mira {}",
                 "the vault did not come up; see {}",
                 log.display()
             )));
@@ -740,16 +785,14 @@ fn person_call(dirs: &Dirs, sub: &str, args: Vec<String>, stdin: Option<&str>) -
 /// or another process's input.
 pub fn put(dirs: &Dirs, name: &str, dest: &str, value: &SecretValue) -> Res<()> {
     let p = running_paths(dirs)?;
-    let d = Dest::parse(dest).ok_or_else(|| format!("{dest} is not TOOL:DOMAIN"))?;
+    let d = Dest::parse(dest).ok_or_else(|| not_dest(dest))?;
     VaultClient::new(&p.person)
         .with_timeout(Duration::from_secs(10))
         .put(name, value, Kind::ApiKey, vec![d])
         .map_err(|e| match e {
-            VaultError::Locked => "the vault is locked: clio vault start".into(),
-            VaultError::InvalidValue => {
-                "that is too short to be a secret: nothing was stored".into()
-            }
-            other => format!("the vault did not store it: {other}"),
+            VaultError::Locked => locked_words().into(),
+            VaultError::InvalidValue => too_short().into(),
+            other => not_stored(&other),
         })
 }
 
@@ -761,7 +804,7 @@ pub(crate) fn names(dirs: &Dirs) -> Res<Vec<(String, Vec<String>, bool)>> {
         .call(&Request::List)
         .map_err(|e| e.to_string())?;
     if !r.ok {
-        return Err("the vault is locked: clio vault start".into());
+        return Err(locked_words().into());
     }
     let list: Vec<clio_vault::Meta> =
         serde_json::from_value(r.data.unwrap_or_default()).map_err(|e| e.to_string())?;
@@ -788,12 +831,23 @@ pub fn person_socket(dirs: &Dirs) -> Res<PathBuf> {
 /// on the person's socket, but from this process: the value goes from `value` to the socket and
 /// nowhere else (no other process, no argument, no file). It never replaces a secret of that name.
 pub fn store_requested(dirs: &Dirs, name: &str, dest: &str, value: &SecretValue) -> Res<()> {
-    let d = Dest::parse(dest).ok_or_else(|| format!("{dest} is not TOOL:DOMAIN"))?;
+    let d = Dest::parse(dest).ok_or_else(|| not_dest(dest))?;
     let c = VaultClient::new(&paths(dirs)?.person).with_timeout(Duration::from_secs(10));
-    let not_running = |_| "the vault is not running: start it (clio vault start) and answer again";
+    let not_running = |_| {
+        pick(
+            "el baúl no está en marcha: arráncalo (clio vault start) y responde de nuevo",
+            "the vault is not running: start it (clio vault start) and answer again",
+        )
+    };
+    let locked_now = || {
+        pick(
+            "el baúl está bloqueado: desbloquéalo (clio vault start) y responde de nuevo",
+            "the vault is locked: unlock it (clio vault start) and answer again",
+        )
+    };
     let list = c.call(&Request::List).map_err(not_running)?;
     if !list.ok {
-        return Err("the vault is locked: unlock it (clio vault start) and answer again".into());
+        return Err(locked_now().into());
     }
     if let Some(m) = list
         .data
@@ -814,26 +868,59 @@ pub fn store_requested(dirs: &Dirs, name: &str, dest: &str, value: &SecretValue)
                     .collect()
             })
             .unwrap_or_default();
-        return Err(format!(
+        return Err(tr!(
+            "ya existe un secreto llamado {name} (para {}): no se guardó nada",
             "a secret named {name} already exists (for {}): nothing was stored",
             to.join(", ")
         ));
     }
     c.put(name, value, Kind::ApiKey, vec![d])
         .map_err(|e| match e {
-            VaultError::Locked => {
-                "the vault is locked: unlock it (clio vault start) and answer again".into()
-            }
-            VaultError::InvalidValue => {
-                "that is too short to be a secret: nothing was stored".into()
-            }
-            other => format!("the vault did not store it: {other}"),
+            VaultError::Locked => locked_now().into(),
+            VaultError::InvalidValue => too_short().into(),
+            other => not_stored(&other),
         })
 }
 
-/// Ok only if the vault is running AND unlocked; the error says which of the two it is.
+/// What the person is told when the vault is locked, in the screen's language.
+fn locked_words() -> &'static str {
+    pick(
+        "el baúl está bloqueado: clio vault start",
+        "the vault is locked: clio vault start",
+    )
+}
+
+fn too_short() -> &'static str {
+    pick(
+        "eso es demasiado corto para ser un secreto: no se guardó nada",
+        "that is too short to be a secret: nothing was stored",
+    )
+}
+
+fn not_stored(e: &VaultError) -> String {
+    tr!(
+        "el baúl no lo guardó: {e}",
+        "the vault did not store it: {e}"
+    )
+}
+
+fn not_dest(dest: &str) -> String {
+    tr!(
+        "{dest} no es HERRAMIENTA:DOMINIO",
+        "{dest} is not TOOL:DOMAIN"
+    )
+}
+
+/// Ok only if the vault is running AND unlocked; the error says which of the two it is, to the
+/// person (the chat, the page, `clio connect`).
 pub fn unlocked(dirs: &Dirs) -> Res<()> {
-    let not_running = || "the vault is not running: clio vault start".to_owned();
+    let not_running = || {
+        pick(
+            "el baúl no está en marcha: clio vault start",
+            "the vault is not running: clio vault start",
+        )
+        .to_owned()
+    };
     let p = paths(dirs).map_err(|_| not_running())?;
     if running(&p).is_none() {
         return Err(not_running());
@@ -841,7 +928,7 @@ pub fn unlocked(dirs: &Dirs) -> Res<()> {
     match locked(&p) {
         None => Err(not_running()),
         Some(false) => Ok(()),
-        Some(true) => Err("the vault is locked: clio vault start".into()),
+        Some(true) => Err(locked_words().into()),
     }
 }
 
@@ -1567,5 +1654,26 @@ mod tests {
             let err = vault_bin_from(given(bad), Some(exe.clone())).unwrap_err();
             assert!(err.contains("CLIO_VAULT_BIN"), "{bad:?}: {err}");
         }
+    }
+
+    // A start's fixed errors reach the person in Spanish with `ui.language = es`; what it
+    // does not know, and every error in English, comes as it is.
+    #[test]
+    fn a_start_error_is_said_in_the_persons_language() {
+        let stale = format!("{}: {STALE_SEAL}", vault_seal::UNSEAL_FAILED);
+        assert_eq!(start_said(WRONG_PASSPHRASE.into()), WRONG_PASSPHRASE);
+        crate::cli::words::here(Some(crate::cli::setup::text::Lang::Es));
+        let said =
+            [WRONG_PASSPHRASE, NO_VAULT_SEALED, &stale, "boom"].map(|e| start_said(e.into()));
+        crate::cli::words::here(None);
+        assert_eq!(
+            said,
+            [
+                "no se pudo desbloquear el baúl (¿contraseña equivocada?): clio vault start",
+                "hay una contraseña sellada pero ningún baúl que abrir: clio vault seal --remove",
+                "la contraseña sellada no abre en esta máquina: el baúl ya no abre con ella (¿cambió su contraseña?): clio vault seal",
+                "boom",
+            ]
+        );
     }
 }
