@@ -77,3 +77,129 @@ export const ConfigSchema = z.object({
 export type Field = z.infer<typeof FieldSchema>;
 export type Connector = z.infer<typeof ConnectorSchema>;
 export type Config = z.infer<typeof ConfigSchema>;
+
+// ---- Estado (read only) ----
+
+const Ms = z.number().int();
+
+export const DoctorReportSchema = z.object({
+  made_ms: Ms.nullable(),
+  report: z
+    .object({
+      ok: z.boolean(),
+      pass: z.number().int().nonnegative(),
+      warn: z.number().int().nonnegative(),
+      fail: z.number().int().nonnegative(),
+      host_script: z.string().nullable(),
+      jail: z
+        .object({
+          available: z.boolean(),
+          reason: z.string().optional(),
+          launcher: z.string().nullable().optional(),
+          checks: z.array(z.object({ name: z.string(), passed: z.boolean(), detail: z.string() })),
+        })
+        .nullable(),
+      checks: z.array(
+        z.object({ level: z.enum(["pass", "warn", "fail"]), message: z.string(), hint: z.string().nullable() }),
+      ),
+    })
+    .nullable(),
+});
+
+const RowSchema = z.object({ kind: z.enum(["head", "label", "text", "warn"]), text: z.string() });
+
+export const PendingItemSchema = z.object({
+  id: z.string(),
+  run: z.string(),
+  tool: z.string(),
+  class: z.string(),
+  reason: z.string().nullable(),
+  what: z.string(),
+  rows: z.array(RowSchema).nullable(),
+  secret: z.object({ name: z.string(), dest: z.string(), why: z.string() }).nullable(),
+  suspect: z.boolean(),
+  keeps: z.string().nullable(),
+  created_ms: Ms,
+  expires_ms: Ms,
+});
+
+export const PendingSchema = z.object({
+  items: z.array(PendingItemSchema),
+  interrupted: z.array(z.object({ id: z.string(), line: z.string() })),
+});
+
+export const ActionsSchema = z.object({
+  total: z.number().int().nonnegative(),
+  entries: z.array(
+    z.object({
+      at_ms: Ms,
+      run: z.string(),
+      tool: z.string(),
+      outcome: z.string(),
+      what: z.string(),
+      exit_code: z.number().int().nullable(),
+      network: z.boolean(),
+      second: z.string().nullable(),
+    }),
+  ),
+});
+
+export const RunsSchema = z.object({
+  runs: z.array(
+    z.object({
+      id: z.string(),
+      status: z.string(),
+      label: z.string(),
+      ending: z.string().nullable(),
+      files: z.number().int().nonnegative(),
+      instruction: z.string(),
+      workspace: z.string(),
+      created_ms: Ms.nullable(),
+    }),
+  ),
+});
+
+export const RoundsSchema = z.object({
+  setting: z.array(z.string()),
+  next_ms: Ms.nullable(),
+  rounds: z.array(
+    z.object({
+      start_ms: Ms,
+      ms: z.number().int().nonnegative(),
+      by: z.enum(["person", "timer"]),
+      run: z.string().nullable(),
+      outcome: z.string(),
+      notices: z.array(z.string()),
+      aside: z.number().int().nonnegative(),
+      raw: z.string().nullable(),
+    }),
+  ),
+});
+
+const HistorySchema = z.array(z.object({ head: z.string(), acts: z.array(z.string()) }));
+
+export const GrantSchema = z.object({
+  line: z.string(),
+  open: z.object({ ends_ms: Ms }).nullable(),
+  hours: z.number().int().nonnegative(),
+  judge: z.boolean(),
+  windows: HistorySchema,
+});
+
+export const BypassSchema = z.object({
+  line: z.string(),
+  on: z.object({ since_ms: Ms }).nullable(),
+  history: HistorySchema,
+});
+
+const Caps = z.object({ cost_micro_usd: z.number().int().nullable(), steps: z.number().int().nullable() });
+
+export const UsageSchema = z.object({
+  host: z.boolean(),
+  today: z.object({ cost_micro_usd: z.number().int(), steps: z.number().int() }).nullable(),
+  caps: Caps,
+  run: Caps,
+});
+
+export type PendingItem = z.infer<typeof PendingItemSchema>;
+export type DoctorReport = z.infer<typeof DoctorReportSchema>;

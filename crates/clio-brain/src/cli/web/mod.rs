@@ -10,10 +10,13 @@ mod api;
 mod assets;
 mod auth;
 mod config;
+mod status;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_config;
+#[cfg(test)]
+mod tests_status;
 
 use std::io::{IsTerminal, Read};
 use std::net::{Ipv4Addr, TcpListener};
@@ -171,6 +174,14 @@ impl Reply {
         }
     }
 
+    /// 200 with `r`'s JSON, or 500 with why it failed.
+    fn of(r: Result<Value, String>) -> Self {
+        match r {
+            Ok(v) => Self::json(200, &v),
+            Err(e) => Self::error(500, &e),
+        }
+    }
+
     fn error(status: u16, why: &str) -> Self {
         Self::json(status, &json!({ "error": why }))
     }
@@ -296,6 +307,19 @@ impl Server {
                 let doctor = api::doctor(&self.doctor, &self.dirs, self.collect);
                 (Reply::json(200, &api::state(&self.dirs, doctor)), None)
             }
+            (Method::Get, "/api/doctor") => {
+                let v = api::doctor_report(&self.doctor, &self.dirs, self.collect);
+                (Reply::json(200, &v), None)
+            }
+            (Method::Get, "/api/pending") => {
+                (Reply::json(200, &status::pending_list(&self.dirs)), None)
+            }
+            (Method::Get, "/api/actions") => (Reply::of(status::actions(&self.dirs)), None),
+            (Method::Get, "/api/runs") => (Reply::of(status::runs_list(&self.dirs)), None),
+            (Method::Get, "/api/rounds") => (Reply::json(200, &status::rounds(&self.dirs)), None),
+            (Method::Get, "/api/grant") => (Reply::json(200, &status::grant(&self.dirs)), None),
+            (Method::Get, "/api/bypass") => (Reply::json(200, &status::bypass(&self.dirs)), None),
+            (Method::Get, "/api/usage") => (Reply::json(200, &status::usage(&self.dirs)), None),
             (Method::Get, "/api/config") => {
                 (Reply::json(200, &config::get_config(&self.dirs)), None)
             }

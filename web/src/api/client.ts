@@ -83,3 +83,11 @@ export function useConfig() {
     shouldRetryOnError: (e) => !closed(e),
   });
 }
+
+/** A read-only part of the Estado, again every 5 s while the page is visible. */
+export function useLive<S extends z.ZodType>(path: string, schema: S) {
+  return useSWR(path, (p: string) => api(p, schema), {
+    refreshInterval: 5000,
+    shouldRetryOnError: (e) => !closed(e),
+  });
+}

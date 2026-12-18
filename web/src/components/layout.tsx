@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
-import { NavLink, Outlet } from "react-router";
+import { NavLink, Outlet, useLocation } from "react-router";
 
 import { useClioState } from "../api/client";
 import { useT } from "../i18n";
@@ -31,6 +31,8 @@ export const routes = [
 function Nav({ onPick }: { onPick?: () => void }) {
   const t = useT();
   const waiting = useClioState().data?.waiting ?? 0;
+  // The Estado's own tabs live under /state.
+  const inState = useLocation().pathname.startsWith("/state/");
   return (
     <nav className="flex flex-col gap-0.5">
       {routes.map(({ to, key, icon: Icon }) => (
@@ -42,7 +44,7 @@ function Nav({ onPick }: { onPick?: () => void }) {
           className={({ isActive }) =>
             cn(
               "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
-              isActive && "bg-accent text-accent-foreground",
+              (isActive || (to === "/" && inState)) && "bg-accent text-accent-foreground",
             )
           }
         >

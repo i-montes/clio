@@ -98,7 +98,7 @@ pub fn load(d: &Dirs, now_ms: i64, known: &BTreeMap<String, String>) -> PanelDat
 
 /// Today's spend and steps: zero with no file (nothing spent yet); `None` for a file that is
 /// there and does not read.
-fn today(file: &Path, now_ms: i64) -> Option<(u64, u64)> {
+pub(crate) fn today(file: &Path, now_ms: i64) -> Option<(u64, u64)> {
     use clio_brain::control::DayBudget;
     match std::fs::read(file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

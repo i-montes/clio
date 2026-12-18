@@ -410,29 +410,42 @@ pub fn bypass_line(dirs: &Dirs) -> String {
 /// `/bypass`: its line, then every bypass recorded, newest first, each with what Clio approved
 /// under it (the newest `max` acts in all). Only the acts shown count as seen.
 pub fn bypass_list(dirs: &Dirs, max: usize) -> Vec<String> {
+    let mut out = vec![bypass_line(dirs)];
+    for (head, acts) in bypass_history(dirs, max) {
+        out.push(head);
+        out.extend(acts.iter().map(|l| format!("  {l}")));
+    }
+    out
+}
+
+/// Every bypass recorded, newest first: its line and what Clio approved under it, cleaned (the
+/// newest `max` acts in all, the rest counted). Only the acts given count as seen.
+pub(crate) fn bypass_history(dirs: &Dirs, max: usize) -> Vec<(String, Vec<String>)> {
     let st = state(dirs);
     let at = |ms: i64| pending::local(ms, "%Y-%m-%d %H:%M").unwrap_or_else(|| ms.to_string());
-    let mut out = vec![bypass_line(dirs)];
+    let mut out = Vec::new();
     let mut left = max;
     for (w, acts) in grant::Kind::Bypass.all(&st) {
         let until = w.closed_ms.map_or_else(|| "now".to_owned(), at);
-        out.push(format!(
+        let head = format!(
             "bypass {} to {until}: {} act(s) approved by Clio herself",
             at(w.opened_ms),
             acts.len()
-        ));
+        );
         let shown = &acts[acts.len().saturating_sub(left)..];
         left -= shown.len();
         let skip = acts.len() - shown.len();
+        let mut lines = Vec::new();
         if skip > 0 {
-            out.push(format!("  … {skip} earlier (clio bypass lists them all)"));
+            lines.push(format!("… {skip} earlier (clio bypass lists them all)"));
         }
-        out.extend(
+        lines.extend(
             grant::bypass_act_lines(shown)
                 .iter()
-                .map(|l| format!("  {}", sanitize::line(l))),
+                .map(|l| sanitize::line(l)),
         );
         grant::bypass_seen(&st, &w.id, shown);
+        out.push((head, lines));
     }
     out
 }
@@ -980,8 +993,8 @@ pub fn grant_cmd(dirs: &Dirs, off: bool) -> Res<()> {
         return Ok(());
     }
     println!("{}", grant_line(dirs));
-    for (w, acts) in grant::windows(&st).into_iter().take(5) {
-        println!("\n{}", sanitize::line(&window_head(&w)));
+    for (head, acts) in window_history(dirs, 5) {
+        println!("\n{head}");
         if acts.is_empty() {
             println!(
                 "  {}",
@@ -991,11 +1004,26 @@ pub fn grant_cmd(dirs: &Dirs, off: bool) -> Res<()> {
                 )
             );
         }
-        for l in grant::act_lines(&acts) {
-            println!("  {}", sanitize::line(&l));
+        for l in acts {
+            println!("  {l}");
         }
     }
     Ok(())
+}
+
+/// The last `k` permission windows, newest first: each one's line and what it approved, cleaned.
+pub(crate) fn window_history(dirs: &Dirs, k: usize) -> Vec<(String, Vec<String>)> {
+    grant::windows(&state(dirs))
+        .into_iter()
+        .take(k)
+        .map(|(w, acts)| {
+            let lines = grant::act_lines(&acts)
+                .iter()
+                .map(|l| sanitize::line(l))
+                .collect();
+            (sanitize::line(&window_head(&w)), lines)
+        })
+        .collect()
 }
 
 /// A host-mode `ToolHost` on the run folder of `run`, as its session had it (same folders, same
@@ -1431,7 +1459,7 @@ fn of_run(v: &Value, run: &str) -> bool {
 
 /// `review N · ` (`subagent N · `) before an entry of a review (a subagent), so it is never taken
 /// for the session's own.
-fn review_mark(v: &Value) -> String {
+pub(crate) fn review_mark(v: &Value) -> String {
     let Some(r) = v["run"].as_str() else {
         return String::new();
     };
