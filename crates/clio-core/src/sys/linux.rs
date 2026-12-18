@@ -163,10 +163,10 @@ fn proc_ip(hex: &str) -> Option<IpAddr> {
     }
 }
 
-/// util-linux's `script` takes one shell command: the program quoted.
+/// util-linux's `script` takes one shell command: `umask 077`, then the program quoted.
 pub(super) fn pty_args(program: &Path, arg: &str) -> Vec<std::ffi::OsString> {
     let q = program.display().to_string().replace('\'', r"'\''");
-    let cmd = format!("'{q}' {arg}");
+    let cmd = format!("umask 077; '{q}' {arg}");
     vec![
         "-q".into(),
         "-e".into(),

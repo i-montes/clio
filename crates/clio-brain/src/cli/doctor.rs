@@ -1566,27 +1566,22 @@ impl Tell<'_> {
     }
 }
 
-/// [`collect_with`], telling `f` each part as it starts and each check as soon as it is made.
-pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_>)) -> Report {
-    let mut o = Report::default();
-    let mut t = Tell { shown: 0, f };
-    t.next(
-        &o,
-        Some(pick(
-            "las carpetas privadas y los modos dentro de ellas",
-            "the private folders and the modes inside them",
-        )),
-    );
+/// S-23: Clio's folders (config, data, runtime) are private, and so is everything inside them.
+/// `run_init` is what to do about one that is missing.
+fn private_folders(o: &mut Report, dirs: &Dirs, run_init: &str) {
     let mut folders = vec![dirs.config.clone(), dirs.data.clone()];
     folders.extend(dirs.runtime.clone());
-    let run_init = || pick("Ejecuta `clio init`.", "Run `clio init`.").to_owned();
     for d in &folders {
+        // macOS's runtime folder is `<data>/run`: the data folder's walk already says it and
+        // what is in it.
+        let walked = d != &dirs.data && d.starts_with(&dirs.data);
         match mode(d) {
             None => o.say(
                 Level::Warn,
                 tr!("{} no existe", "{} does not exist", d.display()),
-                Some(run_init()),
+                Some(run_init.to_owned()),
             ),
+            Some(m) if m & 0o077 != 0 && walked => {}
             Some(m) if m & 0o077 != 0 => o.say(
                 Level::Fail,
                 tr!(
@@ -1602,8 +1597,25 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
                 None,
             ),
         }
-        check_tree(&mut o, &dirs.data, d, 0);
+        if !walked {
+            check_tree(o, &dirs.data, d, 0);
+        }
     }
+}
+
+/// [`collect_with`], telling `f` each part as it starts and each check as soon as it is made.
+pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_>)) -> Report {
+    let mut o = Report::default();
+    let mut t = Tell { shown: 0, f };
+    t.next(
+        &o,
+        Some(pick(
+            "las carpetas privadas y los modos dentro de ellas",
+            "the private folders and the modes inside them",
+        )),
+    );
+    let run_init = || pick("Ejecuta `clio init`.", "Run `clio init`.").to_owned();
+    private_folders(&mut o, dirs, &run_init());
     if dirs.runtime.is_none() {
         o.say(
             Level::Warn,
@@ -2461,6 +2473,45 @@ mod tests {
         let mut found = (0, Vec::new(), 0);
         audit_walk(&data, &data, 0, &Scrubber::default(), &mut found);
         assert_eq!(found.1, vec![data.join("mcp/servers/stray/token")]);
+    }
+
+    // macOS's runtime folder is `<data>/run` (`Dirs::from_env`): it and what is in it are said
+    // once, not once as data and again as the runtime folder.
+    #[test]
+    fn a_runtime_folder_inside_the_data_folder_is_said_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        let run = data.join("run");
+        let tmp = run.join("egress-1-0/tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::create_dir_all(t.path().join("config")).unwrap();
+        for d in [&t.path().join("config"), &data, &run.join("egress-1-0")] {
+            std::fs::set_permissions(d, PermissionsExt::from_mode(0o700)).unwrap();
+        }
+        for d in [&run, &tmp] {
+            std::fs::set_permissions(d, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data: data.clone(),
+            runtime: Some(run.clone()),
+            home: t.path().to_path_buf(),
+        };
+        let mut o = Report::default();
+        private_folders(&mut o, &dirs, "");
+        let mut said: Vec<_> = o
+            .checks
+            .iter()
+            .filter(|c| c.level != Level::Pass)
+            .map(|c| c.msg.clone())
+            .collect();
+        said.sort();
+        let want: Vec<_> = [&run, &tmp]
+            .map(|d| format!("{} has mode 755, it must be 700 (S-23)", d.display()))
+            .into();
+        assert_eq!(said, want);
     }
 
     // The private Node is nodejs.org's files, not what Clio wrote: a key-looking string inside

@@ -685,6 +685,32 @@ mod tests {
         );
     }
 
+    // S-23: Pi's `TMPDIR` on macOS is Clio's own folder, inside the proxy's: born 0700 whatever
+    // the umask, as the proxy's folder is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_jails_temporary_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let cwd = t.path().join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut l = launch_for("opencode", &cwd, &t.path().join("data"));
+        l.node.path = t.path().join("node");
+        l.install.dir = t.path().to_path_buf();
+        l.helper = t.path().join("clio");
+        std::fs::write(&l.node.path, "").unwrap();
+        std::fs::write(&l.helper, "").unwrap();
+        let j = PiJail {
+            program: "/usr/bin/sandbox-exec".into(),
+            proxy: EgressProxy::start(t.path(), "api.anthropic.com:443").unwrap(),
+            forward: "127.0.0.1:1".into(),
+        };
+        j.args(&l);
+        let tmp = j.proxy.dir().join("tmp");
+        let m = std::fs::metadata(&tmp).unwrap().permissions().mode();
+        assert_eq!(m & 0o777, 0o700, "{}", tmp.display());
+    }
+
     // Host mode: Pi's working folder is the person's home, and in the jail it is an empty,
     // read-only folder: nothing of the person is mounted (the toolhost does every file call).
     #[cfg(target_os = "linux")]

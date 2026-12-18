@@ -84,7 +84,8 @@ pub fn session_program() -> Option<&'static Path> {
 }
 
 /// The arguments of `/usr/bin/script` that run `program arg` under a pseudo-terminal of its own,
-/// its record to `/dev/null`: what the program shows comes out on `script`'s standard output.
+/// its record to `/dev/null`: what the program shows comes out on `script`'s standard output. Under
+/// `umask 077`, so what the program creates is born private (S-23).
 pub fn pty_args(program: &Path, arg: &str) -> Vec<std::ffi::OsString> {
     os::pty_args(program, arg)
 }
