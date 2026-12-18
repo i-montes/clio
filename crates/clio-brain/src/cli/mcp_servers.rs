@@ -1427,9 +1427,9 @@ pub fn confirm_rows(d: &Dirs, name: &str) -> Res<(Vec<(super::tui::ask::Part, St
     Ok((rows, m::tools_digest(&st.tools)))
 }
 
-/// `/mcp confirm <name>` in the chat: the scrolling box of `confirm_rows`, under the approval
-/// timing rule (a quiet second, `y` only once its end was shown, then Enter). `Confirm::workspace`
-/// carries the digest of the list shown.
+/// `/mcp confirm <name>` in the chat: `confirm_rows` whole in the chat and the question under it,
+/// under the approval timing rule (a quiet second, then a yes). `Confirm::workspace` carries the
+/// digest of the list shown.
 pub fn confirm_ask(d: &Dirs, name: &str) -> Res<super::tui::app::Confirm> {
     let (rows, digest) = confirm_rows(d, name)?;
     let mut c = super::tui::app::Confirm::new(

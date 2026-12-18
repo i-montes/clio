@@ -123,8 +123,21 @@ pub(super) fn conversation(host: bool) -> App {
     a
 }
 
+/// A question as it comes on screen: what it asks goes into the chat, which shows its start.
+pub(super) fn show(a: &mut App, c: Option<Confirm>) {
+    a.asks.push_front(c.unwrap());
+    super::app::next_ask(a);
+}
+
+/// The chat moved `rows` down from where the question put it (a draw at 100x30 first).
+fn scrolled(a: &App, rows: usize) {
+    let _ = screen_text(a, 100, 30);
+    let s = a.chat.scroll.get();
+    a.chat.scroll.set(s.saturating_sub(rows));
+}
+
 fn approve(a: &mut App, quiet: bool) {
-    a.confirm = super::approvals::one_box(
+    let c = super::approvals::one_box(
         a,
         vec![(
             "a1b2".into(),
@@ -132,6 +145,7 @@ fn approve(a: &mut App, quiet: bool) {
             None,
         )],
     );
+    show(a, c);
     a.now_ms = 300_000;
     a.last_key_ms = Some(if quiet { 0 } else { 299_800 });
 }
@@ -263,7 +277,7 @@ fn approve_skill(a: &mut App, b: super::ask::BlockAsk, scroll: usize) {
     let c = a.confirm.as_mut().unwrap();
     c.id = "e5f6a7b8".into();
     c.workspace = "«skill» register the skill «disk-report» (2 files)".into();
-    c.block.as_mut().unwrap().scroll = scroll;
+    scrolled(a, scroll);
 }
 
 /// Its approval box on screen, after the quiet second.
@@ -276,7 +290,7 @@ fn approve_block(a: &mut App, b: super::ask::BlockAsk) {
     );
     c.session = "sid".into();
     c.block = Some(b);
-    a.confirm = Some(c);
+    show(a, Some(c));
     a.now_ms = 300_000;
     a.last_key_ms = Some(0);
 }
@@ -380,8 +394,12 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
     out.push(("set-aside question, within the second", a));
     let mut a = conversation(true);
     approve(&mut a, true);
-    a.confirm.as_mut().unwrap().armed = true;
-    out.push(("set-aside question, after the second, armed", a));
+    a.confirm.as_mut().unwrap().ready = true;
+    a.confirm.as_mut().unwrap().sel = 1;
+    out.push((
+        "set-aside question, after the second, the window's option marked",
+        a,
+    ));
     for (name, quiet, typed) in [
         ("Clio asks, within the second", false, None),
         ("Clio asks, second option picked", true, None),
@@ -446,7 +464,7 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
     out.push(("the turn started by the review", a));
     // Three items of different kinds in ONE box, scrolled to the second.
     let mut a = conversation(true);
-    a.confirm = super::approvals::one_box(
+    let c = super::approvals::one_box(
         &a,
         vec![
             (
@@ -469,7 +487,8 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
             ),
         ],
     );
-    a.confirm.as_mut().unwrap().block.as_mut().unwrap().scroll = 4;
+    show(&mut a, c);
+    scrolled(&a, 4);
     a.now_ms = 300_000;
     a.last_key_ms = Some(0);
     out.push(("one box, three items of different kinds, scrolled", a));
@@ -1276,10 +1295,11 @@ pub(super) fn manage_box(p: &clio_toolhost::pending::Pending) -> App {
         crate::cli::pending::label(p),
         crate::cli::pending::what(p)
     );
-    a.confirm = super::approvals::one_box(
+    let c = super::approvals::one_box(
         &a,
         vec![(p.id.clone(), what, super::ask::BlockAsk::new(p, false))],
     );
+    show(&mut a, c);
     a.now_ms = 300_000;
     a.last_key_ms = Some(0);
     a
@@ -1378,7 +1398,7 @@ fn approve_service(a: &mut App, b: super::ask::BlockAsk, scroll: usize) {
     c.workspace =
         "«service · a service always waits for your approval» register the service «disk-check»"
             .into();
-    c.block.as_mut().unwrap().scroll = scroll;
+    scrolled(a, scroll);
 }
 
 /// The screen as it looks: a wide character takes two columns, so the cell it covers is left out.

@@ -1326,7 +1326,9 @@ pub(crate) mod tests {
         if bypass {
             crate::cli::pending::bypass_on(&d, &crate::cli::pending::Marks::default()).unwrap();
         } else {
-            assert!(crate::cli::pending::person_said_yes(&d, &["a1".into()], false).is_some());
+            assert!(
+                crate::cli::pending::person_said_yes(&d, &["a1".into()], false, true).is_some()
+            );
         }
         d
     }

@@ -690,12 +690,12 @@ mod draw_tests {
         assert_eq!(a.chat.scroll.get(), 9);
     }
 
-    // Review Focus 5: a box open with the panel open is drawn whole, over it.
+    // Review Focus 5: an approval's question with the panel open is drawn whole.
     #[test]
     fn a_box_over_the_open_panel_is_drawn_whole() {
         for (w, h) in [(140, 40), (90, 30), (60, 16)] {
             let mut closed = conversation(true);
-            closed.confirm = super::super::approvals::one_box(
+            let c = super::super::approvals::one_box(
                 &closed,
                 vec![(
                     "a1b2".into(),
@@ -704,7 +704,8 @@ mod draw_tests {
                 )],
             );
             let mut open = with_panel();
-            open.confirm = closed.confirm.clone();
+            super::super::tests_gallery::show(&mut closed, c.clone());
+            super::super::tests_gallery::show(&mut open, c);
             let (c, o) = (screen_text(&closed, w, h), screen_text(&open, w, h));
             // The box, corner to corner, is the same cells with the panel open.
             let boxed = |a: &App| -> Vec<String> {
@@ -718,8 +719,13 @@ mod draw_tests {
                 let y1 = y0 + g[y0..].iter().position(|r| r[x0] == "╰").unwrap();
                 g[y0..=y1].iter().map(|r| r[x0..=x1].concat()).collect()
             };
-            assert!(o.contains("a1b2"), "{o}");
-            assert_eq!(boxed(&open), boxed(&closed), "{w}x{h}\n{o}\n{c}");
+            // The question under the chat is whole with the panel open or closed.
+            for (a, t) in [(&closed, &c), (&open, &o)] {
+                let all = boxed(a).concat();
+                for want in ["a1b2", "1  Yes, run it", "No, reject it", "Esc"] {
+                    assert!(all.contains(want), "{want} {w}x{h}\n{t}");
+                }
+            }
         }
     }
 

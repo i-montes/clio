@@ -217,7 +217,7 @@ pub fn suspect_line() -> &'static str {
 }
 
 /// What a row of a block change is, for its style.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
     Head,
     Label,
@@ -225,7 +225,7 @@ pub enum Part {
     Warn,
 }
 
-/// A change to one of the person's blocks set aside by a marked session, as the approval box and
+/// A change to one of the person's blocks set aside by a marked session, as the chat and
 /// `clio approve` show it: everything from the stored item, cleaned, nothing cut (S-36).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockAsk {
@@ -236,12 +236,6 @@ pub struct BlockAsk {
     pub old: Option<String>,
     /// The judge flagged the session: the box says so.
     pub suspect: bool,
-    /// The first row shown, when the change is longer than the box.
-    pub scroll: usize,
-    /// How far the last draw let it scroll, and whether it has shown the last row: only then
-    /// can `y` arm it.
-    pub max: std::cell::Cell<usize>,
-    pub seen_end: std::cell::Cell<bool>,
     /// A skill to register (S-68) instead of a block change: drawn whole the same way.
     pub skill: Option<SkillAsk>,
     /// Rows already made, and what `y` does (an MCP call set aside, an MCP server's tools to
@@ -974,9 +968,6 @@ impl BlockAsk {
                 text: None,
                 old: None,
                 suspect,
-                scroll: 0,
-                max: std::cell::Cell::new(0),
-                seen_end: std::cell::Cell::new(false),
                 plain: None,
                 skill: Some(SkillAsk {
                     description: clean(description),
@@ -1018,9 +1009,6 @@ impl BlockAsk {
             text: b.text.map(clean),
             old: b.old.map(clean),
             suspect,
-            scroll: 0,
-            max: std::cell::Cell::new(0),
-            seen_end: std::cell::Cell::new(false),
             skill: None,
             plain: None,
         })
@@ -1035,9 +1023,6 @@ impl BlockAsk {
             text: None,
             old: None,
             suspect: false,
-            scroll: 0,
-            max: std::cell::Cell::new(0),
-            seen_end: std::cell::Cell::new(false),
             skill: None,
             plain: Some((rows, yes.to_owned())),
         }
@@ -1689,7 +1674,7 @@ fn option_rows(t: super::theme::Theme, s: &str, selected: bool, w: usize) -> Vec
 }
 
 /// One answer, on one row: the selected one across the width.
-fn row(t: super::theme::Theme, s: &str, selected: bool, w: usize) -> Line<'static> {
+pub(super) fn row(t: super::theme::Theme, s: &str, selected: bool, w: usize) -> Line<'static> {
     let mark = if selected { t.sel() } else { " " };
     let s = text::fit(&format!("{mark} {s}"), w, t.ellipsis());
     if selected {
