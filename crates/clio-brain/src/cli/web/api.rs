@@ -6,45 +6,70 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::super::doctor::Report;
+use super::super::doctor::{self, Report};
 use super::super::home::{Config, Dirs};
 use super::super::setup::text::Lang;
 use super::super::ui::Level;
-use super::super::{pending, vault, words};
+use super::super::{now_ms, pending, vault, words};
 
 /// How long the doctor's summary is shown before it is made again: it reads Clio's files and
 /// starts the jail's self-test, far too much for every refresh of the page.
 const DOCTOR_FRESH: Duration = Duration::from_secs(300);
 
-/// The doctor's summary, made in the background: the page never waits for it.
+/// The doctor's report, made in the background: the page never waits for it.
 #[derive(Default)]
 pub(crate) struct Doctor {
     made: Option<Instant>,
+    /// When it was made, for the page.
+    made_ms: i64,
     running: bool,
-    summary: Option<Value>,
+    report: Option<Report>,
 }
 
-/// The last summary (`None` while the first is made), and a new one started when it is old.
-pub(crate) fn doctor(
+/// The last report (`None` while the first is made) and when it was made; a new one is started
+/// when it is old.
+fn last(
     cache: &Arc<Mutex<Doctor>>,
     dirs: &Dirs,
     collect: fn(&Dirs) -> Report,
-) -> Option<Value> {
+) -> (Option<Report>, i64) {
     let mut c = cache.lock().unwrap_or_else(PoisonError::into_inner);
     if !c.running && c.made.is_none_or(|m| m.elapsed() > DOCTOR_FRESH) {
         c.running = true;
         let (cache, dirs) = (Arc::clone(cache), dirs.clone());
         std::thread::spawn(move || {
-            let summary = summary(&collect(&dirs));
+            let report = collect(&dirs);
             let mut c = cache.lock().unwrap_or_else(PoisonError::into_inner);
             *c = Doctor {
                 made: Some(Instant::now()),
+                made_ms: now_ms(),
                 running: false,
-                summary: Some(summary),
+                report: Some(report),
             };
         });
     }
-    c.summary.clone()
+    (c.report.clone(), c.made_ms)
+}
+
+/// The doctor's summary for `/api/state` (`None` while the first report is made).
+pub(crate) fn doctor(
+    cache: &Arc<Mutex<Doctor>>,
+    dirs: &Dirs,
+    collect: fn(&Dirs) -> Report,
+) -> Option<Value> {
+    last(cache, dirs, collect).0.as_ref().map(summary)
+}
+
+/// `GET /api/doctor`: the whole report, as `clio doctor --json` gives it, and when it was made.
+pub(crate) fn doctor_report(
+    cache: &Arc<Mutex<Doctor>>,
+    dirs: &Dirs,
+    collect: fn(&Dirs) -> Report,
+) -> Value {
+    match last(cache, dirs, collect) {
+        (Some(r), at) => json!({ "made_ms": at, "report": doctor::report_json(&r) }),
+        (None, _) => json!({ "made_ms": null, "report": null }),
+    }
 }
 
 /// How many checks passed, warned and failed, and what the ones that did not pass say.

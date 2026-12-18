@@ -1846,26 +1846,33 @@ fn check_lines(st: Style, c: &Check) -> String {
     s
 }
 
+/// The report as `clio doctor --json` prints it, and the page shows it.
+pub(crate) fn report_json(r: &Report) -> serde_json::Value {
+    let checks: Vec<_> = r
+        .checks
+        .iter()
+        .map(|c| json!({"level": level_code(c.level), "message": c.msg, "hint": c.hint}))
+        .collect();
+    json!({
+        "ok": r.ok(),
+        "pass": r.count(Level::Pass),
+        "warn": r.count(Level::Warn),
+        "fail": r.count(Level::Fail),
+        "host_script": r.host_script,
+        "jail": r.jail,
+        "checks": checks,
+    })
+}
+
 /// The plain command. Returns true when nothing failed (WARN is the person's call).
 pub fn doctor(dirs: &Dirs, json: bool) -> bool {
     let st = Style::stdout();
     if json {
         let r = collect(dirs);
-        let checks: Vec<_> = r
-            .checks
-            .iter()
-            .map(|c| json!({"level": level_code(c.level), "message": c.msg, "hint": c.hint}))
-            .collect();
-        let v = json!({
-            "ok": r.ok(),
-            "pass": r.count(Level::Pass),
-            "warn": r.count(Level::Warn),
-            "fail": r.count(Level::Fail),
-            "host_script": r.host_script,
-            "jail": r.jail,
-            "checks": checks,
-        });
-        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report_json(&r)).unwrap_or_default()
+        );
         return r.ok();
     }
     // Each line as its check is made; on a terminal, what is being checked meanwhile, on a line

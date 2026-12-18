@@ -807,27 +807,8 @@ pub fn run(d: &Dirs, by: &str, now: i64) -> Res<Option<Rec>> {
 /// The lines of `clio round` and `/round`: how rounds are set, why they do not run (if so), and
 /// the last rounds, newest first, with what each told.
 pub fn lines(d: &Dirs, k: usize) -> Vec<String> {
-    let cfg = Config::load(d).map(|c| c.round).unwrap_or_default();
     let st = read_state(&root(d));
-    let mut out = vec![if cfg.every_hours == 0 {
-        pick(
-            "las rondas están apagadas (round.every_hours: 0)",
-            "rounds are off (round.every_hours: 0)",
-        )
-        .to_owned()
-    } else if cfg.quiet.trim().is_empty() {
-        tr!("una ronda cada {} h", "a round every {} h", cfg.every_hours)
-    } else {
-        tr!(
-            "una ronda cada {} h, nunca entre {}",
-            "a round every {} h, never between {}",
-            cfg.every_hours,
-            cfg.quiet.replace('-', pick(" y ", " and "))
-        )
-    }];
-    if let Some(w) = &st.blocked {
-        out.push(tr!("las rondas no corren: {w}", "rounds do not run: {w}"));
-    }
+    let mut out = setting(d, &st);
     if st.rounds.is_empty() {
         out.push(pick("aún no ha corrido ninguna ronda", "no round has run yet").into());
     }
@@ -875,6 +856,38 @@ pub fn lines(d: &Dirs, k: usize) -> Vec<String> {
                     .map(|l| format!("  │ {}", sanitize::line(l))),
             );
         }
+    }
+    out
+}
+
+/// How rounds are set, and why they do not run when they do not; then the rounds kept, oldest
+/// first: for the page.
+pub(crate) fn recorded(d: &Dirs) -> (Vec<String>, Vec<Rec>) {
+    let st = read_state(&root(d));
+    (setting(d, &st), st.rounds)
+}
+
+/// The first lines of [`lines`]: how rounds are set, and why they do not run (if so).
+fn setting(d: &Dirs, st: &St) -> Vec<String> {
+    let cfg = Config::load(d).map(|c| c.round).unwrap_or_default();
+    let mut out = vec![if cfg.every_hours == 0 {
+        pick(
+            "las rondas están apagadas (round.every_hours: 0)",
+            "rounds are off (round.every_hours: 0)",
+        )
+        .to_owned()
+    } else if cfg.quiet.trim().is_empty() {
+        tr!("una ronda cada {} h", "a round every {} h", cfg.every_hours)
+    } else {
+        tr!(
+            "una ronda cada {} h, nunca entre {}",
+            "a round every {} h, never between {}",
+            cfg.every_hours,
+            cfg.quiet.replace('-', pick(" y ", " and "))
+        )
+    }];
+    if let Some(w) = &st.blocked {
+        out.push(tr!("las rondas no corren: {w}", "rounds do not run: {w}"));
     }
     out
 }

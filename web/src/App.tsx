@@ -10,9 +10,15 @@ import { useApplyTheme } from "./components/theme";
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
 import { Toaster } from "./components/ui/toast";
 import { useT } from "./i18n";
+import { Approvals } from "./pages/approvals";
 import { Login } from "./pages/login";
 import { Settings } from "./pages/settings";
 import { Soon } from "./pages/soon";
+import { ActivityPage } from "./pages/state/activity";
+import { DoctorPage } from "./pages/state/doctor";
+import { PermissionsPage } from "./pages/state/permissions";
+import { RoundPage } from "./pages/state/round";
+import { UsagePage } from "./pages/state/usage";
 import { Status } from "./pages/status";
 import { useUi } from "./store/ui";
 
@@ -63,7 +69,12 @@ function Shell() {
         <Route path="settings" element={<Settings />} />
         <Route path="settings/:section" element={<Settings />} />
         <Route path="parts" element={<Soon page="parts" />} />
-        <Route path="approvals" element={<Soon page="approvals" />} />
+        <Route path="state/doctor" element={<DoctorPage />} />
+        <Route path="state/activity" element={<ActivityPage />} />
+        <Route path="state/round" element={<RoundPage />} />
+        <Route path="state/permissions" element={<PermissionsPage />} />
+        <Route path="state/usage" element={<UsagePage />} />
+        <Route path="approvals" element={<Approvals />} />
         <Route path="keys" element={<Soon page="keys" />} />
         <Route path="memory" element={<Soon page="memory" />} />
         <Route path="*" element={<Status />} />

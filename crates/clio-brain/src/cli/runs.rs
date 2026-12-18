@@ -298,7 +298,7 @@ impl RunInfo {
         }
     }
 
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         json!({
             "id": self.id,
             "status": self.status.code(),

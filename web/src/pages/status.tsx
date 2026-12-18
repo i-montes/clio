@@ -13,6 +13,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { Link } from "react-router";
 
 import { useClioState } from "../api/client";
 import type { Doctor, State } from "../api/schemas";
@@ -22,6 +23,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { Separator } from "../components/ui/separator";
 import { Skeleton } from "../components/ui/skeleton";
 import { fill, useT } from "../i18n";
+import { StateTabs } from "./state/tabs";
 
 const clock = (ms: number) =>
   new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -104,7 +106,15 @@ function Tiles({ s }: { s: State }) {
         <Big>
           <span className={s.waiting > 0 ? "text-brand" : undefined}>{s.waiting}</span>
         </Big>
-        <Help>{s.waiting > 0 ? t.waitingSome : t.waitingNone}</Help>
+        <Help>
+          {s.waiting > 0 ? (
+            <Link to="/approvals" className="underline-offset-4 hover:text-foreground hover:underline">
+              {t.waitingSome}
+            </Link>
+          ) : (
+            t.waitingNone
+          )}
+        </Help>
       </Tile>
       <Tile title={t.version} icon={Tag}>
         <Big>
@@ -183,6 +193,7 @@ export function Status() {
   const { data } = useClioState();
   return (
     <div className="flex flex-col gap-6">
+      <StateTabs />
       <div className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold tracking-tight">{t.title}</h1>
         <p className="text-sm text-muted-foreground">{t.subtitle}</p>
