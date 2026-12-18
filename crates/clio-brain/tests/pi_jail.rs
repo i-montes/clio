@@ -352,6 +352,38 @@ fn the_pi_jail_cases_are_active_and_refused() {
     eprintln!("{}", report.line());
 }
 
+// The CI saw Pi refused now and then on macOS («pi-net: 127.0.0.1:<port>: Address already in
+// use»): the loopback is the machine's, and the forwarder's port was chosen, let go, and bound
+// again inside the jail, so another process could take it in between. Now it is held from its
+// choice while the jail lives, and the profile opens that port and no other.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_the_forwarders_port_is_held_while_the_jail_lives_and_is_the_only_one_open() {
+    let test = "pi jail: forwarder port";
+    let Some(node) = pi_support::need(test, false) else {
+        return;
+    };
+    let rig = Rig::new(node);
+    let l = rig.launch("http://127.0.0.1:1/v1", None);
+    let Some(j) = jail_for(test, &rig, &l) else {
+        return;
+    };
+    let profile = std::fs::read_to_string(&j.args(&l)[1]).unwrap();
+    let ports: std::collections::BTreeSet<u16> = profile
+        .split("localhost:")
+        .skip(1)
+        .map(|r| r.split('"').next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(ports.len(), 1, "{profile}");
+    let port = *ports.first().unwrap();
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
+        "port {port} is free while the jail lives: anyone could take it"
+    );
+    let out = run(&j, &l, &["/bin/echo", "inside"]);
+    assert_eq!(out.trim(), "inside", "{out}");
+}
+
 // S-01 S-02: the self-test decides whether Pi starts, so it must not be flaky. It reads an answer
 // the proxy writes, and a read can return only a part of it: preparing the jail many times in a
 // row, a jail that is fine must never be refused (it was, now and then, under load).

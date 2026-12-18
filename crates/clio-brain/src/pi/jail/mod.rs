@@ -47,9 +47,10 @@ use macos as os;
 
 use os::abstract_listener;
 pub(crate) use os::abstract_reachable;
-/// Where a jail's forwarder listens: the fixed port in a network of its own (Linux), a free one of
-/// the shared loopback (macOS). Pi's jail and a service's run (`services`) both take it from here.
-pub use os::forward_addr;
+/// Where a jail's way out listens: `clio pi-net` inside, on the fixed port of a network of its own
+/// (Linux), or the proxy itself on a port of the shared loopback that it holds (macOS). Pi's jail
+/// and a service's run (`services`) both take it from here.
+pub use os::{FORWARDER_INSIDE, forward_addr};
 
 const SELFTEST_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -108,8 +109,8 @@ fn switched_off() -> bool {
 pub struct PiJail {
     program: PathBuf,
     proxy: EgressProxy,
-    /// Where the forwarder listens inside: `net::FORWARD_ADDR` in a network of its own (Linux),
-    /// a free port of the machine's loopback where it is shared (macOS).
+    /// Where Pi's way out listens: `net::FORWARD_ADDR` in a network of its own (Linux), the
+    /// proxy's own port of the machine's loopback where it is shared (macOS).
     forward: String,
 }
 
@@ -139,11 +140,12 @@ pub fn prepare(l: &Launch) -> Result<Option<PiJail>, PiError> {
     let jail = Jail::detect().map_err(&refuse)?;
     // The one address Pi may reach: the provider's, from its URL.
     let allow = allow_of(&l.provider.base_url).map_err(&refuse)?;
-    let proxy = EgressProxy::start(&egress_parent(l), &allow).map_err(&refuse)?;
+    let mut proxy = EgressProxy::start(&egress_parent(l), &allow).map_err(&refuse)?;
+    let forward = os::forward_addr(&mut proxy).map_err(&refuse)?;
     let j = PiJail {
         program: os::program(&jail),
         proxy,
-        forward: os::forward_addr().map_err(&refuse)?,
+        forward,
     };
     j.selftest(l).map_err(refuse)?;
     j.proxy.clear_denied();
@@ -222,17 +224,20 @@ impl PiJail {
         let mut c = clio_core::child::command(&self.program);
         // `current_dir` is for whoever looks at this process from outside (`bwrap` keeps it);
         // inside, `--chdir` puts Pi in the same folder.
-        // Inside, the forwarder comes first: it listens on the jail's loopback, sends each
-        // connection to the proxy, and starts `argv` as its child.
-        let mut inner: Vec<OsString> = vec![
-            l.helper.clone().into_os_string(),
-            "pi-net".into(),
-            "--listen".into(),
-            self.forward.clone().into(),
-            "--upstream".into(),
-            self.proxy.socket().as_os_str().to_owned(),
-            "--".into(),
-        ];
+        // Inside, the forwarder comes first where there is one: it listens on the jail's
+        // loopback, sends each connection to the proxy, and starts `argv` as its child.
+        let mut inner: Vec<OsString> = Vec::new();
+        if FORWARDER_INSIDE {
+            inner.extend([
+                l.helper.clone().into_os_string(),
+                "pi-net".into(),
+                "--listen".into(),
+                self.forward.clone().into(),
+                "--upstream".into(),
+                self.proxy.socket().as_os_str().to_owned(),
+                "--".into(),
+            ]);
+        }
         inner.extend(argv.iter().cloned());
         c.args(self.args(l))
             .arg("--")
