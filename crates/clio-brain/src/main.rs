@@ -72,6 +72,8 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
   clio sessions restore [id]                  the conversations you deleted are kept 30 days in the trash: lists them,
                                               or brings one back to the sessions folder
   clio doctor [--json]                        checks permissions, key, sockets and the machine
+  clio web [--no-browser] [--logout]          Clio's page in your browser, on 127.0.0.1 while it runs (at a terminal);
+                                              --no-browser only prints its address; --logout closes every session of it
   clio --version                              the version
   clio pi doctor|install|sessions [--json]    Pi (the agent's harness): status, installation, sessions
 
@@ -172,6 +174,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             | "vault"
             | "connect"
             | "doctor"
+            | "web"
             | "memory"
             | "sessions"
             | "pi"
@@ -386,6 +389,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             args.rest()?;
             return Ok(i32::from(!doctor::doctor(&dirs, json)));
         }
+        "web" => return cli::web::run(&dirs, args.into_raw()),
         _ => unreachable!("checked above"),
     }
     Ok(0)
@@ -454,6 +458,7 @@ mod tests {
             "approve",
             "reject",
             "bypass",
+            "web",
             "services",
             "round",
             "away",

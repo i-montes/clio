@@ -308,6 +308,43 @@ pub struct Config {
     pub subagent: SubagentCfg,
     #[serde(default)]
     pub skills: SkillsCfg,
+    #[serde(default)]
+    pub web: WebCfg,
+}
+
+/// The page (`clio web`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebCfg {
+    /// Its port on 127.0.0.1. Fixed, because an installed page remembers its exact address.
+    #[serde(default = "web_port")]
+    pub port: u16,
+    /// It stops after this many minutes without a request.
+    #[serde(default = "web_idle")]
+    pub idle_minutes: u64,
+}
+
+fn web_port() -> u16 {
+    7317
+}
+fn web_idle() -> u64 {
+    30
+}
+
+impl WebCfg {
+    /// As `RoundCfg::clamp`: no port a system keeps for itself, and from a minute to a day idle.
+    fn clamp(&mut self) {
+        self.port = self.port.max(1024);
+        self.idle_minutes = self.idle_minutes.clamp(1, 1440);
+    }
+}
+
+impl Default for WebCfg {
+    fn default() -> Self {
+        Self {
+            port: web_port(),
+            idle_minutes: web_idle(),
+        }
+    }
 }
 
 /// Skills (S-68, S-74).
@@ -735,6 +772,7 @@ impl Config {
             away: AwayCfg::default(),
             subagent: SubagentCfg::default(),
             skills: SkillsCfg::default(),
+            web: WebCfg::default(),
         }
     }
 
@@ -763,6 +801,7 @@ impl Config {
         cfg.round.clamp();
         cfg.away.clamp();
         cfg.subagent.clamp();
+        cfg.web.clamp();
         Ok(cfg)
     }
 
@@ -1161,6 +1200,43 @@ mod tests {
         assert_eq!(
             load(Some(serde_json::json!({"keeps": ["teleport"]}))).keeps,
             ["send", "spend"]
+        );
+    }
+
+    // The page's port and idle time: the factory ones when missing, held to their ranges.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_web_settings_have_their_factory_values_and_clamp() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        let dirs = Dirs {
+            config: t.path().join("config"),
+            runs: data.join("runs"),
+            data,
+            runtime: None,
+            home: t.path().to_path_buf(),
+        };
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        let load = |web: Option<serde_json::Value>| {
+            let mut v = serde_json::to_value(Config::default_with(vec![])).unwrap();
+            v.as_object_mut().unwrap().remove("web");
+            if let Some(w) = web {
+                v["web"] = w;
+            }
+            std::fs::write(dirs.config_file(), v.to_string()).unwrap();
+            let w = Config::load(&dirs).unwrap().web;
+            (w.port, w.idle_minutes)
+        };
+        assert_eq!(load(None), (7317, 30));
+        assert_eq!(
+            load(Some(serde_json::json!({"port": 80, "idle_minutes": 0}))),
+            (1024, 1)
+        );
+        assert_eq!(
+            load(Some(
+                serde_json::json!({"port": 8080, "idle_minutes": 99_999})
+            )),
+            (8080, 1440)
         );
     }
 
