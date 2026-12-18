@@ -201,15 +201,17 @@ pub fn claude_sign_in(dirs: &Dirs, before: &str, ask: &str) -> Option<clio_vault
 
 /// `claude setup-token`. At a terminal it runs under the pseudo-terminal of `script(1)` (its
 /// record goes to `/dev/null`): it still talks to the person, and what it shows comes through a
-/// pipe Clio reads, where the token is.
+/// pipe Clio reads, where the token is. Either way under `umask 077` (Pi's own launch does the
+/// same): what Claude Code creates in Pi's home is born private (S-23).
 fn setup_token(claude: &Path, terminal: bool) -> std::process::Command {
     // On the terminal on purpose: Claude Code's own sign-in talks to the person (never the chat).
     #[allow(clippy::disallowed_methods)]
     let cmd = |p: &Path| std::process::Command::new(p);
     let script = Path::new("/usr/bin/script");
     if !terminal || !script.is_file() {
-        let mut c = cmd(claude);
-        c.arg("setup-token");
+        let mut c = cmd(Path::new("/bin/sh"));
+        c.args(["-c", "umask 077; exec \"$0\" \"$@\""]);
+        c.arg(claude).arg("setup-token");
         return c;
     }
     let mut c = cmd(script);
@@ -645,6 +647,34 @@ mod tests {
         });
         assert_eq!(got.as_deref(), Some("sk-ant-oat01-Tok_enen-2"));
         assert!(!asked);
+    }
+
+    // What Claude Code creates in Pi's home while it signs in is born private (S-23), at a
+    // terminal and without one. Relies on the test process's umask being the usual 022 (it is not
+    // changed here): under 077 the folder would be 0700 anyway.
+    #[test]
+    fn what_the_sign_in_creates_is_born_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let claude = t.path().join("claude");
+        std::fs::write(
+            &claude,
+            "#!/bin/sh\n[ \"$1\" = setup-token ] && mkdir \"$HOME/.claude\"\n",
+        )
+        .unwrap();
+        crate::cli::set_mode(&claude, 0o700).unwrap();
+        for terminal in [true, false] {
+            let home = t.path().join(format!("home-{terminal}"));
+            std::fs::create_dir(&home).unwrap();
+            let mut cmd = setup_token(&claude, terminal);
+            cmd.env("HOME", &home).stdin(std::process::Stdio::null());
+            sign_in_with(cmd, "before", P, || None);
+            let mode = std::fs::metadata(home.join(".claude"))
+                .unwrap_or_else(|e| panic!("terminal {terminal}: {e}"))
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "terminal {terminal}");
+        }
     }
 
     // No token in the output (the sign-in was left, or failed): it is asked for, as before.

@@ -461,6 +461,19 @@ pub fn reset_claude_settings(paths: &PiPaths, claude: &Path) -> Result<(), PiErr
         };
         gone.map_err(|e| super::io_err(&p, &e))?;
     }
+    close_folders(&dir)
+}
+
+/// Every folder under `dir` is 0700, even if an earlier version's sign-in left it open (S-23). A
+/// link is not followed and a file's mode is left as it is.
+fn close_folders(dir: &Path) -> Result<(), PiError> {
+    for e in std::fs::read_dir(dir).map_err(|e| super::io_err(dir, &e))? {
+        let e = e.map_err(|e| super::io_err(dir, &e))?;
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            super::private_dir(&e.path())?;
+            close_folders(&e.path())?;
+        }
+    }
     Ok(())
 }
 
@@ -861,6 +874,53 @@ mod tests {
             std::fs::read_to_string(theirs.join("settings.json")).unwrap(),
             "mine"
         );
+    }
+
+    // What an earlier sign-in left open under Pi's `.claude` is closed (S-23): every folder is
+    // 0700, a file's mode is left as it is, a link is not followed.
+    #[test]
+    fn folders_an_earlier_sign_in_left_open_are_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let open = |p: &Path| {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let d = tempfile::tempdir().unwrap();
+        let paths = PiPaths {
+            root: d.path().join("pi"),
+        };
+        let cc = paths.home_dir().join(".claude");
+        let outside = d.path().join("outside");
+        open(&outside);
+        open(&outside.join("inner"));
+        // The link is made first: its target is not under `.claude`, and stays 0755.
+        open(&cc);
+        std::os::unix::fs::symlink(&outside, cc.join("link")).unwrap();
+        for sub in [
+            "backups",
+            "projects",
+            "projects/-Users-x",
+            "projects/-Users-x/memory",
+        ] {
+            open(&cc.join(sub));
+        }
+        let file = cc.join("projects/-Users-x/s.jsonl");
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        reset_claude_settings(&paths, Path::new("/sdk/claude")).unwrap();
+        for sub in [
+            "",
+            "backups",
+            "projects",
+            "projects/-Users-x",
+            "projects/-Users-x/memory",
+        ] {
+            assert_eq!(mode(&cc.join(sub)), 0o700, "{sub}");
+        }
+        assert_eq!(mode(&file), 0o644);
+        assert_eq!(mode(&outside), 0o755);
+        assert_eq!(mode(&outside.join("inner")), 0o755);
     }
 
     #[test]
