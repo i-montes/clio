@@ -172,7 +172,15 @@ correo o calendario: 1 quién eres, 2 cuentas, 3 qué vigilar, 4 el permiso del 
 5 el primer vistazo, 6 tres sugerencias, 7 cómo trabajas, 8 el baúl, 9 el final. Después de leer
 correo, la conversación ya leyó texto de fuera y vuelve a preguntar: no lo cambies.
 
-**Si la tarea 0 encontró algo fuera de esa lista** (otra clase, otro bloque u otro servidor), para y
+**Decidido por Iván tras la tarea 0 (2026-12-17):** las skills que el setup encuentra en
+`~/.agents/skills` (clase `«skill»`, hoy `clio-memory` y `find-skills`) se añaden solas al instalar,
+sin caja ni pendiente. Iván quitó `reverse-engineer-anything` de esa carpeta porque no la quiere: lo
+que está ahí es lo que él dejó. Solo las de esa carpeta y solo en la instalación (setup/primer día);
+una skill que Clio proponga después, o de otra carpeta, sigue preguntando. Cada una deja su línea
+(«aprobado al instalar: …») y queda en el registro. Prueba: una skill de `~/.agents/skills` en la
+instalación pasa sola; la misma fuera de la instalación, o de otra carpeta, pregunta.
+
+**Si la tarea 0 encontró algo más fuera de esa lista** (otra clase, otro bloque u otro servidor), para y
 pregúntale a Iván antes de añadirlo. Ensanchar lo que se aprueba solo es decisión suya.
 
 **Pruebas (primero, y por mutación):**
