@@ -44,7 +44,7 @@ function Shell() {
   if (closed(error)) {
     return (
       <Closed
-        why={error instanceof ApiError && error.status === 401 ? "session" : undefined}
+        why={error instanceof ApiError && error.status === 401 ? "session" : "offline"}
         onRetry={() => void mutate()}
       />
     );

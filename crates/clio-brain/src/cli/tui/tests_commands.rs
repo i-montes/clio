@@ -1543,3 +1543,25 @@ fn a_suggestion_that_did_not_go_out_is_not_started() {
     let (_, cmds) = feed(a, vec![key(KeyCode::Enter)]);
     assert!(cmds.contains(&Cmd::SuggestionStarted(1)), "{cmds:?}");
 }
+
+// `/web` starts the page on a worker and never waits for the chat, even mid-turn; the address it
+// brings back is a note on the person's screen only: nothing is sent and no turn starts.
+#[test]
+fn web_opens_the_page_on_a_worker_and_its_address_is_only_a_note() {
+    let mut busy = open();
+    busy.chat.running = true;
+    for a in [open(), busy] {
+        let (a, cmds) = run(a, "/web");
+        assert_eq!(cmds, vec![Cmd::Web]);
+        assert!(a.chat.input.is_empty());
+        let before = a.chat.items.len();
+        let url = "http://127.0.0.1:7317/login#00ff";
+        let (a, cmds) = feed(
+            a,
+            vec![Input::Bg(Bg::Granted(Ok(format!("Clio's page:\n  {url}"))))],
+        );
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(a.chat.items.len(), before + 1);
+        assert!(matches!(a.chat.items.last(), Some(Item::Note(n)) if n.contains(url)));
+    }
+}

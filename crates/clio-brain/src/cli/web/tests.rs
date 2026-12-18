@@ -2,6 +2,7 @@
 //! home: requests are written by hand, as a hostile local program would write them.
 #![allow(clippy::unwrap_used)]
 
+mod chat;
 mod delicate;
 mod memory;
 

@@ -2408,6 +2408,22 @@ impl Ctx {
                 move |d, _| super::mcp_servers::confirm_ask(d, &name),
                 |r| Bg::Confirm(r.and_then(|x| x).map(Box::new)),
             ),
+            Cmd::Web => self.spawn(
+                |d, tx| {
+                    let tx = tx.clone();
+                    let note = move |n: String| {
+                        let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
+                    };
+                    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                    // Over SSH, or with no desktop here, the browser is on another machine.
+                    let remote = ["SSH_CONNECTION", "SSH_TTY"]
+                        .iter()
+                        .any(|v| std::env::var_os(v).is_some())
+                        || super::desktop::browser().is_none();
+                    super::web::from_chat(d, &exe, remote, Box::new(note))
+                },
+                |r| Bg::Granted(r.and_then(|x| x)),
+            ),
             // The address to open goes to the chat's notes (the person's screen), never to Pi. A
             // conversation that waited on the server goes on by itself once it is on.
             Cmd::McpLogin(args) => {

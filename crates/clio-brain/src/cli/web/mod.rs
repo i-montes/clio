@@ -22,7 +22,7 @@ mod tests_parts;
 #[cfg(test)]
 mod tests_status;
 
-use std::io::{IsTerminal, Read};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -57,11 +57,15 @@ const SECURITY: [(&str, &str); 3] = [
 pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     let mut args = Args::new(args);
     let (logout, no_browser) = (args.flag("--logout"), args.flag("--no-browser"));
+    // Started by the chat's `/web` (`from_chat`): its output is the chat's, which shows the
+    // address on the person's screen only.
+    let chat = args.flag("--chat");
     if !args.rest()?.is_empty() {
         return Err("usage: clio web [--logout] [--no-browser]".into());
     }
-    // The person's own command (S-72): its output holds the way in.
-    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+    // The person's own command (S-72): its output holds the way in. From the chat, the input is
+    // still the person's terminal.
+    if !(std::io::stdin().is_terminal() && (chat || std::io::stdout().is_terminal())) {
         return Err(tr!(
             "clio web se abre solo en una terminal, como comando tuyo",
             "clio web opens only at a terminal, as your own command"
@@ -82,18 +86,22 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     let listener = listen(cfg.port)?;
     let (code, secret) = auth::Code::new(CODE_TTL)?;
     let url = format!("{}/login#{secret}", auth::origin(cfg.port));
-    println!(
-        "{}\n  {url}\n{}",
-        tr!(
-            "La página de Clio, en tu navegador:",
-            "Clio's page, in your browser:"
-        ),
-        tr!(
-            "La dirección sirve una vez y durante 2 minutos. Se apaga con Ctrl-C, desde la página o tras {} min sin uso.",
-            "The address works once and for 2 minutes. It stops with Ctrl-C, from the page, or after {} min unused.",
-            cfg.idle_minutes
-        )
-    );
+    if chat {
+        println!("{url}");
+    } else {
+        println!(
+            "{}\n  {url}\n{}",
+            tr!(
+                "La página de Clio, en tu navegador:",
+                "Clio's page, in your browser:"
+            ),
+            tr!(
+                "La dirección sirve una vez y durante 2 minutos. Se apaga con Ctrl-C, desde la página o tras {} min sin uso.",
+                "The address works once and for 2 minutes. It stops with Ctrl-C, from the page, or after {} min unused.",
+                cfg.idle_minutes
+            )
+        );
+    }
     if !no_browser {
         mcp_login::open_browser(&url);
     }
@@ -101,27 +109,27 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
         port: cfg.port,
         idle: Duration::from_secs(cfg.idle_minutes * 60),
         doctor: |d| doctor::collect_with(d, false),
-        log: |l| println!("{l}"),
+        // The chat shows no request log: it outlives what reads it.
+        log: if chat { |_| {} } else { |l| println!("{l}") },
         model: |d| memory_daemon::shared(&d.data, EmbedModel::of_home(&d.home)),
     };
+    // From the chat nobody may read these any more (it closed): a write that fails is no panic.
+    let say = |line: String| {
+        let _ = writeln!(std::io::stdout(), "{line}");
+    };
     match serve(listener, dirs.clone(), &opts, code)? {
-        Stop::Idle => println!(
-            "{}",
-            tr!(
-                "clio web se apagó: {} min sin uso",
-                "clio web stopped: {} min unused",
-                cfg.idle_minutes
-            )
-        ),
-        Stop::Asked => println!(
-            "{}",
-            tr!(
-                "clio web se apagó desde la página",
-                "clio web stopped from the page"
-            )
-        ),
+        Stop::Idle => say(tr!(
+            "clio web se apagó: {} min sin uso",
+            "clio web stopped: {} min unused",
+            cfg.idle_minutes
+        )),
+        Stop::Asked => say(tr!(
+            "clio web se apagó desde la página",
+            "clio web stopped from the page"
+        )),
         Stop::Alarm => {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "{}",
                 tr!(
                     "clio web: el código de entrada se usó por segunda vez (o llegó otro tras el válido). Se cerraron todas las sesiones y la página se apagó. Si no lo abriste tú dos veces, algo en esta máquina leyó el código.",
@@ -132,6 +140,93 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
         }
     }
     Ok(0)
+}
+
+/// `/web` in the chat: `clio web --chat` (`exe`) as a process of its own, so the chat goes on and
+/// the page outlives it; it opens the browser itself unless `remote` (an SSH session, or no
+/// desktop here). What comes back is for the chat's notes, the person's screen and nothing else:
+/// the address with its one-time code never reaches the model, the session or a log. Its later
+/// lines (it stopped, or the code was used twice) go to `note`. When the port is taken, it says
+/// where the page already is, with no code.
+pub(crate) fn from_chat(
+    dirs: &Dirs,
+    exe: &std::path::Path,
+    remote: bool,
+    note: Box<dyn Fn(String) + Send>,
+) -> Res<String> {
+    let cfg = Config::load(dirs)?.web;
+    let (port, idle) = (cfg.port, cfg.idle_minutes);
+    let origin = auth::origin(port);
+    let tunnel = tr!(
+        "Desde otra máquina, en la tuya: ssh -L {port}:127.0.0.1:{port} <esta máquina>, y abre la dirección allí (otro puerto local no sirve).",
+        "From another machine, on yours: ssh -L {port}:127.0.0.1:{port} <this machine>, then open the address there (another local port does not work)."
+    );
+    if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
+        return Ok(tr!(
+            "clio web ya corre en {origin} (o algo más usa el puerto {port}): ábrela ahí. Para entrar con un código nuevo, apágala desde la página y vuelve a escribir /web.{}",
+            "clio web already runs at {origin} (or something else uses port {port}): open it there. To come in with a new code, stop it from the page and type /web again.{}",
+            if remote {
+                format!("\n{tunnel}")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    let (read, write) = std::io::pipe().map_err(|e| e.to_string())?;
+    let mut cmd = clio_core::child::command(exe);
+    cmd.args(["web", "--chat"])
+        .args(remote.then_some("--no-browser"))
+        // The person's terminal, never read: `clio web` opens only with one (S-72).
+        .stdin(std::process::Stdio::inherit())
+        .stdout(write.try_clone().map_err(|e| e.to_string())?)
+        .stderr(write);
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    // Our copies of the pipe's end go with the command: the child's end alone keeps it open.
+    drop(cmd);
+    let mut lines = std::io::BufReader::new(read).lines().map_while(Result::ok);
+    let mut said = Vec::new();
+    let Some(url) = lines.by_ref().find(|l| {
+        let hit = l.starts_with(&format!("{origin}/login#"));
+        if !hit {
+            said.push(sanitize::line(l));
+        }
+        hit
+    }) else {
+        let _ = child.wait();
+        return Err(tr!(
+            "clio web no arrancó: {}",
+            "clio web did not start: {}",
+            said.join(" ")
+        ));
+    };
+    std::thread::spawn(move || {
+        for l in lines.filter(|l| !l.trim().is_empty()) {
+            note(sanitize::line(&l));
+        }
+        let _ = child.wait();
+    });
+    let mut out = vec![
+        if remote {
+            tr!(
+                "La página de Clio, solo en tu pantalla: ábrela en tu navegador.",
+                "Clio's page, on your screen only: open it in your browser."
+            )
+        } else {
+            tr!(
+                "La página de Clio se abrió en tu navegador. Si no, esta dirección, solo en tu pantalla:",
+                "Clio's page opened in your browser. If it did not, this address, on your screen only:"
+            )
+        },
+        format!("  {}", sanitize::line(&url)),
+        tr!(
+            "Sirve una vez y durante 2 minutos. La página se apaga desde ella o tras {idle} min sin uso.",
+            "It works once and for 2 minutes. The page stops from itself or after {idle} min unused."
+        ),
+    ];
+    if remote {
+        out.push(tunnel);
+    }
+    Ok(out.join("\n"))
 }
 
 /// 127.0.0.1 alone, never every address: `port`, or a clear word when it is taken.
