@@ -12,12 +12,12 @@ use clio_toolhost::grant;
 use clio_toolhost::skills::{SkillFile, compose, digest};
 use serde_json::{Value, json};
 
-use super::super::home::{Config, Dirs};
-use super::super::services::tests::dirs_in;
-use super::super::{pending, skills};
-use super::auth;
-use super::tests::{LOG, call, get, json_post};
-use super::tests_parts::Page;
+use super::super::super::home::{Config, Dirs};
+use super::super::super::services::tests::dirs_in;
+use super::super::super::{pending, skills};
+use super::super::auth;
+use super::super::tests_parts::Page;
+use super::{LOG, call, get, json_post};
 
 const READS: [&str; 2] = ["/api/keys", "/api/vault"];
 
@@ -79,7 +79,7 @@ fn waits(d: &Dirs, id: &str) -> bool {
 }
 
 // Every new address needs the session's cookie and its key, as the rest of the API, and one
-// refused does nothing.
+// refused does nothing. (S-88)
 #[test]
 fn lo_delicado_needs_the_session() {
     let t = tempfile::tempdir().unwrap();
@@ -127,7 +127,7 @@ fn lo_delicado_needs_the_session() {
 
 // S-36: the page's yes runs exactly what was set aside and shown, through `approve_as`; an item
 // whose detail changed since it was shown runs nothing. Only the window's option opens a window,
-// once, for every item of that yes.
+// once, for every item of that yes. (S-88)
 #[test]
 fn a_yes_runs_what_was_shown_and_only_its_option_opens_a_window() {
     let t = tempfile::tempdir().unwrap();
@@ -196,7 +196,7 @@ fn a_yes_runs_what_was_shown_and_only_its_option_opens_a_window() {
 }
 
 // A no drops only that item; a secret request is answered with its field, only for its own id,
-// as shown; a yes never answers one.
+// as shown; a yes never answers one. (S-88)
 #[test]
 fn a_no_drops_it_and_a_secret_is_answered_only_by_its_own_field() {
     let t = tempfile::tempdir().unwrap();
@@ -233,7 +233,7 @@ fn a_no_drops_it_and_a_secret_is_answered_only_by_its_own_field() {
     assert!(r["said"].as_str().unwrap().contains("linear"), "{r}");
     assert!(!r.to_string().contains("SECRETvalue"), "{r}");
     assert!(!waits(&d, &s));
-    assert!(super::super::vault::allows(
+    assert!(super::super::super::vault::allows(
         &d,
         "linear",
         "http_fetch",
@@ -247,7 +247,7 @@ fn a_no_drops_it_and_a_secret_is_answered_only_by_its_own_field() {
     let s2 = request_secret(&host, "github");
     p.ok(&format!("/api/pending/{s2}/reject"), &json!({}));
     assert!(!waits(&d, &s2));
-    assert!(!super::super::vault::allows(
+    assert!(!super::super::super::vault::allows(
         &d,
         "github",
         "http_fetch",
@@ -259,7 +259,7 @@ fn a_no_drops_it_and_a_secret_is_answered_only_by_its_own_field() {
 }
 
 // S-72: bypass turns on from the page only with the judge on, as the chat's box; off as `/bypass
-// off`.
+// off`. (S-88)
 #[test]
 fn bypass_is_refused_with_the_judge_off() {
     let t = tempfile::tempdir().unwrap();
@@ -290,7 +290,7 @@ fn bypass_is_refused_with_the_judge_off() {
 
 // A key written in the page goes to the vault and never comes back: not in an answer, not in the
 // log, not in an error. The claude connector is the terminal's; a key that does not start as
-// the connector's is refused.
+// the connector's is refused. (S-88)
 #[test]
 fn a_written_key_never_comes_back() {
     let t = tempfile::tempdir().unwrap();
@@ -327,7 +327,10 @@ fn a_written_key_never_comes_back() {
         &json!({"connector": "anthropic-api", "model": model, "key": format!("x{key}")}),
     );
     assert_eq!(bad.status, 422, "{}", bad.body);
-    assert!(!super::super::vault::has_model_key(&d, c), "not stored");
+    assert!(
+        !super::super::super::vault::has_model_key(&d, c),
+        "not stored"
+    );
     said.push(bad);
     let r = p.post(
         "/api/keys",
@@ -337,7 +340,7 @@ fn a_written_key_never_comes_back() {
     let v: Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(v["answered"], false, "{v}");
     said.push(r);
-    assert!(super::super::vault::has_model_key(&d, c));
+    assert!(super::super::super::vault::has_model_key(&d, c));
     assert_eq!(
         Config::load(&d).unwrap().model.provider,
         c.provider,
@@ -368,7 +371,7 @@ fn a_written_key_never_comes_back() {
 }
 
 // The vault from the page: open with its passphrase, put and forget secrets, its list by name
-// and destination only; sealing says when this machine cannot.
+// and destination only; sealing says when this machine cannot. (S-88)
 #[test]
 fn the_vault_opens_lists_names_only_and_forgets() {
     let t = tempfile::tempdir().unwrap();
@@ -407,7 +410,7 @@ fn the_vault_opens_lists_names_only_and_forgets() {
         v["secrets"],
         json!([{"name": "github", "dest": ["http_fetch:api.github.com"], "active": true}])
     );
-    assert!(super::super::vault::allows(
+    assert!(super::super::super::vault::allows(
         &d,
         "github",
         "http_fetch",
@@ -415,7 +418,7 @@ fn the_vault_opens_lists_names_only_and_forgets() {
     ));
     let r = p.ok("/api/vault/forget", &json!({"name": "github"}));
     assert!(r["said"].as_str().unwrap().contains("forgotten"), "{r}");
-    assert!(!super::super::vault::allows(
+    assert!(!super::super::super::vault::allows(
         &d,
         "github",
         "http_fetch",

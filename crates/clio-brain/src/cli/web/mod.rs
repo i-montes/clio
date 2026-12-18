@@ -18,8 +18,6 @@ mod tests;
 #[cfg(test)]
 mod tests_config;
 #[cfg(test)]
-mod tests_delicate;
-#[cfg(test)]
 mod tests_parts;
 #[cfg(test)]
 mod tests_status;
