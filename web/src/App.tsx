@@ -8,8 +8,10 @@ import { Closed } from "./components/closed";
 import { Layout } from "./components/layout";
 import { useApplyTheme } from "./components/theme";
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
+import { Toaster } from "./components/ui/toast";
 import { useT } from "./i18n";
 import { Login } from "./pages/login";
+import { Settings } from "./pages/settings";
 import { Soon } from "./pages/soon";
 import { Status } from "./pages/status";
 import { useUi } from "./store/ui";
@@ -38,6 +40,8 @@ function Shell() {
       .finally(() => setStopped(true));
   };
   return (
+    <>
+    <Toaster closeLabel={t.settings.close} />
     <Routes>
       <Route element={<Layout onStop={stop} />}>
         <Route
@@ -56,7 +60,8 @@ function Shell() {
             )
           }
         />
-        <Route path="settings" element={<Soon page="settings" />} />
+        <Route path="settings" element={<Settings />} />
+        <Route path="settings/:section" element={<Settings />} />
         <Route path="parts" element={<Soon page="parts" />} />
         <Route path="approvals" element={<Soon page="approvals" />} />
         <Route path="keys" element={<Soon page="keys" />} />
@@ -64,6 +69,7 @@ function Shell() {
         <Route path="*" element={<Status />} />
       </Route>
     </Routes>
+    </>
   );
 }
 

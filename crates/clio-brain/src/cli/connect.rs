@@ -540,18 +540,34 @@ pub(crate) fn edit_section(
     f: impl FnOnce(&mut serde_json::Map<String, Value>),
 ) -> Res<()> {
     let path = dirs.config_file();
+    edit_config(dirs, |o| {
+        if create {
+            o.entry(key)
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        }
+        let m = o
+            .get_mut(key)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| format!("{}: \"{key}\" is missing", path.display()))?;
+        f(m);
+        Ok(())
+    })
+}
+
+/// [`edit_section`] for the whole of `config.json` at once (the page's settings change several
+/// sections, and `mode`, in one write): `f` refusing writes nothing.
+pub(crate) fn edit_config(
+    dirs: &Dirs,
+    f: impl FnOnce(&mut serde_json::Map<String, Value>) -> Res<()>,
+) -> Res<()> {
+    let path = dirs.config_file();
     let text = std::fs::read_to_string(&path).map_err(|e| io_err(&path, &e))?;
     let mut v: Value =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if create && let Some(o) = v.as_object_mut() {
-        o.entry(key)
-            .or_insert_with(|| Value::Object(serde_json::Map::new()));
-    }
-    let m = v
-        .get_mut(key)
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("{}: \"{key}\" is missing", path.display()))?;
-    f(m);
+    let o = v
+        .as_object_mut()
+        .ok_or_else(|| format!("{}: not a JSON object", path.display()))?;
+    f(o)?;
     let out = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     write_private(&tmp, out.as_bytes())?;
