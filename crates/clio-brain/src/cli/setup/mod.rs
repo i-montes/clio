@@ -79,6 +79,8 @@ pub trait Ui {
     fn set(&mut self, i: usize, st: St);
     /// `None`: the person left the question, or there is nobody to ask.
     fn ask(&mut self, q: Ask) -> Option<Answer>;
+    /// A row added at the end, already `st` (what a piece's setup says).
+    fn add(&mut self, label: String, st: St);
     /// Runs `f` with the terminal given back (`sudo`, Claude Code's login).
     fn outside(&mut self, f: &mut dyn FnMut());
     /// Runs `f` while the screen keeps moving.
@@ -554,6 +556,11 @@ impl Ui for Plain {
             }
         }
         first.map(Answer::Secret)
+    }
+
+    fn add(&mut self, label: String, st: St) {
+        self.rows.push(label);
+        self.set(self.rows.len() - 1, st);
     }
 
     fn outside(&mut self, f: &mut dyn FnMut()) {

@@ -317,8 +317,8 @@ dependencies = [
 
 [[package]]
 name = "clio-memory"
-version = "0.19.3"
-source = "git+https://github.com/i-montes/clio-memory?rev=3866ceb1b79cb0d8bc5c4f0ef6d7d88b55485e29#3866ceb1b79cb0d8bc5c4f0ef6d7d88b55485e29"
+version = "0.20.0"
+source = "git+https://github.com/i-montes/clio-memory?rev=d8b1189bb6432d05f0683082f814bb0d53459658#d8b1189bb6432d05f0683082f814bb0d53459658"
 dependencies = [
  "getrandom 0.3.4",
  "model2vec-rs",
