@@ -241,6 +241,10 @@ pub struct Chat {
     pub suggestion: Option<u32>,
     /// The first day may end in this chat: each turn's end asks for the bypass offer (S-72).
     pub first_day: bool,
+    /// The text being selected with the mouse (`select.rs`).
+    pub sel: Option<super::select::Sel>,
+    /// The conversation's cells at the last draw: what a selection copies.
+    pub shown: RefCell<ratatui::buffer::Buffer>,
 }
 
 impl Default for Chat {
@@ -308,6 +312,8 @@ impl Chat {
             wakes: super::onward::Wakes::default(),
             suggestion: None,
             first_day: false,
+            sel: None,
+            shown: RefCell::default(),
         }
     }
 
@@ -1808,6 +1814,7 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
     };
     app.sessions.area.set(side);
     app.sessions.chat_area.set(rest);
+    *c.shown.borrow_mut() = ratatui::buffer::Buffer::default();
     if side.width > 0 {
         super::sessions::draw_drawer(f, side, app);
     }
@@ -1922,6 +1929,7 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
                 .thumb_style(t.dim());
             f.render_stateful_widget(bar, conv, &mut st);
         }
+        super::select::draw(f.buffer_mut(), text_area, app);
     }
 
     if app.debug {

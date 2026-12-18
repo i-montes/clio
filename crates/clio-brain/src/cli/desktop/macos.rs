@@ -3,6 +3,9 @@
 
 pub(crate) const NOTIFIER: &str = "/usr/bin/osascript";
 
+/// Text to the clipboard: the system's `pbcopy`, by its fixed path.
+pub(crate) const COPY: &[(&str, &[&str])] = &[("/usr/bin/pbcopy", &[])];
+
 /// AppleScript prints the clipboard's PNG as `«data PNGf<hex>»` (and fails, -1700, when it has
 /// none): `clipboard_bytes` turns that back into the PNG.
 pub(crate) fn clipboard_png() -> Result<(&'static str, &'static [&'static str]), String> {

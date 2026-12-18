@@ -1130,6 +1130,9 @@ fn step(app: &mut App, input: Input) -> Vec<Cmd> {
         // A click never answers a question or closes a message: only keys do.
         Input::Mouse(m) => {
             use crossterm::event::MouseEventKind as M;
+            if let Some(cmds) = super::select::mouse(app, &m) {
+                return cmds;
+            }
             // Moves and releases are not acts of the person (the terminal reports every move).
             if app.prompt.is_some() && app.confirm.is_none() && app.notice.is_none() {
                 super::ask::click(app, &m);
@@ -1183,6 +1186,10 @@ fn step(app: &mut App, input: Input) -> Vec<Cmd> {
 /// A key the person pressed: what it does where they are.
 fn key(app: &mut App, k: KeyEvent) -> Vec<Cmd> {
     app.flash = None;
+    // Esc first lets go of a selection, and does nothing else.
+    if k.code == KeyCode::Esc && app.chat.sel.take().is_some() {
+        return vec![];
+    }
     // Every key counts for the quiet rule, even one pressed before the question opened;
     // and the question itself must have been on screen for the quiet second.
     let quiet = app.quiet();

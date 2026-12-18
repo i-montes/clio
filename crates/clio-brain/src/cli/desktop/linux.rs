@@ -3,6 +3,14 @@
 
 pub(crate) const NOTIFIER: &str = "/usr/bin/notify-send";
 
+/// Text to the clipboard, from the `PATH`: Wayland's `wl-copy` (it fails without a Wayland
+/// session), then X11's `xclip` or `xsel`.
+pub(crate) const COPY: &[(&str, &[&str])] = &[
+    ("wl-copy", &[]),
+    ("xclip", &["-selection", "clipboard"]),
+    ("xsel", &["-b"]),
+];
+
 pub(crate) fn clipboard_png() -> Result<(&'static str, &'static [&'static str]), String> {
     Ok(if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         ("wl-paste", &["--no-newline", "--type", "image/png"])
