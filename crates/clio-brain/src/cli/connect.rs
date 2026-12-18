@@ -4,6 +4,7 @@
 //! and no message carries the key.
 
 use std::io::{BufRead, Write};
+use std::path::Path;
 
 use clio_brain::agent::{CommandModel, Model, Msg};
 use clio_brain::connector::{Connector, by_name};
@@ -24,8 +25,8 @@ fn claude_warning() -> &'static str {
 
 fn claude_before() -> &'static str {
     pick(
-        "Inicia sesión en el navegador. Cuando Claude muestre el token, cópialo y pulsa Ctrl-C; luego pégalo.\nPara salir sin iniciar sesión: Ctrl-C y luego Enter.",
-        "Sign in in the browser. When Claude shows the token, copy it and press Ctrl-C, then paste it.\nTo leave without signing in: Ctrl-C, then Enter.",
+        "Inicia sesión en el navegador: el token lo tomo yo, no hay que copiarlo.\nPara salir sin iniciar sesión: Ctrl-C y luego Enter.",
+        "Sign in in the browser: I take the token myself, there is nothing to copy.\nTo leave without signing in: Ctrl-C, then Enter.",
     )
 }
 
@@ -174,18 +175,20 @@ pub fn store_key(dirs: &Dirs, c: &Connector, value: &clio_vault::SecretValue) ->
 }
 
 /// Claude Code's own sign-in (`setup-token`, the bridge's bundled copy, with Pi's home so
-/// `~/.claude` is not touched), then the token it showed, pasted back. `before` says what to do
-/// (and how to leave), `ask` asks for the token. `None`: the sign-in could not start, was left
-/// (an empty line), or what was pasted is not a subscription token.
+/// `~/.claude` is not touched), and the token it shows, taken from its output; when none is found
+/// there, pasted back. `before` says what to do (and how to leave), `ask` asks for the token.
+/// `None`: the sign-in could not start, was left (an empty line), or the token is not a
+/// subscription token.
 pub fn claude_sign_in(dirs: &Dirs, before: &str, ask: &str) -> Option<clio_vault::SecretValue> {
+    use std::io::IsTerminal;
     let claude = super::home::claude_code(dirs).ok()?;
     let prefix = by_name("claude")?.key_prefix;
-    // On the terminal on purpose: Claude Code's own sign-in talks to the person (never the chat).
-    #[allow(clippy::disallowed_methods)]
-    let mut cmd = std::process::Command::new(&claude);
-    cmd.arg("setup-token")
-        .env("HOME", super::pi::paths(dirs).home_dir());
-    let mut line = sign_in_with(cmd, before, ask)?;
+    let mut cmd = setup_token(&claude, std::io::stdin().is_terminal());
+    cmd.env("HOME", super::pi::paths(dirs).home_dir());
+    let mut line = sign_in_with(cmd, before, prefix, || {
+        println!("{ask}");
+        vault::read_secret("token").ok()
+    })?;
     let mut key = line.trim().to_owned();
     clio_vault::wipe(&mut line);
     if key.starts_with(prefix) {
@@ -196,18 +199,50 @@ pub fn claude_sign_in(dirs: &Dirs, before: &str, ask: &str) -> Option<clio_vault
     }
 }
 
-/// Runs the sign-in `cmd` on the terminal with a way out Clio owns, whatever the child does with
-/// the terminal: Ctrl-C (or Clio being told to stop) ends it. Then the terminal is put back as it
-/// was, the screen and its scrollback are cleared (the token was on them), and the token is asked
-/// for with no echo; an empty line leaves. Only a child that could not start asks nothing.
-fn sign_in_with(mut cmd: std::process::Command, before: &str, ask: &str) -> Option<String> {
+/// `claude setup-token`. At a terminal it runs under the pseudo-terminal of `script(1)` (its
+/// record goes to `/dev/null`): it still talks to the person, and what it shows comes through a
+/// pipe Clio reads, where the token is.
+fn setup_token(claude: &Path, terminal: bool) -> std::process::Command {
+    // On the terminal on purpose: Claude Code's own sign-in talks to the person (never the chat).
+    #[allow(clippy::disallowed_methods)]
+    let cmd = |p: &Path| std::process::Command::new(p);
+    let script = Path::new("/usr/bin/script");
+    if !terminal || !script.is_file() {
+        let mut c = cmd(claude);
+        c.arg("setup-token");
+        return c;
+    }
+    let mut c = cmd(script);
+    if cfg!(target_os = "linux") {
+        // util-linux takes one shell command.
+        let q = claude.display().to_string().replace('\'', r"'\''");
+        c.args(["-q", "-e", "-c", &format!("'{q}' setup-token"), "/dev/null"]);
+    } else {
+        c.args(["-q", "/dev/null"]).arg(claude).arg("setup-token");
+    }
+    c
+}
+
+/// Runs the sign-in `cmd` with a way out Clio owns, whatever the child does with the terminal:
+/// Ctrl-C (or Clio being told to stop) ends it. What it shows goes to the screen and is read for
+/// a token starting with `prefix`; without one, `paste` asks for it (an empty line leaves). Then
+/// the terminal is put back as it was and the screen and its scrollback are cleared (the token
+/// was on them). Only a child that could not start asks nothing.
+fn sign_in_with(
+    mut cmd: std::process::Command,
+    before: &str,
+    prefix: &str,
+    paste: impl FnOnce() -> Option<String>,
+) -> Option<String> {
     use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-    use std::sync::Arc;
+    use std::io::Read;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     let stdin = std::io::stdin();
     let saved = tcgetattr(&stdin).ok();
     println!("{before}");
+    let _ = std::io::stdout().flush();
     let got = Arc::new(AtomicUsize::new(0));
     let register = |sigs: &[i32]| -> Vec<_> {
         sigs.iter()
@@ -220,11 +255,31 @@ fn sign_in_with(mut cmd: std::process::Command, before: &str, ask: &str) -> Opti
         }
     };
     let (int, stop) = (register(&[SIGINT]), register(&[SIGTERM, SIGHUP]));
-    let Ok(mut child) = cmd.spawn() else {
+    let Ok(mut child) = cmd.stdout(std::process::Stdio::piped()).spawn() else {
         unregister(int);
         unregister(stop);
         return None;
     };
+    // What it shows: to the screen as it comes, and kept here (in memory only) to find the token.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let reader = child.stdout.take().map(|mut pipe| {
+        let seen = seen.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            let mut out = std::io::stdout();
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let _ = out.write_all(&buf[..n]);
+                let _ = out.flush();
+                if let Ok(mut s) = seen.lock() {
+                    s.extend_from_slice(&buf[..n]);
+                }
+            }
+            buf.fill(0);
+        })
+    });
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
         // Claude Code's raw mode clears ISIG, and then Ctrl-C makes no signal: set it again.
@@ -242,29 +297,104 @@ fn sign_in_with(mut cmd: std::process::Command, before: &str, ask: &str) -> Opti
         end_on_signal(&mut child, &got);
         done.store(true, Ordering::Relaxed);
     });
+    // The rest of what it said; a program it started that still holds the pipe is not waited for.
+    if let Some(r) = reader {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while !r.is_finished() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     if let Some(t) = &saved {
         let _ = tcsetattr(&stdin, OptionalActions::Now, t);
     }
     // What a killed full-screen program leaves on: cursor hidden, bracketed paste, kitty keyboard
-    // flags, modifyOtherKeys, the mouse. The screen stays: the token may still be on it, to copy
-    // (Claude Code can end by itself once it shows it); it is cleared once the token was read.
+    // flags, modifyOtherKeys, the mouse.
     print!("\x1b[?25h\x1b[?2004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l");
     let _ = std::io::stdout().flush();
     unregister(stop);
+    let found = seen.lock().ok().and_then(|mut s| {
+        let t = token_in(&s, prefix);
+        s.fill(0);
+        t
+    });
     let sig = got.swap(0, Ordering::Relaxed);
     if sig == SIGTERM as usize || sig == SIGHUP as usize {
         unregister(int);
         let _ = signal_hook::low_level::emulate_default_handler(sig as i32);
         return None;
     }
-    println!("{ask}");
-    // Ctrl-C is still caught while asking: Enter on an empty line is the way to leave.
-    let line = vault::read_secret("token").ok();
+    // Ctrl-C is still caught while asking: Enter on an empty line is the way to leave. Without a
+    // token the screen stays as it is until then: it may still be there, to copy.
+    let line = found.or_else(paste);
     unregister(int);
     // The screen, then its scrollback: the token was on them.
     print!("\x1b[H\x1b[2J\x1b[3J");
     let _ = std::io::stdout().flush();
     line.filter(|l| !l.trim().is_empty())
+}
+
+/// The first token starting with `prefix` in what a terminal was sent: escape sequences and
+/// carriage returns dropped, and a token the program wrapped at the terminal's width joined
+/// again (each following line made only of token characters continues it).
+fn token_in(out: &[u8], prefix: &str) -> Option<String> {
+    let tok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let mut text = String::with_capacity(out.len());
+    let src = String::from_utf8_lossy(out);
+    let mut it = src.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\x1b' => match it.next() {
+                // CSI: up to its final byte.
+                Some('[') => {
+                    for c in it.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // A string (OSC and the like): up to BEL or ESC \.
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    while let Some(c) = it.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' {
+                            it.next();
+                            break;
+                        }
+                    }
+                }
+                Some(' '..='/') => {
+                    it.next();
+                }
+                _ => {}
+            },
+            '\n' => text.push('\n'),
+            c if c.is_control() => {}
+            c => text.push(c),
+        }
+    }
+    let mut found = None;
+    let mut lines = text.split('\n');
+    while let Some(l) = lines.next() {
+        let Some(at) = l.find(prefix) else {
+            continue;
+        };
+        let rest = &l[at..];
+        let mut t: String = rest.chars().take_while(|c| tok(*c)).collect();
+        if rest[t.len()..].trim().is_empty() {
+            while let Some(n) = lines.next().map(str::trim) {
+                if n.is_empty() || !n.chars().all(tok) {
+                    break;
+                }
+                t.push_str(n);
+            }
+        }
+        found = (t.len() > prefix.len()).then_some(t);
+        break;
+    }
+    clio_vault::wipe(&mut text);
+    found
 }
 
 /// Waits for `child`; once a signal is noted in `got`, ends it: SIGTERM, then SIGKILL after 2 s.
@@ -451,4 +581,93 @@ fn probe(dirs: &Dirs, mut cfg: Config, c: &Connector, model: &str, key: &Secret)
     m.complete(&[msg])
         .map(|_| ())
         .map_err(|e| e.replace(key.expose(), "***"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const P: &str = "sk-ant-oat01-";
+
+    // The token is found in what a terminal gets: colors, cursor moves, links, `\r\n`, and a long
+    // token the program wrapped at the terminal's width, joined again; the text after it is not.
+    #[test]
+    fn the_token_is_read_through_a_terminals_noise() {
+        let noisy = "\x1b[?25l\x1b[2J\x1b[H✓ Long-lived authentication token created\r\n\r\n\x1b[1mYour OAuth token:\x1b[22m \x1b]8;;https://x.y\x07link\x1b]8;;\x07\r\n\r\n\x1b[32msk-ant-oat01-AbC_d-1\x1b[39m\r\n\r\nStore this token securely.\r\n";
+        assert_eq!(
+            token_in(noisy.as_bytes(), P).unwrap(),
+            "sk-ant-oat01-AbC_d-1"
+        );
+        let wrapped = "token:\r\n  sk-ant-oat01-aaaa\x1b[K\x1b(B\r\n  bb-b_b\r\n  cc\r\n\r\nStore this token securely.";
+        assert_eq!(
+            token_in(wrapped.as_bytes(), P).unwrap(),
+            "sk-ant-oat01-aaaabb-b_bcc"
+        );
+        let then_text = "sk-ant-oat01-aaaa\r\nStore this token securely.\r\n";
+        assert_eq!(
+            token_in(then_text.as_bytes(), P).unwrap(),
+            "sk-ant-oat01-aaaa"
+        );
+        for none in [
+            "nothing here\r\n",
+            "sk-ant-oat01-\r\n",
+            "sk-ant-api03-xyz\r\n",
+            "",
+        ] {
+            assert_eq!(token_in(none.as_bytes(), P), None, "{none:?}");
+        }
+    }
+
+    /// A fake Claude Code in `dir` whose `setup-token` says `out` (printf's format), only on a
+    /// terminal, as the real one.
+    fn fake_claude(dir: &Path, out: &str) -> std::path::PathBuf {
+        let p = dir.join("claude");
+        std::fs::write(
+            &p,
+            format!("#!/bin/sh\n[ \"$1\" = setup-token ] && [ -t 1 ] || exit 1\nprintf '{out}'\n"),
+        )
+        .unwrap();
+        crate::cli::set_mode(&p, 0o700).unwrap();
+        p
+    }
+
+    // At a terminal `setup-token` runs under `script(1)`'s pseudo-terminal (this system's syntax),
+    // its output read from a pipe: the token it shows is taken, nothing is asked.
+    #[test]
+    fn the_token_setup_token_shows_is_taken_with_nothing_to_paste() {
+        let t = tempfile::tempdir().unwrap();
+        let claude = fake_claude(
+            t.path(),
+            r"\033[1mYour OAuth token:\033[0m\n\n\033[32msk-ant-oat01-Tok_en\nen-2\033[0m\n\nStore it.\n",
+        );
+        let mut cmd = setup_token(&claude, true);
+        cmd.stdin(std::process::Stdio::null());
+        let mut asked = false;
+        let got = sign_in_with(cmd, "before", P, || {
+            asked = true;
+            None
+        });
+        assert_eq!(got.as_deref(), Some("sk-ant-oat01-Tok_enen-2"));
+        assert!(!asked);
+    }
+
+    // No token in the output (the sign-in was left, or failed): it is asked for, as before.
+    #[test]
+    fn without_a_token_in_the_output_it_is_asked_for() {
+        let t = tempfile::tempdir().unwrap();
+        let claude = fake_claude(t.path(), r"Something went wrong\n");
+        for terminal in [true, false] {
+            let mut cmd = setup_token(&claude, terminal);
+            cmd.stdin(std::process::Stdio::null());
+            let mut asked = 0;
+            let got = sign_in_with(cmd, "before", P, || {
+                asked += 1;
+                Some("sk-ant-oat01-pasted".into())
+            });
+            assert_eq!(got.as_deref(), Some("sk-ant-oat01-pasted"));
+            assert_eq!(asked, 1);
+        }
+    }
 }

@@ -483,8 +483,8 @@ impl Run<'_> {
     }
 
     /// The Claude sign-in the person chose for the end: after the last step, the screen is
-    /// handed to Claude Code's own `setup-token`, and the token pasted back goes to the vault.
-    /// Whatever goes wrong leaves one thing: choosing the model again.
+    /// handed to Claude Code's own `setup-token`, and the token it shows goes to the vault
+    /// (`connect::claude_sign_in`). Whatever goes wrong leaves one thing: choosing the model again.
     pub fn sign_in(&mut self, steps: &[Step]) {
         let Some(c) = self.answers.sign_in_ready.take() else {
             return;
@@ -1444,27 +1444,12 @@ impl Run<'_> {
         };
         let c = c?;
         let said = (!self.opts.yes).then(|| c.name.to_owned());
-        // A Claude subscription: paste a token now, or sign in when the install finishes.
+        // A Claude subscription: a sign-in when the install finishes (`Run::sign_in`); pasting a
+        // token is `clio connect claude` or `--key-file`.
         if c.name == "claude" && !self.opts.yes {
-            let q = Ask::Choice {
-                title: self.t(M::ClaudeHowTitle),
-                lines: vec![],
-                options: vec![self.t(M::ClaudeSignIn), self.t(M::ClaudePaste)],
-                default: 0,
-            };
-            match self.ui.ask(q) {
-                Some(Answer::Choice(0)) => {
-                    self.answers.sign_in = true;
-                    self.answers.model = Some((c, None));
-                    return said;
-                }
-                Some(Answer::Choice(_)) => {}
-                // Esc: later, said on the last screen.
-                _ => {
-                    self.answers.model = Some((c, None));
-                    return said;
-                }
-            }
+            self.answers.sign_in = true;
+            self.answers.model = Some((c, None));
+            return said;
         }
         let hint = match c.name {
             "claude" => M::KeyClaudeHint,

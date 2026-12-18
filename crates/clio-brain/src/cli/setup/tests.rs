@@ -83,6 +83,35 @@ struct FakeUi {
     qs: Vec<Ask>,
     /// The rows added at the end.
     added: Vec<(String, St)>,
+    /// The wizard's pages that waited for a key, by title, and what each answered.
+    shown: Vec<String>,
+    pages: VecDeque<Page>,
+    /// The wizard's pages that waited for something else, by title.
+    waited: Vec<String>,
+}
+
+fn page_title(p: &Page) -> String {
+    match p {
+        Page::Choice { title, .. } | Page::Info { title, .. } => title.clone(),
+        Page::Language { .. } => "language".into(),
+        _ => "another page".into(),
+    }
+}
+
+impl screen::Pages for FakeUi {
+    fn show(&mut self, page: Page) -> Option<Page> {
+        self.shown.push(page_title(&page));
+        self.pages.pop_front()
+    }
+    fn wait(&mut self, page: Page, done: &mut dyn FnMut() -> bool) -> bool {
+        self.waited.push(page_title(&page));
+        let t0 = std::time::Instant::now();
+        while !done() {
+            assert!(t0.elapsed().as_secs() < 10, "it never went on");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        true
+    }
 }
 
 impl Ui for FakeUi {
@@ -130,11 +159,9 @@ const PASS: &str = "correct-horse-battery";
 /// Every state of the gallery, in `lang`: (name, view).
 fn states(lang: Lang, home: &Path) -> Vec<(&'static str, View)> {
     let t = |m: M| m.get(lang).to_owned();
-    let empty = home.join("empty");
     let installed = home.join("installed");
     write(&dirs(&installed).config_file(), b"{}");
     write(&dirs(&installed).data.join("version"), b"0.5.0");
-    let sys = fake_sys(&home.join("sys"));
     let view = |page: Page| {
         let mut v = View::new(Some(lang));
         v.page = page;
@@ -181,23 +208,8 @@ fn states(lang: Lang, home: &Path) -> Vec<(&'static str, View)> {
     vec![
         ("language", language),
         (
-            "found-nothing",
-            view(screen::found_page(&dirs(&empty), &sys, lang)),
-        ),
-        (
             "found-existing",
-            view(screen::found_page(&dirs(&installed), &sys, lang)),
-        ),
-        (
-            "plan",
-            view(Page::Plan {
-                title: t(M::PlanTitle),
-                items: Action::Install
-                    .shown()
-                    .iter()
-                    .map(|s| t(s.label()))
-                    .collect(),
-            }),
+            view(screen::found_page(&dirs(&installed), lang)),
         ),
         (
             "progress",
@@ -333,11 +345,10 @@ fn every_screen_fits_80x24_in_both_languages_and_secrets_are_masked() {
                     !s.contains(PASS) && !s.contains("corr "),
                     "{name}: a secret shows\n{s}"
                 );
-                // The keys are the last line, always in view.
-                assert!(
-                    s.lines().nth(23).is_some_and(|k| !k.trim().is_empty()),
-                    "{name}\n{s}"
-                );
+                // The keys are the last line, always in view; the last screen is printed and
+                // waits for none.
+                let keys = s.lines().nth(23).is_some_and(|k| !k.trim().is_empty());
+                assert_eq!(keys, !matches!(name, "done" | "blocked"), "{name}\n{s}");
                 if name == "passphrase" {
                     let dots = if unicode { "•" } else { "*" };
                     assert!(s.contains(&dots.repeat(PASS.chars().count())), "{s}");
@@ -371,9 +382,6 @@ fn the_screens_speak_the_chosen_language() {
     for (e, n) in es.iter().zip(&en).skip(1) {
         assert_ne!(e, n);
     }
-    assert!(
-        es[3].contains(M::PlanTitle.get(Lang::Es)) && en[3].contains(M::PlanTitle.get(Lang::En))
-    );
 }
 
 /// `cargo test -p clio-brain --bin clio setup_gallery -- --ignored --nocapture`: every state of the
@@ -1255,8 +1263,7 @@ fn an_install_without_its_version_offers_repair_first() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs(t.path());
     write(&d.config_file(), b"{}");
-    let sys = fake_sys(&t.path().join("sys"));
-    let sel = |d: &Dirs| match screen::found_page(d, &sys, Lang::En) {
+    let sel = |d: &Dirs| match screen::found_page(d, Lang::En) {
         Page::Choice { sel, .. } => sel,
         _ => panic!("not the existing-install page"),
     };
@@ -1354,7 +1361,7 @@ fn every_question_comes_before_the_work() {
     assert!(!calls.contains("tee"), "{calls}");
 }
 
-// A Claude subscription asks how, and "sign in when the install finishes" asks for no key; when the
+// A Claude subscription is a sign-in when the install finishes: no other question, no key; when the
 // sign-in cannot happen, the one thing left is choosing the model again, not a command to type.
 #[test]
 fn claude_sign_in_comes_at_the_end_and_its_failure_points_back_to_the_installer() {
@@ -1362,7 +1369,6 @@ fn claude_sign_in_comes_at_the_end_and_its_failure_points_back_to_the_installer(
     let mut ui = FakeUi {
         answers: [
             Answer::Secret(SecretValue::new(PASS.into())),
-            Answer::Choice(0),
             Answer::Choice(0),
         ]
         .into(),
@@ -1378,14 +1384,7 @@ fn claude_sign_in_comes_at_the_end_and_its_failure_points_back_to_the_installer(
         assert_eq!(r.left, Some(M::LeftModelAgain));
     }
     let en = |m: M| m.get(Lang::En).to_owned();
-    assert_eq!(
-        ui.asked,
-        [
-            en(M::VaultNewTitle),
-            en(M::ModelTitle),
-            en(M::ClaudeHowTitle)
-        ]
-    );
+    assert_eq!(ui.asked, [en(M::VaultNewTitle), en(M::ModelTitle)]);
     assert_eq!(ui.rows[&0], St::Warn(en(M::NoteLater)));
 }
 
@@ -2600,23 +2599,23 @@ fn fresh_over_an_existing_install_overwrites_no_answer() {
         fresh: true,
         ..Opts::default()
     };
-    assert!(screen::new_install(&d, &sys, &fresh));
-    assert!(!screen::new_install(&d, &sys, &Opts::default()));
+    assert!(screen::new_install(&d, &fresh));
+    assert!(!screen::new_install(&d, &Opts::default()));
     let t2 = tempfile::tempdir().unwrap();
     write(&dirs(t2.path()).config_file(), b"{}");
-    assert!(!screen::new_install(&dirs(t2.path()), &sys, &fresh));
+    assert!(!screen::new_install(&dirs(t2.path()), &fresh));
     std::fs::create_dir_all(&d.data).unwrap();
     questions::note(
         &d,
         vec![(UNATTENDED, Record::new("no")), ("mcp", Record::new("no"))],
     );
-    assert!(!screen::new_install(&d, &sys, &fresh));
+    assert!(!screen::new_install(&d, &fresh));
     let before = std::fs::read(d.data.join("answers.json")).unwrap();
     let mut ui = FakeUi::default();
     {
         let mut r = run_on(t.path(), sys.clone(), &mut ui);
         r.opts.fresh = true;
-        r.opts.new_install = screen::new_install(&d, &sys, &r.opts);
+        r.opts.new_install = screen::new_install(&d, &r.opts);
         r.ask_all(&[Step::Folders, Step::Vault, Step::Model]);
         r.all(&[Step::Folders]);
     }
@@ -2624,26 +2623,74 @@ fn fresh_over_an_existing_install_overwrites_no_answer() {
     assert!(!d.vault_sealed().exists() && !d.data.join("away/told").exists());
 }
 
-// A new install that ends well opens the chat with no last screen, unless that screen has
-// something to say: the one thing left, or that a new terminal finds clio.
+// A new install that ends well opens the chat by itself, even with a line to say (it stays printed
+// above); one that failed or cannot start, and any other run, just ends.
 #[test]
-fn a_new_install_opens_the_chat_unless_the_last_screen_has_something_to_say() {
+fn a_new_install_opens_the_chat_and_nothing_waits_for_a_key_at_the_end() {
     let end = |failed, blocked, left, new_path| screen::End {
         failed,
         blocked,
         left,
         new_path,
     };
-    assert!(!screen::done_shown(true, &end(false, None, None, false)));
     for e in [
+        end(false, None, None, false),
         end(false, None, Some(M::LeftModel), false),
         end(false, None, None, true),
-        end(true, None, None, false),
-        end(false, Some(M::LeftJailBwrap), None, false),
     ] {
-        assert!(screen::done_shown(true, &e));
+        assert!(screen::opens_chat(true, &e));
+        assert!(!screen::opens_chat(false, &e));
     }
-    assert!(screen::done_shown(false, &end(false, None, None, false)));
+    assert!(!screen::opens_chat(true, &end(true, None, None, false)));
+    assert!(!screen::opens_chat(
+        true,
+        &end(false, Some(M::LeftJailBwrap), None, false)
+    ));
+}
+
+// A new install shows no page before the work: nothing waits for a key but the questions.
+#[test]
+fn a_new_install_starts_with_no_page_to_pass() {
+    let t = tempfile::tempdir().unwrap();
+    let mut ui = FakeUi::default();
+    let a = screen::choose(&mut ui, &dirs(t.path()), Lang::En, false);
+    assert_eq!(a, Some(Action::Install));
+    assert!(
+        ui.shown.is_empty() && ui.waited.is_empty(),
+        "{:?}",
+        ui.shown
+    );
+}
+
+// An existing install asks what to do (a real choice); an open chat is then waited for with no key
+// to press, and the run goes on by itself once the chat closes.
+#[test]
+fn an_open_chat_is_waited_for_by_itself() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs(t.path());
+    write(&d.config_file(), b"{}");
+    write(&d.data.join("version"), b"0.5.0");
+    let lock = d.runs.join("r1/session.lock");
+    write(&lock, b"");
+    let held = std::fs::File::open(&lock).unwrap();
+    assert!(crate::cli::lock_now(&held));
+    let closes = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+    });
+    let mut ui = FakeUi {
+        pages: [screen::found_page(&d, Lang::En)].into(),
+        ..FakeUi::default()
+    };
+    let t0 = std::time::Instant::now();
+    let a = screen::choose(&mut ui, &d, Lang::En, false);
+    // Not before the chat closed.
+    assert!(t0.elapsed() >= std::time::Duration::from_millis(300));
+    closes.join().unwrap();
+    assert_eq!(a, Some(Action::Update));
+    let en = |m: M| m.get(Lang::En).to_owned();
+    assert_eq!(ui.shown, [M::FoundInstalled.fill(Lang::En, &["0.5.0"])]);
+    assert_eq!(ui.waited, [en(M::ChatOpenTitle)]);
 }
 
 // A server seen once stays seen: installed (so no longer offered) and answered again, it is still

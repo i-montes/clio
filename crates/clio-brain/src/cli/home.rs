@@ -1106,8 +1106,7 @@ mod tests {
         };
         assert_eq!(dirs.self_test_parent(), std::env::temp_dir());
         assert!(!data.exists());
-        let sys = super::super::setup::Sys::from_env();
-        assert!(!super::super::setup::Found::detect(&dirs, &sys).installed);
+        assert!(!super::super::setup::Found::detect(&dirs).installed);
         std::fs::create_dir_all(&dirs.config).unwrap();
         std::fs::write(dirs.config_file(), "{}").unwrap();
         assert_eq!(dirs.self_test_parent(), data);

@@ -1995,6 +1995,37 @@ fn connect_claude_sign_in_that_fails_by_itself_still_asks_for_the_token() {
     assert!(out.contains("key for claude stored in the vault"), "{out}");
 }
 
+// The token the sign-in shows is taken from its output, through a terminal's noise and a wrapped
+// line, and goes to the vault: nothing is asked to paste, and no file holds it.
+#[test]
+fn connect_claude_takes_the_token_the_sign_in_shows() {
+    let e = Env::new();
+    e.fake_bridge();
+    e.fake_setup_token(
+        r"printf '\033[1mYour OAuth token:\033[0m\r\n\r\n\033[32msk-ant-oat01-SHOWN\r\nTOKEN-42\033[0m\r\n\r\nStore it.\r\n'",
+    );
+    let _v = e.vault();
+    let o = e.with_stdin(&["connect", "claude"], "\n", &[]);
+    let out = all_text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("key for claude stored in the vault"), "{out}");
+    assert!(!out.contains("Paste the token"), "{out}");
+    assert!(e.vault_list().contains("claude"));
+    let mut todo = vec![e.tmp.path().to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for f in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = f.path();
+            if p.is_dir() && !p.is_symlink() {
+                todo.push(p);
+            } else if let Ok(b) = std::fs::read(&p) {
+                // The token as stored, joined (the fake Claude Code has it wrapped).
+                let b = String::from_utf8_lossy(&b);
+                assert!(!b.contains("SHOWNTOKEN"), "{}", p.display());
+            }
+        }
+    }
+}
+
 // A sign-in that shows the token and ends by itself: the screen (with the token) is cleared only
 // after the token was asked for, so it can still be copied.
 #[test]

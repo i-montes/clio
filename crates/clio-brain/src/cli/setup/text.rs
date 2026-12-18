@@ -75,17 +75,11 @@ macro_rules! table {
 table! {
     Installer: "instalador", "installer";
     KeysChoose: "↑↓ elegir · Enter aceptar · Esc salir", "↑↓ choose · Enter accept · Esc quit";
-    KeysGo: "Enter seguir · Esc salir", "Enter continue · Esc quit";
+    KeysGo: "Esc salir", "Esc quit";
     KeysField: "Enter aceptar · Esc omitir", "Enter accept · Esc skip";
     KeysChecks: "↑↓ elegir · Espacio marcar · Enter aceptar · Esc salir", "↑↓ choose · Space tick · Enter accept · Esc quit";
-    KeysDone: "Enter abre el chat · Esc salir", "Enter opens the chat · Esc quit";
-    KeysExit: "Enter salir", "Enter quit";
     KeysWait: "trabajando…", "working…";
 
-    FoundNothing: "Clio no está instalada en esta máquina.", "Clio is not installed on this machine.";
-    FoundNothingLine: "Instalaré lo que necesita, todo en tu carpeta personal.", "I will install what it needs, all in your home folder.";
-    FoundSystem: "Sistema: {}", "System: {}";
-    FoundJail: "{} (la jaula): {}", "{} (the jail): {}";
     FoundInstalled: "Clio {} ya está instalada.", "Clio {} is already installed.";
     FoundData: "Datos: {}", "Data: {}";
     FoundVault: "Baúl: {}", "Vault: {}";
@@ -93,15 +87,11 @@ table! {
     FoundAsk: "¿Qué hago?", "What shall I do?";
     Yes: "sí", "yes";
     No: "no", "no";
-    Present: "está", "present";
-    Missing: "falta", "missing";
     Update: "Actualizar (conserva todo)", "Update (keeps everything)";
     Repair: "Reparar", "Repair";
     RemoveKeep: "Quitar Clio pero conservar mis datos", "Remove Clio but keep my data";
     RemoveAll: "Quitar todo", "Remove everything";
 
-    PlanTitle: "Esto es lo que haré:", "This is what I will do:";
-    PlanKeys: "Enter empezar · Esc salir", "Enter start · Esc quit";
     DoingTitle: "Instalando", "Installing";
 
     StFolders: "Carpetas y configuración", "Folders and configuration";
@@ -211,10 +201,7 @@ table! {
     ModelOpencode: "OpenCode", "OpenCode";
     ModelLater: "Más tarde", "Later";
     KeyTitle: "Pega tu clave de {}", "Paste your {} key";
-    ClaudeHowTitle: "¿Cómo conectas tu suscripción?", "How do you connect your subscription?";
-    ClaudeSignIn: "Iniciar sesión cuando termine la instalación", "Sign in when the install finishes";
-    ClaudePaste: "Pegar un token", "Paste a token";
-    ClaudeBefore: "Inicia sesión en el navegador. Cuando Claude muestre el token, cópialo y pulsa Ctrl-C; luego pégalo.", "Sign in in the browser. When Claude shows the token, copy it and press Ctrl-C, then paste it.";
+    ClaudeBefore: "Inicia sesión en el navegador: el token lo tomo yo, no hay que copiarlo.", "Sign in in the browser: I take the token myself, there is nothing to copy.";
     ClaudeLeave: "Para salir sin iniciar sesión: Ctrl-C y luego Enter.", "To leave without signing in: Ctrl-C, then Enter.";
     ClaudeCopy: "Pega el token y pulsa Enter (una línea vacía sale sin conectar).", "Paste the token and press Enter (an empty line leaves without connecting).";
     KeyClaudeHint: "Empieza por sk-ant-oat. Sale de «claude setup-token», en cualquier equipo con Claude Code. Esc: más tarde.", "It starts with sk-ant-oat. It comes from `claude setup-token`, on any machine with Claude Code. Esc: later.";
@@ -240,7 +227,7 @@ table! {
     FieldToken: "Token", "Token";
 
     ChatOpenTitle: "Hay un chat de Clio abierto.", "A Clio chat is open.";
-    ChatOpenHint: "Ciérralo y pulsa Enter.", "Close it and press Enter.";
+    ChatOpenHint: "Ciérralo: sigo sola en cuanto se cierre.", "Close it: I go on by myself as soon as it closes.";
     ConfirmTitle: "¿Quitar todo?", "Remove everything?";
     ConfirmLost: "Se pierden el baúl con todas sus claves, la memoria, las conversaciones, la configuración, las skills, los servicios, los servidores MCP, y clio-memory y su modelo.", "You lose the vault with every key in it, the memory, the conversations, the configuration, the skills, the services, the MCP servers, and clio-memory and its model.";
     ConfirmNo: "No, conservarlo", "No, keep it";

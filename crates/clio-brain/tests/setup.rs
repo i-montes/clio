@@ -802,8 +802,6 @@ fn a_new_install_stopped_after_the_vault_step_has_noted_its_phrase() {
     let v = f.in_pty(
         &["setup", "--fresh"],
         json!([
-            ["Clio is not installed on this machine.", "\r"],
-            ["start · Esc quit", "\r"],
             ["model", "\x1b"],
             // The sudo moment: skipped.
             ["Clio never sees it.", "\x1b[B\r"],

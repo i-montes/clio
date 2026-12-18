@@ -310,8 +310,6 @@ pub struct Found {
     pub version: Option<String>,
     pub vault: bool,
     pub timer: bool,
-    /// The jail's program, and whether it is here.
-    pub jail: (&'static str, bool),
 }
 
 /// The version the installer last left, in `<data>/version`.
@@ -320,7 +318,7 @@ fn version_file(dirs: &Dirs) -> PathBuf {
 }
 
 impl Found {
-    pub fn detect(dirs: &Dirs, sys: &Sys) -> Self {
+    pub fn detect(dirs: &Dirs) -> Self {
         Self {
             installed: dirs.config_file().exists() || dirs.data.is_dir(),
             version: std::fs::read_to_string(version_file(dirs))
@@ -329,7 +327,6 @@ impl Found {
                 .filter(|v| fetch::version(v).is_some()),
             vault: dirs.data.join("vault.bin").exists(),
             timer: super::timer::files_exist(&dirs.home),
-            jail: (sys.jail_program(), sys.find(sys.jail_program()).is_some()),
         }
     }
 }
@@ -652,7 +649,7 @@ pub fn run(dirs: &Dirs, argv: Vec<String>) -> Res<i32> {
     let (sys, pins) = (Sys::from_env(), Pins::from_env());
     if opts.yes {
         let lang = lang.unwrap_or_else(|| Lang::saved_or_env(dirs));
-        let found = Found::detect(dirs, &sys);
+        let found = Found::detect(dirs);
         let action = if resume || found.installed {
             Action::Update
         } else {
