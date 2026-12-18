@@ -531,16 +531,32 @@ pub fn verify_startup(c: &RpcClient, l: &Launch, session_id: &str) -> Result<Sta
     if st.is_streaming {
         return fail("Pi started already busy".into());
     }
-    // Extension commands, skills and prompt templates all show up here: only the guard's allowed,
-    // and the skills of Clio's own folder.
-    for cmd in c.get_commands()? {
+    if let Err(e) = check_commands(&c.get_commands()?, l.guard.as_deref(), l.skills.as_deref()) {
+        return fail(e);
+    }
+    // A reopened session already carries its system messages: the tools they declare must be
+    // inside the allowed list too.
+    if let Err(e) = check_loadout(&c.get_messages()?, &l.guard_tools) {
+        return fail(e);
+    }
+    Ok(st)
+}
+
+/// Extension commands, skills and prompt templates all show up in Pi's commands: only the guard's
+/// allowed, and the skills of Clio's own folder.
+fn check_commands(
+    cmds: &[Value],
+    guard: Option<&Path>,
+    skills: Option<&Path>,
+) -> Result<(), String> {
+    for cmd in cmds {
         let path = cmd["sourceInfo"]["path"].as_str();
         let ok = match cmd["source"].as_str() {
-            Some("extension") => match (&l.guard, path) {
+            Some("extension") => match (guard, path) {
                 (Some(g), Some(p)) => same_file(p, g),
                 _ => false,
             },
-            Some("skill") => match (&l.skills, path) {
+            Some("skill") => match (skills, path) {
                 (Some(s), Some(p)) => Path::new(p)
                     .canonicalize()
                     .is_ok_and(|p| s.canonicalize().is_ok_and(|s| p.starts_with(s))),
@@ -549,19 +565,69 @@ pub fn verify_startup(c: &RpcClient, l: &Launch, session_id: &str) -> Result<Sta
             _ => false,
         };
         if !ok {
-            return fail(format!(
+            return Err(format!(
                 "unexpected command /{} (source {})",
                 text::line(cmd["name"].as_str().unwrap_or("?"), 40),
                 text::line(cmd["source"].as_str().unwrap_or("?"), 20)
             ));
         }
     }
-    // A reopened session already carries its system messages: the tools they declare must be
-    // inside the allowed list too.
-    if let Err(e) = check_loadout(&c.get_messages()?, &l.guard_tools) {
-        return fail(e);
+    Ok(())
+}
+
+/// Pi loads the skills of the folder `skills` again, in the same session: the guard's
+/// `clio-reload`, Clio's alone (the person's words always go behind the envelope), which waits for
+/// Pi to be idle. `Ok(false)`: nothing was reloaded (no guard offers it, or Pi refused it) and
+/// the session goes on as it was. A reload must bring back what `verify_startup` let start: the
+/// same guard with the same tools, and only its commands and the folder's skills; else Pi is
+/// killed.
+pub fn reload(c: &RpcClient, skills: &Path) -> Result<bool, PiError> {
+    let guard = c
+        .get_commands()?
+        .iter()
+        .find(|x| x["name"] == "clio-reload" && x["source"] == "extension")
+        .and_then(|x| x["sourceInfo"]["path"].as_str().map(PathBuf::from));
+    // Never sent to a Pi that does not offer it: it would start a turn with those words.
+    let Some(guard) = guard else {
+        return Ok(false);
+    };
+    // The guard's `clio-guard.tools` entries: each runtime writes one when it starts.
+    let tools = || -> Result<Vec<Value>, PiError> {
+        let v = c.request("get_entries", json!({}))?;
+        Ok(v["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["customType"] == "clio-guard.tools")
+            .map(|e| json!([e["data"]["active"], e["data"]["prompt"]]))
+            .collect())
+    };
+    let was = tools()?;
+    match c.request("prompt", json!({"message": "/clio-reload"})) {
+        // Refused before it ran: nothing changed.
+        Err(PiError::Command { .. }) => return Ok(false),
+        Ok(d) if d["disposition"] == "handled" => {}
+        r => {
+            c.kill();
+            return Err(r
+                .err()
+                .unwrap_or_else(|| PiError::Verification("Pi did not run the reload".into())));
+        }
     }
-    Ok(st)
+    let back = tools().and_then(|now| {
+        let same = now.len() == was.len() + 1 && now.last() == was.last();
+        if !same {
+            return Err(PiError::Verification(
+                "the guard did not come back with the same tools after the reload".into(),
+            ));
+        }
+        check_commands(&c.get_commands()?, Some(&guard), Some(skills))
+            .map_err(PiError::Verification)
+    });
+    if back.is_err() {
+        c.kill();
+    }
+    back.map(|()| true)
 }
 
 /// Every tool any system message of the session declared must be in `allowed`.

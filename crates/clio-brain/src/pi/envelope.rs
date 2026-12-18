@@ -212,6 +212,9 @@ mod tests {
         // Line breaks and spaces of the person are kept as they were typed.
         let multi = "  uno\n\ndos \n";
         assert_eq!(strip(&wrap("2026-11-03 18:42 -05:00", multi)), multi);
+        // Pi runs a message that starts with `/` as a command: the guard's (`clio-reload`,
+        // `clio-rewind`) are Clio's alone, never the person's.
+        assert!(wrap("2026-11-03 18:42 -05:00", "/clio-reload").starts_with("<clio-context>"));
     }
 
     #[test]

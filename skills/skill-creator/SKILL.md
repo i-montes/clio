@@ -61,7 +61,7 @@ open its SKILL.md with `read` and follow it.
 ## After skill_write
 
 A reviewer runs the check in the background; the answer comes by itself: registered (usable from
-the next session), waiting for the person's approval, or failed with findings. Finish the task you
+the next message), waiting for the person's approval, or failed with findings. Finish the task you
 are on with the steps you wrote; do not wait for the review. A registered skill
 may come with the review's notes: write a new version only if a note is worth it. The notes come
 to you once an hour per skill; those of the version you wrote in answer go to the person only.

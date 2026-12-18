@@ -2736,8 +2736,8 @@ fn confirm_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
             crate::cli::words::pick("Deshacer los cambios de archivos de esta sesión en", "Undo this session's file changes in").to_owned()
         }
         Action::RemoveSkill => crate::tr!(
-            "¿Quitar la skill «{}»? Pi deja de cargarla desde la próxima sesión; sus versiones se guardan.",
-            "Remove the skill «{}»? Pi stops loading it from the next session; its versions are kept.",
+            "¿Quitar la skill «{}»? Pi deja de cargarla desde el próximo mensaje; sus versiones se guardan.",
+            "Remove the skill «{}»? Pi stops loading it from the next message; its versions are kept.",
             clean(&c.id)
         ),
         Action::RemoveService => crate::tr!(

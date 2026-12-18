@@ -14,6 +14,11 @@
 //   "deaf:N"  like "tools:N" but never answers `abort` with a settle (a Pi that does not stop)
 //   "compact:ok|fail|aborted" compacts the conversation during the run (it works, fails or is cut)
 // Env FAKE_PI_PIDFILE: writes its own pid and the pid of a `sleep` child (same group).
+// Env FAKE_PI_RELOAD (with FAKE_PI_GUARD, a file that stands for the guard): the guard offers
+// `clio-reload`, and `/clio-reload` reloads as it says: "ok" (the guard comes back and writes its
+// tools entry again), "refuse" (the prompt is refused), "broken" (handled, but no guard came back),
+// "extra" (back, with a command of another extension), "fewer" (back with fewer tools), "prompt"
+// (back with another prompt), "queued" (taken as a message, not run).
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 
@@ -29,6 +34,11 @@ let hanging = false;
 let ticker = null;
 let deaf = false;
 let asked = null;
+const RELOAD = process.env.FAKE_PI_RELOAD;
+const guardCmd = (name, path = process.env.FAKE_PI_GUARD) => ({ name, source: "extension", sourceInfo: { path } });
+const toolsEntry = (active, prompt = "clio-agent@1") => ({ type: "custom", customType: "clio-guard.tools", data: { active, prompt } });
+const entries = [{ type: "message", id: "m1" }, toolsEntry(["read", "bash"])];
+let reloaded = false;
 const usage = (i, o) => ({ input: i, output: o, cacheRead: 0, cacheWrite: 0, totalTokens: i + o, cost: { total: 0.01 } });
 const settle = (aborted) => { out({ type: "agent_end", messages: [], willRetry: false }); out({ type: "agent_settled", aborted }); };
 
@@ -37,6 +47,13 @@ const settle = (aborted) => { out({ type: "agent_end", messages: [], willRetry: 
 // Both spellings of the tag: sessions written before the rename carry `clio-contexto`.
 const ENVELOPE = /^<clio-context(?:o)?>\n[\s\S]*?<\/clio-context(?:o)?>\n\n/;
 function prompt(id, raw) {
+  if (RELOAD && raw === "/clio-reload") {
+    if (RELOAD === "refuse") return resp(id, "prompt", null, false, "busy");
+    if (RELOAD === "queued") return resp(id, "prompt", { disposition: "queued" });
+    reloaded = true;
+    if (RELOAD !== "broken") entries.push(toolsEntry(RELOAD === "fewer" ? ["read"] : ["read", "bash"], RELOAD === "prompt" ? "clio-agent@2" : undefined));
+    return resp(id, "prompt", { disposition: "handled" });
+  }
   const msg = raw.replace(ENVELOPE, "");
   if (msg === "echo") {
     resp(id, "prompt", { disposition: "started" });
@@ -143,7 +160,13 @@ function handle(line) {
     }
     case "get_session_stats": return resp(id, type, { tokens: { input: 100, output: 5, total: 105 }, cost: 0.01, totalMessages: 3, toolCalls: 1, contextUsage: { tokens: 105, contextWindow: 1000, percent: 10.5 } });
     case "get_messages": return resp(id, type, { messages: [{ role: "user", content: "hi" }] });
-    case "get_commands": return resp(id, type, { commands: [] });
+    case "get_commands": {
+      if (!RELOAD) return resp(id, type, { commands: [] });
+      const cmds = [guardCmd("clio-rewind"), guardCmd("clio-reload")];
+      if (reloaded && RELOAD === "extra") cmds.push(guardCmd("other", "/bin/sh"));
+      return resp(id, type, { commands: cmds });
+    }
+    case "get_entries": return resp(id, type, { entries });
     case "set_session_name": case "steer": case "follow_up": return resp(id, type, {});
     case "compact": return resp(id, type, { summary: "s", tokensBefore: 10 });
     case "new_session": case "switch_session": return resp(id, type, { cancelled: false });

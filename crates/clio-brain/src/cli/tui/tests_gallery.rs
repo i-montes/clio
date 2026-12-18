@@ -864,7 +864,7 @@ fn command_states() -> Vec<(&'static str, App)> {
     let mut m = Modal::text(
         "skills",
         vec![
-            "«disk-report» is off: from the next session".into(),
+            "«disk-report» is off: from the next message".into(),
             String::new(),
             "disk-report [off (turned off by the person)] · v2 passes 20261118: Reports which folders take the disk. Use when the person asks what fills the disk.".into(),
             "skill-creator [on] · v1 shipped with Clio 20261118: How to write or fix one of Clio's skills with skill_write. Use when the person asks for a skill.".into(),

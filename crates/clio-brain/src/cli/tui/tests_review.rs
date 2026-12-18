@@ -687,7 +687,7 @@ fn a_skill_draft_is_reviewed_and_its_outcome_reaches_the_person_and_the_model() 
             .iter()
             .any(|n| n.starts_with("skill registered: «hello»")
                 && n.contains("review: passes")
-                && n.contains("available from the next session"))
+                && n.contains("available from the next message"))
     );
     assert!(reviews(&cmds).is_empty(), "nothing for the model: {cmds:?}");
     assert!(

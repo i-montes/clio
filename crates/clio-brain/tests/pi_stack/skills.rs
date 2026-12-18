@@ -190,3 +190,36 @@ fn nothing_the_model_does_writes_the_skills_folder() {
             .exists()
     );
 }
+
+// The chat sends `clio-reload` only between turns; sent while one runs (Pi may still retry or
+// compact after the chat saw it end), it waits for the turn: the turn ends, then Pi reloads.
+#[test]
+fn a_reload_waits_for_the_turn_that_runs() {
+    let Some(node) = pi_available() else {
+        return;
+    };
+    let w = world();
+    let mut first = true;
+    let model = FakeModel::start(Box::new(move |_| {
+        if std::mem::take(&mut first) {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        Turn::Text("done".into())
+    }));
+    let o = Opts {
+        skills: Some(skills_of(&w)),
+        ..Opts::default()
+    };
+    let mut s = stack(&node, &w, &model, false, &o);
+    s.pi.send(json!({"type": "prompt", "message": "go"}));
+    s.pi.until(|e| e["type"] == "agent_start");
+    let id =
+        s.pi.send(json!({"type": "prompt", "message": "/clio-reload"}));
+    let seen =
+        s.pi.until(|e| e["type"] == "response" && e["id"] == id.as_str());
+    assert!(
+        seen.iter().any(|e| e["type"] == "agent_settled"),
+        "{seen:#?}"
+    );
+    assert_eq!(seen.last().unwrap()["data"]["disposition"], "handled");
+}

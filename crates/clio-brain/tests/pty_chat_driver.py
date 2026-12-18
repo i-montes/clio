@@ -484,6 +484,25 @@ elif scenario == "one_turn":
     send(fd, CTRL_C)
     out["code"] = wait_exit(fd, pid)
     out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
+elif scenario == "skill_now":
+    # A turn (cfg "ask" / "answer"); then a skill appears in Clio's live skills folder (cfg
+    # "skill": its folder, "md": its SKILL.md), as registering one puts it there; the next
+    # message in the same session (cfg "ask2" / "answer2"); the checklist (cfg "item") still shown.
+    out["opened"] = open_new_chat(fd)
+    out["answered"] = ask(fd, cfg["ask"], cfg["answer"])
+    os.makedirs(cfg["skill"])
+    with open(os.path.join(cfg["skill"], "SKILL.md"), "w") as f:
+        f.write(cfg["md"])
+    out["answered2"] = ask(fd, cfg["ask2"], cfg["answer2"])
+    out["checklist"] = cfg["item"] in screen()
+    # A third message, with nothing changed since (cfg "ask3" / "answer3").
+    out["answered3"] = ask(fd, cfg["ask3"], cfg["answer3"])
+    if not out["answered2"] or not out["checklist"] or not out["answered3"]:
+        out["screen"] = screen()
+    time.sleep(0.5)
+    send(fd, CTRL_C)  # idle: Ctrl-C leaves
+    out["code"] = wait_exit(fd, pid)
+    out["procs_after_quit"] = 0 if gone(15) else len(pi_procs())
 elif scenario == "shift_enter":
     # A terminal that tells keys apart sends Shift+Enter as `CSI 13;2u`: a new line, not a send.
     out["opened"] = open_new_chat(fd)

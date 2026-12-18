@@ -35,7 +35,7 @@ use clio_brain::memory_link::{EmbedModel, MemoryLink};
 use clio_brain::pi::PiError;
 use clio_brain::pi::budget::RunGuard;
 use clio_brain::pi::install;
-use clio_brain::pi::launch::{Launch, PiProcess, Provider, SessionTarget, start, valid_id};
+use clio_brain::pi::launch::{self, Launch, PiProcess, Provider, SessionTarget, start, valid_id};
 use clio_brain::pi::level::{self, Assessor, run_assessed_with};
 use clio_brain::pi::preprompt::{
     APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, NEWS_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt,
@@ -599,6 +599,8 @@ impl SessionSource for LocalSource {
             helper: exe,
             skills: skills.is_some().then(|| crate::cli::skills::live(d)),
         };
+        // Taken before Pi reads the folder: a change from now on is reloaded.
+        let skills_seen = AtomicU64::new(crate::cli::skills::stamp(&crate::cli::skills::live(d)));
         let pi = start(&launch).map_err(text)?;
         // A conversation: the person answers the guard's questions (`ask_person`).
         pi.client.set_interactive(self.person_answers());
@@ -717,6 +719,7 @@ impl SessionSource for LocalSource {
             turn: Mutex::default(),
             findings: Mutex::default(),
             skills,
+            skills_seen,
             skill_fails: Mutex::default(),
             skill_notes: Mutex::default(),
             skill_handed: Mutex::default(),
@@ -911,6 +914,8 @@ struct ChatSession {
     findings: Mutex<Option<Queued>>,
     /// Clio's skills folder: a chat's (S-68).
     skills: Option<PathBuf>,
+    /// The live skills as Pi last loaded them (`skills::stamp`).
+    skills_seen: AtomicU64,
     /// Failed reviews in a row of each skill's drafts, by name.
     skill_fails: Mutex<std::collections::HashMap<String, u32>>,
     /// When the notes of a skill's review last went to the model, by name: once an hour.
@@ -1855,7 +1860,7 @@ impl ChatSession {
                 ));
             })?;
             locked(&h.notes).push(format!(
-                "Clio registered your skill «{name}» (version {n}) after its review passed; it is available from the next session."
+                "Clio registered your skill «{name}» (version {n}) after its review passed; it is available from the next message."
             ));
             let notes = (a.goes_to_model()
                 && notes_due(&mut locked(&self.skill_notes), &name, crate::cli::now_ms()))
@@ -2287,6 +2292,18 @@ impl Session for ChatSession {
                 handled: true,
                 ..RunSummary::default()
             });
+        }
+        // Skills added, changed, turned off or removed since Pi loaded them are the model's from
+        // this message: Pi reloads them first (the turn's start: none runs). Not reloaded, the
+        // old ones serve and the next message tries again.
+        if let Some(root) = &self.skills {
+            let live = clio_toolhost::skills::live(root);
+            let now = crate::cli::skills::stamp(&live);
+            if now != self.skills_seen.load(Ordering::SeqCst)
+                && launch::reload(&self.pi.client, &live)?
+            {
+                self.skills_seen.store(now, Ordering::SeqCst);
+            }
         }
         // An onward turn `go_on` allowed runs its own request and nothing else: what came in
         // since (findings, outcomes, a window's record) stays for the next turn, so the chat's

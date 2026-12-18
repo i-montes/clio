@@ -87,16 +87,16 @@ pub const AGENT_SERVICE_GUARD_TOOLS: [&str; 8] = [
 ];
 /// What a chat registers on top (`CHAT_TOOL_NAMES`, S-73): never a child, a review or a round.
 pub const CHAT_GUARD_TOOLS: [&str; 1] = ["subagent"];
-pub const PROMPT_NAME: &str = "clio-agent@31";
-pub const PROMPT: &str = include_str!("../../../../prompts/system/clio-agent@31.md");
+pub const PROMPT_NAME: &str = "clio-agent@32";
+pub const PROMPT: &str = include_str!("../../../../prompts/system/clio-agent@32.md");
 /// The prompt of a host-mode session: the tools act on the person's real machine.
 /// What the tool host is taught to strike out (`CLIO_TOOLHOST_SCRUB_JSON`): the model's key.
 pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@29";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@29.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@30";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@30.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -221,7 +221,11 @@ fn write_named_prompt(
     let dir = paths.root.join("prompts");
     private_dir(&dir).map_err(text)?;
     let p = dir.join(format!("{name}.md"));
-    write_private(&p, compose_prompt(body, entries).as_bytes()).map_err(text)?;
+    // Whole or not at all: an open chat's guard reads it again when Pi reloads its skills, while
+    // another chat that opens may be writing it.
+    let tmp = dir.join(format!(".{name}.md.{}", random_token()?));
+    write_private(&tmp, compose_prompt(body, entries).as_bytes()).map_err(text)?;
+    std::fs::rename(&tmp, &p).map_err(text)?;
     Ok(p)
 }
 
@@ -918,8 +922,8 @@ mod tests {
     fn the_prompt_is_the_one_the_guard_checks() {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
-        assert!(PROMPT.starts_with("version: 31\n"));
-        assert!(HOST_PROMPT.starts_with("version: 29\n"));
+        assert!(PROMPT.starts_with("version: 32\n"));
+        assert!(HOST_PROMPT.starts_with("version: 30\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1781,15 +1785,42 @@ mod tests {
         );
     }
 
+    // `clio-host@30` and `clio-agent@32` are `@29` and `@31` with one change: a registered skill
+    // loads from the next message, no longer from the next session (the chat reloads Pi's skills).
+    #[test]
+    fn the_prompts_30_and_32_load_a_skill_from_the_next_message() {
+        for (name, prompt, was) in [
+            (HOST_PROMPT_NAME, HOST_PROMPT, "clio-host@29"),
+            (PROMPT_NAME, PROMPT, "clio-agent@31"),
+        ] {
+            let (old, new) = (
+                was.split('@').nth(1).unwrap(),
+                name.split('@').nth(1).unwrap(),
+            );
+            assert_eq!(prompt, file(&format!("{name}.md")));
+            assert_eq!(
+                prompt
+                    .replacen(&format!("version: {new}"), &format!("version: {old}"), 1)
+                    .replacen(
+                        "loads from the next message:",
+                        "loads from the next session:",
+                        1
+                    ),
+                file(&format!("{was}.md")),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            (HOST_PROMPT_NAME, PROMPT_NAME),
+            ("clio-host@30", "clio-agent@32")
+        );
+    }
+
     // `clio-host@29` is `@28` with one change in its bypass line: the decisions heading is written
     // only when something was left to the person, never with an empty list.
     #[test]
     fn the_host_prompt_29_writes_its_decisions_heading_only_when_there_are_some() {
         let (was, new) = (file("clio-host@28.md"), file("clio-host@29.md"));
-        assert_eq!(
-            (HOST_PROMPT_NAME, HOST_PROMPT),
-            ("clio-host@29", new.as_str())
-        );
         assert_eq!(
             new.replacen("version: 29", "version: 28", 1).replacen(
                 "When you stop and something was left to the person, end with",
@@ -1979,7 +2010,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@29", "clio-agent@31")
+            ("clio-host@30", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

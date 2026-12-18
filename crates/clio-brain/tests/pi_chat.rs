@@ -702,6 +702,99 @@ fn an_open_checklist_carries_on_three_times_and_says_so() {
     }
 }
 
+// S-68: a skill that reaches Clio's live folder while a chat is open is the model's from the
+// person's next message, in the same session: Pi reloads its skills between the turns. The
+// session's mark (S-05) and the checklist stay, and the guard still wraps what a tool reads.
+#[test]
+fn a_skill_added_mid_session_is_there_from_the_next_message() {
+    if can_run("skill_now", true).is_none() {
+        return;
+    }
+    let call = |name: &str, args: Value| json!({"tool_calls": [{"name": name, "arguments": args}]});
+    let items = json!([
+        {"text": "mirar las notas", "status": "done"},
+        {"text": "saludar a la casa", "status": "pending"},
+    ]);
+    let script = json!([
+        call("read", json!({"reason": "mirar", "path": "notes.txt"})),
+        call("todo_write", json!({"reason": "lista", "items": items})),
+        {"text": "notas leídas. ¿Sigo?", "usage": [50, 4]},
+        call("read", json!({"reason": "mirar", "path": "app.py"})),
+        {"text": "saludo hecho. ¿Algo más?", "usage": [50, 4]},
+        {"text": "nada nuevo. ¿Algo más?", "usage": [50, 4]},
+    ]);
+    let w = World::new_with(&script.to_string(), &["--log-body"]);
+    std::fs::write(w.root().join("proj/notes.txt"), "una nota\n").unwrap();
+    let skill = w.home().join(".local/share/clio-skills/hola-casa");
+    let md = "---\nname: hola-casa\ndescription: \"Greets in the house style. Use when the person asks for a greeting.\"\n---\n\nSay hola.\n";
+    let v = w.pty_with(
+        "skill_now",
+        json!({
+            "ask": "lee las notas", "answer": "notas leídas",
+            "skill": skill.display().to_string(), "md": md,
+            "ask2": "saluda", "answer2": "saludo hecho",
+            "item": "saludar a la casa",
+            "ask3": "y ahora", "answer3": "nada nuevo",
+        }),
+        &[],
+        &decoy(),
+    );
+    ok(
+        &v,
+        &["opened", "answered", "answered2", "checklist", "answered3"],
+    );
+    assert_eq!(v["code"], json!(0), "{v:#}");
+    assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
+    let bodies: Vec<Value> = w
+        ._provider
+        .requests()
+        .into_iter()
+        .map(|r| r["body"].clone())
+        .filter(|b| b.to_string().contains("lee las notas"))
+        .collect();
+    assert_eq!(bodies.len(), 6, "the six model calls of the three turns");
+    // Pi may send a changed prompt as a later system message: all of them.
+    let system = |b: &Value| {
+        messages(b)
+            .iter()
+            .filter(|m| m["role"] == "system" || m["role"] == "developer")
+            .map(|m| m["content"].to_string())
+            .collect::<String>()
+    };
+    for b in &bodies[..3] {
+        assert!(!system(b).contains("hola-casa"), "not before it was added");
+    }
+    for b in &bodies[3..5] {
+        let s = system(b);
+        assert!(
+            s.contains("hola-casa") && s.contains("Greets in the house style"),
+            "{s}"
+        );
+        assert!(
+            s.contains("This session has read content from outside"),
+            "{s}"
+        );
+    }
+    let read = messages(&bodies[4]).last().unwrap()["content"].to_string();
+    assert!(
+        read.contains("hola") && read.contains("UNTRUSTED-DATA"),
+        "{read}"
+    );
+    // Pi reloaded once, for the change: the guard wrote its tools at the start and after it.
+    let starts: usize = w
+        .files()
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "jsonl"))
+        .map(|f| {
+            std::fs::read_to_string(f)
+                .unwrap()
+                .matches("\"customType\":\"clio-guard.tools\"")
+                .count()
+        })
+        .sum();
+    assert_eq!(starts, 2);
+}
+
 #[test]
 fn killing_clio_with_sigkill_leaves_no_pi_and_no_toolhost() {
     if can_run("sigkill", true).is_none() {

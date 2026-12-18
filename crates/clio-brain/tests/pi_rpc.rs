@@ -549,3 +549,46 @@ fn a_compaction_between_turns_asks_for_the_summary_in_the_next_message() {
     let next = pre.prepare("sigue", "2026-11-04 00:10 -05:00").text;
     assert!(next.contains(COMPACTED_ASK), "{next}");
 }
+
+/// A fake Pi whose guard (this file, standing in for it) reloads as `mode` says (fake_pi.js).
+fn fake_reload(mode: &str) -> RpcClient {
+    let node = pi_support::node().unwrap();
+    let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi_support/fake_pi.js");
+    let mut cmd = clio_core::child::command(&node.path);
+    cmd.arg(&js)
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", node.dir().display()))
+        .env("FAKE_PI_RELOAD", mode)
+        .env("FAKE_PI_GUARD", &js);
+    RpcClient::spawn(&mut cmd).unwrap()
+}
+
+// Skills from the next message (S-68): `/clio-reload` goes only to a guard that offers it (Pi would
+// take it for a message to the model otherwise), a refusal leaves the session as it was, and a
+// reload that does not bring back the same guard, with the same tools and nothing more, kills Pi.
+#[test]
+fn a_reload_goes_on_only_with_the_same_guard_back() {
+    if need("a_reload_goes_on_only", false).is_none() {
+        return;
+    }
+    use clio_brain::pi::launch::reload;
+    let skills = tempfile::tempdir().unwrap();
+    let c = fake_reload("ok");
+    assert!(reload(&c, skills.path()).unwrap());
+    assert!(c.get_state().is_ok(), "Pi goes on");
+    let c = fake_reload("refuse");
+    assert!(!reload(&c, skills.path()).unwrap(), "nothing was reloaded");
+    assert!(c.get_state().is_ok(), "Pi goes on");
+    // No guard offers it: nothing is sent, no turn starts.
+    let c = fake(None);
+    assert!(!reload(&c, skills.path()).unwrap());
+    assert!(c.next_event(Duration::from_millis(300)).unwrap().is_none());
+    for mode in ["broken", "extra", "fewer", "prompt", "queued"] {
+        let c = fake_reload(mode);
+        assert!(
+            matches!(reload(&c, skills.path()), Err(PiError::Verification(_))),
+            "{mode}"
+        );
+        assert!(c.get_state().is_err(), "{mode}: Pi was killed");
+    }
+}
