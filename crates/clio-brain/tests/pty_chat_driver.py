@@ -109,6 +109,31 @@ def wait_screen(fd, text, timeout=45.0, absent=None):
     return False
 
 
+def seen_above(fd, text, timeout=45.0):
+    """True when `text` shows within the timeout, also when a question that opened meanwhile
+    moved the chat to what it asks: then PgUp looks above (it answers nothing) and PgDn goes
+    back."""
+    end = time.time() + timeout
+    while time.time() < end:
+        s = screen()
+        if text in s:
+            return True
+        if W["box"] in s:
+            found, ups = False, 0
+            for ups in range(1, 31):
+                send(fd, b"\x1b[5~")  # PageUp
+                pump(fd, 0.2)
+                if text in screen():
+                    found = True
+                    break
+            for _ in range(ups):
+                send(fd, b"\x1b[6~")  # PageDown
+            pump(fd, 0.3)
+            return found
+        pump(fd)
+    return False
+
+
 def send(fd, data):
     os.write(fd, data)
     time.sleep(0.15)
@@ -597,7 +622,8 @@ elif scenario == "word":
             time.sleep(1.5)  # the box hears its first key after a quiet second
             send(fd, ESC)
         # Its note can wrap behind the next box: its first words.
-        out["approvals_turn"] = wait_screen(fd, "turn started", 30) and wait_screen(
+        # The proposal it ends with opens its question at once, and the chat moves to it.
+        out["approvals_turn"] = seen_above(fd, "turn started", 30) and seen_above(
             fd, cfg["approve"], 60
         )
     out["box"] = None
@@ -606,7 +632,7 @@ elif scenario == "word":
         s = screen()
         if "store the secret mcp-github-key" in s:
             out["box"] = "key"
-        elif W["box"] in s and "«mcp · conectar GitHub»" in s:
+        elif W["box"] in s and seen_above(fd, "«mcp · conectar GitHub»", 1):
             out["box"] = "proposal"
         else:
             pump(fd)
