@@ -820,7 +820,10 @@ elif scenario in ("mark_sigterm", "mark_esc", "mark_group_term"):
             # turn's thread cannot see Pi gone before the signal is there.
             os.kill(pid, signal.SIGSTOP)
             for p, _ in pi_procs():
-                os.kill(p, signal.SIGKILL)
+                try:
+                    os.kill(p, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass  # it exited on its own after it was listed
             os.kill(pid, signal.SIGTERM)
             os.kill(pid, signal.SIGCONT)
         else:
