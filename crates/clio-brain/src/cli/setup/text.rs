@@ -264,12 +264,14 @@ table! {
     PieceLater: "La memoria se configura luego con «clio-memory setup».", "The memory can be set up later with `clio-memory setup`.";
     CloudQuestion: "¿Guardar tu memoria también en Cloudflare? Se crea un Worker y una base D1 en tu cuenta. Todo lo que hay en la memoria (también lo que espera revisión) queda allí legible, y lo que purgues sigue recuperable desde tu cuenta hasta 30 días (7 en el plan gratis).", "Keep your memory in Cloudflare too? A Worker and a D1 database are made in your account. Everything in the memory (also what awaits review) is readable there, and what you purge stays recoverable from your account for up to 30 days (7 on the free plan).";
     CloudCreate: "Sí, crear mi nube en Cloudflare (es mi primer equipo)", "Yes, make my cloud in Cloudflare (this is my first device)";
+    CloudConnectAccount: "Sí, con mi cuenta de Cloudflare (usa la nube que ya tengo ahí, o crea una)", "Yes, with my Cloudflare account (use the cloud I already have there, or make one)";
+    CloudNoCloudHere: "No hay una nube de clio-memory en esta cuenta de Cloudflare. ¿Qué hago?", "There is no clio-memory cloud in this Cloudflare account. What should I do?";
+    CloudCreateHere: "Crearla en esta cuenta (es mi primer equipo)", "Make it in this account (this is my first device)";
     CloudJoin: "Conectar a la nube que ya tengo en otro equipo", "Connect to the cloud I already have on another device";
     CloudNone: "No, la memoria se queda solo en este equipo", "No, the memory stays on this device only";
     CloudMenu: "¿Qué quieres hacer?", "What do you want to do?";
     CloudLinkCode: "Código de enlace", "Link code";
     CloudAccount: "¿En cuál de tus cuentas de Cloudflare va la nube?", "Which of your Cloudflare accounts does the cloud go in?";
-    CloudDevice: "¿Con qué nombre aparece este equipo en la nube?", "What name does this device have in the cloud?";
     CloudUploadSecrets: "¿Subir la memoria igual?", "Upload the memory anyway?";
     CloudSetAside: "¿Apartarla y traer la memoria de la nube?", "Set it aside and bring the memory from the cloud?";
     CloudRestoreWithoutSecrets: "Algunas memorias parecen llevar un secreto: ¿restaurar sin ellas?", "Some memories seem to carry a secret: restore without them?";

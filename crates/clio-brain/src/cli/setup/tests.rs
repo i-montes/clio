@@ -3176,7 +3176,7 @@ fn the_memorys_questions_are_asked_in_clios_screen() {
             r#"echo '{"kind":"note","text":"Antes de la nube"}'"#,
             r#"Q{"kind":"choose","id":1,"key":"cloud.question","text":"¿Nube?","options":[{"key":"cloud.create","text":"crear"},{"key":"cloud.join","text":"unir"},{"key":null,"text":"Cuenta A"}],"default":2}"#,
             r#"Q{"kind":"confirm","id":2,"key":"cloud.upload_secrets","text":"¿Subir?","default":false}"#,
-            r#"Q{"kind":"input","id":3,"key":"cloud.device","text":"¿Nombre?","default":"ark"}"#,
+            r#"Q{"kind":"input","id":3,"key":"cloud.later_input","text":"¿Nombre?","default":"ark"}"#,
             r#"Q{"kind":"secret","id":4,"key":"cloud.link_code","text":"Código de enlace"}"#,
             r#"echo '{"kind":"open_url","url":"https://dash.example/oauth"}'"#,
             r#"echo '{"kind":"step","what":"nube","ok":true,"text":"conectada"}'"#,
@@ -3267,7 +3267,7 @@ fn an_unknown_key_is_asked_from_its_text() {
         home.path(),
         &[
             HELLO,
-            r#"Q{"kind":"choose","id":1,"key":"cloud.later_one","text":"¿Cuál?","options":[{"key":"cloud.connect_account","text":"Usar mi sesión"},{"key":"cloud.none","text":"no"}],"default":0}"#,
+            r#"Q{"kind":"choose","id":1,"key":"cloud.later_one","text":"¿Cuál?","options":[{"key":"cloud.later_option","text":"Usar mi sesión"},{"key":"cloud.none","text":"no"}],"default":0}"#,
             r#"Q{"kind":"confirm","id":2,"key":"cloud.new_confirm","text":"¿Seguro?","default":true}"#,
             r#"echo '{"kind":"done","ok":true}'"#,
         ],
@@ -3288,6 +3288,70 @@ fn an_unknown_key_is_asked_from_its_text() {
     assert!(matches!(&ui.qs[0], Ask::Choice { title, options, .. }
         if title == "¿Cuál?" && options[0] == "Usar mi sesión" && options[1] == M::CloudNone.get(Lang::En)));
     assert!(ui.added.is_empty(), "{:?}", ui.added);
+}
+
+// The keys of clio-memory 0.21: connect with the Cloudflare account, no cloud in it, make it
+// there, and `setup cloud`'s menu. Each is drawn with Clio's words in English and clio-memory's
+// own in Spanish.
+#[test]
+fn the_cloud_keys_of_0_21_are_drawn_with_clios_words() {
+    for (lang, want) in [(Lang::En, true), (Lang::Es, false)] {
+        let home = tempfile::tempdir().unwrap();
+        let d = dirs(home.path());
+        fake_memory(
+            home.path(),
+            &[
+                HELLO,
+                r#"Q{"kind":"choose","id":1,"key":"cloud.question","text":"¿Nube?","options":[{"key":"cloud.connect_account","text":"con mi cuenta"},{"key":"cloud.join","text":"unir"},{"key":"cloud.none","text":"no"}],"default":2}"#,
+                r#"Q{"kind":"choose","id":2,"key":"cloud.no_cloud_here","text":"¿Qué hago?","options":[{"key":"cloud.create_here","text":"crearla aquí"},{"key":"cloud.join","text":"unir"}],"default":0}"#,
+                r#"Q{"kind":"choose","id":3,"key":"cloud.menu","text":"¿Qué quieres?","options":[{"key":"cloud.connect_account","text":"con mi cuenta"},{"key":"cloud.join","text":"unir"}],"default":0}"#,
+                r#"echo '{"kind":"done","ok":true}'"#,
+            ],
+        );
+        let mut ui = FakeUi {
+            answers: [Answer::Choice(0), Answer::Choice(0), Answer::Choice(0)].into(),
+            ..FakeUi::default()
+        };
+        super::questions::ask_pieces(&d, lang, &mut ui);
+        let drawn: Vec<(&str, Vec<&str>)> = ui
+            .qs
+            .iter()
+            .map(|q| match q {
+                Ask::Choice { title, options, .. } => {
+                    (title.as_str(), options.iter().map(String::as_str).collect())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let en = |m: M| m.get(Lang::En);
+        let expect: Vec<(&str, Vec<&str>)> = if want {
+            vec![
+                (
+                    en(M::CloudQuestion),
+                    vec![
+                        en(M::CloudConnectAccount),
+                        en(M::CloudJoin),
+                        en(M::CloudNone),
+                    ],
+                ),
+                (
+                    en(M::CloudNoCloudHere),
+                    vec![en(M::CloudCreateHere), en(M::CloudJoin)],
+                ),
+                (
+                    en(M::CloudMenu),
+                    vec![en(M::CloudConnectAccount), en(M::CloudJoin)],
+                ),
+            ]
+        } else {
+            vec![
+                ("¿Nube?", vec!["con mi cuenta", "unir", "no"]),
+                ("¿Qué hago?", vec!["crearla aquí", "unir"]),
+                ("¿Qué quieres?", vec!["con mi cuenta", "unir"]),
+            ]
+        };
+        assert_eq!(drawn, expect, "{lang:?}");
+    }
 }
 
 // The link code goes only to clio-memory's input: nothing Clio writes keeps it.
@@ -3330,7 +3394,7 @@ fn leaving_a_question_cancels_the_rest() {
             HELLO,
             r#"Q{"kind":"choose","id":1,"key":"cloud.question","text":"¿Nube?","options":[{"key":"cloud.create","text":"crear"}],"default":0}"#,
             r#"Q{"kind":"confirm","id":2,"key":"cloud.upload_secrets","text":"¿Subir?","default":false}"#,
-            r#"Q{"kind":"input","id":3,"key":"cloud.device","text":"¿Nombre?","default":"ark"}"#,
+            r#"Q{"kind":"input","id":3,"key":"cloud.later_input","text":"¿Nombre?","default":"ark"}"#,
             r#"echo '{"kind":"done","ok":true}'"#,
         ],
     );
