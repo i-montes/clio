@@ -38,26 +38,26 @@ const WRITES: [&str; 12] = [
     "/api/parts/away/off",
 ];
 
-struct Page {
-    r: Running,
-    cookie: String,
-    csrf: String,
+pub(super) struct Page {
+    pub(super) r: Running,
+    pub(super) cookie: String,
+    pub(super) csrf: String,
 }
 
 impl Page {
-    fn new(d: &Dirs) -> Self {
+    pub(super) fn new(d: &Dirs) -> Self {
         let r = start(d);
         let (cookie, csrf) = login(&r);
         Self { r, cookie, csrf }
     }
 
-    fn get(&self, path: &str) -> Value {
+    pub(super) fn get(&self, path: &str) -> Value {
         let got = get(&self.r, path, &self.cookie, &self.csrf);
         assert_eq!(got.status, 200, "{path}: {}", got.body);
         serde_json::from_str(&got.body).unwrap()
     }
 
-    fn post(&self, path: &str, body: &Value) -> Got {
+    pub(super) fn post(&self, path: &str, body: &Value) -> Got {
         let mut h = json_post(self.r.port);
         h.push(("Cookie", self.cookie.clone()));
         h.push((auth::HEADER, self.csrf.clone()));
@@ -65,7 +65,7 @@ impl Page {
         call(self.r.port, "POST", path, &h, &body.to_string())
     }
 
-    fn ok(&self, path: &str, body: &Value) -> Value {
+    pub(super) fn ok(&self, path: &str, body: &Value) -> Value {
         let got = self.post(path, body);
         assert_eq!(got.status, 200, "{path}: {}", got.body);
         serde_json::from_str(&got.body).unwrap()

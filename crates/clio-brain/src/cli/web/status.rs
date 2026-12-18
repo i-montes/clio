@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::super::home::{Config, Dirs, Mode};
 use super::super::tui::ask::{BlockAsk, Part};
-use super::super::tui::{panel, sanitize};
+use super::super::tui::{approvals, panel, sanitize};
 use super::super::{now_ms, pending, round, runs};
 
 /// The newest entries of the action log the page gets: the filters work on these.
@@ -52,7 +52,7 @@ pub(crate) fn pending_list(d: &Dirs) -> Value {
             let secret = clio_toolhost::pending::secret_of(&p).map(|(name, dest, why)| {
                 json!({ "name": clean(&s, name), "dest": clean(&s, dest), "why": clean(&s, why) })
             });
-            json!({
+            let mut item = json!({
                 "id": p.id,
                 "run": sanitize::line(&p.run),
                 "tool": sanitize::line(&p.tool),
@@ -65,14 +65,30 @@ pub(crate) fn pending_list(d: &Dirs) -> Value {
                 "keeps": keeps.map(|k| clean(&s, &k)),
                 "created_ms": p.created_ms,
                 "expires_ms": p.expires_ms,
-            })
+            });
+            // What the page showed, bound: a yes or a secret sent back with another digest (the
+            // item changed since) runs nothing (`api::approve`).
+            item["digest"] = json!(clio_toolhost::skills::sha256_hex(
+                item.to_string().as_bytes()
+            ));
+            item
         })
         .collect();
     let cut: Vec<Value> = pending::interrupted(d)
         .iter()
         .map(|p| json!({ "id": p.id, "line": clean(&s, &pending::interrupted_line(p)) }))
         .collect();
-    json!({ "items": items, "interrupted": cut })
+    // The window's option, where a yes would open one now, and what a yes does, as the chat says.
+    let hours = pending::grant_hours(d);
+    let judge = pending::judge_on(d);
+    let open = hours > 0 && judge && pending::bypass_now(d).is_none();
+    let says = |suspect| clean(&s, &approvals::yes_says(hours, (suspect, !judge)));
+    json!({
+        "items": items,
+        "interrupted": cut,
+        "window_hours": open.then_some(hours),
+        "yes_says": { "clean": says(false), "suspect": says(true) },
+    })
 }
 
 /// `GET /api/actions`: the action log, newest first, the newest `ACTIONS` of it.
@@ -179,6 +195,10 @@ pub(crate) fn bypass(d: &Dirs) -> Value {
         "line": clean(&s, &pending::bypass_line(d)),
         "on": pending::bypass_now(d).map(|w| json!({ "since_ms": w.opened_ms })),
         "history": history(&s, pending::bypass_history(d, BYPASS_ACTS)),
+        // The `/bypass on` box's own words, for the page's.
+        "box": pending::BYPASS_BOX,
+        "keeps": pending::BYPASS_KEEPS,
+        "judge": pending::judge_on(d),
     })
 }
 

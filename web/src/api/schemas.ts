@@ -150,11 +150,29 @@ export const PendingItemSchema = z.object({
   keeps: z.string().nullable(),
   created_ms: Ms,
   expires_ms: Ms,
+  /** What the page showed, bound: a yes sends it back, and runs nothing if the item changed. */
+  digest: z.string(),
 });
 
 export const PendingSchema = z.object({
   items: z.array(PendingItemSchema),
   interrupted: z.array(z.object({ id: z.string(), line: z.string() })),
+  /** The hours a yes with the window's option is worth; `null` when none would open now. */
+  window_hours: z.number().int().positive().nullable(),
+  /** What a yes does, as the chat's box says it: for a clean session, and for a suspect one. */
+  yes_says: z.object({ clean: z.string(), suspect: z.string() }),
+});
+
+/** A yes: what each item did, and the window it opened. */
+export const ApprovedSchema = z.object({
+  done: z.array(
+    z.object({
+      id: z.string(),
+      said: z.string().optional(),
+      error: z.string().optional(),
+    }),
+  ),
+  window: z.object({ ends_ms: Ms }).nullable(),
 });
 
 export const ActionsSchema = z.object({
@@ -221,6 +239,10 @@ export const BypassSchema = z.object({
   line: z.string(),
   on: z.object({ since_ms: Ms }).nullable(),
   history: HistorySchema,
+  /** The `/bypass on` box's own words: what it lets through, and what still asks. */
+  box: z.string(),
+  keeps: z.string(),
+  judge: z.boolean(),
 });
 
 const Caps = z.object({
@@ -381,8 +403,18 @@ export const CATEGORIES = [
   "profile",
 ] as const;
 export const ACTORS = ["persona", "agente", "externo"] as const;
-export const RELATIONS = ["related", "compatible", "scoped", "conflicts_with"] as const;
-export const BLOCKS = ["identidad", "reglas", "preferencias", "vigilancia"] as const;
+export const RELATIONS = [
+  "related",
+  "compatible",
+  "scoped",
+  "conflicts_with",
+] as const;
+export const BLOCKS = [
+  "identidad",
+  "reglas",
+  "preferencias",
+  "vigilancia",
+] as const;
 
 export const MemoryNodeSchema = z.object({
   id: z.number().int(),
@@ -477,3 +509,46 @@ export type MemoryDetail = z.infer<typeof MemoryDetailSchema>;
 export type Blocks = z.infer<typeof BlocksSchema>;
 export type Category = (typeof CATEGORIES)[number];
 export type Actor = (typeof ACTORS)[number];
+
+// ---- Llaves y baúl ----
+
+export const KeysSchema = z.object({
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  vault: z.boolean(),
+  connectors: z.array(
+    z.object({
+      name: z.string(),
+      provider: z.string(),
+      prefix: z.string(),
+      key: z.boolean(),
+      terminal: z.boolean(),
+      models: z.array(z.string()),
+      chosen: z.string(),
+    }),
+  ),
+});
+
+/** A key written: whether the model answered, and what Clio said (never the key). */
+export const KeySavedSchema = z.object({
+  said: z.string(),
+  answered: z.boolean(),
+});
+
+export const VaultSchema = z.object({
+  state: z.enum(["missing", "stopped", "locked", "open"]),
+  sealed: z.boolean(),
+  can_seal: z.boolean(),
+  secrets: z
+    .array(
+      z.object({
+        name: z.string(),
+        dest: z.array(z.string()),
+        active: z.boolean(),
+      }),
+    )
+    .nullable(),
+});
+
+export type Keys = z.infer<typeof KeysSchema>;
+export type Vault = z.infer<typeof VaultSchema>;

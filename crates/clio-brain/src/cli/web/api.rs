@@ -4,13 +4,18 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use clio_brain::connector::{self, CONNECTORS};
+use clio_brain::pi::launch::Secret;
+use clio_vault::{Scrubber, SecretValue};
 use serde_json::{Value, json};
 
 use super::super::doctor::{self, Report};
 use super::super::home::{Config, Dirs};
 use super::super::setup::text::Lang;
+use super::super::tui::{self, sanitize};
 use super::super::ui::Level;
-use super::super::{now_ms, pending, vault, words};
+use super::super::{connect, now_ms, pending, vault, vault_seal, words};
+use super::status;
 
 /// How long the doctor's summary is shown before it is made again: it reads Clio's files and
 /// starts the jail's self-test, far too much for every refresh of the page.
@@ -122,4 +127,449 @@ pub(crate) fn state(dirs: &Dirs, doctor: Option<Value>) -> Value {
         "waiting": pending::waiting(dirs).len(),
         "doctor": doctor,
     })
+}
+
+// ---- What only the person does: approve, bypass, the model's key, the vault ----
+
+/// An answer: its status and JSON.
+type Out = (u16, Value);
+
+fn err(status: u16, why: &str) -> Out {
+    (status, json!({ "error": sanitize::multiline(why) }))
+}
+
+/// What Clio said, cleaned as the chat cleans it: no escape, no key.
+fn said(s: &Scrubber, r: Result<String, String>) -> Out {
+    match r {
+        Ok(t) => (200, json!({ "said": s.scrub(&sanitize::multiline(&t)) })),
+        Err(e) => (422, json!({ "error": s.scrub(&sanitize::multiline(&e)) })),
+    }
+}
+
+/// Takes the string under `k` out of `v` as a secret: it is never copied, and zeroed when dropped.
+fn take_secret(v: &mut Value, k: &str) -> Option<SecretValue> {
+    match v.get_mut(k).map(Value::take) {
+        Some(Value::String(s)) => Some(SecretValue::new(s)),
+        _ => None,
+    }
+}
+
+/// The page's own POSTs that carry what only the person may do (`None`: none of them). The body
+/// may hold a key, a passphrase or a secret's value: each is taken out of it as a `SecretValue`,
+/// the body is zeroed, and no answer, log line or error ever holds it.
+pub(crate) fn delicate(d: &Dirs, method: &str, path: &str, body: &mut Vec<u8>) -> Option<Out> {
+    let rest = path.strip_prefix("/api/")?;
+    let w: Vec<&str> = rest.split('/').collect();
+    let routed = matches!(
+        (method, w.as_slice()),
+        ("GET", ["keys" | "vault"])
+            | (
+                "POST",
+                ["pending", ..] | ["bypass"] | ["grant", "off"] | ["keys"] | ["vault", _]
+            )
+    );
+    if !routed {
+        return None;
+    }
+    let mut v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    body.fill(0);
+    std::hint::black_box(&body);
+    let s = Scrubber::default();
+    Some(match (method, w.as_slice()) {
+        ("POST", ["pending", "approve"]) => {
+            let items: Option<Vec<(String, String)>> = v["items"].as_array().map(|a| {
+                a.iter()
+                    .map(|i| (str_of(&i["id"]), str_of(&i["digest"])))
+                    .collect()
+            });
+            match (items, v["window"].as_bool()) {
+                (Some(i), Some(window)) if !i.is_empty() => approve(d, &s, &i, window),
+                _ => err(
+                    400,
+                    &crate::tr!(
+                        "items: [{{id, digest}}] y window: true o false",
+                        "items: [{{id, digest}}] and window: true or false"
+                    ),
+                ),
+            }
+        }
+        ("POST", ["pending", id, "approve"]) => match v["window"].as_bool() {
+            Some(window) => approve(d, &s, &[((*id).to_owned(), str_of(&v["digest"]))], window),
+            None => err(
+                400,
+                &crate::tr!("window: true o false", "window: true or false"),
+            ),
+        },
+        ("POST", ["pending", id, "reject"]) => reject(d, &s, id),
+        ("POST", ["pending", id, "secret"]) => match take_secret(&mut v, "value") {
+            Some(value) => answer_secret(d, &s, id, &str_of(&v["digest"]), &value),
+            None => err(400, &crate::tr!("value: el secreto", "value: the secret")),
+        },
+        ("POST", ["bypass"]) => match v["on"].as_bool() {
+            // The judge off, a late flag: refused, as the chat's box refuses it. The page is no
+            // conversation, so it has no marks of its own to end.
+            Some(true) => said(
+                &s,
+                pending::bypass_on(d, &pending::Marks::default())
+                    .map(|_| pending::bypass_is_on("")),
+            ),
+            Some(false) => said(&s, pending::bypass_off(d).map(|l| l.join("\n"))),
+            None => err(400, &crate::tr!("on: true o false", "on: true or false")),
+        },
+        ("POST", ["grant", "off"]) => said(&s, pending::grant_off(d).map(str::to_owned)),
+        ("GET", ["keys"]) => (200, keys(d)),
+        ("POST", ["keys"]) => {
+            let key = take_secret(&mut v, "key");
+            set_model(d, &s, &str_of(&v["connector"]), &str_of(&v["model"]), key)
+        }
+        ("GET", ["vault"]) => (200, vault_state(d, &s)),
+        ("POST", ["vault", verb]) => vault_act(d, &s, verb, &mut v),
+        _ => err(404, &crate::tr!("no existe", "not found")),
+    })
+}
+
+fn str_of(v: &Value) -> String {
+    v.as_str().unwrap_or("").to_owned()
+}
+
+/// The yes to `items` (id and the digest of what the page showed of it), in order, through
+/// `approve_as`: what the chat's yes and `clio approve` run. Nothing runs when one of them no
+/// longer waits or is not what was shown. With `window`, the first that ran opens the permission
+/// window, under the chat's rules (the judge on, no suspect session, bypass off, hours over 0).
+fn approve(d: &Dirs, s: &Scrubber, items: &[(String, String)], window: bool) -> Out {
+    let shown = status::pending_list(d);
+    let list = shown["items"].as_array().cloned().unwrap_or_default();
+    let mut suspect = false;
+    for (id, digest) in items {
+        let Some(item) = list.iter().find(|i| i["id"] == id.as_str()) else {
+            return err(
+                404,
+                &crate::tr!(
+                    "{id} ya no espera: no se aprobó nada",
+                    "{id} does not wait any more: nothing was approved"
+                ),
+            );
+        };
+        if item["digest"] != digest.as_str() {
+            return err(
+                409,
+                &crate::tr!(
+                    "{id} no es lo que mostró la página (cambió desde entonces): no se aprobó nada; míralo otra vez",
+                    "{id} is not what the page showed (it changed since): nothing was approved; look at it again"
+                ),
+            );
+        }
+        if !item["secret"].is_null() {
+            return err(
+                400,
+                &crate::tr!(
+                    "{id} pide un secreto: se responde con su campo",
+                    "{id} asks for a secret: it is answered with its field"
+                ),
+            );
+        }
+        suspect |= item["suspect"] == true;
+    }
+    let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+    let mut opened = None;
+    let mut ran = false;
+    let mut done = Vec::new();
+    for id in &ids {
+        let r = pending::approve_as(d, id, None);
+        // The person's yes, once one ran: the window opens only with its option.
+        if !ran
+            && r.as_ref()
+                .is_ok_and(|p| !clio_toolhost::pending::not_run(p))
+        {
+            ran = true;
+            opened = pending::person_said_yes(d, &ids, suspect, window);
+        }
+        let clean = |t: &str| s.scrub(&sanitize::multiline(t));
+        done.push(match r {
+            Ok(p) => json!({ "id": id, "said": clean(&pending::outcome(&p)) }),
+            Err(e) => json!({ "id": id, "error": clean(&e) }),
+        });
+    }
+    (
+        200,
+        json!({ "done": done, "window": opened.map(|w| json!({ "ends_ms": w.ends_ms })) }),
+    )
+}
+
+/// The no to `id`; a secret request declined as the chat declines it.
+fn reject(d: &Dirs, s: &Scrubber, id: &str) -> Out {
+    let secret = pending::waiting(d)
+        .iter()
+        .any(|p| p.id == id && clio_toolhost::pending::secret_of(p).is_some());
+    if secret {
+        return said(s, pending::answer_secret(d, id, None));
+    }
+    said(
+        s,
+        pending::reject(d, id).map(|p| crate::tr!("rechazado {}", "rejected {}", p.id)),
+    )
+}
+
+/// The person's value for secret request `id` (only that one, and only as shown: `digest`), to
+/// where it may go, by `answer_secret`, as the chat's field and `clio approve` give it.
+fn answer_secret(d: &Dirs, s: &Scrubber, id: &str, digest: &str, value: &SecretValue) -> Out {
+    let shown = status::pending_list(d);
+    let item = shown["items"]
+        .as_array()
+        .and_then(|a| a.iter().find(|i| i["id"] == id).cloned());
+    match item {
+        None => err(
+            404,
+            &crate::tr!(
+                "{id} ya no espera: no se guardó nada",
+                "{id} does not wait any more: nothing was stored"
+            ),
+        ),
+        Some(i) if i["secret"].is_null() => err(
+            400,
+            &crate::tr!("{id} no pide un secreto", "{id} is not a secret request"),
+        ),
+        Some(i) if i["digest"] != digest => err(
+            409,
+            &crate::tr!(
+                "{id} no es lo que mostró la página (cambió desde entonces): no se guardó nada",
+                "{id} is not what the page showed (it changed since): nothing was stored"
+            ),
+        ),
+        Some(_) if value.expose().trim().is_empty() => err(
+            400,
+            &crate::tr!(
+                "no escribiste nada: no se guardó nada",
+                "nothing typed: nothing was stored"
+            ),
+        ),
+        Some(_) => said(s, pending::answer_secret(d, id, Some(value))),
+    }
+}
+
+/// `GET /api/keys`: each connector, whether it has its key (never the key), what a key must start
+/// with, its models and the one chosen; and the model now.
+fn keys(d: &Dirs) -> Value {
+    let cfg = Config::load(d).ok();
+    let list: Vec<Value> = CONNECTORS
+        .iter()
+        .map(|c| {
+            let (models, _) = tui::models(d, None, c).unwrap_or_default();
+            json!({
+                "name": c.name,
+                "provider": c.provider,
+                "prefix": c.key_prefix,
+                "key": vault::has_model_key(d, c),
+                // Its key is a subscription's sign-in: `clio connect claude`, at a terminal.
+                "terminal": c.name == "claude",
+                "models": models,
+                "chosen": cfg.as_ref().and_then(|x| x.model.last.get(c.provider).cloned())
+                    .unwrap_or_else(|| c.default_model.to_owned()),
+            })
+        })
+        .collect();
+    json!({
+        "provider": cfg.as_ref().map(|c| &c.model.provider),
+        "model": cfg.as_ref().map(|c| &c.model.model),
+        "vault": vault::unlocked(d).is_ok(),
+        "connectors": list,
+    })
+}
+
+/// `POST /api/keys`: `clio connect` with no terminal. The key, when one is written, must start
+/// as the connector's do; it goes to the vault (`store_key`), the model is switched to, and one
+/// short call says whether it answers. The answer says only that: never the key.
+fn set_model(d: &Dirs, s: &Scrubber, name: &str, model: &str, key: Option<SecretValue>) -> Out {
+    let Some(c) = connector::by_name(name) else {
+        return err(
+            400,
+            &crate::tr!(
+                "connector: opencode o anthropic-api",
+                "connector: opencode or anthropic-api"
+            ),
+        );
+    };
+    if c.name == "claude" {
+        return err(
+            400,
+            &crate::tr!(
+                "el conector claude entra con tu suscripción en una terminal: clio connect claude",
+                "the claude connector signs in with your subscription at a terminal: clio connect claude"
+            ),
+        );
+    }
+    let (known, _) = tui::models(d, None, c).unwrap_or_default();
+    if !known.iter().any(|k| k == model) {
+        return err(
+            400,
+            &crate::tr!(
+                "{} no tiene el modelo «{model}»",
+                "{} has no model \"{model}\"",
+                c.name
+            ),
+        );
+    }
+    let key = key.map(|k| SecretValue::new(k.expose().trim().to_owned()));
+    if let Some(k) = &key
+        && (k.expose().is_empty() || !k.expose().starts_with(c.key_prefix))
+    {
+        return err(
+            422,
+            &crate::tr!(
+                "esa no es una llave de {} (debe empezar por {}): no se guardó nada",
+                "that is not a {} key (it must start with {}): nothing was stored",
+                c.name,
+                if c.key_prefix.is_empty() {
+                    crate::cli::words::pick("algo", "something")
+                } else {
+                    c.key_prefix
+                }
+            ),
+        );
+    }
+    let done = (|| {
+        vault::unlocked(d)?;
+        let cfg = Config::load_with_provider(d, c.provider)?;
+        match &key {
+            Some(k) => connect::store_key(d, c, k)?,
+            None if !vault::has_model_key(d, c) => {
+                return Err(crate::tr!(
+                    "{} aún no tiene llave: escríbela",
+                    "{} has no key yet: write it",
+                    c.name
+                ));
+            }
+            None => {}
+        }
+        connect::switch_config(d, c, model)?;
+        Ok(cfg)
+    })();
+    let cfg = match done {
+        Ok(cfg) => cfg,
+        Err(e) => return said(s, Err(e)),
+    };
+    let probe = match &key {
+        Some(k) => Ok(Secret::new(k.expose())),
+        None => vault::model_key(d, c),
+    }
+    .and_then(|k| connect::probe(d, cfg, c, model, &k).map_err(|e| e.replace(k.expose(), "***")));
+    let answered = probe.is_ok();
+    let line = match probe {
+        Ok(()) => crate::tr!(
+            "conectado: {} / {model} respondió",
+            "connected: {} / {model} answered",
+            c.name
+        ),
+        Err(e) => crate::tr!(
+            "guardada, pero {} / {model} no respondió: {e}",
+            "saved, but {} / {model} did not answer: {e}",
+            c.name
+        ),
+    };
+    let mut out = said(s, Ok(line));
+    out.1["answered"] = json!(answered);
+    out
+}
+
+/// `GET /api/vault`: whether it is there, open, sealed to this machine, and its secrets by name
+/// and where each may go: never a value.
+fn vault_state(d: &Dirs, s: &Scrubber) -> Value {
+    let state = match vault::state(d) {
+        vault::State::Missing => "missing",
+        vault::State::Stopped => "stopped",
+        vault::State::Locked => "locked",
+        vault::State::Open => "open",
+    };
+    let secrets = vault::names(d).ok().map(|l| {
+        l.into_iter()
+            .map(|(name, dest, active)| {
+                let dest: Vec<String> = dest.iter().map(|x| s.scrub(&sanitize::line(x))).collect();
+                json!({ "name": sanitize::line(&name), "dest": dest, "active": active })
+            })
+            .collect::<Vec<_>>()
+    });
+    json!({
+        "state": state,
+        "sealed": vault_seal::sealed(d),
+        "can_seal": vault_seal::available(),
+        "secrets": secrets,
+    })
+}
+
+/// `POST /api/vault/<verb>`: open (made first when missing) or seal with the passphrase, put a
+/// secret for one destination, forget one. Each through `clio vault`'s own functions.
+fn vault_act(d: &Dirs, s: &Scrubber, verb: &str, v: &mut Value) -> Out {
+    match verb {
+        "open" | "seal" => {
+            let Some(pass) = take_secret(v, "passphrase").filter(|p| !p.expose().is_empty()) else {
+                return err(
+                    400,
+                    &crate::tr!("passphrase: la del baúl", "passphrase: the vault's"),
+                );
+            };
+            if verb == "open" {
+                return said(
+                    s,
+                    vault::start_with(d, &pass)
+                        .map(|_| crate::tr!("el baúl está abierto", "the vault is open")),
+                );
+            }
+            if !vault_seal::available() {
+                return err(422, vault_seal::UNAVAILABLE);
+            }
+            said(
+                s,
+                vault::seal_checked(d, &pass, vault_seal::seal).map(|()| {
+                    crate::tr!(
+                        "sellado a esta máquina y este usuario: el baúl se abre solo",
+                        "sealed to this machine and this user: the vault opens by itself"
+                    )
+                }),
+            )
+        }
+        "put" => {
+            let (name, dest) = (str_of(&v["name"]), str_of(&v["dest"]));
+            let Some(value) = take_secret(v, "value").filter(|x| !x.expose().is_empty()) else {
+                return err(400, &crate::tr!("value: el secreto", "value: the secret"));
+            };
+            if !clio_vault::valid_name(&name) {
+                return err(
+                    400,
+                    &crate::tr!(
+                        "name: hasta 64 minúsculas, cifras, -, _ o .",
+                        "name: up to 64 lowercase letters, digits, -, _ or ."
+                    ),
+                );
+            }
+            said(
+                s,
+                vault::put(d, &name, &dest, &value).map(|()| {
+                    crate::tr!(
+                        "{name} quedó guardado; solo puede ir a {dest}",
+                        "{name} is stored; it may go only to {dest}"
+                    )
+                }),
+            )
+        }
+        "forget" => {
+            let name = str_of(&v["name"]);
+            said(
+                s,
+                vault::forget(d, &name).map(|was| {
+                    if was {
+                        crate::tr!(
+                            "{name} quedó olvidado: no se vuelve a dar nunca",
+                            "{name} is forgotten: it is never given again"
+                        )
+                    } else {
+                        crate::tr!(
+                            "no hay ningún secreto llamado {name}",
+                            "there is no secret named {name}"
+                        )
+                    }
+                }),
+            )
+        }
+        _ => err(404, &crate::tr!("no existe", "not found")),
+    }
 }

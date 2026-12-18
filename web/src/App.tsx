@@ -11,6 +11,7 @@ import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
 import { Toaster } from "./components/ui/toast";
 import { useT } from "./i18n";
 import { Approvals } from "./pages/approvals";
+import { KeysPage } from "./pages/keys";
 import { Login } from "./pages/login";
 import { AwayPage } from "./pages/parts/away";
 import { McpPage } from "./pages/parts/mcp";
@@ -19,7 +20,6 @@ import { ServicesPage } from "./pages/parts/services";
 import { SkillsPage } from "./pages/parts/skills";
 import { WakesPage } from "./pages/parts/wakes";
 import { Settings } from "./pages/settings";
-import { Soon } from "./pages/soon";
 import { ActivityPage } from "./pages/state/activity";
 import { DoctorPage } from "./pages/state/doctor";
 import { PermissionsPage } from "./pages/state/permissions";
@@ -89,7 +89,7 @@ function Shell() {
         <Route path="state/permissions" element={<PermissionsPage />} />
         <Route path="state/usage" element={<UsagePage />} />
         <Route path="approvals" element={<Approvals />} />
-        <Route path="keys" element={<Soon page="keys" />} />
+        <Route path="keys" element={<KeysPage />} />
         <Route
           path="memory"
           element={

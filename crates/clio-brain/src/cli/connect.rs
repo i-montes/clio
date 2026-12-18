@@ -575,7 +575,13 @@ pub(crate) fn edit_config(
 }
 
 /// One short call through the connector's own adapter. A failure is a message, not a refusal.
-fn probe(dirs: &Dirs, mut cfg: Config, c: &Connector, model: &str, key: &Secret) -> Res<()> {
+pub(crate) fn probe(
+    dirs: &Dirs,
+    mut cfg: Config,
+    c: &Connector,
+    model: &str,
+    key: &Secret,
+) -> Res<()> {
     cfg.model.provider = c.provider.into();
     cfg.model.command = Vec::new(); // the connector's adapter, not the person's program
     let cmd = cfg.model_command(dirs)?;
