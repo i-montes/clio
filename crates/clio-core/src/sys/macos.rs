@@ -128,6 +128,11 @@ fn lsof_listeners(text: &str, name_prefix: &str) -> Vec<Listener> {
     out
 }
 
+/// BSD `script`: the file, then the command and its arguments.
+pub(super) fn pty_args(program: &Path, arg: &str) -> Vec<std::ffi::OsString> {
+    vec!["-q".into(), "/dev/null".into(), program.into(), arg.into()]
+}
+
 pub(super) fn session_program() -> Option<&'static Path> {
     None
 }

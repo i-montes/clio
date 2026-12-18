@@ -163,6 +163,19 @@ fn proc_ip(hex: &str) -> Option<IpAddr> {
     }
 }
 
+/// util-linux's `script` takes one shell command: the program quoted.
+pub(super) fn pty_args(program: &Path, arg: &str) -> Vec<std::ffi::OsString> {
+    let q = program.display().to_string().replace('\'', r"'\''");
+    let cmd = format!("'{q}' {arg}");
+    vec![
+        "-q".into(),
+        "-e".into(),
+        "-c".into(),
+        cmd.into(),
+        "/dev/null".into(),
+    ]
+}
+
 pub(super) fn session_program() -> Option<&'static Path> {
     SETSID.iter().map(Path::new).find(|p| p.is_file())
 }

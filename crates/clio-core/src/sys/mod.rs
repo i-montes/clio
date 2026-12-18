@@ -83,6 +83,12 @@ pub fn session_program() -> Option<&'static Path> {
     os::session_program()
 }
 
+/// The arguments of `/usr/bin/script` that run `program arg` under a pseudo-terminal of its own,
+/// its record to `/dev/null`: what the program shows comes out on `script`'s standard output.
+pub fn pty_args(program: &Path, arg: &str) -> Vec<std::ffi::OsString> {
+    os::pty_args(program, arg)
+}
+
 /// Whether Clio's sockets go in its data folder (`<data>/run`) when there is no
 /// `XDG_RUNTIME_DIR`: where the temporary folder is cleaned of what is old (macOS).
 pub fn runtime_in_data() -> bool {

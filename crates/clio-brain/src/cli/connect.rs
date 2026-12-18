@@ -213,13 +213,7 @@ fn setup_token(claude: &Path, terminal: bool) -> std::process::Command {
         return c;
     }
     let mut c = cmd(script);
-    if cfg!(target_os = "linux") {
-        // util-linux takes one shell command.
-        let q = claude.display().to_string().replace('\'', r"'\''");
-        c.args(["-q", "-e", "-c", &format!("'{q}' setup-token"), "/dev/null"]);
-    } else {
-        c.args(["-q", "/dev/null"]).arg(claude).arg("setup-token");
-    }
+    c.args(clio_core::sys::pty_args(claude, "setup-token"));
     c
 }
 
