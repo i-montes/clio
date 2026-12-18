@@ -281,4 +281,16 @@ curl -fsSL https://github.com/i-montes/clio/releases/download/mac-prueba-1/insta
 
 ## Lo que se vio en el Mac
 
-(La tarea 0 lo llena.)
+Visto el 2026-12-17 en el Mac de Iván, con `clio 0.16.0` (`mac-prueba-1`):
+
+- **Los 3 ítems son de la clase `«skill»`**, no `«memory»` ni `«mcp»`: el setup encontró en
+  `~/.agents/skills` tres skills de fuera y las apartó para añadirlas: `clio-memory`, `find-skills`
+  y `reverse-engineer-anything`. Están fuera de la lista de la tarea 2: hay que preguntarle a Iván.
+- **El idioma no es el locale:** `ui.language = "es"` en `config.json`, `LANG=es_AR.UTF-8` y
+  `AppleLanguages = (es-BR, es-CO)`. Lo que sale en inglés es la razón de cada ítem, que viene
+  del toolhost (`«skill · a skill from outside is text Clio will read as her own…»`); el pie de
+  `clio pending` sí sale en español. La tarea 3 (`AppleLanguages`) no hace falta; lo que falta es
+  traducir esas razones.
+- `answers.json`: `first_day = "pending"`, `mcp = "later"` (vio `playwright`, `notion-local`,
+  `tavily`).
+- No se vieron otras paradas que pidan teclas raras fuera de la caja de aprobación.
