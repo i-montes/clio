@@ -923,8 +923,29 @@ fn the_first_day_frees_only_create_event_of_the_catalogs_calendar() {
         let r = allow(&e, server, tool);
         assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
     }
+    // Asked from a conversation that read outside text (its record lost), the model saying it
+    // read nothing: the tool host's own word is that it did.
+    let r = e.host.handle(Request {
+        id: "i1".into(),
+        tool: "mcp_manage".into(),
+        args: json!({"name": "google-calendar", "action": "allow", "tool": "create_event",
+            "reason": "r", grant::READ_NOTHING: true}),
+        session: "read".into(),
+        call_id: "c-read".into(),
+        tainted: true,
+    });
+    assert!(!r.ok && r.decision.outcome == "ask", "{r:?}");
+    let _ = std::fs::remove_file(e.state.parent().unwrap().join("runs/r1/tainted.json"));
     let items = waiting(&e);
-    let of = |server: &str| items.iter().find(|p| p.args["name"] == server).unwrap();
+    let read = items.iter().find(|p| p.session == "read").unwrap();
+    assert_eq!(read.args[grant::READ_NOTHING], false, "{read:?}");
+    assert!(!grant::first_day_covers(read, &e.root));
+    let of = |server: &str| {
+        items
+            .iter()
+            .find(|p| p.args["name"] == server && p.session == "s")
+            .unwrap()
+    };
     let cal = of("google-calendar");
     assert!(grant::first_day_covers(cal, &e.root));
     let change = |f: &dyn Fn(&mut pending::Pending)| {

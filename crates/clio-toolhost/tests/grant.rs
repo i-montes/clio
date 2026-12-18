@@ -1950,8 +1950,9 @@ fn a_skill_from_outside_is_answered_only_by_bypass_after_the_judges_clean_readin
     assert!(matches!(p.state, State::Done { .. }));
 }
 
-// S-87: the install adds by itself only a skill the look at `~/.agents/skills` found and the judge
-// read clean: the same skill the model proposed in a conversation (from that folder too), one from
+// S-87: the install adds by itself only a new skill the first look at `~/.agents/skills` after
+// the install found and the judge read clean: one a later look found, a change to one already
+// added, the same skill the model proposed in a conversation (from that folder too), one from
 // another folder, or one the judge did not read clean is not on its list, and its yes refuses
 // them. What it adds says so on the item and in the action log (`install/approved`).
 #[test]
@@ -1962,7 +1963,8 @@ fn the_install_adds_only_a_clean_skill_the_shared_folders_look_found() {
         let md = "---\nname: hi\ndescription: Says hi. Use when greeting.\n---\nHi.\n";
         json!({"name": "hi", "description": "Says hi. Use when greeting.", "skill_md": md,
                "files": [], "sha256": clio_toolhost::skills::digest(md, &[]),
-               "origin": origin, "judge": judge})
+               "origin": origin, "judge": judge, "update": false,
+               clio_toolhost::skill_add::FIRST_LOOK: true})
     };
     let found = |origin: &str, judge: &str| {
         pending::set_aside_added(&e.state, shared, shared, skill(origin, judge)).unwrap()
@@ -1989,7 +1991,17 @@ fn the_install_adds_only_a_clean_skill_the_shared_folders_look_found() {
     let mut written = skill("~/.agents/skills/w", "clean");
     written["name"] = json!("w");
     let written = pending::set_aside_skill(&e.state, shared, shared, written, "x").unwrap();
+    let with = |k: &str, v: Value| {
+        let mut a = skill("~/.agents/skills/later", "clean");
+        a[k] = v;
+        pending::set_aside_added(&e.state, shared, shared, a).unwrap()
+    };
     for (q, why) in [
+        (
+            &with(clio_toolhost::skill_add::FIRST_LOOK, Value::Null),
+            "a later look's",
+        ),
+        (&with("update", json!(true)), "a change to one added"),
         (&proposed, "the model proposed it"),
         (&written, "a skill Clio wrote"),
         (&found("~/skills/other", "clean"), "another folder"),

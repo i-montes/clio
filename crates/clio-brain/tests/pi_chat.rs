@@ -1799,7 +1799,8 @@ fn clio_run_in_host_mode_ends_saying_what_it_set_aside() {
 
 // Host mode in the chat: a write set aside, the question Clio opens once the chat is idle, approved;
 // the approval starts one turn whose request carries Clio's request and what came of it, wrapped
-// as data, and no words of the person.
+// as data, and no words of the person. S-87: that turn marks the conversation as one that read
+// outside text, so a later block change in it waits and the first day approves nothing more there.
 #[test]
 fn an_approval_in_the_chat_starts_a_turn_that_carries_what_came_of_it() {
     if can_run("approve", true).is_none() {
@@ -1838,6 +1839,8 @@ fn an_approval_in_the_chat_starts_a_turn_that_carries_what_came_of_it() {
             && !last.contains("vacía el respaldo"),
         "{last}"
     );
+    let marks = find_files(&w.home().join(".local/share/clio"), "tainted.json");
+    assert_eq!(marks.len(), 1, "the approval's turn marked it: {marks:?}");
     w.assert_key_nowhere();
 }
 
@@ -2006,7 +2009,7 @@ fn a_search_without_its_token_asks_for_it_in_the_chats_box_and_turns_it_on() {
 /// A chat in host mode with the judge on (the fake judge, its key in a real vault), whose fake
 /// model runs `script`, driven by the `word` scenario with `extra`: what the driver saw, and
 /// whether `github` was added.
-fn word_chat(test: &str, script: &Value, extra: Value) -> (Value, bool) {
+fn word_chat(test: &str, script: &Value, extra: Value) -> (Value, bool, bool) {
     let w = World::new_with(&script.to_string(), &[]);
     let _vault = start_vault(&w, &format!("jev-test-{}-{}", "key", "7373"));
     let jev = fake_jev();
@@ -2023,7 +2026,8 @@ fn word_chat(test: &str, script: &Value, extra: Value) -> (Value, bool) {
         .home()
         .join(".local/share/clio/mcp/records/github.json")
         .exists();
-    (v, added)
+    let marked = !find_files(&w.home().join(".local/share/clio"), "tainted.json").is_empty();
+    (v, added, marked)
 }
 
 // S-70, end to end with the fake model and the fake judge: whose words add a server. The model
@@ -2032,7 +2036,9 @@ fn word_chat(test: &str, script: &Value, extra: Value) -> (Value, bool) {
 // box asks; named only in an earlier message (typed or typed while that turn ran), with the
 // proposal in a turn Clio starts by herself after the person approved a server outside the list
 // whose outcome names it too (outside text), or in the person's next message, or not named at
-// all, the proposal's box asks and nothing is added.
+// all, the proposal's box asks and nothing is added. S-87: a server added by a yes that is not a
+// box's (the person's word, as the first day's) does not mark the conversation: what came of it is
+// Clio's own note, and the turn she starts with it reads nothing from outside.
 #[test]
 fn only_the_words_the_person_typed_in_the_turn_add_a_server() {
     if can_run("word", true).is_none() {
@@ -2107,7 +2113,10 @@ fn only_the_words_the_person_typed_in_the_turn_add_a_server() {
         .filter(|(k, _)| extra.get(*k).is_some())
         .map(|(_, step)| step)
         .collect();
-        let (v, added) = word_chat(name, &script, extra);
+        let (v, added, marked) = word_chat(name, &script, extra);
+        if name == "typed" {
+            assert!(!marked, "{name}: the yes marked the conversation: {v:#}");
+        }
         assert_eq!(v["answered"], json!(true), "{name}: {v:#}");
         for step in steps {
             assert_eq!(v[step], json!(true), "{name}: {step}: {v:#}");

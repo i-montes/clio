@@ -1340,10 +1340,13 @@ impl HostSide {
                 && p.run == self.run
                 && p.session == session
                 && p.created_ms >= said.1;
-            // The run's marks (`suspect`, `unjudged`) live in the file that says it read outside
-            // text: one check holds them all.
+            // Two checks, each for what the other cannot see: the item's own mark
+            // (`grant::READ_NOTHING`, checked in `first_day_covers`) is the tool host's word,
+            // from memory, that nothing outside was read when it was asked, a record that could not
+            // be written included; the run's file (its marks `suspect` and `unjudged` too) says
+            // what was read after it. No file is not a clean one.
             let clean = !suspect
-                && crate::cli::runs::run_taint(&d.runs.join(&p.run)) != Some(true)
+                && crate::cli::runs::run_taint(&d.runs.join(&p.run)) == Some(false)
                 && !crate::cli::round::is_round(d, &p.run);
             // The person's no stays a no: what they refused here is asked again, never taken.
             let refused = || {
@@ -5341,8 +5344,11 @@ pub(crate) mod tests {
         m: &clio_toolhost::mcp::Manifest,
         created: i64,
     ) -> Pending {
+        // Set aside where the tool host knew nothing outside had been read (S-87).
+        let mut args = proposal_args(m, catalog);
+        args[grant::READ_NOTHING] = json!(true);
         let v = json!({"id": id, "class": "mcp", "tool": "mcp_propose",
-            "args": proposal_args(m, catalog), "hash": "", "what": m.name, "run": "r1",
+            "args": args, "hash": "", "what": m.name, "run": "r1",
             "session": "s1", "created_ms": created, "expires_ms": created + 3_600_000,
             "state": "waiting"});
         let st = pending::state(&h.dirs);
@@ -5617,7 +5623,8 @@ pub(crate) mod tests {
     /// `mcp_manage allow` of `tool` on `server` by `r1`/`s1`, waiting as `id` since `created`.
     fn allow_item(h: &HostSide, id: &str, (server, tool): (&str, &str), created: i64) -> Pending {
         let v = json!({"id": id, "class": "mcp", "tool": "mcp_manage",
-            "args": {"name": server, "action": "allow", "tool": tool, "why": "x", "version": 1},
+            "args": {"name": server, "action": "allow", "tool": tool, "why": "x", "version": 1,
+                grant::READ_NOTHING: true},
             "reason": clio_toolhost::manage::ALLOW_TOOL, "hash": "", "what": server, "run": "r1",
             "session": "s1", "created_ms": created, "expires_ms": created + 3_600_000,
             "state": "waiting"});
@@ -5639,6 +5646,8 @@ pub(crate) mod tests {
             fails: false,
         };
         first_day_is(&s.h, "pending");
+        // Its tool host ran and left no mark: it read nothing.
+        std::fs::create_dir_all(s.h.dirs.runs.join("r1/toolhost")).unwrap();
         calendar_installed(&s.h.dirs, "google-calendar");
         let at = crate::cli::now_ms();
         s.h.turn_began("sí, dale", at);
@@ -5695,6 +5704,11 @@ pub(crate) mod tests {
         first_day_is(&h, "done");
         assert_eq!(yes(&h, false, true), None, "the first day noted done");
         first_day_is(&h, "pending");
+        // What the conversation read is known only from its tool host's record: none, it asks.
+        let mark = h.dirs.runs.join("r1/toolhost");
+        let _ = std::fs::remove_dir_all(&mark);
+        assert_eq!(yes(&h, false, true), None, "no record of what it read");
+        std::fs::create_dir_all(&mark).unwrap();
         assert_eq!(yes(&h, false, true), Some(grant::FIRST_DAY_ID));
         assert_eq!(
             yes(&h, false, false),
@@ -5702,8 +5716,6 @@ pub(crate) mod tests {
             "the memory holds its last entry"
         );
         assert_eq!(yes(&h, true, true), None, "flagged");
-        let mark = h.dirs.runs.join("r1/toolhost");
-        std::fs::create_dir_all(&mark).unwrap();
         for sources in [
             json!(["web"]),
             json!(["suspect"]),
@@ -5779,6 +5791,7 @@ pub(crate) mod tests {
         let t = tempfile::tempdir().unwrap();
         let h = host_side(t.path());
         first_day_is(&h, "pending");
+        std::fs::create_dir_all(h.dirs.runs.join("r1/toolhost")).unwrap();
         calendar_installed(&h.dirs, "google-calendar");
         calendar_installed(&h.dirs, "calendar");
         let at = crate::cli::now_ms();
@@ -5827,7 +5840,8 @@ pub(crate) mod tests {
             let md = format!("---\nname: {name}\ndescription: Says hi.\n---\nHi.\n");
             json!({"name": name, "description": "Says hi.", "skill_md": md, "files": [],
                 "sha256": clio_toolhost::skills::digest(&md, &[]), "origin": origin,
-                "judge": "clean", "seen": "x"})
+                "judge": "clean", "seen": "x", "update": false,
+                clio_toolhost::skill_add::FIRST_LOOK: true})
         };
         let shared = crate::cli::skills::SHARED_RUN;
         let found = |name: &str, origin: &str| {

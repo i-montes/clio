@@ -399,13 +399,19 @@ impl PrePrompt {
             .is_some_and(|r| r.first_day_over() == Some(true))
     }
 
-    /// The memory can be read and does not hold the first day's last entry yet (S-87): one that
-    /// cannot be read is not taken for the first day.
+    /// The first day runs in this chat (S-87): a host chat's pending first day, presented (memory
+    /// and the presentation on, as `presenting` needs), and the memory can be read and does not
+    /// hold its last entry yet; one that cannot be read is not taken for the first day.
     pub fn first_day_on(&self) -> bool {
-        self.0
-            .recall
-            .as_ref()
-            .is_some_and(|r| r.first_day_over() == Some(false))
+        let s = &self.0.settings;
+        s.first_day
+            && s.memory
+            && s.presentation
+            && self
+                .0
+                .recall
+                .as_ref()
+                .is_some_and(|r| r.first_day_over() == Some(false))
     }
 
     /// This opening does not present: what the session's first message asks is left out.
@@ -1020,6 +1026,39 @@ mod tests {
         );
         assert!(!pp.presenting());
         assert!(!pp.prepare("", STAMP).text.contains("Clio's request"));
+    }
+
+    // S-87: what approves itself on the first day needs the first day to be running in this chat:
+    // a host chat's pending first day, with memory in front of the message and the presentation
+    // on. With either off there is no first conversation, so nothing would ever end it.
+    #[test]
+    fn the_first_day_is_on_only_where_it_is_presented() {
+        let r = presenting(true, false);
+        let on = |memory: bool, presentation: bool, first_day: bool| {
+            PrePrompt::new(
+                None,
+                Vec::new(),
+                r.pp.0.recall.clone(),
+                Arc::new(|s| Ok(s.to_owned())),
+                Hooks::none(),
+                Settings {
+                    memory,
+                    tool_hints: false,
+                    presentation,
+                    language: None,
+                    generated_phrase: false,
+                    first_day,
+                },
+            )
+            .first_day_on()
+        };
+        assert!(on(true, true, true));
+        assert!(!on(false, true, true), "memory off");
+        assert!(!on(true, false, true), "presentation off");
+        assert!(
+            !on(true, true, false),
+            "not a host chat's pending first day"
+        );
     }
 
     struct Rig {

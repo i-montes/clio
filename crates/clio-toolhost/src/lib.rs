@@ -112,6 +112,8 @@ const MAX_COMMAND_BYTES: usize = 8192;
 /// Breaker: this many denials in a row and the session stops being let through on its own.
 const BREAKER: u32 = 10;
 const MAX_SESSIONS: usize = 256;
+/// The mark, in the run's folder, of the tool host that served it from its first request (S-87).
+const SERVED: &str = "served";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -385,6 +387,9 @@ pub struct ToolHost {
     vault: Option<VaultClient>,
     asker: Box<dyn Asker>,
     sessions: Mutex<HashMap<String, Taint>>,
+    /// Whether this process claimed its run at its first request (`SERVED`, S-87): only then does
+    /// what it holds in memory cover all the run read.
+    served: std::sync::OnceLock<bool>,
     /// One call at a time: the tools change the working copy and the gateway keeps counters.
     busy: Mutex<()>,
     counter: AtomicU64,
@@ -620,6 +625,7 @@ impl ToolHost {
             vault: cfg.vault,
             asker: Box::new(NobodyHome),
             sessions: Mutex::new(HashMap::new()),
+            served: std::sync::OnceLock::new(),
             busy: Mutex::new(()),
             counter: AtomicU64::new(0),
             exec_status,
@@ -820,6 +826,18 @@ impl ToolHost {
     pub fn windows(&self) -> Vec<PathBuf> {
         let state = self.host.as_ref().map(|h| h.cfg.state.as_path());
         windows(state, self.skills.as_deref(), &self.shows)
+    }
+
+    /// The session read no outside text, as this host knows for sure (S-87): what decides S-05,
+    /// in memory, not its file. Past `MAX_SESSIONS` a session it keeps no entry for may have
+    /// been marked and dropped (`mark`), so it is not known; entries are never removed.
+    pub(crate) fn read_nothing(&self, session: &str) -> bool {
+        if self.served.get() != Some(&true) {
+            return false;
+        }
+        let s = lock(&self.sessions);
+        s.get(session)
+            .map_or(s.len() < MAX_SESSIONS, |t| t.sources.is_empty())
     }
 
     pub fn is_tainted(&self, session: &str) -> bool {
@@ -1040,6 +1058,18 @@ impl ToolHost {
         cancel: &dyn Fn() -> bool,
         queued: &dyn Fn(bool),
     ) -> Response {
+        // S-87: the run's first request is claimed before anything of it is read. A host started
+        // again on the run (a reopened chat, an approval) finds the claim, and one that cannot
+        // write it does not hold it: either knows only its own part of what the run read.
+        self.served.get_or_init(|| {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(self.run_dir.join(SERVED))
+                .is_ok()
+        });
         if req.tool == memory::OLD_SAVE {
             req.tool = "memory_save".into();
         }

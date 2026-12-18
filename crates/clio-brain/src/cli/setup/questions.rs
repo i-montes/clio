@@ -151,6 +151,17 @@ pub fn first_day_pending(dirs: &Dirs) -> bool {
         .is_some_and(|r| r.answer == "pending")
 }
 
+/// Whether this is the first look at `~/.agents/skills` on a new install (S-87): what it finds is
+/// the install's. Claimed in answers.json before it looks and read back, so it is true once; a
+/// claim that cannot be noted, or a crash after it, leaves every later look asking.
+pub fn first_shared_look(dirs: &Dirs) -> bool {
+    const LOOKED: &str = "first_day.shared";
+    first_day_pending(dirs)
+        && !load(dirs).contains_key(LOOKED)
+        && try_note(dirs, vec![(LOOKED, Record::new("looked"))]).is_ok()
+        && load(dirs).contains_key(LOOKED)
+}
+
 /// Most openings a pending first day is presented at (S-72): past them it is over, with no offer.
 pub const FIRST_DAY_OPENS: u32 = 5;
 

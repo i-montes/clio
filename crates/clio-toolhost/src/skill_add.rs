@@ -1390,6 +1390,10 @@ fn update_of(root: &Path, name: &str, origin: &str) -> Result<bool, String> {
     }
 }
 
+/// The field the first look at the shared folder after a new install marks its skills with
+/// (S-87): only they are the install's to add. Clio's own look writes it, never the model.
+pub const FIRST_LOOK: &str = "first_look";
+
 /// The folder other agents read their skills from (Agent Skills), under the home. Clio looks at
 /// it when a person's chat opens (design `2026-11-20-shared-skills-design.md`, S-74).
 pub const SHARED: &str = ".agents/skills";

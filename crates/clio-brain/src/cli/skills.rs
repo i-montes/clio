@@ -1410,6 +1410,8 @@ fn shared_open_with(d: &Dirs, io: Look) -> Vec<String> {
         .filter(|p| clio_toolhost::pending::skill_of(p).is_some())
         .map(|p| clio_toolhost::skill_add::judged(&p.args))
         .collect();
+    // S-87: claimed before the look, so what a later look finds is never the install's.
+    let first = super::setup::questions::first_shared_look(d);
     let (mut notes, ask) = shared_look(d, io, false, &|t| texts.iter().any(|w| w == t));
     // The folder could not be read: what waits keeps waiting.
     let Some(ask) = ask else {
@@ -1435,7 +1437,10 @@ fn shared_open_with(d: &Dirs, io: Look) -> Vec<String> {
             let _ = clio_toolhost::pending::reject(&st, &p.id);
         }
     }
-    for a in ask {
+    for mut a in ask {
+        if first {
+            a[clio_toolhost::skill_add::FIRST_LOOK] = Value::Bool(true);
+        }
         let same = |p: &clio_toolhost::pending::Pending| {
             a["origin"] == p.args["origin"] && a["sha256"] == p.args["sha256"]
         };
@@ -2605,6 +2610,59 @@ description: "The first conversation with a new person: who they are, connecting
             .filter(|p| p.run == SHARED_RUN)
             .collect();
         (notes, waiting, read.get())
+    }
+
+    // S-87: only the first look after a new install marks what it finds as the install's
+    // (`FIRST_LOOK`), claimed in answers.json before it looks, once: a skill that appears at a
+    // later look is not marked (what the first look marked and still waits keeps its mark), a look
+    // whose claim was taken already marks nothing, and nor does one that is not a new install's.
+    #[test]
+    fn only_the_first_look_after_the_install_marks_its_skills() {
+        use super::super::setup::questions::{self, Record};
+        use clio_toolhost::skill_add::FIRST_LOOK;
+        let marked = |w: &[clio_toolhost::pending::Pending]| -> Vec<String> {
+            let mut m: Vec<String> = w
+                .iter()
+                .filter(|p| p.args[FIRST_LOOK] == true)
+                .map(|p| p.args["name"].as_str().unwrap().to_owned())
+                .collect();
+            m.sort();
+            m
+        };
+        let new_install = |claimed: bool| {
+            let t = tempfile::tempdir().unwrap();
+            let d = shared_dirs(t.path());
+            let s = d.home.join(".agents/skills");
+            put(&s.join("hi/SKILL.md"), &shared_md("hi", "Say hi."));
+            questions::note(&d, vec![("first_day", Record::new("pending"))]);
+            if claimed {
+                questions::note(&d, vec![("first_day.shared", Record::new("looked"))]);
+            }
+            (t, d, s)
+        };
+        let (_t, d, s) = new_install(false);
+        let (_, w, _) = open_chat(&d);
+        assert_eq!(marked(&w), ["hi"]);
+        put(&s.join("yo/SKILL.md"), &shared_md("yo", "Say yo."));
+        let (_, w, _) = open_chat(&d);
+        assert_eq!(w.len(), 2);
+        assert_eq!(marked(&w), ["hi"], "a later look's");
+        let (_t, d, _) = new_install(true);
+        assert!(marked(&open_chat(&d).1).is_empty(), "the claim was taken");
+        // A claim that could not be written (answers.json is replaced through this name) is none.
+        let (_t, d, _) = new_install(false);
+        fs::create_dir_all(d.data.join("answers.json.tmp")).unwrap();
+        assert!(
+            marked(&open_chat(&d).1).is_empty(),
+            "the claim was not noted"
+        );
+        let t = tempfile::tempdir().unwrap();
+        let d = shared_dirs(t.path());
+        put(
+            &d.home.join(".agents/skills/hi/SKILL.md"),
+            &shared_md("hi", "Say hi."),
+        );
+        assert!(marked(&open_chat(&d).1).is_empty(), "not a new install");
     }
 
     // S-74 S-72: under bypass the look adds nothing by itself and opens no box: nobody asked for
