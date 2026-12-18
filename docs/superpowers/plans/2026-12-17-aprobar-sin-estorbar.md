@@ -198,46 +198,61 @@ esas tres dice `es`, mira el primer idioma de `defaults read -g AppleLanguages` 
 ruta fija). Prueba con una función pura que recibe la salida de `defaults`. Si la tarea 0 muestra
 que Iván eligió inglés en el setup, esta tarea no se hace: se le dice cómo cambiarlo.
 
-## Tarea 4 — Un solo setup (cuando salga clio-memory 0.20.0)
+## Tarea 4 — Un solo setup (clio-memory 0.20.0 ya salió)
 
 **Rama:** `feat/setup-uno-solo`.
 
-**Antes:** `gh release list -R i-montes/clio-memory`. Si no está la 0.20.0, esta tarea espera. Que
-la haga la sesión de clio-memory, o en ese repo con su propio plan, según el contrato de abajo.
+clio-memory v0.20.0 se publicó el 2026-12-18 con `setup --ask --protocol jsonl`. El contrato
+completo está en `docs/protocolo-setup.md` del repo `i-montes/clio-memory`: léelo antes de empezar
+(`gh api repos/i-montes/clio-memory/contents/docs/protocolo-setup.md -q .content | base64 -d`).
+En resumen:
 
-**El contrato (acordado con clio-memory, m315):**
-- `clio-memory setup --ask --protocol jsonl`. La primera línea es `{"kind":"hello","protocol":1}`.
-- Cada llamada a `setup_flow::Screen` sale como una línea JSON con `id`: `step` (con `ok`), `note`,
-  `confirm`, `choose`, `input`, `secret`, `open_url`, `done`.
-- Clio contesta por stdin con `{"id":N,"answer":…}`.
-- **El código de enlace a la nube** va como `secret` por stdin, nunca en argumentos, archivos ni
-  registros.
-- Cerrar stdin a mitad es cancelar sin guardar.
-- El enlace de `wrangler login` llega como `open_url`.
-- Los ids son estables para preguntas y opciones (`cloud.question`, `cloud.create`…). Los `step` y
-  `note` llegan en español, con `what` como id.
-- `setup --pending` sigue igual, y sigue `CLIO_MEMORY_AS_PERSON=1`.
+- **Cómo se lanza:** `CLIO_MEMORY_AS_PERSON=1 clio-memory setup --ask --protocol jsonl`, sin
+  terminal. Siempre sale con código 0; lo que falló lo dicen las líneas.
+- **stdout:** una línea JSON por evento.
+  - La primera es siempre `{"kind":"hello","protocol":1}` y la última `{"kind":"done","ok":bool}`.
+  - Preguntas: `choose`, `confirm`, `input` y `secret`, cada una con `id`, `key` y `text`. `key` es
+    la clave estable, o `null` cuando no hay una fija (por ejemplo, un nombre de cuenta).
+  - `choose` trae `options: [{key, text}]` y `default`, que es un índice. `confirm` trae `default`
+    como bool; `input`, como texto.
+  - No se contestan: `step` (`what`, `ok`, `text`), `note` (`text`) y `open_url` (`url`, la página
+    de entrar a Cloudflare; Clio la muestra si el navegador no se abre).
+- **stdin:** `{"id":N,"answer":…}`.
+  - `choose` se contesta con el índice; `confirm`, con un bool; `input` y `secret`, con un texto.
+  - `answer:null`, un tipo equivocado o un índice fuera de rango cancelan esa pregunta, que sigue
+    pendiente.
+  - Cerrar stdin cancela la que espera y todas las siguientes.
+  - Las líneas que no son JSON, o que nombran otro `id`, se ignoran.
+- **Las claves de hoy:**
+  - `cloud.question`, con las opciones `cloud.create`, `cloud.join` y `cloud.none`;
+  - `cloud.link_code`, que es `secret`;
+  - `cloud.account`, cuyas opciones llevan `key` null porque son nombres de cuenta;
+  - `cloud.device`, `cloud.upload_secrets`, `cloud.set_aside`, `cloud.restore_without_secrets` y
+    `cloud.take_over`.
+- **El código de enlace** va solo por stdin, nunca en argumentos, archivos ni registros.
+- `setup --pending` sigue igual.
 
 **Hoy:** `questions::ask_pieces` (`crates/clio-brain/src/cli/setup/questions.rs:302`) le cede la
 terminal a `clio-memory setup --ask` (`Stdio::inherit()`), y parece otro instalador.
 
 **Después:**
-- **Fijar la versión** en los 5 sitios de siempre: `crates/clio-brain/Cargo.toml` (rev y
+- **Fijar la versión v0.20.0** en los 5 sitios de siempre: `crates/clio-brain/Cargo.toml` (rev y
   comentario), `Cargo.lock`, `setup/fetch.rs` (`MEMORY_VERSION` y `MEMORY_SUMS_SHA256`, que es el
   sha256 del `SHA256SUMS` de la versión), `memory_daemon.rs` (`LIBRARY`) y `docs/security.md`.
-- **Lanzar** con `--protocol jsonl` y tuberías.
+- **Lanzar** con `--protocol jsonl` y tuberías, y leer línea a línea.
 - **Dibujar cada pregunta con la interfaz del setup de Clio** (`Plain`/la del TUI, en el idioma de
   Clio), con las mismas teclas que la tarea 1: flechas y `Enter`, sin teclas raras.
-- **Traducir** `confirm`/`choose`/`input` a las preguntas de Clio por su id estable. `secret` se lee
-  sin eco y nunca se guarda ni se registra.
-- Un `hello` de otro protocolo, o una línea que no se entiende, cierra stdin (cancela) y dice en una
-  línea que la memoria se configura luego con `clio-memory setup`.
+- **Traducir** cada pregunta y cada opción por su `key`. Con `key` null, se muestra su `text`
+  tal cual. `secret` se lee sin eco y nunca se guarda ni se registra.
+- Un `kind` que Clio no conoce se ignora. Un `hello` de otro protocolo, o un final sin `done`,
+  cierra stdin (cancela) y dice en una línea que la memoria se configura luego con
+  `clio-memory setup`. Un `done` con `ok:false` se dice con los `step` que fallaron.
 
 **Pruebas:** un falso `clio-memory` (guion en la prueba) que habla el protocolo. Comprueba la
 respuesta a cada clase; que el secreto no queda en ningún archivo ni registro; que se cancela al
 salir a mitad; y que un protocolo desconocido no se cuelga.
 
-**Pendiente de Iván:** los textos de `step` y `note` de clio-memory vienen solo en español. Si Clio
+**Pendiente de Iván:** los textos de `step`, `note` y las preguntas sin `key` de clio-memory vienen solo en español. Si Clio
 se instala en inglés, salen en español. Traducirlos (`--lang`) es otro paso, solo si él lo pide.
 
 ---
