@@ -24,8 +24,6 @@ use std::time::Duration;
 
 /// Where Pi finds the forwarder inside the jail (the jail's own loopback: no clash is possible).
 pub const FORWARD_ADDR: &str = "127.0.0.1:18080";
-/// Pi's proxy variables, as the jail sets them.
-pub const PROXY_URL: &str = "http://127.0.0.1:18080";
 
 /// The longest request head accepted: a `CONNECT` is a line and a few headers.
 const MAX_HEAD: usize = 8 * 1024;

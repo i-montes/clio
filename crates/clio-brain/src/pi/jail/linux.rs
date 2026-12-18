@@ -15,7 +15,7 @@ pub(super) fn program(j: &clio_node::jail::Jail) -> PathBuf {
 }
 
 /// The forwarder's address: the jail's own loopback, where nobody else listens.
-pub(super) fn forward_addr() -> Result<String, String> {
+pub fn forward_addr() -> Result<String, String> {
     Ok(crate::pi::net::FORWARD_ADDR.into())
 }
 

@@ -319,6 +319,14 @@ impl HostJail {
                 p.read_only(s)?;
             }
         }
+        // A service with hosts: the loopback is the machine's, so only its forwarder's port, and
+        // the proxy's socket (after the walls and the shared `deny`s, which close it).
+        if let Some((port, socket)) = svc.and_then(|s| s.egress.as_ref()) {
+            p.loopback_port(*port);
+            if let Some(dir) = socket.parent() {
+                p.sockets_in(dir)?;
+            }
+        }
         // Where the home is writable, each path to hold stays where it is, there or not yet: its
         // deepest folder that exists, and the folders above it. A view (a folder holding a walled
         // file) needs nothing more: Seatbelt's walls follow the path, so a file replaced under a

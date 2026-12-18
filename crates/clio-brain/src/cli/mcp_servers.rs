@@ -260,7 +260,6 @@ impl Port {
         }
         let mut own = vec![home.clone(), cache.clone()];
         own.extend(also.iter().cloned());
-        let proxy = clio_brain::pi::net::PROXY_URL;
         let env: Vec<(String, String)> = [
             ("npm_config_userconfig", rc.display().to_string()),
             ("npm_config_globalconfig", global.display().to_string()),
@@ -268,8 +267,6 @@ impl Port {
             ("npm_config_registry", format!("https://{}/", m::REGISTRY)),
             ("npm_config_ignore_scripts", "true".into()),
             ("npm_config_update_notifier", "false".into()),
-            ("npm_config_https_proxy", proxy.into()),
-            ("npm_config_proxy", proxy.into()),
         ]
         .map(|(k, v)| (k.to_owned(), v))
         .to_vec();
@@ -2828,7 +2825,18 @@ fs.writeFileSync("package-lock.json", JSON.stringify({ lockfileVersion: 3, packa
             seen["HOME"].as_str().unwrap().contains("/mcp/npm/home-"),
             "{seen}"
         );
-        assert_eq!(seen["npm_config_https_proxy"], "http://127.0.0.1:18080");
+        // npm's proxy is the forwarder's, wherever it listens (a free port on macOS).
+        assert_eq!(
+            seen["npm_config_https_proxy"], seen["HTTPS_PROXY"],
+            "{seen}"
+        );
+        assert!(
+            seen["HTTPS_PROXY"]
+                .as_str()
+                .unwrap()
+                .starts_with("http://127.0.0.1:"),
+            "{seen}"
+        );
         assert_eq!(seen["npm_config_registry"], "https://registry.npmjs.org/");
         assert_eq!(seen["npm_config_ignore_scripts"], "true");
         // npm's own home is gone afterwards.

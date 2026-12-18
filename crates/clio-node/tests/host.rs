@@ -1409,6 +1409,7 @@ fn service(d: &Path, command: &str) -> ServiceRun {
         cpu_percent: 50,
         memory_mb: 256,
         nice: true,
+        egress: None,
         env: vec![(
             "CLIO_STATE_DIR".into(),
             c(d.join("data/services/state/svc")).display().to_string(),
@@ -1744,6 +1745,59 @@ fn seatbelt_for_real_a_service_run_stays_in_its_bounds() {
     let mut s = service(d.path(), "true");
     s.writable.push(link);
     assert!(h.run_service(&s, vec![], &|| false).is_err());
+}
+
+// On macOS the loopback is the machine's: a service with hosts listens for its forwarder on the
+// one port `egress` names and reaches the proxy's socket, inside Clio's masked data as the real
+// one is; another port, the internet and nothing else of the network stay closed.
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_for_real_a_service_with_hosts_reaches_its_forwarder_and_its_proxy_alone() {
+    let h = seatbelt();
+    let Some(d) = outside_tmp() else { return };
+    let mut s = service(d.path(), "");
+    let run = d.path().canonicalize().unwrap().join("data/e");
+    std::fs::create_dir_all(&run).unwrap();
+    let sock = run.join("s");
+    let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    std::fs::write(
+        s.job.cwd.join("t.py"),
+        "import socket, sys\n\
+         port, sock = int(sys.argv[1]), sys.argv[2]\n\
+         l = None\n\
+         def listen():\n    global l\n    l = socket.socket(); l.bind(('127.0.0.1', port)); l.listen(1)\n\
+         def loopback():\n    c = socket.create_connection(('127.0.0.1', port), timeout=5)\n    \
+         a, _ = l.accept(); c.sendall(b'x')\n    if a.recv(1) != b'x': raise OSError('lost')\n\
+         def other():\n    socket.socket().bind(('127.0.0.1', 0))\n\
+         def proxy():\n    socket.socket(socket.AF_UNIX).connect(sock)\n\
+         def internet():\n    socket.create_connection(('1.1.1.1', 443), timeout=3)\n\
+         for f in [listen, loopback, other, proxy, internet]:\n    \
+         try:\n        f(); print(f.__name__, 'yes')\n    \
+         except OSError:\n        print(f.__name__, 'no')\n",
+    )
+    .unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    s.job.command = format!("python3 -I t.py {port} {}", sock.display());
+    s.job.shows.push(run);
+    s.egress = Some((port, sock));
+    let (o, _) = h.run_service(&s, vec![], &|| false).unwrap();
+    assert_eq!(
+        o.stdout.lines().collect::<Vec<_>>(),
+        [
+            "listen yes",
+            "loopback yes",
+            "other no",
+            "proxy yes",
+            "internet no"
+        ],
+        "{o:?}"
+    );
+    l.set_nonblocking(true).unwrap();
+    assert!(l.accept().is_ok(), "the proxy saw no connection");
 }
 
 /// A stand-in for `systemd-run` in `d`: `ok` runs what follows `--` (as a scope would), else it
