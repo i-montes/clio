@@ -709,6 +709,7 @@ impl SessionSource for LocalSource {
             taint_file,
             summarized: AtomicBool::new(false),
             busy: Mutex::new(()),
+            settled: AtomicBool::new(false),
             id: id.clone(),
             work: work.clone(),
             host_mode: host,
@@ -894,6 +895,9 @@ struct ChatSession {
     summarized: AtomicBool,
     /// Held while a turn runs: the closing turn never runs beside one (both would read Pi's events).
     busy: Mutex<()>,
+    /// Pi's last event of the turn holding `busy` came (`agent_settled`): the person was shown
+    /// it end, and what `busy` still holds is the turn's tail.
+    settled: AtomicBool,
     host: Option<HostSide>,
     /// The run, the folder it works on, its mode, connector and model (`/model` changes it):
     /// what a review starts from.
@@ -2227,6 +2231,35 @@ const SUMMARY_MS: i64 = 30_000;
 /// and whether `judged` let it through already (`queue_judged`).
 type Queued = (String, Option<bool>, &'static str, bool);
 
+/// A turn holding `busy`. `settled` goes back to false while `busy` is still held, so a turn that
+/// takes it next (even one already waiting) never finds the last one's value: the one instant the
+/// two differ reads as running (no summary), never as a tail.
+struct TurnGuard<'a> {
+    settled: &'a AtomicBool,
+    _busy: std::sync::MutexGuard<'a, ()>,
+}
+
+impl Drop for TurnGuard<'_> {
+    fn drop(&mut self) {
+        // Before `_busy` is let go (fields drop after this).
+        self.settled.store(false, Ordering::SeqCst);
+    }
+}
+
+fn begin_turn<'a>(busy: &'a Mutex<()>, settled: &'a AtomicBool) -> TurnGuard<'a> {
+    TurnGuard {
+        settled,
+        _busy: busy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    }
+}
+
+/// Whether a turn is still at work: `busy` is held and its end was not seen yet. Never waits.
+fn turn_running(busy: &Mutex<()>, settled: &AtomicBool) -> bool {
+    !settled.load(Ordering::SeqCst) && busy.try_lock().is_err()
+}
+
 impl Session for ChatSession {
     fn run_prompt(
         &self,
@@ -2234,10 +2267,7 @@ impl Session for ChatSession {
         cancel: &Cancel,
         on_event: &mut dyn FnMut(&Event),
     ) -> Result<RunSummary, PiError> {
-        let _turn = self
-            .busy
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = begin_turn(&self.busy, &self.settled);
         // The person's words of this turn are what they typed (`text`, and what they type while
         // it runs), taken before anything the turn carries (findings, round news, outcomes) is
         // read; every return below ends the turn.
@@ -2456,6 +2486,7 @@ impl Session for ChatSession {
                         }
                     }
                     Event::ToolEnd { id, name, .. } if name == "subagent" => subs.tool_ended(id),
+                    Event::AgentSettled { .. } => self.settled.store(true, Ordering::SeqCst),
                     _ => {}
                 }
                 on_event(e);
@@ -2922,7 +2953,7 @@ impl Session for ChatSession {
         !self.summarized.load(Ordering::SeqCst)
             && self.prompts.load(Ordering::Relaxed) >= SUMMARY_AFTER_PROMPTS
             && !self.down.lock().map_or(true, |d| *d)
-            && self.busy.try_lock().is_ok()
+            && !turn_running(&self.busy, &self.settled)
     }
 
     fn reference(&self) -> Option<String> {
@@ -6405,6 +6436,49 @@ pub(crate) mod tests {
         seal(d, &run, Some(&file));
         drop(lock);
         assert_eq!(modes(), [Some(0o600); 3]);
+    }
+
+    // The person leaves while the turn that just ended for them is still finishing under `busy`:
+    // its summary is still due. A turn still at work is not, asking never waits for it, and a
+    // turn that starts next never inherits the last one's end.
+    #[test]
+    fn a_turn_finishing_is_not_a_turn_running() {
+        let busy = Mutex::new(());
+        let settled = AtomicBool::new(false);
+        assert!(!turn_running(&busy, &settled), "no turn");
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (taken, wait_taken) = std::sync::mpsc::channel::<()>();
+        let (release2, held2) = std::sync::mpsc::channel::<()>();
+        let (taken2, wait_taken2) = std::sync::mpsc::channel::<()>();
+        // Read inside the scope, asserted after it: a failed assert cannot leave a thread waiting.
+        let (at_work, in_tail, next, settled_next) = std::thread::scope(|sc| {
+            let (busy, settled) = (&busy, &settled);
+            sc.spawn(move || {
+                let _turn = begin_turn(busy, settled);
+                taken.send(()).unwrap();
+                held.recv().unwrap();
+            });
+            wait_taken.recv().unwrap();
+            let at_work = turn_running(busy, settled);
+            settled.store(true, Ordering::SeqCst);
+            let in_tail = turn_running(busy, settled);
+            // A second turn waits behind the tail and takes `busy` when it ends.
+            sc.spawn(move || {
+                let _turn = begin_turn(busy, settled);
+                taken2.send(()).unwrap();
+                held2.recv().unwrap();
+            });
+            release.send(()).unwrap();
+            wait_taken2.recv().unwrap();
+            let next = turn_running(busy, settled);
+            let settled_next = settled.load(Ordering::SeqCst);
+            release2.send(()).unwrap();
+            (at_work, in_tail, next, settled_next)
+        });
+        assert!(at_work, "at work: no summary");
+        assert!(!in_tail, "its tail: the summary is due");
+        assert!(next && !settled_next, "the next turn at work: no summary");
+        assert!(!turn_running(&busy, &settled), "all over");
     }
 
     // Two `clio` on one conversation: the second cannot hold it while the first does.
