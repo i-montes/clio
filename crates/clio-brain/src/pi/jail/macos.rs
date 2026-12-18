@@ -23,7 +23,7 @@ pub(super) fn program(_: &clio_node::jail::Jail) -> PathBuf {
 // shortcut: the port is free when chosen and taken by the forwarder a moment later; another
 // process that takes it first makes the self-test fail and Pi not start (closed, never open).
 // Upgrade: the forwarder picks port 0 and reports it, if that happens in practice.
-pub(super) fn forward_addr() -> Result<String, String> {
+pub fn forward_addr() -> Result<String, String> {
     let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("loopback: {e}"))?;
     let port = l.local_addr().map_err(|e| format!("loopback: {e}"))?.port();
     Ok(format!("127.0.0.1:{port}"))

@@ -927,6 +927,7 @@ impl Runner<'_> {
         )];
         env.extend(s.env.iter().cloned());
         let mut command = format!("{prefix}{}", s.command);
+        let mut egress = None;
         let proxy = if s.network.is_empty() {
             None
         } else {
@@ -943,13 +944,27 @@ impl Runner<'_> {
                 .collect();
             let p = clio_brain::pi::net::EgressProxy::start_service(&self.proxy_parent, &allow)?;
             shows.push(p.dir().to_path_buf());
-            for k in ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"] {
-                env.push((k.into(), clio_brain::pi::net::PROXY_URL.into()));
+            let forward = clio_brain::pi::jail::forward_addr()?;
+            let port = forward
+                .parse::<std::net::SocketAddr>()
+                .map_err(|e| format!("{forward}: {e}"))?
+                .port();
+            egress = Some((port, p.socket().to_path_buf()));
+            // npm's own too: it is what an MCP server's install runs.
+            for k in [
+                "HTTPS_PROXY",
+                "HTTP_PROXY",
+                "https_proxy",
+                "http_proxy",
+                "npm_config_https_proxy",
+                "npm_config_proxy",
+            ] {
+                env.push((k.into(), format!("http://{forward}")));
             }
             command = format!(
                 "{prefix}exec {} pi-net --listen {} --upstream {} -- bash -c {}",
                 quote(&self.exe.display().to_string()),
-                clio_brain::pi::net::FORWARD_ADDR,
+                forward,
                 quote(&p.socket().display().to_string()),
                 quote(s.command)
             );
@@ -988,6 +1003,7 @@ impl Runner<'_> {
             env,
             // A service runs with nobody waiting; an MCP server's npm, probe and calls are waited on.
             nice: s.tool != "mcp",
+            egress,
         };
         Ok(Prepared::Ready {
             job,
@@ -1932,6 +1948,67 @@ pub(crate) mod tests {
         let p = set_aside(&d, &bad, &[]);
         assert!(register_approved(&d, &p).unwrap_err().contains("writes"));
         assert!(skills::record(&root(&d), "fourth").is_none());
+    }
+
+    // A program with hosts finds its forwarder where it listens: the proxy variables (npm's too),
+    // `clio pi-net --listen` and the jail's way out name one address. Under bwrap the run's
+    // loopback is its own (the fixed port); on macOS it is the machine's: a free port per run.
+    #[test]
+    fn a_program_with_hosts_finds_its_forwarder_where_it_listens() {
+        let Ok(jail) = HostJail::detect() else { return };
+        let t = tmp();
+        let d = dirs_in(t.path());
+        let r = runner(&d, &jail, t.path());
+        let own = t.path().join("own");
+        mkdir_private(&own).unwrap();
+        let network = vec!["registry.npmjs.org".to_owned()];
+        let Prepared::Ready { job, proxy, .. } = r
+            .prepare(&Spec {
+                tool: "mcp",
+                name: "npm",
+                command: "true",
+                stdin: false,
+                cwd: own.clone(),
+                home: own.clone(),
+                network: &network,
+                secrets: &[],
+                export_secrets: true,
+                reads: &[],
+                writes: &[],
+                own: vec![own],
+                shows: vec![],
+                env: vec![],
+                cpu_percent: 50,
+                memory_mb: 512,
+                seconds: 10,
+            })
+            .unwrap()
+        else {
+            panic!("nothing to wait for")
+        };
+        let (port, socket) = job.egress.clone().expect("a way out");
+        assert_eq!(socket, proxy.unwrap().socket());
+        assert_eq!(cfg!(target_os = "linux"), port == 18080, "{port}");
+        let url = format!("http://127.0.0.1:{port}");
+        for k in [
+            "HTTPS_PROXY",
+            "http_proxy",
+            "npm_config_https_proxy",
+            "npm_config_proxy",
+        ] {
+            assert!(
+                job.env.contains(&(k.into(), url.clone())),
+                "{k}: {:?}",
+                job.env
+            );
+        }
+        assert!(
+            job.job
+                .command
+                .contains(&format!(" pi-net --listen 127.0.0.1:{port} ")),
+            "{}",
+            job.job.command
+        );
     }
 
     // S-70, at the start itself: an MCP server's key and tokens (`mcp-<server>-…`) are never

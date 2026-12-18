@@ -139,6 +139,11 @@ pub struct ServiceRun {
     /// The lowest priority (`nice -n 19`): what runs with nobody waiting for it. Off for what the
     /// person waits on (an MCP server's install and its calls), which a busy machine would starve.
     pub nice: bool,
+    /// Its way out when it has hosts (`clio pi-net`): the loopback port its forwarder listens on
+    /// and the proxy's socket. Under bwrap the run's loopback is its own and the socket's folder
+    /// is one of `job.shows`; Seatbelt opens this one port of the machine's shared loopback and
+    /// that socket's folder, and nothing else of the network.
+    pub egress: Option<(u16, PathBuf)>,
 }
 
 /// Starts `c` from one thread that lives as long as this process. `bwrap --die-with-parent` ties

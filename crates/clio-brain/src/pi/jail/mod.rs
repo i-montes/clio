@@ -47,6 +47,9 @@ use macos as os;
 
 use os::abstract_listener;
 pub(crate) use os::abstract_reachable;
+/// Where a jail's forwarder listens: the fixed port in a network of its own (Linux), a free one of
+/// the shared loopback (macOS). Pi's jail and a service's run (`services`) both take it from here.
+pub use os::forward_addr;
 
 const SELFTEST_TIMEOUT: Duration = Duration::from_secs(20);
 
