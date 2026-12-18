@@ -753,6 +753,31 @@ pub fn put(dirs: &Dirs, name: &str, dest: &str, value: &SecretValue) -> Res<()> 
         })
 }
 
+/// Every secret by name, where each may go (`TOOL:DOMAIN`) and whether it is still given (not
+/// revoked): never a value. The vault must be running and open.
+pub(crate) fn names(dirs: &Dirs) -> Res<Vec<(String, Vec<String>, bool)>> {
+    let r = VaultClient::new(&running_paths(dirs)?.person)
+        .with_timeout(Duration::from_secs(5))
+        .call(&Request::List)
+        .map_err(|e| e.to_string())?;
+    if !r.ok {
+        return Err("the vault is locked: clio vault start".into());
+    }
+    let list: Vec<clio_vault::Meta> =
+        serde_json::from_value(r.data.unwrap_or_default()).map_err(|e| e.to_string())?;
+    Ok(list
+        .into_iter()
+        .map(|m| {
+            let dest = m
+                .destinations
+                .iter()
+                .map(|d| format!("{}:{}", d.tool, d.domain))
+                .collect();
+            (m.name, dest, m.state == clio_vault::State::Active)
+        })
+        .collect())
+}
+
 /// The vault's person socket (whether or not the vault runs): `request_secret` asks it, at request
 /// time, only whether it is open and which names it has.
 pub fn person_socket(dirs: &Dirs) -> Res<PathBuf> {

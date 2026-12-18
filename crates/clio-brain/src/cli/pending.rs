@@ -2696,6 +2696,8 @@ pub(crate) mod tests {
             ("Cmd::BypassOn {", "cli/tui/mod.rs"),
             ("grant::bypass_on(", "cli/pending.rs"),
             ("pending::bypass_on(", "cli/tui/mod.rs"),
+            // The page's own yes in its bypass box (S-87): behind its session and CSRF key.
+            ("pending::bypass_on(", "cli/web/api.rs"),
         ]
         .into_iter()
         .map(|(n, f)| (n, f.to_owned()))
@@ -2978,7 +2980,12 @@ pub(crate) mod tests {
             .map(|(f, _)| f.as_str())
             .collect();
         callers.sort_unstable();
-        assert_eq!(callers, ["cli/pending.rs", "cli/tui/mod.rs"], "{yes:?}");
+        // The page's yes (S-87), with the window's option only, as the chat's.
+        assert_eq!(
+            callers,
+            ["cli/pending.rs", "cli/tui/mod.rs", "cli/web/api.rs"],
+            "{yes:?}"
+        );
     }
 
     // S-78: an agent service asked in no turn of the person's own (no `by_turn`) is the person's

@@ -647,7 +647,7 @@ fn near_edges_come_with_a_model() {
         port,
         idle: Duration::from_secs(60),
         doctor: doctor_says,
-        log: false,
+        log: |_| {},
         model: |_| EmbedModel::from_embedder(std::sync::Arc::new(Words)),
     };
     let dd = d.clone();

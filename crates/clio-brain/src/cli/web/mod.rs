@@ -18,6 +18,8 @@ mod tests;
 #[cfg(test)]
 mod tests_config;
 #[cfg(test)]
+mod tests_delicate;
+#[cfg(test)]
 mod tests_parts;
 #[cfg(test)]
 mod tests_status;
@@ -101,7 +103,7 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
         port: cfg.port,
         idle: Duration::from_secs(cfg.idle_minutes * 60),
         doctor: |d| doctor::collect_with(d, false),
-        log: true,
+        log: |l| println!("{l}"),
         model: |d| memory_daemon::shared(&d.data, EmbedModel::of_home(&d.home)),
     };
     match serve(listener, dirs.clone(), &opts, code)? {
@@ -149,8 +151,8 @@ pub(crate) struct Opts {
     pub idle: Duration,
     /// The doctor's checks (a test's own, so none runs the real one).
     pub doctor: fn(&Dirs) -> Report,
-    /// The access log on the terminal: method, path and status, never a body or a cookie.
-    pub log: bool,
+    /// The access log (the terminal's): method, path and status, never a body or a cookie.
+    pub log: fn(&str),
     /// The memory's embedding model, for the map's «near» edges (loaded when first asked).
     pub model: fn(&Dirs) -> Arc<EmbedModel>,
 }
@@ -258,10 +260,13 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts, code: auth::
         last = std::time::Instant::now();
         let path = rq.url().split(['?', '#']).next().unwrap_or("").to_owned();
         let (reply, stop) = s.answer(&mut rq, &path);
-        if opts.log {
-            // The path is whatever the request said: no escape of it reaches the terminal.
-            println!("{} {} {}", rq.method(), sanitize::line(&path), reply.status);
-        }
+        // The path is whatever the request said: no escape of it reaches the terminal.
+        (opts.log)(&format!(
+            "{} {} {}",
+            rq.method(),
+            sanitize::line(&path),
+            reply.status
+        ));
         let _ = rq.respond(reply.into_response());
         if let Some(stop) = stop {
             if stop == Stop::Alarm {
@@ -353,6 +358,11 @@ impl Server {
                 (self.memory.answer(&self.dirs, m, p, query, &body), None)
             }
             (m, _) => {
+                // A key, a passphrase or a secret's value: taken out of the body, which is then
+                // zeroed (`api::delicate`).
+                if let Some((status, v)) = api::delicate(&self.dirs, m.as_str(), path, &mut body) {
+                    return (Reply::json(status, &v), None);
+                }
                 let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 match parts::route(&self.parts, &self.dirs, m.as_str(), path, &body) {
                     Some((status, v)) => (Reply::json(status, &v), None),

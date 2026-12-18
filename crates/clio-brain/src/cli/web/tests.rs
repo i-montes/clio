@@ -16,6 +16,9 @@ use super::super::services::tests::dirs_in;
 use super::super::ui::Level;
 use super::*;
 
+/// Every server's access log in these tests: a test reads it whole.
+pub(super) static LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 pub(super) struct Got {
     pub(super) status: u16,
     pub(super) head: String,
@@ -112,7 +115,7 @@ fn start_with(d: &Dirs, idle: Duration, ttl: Duration) -> Running {
         port,
         idle,
         doctor: doctor_says,
-        log: false,
+        log: |l| LOG.lock().unwrap().push(l.to_owned()),
         model: |_| EmbedModel::none(),
     };
     let d = d.clone();
