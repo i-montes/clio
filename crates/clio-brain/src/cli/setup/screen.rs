@@ -44,10 +44,6 @@ pub enum Page {
         checked: Vec<bool>,
         sel: usize,
     },
-    Plan {
-        title: String,
-        items: Vec<String>,
-    },
     Doing,
     Secret {
         title: String,
@@ -57,11 +53,11 @@ pub enum Page {
         focus: usize,
         error: Option<String>,
     },
+    /// The last screen: printed when the screens close, it waits for no key.
     Done {
         title: String,
         ok: bool,
         lines: Vec<String>,
-        chat: bool,
     },
 }
 
@@ -274,16 +270,6 @@ pub fn lines(v: &View, t: Theme, w: usize) -> Vec<Line<'static>> {
                 .collect();
             out.extend(options(&marked, *sel, t, w));
         }
-        Page::Plan { title: tt, items } => {
-            out.push(title(tt, t.bold()));
-            out.push(Line::default());
-            for i in items {
-                out.push(Line::from(vec![
-                    Span::styled(format!("  {} ", t.dot()), t.dim()),
-                    Span::raw(fit(i, inner, t.ellipsis())),
-                ]));
-            }
-        }
         Page::Doing => {
             out.push(title(&v.title, t.bold()));
             out.push(Line::default());
@@ -353,11 +339,9 @@ pub fn keys(v: &View) -> &'static str {
         Page::Choice { .. } => v.t(M::KeysChoose),
         Page::Info { .. } => v.t(M::KeysGo),
         Page::Checks { .. } => v.t(M::KeysChecks),
-        Page::Plan { .. } => v.t(M::PlanKeys),
         Page::Doing => v.t(M::KeysWait),
         Page::Secret { .. } => v.t(M::KeysField),
-        Page::Done { chat: true, .. } => v.t(M::KeysDone),
-        Page::Done { .. } => v.t(M::KeysExit),
+        Page::Done { .. } => "",
     }
 }
 
@@ -549,6 +533,57 @@ impl Tui {
         self.term = None;
         self.guard = None;
     }
+
+    /// The page as plain lines on the terminal, where it stays once the screens are gone.
+    fn print(&self) {
+        let w = crossterm::terminal::size().map_or(80, |(c, _)| usize::from(c));
+        for l in lines(&self.view, self.theme, w) {
+            let s: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+            let s = if self.theme.unicode {
+                s
+            } else {
+                super::text::ascii(&s)
+            };
+            println!("{}", s.trim_end());
+        }
+    }
+}
+
+/// The wizard's pages before the work: one the person answers, and one that goes away by itself.
+pub(super) trait Pages {
+    /// `page` until Enter (it comes back as the person left it) or Esc (`None`).
+    fn show(&mut self, page: Page) -> Option<Page>;
+    /// `page` until `done()`, asked every second, with no key to press; `false`: Esc.
+    fn wait(&mut self, page: Page, done: &mut dyn FnMut() -> bool) -> bool;
+}
+
+impl Pages for Tui {
+    fn show(&mut self, page: Page) -> Option<Page> {
+        Tui::show(self, page)
+    }
+
+    fn wait(&mut self, page: Page, done: &mut dyn FnMut() -> bool) -> bool {
+        self.view.page = page;
+        let mut next = Instant::now();
+        loop {
+            if Instant::now() >= next {
+                if done() {
+                    self.view.page = Page::Doing;
+                    return true;
+                }
+                next = Instant::now() + Duration::from_secs(1);
+            }
+            self.draw();
+            if let Some(Event::Key(k)) = Self::event(Duration::from_millis(100))
+                && k.kind != KeyEventKind::Release
+                && (k.code == KeyCode::Esc
+                    || (k.code == KeyCode::Char('c')
+                        && k.modifiers.contains(KeyModifiers::CONTROL)))
+            {
+                return false;
+            }
+        }
+    }
 }
 
 impl Ui for Tui {
@@ -650,9 +685,15 @@ pub fn wizard(
     resume: bool,
 ) -> Res<i32> {
     tui::install_panic_hook();
-    opts.new_install = !resume && new_install(dirs, &sys, &opts);
-    // A new install asks no language: the locale's.
-    let lang = lang.or_else(|| opts.new_install.then(|| Lang::saved_or_env(dirs)));
+    opts.new_install = !resume && new_install(dirs, &opts);
+    // A new install asks no language (the locale's), nor one an earlier run saved.
+    let lang = lang.or_else(|| {
+        if opts.new_install {
+            Some(Lang::saved_or_env(dirs))
+        } else {
+            Lang::saved(dirs)
+        }
+    });
     let mut ui = Tui::enter(lang)?;
     let lang = match lang {
         Some(l) => l,
@@ -667,57 +708,15 @@ pub fn wizard(
     };
     ui.view.lang = Some(lang);
     let t = |m: M| m.get(lang).to_owned();
-    let action = if resume {
-        Action::Update
-    } else {
-        match ui.show(found_page(dirs, &sys, lang)) {
-            None => return Ok(0),
-            Some(Page::Choice { sel, .. }) => [
-                Action::Update,
-                Action::Repair,
-                Action::RemoveKeep,
-                Action::RemoveAll,
-            ][sel.min(3)],
-            Some(_) => Action::Install,
-        }
+    let Some(action) = choose(&mut ui, dirs, lang, resume) else {
+        return Ok(0);
     };
-    if action == Action::RemoveAll {
-        let sure = ui.show(Page::Choice {
-            title: t(M::ConfirmTitle),
-            lines: vec![t(M::ConfirmLost)],
-            options: vec![t(M::ConfirmNo), t(M::ConfirmYes)],
-            sel: 0,
-        });
-        if !matches!(sure, Some(Page::Choice { sel: 1, .. })) {
-            return Ok(0);
-        }
-    }
-    // Update and both removals wait for every chat to close (its run folder's lock tells).
-    while action != Action::Install && crate::cli::pending::any_open(dirs) {
-        let p = Page::Info {
-            title: t(M::ChatOpenTitle),
-            lines: vec![t(M::ChatOpenHint)],
-        };
-        if ui.show(p).is_none() {
-            return Ok(0);
-        }
-    }
     let steps = action.plan(opts.new_install);
-    let labels: Vec<String> = steps.iter().map(|s| t(s.label())).collect();
-    if !resume {
-        let p = Page::Plan {
-            title: t(M::PlanTitle),
-            items: labels.clone(),
-        };
-        if ui.show(p).is_none() {
-            return Ok(0);
-        }
-    }
     ui.view.title = t(M::DoingTitle);
-    ui.view.rows = labels.into_iter().map(|l| (l, St::Waiting)).collect();
+    ui.view.rows = steps.iter().map(|s| (t(s.label()), St::Waiting)).collect();
     ui.view.page = Page::Doing;
     opts.update = action == Action::Update;
-    // Every question first; after the last answer nothing stops until the last screen.
+    // Every question first; after the last answer nothing stops until the end.
     let (failed, replaced, left, blocked, said) = {
         let mut r = super::run_with(dirs, lang, sys, pins, opts.clone(), &mut ui);
         r.ask_all(&steps);
@@ -754,10 +753,9 @@ pub fn wizard(
     use std::io::IsTerminal;
     let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     pieces_at_end(dirs, lang, action, terminal, &mut ui);
-    let page = done_page(dirs, lang, action, &end);
-    let chat = !failed && !removed && blocked.is_none();
-    let go = !done_shown(opts.new_install, &end) || ui.show(page).is_some();
+    ui.view.page = done_page(dirs, lang, action, &end);
     ui.close();
+    ui.print();
     // What clio-memory said as it left (what it took, writes never uploaded), kept in view.
     for l in &said {
         println!("clio-memory: {l}");
@@ -765,12 +763,56 @@ pub fn wizard(
     if failed || blocked.is_some() {
         return Ok(1);
     }
-    if go && chat {
+    if opens_chat(opts.new_install, &end) {
         // The person types nothing else: this process becomes the chat.
         let h = crate::cli::chat::resolve(None, dirs)?;
         return tui::run(dirs.clone(), false, h, None, false);
     }
     Ok(0)
+}
+
+/// What the person chose before any work (`None`: they left). Nothing installed: install, with no
+/// page. Installed: what to do with it, then Remove-all's confirmation; anything but an install
+/// waits for every chat to close (its run folder's lock tells), by itself.
+pub(super) fn choose(ui: &mut dyn Pages, dirs: &Dirs, lang: Lang, resume: bool) -> Option<Action> {
+    let t = |m: M| m.get(lang).to_owned();
+    let action = if resume {
+        Action::Update
+    } else if !Found::detect(dirs).installed {
+        Action::Install
+    } else {
+        let Page::Choice { sel, .. } = ui.show(found_page(dirs, lang))? else {
+            return None;
+        };
+        [
+            Action::Update,
+            Action::Repair,
+            Action::RemoveKeep,
+            Action::RemoveAll,
+        ][sel.min(3)]
+    };
+    if action == Action::RemoveAll {
+        let sure = ui.show(Page::Choice {
+            title: t(M::ConfirmTitle),
+            lines: vec![t(M::ConfirmLost)],
+            options: vec![t(M::ConfirmNo), t(M::ConfirmYes)],
+            sel: 0,
+        });
+        if !matches!(sure, Some(Page::Choice { sel: 1, .. })) {
+            return None;
+        }
+    }
+    let open = || crate::cli::pending::any_open(dirs);
+    if action != Action::Install && open() {
+        let p = Page::Info {
+            title: t(M::ChatOpenTitle),
+            lines: vec![t(M::ChatOpenHint)],
+        };
+        if !ui.wait(p, &mut || !open()) {
+            return None;
+        }
+    }
+    Some(action)
 }
 
 /// Each piece's pending questions (`questions::ask_pieces`) in these screens, after the steps and
@@ -789,42 +831,21 @@ pub(super) fn pieces_at_end(
 
 /// A new install: install.sh's `--fresh` (said on every run) on a machine with nothing of Clio's.
 /// It asks only for the model; the rest happens conversing.
-pub(super) fn new_install(dirs: &Dirs, sys: &Sys, opts: &Opts) -> bool {
-    opts.fresh && !Found::detect(dirs, sys).installed
+pub(super) fn new_install(dirs: &Dirs, opts: &Opts) -> bool {
+    opts.fresh && !Found::detect(dirs).installed
 }
 
-/// Whether the last screen is shown: a new install that ended well opens the chat straight away,
-/// unless that screen has something to say.
-pub(super) fn done_shown(new: bool, end: &End) -> bool {
-    !(new && !end.failed && end.blocked.is_none() && end.left.is_none() && !end.new_path)
+/// Whether the chat opens when the run ends: only after a new install that ended well (what is
+/// left stays printed above it). Any other run just ends.
+pub(super) fn opens_chat(new: bool, end: &End) -> bool {
+    new && !end.failed && end.blocked.is_none()
 }
 
-/// What is on this machine: nothing (Enter goes on), or an installation and what to do with it.
-pub fn found_page(dirs: &Dirs, sys: &Sys, lang: Lang) -> Page {
+/// An installation, and what to do with it.
+pub fn found_page(dirs: &Dirs, lang: Lang) -> Page {
     let t = |m: M| m.get(lang).to_owned();
-    let f = Found::detect(dirs, sys);
+    let f = Found::detect(dirs);
     let yn = |b: bool| t(if b { M::Yes } else { M::No });
-    if !f.installed {
-        return Page::Info {
-            title: t(M::FoundNothing),
-            lines: vec![
-                t(M::FoundNothingLine),
-                String::new(),
-                M::FoundSystem.fill(
-                    lang,
-                    &[&format!(
-                        "{} {}",
-                        std::env::consts::OS,
-                        std::env::consts::ARCH
-                    )],
-                ),
-                M::FoundJail.fill(
-                    lang,
-                    &[f.jail.0, &t(if f.jail.1 { M::Present } else { M::Missing })],
-                ),
-            ],
-        };
-    }
     Page::Choice {
         title: M::FoundInstalled
             .fill(lang, &[f.version.as_deref().unwrap_or("")])
@@ -886,11 +907,9 @@ pub fn done_page(dirs: &Dirs, lang: Lang, action: Action, end: &End) -> Page {
     if end.new_path {
         lines.push(t(M::DonePath));
     }
-    let ok = !end.failed && end.blocked.is_none();
     Page::Done {
         title,
-        ok,
+        ok: !end.failed && end.blocked.is_none(),
         lines,
-        chat: ok && !matches!(action, Action::RemoveKeep | Action::RemoveAll),
     }
 }
