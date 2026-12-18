@@ -10,6 +10,7 @@ mod api;
 mod assets;
 mod auth;
 mod config;
+mod memory;
 mod parts;
 mod status;
 #[cfg(test)]
@@ -34,6 +35,8 @@ use super::home::{Config, Dirs};
 use super::tui::sanitize;
 use super::{Args, Res, mcp_login};
 use crate::tr;
+use clio_brain::memory_daemon;
+use clio_brain::memory_link::EmbedModel;
 
 /// How long the code of the address opened in the browser is good for.
 const CODE_TTL: Duration = Duration::from_secs(120);
@@ -99,6 +102,7 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
         idle: Duration::from_secs(cfg.idle_minutes * 60),
         doctor: |d| doctor::collect_with(d, false),
         log: true,
+        model: |d| memory_daemon::shared(&d.data, EmbedModel::of_home(&d.home)),
     };
     match serve(listener, dirs.clone(), &opts, code)? {
         Stop::Idle => println!(
@@ -147,6 +151,8 @@ pub(crate) struct Opts {
     pub doctor: fn(&Dirs) -> Report,
     /// The access log on the terminal: method, path and status, never a body or a cookie.
     pub log: bool,
+    /// The memory's embedding model, for the map's «near» edges (loaded when first asked).
+    pub model: fn(&Dirs) -> Arc<EmbedModel>,
 }
 
 /// Why the server stopped.
@@ -222,18 +228,21 @@ struct Server {
     code: auth::Code,
     doctor: Arc<Mutex<api::Doctor>>,
     collect: fn(&Dirs) -> Report,
+    memory: memory::Explorer,
     parts: parts::Live,
 }
 
 /// Serves until the page asks to stop, nothing comes for `opts.idle`, or the code is used twice.
 pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts, code: auth::Code) -> Res<Stop> {
     let http = tiny_http::Server::from_listener(listener, None).map_err(|e| e.to_string())?;
+    let model = (opts.model)(&dirs);
     let mut s = Server {
         dirs,
         port: opts.port,
         code,
         doctor: Arc::default(),
         collect: opts.doctor,
+        memory: memory::Explorer::new(model),
         parts: parts::Live::default(),
     };
     let mut last = std::time::Instant::now();
@@ -337,6 +346,11 @@ impl Server {
             }
             (Method::Post, "/api/shutdown") => {
                 (Reply::json(200, &json!({"ok": true})), Some(Stop::Asked))
+            }
+            (m, p) if p == "/api/memory" || p.starts_with("/api/memory/") => {
+                let query = rq.url().split_once('?').map_or("", |(_, q)| q);
+                let query = query.split('#').next().unwrap_or("");
+                (self.memory.answer(&self.dirs, m, p, query, &body), None)
             }
             (m, _) => {
                 let body = serde_json::from_slice(&body).unwrap_or(Value::Null);

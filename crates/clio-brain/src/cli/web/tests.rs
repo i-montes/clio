@@ -2,6 +2,8 @@
 //! home: requests are written by hand, as a hostile local program would write them.
 #![allow(clippy::unwrap_used)]
 
+mod memory;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -51,12 +53,30 @@ pub(super) fn call(
     let _ = s.write_all(req.as_bytes());
     let mut out = Vec::new();
     let _ = s.read_to_end(&mut out);
-    let out = String::from_utf8_lossy(&out).into_owned();
-    let (head, body) = out.split_once("\r\n\r\n").unwrap();
+    let at = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&out[..at]).into_owned();
+    let mut body = out[at + 4..].to_vec();
+    // A big answer comes in chunks.
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        let (mut rest, mut whole) = (&body[..], Vec::new());
+        while let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") {
+            let size = std::str::from_utf8(&rest[..eol]).unwrap().trim();
+            let n = usize::from_str_radix(size, 16).unwrap();
+            if n == 0 {
+                break;
+            }
+            whole.extend_from_slice(&rest[eol + 2..eol + 2 + n]);
+            rest = &rest[eol + 2 + n + 2..];
+        }
+        body = whole;
+    }
     Got {
         status: head[9..12].parse().unwrap(),
-        head: head.to_owned(),
-        body: body.to_owned(),
+        head,
+        body: String::from_utf8_lossy(&body).into_owned(),
     }
 }
 
@@ -93,6 +113,7 @@ fn start_with(d: &Dirs, idle: Duration, ttl: Duration) -> Running {
         idle,
         doctor: doctor_says,
         log: false,
+        model: |_| EmbedModel::none(),
     };
     let d = d.clone();
     let done = std::thread::spawn(move || serve(l, d, &opts, code));
