@@ -29,7 +29,7 @@ use std::time::Duration;
 use clio_memory::{
     ActorId, ActorInfo, ActorKind, Category, ContextOpts, Engine, Error, MemoryId, MemoryRow,
     MemoryType, OpId, OpKind, OpenMode, Origin, Outcome, Proposal, Quota, RecallOpts, Relation,
-    ScopeId, SearchOpts, Signal, State, SystemClock,
+    ScopeId, SearchOpts, Sector, SectorId, Signal, State, SystemClock,
 };
 use clio_vault::Scrubber;
 
@@ -1218,6 +1218,50 @@ impl MemoryLink {
     /// nothing shows as a link (the notes and the map skip it).
     pub fn unrelate_as_person(&self, source: MemoryId, target: MemoryId) -> Res<()> {
         self.relate_as_person(source, target, Relation::NotConflict)
+    }
+
+    /// Every sector, each with its memories at their current version. Sectors are the person's
+    /// configuration, like the blocks: not in the log, never reverted.
+    pub fn sectors(&self) -> Res<Vec<Sector>> {
+        self.engine.sectors().map_err(|e| explain(&e))
+    }
+
+    /// The person makes a sector: a name, unique case aside, and a color `#rrggbb`.
+    pub fn create_sector_as_person(&self, name: &str, color: &str) -> Res<SectorId> {
+        self.need_write()?;
+        self.engine
+            .create_sector(name, color, self.actors.persona)
+            .map_err(|e| explain(&e))
+    }
+
+    /// The person renames a sector and gives it a color.
+    pub fn update_sector_as_person(&self, id: SectorId, name: &str, color: &str) -> Res<()> {
+        self.need_write()?;
+        self.engine
+            .update_sector(id, name, color, self.actors.persona)
+            .map_err(|e| explain(&e))
+    }
+
+    /// The person deletes a sector; its memories stay as they are.
+    pub fn delete_sector_as_person(&self, id: SectorId) -> Res<()> {
+        self.need_write()?;
+        self.engine
+            .delete_sector(id, self.actors.persona)
+            .map_err(|e| explain(&e))
+    }
+
+    /// The person puts memories in a sector and takes others out; a refused change changes
+    /// nothing.
+    pub fn change_sector_as_person(
+        &self,
+        id: SectorId,
+        add: &[MemoryId],
+        remove: &[MemoryId],
+    ) -> Res<()> {
+        self.need_write()?;
+        self.engine
+            .change_sector(id, add, remove, self.actors.persona)
+            .map_err(|e| explain(&e))
     }
 
     /// Only the person promotes; the agent has no way to reach this.
