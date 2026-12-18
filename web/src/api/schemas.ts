@@ -40,3 +40,40 @@ export const StateSchema = z.object({
 
 export type State = z.infer<typeof StateSchema>;
 export type Doctor = z.infer<typeof DoctorSchema>;
+
+const Words = z.object({ es: z.string(), en: z.string() });
+
+export const FieldSchema = z.object({
+  name: z.string(),
+  kind: z.enum(["bool", "int", "float", "text", "choice", "multi", "command", "provider", "model"]),
+  optional: z.boolean(),
+  sensitive: z.boolean(),
+  unit: z.enum(["micro_usd", "seconds", "minutes", "hours", "tokens", "bytes"]).nullable(),
+  default: z.unknown(),
+  value: z.unknown(),
+  label: Words,
+  help: Words,
+  choices: z.array(z.string()).optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  set: z.boolean().optional(),
+});
+
+export const ConnectorSchema = z.object({
+  provider: z.string(),
+  name: z.string(),
+  blocked: z.string().nullable(),
+  models: z.array(z.string()),
+  catalog: z.boolean(),
+  chosen: z.string(),
+});
+
+export const ConfigSchema = z.object({
+  error: z.string().nullable(),
+  sections: z.array(z.object({ id: z.string(), fields: z.array(FieldSchema) })),
+  connectors: z.array(ConnectorSchema),
+});
+
+export type Field = z.infer<typeof FieldSchema>;
+export type Connector = z.infer<typeof ConnectorSchema>;
+export type Config = z.infer<typeof ConfigSchema>;

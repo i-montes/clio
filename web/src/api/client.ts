@@ -2,7 +2,7 @@ import useSWR from "swr";
 import type { z } from "zod";
 
 import { useSession } from "../store/ui";
-import { StateSchema } from "./schemas";
+import { ConfigSchema, StateSchema } from "./schemas";
 
 /**
  * A failed call. `status` is the HTTP one, `0` when `clio web` is not running, and `-1` when its
@@ -10,9 +10,12 @@ import { StateSchema } from "./schemas";
  */
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** The answer's JSON, when it had one (a refused setting names its field and range). */
+  readonly data: unknown;
+  constructor(status: number, message: string, data: unknown = null) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -56,7 +59,7 @@ export async function api<S extends z.ZodType>(
     if (res.status === 401) useSession.getState().setCsrf(null);
     const why =
       data && typeof data === "object" && "error" in data ? String(data.error) : res.statusText;
-    throw new ApiError(res.status, why);
+    throw new ApiError(res.status, why, data);
   }
   const parsed = schema.safeParse(data);
   if (!parsed.success) {
@@ -69,6 +72,14 @@ export async function api<S extends z.ZodType>(
 export function useClioState() {
   return useSWR("/api/state", (p: string) => api(p, StateSchema), {
     refreshInterval: 5000,
+    shouldRetryOnError: (e) => !closed(e),
+  });
+}
+
+/** `config.json` with its schema. Not refreshed on a timer: a form being edited must not move. */
+export function useConfig() {
+  return useSWR("/api/config", (p: string) => api(p, ConfigSchema), {
+    revalidateOnFocus: false,
     shouldRetryOnError: (e) => !closed(e),
   });
 }

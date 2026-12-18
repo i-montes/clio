@@ -37,7 +37,7 @@ function Nav({ onPick }: { onPick?: () => void }) {
         <NavLink
           key={to}
           to={to}
-          end
+          end={to === "/"}
           onClick={onPick}
           className={({ isActive }) =>
             cn(

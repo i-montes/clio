@@ -4,7 +4,7 @@ import { routes } from "../components/layout";
 import { Card, CardContent } from "../components/ui/card";
 import { useT } from "../i18n";
 
-type Key = Exclude<(typeof routes)[number]["key"], "state">;
+type Key = Exclude<(typeof routes)[number]["key"], "state" | "settings">;
 
 /** A part of the page that comes in a later phase: what it will hold. */
 export function Soon({ page }: { page: Key }) {

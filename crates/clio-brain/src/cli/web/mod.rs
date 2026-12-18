@@ -9,8 +9,11 @@
 mod api;
 mod assets;
 mod auth;
+mod config;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_config;
 
 use std::io::{IsTerminal, Read};
 use std::net::{Ipv4Addr, TcpListener};
@@ -292,6 +295,16 @@ impl Server {
             (Method::Get, "/api/state") => {
                 let doctor = api::doctor(&self.doctor, &self.dirs, self.collect);
                 (Reply::json(200, &api::state(&self.dirs, doctor)), None)
+            }
+            (Method::Get, "/api/config") => {
+                (Reply::json(200, &config::get_config(&self.dirs)), None)
+            }
+            (Method::Patch, "/api/config") => {
+                let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                match config::patch_config(&self.dirs, &body) {
+                    Ok(v) => (Reply::json(200, &v), None),
+                    Err(r) => (Reply::json(r.status, &r.body), None),
+                }
             }
             (Method::Post, "/api/shutdown") => {
                 (Reply::json(200, &json!({"ok": true})), Some(Stop::Asked))

@@ -1232,7 +1232,7 @@ fn session_model(
 /// The models of connector `c`, and whether the list is the catalog's: Pi's own list when a
 /// session of it is open (kept for later), else the one Pi gave the last time a session of it
 /// started, else the catalog's. The configured model is on it even when the list lacks it.
-fn models(
+pub(crate) fn models(
     d: &Dirs,
     session: Option<&dyn Session>,
     c: &clio_brain::connector::Connector,
@@ -1346,6 +1346,29 @@ fn switch_connector(d: &Dirs, name: &str, model: Option<&str>) -> Result<String,
             sanitize::line(name)
         )
     })?;
+    connector_ready(d, c)?;
+    let cfg = Config::load_with_provider(d, c.provider)?;
+    let model = model.map(str::to_owned).unwrap_or_else(|| {
+        cfg.model
+            .last
+            .get(c.provider)
+            .cloned()
+            .unwrap_or_else(|| c.default_model.to_owned())
+    });
+    super::connect::edit_model(d, |m| super::connect::set_model(m, c.provider, &model))?;
+    Ok(crate::tr!(
+        "conector: {} · {model}. Vale desde la próxima sesión: /new la empieza",
+        "connector: {} · {model}. It applies from the next session: /new starts it",
+        c.name
+    ))
+}
+
+/// Whether connector `c` can be switched to: its key is there and, for Claude, its bridge. What
+/// `/connector` and the page's settings check before saving it.
+pub(crate) fn connector_ready(
+    d: &Dirs,
+    c: &clio_brain::connector::Connector,
+) -> Result<(), String> {
     if !has_key(d, c) {
         return Err(crate::tr!(
             "{} no tiene llave: corre clio connect {} en una terminal",
@@ -1361,20 +1384,7 @@ fn switch_connector(d: &Dirs, name: &str, model: Option<&str>) -> Result<String,
         )
         .into());
     }
-    let cfg = Config::load_with_provider(d, c.provider)?;
-    let model = model.map(str::to_owned).unwrap_or_else(|| {
-        cfg.model
-            .last
-            .get(c.provider)
-            .cloned()
-            .unwrap_or_else(|| c.default_model.to_owned())
-    });
-    super::connect::edit_model(d, |m| super::connect::set_model(m, c.provider, &model))?;
-    Ok(crate::tr!(
-        "conector: {} · {model}. Vale desde la próxima sesión: /new la empieza",
-        "connector: {} · {model}. It applies from the next session: /new starts it",
-        c.name
-    ))
+    Ok(())
 }
 
 /// `/effort <level>`: for the session open now (if its model has that level) and as the

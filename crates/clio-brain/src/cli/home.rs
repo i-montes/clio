@@ -791,18 +791,23 @@ impl Config {
         let p = dirs.config_file();
         let text = std::fs::read_to_string(&p)
             .map_err(|e| format!("{}: {e} (run `clio init` first)", p.display()))?;
-        let mut cfg: Self =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+        let cfg: Self = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+        cfg.checked(&p, provider)
+    }
+
+    /// What `load` makes of the config it read from `file`: refused when it cannot be used, and
+    /// held to its ranges. The page's settings run a change through it before writing it.
+    pub(crate) fn checked(mut self, file: &Path, provider: Option<&str>) -> Res<Self> {
         if let Some(provider) = provider {
-            cfg.model.provider = provider.into();
+            self.model.provider = provider.into();
         }
-        cfg.model.check(&p)?;
-        cfg.review.clamp();
-        cfg.round.clamp();
-        cfg.away.clamp();
-        cfg.subagent.clamp();
-        cfg.web.clamp();
-        Ok(cfg)
+        self.model.check(file)?;
+        self.review.clamp();
+        self.round.clamp();
+        self.away.clamp();
+        self.subagent.clamp();
+        self.web.clamp();
+        Ok(self)
     }
 
     /// The connector of `model.provider` (`load` checks that there is one).

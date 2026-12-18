@@ -14,10 +14,10 @@ use super::super::services::tests::dirs_in;
 use super::super::ui::Level;
 use super::*;
 
-struct Got {
-    status: u16,
-    head: String,
-    body: String,
+pub(super) struct Got {
+    pub(super) status: u16,
+    pub(super) head: String,
+    pub(super) body: String,
 }
 
 impl Got {
@@ -31,7 +31,13 @@ impl Got {
 
 /// One request on its own connection. `Host` is the server's unless `headers` names one (an
 /// empty one is left out).
-fn call(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Got {
+pub(super) fn call(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Got {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
     if !headers.iter().any(|(k, _)| *k == "Host") {
@@ -72,10 +78,10 @@ fn doctor_says(_: &Dirs) -> Report {
     }
 }
 
-struct Running {
-    port: u16,
-    code: String,
-    done: JoinHandle<Res<Stop>>,
+pub(super) struct Running {
+    pub(super) port: u16,
+    pub(super) code: String,
+    pub(super) done: JoinHandle<Res<Stop>>,
 }
 
 fn start_with(d: &Dirs, idle: Duration, ttl: Duration) -> Running {
@@ -97,11 +103,11 @@ fn start_with(d: &Dirs, idle: Duration, ttl: Duration) -> Running {
     }
 }
 
-fn start(d: &Dirs) -> Running {
+pub(super) fn start(d: &Dirs) -> Running {
     start_with(d, Duration::from_secs(60), CODE_TTL)
 }
 
-fn json_post(port: u16) -> Vec<(&'static str, String)> {
+pub(super) fn json_post(port: u16) -> Vec<(&'static str, String)> {
     vec![
         ("Origin", auth::origin(port)),
         ("Content-Type", "application/json".into()),
@@ -121,7 +127,7 @@ fn login_with(r: &Running, code: &str) -> Got {
 }
 
 /// The session's cookie header and CSRF key.
-fn login(r: &Running) -> (String, String) {
+pub(super) fn login(r: &Running) -> (String, String) {
     let got = login_with(r, &r.code);
     assert_eq!(got.status, 200, "{}", got.body);
     let cookie = got.header("Set-Cookie").unwrap();
@@ -130,7 +136,7 @@ fn login(r: &Running) -> (String, String) {
     (token, csrf["csrf"].as_str().unwrap().to_owned())
 }
 
-fn get(r: &Running, path: &str, cookie: &str, csrf: &str) -> Got {
+pub(super) fn get(r: &Running, path: &str, cookie: &str, csrf: &str) -> Got {
     call(
         r.port,
         "GET",
