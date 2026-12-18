@@ -87,7 +87,7 @@ fn profile(j: &PiJail, l: &Launch) -> Result<String, String> {
         }
     }
     let tmp = tmp(j);
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    crate::pi::private_dir(&tmp).map_err(|e| e.to_string())?;
     let mut p = Profile::strict();
     p.no_new_session();
     // Node and its libraries: the folder above its `bin` (Clio's own Node, or one `setup-node` or
