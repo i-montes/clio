@@ -98,40 +98,52 @@ def pump(fd, secs=0.1):
 
 
 def wait_screen(fd, text, timeout=45.0, absent=None):
-    """True when the screen shows `text` (and none of `absent`) within the timeout."""
+    """True when the screen shows `text` (and none of `absent`) within the timeout. With an
+    approval question open, the chat may have jumped to what it asks, past `text`: then it is
+    looked for above too (`look_above`), so no wait relies on text staying on screen."""
     end = time.time() + timeout
+    looked = 0.0
+    gone_ = [absent] if isinstance(absent, str) else (absent or [])
     while time.time() < end:
         s = screen()
-        gone_ = [absent] if isinstance(absent, str) else (absent or [])
         if text in s and not any(a in s for a in gone_):
             return True
+        if (
+            not gone_
+            and W["box"] in s
+            and text not in W["box"]
+            and time.time() - looked >= 2
+        ):
+            if look_above(fd, text):
+                return True
+            looked = time.time()
         pump(fd)
     return False
 
 
-def seen_above(fd, text, timeout=45.0):
-    """True when `text` shows within the timeout, also when a question that opened meanwhile
-    moved the chat to what it asks: then PgUp looks above (it answers nothing) and PgDn goes
-    back."""
-    end = time.time() + timeout
-    while time.time() < end:
-        s = screen()
-        if text in s:
-            return True
-        if W["box"] in s:
-            found, ups = False, 0
-            for ups in range(1, 31):
-                send(fd, b"\x1b[5~")  # PageUp
-                pump(fd, 0.2)
-                if text in screen():
-                    found = True
-                    break
-            for _ in range(ups):
-                send(fd, b"\x1b[6~")  # PageDown
-            pump(fd, 0.3)
-            return found
-        pump(fd)
-    return False
+def look_above(fd, text):
+    """PgUp (it moves the chat under a question and answers nothing) until `text` shows or the
+    chat's top; then PgDn as many times, back where it was."""
+    ups, found, prev = 0, False, screen()
+    while ups < 40:
+        send(fd, b"\x1b[5~")  # PageUp
+        pump(fd, 0.2)
+        ups += 1
+        cur = screen()
+        if text in cur:
+            found = True
+            break
+        if cur == prev:
+            break
+        prev = cur
+    for _ in range(ups):
+        send(fd, b"\x1b[6~")  # PageDown
+    pump(fd, 0.3)
+    return found
+
+
+# Kept for the scenarios that name it: every wait looks above now.
+seen_above = wait_screen
 
 
 def send(fd, data):
