@@ -7,7 +7,9 @@
 //!   TLS stays end to end: it only sees which address Pi asks for.
 //! - [`forward_main`], inside the jail (`clio pi-net`): listens on `127.0.0.1` and forwards each
 //!   connection to the proxy's socket, and starts Pi as its child. Pi finds it through
-//!   `HTTPS_PROXY`: its HTTP stack installs undici's `EnvHttpProxyAgent` at startup.
+//!   `HTTPS_PROXY`: its HTTP stack installs undici's `EnvHttpProxyAgent` at startup. Where the
+//!   loopback is the machine's (macOS) the proxy listens there itself instead
+//!   ([`EgressProxy::listen_loopback`]).
 //!
 //! `clio pi-net probe` is the self-test's second half: from inside, the internet, a host loopback
 //! port, a host abstract socket and a `CONNECT` to another host must all fail.
@@ -87,6 +89,7 @@ pub struct EgressProxy {
     sock: PathBuf,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    loopback: Option<JoinHandle<()>>,
     denied: Arc<Mutex<Vec<String>>>,
 }
 
@@ -176,8 +179,37 @@ impl EgressProxy {
             sock,
             stop,
             thread: Some(thread),
+            loopback: None,
             denied,
         })
+    }
+
+    /// The proxy on a port of the loopback too, for a jail that shares the machine's (macOS):
+    /// bound here and held until the proxy stops, so no other process can take it between its
+    /// choice and the jail's use (a port chosen and let go for `clio pi-net` could be). Each
+    /// connection goes to the proxy's socket, as `clio pi-net` sends it. Returns `127.0.0.1:<port>`.
+    pub fn listen_loopback(&mut self) -> Result<String, String> {
+        let l = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("loopback: {e}"))?;
+        let addr = l.local_addr().map_err(|e| format!("loopback: {e}"))?;
+        l.set_nonblocking(true)
+            .map_err(|e| format!("loopback: {e}"))?;
+        let (stop, sock) = (self.stop.clone(), self.sock.clone());
+        self.loopback = Some(std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                match l.accept() {
+                    Ok((c, _)) => {
+                        let _ = c.set_nonblocking(false);
+                        let sock = sock.clone();
+                        std::thread::spawn(move || forward(c, &sock));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(ACCEPT_POLL);
+                    }
+                    Err(_) => {}
+                }
+            }
+        }));
+        Ok(addr.to_string())
     }
 
     /// The unix socket the forwarder inside the jail connects to.
@@ -211,7 +243,10 @@ impl EgressProxy {
 impl Drop for EgressProxy {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
+        for t in [self.thread.take(), self.loopback.take()]
+            .into_iter()
+            .flatten()
+        {
             let _ = t.join();
         }
         let _ = std::fs::remove_file(&self.sock);
@@ -722,5 +757,28 @@ mod tests {
         ] {
             assert!(forward_main(args).is_err());
         }
+    }
+
+    // Where the loopback is the machine's (macOS), the forwarder's port was chosen, let go, and
+    // bound again inside the jail: another process took it in between now and then, and Pi did
+    // not start. The proxy's loopback port is held from its choice until the proxy stops.
+    #[test]
+    fn the_loopback_port_is_held_from_its_choice_and_reaches_the_proxy() {
+        let t = tempfile::tempdir().unwrap();
+        let mut p = EgressProxy::start(t.path(), "example.com:443").unwrap();
+        let addr = p.listen_loopback().unwrap();
+        assert!(TcpListener::bind(&addr).is_err(), "{addr} could be taken");
+        let mut c = TcpStream::connect(&addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(c, "CONNECT other.invalid:443 HTTP/1.1\r\n\r\n").unwrap();
+        let mut got = String::new();
+        let _ = c.read_to_string(&mut got);
+        assert!(got.starts_with("HTTP/1.1 403"), "{got}");
+        assert_eq!(p.denied(), ["other.invalid:443"]);
+        drop(p);
+        assert!(
+            TcpListener::bind(&addr).is_ok(),
+            "{addr} is held after the proxy stopped"
+        );
     }
 }

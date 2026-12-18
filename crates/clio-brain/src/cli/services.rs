@@ -942,9 +942,10 @@ impl Runner<'_> {
                     }
                 })
                 .collect();
-            let p = clio_brain::pi::net::EgressProxy::start_service(&self.proxy_parent, &allow)?;
+            let mut p =
+                clio_brain::pi::net::EgressProxy::start_service(&self.proxy_parent, &allow)?;
             shows.push(p.dir().to_path_buf());
-            let forward = clio_brain::pi::jail::forward_addr()?;
+            let forward = clio_brain::pi::jail::forward_addr(&mut p)?;
             let port = forward
                 .parse::<std::net::SocketAddr>()
                 .map_err(|e| format!("{forward}: {e}"))?
@@ -961,13 +962,17 @@ impl Runner<'_> {
             ] {
                 env.push((k.into(), format!("http://{forward}")));
             }
-            command = format!(
-                "{prefix}exec {} pi-net --listen {} --upstream {} -- bash -c {}",
-                quote(&self.exe.display().to_string()),
-                forward,
-                quote(&p.socket().display().to_string()),
-                quote(s.command)
-            );
+            command = if clio_brain::pi::jail::FORWARDER_INSIDE {
+                format!(
+                    "{prefix}exec {} pi-net --listen {} --upstream {} -- bash -c {}",
+                    quote(&self.exe.display().to_string()),
+                    forward,
+                    quote(&p.socket().display().to_string()),
+                    quote(s.command)
+                )
+            } else {
+                format!("{prefix}exec bash -c {}", quote(s.command))
+            };
             Some(p)
         };
         let mut masks = control;
@@ -1961,7 +1966,8 @@ pub(crate) mod tests {
 
     // A program with hosts finds its forwarder where it listens: the proxy variables (npm's too),
     // `clio pi-net --listen` and the jail's way out name one address. Under bwrap the run's
-    // loopback is its own (the fixed port); on macOS it is the machine's: a free port per run.
+    // loopback is its own (the fixed port); on macOS it is the machine's: the proxy holds a port of
+    // it for the run, which nobody else can take.
     #[test]
     fn a_program_with_hosts_finds_its_forwarder_where_it_listens() {
         // The services' launcher (bwrap, Seatbelt), never the machine's systemd.
@@ -1999,7 +2005,8 @@ pub(crate) mod tests {
             panic!("nothing to wait for")
         };
         let (port, socket) = job.egress.clone().expect("a way out");
-        assert_eq!(socket, proxy.unwrap().socket());
+        let proxy = proxy.unwrap();
+        assert_eq!(socket, proxy.socket());
         assert_eq!(cfg!(target_os = "linux"), port == 18080, "{port}");
         let url = format!("http://127.0.0.1:{port}");
         for k in [
@@ -2014,13 +2021,18 @@ pub(crate) mod tests {
                 job.env
             );
         }
-        assert!(
+        assert_eq!(
             job.job
                 .command
                 .contains(&format!(" pi-net --listen 127.0.0.1:{port} ")),
+            cfg!(target_os = "linux"),
             "{}",
             job.job.command
         );
+        if cfg!(target_os = "macos") {
+            assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
+        }
+        drop(proxy);
     }
 
     // S-70, at the start itself: an MCP server's key and tokens (`mcp-<server>-…`) are never

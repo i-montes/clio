@@ -1,7 +1,7 @@
 //! macOS: Pi's jail is `sandbox-exec` with a strict Seatbelt profile (`clio_node::seatbelt`): the
 //! same paths as under bwrap, and nothing else even exists from inside (a decoy beside them is not
-//! seen). The loopback is the machine's: the forwarder listens on a free port, the only one of it
-//! the profile opens, and the proxy's socket is the only other way out.
+//! seen). The loopback is the machine's: the proxy listens on a port of it that it holds, the
+//! only one of it the profile opens, and the proxy's socket is the only other way out.
 
 use std::path::{Path, PathBuf};
 
@@ -19,14 +19,14 @@ pub(super) fn program(_: &clio_node::jail::Jail) -> PathBuf {
     PathBuf::from("/usr/bin/sandbox-exec")
 }
 
-/// A free port of the loopback, for this jail's forwarder.
-// shortcut: the port is free when chosen and taken by the forwarder a moment later; another
-// process that takes it first makes the self-test fail and Pi not start (closed, never open).
-// Upgrade: the forwarder picks port 0 and reports it, if that happens in practice.
-pub fn forward_addr() -> Result<String, String> {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("loopback: {e}"))?;
-    let port = l.local_addr().map_err(|e| format!("loopback: {e}"))?.port();
-    Ok(format!("127.0.0.1:{port}"))
+/// Nothing forwards inside: the proxy listens on the loopback itself.
+pub const FORWARDER_INSIDE: bool = false;
+
+/// The jail's way out: a port of the machine's loopback, held by `proxy` from its choice on. A
+/// port chosen and let go for `clio pi-net` to bind inside was taken by another process now and
+/// then, and Pi did not start («Address already in use»).
+pub fn forward_addr(proxy: &mut crate::pi::net::EgressProxy) -> Result<String, String> {
+    proxy.listen_loopback()
 }
 
 /// The jail's own temporary folder, inside the proxy's (0700, removed with it).

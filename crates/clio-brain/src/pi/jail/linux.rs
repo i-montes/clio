@@ -14,8 +14,11 @@ pub(super) fn program(j: &clio_node::jail::Jail) -> PathBuf {
     j.program().to_path_buf()
 }
 
+/// `clio pi-net` forwards inside: the jail's loopback is its own.
+pub const FORWARDER_INSIDE: bool = true;
+
 /// The forwarder's address: the jail's own loopback, where nobody else listens.
-pub fn forward_addr() -> Result<String, String> {
+pub fn forward_addr(_: &mut crate::pi::net::EgressProxy) -> Result<String, String> {
     Ok(crate::pi::net::FORWARD_ADDR.into())
 }
 
