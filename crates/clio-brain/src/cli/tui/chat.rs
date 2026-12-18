@@ -134,6 +134,9 @@ pub enum Item {
     /// Compaction, retries: one quiet line.
     Note(String),
     Error(String),
+    /// What an approval's question asks, whole, row by row, for the person to read (S-36): drawn
+    /// here, never cut, and never part of what goes to the model.
+    Detail(Vec<(super::ask::Part, String)>),
 }
 
 pub struct Chat {
@@ -175,6 +178,8 @@ pub struct Chat {
     pub scroll_max: Cell<usize>,
     /// At the last draw: the newest item (by `dropped` + index), its rows to the end, the width.
     bottom: Cell<Option<(usize, usize, usize)>>,
+    /// The next draw shows this item (by `dropped` + index) from its first row.
+    show_from: Cell<Option<usize>>,
     /// Items (`dropped` + count) drawn at the newest: the answers after them are new.
     seen: Cell<usize>,
     /// When Esc was pressed with nothing typed: a second one soon after opens `/rewind`.
@@ -272,6 +277,7 @@ impl Chat {
             scroll: Cell::new(0),
             scroll_max: Cell::new(0),
             bottom: Cell::new(None),
+            show_from: Cell::new(None),
             seen: Cell::new(0),
             esc_ms: None,
             view_h: Cell::new(0),
@@ -352,6 +358,12 @@ impl Chat {
                 .saturating_add_signed(n)
                 .min(self.scroll_max.get()),
         );
+    }
+
+    /// The next draw shows the newest item from its first row.
+    pub fn show_start_of_last(&self) {
+        self.show_from
+            .set(self.items.len().checked_sub(1).map(|i| self.dropped + i));
     }
 
     pub fn is_draft(&self) -> bool {
@@ -1290,6 +1302,12 @@ fn fingerprint(it: &Item, w: usize, t: Theme) -> Option<u64> {
         Item::Assistant { text, live } => (1, text, *live),
         Item::Note(s) => (2, s, false),
         Item::Error(s) => (3, s, false),
+        Item::Detail(rows) => {
+            // It never changes once in: its whole text is cheap to hash, and never stale.
+            let mut h = DefaultHasher::new();
+            (4u8, rows, w, t).hash(&mut h);
+            return Some(h.finish());
+        }
         Item::Tool { .. } => return None,
     };
     let b = text.as_bytes();
@@ -1335,8 +1353,38 @@ fn render_item(c: &Chat, it: &Item, w: usize, t: Theme) -> Vec<Line<'static>> {
             Span::styled(format!("  {} ", t.cross()), t.fail()),
             t.fail(),
         ),
+        Item::Detail(rows) => detail_rows(rows, w, t),
         Item::Tool { .. } => vec![],
     }
+}
+
+/// What an approval asks, every row whole and wrapped, in the colors it always had: the head in
+/// bold, labels dim, the text as code and indented, a warning in its color after a blank row.
+fn detail_rows(rows: &[(super::ask::Part, String)], w: usize, t: Theme) -> Vec<Line<'static>> {
+    use super::ask::Part;
+    let mut out = Vec::new();
+    for (part, text) in rows {
+        let (style, indent) = match part {
+            Part::Head => (t.bold(), "  "),
+            Part::Label => (t.dim(), "  "),
+            Part::Text => (t.code(), "    "),
+            Part::Warn => (t.warn(), "  "),
+        };
+        if *part == Part::Warn {
+            out.push(Line::from(""));
+        }
+        for l in text.split('\n') {
+            for row in super::app::wrap_line(
+                Line::from(Span::styled(l.to_owned(), style)),
+                w.saturating_sub(indent.len()).max(1),
+            ) {
+                let mut spans = vec![Span::raw(indent)];
+                spans.extend(row.spans);
+                out.push(Line::from(spans));
+            }
+        }
+    }
+    out
 }
 
 /// The conversation at `w` columns, then `tail`, seen through a window `h` rows high that is
@@ -1388,7 +1436,7 @@ fn conversation(
     for (n, it) in c.items.iter().enumerate() {
         let kind = match it {
             Item::User(_) => Kind::User,
-            Item::Assistant { .. } => Kind::Agent,
+            Item::Assistant { .. } | Item::Detail(_) => Kind::Agent,
             Item::Tool { .. } => Kind::Tools,
             Item::Note(_) | Item::Error(_) => Kind::Notes,
         };
@@ -1424,6 +1472,14 @@ fn conversation(
         Some((abs, below(abs)?, w))
     }));
     let max = total.saturating_sub(h);
+    // An item asked to be shown from its first row: the window starts there (or as far down as
+    // it goes).
+    if let Some(abs) = c.show_from.take()
+        && let Some(i) = abs.checked_sub(c.dropped).filter(|i| *i < sizes.len())
+    {
+        let at: usize = sizes[..i].iter().map(|(g, r)| g + r).sum();
+        c.scroll.set(max.saturating_sub(at));
+    }
     c.scroll.set(c.scroll.get().min(max));
     if c.scroll.get() == 0 {
         c.seen.set(c.dropped + c.items.len());
@@ -1786,6 +1842,13 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
     } else {
         0
     };
+    // An approval's question takes the composer's place: the chat above stays and scrolls.
+    let question = app.confirm.as_ref().filter(|q| q.action.timed());
+    let input_h = match question {
+        // The conversation keeps a row at least, and the status line and the footer theirs.
+        Some(q) => super::approvals::question_height(app, q, cw).min(rest.height.saturating_sub(4)),
+        None => u16::try_from(shown).unwrap_or(1) + 2,
+    };
     let [conv, dbg, todo, status, input, foot] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(dbg_h),
@@ -1796,7 +1859,7 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
             super::todo::height(&c.todo)
         }),
         Constraint::Length(1),
-        Constraint::Length(u16::try_from(shown).unwrap_or(1) + 2),
+        Constraint::Length(input_h),
         Constraint::Length(1),
     ])
     .areas(col);
@@ -1880,6 +1943,12 @@ pub fn draw_screen(f: &mut Frame, area: Rect, app: &App) {
         status,
     );
 
+    if let Some(q) = question {
+        super::approvals::draw_question(f, input, app, q);
+        let foot = Rect::new(foot.x + 2, foot.y, foot.width.saturating_sub(3), 1);
+        super::app::footer(f, foot, app, 4, meter(app));
+        return;
+    }
     // The composer has the keys unless the drawer, a dialog or a box does.
     let focused = app.screen == Screen::Chat
         && app.confirm.is_none()
@@ -3462,17 +3531,17 @@ mod tests {
         );
     }
 
-    // A set-aside action waits for keys only: no click, on the dialog or anywhere, answers it,
-    // not even when `s` was already typed.
+    // A set-aside action waits for keys only: no click, on the question or anywhere, answers it,
+    // not even when the quiet second is over and a choice was marked; the wheel only scrolls.
     #[test]
     fn a_click_never_answers_the_question_of_a_set_aside_action() {
         use super::super::app::{Action, Confirm};
         let mut app = drawer_app(true, 100);
         let (x, y) = find(&app, 100, "session two");
         let mut c = Confirm::new(Action::Approve, "a1".into(), 0, "«delete» rm -r x".into());
-        c.armed = true;
+        c.ready = true;
         app.confirm = Some(c);
-        let (dx, dy) = find(&app, 100, "yes, run it");
+        let (dx, dy) = find(&app, 100, "Yes, run it");
         for (x, y) in [(x, y), (dx, dy), (70, 10)] {
             for kind in [
                 left(),
@@ -3482,7 +3551,7 @@ mod tests {
                 let (next, cmds) = mouse(app, kind, x, y);
                 app = next;
                 assert!(cmds.is_empty(), "{cmds:?}");
-                assert!(app.confirm.as_ref().is_some_and(|c| c.armed));
+                assert!(app.confirm.as_ref().is_some_and(|c| c.ready));
                 assert_eq!(app.screen, Screen::Sessions);
             }
         }
@@ -3492,7 +3561,8 @@ mod tests {
             cmds,
             vec![Cmd::ChatAnswer {
                 id: "a1".into(),
-                yes: true
+                yes: true,
+                window: false,
             }]
         );
         assert!(app.confirm.is_none());

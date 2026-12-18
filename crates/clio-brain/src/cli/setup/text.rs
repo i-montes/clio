@@ -111,6 +111,7 @@ table! {
     StStopVault: "Detener el baúl", "Stop the vault";
     StRemoveTimer: "Quitar el temporizador", "Remove the timer";
     StRemoveNodePi: "Quitar Node y Pi privados", "Remove the private Node and Pi";
+    StRemoveMemory: "Desconectar clio-memory de tus agentes", "Disconnect clio-memory from your agents";
     StRemoveBinaries: "Quitar clio, clio-vault y clio-memory", "Remove clio, clio-vault and clio-memory";
     StRemoveModel: "Quitar clio-memory y su modelo", "Remove clio-memory and its model";
     StRemoveData: "Borrar configuración y datos", "Delete configuration and data";
@@ -124,6 +125,8 @@ table! {
     NoteLater: "más tarde", "later";
     NoteDone: "hecho", "done";
     NoteRemoved: "quitado", "removed";
+    NoteMemoryFailed: "clio-memory no terminó ({}); lo demás sigue", "clio-memory did not finish ({}); the rest goes on";
+    NoteMemoryMissing: "clio-memory no estaba: sus agentes no se tocaron", "clio-memory was not there: its agents were not touched";
     NoteRemovedNoSystemd: "quitado (el sistema no respondió)", "removed (the system did not answer)";
     NoteNoRelease: "no pude buscar una versión nueva", "could not look for a newer version";
     NoteAtEnd: "al terminar", "when the install finishes";
@@ -248,6 +251,7 @@ table! {
     DoneFailed: "Algo falló.", "Something failed.";
     DoneFailedLine: "Arregla lo que dice el paso y ejecuta «clio setup» otra vez.", "Fix what the step says and run `clio setup` again.";
     RemovedTitle: "Clio se quitó.", "Clio was removed.";
+    RemovedCloud: "Si tu memoria usaba la nube, esta queda en tu Cloudflare; para borrarla: wrangler delete clio-memory y wrangler d1 delete clio-memory.", "If your memory used the cloud, it stays on your Cloudflare; to delete it: wrangler delete clio-memory and wrangler d1 delete clio-memory.";
     RemovedKept: "Tus datos, la configuración y el modelo siguen en {}.", "Your data, configuration and model stay in {}.";
 
     NoTerminal: "No hay una terminal: ejecuta «clio setup» en una.", "There is no terminal: run `clio setup` in one.";

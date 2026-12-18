@@ -185,16 +185,19 @@ pub enum Cmd {
     },
     /// Esc during an automatic compaction: Pi's `abort` cancels it.
     CompactAbort,
-    /// The person's answer to an action the session set aside (host mode).
+    /// The person's answer to an action the session set aside (host mode). `window`: the yes
+    /// of option 2, which also opens the permission window.
     ChatAnswer {
         id: String,
         yes: bool,
+        window: bool,
     },
-    /// The person's answer to ONE box that listed several items: each is answered in turn, in
-    /// the order shown.
+    /// The person's answer to ONE question that listed several items: each is answered in turn,
+    /// in the order shown.
     ChatAnswers {
         ids: Vec<String>,
         yes: bool,
+        window: bool,
     },
     /// `/grant` (`""`: show the permission window) or `/grant off` (close it now).
     Grant {
@@ -594,7 +597,7 @@ pub enum Action {
     /// A Pi session: `Confirm::id` is its file and `Confirm::workspace` what goes with it.
     DeleteSession,
     /// Host mode: run an action the session set aside. `Confirm::id` is its id and
-    /// `Confirm::workspace` its class and what it does. Any other key rejects it.
+    /// `Confirm::workspace` its class and what it does.
     Approve,
     /// `/undo`: what the chat's session changed goes back. `Confirm::id` is the session.
     UndoSession,
@@ -605,13 +608,22 @@ pub enum Action {
     /// `/mcp remove`: `Confirm::id` is the server's name.
     RemoveMcp,
     /// `/mcp confirm`: `Confirm::id` is the server's name, `Confirm::names` its tools as it
-    /// described them. `y` confirms them and turns it on.
+    /// described them. A yes confirms them and turns it on.
     ConfirmMcp,
     /// `/bypass on`: the only way bypass turns on (`pending::bypass_ask`).
     Bypass,
 }
 
-/// A question that needs a `y`.
+/// An answer of a question under the approval timing rule (`Action::timed`), in the order
+/// shown: a yes, the yes that also opens the permission window (only where one would open), no.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    Yes,
+    Window,
+    No,
+}
+
+/// A question that needs a `y`, or under the approval timing rule one of its `Reply`s.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Confirm {
     pub action: Action,
@@ -622,15 +634,20 @@ pub struct Confirm {
     pub names: Vec<String>,
     /// A warning to read before answering.
     pub note: Option<String>,
-    /// An action set aside: `s` was typed, and Enter now runs it.
-    pub armed: bool,
+    /// Under the approval timing rule: a key was taken after the quiet second (an arrow), so
+    /// the next ones answer at once; a key that is no answer lets go of it.
+    pub ready: bool,
+    /// Under the approval timing rule: the choice marked (`choices`), the first at the start.
+    pub sel: usize,
+    /// An approval whose yes may open a permission window: its hours (the window's option).
+    pub window: Option<u64>,
     /// An action set aside: the session it belongs to (only that session can answer it).
     pub session: String,
     /// When it came on screen (its quiet second starts then, not when it was queued).
     pub shown_ms: u64,
     /// An approval box that lists several items: the ids after `id`, answered with it.
     pub more: Vec<String>,
-    /// A change to one of the person's blocks: drawn whole, scrolled with the arrows.
+    /// What is asked, row by row: drawn whole in the chat when the question opens (S-36).
     pub block: Option<super::ask::BlockAsk>,
 }
 
@@ -642,8 +659,8 @@ pub const QUIET_MS: u64 = 1000;
 const PANEL_REFRESH_MS: u64 = 5000;
 
 impl Action {
-    /// Under the approval timing rule: a quiet second, `y` arms it (only once a long box's end was
-    /// shown), Enter runs it.
+    /// Under the approval timing rule: what it asks goes whole into the chat, and the question
+    /// under it takes keys only after a quiet second (`QUIET_MS`).
     pub fn timed(self) -> bool {
         matches!(self, Self::Approve | Self::ConfirmMcp | Self::Bypass)
     }
@@ -658,12 +675,24 @@ impl Confirm {
             workspace,
             names: vec![],
             note: None,
-            armed: false,
+            ready: false,
+            sel: 0,
+            window: None,
             session: String::new(),
             shown_ms: 0,
             more: Vec::new(),
             block: None,
         }
+    }
+
+    /// Its answers, in the order shown.
+    pub fn choices(&self) -> Vec<Reply> {
+        let mut v = vec![Reply::Yes];
+        if self.window.is_some() {
+            v.push(Reply::Window);
+        }
+        v.push(Reply::No);
+        v
     }
 }
 
@@ -959,7 +988,7 @@ impl App {
         let waiting = self
             .confirm
             .as_ref()
-            .is_some_and(|c| c.action.timed() && !c.armed)
+            .is_some_and(|c| c.action.timed() && !c.ready)
             || self.prompt.as_ref().is_some_and(|p| !p.ready());
         let waiting = waiting && !self.quiet();
         let chat = matches!(self.screen, Screen::Chat | Screen::Sessions)
@@ -1106,6 +1135,15 @@ fn step(app: &mut App, input: Input) -> Vec<Cmd> {
                 super::ask::click(app, &m);
                 return vec![];
             }
+            // Under an approval's question the wheel moves the chat, where what it asks is.
+            if app.confirm.as_ref().is_some_and(|c| c.action.timed())
+                && matches!(m.kind, M::ScrollUp | M::ScrollDown)
+                && app.notice.is_none()
+                && app.modal.is_none()
+                && matches!(app.screen, Screen::Sessions | Screen::Chat)
+            {
+                return super::sessions::mouse(app, &m);
+            }
             if !matches!(m.kind, M::Down(_) | M::ScrollUp | M::ScrollDown)
                 || app.confirm.is_some()
                 || app.notice.is_some()
@@ -1236,11 +1274,12 @@ fn undo_note(lines: &[String]) -> String {
     }
 }
 
-/// The reply to a confirmation: only `y` (or `s`, still accepted) goes ahead. An action set aside, which
-/// is asked when a turn ends while the person may be typing, hears its first key only once it
-/// has been on screen for `QUIET_MS` and no key came for as long (`quiet`): then `s` arms it and
-/// `n` or Esc rejects it. Once armed, Enter
-/// runs it at once; any other key disarms it, and the quiet second starts again.
+/// The reply to a confirmation: only `y` (or `s`, still accepted) goes ahead. A question under
+/// the approval timing rule (`Action::timed`), which is asked when a turn ends while the person
+/// may be typing, hears its first key only once it has been on screen for `QUIET_MS` and no key
+/// came for as long (`quiet`): then ↑/↓ mark a choice (and the next keys answer at once), Enter
+/// takes the marked one, a digit its own, `y` the first and `n` or Esc the no. Any other key
+/// takes nothing, and the quiet second starts again. PgUp/PgDn move the chat at any time.
 fn answer(app: &mut App, k: &KeyEvent, quiet: bool) -> Vec<Cmd> {
     let Some(mut c) = app.confirm.take() else {
         return vec![];
@@ -1248,45 +1287,50 @@ fn answer(app: &mut App, k: &KeyEvent, quiet: bool) -> Vec<Cmd> {
     // A plain letter: Ctrl-S (save, by habit) or Alt-Y are not an answer.
     let plain = (k.modifiers - KeyModifiers::SHIFT).is_empty();
     let yes_key = plain && matches!(k.code, KeyCode::Char('y' | 'Y' | 's' | 'S'));
+    let mut window = false;
     let yes = if c.action.timed() {
-        let no = k.code == KeyCode::Esc || (plain && matches!(k.code, KeyCode::Char('n' | 'N')));
-        let enter = plain && k.code == KeyCode::Enter;
-        // A block change longer than the box: the arrows move it (and disarm it, as any key);
-        // `y` arms it only once its last row was on screen.
-        let seen = c.block.as_ref().is_none_or(|b| b.seen_end.get());
-        if let Some(b) = c.block.as_mut() {
-            let max = b.max.get();
-            match k.code {
-                KeyCode::Up => b.scroll = b.scroll.saturating_sub(1),
-                KeyCode::Down => b.scroll = (b.scroll + 1).min(max),
-                KeyCode::PageUp => b.scroll = b.scroll.saturating_sub(10),
-                KeyCode::PageDown => b.scroll = (b.scroll + 10).min(max),
-                _ => {}
+        let choices = c.choices();
+        let page = isize::try_from(app.chat.view_h.get().max(2) - 1).unwrap_or(1);
+        let picked = match k.code {
+            KeyCode::PageUp => {
+                app.chat.scroll_by(page);
+                None
             }
-        }
-        match (c.armed, quiet) {
-            (true, _) if enter => true,
-            (_, true) if no => false,
-            (false, true) if yes_key && seen => {
-                c.armed = true;
-                app.confirm = Some(c);
-                return vec![];
+            KeyCode::PageDown => {
+                app.chat.scroll_by(-page);
+                None
+            }
+            _ if !(quiet || c.ready) => None,
+            KeyCode::Up => {
+                c.sel = c.sel.saturating_sub(1);
+                c.ready = true;
+                None
+            }
+            KeyCode::Down => {
+                c.sel = (c.sel + 1).min(choices.len() - 1);
+                c.ready = true;
+                None
+            }
+            KeyCode::Enter if plain => choices.get(c.sel).copied(),
+            KeyCode::Esc => Some(Reply::No),
+            KeyCode::Char('n' | 'N') if plain => Some(Reply::No),
+            _ if yes_key => Some(Reply::Yes),
+            KeyCode::Char(d @ '1'..='9')
+                if plain && usize::from(d as u8 - b'1') < choices.len() =>
+            {
+                Some(choices[usize::from(d as u8 - b'1')])
             }
             _ => {
-                if yes_key && !seen {
-                    app.flash = Some(
-                        pick(
-                            "primero lee el cambio hasta el final (las flechas lo mueven)",
-                            "read the change to its end first (the arrows move it)",
-                        )
-                        .into(),
-                    );
-                }
-                c.armed = false;
-                app.confirm = Some(c);
-                return vec![];
+                c.ready = false;
+                None
             }
-        }
+        };
+        let Some(choice) = picked else {
+            app.confirm = Some(c);
+            return vec![];
+        };
+        window = choice == Reply::Window;
+        choice != Reply::No
     } else {
         yes_key
     };
@@ -1315,13 +1359,17 @@ fn answer(app: &mut App, k: &KeyEvent, quiet: bool) -> Vec<Cmd> {
         Action::Bypass => vec![Cmd::BypassOn { session: c.session }],
         Action::Approve if c.more.is_empty() => {
             app.answering += 1;
-            vec![Cmd::ChatAnswer { id: c.id, yes }]
+            vec![Cmd::ChatAnswer {
+                id: c.id,
+                yes,
+                window,
+            }]
         }
         Action::Approve => {
             let mut ids = vec![c.id];
             ids.extend(c.more);
             app.answering += ids.len();
-            vec![Cmd::ChatAnswers { ids, yes }]
+            vec![Cmd::ChatAnswers { ids, yes, window }]
         }
     }
 }
@@ -1346,6 +1394,9 @@ pub(super) fn next_ask(app: &mut App) {
     {
         if c.session == app.chat.session_id {
             c.shown_ms = app.now_ms;
+            if c.action.timed() {
+                super::approvals::to_chat(app, &c);
+            }
             app.confirm = Some(c);
         } else {
             app.flash = Some(crate::tr!(
@@ -2616,10 +2667,14 @@ pub fn draw(f: &mut Frame, app: &App) {
         super::commands::draw_modal(f, rest, app, m);
     }
     if let Some(c) = &app.confirm {
-        match &c.block {
-            // Under the top bar and its rule, like the secret box: it can take the whole height.
-            Some(b) => block_dialog(f, rest, app, c, b),
-            None => confirm_dialog(f, area, app, c),
+        if !c.action.timed() {
+            confirm_dialog(f, area, app, c);
+        } else if !(app.pi && matches!(app.screen, Screen::Sessions | Screen::Chat)) {
+            // The chat draws it where its composer is; any other screen, at its foot.
+            let h = super::approvals::question_height(app, c, rest.width).min(rest.height);
+            let at = Rect::new(rest.x, rest.bottom() - h, rest.width, h);
+            f.render_widget(Clear, at);
+            super::approvals::draw_question(f, at, app, c);
         }
     } else if let Some(p) = &app.prompt {
         // Under the top bar and its rule, like the boxes of the commands.
@@ -2648,11 +2703,6 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 }
 
-/// The approval keys: `y` (the key itself, also in Spanish), then Enter.
-fn y_then_enter() -> &'static str {
-    crate::cli::words::pick("y, luego Enter", "y then Enter")
-}
-
 fn confirm_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
     let t = app.theme;
     let verb = match c.action {
@@ -2675,7 +2725,6 @@ fn confirm_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
         Action::DeleteSession => {
             crate::cli::words::pick("¿Borrar la sesión? Todo va a la papelera durante 30 días, y `clio sessions restore` la devuelve entera:", "Delete the session? All of it goes to the trash for 30 days, and `clio sessions restore` brings it back whole:").to_owned()
         }
-        Action::Approve => crate::tr!("Clio apartó {}. ¿Correrlo?", "Clio set aside {}. Run it?", c.id),
         Action::UndoSession => {
             crate::cli::words::pick("Deshacer los cambios de archivos de esta sesión en", "Undo this session's file changes in").to_owned()
         }
@@ -2694,23 +2743,11 @@ fn confirm_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
             "Remove the MCP server «{}»? Its files, data and record go to removed/.",
             clean(&c.id)
         ),
-        Action::ConfirmMcp => crate::tr!(
-            "¿Confirmar las herramientas del servidor MCP «{}» y encenderlo? Estas descripciones son texto suyo:",
-            "Confirm the tools of the MCP server «{}» and turn it on? These descriptions are its own text:",
-            clean(&c.id)
-        ),
-        Action::Bypass => crate::cli::words::pick("¿Activar bypass?", "Turn bypass on?").to_owned(),
+        // Asked under the chat (`approvals::draw_question`), never here.
+        Action::Approve | Action::ConfirmMcp | Action::Bypass => String::new(),
     };
     let mut lines = vec![Line::from(Span::styled(verb, t.bold())), Line::from("")];
-    // A set-aside action (`«delete» …`): its class in the warning color, the command under it.
-    let what = clean(&c.workspace);
-    match what.split_once('»') {
-        Some((class, rest)) if c.action == Action::Approve && class.starts_with('«') => {
-            lines.push(Line::from(Span::styled(format!("{class}»"), t.warn())));
-            lines.push(Line::from(Span::styled(rest.trim().to_owned(), t.code())));
-        }
-        _ => lines.push(Line::from(what)),
-    }
+    lines.push(Line::from(clean(&c.workspace)));
     for n in c.names.iter().take(CONFIRM_FILES) {
         lines.push(Line::from(format!("  {}", clean(n))));
     }
@@ -2728,194 +2765,27 @@ fn confirm_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(clean(n), t.warn())));
     }
-    if c.action == Action::Approve && !c.armed && !app.quiet() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            crate::cli::words::pick(
-                "espera un segundo sin escribir para responder…",
-                "wait a second without typing to answer…",
-            ),
-            t.dim(),
-        )));
-    }
     let d = format!("   {}   ", t.dot());
-    let hint = if c.action == Action::Approve {
-        Line::from(vec![
-            Span::styled(if c.armed { "Enter" } else { y_then_enter() }, t.key()),
-            Span::styled(
-                crate::cli::words::pick(" sí, córrelo", " yes, run it"),
-                t.dim(),
-            ),
-            Span::styled(d, t.dim()),
-            Span::styled(
-                if c.armed {
-                    crate::cli::words::pick("otra tecla", "other key")
-                } else {
-                    crate::cli::words::pick("n o Esc", "n or Esc")
-                },
-                t.key(),
-            ),
-            Span::styled(
-                if c.armed {
-                    crate::cli::words::pick(" vuelve atrás", " goes back")
-                } else {
-                    crate::cli::words::pick(" no, recházalo", " no, reject it")
-                },
-                t.dim(),
-            ),
-        ])
-    } else {
-        Line::from(vec![
-            Span::styled("y", t.key()),
-            Span::styled(
-                crate::cli::words::pick(" sí, sigue", " yes, go on"),
-                t.dim(),
-            ),
-            Span::styled(d, t.dim()),
-            Span::styled(
-                crate::cli::words::pick("cualquier otra tecla", "any other key"),
-                t.key(),
-            ),
-            Span::styled(crate::cli::words::pick(" cancela", " cancels"), t.dim()),
-        ])
-    };
-    let border = if matches!(c.action, Action::Approve | Action::DeleteSession) {
+    let hint = Line::from(vec![
+        Span::styled("y", t.key()),
+        Span::styled(
+            crate::cli::words::pick(" sí, sigue", " yes, go on"),
+            t.dim(),
+        ),
+        Span::styled(d, t.dim()),
+        Span::styled(
+            crate::cli::words::pick("cualquier otra tecla", "any other key"),
+            t.key(),
+        ),
+        Span::styled(crate::cli::words::pick(" cancela", " cancels"), t.dim()),
+    ]);
+    let border = if c.action == Action::DeleteSession {
         t.warn()
     } else {
         t.accent_line()
     };
-    let title = if c.action == Action::Approve {
-        crate::cli::words::pick(" Aprobación ", " Approval ")
-    } else {
-        crate::cli::words::pick(" Confirmar ", " Confirm ")
-    };
+    let title = crate::cli::words::pick(" Confirmar ", " Confirm ");
     dialog(f, area, t, title, lines, hint, border);
-}
-
-/// The approval of a change to one of the person's blocks: every row of it, whole, wrapped; when
-/// it is longer than the box, a window of it that the arrows move, and a line saying where it is.
-/// Never cut with an ellipsis: the person approves what they can read (S-36).
-fn block_dialog(f: &mut Frame, area: Rect, app: &App, c: &Confirm, b: &super::ask::BlockAsk) {
-    use super::ask::Part;
-    let t = app.theme;
-    let w = dialog_inner(area);
-    let mut body: Vec<Line<'static>> = if c.action == Action::Approve {
-        let what = if c.more.is_empty() {
-            crate::tr!("Clio apartó {}.", "Clio set aside {}.", c.id)
-        } else {
-            crate::tr!(
-                "Clio apartó {} elementos.",
-                "Clio set aside {} items.",
-                c.more.len() + 1
-            )
-        };
-        vec![Line::from(Span::styled(what, t.bold())), Line::from("")]
-    } else {
-        vec![]
-    };
-    for (part, text) in b.parts() {
-        let (style, indent) = match part {
-            Part::Head => (t.bold(), ""),
-            Part::Label => (t.dim(), ""),
-            Part::Text => (t.code(), "  "),
-            Part::Warn => (t.warn(), ""),
-        };
-        if part == Part::Warn {
-            body.push(Line::from(""));
-        }
-        for l in wrap_line(
-            Line::from(Span::styled(text, style)),
-            w.saturating_sub(indent.len()),
-        ) {
-            let mut spans = vec![Span::raw(indent)];
-            spans.extend(l.spans);
-            body.push(Line::from(spans));
-        }
-    }
-    let mut foot: Vec<Line<'static>> = Vec::new();
-    if !c.armed && !app.quiet() {
-        foot.push(Line::from(""));
-        foot.push(Line::from(Span::styled(
-            crate::cli::words::pick(
-                "espera un segundo sin escribir para responder…",
-                "wait a second without typing to answer…",
-            ),
-            t.dim(),
-        )));
-    }
-    let d = format!("   {}   ", t.dot());
-    let hint = Line::from(vec![
-        Span::styled(if c.armed { "Enter" } else { y_then_enter() }, t.key()),
-        Span::styled(b.yes().to_owned(), t.dim()),
-        Span::styled(d, t.dim()),
-        Span::styled(
-            if c.armed {
-                crate::cli::words::pick("otra tecla", "other key")
-            } else {
-                crate::cli::words::pick("n o Esc", "n or Esc")
-            },
-            t.key(),
-        ),
-        Span::styled(
-            if c.armed {
-                crate::cli::words::pick(" vuelve atrás", " goes back")
-            } else if c.action == Action::Approve && !c.more.is_empty() {
-                crate::cli::words::pick(" no a todo", " no to all")
-            } else if c.action == Action::Approve {
-                crate::cli::words::pick(" no, recházalo", " no, reject it")
-            } else {
-                crate::cli::words::pick(" no, déjalo como está", " no, leave it as it is")
-            },
-            t.dim(),
-        ),
-    ]);
-    foot.push(Line::from(""));
-    foot.extend(wrap_line(hint, w));
-    // The rows the box has for the change: the screen less its border, its air and the keys.
-    let air = if area.height >= 24 { 2 } else { 0 };
-    let room = usize::from(area.height)
-        .saturating_sub(2 + air + foot.len())
-        .max(1);
-    let total = body.len();
-    let rows = if total <= room {
-        b.max.set(0);
-        b.seen_end.set(true);
-        body
-    } else {
-        // One row says where the window is.
-        let shown = room.saturating_sub(1).max(1);
-        let max = total - shown;
-        b.max.set(max);
-        let from = b.scroll.min(max);
-        if from == max {
-            b.seen_end.set(true);
-        }
-        let mut rows: Vec<Line<'static>> = body.into_iter().skip(from).take(shown).collect();
-        rows.push(Line::from(Span::styled(
-            crate::tr!(
-                "{}{} filas {}-{} de {total}{}",
-                "{}{} rows {}-{} of {total}{}",
-                t.up(),
-                t.down(),
-                from + 1,
-                from + shown,
-                if from < max {
-                    pick(", hay más abajo", ", more below")
-                } else {
-                    ""
-                }
-            ),
-            t.dim(),
-        )));
-        rows
-    };
-    let all: Vec<Line<'static>> = rows.into_iter().chain(foot).collect();
-    let title = if c.action == Action::Approve {
-        crate::cli::words::pick(" Aprobación ", " Approval ")
-    } else {
-        crate::cli::words::pick(" Confirmar ", " Confirm ")
-    };
-    dialog_box(f, area, t, title, all, t.warn());
 }
 
 /// A centered box over the screen: a question or a message that needs a key. The text is wrapped

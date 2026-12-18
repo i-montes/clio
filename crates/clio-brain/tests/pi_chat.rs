@@ -1641,7 +1641,7 @@ fn clio_run_in_host_mode_ends_saying_what_it_set_aside() {
     assert!(out.contains("clio approve <id>"), "{out}");
 }
 
-// Host mode in the chat: a write set aside, the box Clio opens once the chat is idle, approved;
+// Host mode in the chat: a write set aside, the question Clio opens once the chat is idle, approved;
 // the approval starts one turn whose request carries Clio's request and what came of it, wrapped
 // as data, and no words of the person.
 #[test]
@@ -1667,14 +1667,7 @@ fn an_approval_in_the_chat_starts_a_turn_that_carries_what_came_of_it() {
     );
     ok(
         &v,
-        &[
-            "opened",
-            "answered",
-            "box",
-            "armed",
-            "approvals_turn",
-            "after",
-        ],
+        &["opened", "answered", "box", "approvals_turn", "after"],
     );
     assert_eq!(v["code"], json!(0), "{v:#}");
     assert_eq!(
@@ -1692,8 +1685,9 @@ fn an_approval_in_the_chat_starts_a_turn_that_carries_what_came_of_it() {
     w.assert_key_nowhere();
 }
 
-// The same approval with Spanish saved at install: the box, its keys and the note of the turn
-// it starts are in Spanish, and none of their English words is left on screen.
+// The same approval with Spanish saved at install: what it asks in the chat, the question under
+// it, its keys and the note of the turn it starts are in Spanish, and none of their English
+// words is left on screen.
 #[test]
 fn an_approval_box_speaks_the_language_saved_at_install() {
     if can_run("approve", true).is_none() {
@@ -1714,21 +1708,14 @@ fn an_approval_box_speaks_the_language_saved_at_install() {
         "approve",
         json!({"ask": "vacía el respaldo", "answer": "te espera", "after": "el respaldo quedó vacío",
             "words": {"new": "sesión nueva", "welcome": "¿En qué te ayudo?", "idle": "Enter enviar",
-                "busy": ["trabajando", "arrancando"], "box": "y, luego Enter", "armed": "otra tecla", "waiting": "espera tu aprobación",
+                "busy": ["trabajando", "arrancando"], "box": "arriba en el chat", "waiting": "espera tu aprobación",
                 "approvals_turn": "turno que empezaron las aprobaciones"}}),
         &[("CLIO_JAIL", "off")],
         &decoy(),
     );
     ok(
         &v,
-        &[
-            "opened",
-            "answered",
-            "box",
-            "armed",
-            "approvals_turn",
-            "after",
-        ],
+        &["opened", "answered", "box", "approvals_turn", "after"],
     );
     let shown = v["box_text"].as_str().unwrap();
     for es in [
@@ -1737,8 +1724,8 @@ fn an_approval_box_speaks_the_language_saved_at_install() {
         "esto aprueba",
         "contexto",
         "1 espera tu aprobación",
-        "n o Esc",
-        "no, recházalo",
+        "Esc no",
+        "No, recházalo",
     ] {
         assert!(shown.contains(es), "{es}: {shown}");
     }
@@ -1957,7 +1944,6 @@ fn only_the_words_the_person_typed_in_the_turn_add_a_server() {
             ("steer", "steer_sent"),
             ("then", "then"),
             ("approve", "write_box"),
-            ("approve", "armed"),
             ("approve", "declined"),
             ("approve", "approvals_turn"),
         ]

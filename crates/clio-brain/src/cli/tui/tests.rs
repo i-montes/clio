@@ -1507,22 +1507,22 @@ fn short_id_never_panics_on_a_non_ascii_name() {
     assert_eq!(short_id("20261031-181646-5a67"), "1031-1816-5a67");
 }
 
-// Host mode: at the end of a turn, what the session set aside is ONE question for all of it;
-// `s` (or `y`) and then Enter approves all of it, `n` or Esc rejects all of it. The question opens
-// while the person may be typing: it hears no key until a second passed without one, and a lone
-// Enter or an `s` followed by another key decides nothing.
+// Host mode: at the end of a turn, what the session set aside is ONE question for all of it, its
+// items whole in the chat; `s` (or `y`, or Enter on the marked yes) approves all of it, `n` or Esc
+// rejects all of it. The question opens while the person may be typing: it hears no key until a
+// second passed without one.
 #[test]
-fn what_a_turn_set_aside_is_asked_in_one_box_and_only_s_then_enter_runs_it() {
+fn what_a_turn_set_aside_is_asked_once_and_only_after_the_quiet_second() {
     let asks = || {
         Input::Bg(Bg::ChatAsks(
-            String::new(),
+            "sid".into(),
             vec![
                 ("a1".to_owned(), "«delete» rm -r datos".to_owned(), None),
                 ("b2".to_owned(), "«send» git push".to_owned(), None),
             ],
         ))
     };
-    let (a, cmds) = feed(app(), vec![asks()]);
+    let (a, cmds) = feed(host_chat(), vec![asks()]);
     assert!(cmds.is_empty());
     let c = a.confirm.as_ref().unwrap();
     assert_eq!((c.action, c.id.as_str()), (Action::Approve, "a1"));
@@ -1530,8 +1530,8 @@ fn what_a_turn_set_aside_is_asked_in_one_box_and_only_s_then_enter_runs_it() {
     let screen = screen_text(&a, 90, 30);
     assert!(
         screen.contains("Clio set aside 2 items.")
-            && screen.contains("y then Enter")
-            && screen.contains("n or Esc")
+            && screen.contains("1  Yes to all")
+            && screen.contains("Esc no")
             && screen.contains("rm -r datos")
             && screen.contains("git push"),
         "{screen}"
@@ -1546,7 +1546,7 @@ fn what_a_turn_set_aside_is_asked_in_one_box_and_only_s_then_enter_runs_it() {
         class.contains("1 of 2 · a1") && !class.contains("rm -r"),
         "{screen}"
     );
-    // Typing on: nothing is answered, and an `s` followed by another key is undone.
+    // Typing on: nothing is answered.
     let mut typing = Vec::new();
     for (i, k) in [
         ch('h'),
@@ -1565,22 +1565,15 @@ fn what_a_turn_set_aside_is_asked_in_one_box_and_only_s_then_enter_runs_it() {
     let (a, cmds) = feed(a, typing);
     assert!(cmds.is_empty(), "{cmds:?}");
     assert_eq!(a.confirm.as_ref().unwrap().id, "a1");
-    assert!(!a.confirm.as_ref().unwrap().armed);
+    assert!(!a.confirm.as_ref().unwrap().ready);
     screen_text(&a, 90, 30);
-    let (a, cmds) = feed(
-        a,
-        vec![
-            Input::Tick(2_000),
-            ch('s'),
-            Input::Tick(3_000),
-            key(KeyCode::Enter),
-        ],
-    );
+    let (a, cmds) = feed(a, vec![Input::Tick(2_000), ch('s')]);
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswers {
             ids: vec!["a1".into(), "b2".into()],
-            yes: true
+            yes: true,
+            window: false,
         }]
     );
     assert!(a.confirm.is_none());
@@ -1597,13 +1590,14 @@ fn what_a_turn_set_aside_is_asked_in_one_box_and_only_s_then_enter_runs_it() {
         Some(super::chat::Item::Note(m)) if m.contains("approved a1")
     ));
     assert_eq!(a.answering, 1);
-    let (a, _) = feed(app(), vec![asks()]);
+    let (a, _) = feed(host_chat(), vec![asks()]);
     let (a, cmds) = feed(a, vec![Input::Tick(4_000), key(KeyCode::Esc)]);
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswers {
             ids: vec!["a1".into(), "b2".into()],
-            yes: false
+            yes: false,
+            window: false,
         }]
     );
     assert!(a.confirm.is_none());
@@ -1658,7 +1652,7 @@ fn the_tail_of_what_was_typed_never_answers_a_set_aside_question() {
     assert!(cmds.is_empty(), "{cmds:?}");
     assert_eq!(a.chat.input, "muéstrame los permi");
     let c = a.confirm.as_ref().unwrap();
-    assert!(c.id == "a1" && !c.armed);
+    assert!(c.id == "a1" && !c.ready);
     assert!(screen_text(&a, 100, 30).contains("wait a second"));
     let mut help = host_chat();
     help.open_help();
@@ -1670,23 +1664,17 @@ fn the_tail_of_what_was_typed_never_answers_a_set_aside_question() {
     assert!(screen_text(&a, 100, 30).contains("wait a second"));
     let (a, _) = feed(a, vec![Input::Tick(3_900)]);
     assert!(!screen_text(&a, 100, 30).contains("wait a second"));
-    // `s` arms once the second passed, and Enter right after it runs it: no second wait.
-    let armed_at = |a: App| {
-        let (a, cmds) = feed(a, vec![ch('s')]);
-        assert!(
-            cmds.is_empty() && a.confirm.as_ref().unwrap().armed,
-            "{cmds:?}"
-        );
-        a
-    };
-    let a = armed_at(a);
-    let armed_screen = screen_text(&a, 100, 30);
+    // After the quiet second ↓ marks the window's option, and a key right after counts: no
+    // second wait.
+    let (a, cmds) = feed(a, vec![key(KeyCode::Down)]);
     assert!(
-        !armed_screen.contains("wait a second") && armed_screen.contains("Enter yes"),
-        "{armed_screen}"
+        cmds.is_empty() && a.confirm.as_ref().is_some_and(|c| c.ready && c.sel == 1),
+        "{cmds:?}"
     );
-    // Any other key while armed disarms it, and the quiet second starts again: an Enter or an
-    // `s` right after decides nothing.
+    let marked = screen_text(&a, 100, 30);
+    assert!(!marked.contains("wait a second"), "{marked}");
+    // Any other key lets go of it, and the quiet second starts again: an Enter or an `s` right
+    // after decides nothing.
     let (a, cmds) = feed(
         a,
         vec![
@@ -1701,16 +1689,19 @@ fn the_tail_of_what_was_typed_never_answers_a_set_aside_question() {
         ],
     );
     assert!(
-        cmds.is_empty() && !a.confirm.as_ref().unwrap().armed,
+        cmds.is_empty() && !a.confirm.as_ref().unwrap().ready,
         "{cmds:?}"
     );
-    let (a, _) = feed(a, vec![Input::Tick(5_300)]);
-    let (_, cmds) = feed(armed_at(a), vec![key(KeyCode::Enter)]);
+    let (_, cmds) = feed(
+        a,
+        vec![Input::Tick(5_300), key(KeyCode::Up), key(KeyCode::Enter)],
+    );
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswer {
             id: "a1".into(),
-            yes: true
+            yes: true,
+            window: false,
         }]
     );
 }
@@ -1736,14 +1727,15 @@ fn a_question_that_opens_in_a_pause_waits_its_own_quiet_second() {
     ]);
     let (a, cmds) = feed(host_chat(), inputs);
     assert!(cmds.is_empty(), "{cmds:?}");
-    assert!(!a.confirm.as_ref().unwrap().armed);
+    assert!(!a.confirm.as_ref().unwrap().ready);
     assert!(screen_text(&a, 100, 30).contains("wait a second"));
-    let (_, cmds) = feed(a, vec![Input::Tick(4_502), ch('s'), key(KeyCode::Enter)]);
+    let (_, cmds) = feed(a, vec![Input::Tick(4_502), key(KeyCode::Enter)]);
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswer {
             id: "a1".into(),
-            yes: true
+            yes: true,
+            window: false,
         }]
     );
 
@@ -1768,15 +1760,16 @@ fn a_question_that_opens_in_a_pause_waits_its_own_quiet_second() {
     );
     let c = a.confirm.as_ref().unwrap();
     assert_eq!((c.id.as_str(), c.shown_ms), ("b2", 5_000));
-    let (a, _) = feed(a, vec![Input::Tick(5_600), ch('s')]);
-    assert!(!a.confirm.as_ref().unwrap().armed);
+    let (a, cmds) = feed(a, vec![Input::Tick(5_600), ch('s')]);
+    assert!(cmds.is_empty() && !a.confirm.as_ref().unwrap().ready);
     screen_text(&a, 100, 30);
-    let (_, cmds) = feed(a, vec![Input::Tick(6_700), ch('s'), key(KeyCode::Enter)]);
+    let (_, cmds) = feed(a, vec![Input::Tick(6_700), key(KeyCode::Enter)]);
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswer {
             id: "b2".into(),
-            yes: true
+            yes: true,
+            window: false,
         }]
     );
 }
@@ -1984,9 +1977,10 @@ fn the_sessions_drawer_is_redrawn_while_it_is_open() {
     assert_eq!(a.stale_after(), None);
 }
 
-// The question shows `y`; `s` (the Spanish sí) is still accepted, silently. Same timing for both.
+// `y` and `s` (the Spanish sí) are the shortcut of the first yes, under the same timing: nothing
+// within the quiet second, a yes with no window after it.
 #[test]
-fn y_and_the_old_s_both_arm_the_question_after_its_quiet_second() {
+fn y_and_the_old_s_both_say_yes_after_the_quiet_second() {
     for yes in ['y', 's'] {
         let mut inputs = typed_at(1_000, "x");
         inputs.extend([
@@ -2002,22 +1996,18 @@ fn y_and_the_old_s_both_arm_the_question_after_its_quiet_second() {
         ]);
         let (a, cmds) = feed(host_chat(), inputs);
         assert!(
-            cmds.is_empty() && !a.confirm.as_ref().unwrap().armed,
+            cmds.is_empty() && !a.confirm.as_ref().unwrap().ready,
             "{yes}"
         );
         let screen = screen_text(&a, 100, 30);
-        assert!(screen.contains("y then Enter") && !screen.contains("s y Enter"));
-        let (a, cmds) = feed(a, vec![Input::Tick(4_502), ch(yes)]);
-        assert!(
-            cmds.is_empty() && a.confirm.as_ref().unwrap().armed,
-            "{yes}"
-        );
-        let (_, cmds) = feed(a, vec![key(KeyCode::Enter)]);
+        assert!(screen.contains("1  Yes, run it"), "{screen}");
+        let (_, cmds) = feed(a, vec![Input::Tick(4_502), ch(yes)]);
         assert_eq!(
             cmds,
             vec![Cmd::ChatAnswer {
                 id: "a1".into(),
-                yes: true
+                yes: true,
+                window: false,
             }],
             "{yes}"
         );
