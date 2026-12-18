@@ -728,6 +728,7 @@ pub(crate) fn run_with<'a>(
         failed: false,
         changes: Vec::new(),
         replaced: false,
+        said: Vec::new(),
     }
 }
 
