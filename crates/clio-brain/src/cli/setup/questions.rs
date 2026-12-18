@@ -9,7 +9,7 @@ use std::process::Stdio;
 use super::fetch::Pins;
 use super::steps::{Run, Step, connected};
 use super::text::{Lang, M, say};
-use super::{Opts, Plain, Sys, run_with};
+use super::{Answer, Ask, Opts, Plain, St, Sys, Ui, run_with};
 use crate::cli::home::Dirs;
 use crate::cli::{mcp_servers, vault, vault_seal};
 
@@ -266,26 +266,7 @@ fn count_piece(dirs: &Dirs, bin: &std::path::Path) -> usize {
         });
     }
     let end = Instant::now() + Duration::from_secs(5);
-    let exited = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st.success()),
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                // Not reaped yet, so its pid is still its group's (`child::command`): what it
-                // started goes with it.
-                if let Some(pid) = i32::try_from(child.id())
-                    .ok()
-                    .and_then(rustix::process::Pid::from_raw)
-                {
-                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    if exited != Some(true) {
+    if reap(&mut child, end) != Some(true) {
         return 0;
     }
     rx.recv_timeout(end.saturating_duration_since(Instant::now()))
@@ -297,19 +278,217 @@ fn count_piece(dirs: &Dirs, bin: &std::path::Path) -> usize {
         })
 }
 
-/// Lets each piece with pending questions ask them (`<piece> setup --ask`) at this terminal, as
-/// the person: clio-memory takes `clio` for an agent. The caller checks there is a terminal.
-pub fn ask_pieces(dirs: &Dirs) {
+/// Waits for `child` until `end`; past it, stops it and what it started. Whether it exited 0
+/// (`None`: it was stopped).
+fn reap(child: &mut std::process::Child, end: std::time::Instant) -> Option<bool> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return Some(st.success()),
+            Ok(None) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                // Not reaped yet, so its pid is still its group's (`child::command`): what it
+                // started goes with it.
+                if let Some(pid) = i32::try_from(child.id())
+                    .ok()
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Lets each piece with pending questions ask them through `ui`, as the person (clio-memory takes
+/// `clio` for an agent): `<piece> setup --ask --protocol jsonl` says each question as a JSON line
+/// and Clio answers it by its id (clio-memory's `docs/protocolo-setup.md`). The caller checks
+/// there is a terminal.
+pub fn ask_pieces(dirs: &Dirs, lang: Lang, ui: &mut dyn Ui) {
     for name in PIECES {
         let bin = piece_bin(dirs, name);
         if count_piece(dirs, &bin) > 0 {
-            let _ = clio_core::child::command_foreground(&bin)
-                .args(["setup", "--ask"])
-                .env("CLIO_MEMORY_DATA", &dirs.data)
-                .env("CLIO_MEMORY_AS_PERSON", "1")
-                .stdin(Stdio::inherit())
-                .status();
+            ask_piece(dirs, &bin, lang, ui);
         }
+    }
+}
+
+/// The protocol `ask_piece` speaks.
+const PROTOCOL: u64 = 1;
+
+fn ask_piece(dirs: &Dirs, bin: &std::path::Path, lang: Lang, ui: &mut dyn Ui) {
+    use std::io::{BufRead, Write};
+    use std::time::{Duration, Instant};
+    let Ok(mut child) = clio_core::child::command(bin)
+        .args(["setup", "--ask", "--protocol", "jsonl"])
+        .env("CLIO_MEMORY_DATA", &dirs.data)
+        .env("CLIO_MEMORY_AS_PERSON", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        // Not on the screens: what fails comes as a step.
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let mut input = child.stdin.take();
+    let Some(out) = child.stdout.take() else {
+        let _ = reap(&mut child, Instant::now());
+        return;
+    };
+    let label = "clio-memory".to_owned();
+    let clean = |s: &str| crate::cli::tui::sanitize::line(s);
+    // The notes since the last question: the next one's lines.
+    let mut notes: Vec<String> = Vec::new();
+    let mut hello = false;
+    let mut done = false;
+    for line in std::io::BufReader::new(out).lines() {
+        let Ok(v) = line
+            .ok()
+            .and_then(|l| serde_json::from_str::<serde_json::Value>(&l).ok())
+            .ok_or(())
+        else {
+            break;
+        };
+        let kind = v["kind"].as_str().unwrap_or_default();
+        if !hello {
+            if kind != "hello" || v["protocol"].as_u64() != Some(PROTOCOL) {
+                break;
+            }
+            hello = true;
+            continue;
+        }
+        let text = |v: &serde_json::Value| {
+            clean(&piece_text(
+                lang,
+                v["key"].as_str(),
+                v["text"].as_str().unwrap_or_default(),
+            ))
+        };
+        let q = match kind {
+            "note" => {
+                notes.extend(
+                    crate::cli::tui::sanitize::multiline(v["text"].as_str().unwrap_or_default())
+                        .lines()
+                        .map(str::to_owned),
+                );
+                continue;
+            }
+            "step" => {
+                let t = clean(v["text"].as_str().unwrap_or_default());
+                let what = clean(v["what"].as_str().unwrap_or_default());
+                let st = if v["ok"].as_bool() == Some(true) {
+                    St::Done(t)
+                } else {
+                    St::Warn(t)
+                };
+                ui.add(format!("{label} · {what}"), st);
+                continue;
+            }
+            // Wrangler opens the browser itself; the link is shown for when it cannot.
+            "open_url" => {
+                ui.add(
+                    label.clone(),
+                    St::Warn(clean(v["url"].as_str().unwrap_or_default())),
+                );
+                continue;
+            }
+            "done" => {
+                done = true;
+                break;
+            }
+            "choose" => {
+                let options: Vec<String> = v["options"]
+                    .as_array()
+                    .map(|o| o.iter().map(text).collect())
+                    .unwrap_or_default();
+                let default = v["default"].as_u64().and_then(|n| usize::try_from(n).ok());
+                Ask::Choice {
+                    title: text(&v),
+                    lines: std::mem::take(&mut notes),
+                    default: default.filter(|n| *n < options.len()).unwrap_or(0),
+                    options,
+                }
+            }
+            "confirm" => Ask::Choice {
+                title: text(&v),
+                lines: std::mem::take(&mut notes),
+                options: vec![M::PieceYes.get(lang).into(), M::PieceNo.get(lang).into()],
+                default: usize::from(v["default"].as_bool() != Some(true)),
+            },
+            // shortcut: an input is its proposal or later (Clio's screens have no text field), add one when a piece needs typed text
+            "input" => Ask::Choice {
+                title: text(&v),
+                lines: std::mem::take(&mut notes),
+                options: vec![
+                    clean(v["default"].as_str().unwrap_or_default()),
+                    M::PieceLeave.get(lang).into(),
+                ],
+                default: 0,
+            },
+            "secret" => Ask::Secret {
+                title: text(&v),
+                lines: std::mem::take(&mut notes),
+                labels: vec![text(&v)],
+                error: None,
+            },
+            _ => break,
+        };
+        let answer = match (ui.ask(q.clone()), &q) {
+            (None, _) => None,
+            (Some(Answer::Choice(n)), Ask::Choice { options, .. }) => Some(match kind {
+                "confirm" => serde_json::json!(n == 0),
+                "input" if n == 0 => serde_json::json!(options[0]),
+                "input" => serde_json::Value::Null,
+                _ => serde_json::json!(n),
+            }),
+            // The link code: from the masked field to clio-memory's input, nowhere else.
+            (Some(Answer::Secret(s)), _) => Some(serde_json::json!(s.expose())),
+            _ => None,
+        };
+        let sent = answer.and_then(|a| {
+            let line = serde_json::json!({"id": v["id"], "answer": a});
+            let w = input.as_mut()?;
+            writeln!(w, "{line}").and_then(|()| w.flush()).ok()
+        });
+        // The person left: closing its input cancels this question and every later one; what
+        // it still says is shown.
+        if sent.is_none() {
+            input = None;
+        }
+    }
+    drop(input);
+    if !done {
+        ui.add(label, St::Warn(M::PieceLater.get(lang).into()));
+    }
+    let _ = reap(&mut child, Instant::now() + Duration::from_secs(5));
+}
+
+/// A piece's words in `lang`. Spanish: clio-memory's own, which carry its counts and names.
+/// English: Clio's by the stable key; a key Clio does not know keeps the piece's words.
+fn piece_text(lang: Lang, key: Option<&str>, text: &str) -> String {
+    let m = match key {
+        Some("cloud.question") => M::CloudQuestion,
+        Some("cloud.create") => M::CloudCreate,
+        Some("cloud.join") => M::CloudJoin,
+        Some("cloud.none") => M::CloudNone,
+        Some("cloud.menu") => M::CloudMenu,
+        Some("cloud.link_code") => M::CloudLinkCode,
+        Some("cloud.account") => M::CloudAccount,
+        Some("cloud.device") => M::CloudDevice,
+        Some("cloud.upload_secrets") => M::CloudUploadSecrets,
+        Some("cloud.set_aside") => M::CloudSetAside,
+        Some("cloud.restore_without_secrets") => M::CloudRestoreWithoutSecrets,
+        Some("cloud.take_over") => M::CloudTakeOver,
+        _ => return text.to_owned(),
+    };
+    match lang {
+        Lang::Es => text.to_owned(),
+        Lang::En => m.get(lang).to_owned(),
     }
 }
 
@@ -360,7 +539,9 @@ pub(super) fn tell_rest(
     out: &mut dyn std::io::Write,
 ) {
     if terminal {
-        ask_pieces(dirs);
+        let mut ui = Plain::new(lang, vec![]);
+        ui.asks = true;
+        ask_pieces(dirs, lang, &mut ui);
     }
     if let Some(m) = left {
         let _ = writeln!(out, "{}", say(&M::DoneLeft.fill(lang, &[m.get(lang)])));

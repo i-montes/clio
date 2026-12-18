@@ -267,6 +267,22 @@ table! {
     UpdateNone: "Clio ya está al día ({}).", "Clio is already up to date ({}).";
     UpdateAvailable: "Hay una versión nueva: {} → {}. Ejecuta «clio update».", "A newer version exists: {} → {}. Run `clio update`.";
     UpdateChatOpen: "Hay un chat de Clio abierto: ciérralo y ejecuta «clio update» otra vez.", "A Clio chat is open: close it and run `clio update` again.";
+    PieceYes: "Sí", "Yes";
+    PieceNo: "No", "No";
+    PieceLeave: "Dejarlo para después", "Leave it for later";
+    PieceLater: "La memoria se configura luego con «clio-memory setup».", "The memory can be set up later with `clio-memory setup`.";
+    CloudQuestion: "¿Guardar tu memoria también en Cloudflare? Se crea un Worker y una base D1 en tu cuenta. Todo lo que hay en la memoria (también lo que espera revisión) queda allí legible, y lo que purgues sigue recuperable desde tu cuenta hasta 30 días (7 en el plan gratis).", "Keep your memory in Cloudflare too? A Worker and a D1 database are made in your account. Everything in the memory (also what awaits review) is readable there, and what you purge stays recoverable from your account for up to 30 days (7 on the free plan).";
+    CloudCreate: "Sí, crear mi nube en Cloudflare (es mi primer equipo)", "Yes, make my cloud in Cloudflare (this is my first device)";
+    CloudJoin: "Conectar a la nube que ya tengo en otro equipo", "Connect to the cloud I already have on another device";
+    CloudNone: "No, la memoria se queda solo en este equipo", "No, the memory stays on this device only";
+    CloudMenu: "¿Qué quieres hacer?", "What do you want to do?";
+    CloudLinkCode: "Código de enlace", "Link code";
+    CloudAccount: "¿En cuál de tus cuentas de Cloudflare va la nube?", "Which of your Cloudflare accounts does the cloud go in?";
+    CloudDevice: "¿Con qué nombre aparece este equipo en la nube?", "What name does this device have in the cloud?";
+    CloudUploadSecrets: "¿Subir la memoria igual?", "Upload the memory anyway?";
+    CloudSetAside: "¿Apartarla y traer la memoria de la nube?", "Set it aside and bring the memory from the cloud?";
+    CloudRestoreWithoutSecrets: "Algunas memorias parecen llevar un secreto: ¿restaurar sin ellas?", "Some memories seem to carry a secret: restore without them?";
+    CloudTakeOver: "¿Este equipo pasa a ser el que escribe? El otro dejará de subir.", "Does this device become the one that writes? The other one stops uploading.";
     QuestionsLeft: "Hay preguntas nuevas ({}): corre «clio update» en una terminal.", "There are new questions ({}): run `clio update` in a terminal.";
 }
 

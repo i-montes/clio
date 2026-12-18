@@ -79,6 +79,10 @@ struct FakeUi {
     asked: Vec<String>,
     /// What each checklist came with ticked.
     checks: Vec<Vec<bool>>,
+    /// Every question, as it came.
+    qs: Vec<Ask>,
+    /// The rows added at the end.
+    added: Vec<(String, St)>,
 }
 
 impl Ui for FakeUi {
@@ -89,9 +93,13 @@ impl Ui for FakeUi {
         if let Ask::Checks { checked, .. } = &q {
             self.checks.push(checked.clone());
         }
+        self.qs.push(q.clone());
         let (Ask::Choice { title, .. } | Ask::Secret { title, .. } | Ask::Checks { title, .. }) = q;
         self.asked.push(title);
         self.answers.pop_front()
+    }
+    fn add(&mut self, label: String, st: St) {
+        self.added.push((label, st));
     }
     fn outside(&mut self, f: &mut dyn FnMut()) {
         f();
@@ -2761,7 +2769,7 @@ fn a_piece_is_counted_by_its_ids_and_asked_as_the_person() {
     let d = dirs(home.path());
     // no binary: nothing counted, nothing run
     assert_eq!(count_pieces(&d), 0);
-    ask_pieces(&d);
+    ask_pieces(&d, Lang::En, &mut FakeUi::default());
     let bin = home.path().join(".local/bin");
     let log = bin.join("calls.log");
     assert!(!log.exists());
@@ -2774,9 +2782,12 @@ case "$2" in --pending) printf 'memory.cloud\nnot an id!\n\nother.one\n';; esac"
     );
     let data = d.data.display().to_string();
     assert_eq!(count_pieces(&d), 2);
-    ask_pieces(&d);
+    ask_pieces(&d, Lang::En, &mut FakeUi::default());
     let calls = std::fs::read_to_string(&log).unwrap();
-    assert!(calls.contains(&format!("setup --ask {data} 1")), "{calls}");
+    assert!(
+        calls.contains(&format!("setup --ask --protocol jsonl {data} 1")),
+        "{calls}"
+    );
     assert!(
         calls
             .lines()
@@ -2789,7 +2800,7 @@ case "$2" in --pending) printf 'memory.cloud\nnot an id!\n\nother.one\n';; esac"
     write(&bin.join("fail"), b"");
     std::fs::remove_file(&log).unwrap();
     assert_eq!(count_pieces(&d), 0);
-    ask_pieces(&d);
+    ask_pieces(&d, Lang::En, &mut FakeUi::default());
     let calls = std::fs::read_to_string(&log).unwrap();
     assert!(!calls.contains("setup --ask"), "{calls}");
 }
@@ -2914,7 +2925,7 @@ fn the_wizard_asks_the_pieces_questions_at_its_end() {
     let log = bin.join("calls.log");
     let asked = |action: Action, terminal: bool| {
         let _ = std::fs::remove_file(&log);
-        screen::pieces_at_end(&d, action, terminal);
+        screen::pieces_at_end(&d, Lang::En, action, terminal, &mut FakeUi::default());
         std::fs::read_to_string(&log)
             .unwrap_or_default()
             .contains("setup --ask")
@@ -2924,6 +2935,258 @@ fn the_wizard_asks_the_pieces_questions_at_its_end() {
     assert!(!asked(Action::Install, false));
     assert!(!asked(Action::RemoveKeep, true));
     assert!(!asked(Action::RemoveAll, true));
+}
+
+/// A fake clio-memory whose `setup --ask --protocol jsonl` says `lines` (one shell line each; `Q`
+/// before one asks it and waits for its answer). Each answer goes to `in.log` (a secret only as
+/// `secret-ok`); an input that ends there writes `eof` and stops.
+fn fake_memory(home: &Path, lines: &[&str]) -> PathBuf {
+    let bin = home.join(".local/bin");
+    let mut body = String::from(
+        r#"log="$(dirname "$0")/in.log"
+case "$2" in --pending) echo memory.cloud; exit 0;; esac
+[ "$3 $4" = "--protocol jsonl" ] || exit 3
+ask() { echo "$1"; if read -r a; then case "$a" in *made-up-link*) echo secret-ok;; *) echo "$a";; esac >> "$log"; else echo eof >> "$log"; echo '{"kind":"done","ok":false}'; exit 0; fi; }
+"#,
+    );
+    for l in lines {
+        match l.strip_prefix('Q') {
+            Some(q) => body.push_str(&format!("ask '{q}'\n")),
+            None => body.push_str(&format!("{l}\n")),
+        }
+    }
+    script(&bin.join("clio-memory"), &body);
+    bin.join("in.log")
+}
+
+const HELLO: &str = r#"echo '{"kind":"hello","protocol":1}'"#;
+
+fn answers_in(log: &Path) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+// Each question of clio-memory's setup is asked in Clio's own screen, in Clio's language, and
+// its answer goes back by id: a choice by its index, a confirm as true or false, an input as its
+// text, a secret as typed. A note is the next question's lines; a step and a link are rows.
+#[test]
+fn the_memorys_questions_are_asked_in_clios_screen() {
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    let log = fake_memory(
+        home.path(),
+        &[
+            HELLO,
+            r#"echo '{"kind":"note","text":"Antes de la nube"}'"#,
+            r#"Q{"kind":"choose","id":1,"key":"cloud.question","text":"¿Nube?","options":[{"key":"cloud.create","text":"crear"},{"key":"cloud.join","text":"unir"},{"key":null,"text":"Cuenta A"}],"default":2}"#,
+            r#"Q{"kind":"confirm","id":2,"key":"cloud.upload_secrets","text":"¿Subir?","default":false}"#,
+            r#"Q{"kind":"input","id":3,"key":"cloud.device","text":"¿Nombre?","default":"ark"}"#,
+            r#"Q{"kind":"secret","id":4,"key":"cloud.link_code","text":"Código de enlace"}"#,
+            r#"echo '{"kind":"open_url","url":"https://dash.example/oauth"}'"#,
+            r#"echo '{"kind":"step","what":"nube","ok":true,"text":"conectada"}'"#,
+            r#"echo '{"kind":"done","ok":true}'"#,
+        ],
+    );
+    let mut ui = FakeUi {
+        answers: [
+            Answer::Choice(1),
+            Answer::Choice(0),
+            Answer::Choice(0),
+            Answer::Secret(SecretValue::new("https://made-up-link#k".into())),
+        ]
+        .into(),
+        ..FakeUi::default()
+    };
+    super::questions::ask_pieces(&d, Lang::En, &mut ui);
+    let got: Vec<serde_json::Value> = answers_in(&log)
+        .iter()
+        .take(3)
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        got,
+        [
+            serde_json::json!({"id": 1, "answer": 1}),
+            serde_json::json!({"id": 2, "answer": true}),
+            serde_json::json!({"id": 3, "answer": "ark"}),
+        ]
+    );
+    assert_eq!(answers_in(&log)[3], "secret-ok");
+    let Ask::Choice {
+        title,
+        lines,
+        options,
+        default,
+    } = &ui.qs[0]
+    else {
+        panic!("{:?}", ui.qs)
+    };
+    assert_eq!(title, M::CloudQuestion.get(Lang::En));
+    assert_eq!(lines, &["Antes de la nube"]);
+    assert_eq!(
+        options,
+        &[
+            M::CloudCreate.get(Lang::En),
+            M::CloudJoin.get(Lang::En),
+            "Cuenta A"
+        ]
+    );
+    assert_eq!(*default, 2);
+    let Ask::Choice {
+        options, default, ..
+    } = &ui.qs[1]
+    else {
+        panic!("{:?}", ui.qs)
+    };
+    assert_eq!(
+        options,
+        &[M::PieceYes.get(Lang::En), M::PieceNo.get(Lang::En)]
+    );
+    assert_eq!(*default, 1, "a confirm's default is kept");
+    assert!(matches!(&ui.qs[1], Ask::Choice { lines, .. } if lines.is_empty()));
+    assert!(matches!(&ui.qs[2], Ask::Choice { options, .. } if options[0] == "ark"));
+    assert!(
+        matches!(&ui.qs[3], Ask::Secret { title, .. } if title == M::CloudLinkCode.get(Lang::En))
+    );
+    let added: Vec<String> = ui.added.iter().map(|(_, st)| format!("{st:?}")).collect();
+    assert_eq!(added.len(), 2, "{added:?}");
+    assert!(added[0].contains("https://dash.example/oauth"), "{added:?}");
+    assert!(
+        matches!(&ui.added[1].1, St::Done(t) if t == "conectada"),
+        "{added:?}"
+    );
+    // In Spanish, clio-memory's own words.
+    let mut ui = FakeUi::default();
+    super::questions::ask_pieces(&d, Lang::Es, &mut ui);
+    assert!(matches!(&ui.qs[0], Ask::Choice { title, .. } if title == "¿Nube?"));
+}
+
+// A key Clio does not know (a newer clio-memory's) is asked from its own words and answered like
+// any other: the keys only change the words, never whether it is asked.
+#[test]
+fn an_unknown_key_is_asked_from_its_text() {
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    let log = fake_memory(
+        home.path(),
+        &[
+            HELLO,
+            r#"Q{"kind":"choose","id":1,"key":"cloud.later_one","text":"¿Cuál?","options":[{"key":"cloud.connect_account","text":"Usar mi sesión"},{"key":"cloud.none","text":"no"}],"default":0}"#,
+            r#"Q{"kind":"confirm","id":2,"key":"cloud.new_confirm","text":"¿Seguro?","default":true}"#,
+            r#"echo '{"kind":"done","ok":true}'"#,
+        ],
+    );
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(0), Answer::Choice(0)].into(),
+        ..FakeUi::default()
+    };
+    super::questions::ask_pieces(&d, Lang::En, &mut ui);
+    assert_eq!(
+        answers_in(&log),
+        [r#"{"answer":0,"id":1}"#, r#"{"answer":true,"id":2}"#].map(|l| serde_json::from_str::<
+            serde_json::Value,
+        >(l)
+        .unwrap()
+        .to_string())
+    );
+    assert!(matches!(&ui.qs[0], Ask::Choice { title, options, .. }
+        if title == "¿Cuál?" && options[0] == "Usar mi sesión" && options[1] == M::CloudNone.get(Lang::En)));
+    assert!(ui.added.is_empty(), "{:?}", ui.added);
+}
+
+// The link code goes only to clio-memory's input: nothing Clio writes keeps it.
+#[test]
+fn the_link_code_lands_in_no_file() {
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    std::fs::create_dir_all(&d.data).unwrap();
+    let log = fake_memory(
+        home.path(),
+        &[
+            HELLO,
+            r#"Q{"kind":"secret","id":1,"key":"cloud.link_code","text":"Código de enlace"}"#,
+            r#"echo '{"kind":"done","ok":true}'"#,
+        ],
+    );
+    let code = "https://made-up-link#a-very-secret-key";
+    let mut ui = FakeUi {
+        answers: [Answer::Secret(SecretValue::new(code.into()))].into(),
+        ..FakeUi::default()
+    };
+    super::questions::ask_pieces(&d, Lang::En, &mut ui);
+    assert_eq!(answers_in(&log), ["secret-ok"]);
+    for (p, bytes) in tree(home.path()) {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("a-very-secret-key"), "{}", p.display());
+    }
+    assert!(!format!("{:?}", ui.added).contains("a-very-secret-key"));
+}
+
+// Leaving a question midway closes clio-memory's input: that question and every later one are
+// cancelled, and none is asked; what it still says is shown.
+#[test]
+fn leaving_a_question_cancels_the_rest() {
+    let home = tempfile::tempdir().unwrap();
+    let d = dirs(home.path());
+    let log = fake_memory(
+        home.path(),
+        &[
+            HELLO,
+            r#"Q{"kind":"choose","id":1,"key":"cloud.question","text":"¿Nube?","options":[{"key":"cloud.create","text":"crear"}],"default":0}"#,
+            r#"Q{"kind":"confirm","id":2,"key":"cloud.upload_secrets","text":"¿Subir?","default":false}"#,
+            r#"Q{"kind":"input","id":3,"key":"cloud.device","text":"¿Nombre?","default":"ark"}"#,
+            r#"echo '{"kind":"done","ok":true}'"#,
+        ],
+    );
+    let mut ui = FakeUi {
+        answers: [Answer::Choice(0)].into(),
+        ..FakeUi::default()
+    };
+    super::questions::ask_pieces(&d, Lang::En, &mut ui);
+    let said = answers_in(&log);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[1], "eof");
+    assert_eq!(ui.qs.len(), 2);
+}
+
+// Another protocol, or a line Clio does not understand, cancels at once (no hang, nothing more
+// asked) and says in one line that the memory is set up later.
+#[test]
+fn an_unknown_protocol_or_line_cancels_without_hanging() {
+    for first in [
+        r#"echo '{"kind":"hello","protocol":2}'"#,
+        &format!("{HELLO}; echo 'not json'"),
+        r#"echo '{"kind":"note","text":"no hello"}'"#,
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let d = dirs(home.path());
+        // It does not stop when its input closes.
+        fake_memory(
+            home.path(),
+            &[
+                first,
+                "sleep 30",
+                r#"Q{"kind":"confirm","id":1,"key":"cloud.upload_secrets","text":"¿Subir?","default":false}"#,
+            ],
+        );
+        let mut ui = FakeUi::default();
+        let t = std::time::Instant::now();
+        super::questions::ask_pieces(&d, Lang::En, &mut ui);
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(10),
+            "{first}: {:?}",
+            t.elapsed()
+        );
+        assert!(ui.qs.is_empty(), "{first}");
+        assert!(
+            matches!(&ui.added[..], [(_, St::Warn(w))] if w == M::PieceLater.get(Lang::En)),
+            "{first}: {:?}",
+            ui.added
+        );
+    }
 }
 
 // A secret asked line by line shows its title and lines, and how to leave it, in each language.

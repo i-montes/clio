@@ -611,6 +611,11 @@ impl Ui for Tui {
         Some(answer)
     }
 
+    fn add(&mut self, label: String, st: St) {
+        self.view.rows.push((label, st));
+        self.draw();
+    }
+
     fn outside(&mut self, f: &mut dyn FnMut()) {
         self.close();
         f();
@@ -740,13 +745,13 @@ pub fn wizard(
         left,
         new_path: !on_path && !removed,
     };
+    use std::io::IsTerminal;
+    let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    pieces_at_end(dirs, lang, action, terminal, &mut ui);
     let page = done_page(dirs, lang, action, &end);
     let chat = !failed && !removed && blocked.is_none();
     let go = !done_shown(opts.new_install, &end) || ui.show(page).is_some();
     ui.close();
-    use std::io::IsTerminal;
-    let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    pieces_at_end(dirs, action, terminal);
     if failed || blocked.is_some() {
         return Ok(1);
     }
@@ -758,11 +763,17 @@ pub fn wizard(
     Ok(0)
 }
 
-/// Each piece's pending questions (`questions::ask_pieces`), once the screens are closed: only at a
-/// terminal, and not after a removal (the pieces are gone).
-pub(super) fn pieces_at_end(dirs: &Dirs, action: Action, terminal: bool) {
+/// Each piece's pending questions (`questions::ask_pieces`) in these screens, after the steps and
+/// before the last screen: only at a terminal, and not after a removal (the pieces are gone).
+pub(super) fn pieces_at_end(
+    dirs: &Dirs,
+    lang: Lang,
+    action: Action,
+    terminal: bool,
+    ui: &mut dyn Ui,
+) {
     if terminal && !matches!(action, Action::RemoveKeep | Action::RemoveAll) {
-        super::questions::ask_pieces(dirs);
+        super::questions::ask_pieces(dirs, lang, ui);
     }
 }
 
