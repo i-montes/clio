@@ -253,11 +253,10 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             t.accent(),
         ));
     }
-    decisions.extend(
-        a.kept
-            .iter()
-            .map(|(id, why)| plain(format!("{id} {dot} {why}"))),
-    );
+    decisions.extend(a.kept.iter().map(|(id, why)| {
+        let why = crate::cli::pending::reason_shown(why);
+        plain(format!("{id} {dot} {why}"))
+    }));
 
     let suggestions = p
         .suggestions
@@ -759,6 +758,19 @@ mod draw_tests {
         assert!(a.chat.approvals.kept.is_empty());
         let s = panel_text(&a, 42, 40);
         assert_eq!(under(&s, "Decisions left to you"), ["1 waiting"], "{s}");
+    }
+
+    // With Spanish as Clio's language, why bypass left it to the person is Spanish in the panel.
+    #[test]
+    fn decisions_say_why_in_spanish() {
+        let mut a = super::super::tests_review::idle();
+        a.panel = true;
+        a.chat.approvals.kept = vec![("a1".into(), clio_toolhost::grant::SUSPECT_KEPT.into())];
+        crate::cli::words::here(Some(crate::cli::setup::text::Lang::Es));
+        let s = panel_text(&a, 42, 40);
+        crate::cli::words::here(None);
+        assert!(s.contains("a1 · el juez marcó esta"), "{s}");
+        assert!(!s.contains("flagged"), "{s}");
     }
 
     #[test]

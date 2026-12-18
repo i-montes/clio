@@ -697,9 +697,143 @@ pub fn secret_waiting(dirs: &Dirs, id: &str) -> Option<(String, String, String)>
 /// Its class in «», and why it waits when the class alone does not say it.
 pub fn label(p: &Pending) -> String {
     match &p.reason {
-        Some(r) => format!("«{} · {}»", p.class, sanitize::line(r)),
+        Some(r) => format!("«{} · {}»", p.class, sanitize::line(&reason_shown(r))),
         None => format!("«{}»", p.class),
     }
+}
+
+/// Why an item waits, or why bypass leaves it to the person, in the screen's language. The tool
+/// host's words and Clio's own stay English where they are stored, logged and told to the model;
+/// only what is shown is put in Spanish. A reason made of parts (`…; and …`, a round's
+/// `set aside by the round at …; …`) is said part by part, and one this does not know is shown as
+/// it comes: the person always sees why something waits.
+pub fn reason_shown(why: &str) -> String {
+    if super::words::lang() != super::setup::text::Lang::Es {
+        return why.to_owned();
+    }
+    if let Some(es) = spanish(why) {
+        return es.to_owned();
+    }
+    match why.split_once("; ") {
+        Some((head, tail)) => {
+            let tail = match tail.strip_prefix("and ").map(|t| (t, reason_shown(t))) {
+                Some((t, es)) if es != t => format!("y {es}"),
+                _ => reason_shown(tail),
+            };
+            format!("{}; {tail}", reason_shown(head))
+        }
+        // The start of a reason whose end is facts (a time, what a check or a trial said).
+        None => [
+            (super::round::ORIGIN, "apartado por la ronda a las"),
+            (
+                "its check could not be run here:",
+                "su revisión no pudo correr aquí:",
+            ),
+            ("its trial did not run", "su prueba no corrió"),
+        ]
+        .iter()
+        .find_map(|(en, es)| why.strip_prefix(en).map(|rest| format!("{es}{rest}")))
+        .unwrap_or_else(|| why.to_owned()),
+    }
+}
+
+/// The Spanish of a whole reason the tool host or Clio gives an item, or bypass for leaving it.
+fn spanish(why: &str) -> Option<&'static str> {
+    use clio_toolhost::{ask, manage, mcp};
+    Some(match why {
+        // Why it waits, as stored with the item.
+        ask::MACHINE => {
+            "actúa sobre la máquina (apagarla, sus usuarios o sudo), no sobre Clio, y no arranca nada fuera de la jaula"
+        }
+        ask::SSH_DIR => "~/.ssh es solo tuyo: un archivo de ahí se lee o se cambia solo con tu sí",
+        ask::SIGNS_IN => {
+            "entrar a un servidor MCP o salir de él, y su credencial en el baúl, nunca son un comando del modelo: para entrar, lo pide con mcp_manage (acción sign-in) y Clio lo abre en tu pantalla; nunca lo corre, ni te pide su dirección, código o token"
+        }
+        ask::OWN_COMMAND => {
+            "es uno de tus propios comandos de Clio (responder a lo que espera, escribir tu memoria o tus bloques, bypass, el baúl o las claves, la configuración de Clio, una corrida nueva, servicios, servidores MCP, skills o rondas), o una línea que arranca código fuera de la jaula y nombra a Clio: nunca es un comando del modelo; para eso usa sus herramientas (memory_block_edit, service_manage, mcp_manage, skill_manage, skill_add), y lo que es tuyo te espera"
+        }
+        ask::BODY_LINE => {
+            "una línea de este texto de varias líneas, leída sola, parece uno de tus comandos o un programa que arranca o controla algo (puede empezar con `clio …`, `at`, `reboot`…, o traer uno entre comillas invertidas): un mensaje o un cuerpo va en un archivo: se escribe con fs_write y se usa git commit -F <file> o gh … --body-file <file>"
+        }
+        clio_toolhost::SUSPECT_REASON => {
+            "la sesión leyó texto que el juez marcó, o un archivo de instrucciones que esconde lo que pide correr"
+        }
+        clio_toolhost::ROUND_REACHES => "una ronda no llega a nada de fuera por sí sola",
+        clio_toolhost::ROUND_UNITS => "una ronda no cambia ningún servicio",
+        mcp::ASK_TOOL => "esta herramienta del servidor puede cambiar algo",
+        mcp::TOOL_CHANGED => "la herramienta cambió desde que la confirmaste",
+        manage::PERSON_OFF => "lo apagaste tú: solo tú lo vuelves a encender",
+        manage::SHIPPED => {
+            "es una skill que trae Clio: solo tú la quitas o la devuelves a una versión anterior"
+        }
+        manage::SERVICE_UNDO => {
+            "una versión anterior de un servicio puede llegar a otros hosts, secretos y rutas: solo tú lo devuelves a ella"
+        }
+        clio_toolhost::skill_add::WAITS => {
+            "una skill de fuera es texto que Clio leerá como suyo: la añades tú o, con tu bypass, la añade el juez si lee limpio cada archivo"
+        }
+        super::agent_service::TRIAL_REASON => {
+            "un servicio de agente se prueba una vez antes de quedarse; una ventana de permiso nunca responde por él, y bypass solo por uno que solo lee"
+        }
+        "a yes tries it again" => "un sí lo intenta de nuevo",
+        "a window never answers it, and bypass only one that reads" => {
+            "una ventana de permiso nunca responde por él, y bypass solo por uno que solo lee"
+        }
+        "this session read content that tried to give orders" => {
+            "esta sesión leyó contenido que intentó dar órdenes"
+        }
+        "this session read content from outside" => "esta sesión leyó contenido de fuera",
+        "it changes a skill Clio ships with" => "cambia una skill que trae Clio",
+        "you removed a skill of this name" => "quitaste una skill con este nombre",
+        "a service always waits for your approval" => "un servicio siempre espera tu aprobación",
+        "the person asked for it from Clio's catalog" => "lo pediste del catálogo de Clio",
+        "the person asked for it with /mcp add" => "lo pediste con /mcp add",
+        // Why bypass leaves it to the person (`grant::KEPT_REASONS` and Clio's own); some are
+        // stored with the item too.
+        grant::UNJUDGED_KEPT => "esta conversación leyó texto por el que el juez no respondió",
+        grant::SUSPECT_KEPT => "el juez marcó esta conversación",
+        grant::ROUND_KEPT => "es algo de una ronda",
+        grant::SECRET_KEPT => "te necesita por naturaleza: un secreto que solo tú puedes escribir",
+        grant::BLOCK_KEPT => {
+            "un cambio en tus bloques desde una conversación que leyó texto de fuera es solo tuyo: los bloques encabezan las instrucciones de Clio en cada sesión"
+        }
+        grant::SIGN_IN_KEPT => {
+            "te necesita por naturaleza: iniciar sesión nunca es un comando (el modelo lo pide con mcp_manage, acción sign-in, y Clio lo abre en tu pantalla), y cerrar sesión sigue siendo tuyo"
+        }
+        grant::OWN_KEPT => {
+            "tus propios comandos de Clio (responder a lo que espera, escribir tu memoria o tus bloques, bypass, el baúl o las claves, la configuración de Clio, una corrida nueva, servicios, servidores MCP, skills o rondas), y una línea que arranca código fuera de la jaula y nombra a Clio, son solo tuyos, nunca del juez: Clio usa sus herramientas para lo que le toca hacer"
+        }
+        grant::SHARED_KEPT => "nadie la pidió: la encontró la revisión de la carpeta compartida",
+        grant::UNCLEAN_KEPT => "el juez no la leyó limpia",
+        grant::NOT_JUDGED_NOW => {
+            "bypass hace esto solo en el momento en que se pide, después de que el juez lo lee en tu lugar"
+        }
+        grant::OUTSIDE_LIST_KEPT => "un servidor fuera de la lista verificada de Clio lo añades tú",
+        grant::SSH_KEPT => {
+            "te necesita por naturaleza: ~/.ssh es solo tuyo, nunca de una ventana de permiso ni del juez"
+        }
+        grant::AWAY_KEPT => {
+            "no había nadie en el chat: lo que envía algo afuera o gasta dinero te espera"
+        }
+        grant::PERSON_TOOL => "esta herramienta envía a tu nombre: cada uso lo apruebas tú",
+        mcp::ASK_ARGS => {
+            "esta llamada llega a otras personas (invitados, un aviso para ellos o una carpeta que puede ser suya)"
+        }
+        grant::UNLISTED_KEPT => {
+            "el catálogo de Clio no tiene esta herramienta de un servidor que puede enviar a tu nombre: puede que envíe, así que la apruebas tú"
+        }
+        manage::ALLOW_TOOL => "solo tu sí libera una herramienta",
+        grant::SERVER_CONFIRMS => {
+            "el servidor pide que confirmes esta llamada: solo tu propio sí aquí la confirma"
+        }
+        super::agent_service::AGENT_KEPT => {
+            "bypass prueba y conserva un servicio de agente solo si no llega a ninguno de tus archivos (no lee ninguno, escribe solo una carpeta nueva que guarda solo lo que escribió su prueba, y sus herramientas web solo leen, en servidores sin archivos), fue tu propio mensaje el que empezó el turno que lo escribió, la conversación no está marcada, hoy se probaron menos de 3 y, para conservarlo, su prueba corrió limpia"
+        }
+        TRIED_KEPT => "bypass lo intentó y falló",
+        PERSON_KEPT => "lo apartaste tú",
+        NOT_DONE_KEPT => "bypass no lo hizo esta vez",
+        _ => return None,
+    })
 }
 
 /// One line for the person: id, class, what, since when and until when.
@@ -722,6 +856,7 @@ pub fn line(p: &Pending, now: i64) -> String {
 /// `p`'s line in `clio pending`, and why bypass, when on, leaves it to the person.
 fn listed(dirs: &Dirs, p: &Pending, now: i64) -> String {
     let keeps = bypass_keeps(dirs, p, false).map_or_else(String::new, |why| {
+        let why = reason_shown(why);
         tr!(
             "  · bypass te lo deja a ti: {why}",
             "  · bypass leaves it to you: {why}"
@@ -1398,7 +1533,7 @@ pub fn actions(dirs: &Dirs, run: Option<&str>, json: bool) -> Res<()> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
@@ -1614,6 +1749,221 @@ mod tests {
                 grant::NOT_JUDGED_NOW
             )
         );
+    }
+
+    /// An item of `class` and `tool` waiting with `why`, as the store keeps it.
+    pub(crate) fn waiting_with(
+        class: &str,
+        tool: &str,
+        args: serde_json::Value,
+        why: Option<&str>,
+    ) -> Pending {
+        serde_json::from_value(
+            json!({"id": "ab12", "class": class, "tool": tool, "args": args,
+            "hash": "", "what": "", "run": "r1", "session": "s1", "created_ms": 0,
+            "expires_ms": 1, "state": "waiting", "reason": why}),
+        )
+        .unwrap()
+    }
+
+    /// One item of every class, each with a reason the tool host or Clio gives it: (class, tool,
+    /// args, reason). A skill's reasons joined, and a round's item as `round::with_origin` names it.
+    pub(crate) fn every_class() -> Vec<(&'static str, &'static str, serde_json::Value, String)> {
+        let draft = json!({"name": "disk-report", "description": "reports the disk",
+            "skill_md": "1. Say hello.", "files": []});
+        let exec = |c: &str| json!({"command": c});
+        vec![
+            (
+                "skill",
+                clio_toolhost::skill_add::TOOL,
+                json!({"name": "clio-memory", "origin": "~/.agents/skills", "description": "x"}),
+                clio_toolhost::skill_add::WAITS.into(),
+            ),
+            (
+                "skill",
+                "skill_write",
+                draft.clone(),
+                "this session read content from outside; and it changes a skill Clio ships with"
+                    .into(),
+            ),
+            (
+                "skill",
+                "skill_manage",
+                json!({"name": "first-day", "action": "remove", "why": "old"}),
+                clio_toolhost::manage::SHIPPED.into(),
+            ),
+            (
+                "service",
+                "service_write",
+                draft.clone(),
+                "a service always waits for your approval".into(),
+            ),
+            (
+                "service",
+                "service_write",
+                draft,
+                super::super::agent_service::TRIAL_REASON.into(),
+            ),
+            (
+                "mcp",
+                "mcp_propose",
+                json!({"name": "github", "description": "x", "skill_md": "{}", "files": []}),
+                "the person asked for it with /mcp add".into(),
+            ),
+            (
+                "control",
+                "exec",
+                exec("clio approve x"),
+                clio_toolhost::ask::OWN_COMMAND.into(),
+            ),
+            (
+                "control",
+                "fs_read",
+                json!({"path": "/home/x/.ssh/config"}),
+                clio_toolhost::ask::SSH_DIR.into(),
+            ),
+            (
+                "control",
+                "exec",
+                exec("systemctl restart x"),
+                clio_toolhost::ROUND_UNITS.into(),
+            ),
+            (
+                "send",
+                "mcp_call",
+                json!({"server": "gmail", "tool": "send_email", "arguments": {}, "version": "1"}),
+                grant::PERSON_TOOL.into(),
+            ),
+            (
+                "send",
+                "exec",
+                exec("curl https://example.com"),
+                grant::AWAY_KEPT.into(),
+            ),
+            (
+                "send",
+                "exec",
+                exec("curl https://example.com"),
+                format!(
+                    "{} 10:00; {}",
+                    super::super::round::ORIGIN,
+                    clio_toolhost::ROUND_REACHES
+                ),
+            ),
+        ]
+    }
+
+    // With Spanish as Clio's language, `clio pending` says why each item waits in Spanish, for
+    // every class, and why bypass leaves a block change to the person; in English, as before.
+    #[test]
+    fn clio_pending_says_why_each_item_waits_in_spanish() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        for (class, tool, args, why) in every_class() {
+            let p = waiting_with(class, tool, args, Some(&why));
+            let en = listed(&d, &p, 0);
+            assert!(en.contains(&format!("«{class} · {why}»")), "{en}");
+            crate::cli::words::here(Some(crate::cli::setup::text::Lang::Es));
+            let es = reason_shown(&why);
+            let line = listed(&d, &p, 0);
+            crate::cli::words::here(None);
+            assert_ne!(es, why);
+            assert!(line.contains(&format!("«{class} · {es}»")), "{line}");
+            assert!(!line.contains(&why), "{line}");
+        }
+        // The item the Mac set aside (the plan's «Lo que se vio en el Mac»), word for word.
+        crate::cli::words::here(Some(crate::cli::setup::text::Lang::Es));
+        let (c, t0, a, w) = every_class().swap_remove(0);
+        assert!(
+            listed(&d, &waiting_with(c, t0, a, Some(&w)), 0)
+                .contains("«skill · una skill de fuera es texto que Clio leerá como suyo: la añades tú o, con tu bypass, la añade el juez si lee limpio cada archivo»")
+        );
+        // A block change waits with no reason of its own: bypass's says why, in Spanish.
+        let mut cfg = crate::cli::home::Config::default_with(vec!["pi".into()]);
+        cfg.jev.enabled = true;
+        std::fs::create_dir_all(&d.config).unwrap();
+        std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        std::fs::create_dir_all(state(&d).join("pending")).unwrap();
+        grant::bypass_on(&state(&d)).unwrap();
+        let block = waiting_with(
+            "memory",
+            "memory_block_edit",
+            json!({"name": "preferencias", "action": "add", "text": "café"}),
+            None,
+        );
+        let line = listed(&d, &block, 0);
+        crate::cli::words::here(None);
+        assert!(line.contains("«memory»"), "{line}");
+        assert!(
+            line.contains(
+                "bypass te lo deja a ti: un cambio en tus bloques desde una conversación que leyó texto de fuera es solo tuyo"
+            ),
+            "{line}"
+        );
+        assert!(!line.contains(grant::BLOCK_KEPT), "{line}");
+    }
+
+    // A reason Clio does not know (the model's own words for an MCP server, an item stored by an
+    // older binary) is shown as it comes, in Spanish too: never dropped.
+    #[test]
+    fn a_reason_clio_does_not_know_is_shown_as_it_comes() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        crate::cli::words::here(Some(crate::cli::setup::text::Lang::Es));
+        for why in [
+            "the person asked for GitHub's tools",
+            "signing in is theirs; they do it with /mcp login <name>",
+        ] {
+            let p = waiting_with("mcp", "mcp_propose", json!({"name": "github"}), Some(why));
+            assert_eq!(reason_shown(why), why);
+            assert!(listed(&d, &p, 0).contains(&format!("«mcp · {why}»")));
+        }
+        crate::cli::words::here(None);
+    }
+
+    // Every reason the tool host and Clio give an item, and every one bypass gives for leaving it
+    // to the person, has its Spanish.
+    #[test]
+    fn every_reason_has_its_spanish() {
+        let known = [
+            clio_toolhost::ask::MACHINE,
+            clio_toolhost::ask::SSH_DIR,
+            clio_toolhost::ask::SIGNS_IN,
+            clio_toolhost::ask::OWN_COMMAND,
+            clio_toolhost::ask::BODY_LINE,
+            clio_toolhost::SUSPECT_REASON,
+            clio_toolhost::ROUND_REACHES,
+            clio_toolhost::ROUND_UNITS,
+            clio_toolhost::mcp::ASK_TOOL,
+            clio_toolhost::mcp::TOOL_CHANGED,
+            clio_toolhost::manage::PERSON_OFF,
+            clio_toolhost::manage::SHIPPED,
+            clio_toolhost::manage::SERVICE_UNDO,
+            clio_toolhost::skill_add::WAITS,
+            super::super::agent_service::TRIAL_REASON,
+            super::super::agent_service::AGENT_KEPT,
+            TRIED_KEPT,
+            PERSON_KEPT,
+            NOT_DONE_KEPT,
+            "this session read content that tried to give orders",
+            "this session read content from outside",
+            "it changes a skill Clio ships with",
+            "you removed a skill of this name",
+            "its check could not be run here: no network",
+            "a service always waits for your approval; and this session read content from outside",
+            "its trial did not run (failed: exit 1); a yes tries it again; a window never answers it, and bypass only one that reads",
+            "the person asked for it from Clio's catalog",
+            "the person asked for it with /mcp add",
+        ];
+        crate::cli::words::here(Some(crate::cli::setup::text::Lang::Es));
+        for why in known.into_iter().chain(grant::KEPT_REASONS) {
+            let es = reason_shown(why);
+            assert!(
+                es != why && !es.contains("; and "),
+                "no Spanish for {why:?}: {es}"
+            );
+        }
+        crate::cli::words::here(None);
     }
 
     // S-72: a bypass turned on before it asked nothing (its record and file as they were written
