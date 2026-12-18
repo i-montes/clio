@@ -1955,7 +1955,10 @@ pub(crate) mod tests {
     // loopback is its own (the fixed port); on macOS it is the machine's: a free port per run.
     #[test]
     fn a_program_with_hosts_finds_its_forwarder_where_it_listens() {
-        let Ok(jail) = HostJail::detect() else { return };
+        // The services' launcher (bwrap, Seatbelt), never the machine's systemd.
+        let Ok(jail) = HostJail::with(Launcher::JAILED) else {
+            return;
+        };
         let t = tmp();
         let d = dirs_in(t.path());
         let r = runner(&d, &jail, t.path());
