@@ -274,8 +274,9 @@ table! {
     CloudAccount: "¿En cuál de tus cuentas de Cloudflare va la nube?", "Which of your Cloudflare accounts does the cloud go in?";
     CloudUploadSecrets: "¿Subir la memoria igual?", "Upload the memory anyway?";
     CloudSetAside: "¿Apartarla y traer la memoria de la nube?", "Set it aside and bring the memory from the cloud?";
-    CloudRestoreWithoutSecrets: "Algunas memorias parecen llevar un secreto: ¿restaurar sin ellas?", "Some memories seem to carry a secret: restore without them?";
-    CloudTakeOver: "¿Este equipo pasa a ser el que escribe? El otro dejará de subir.", "Does this device become the one that writes? The other one stops uploading.";
+    CloudRestoreOne: "1 memoria parece llevar un secreto: ¿restaurar sin ella?", "1 memory seems to carry a secret: restore without it?";
+    CloudRestoreMany: "{} memorias parecen llevar un secreto: ¿restaurar sin ellas?", "{} memories seem to carry a secret: restore without them?";
+    CloudTakeOver: "¿Este equipo pasa a ser el que escribe? «{}» dejará de subir.", "Does this device become the one that writes? «{}» stops uploading.";
     QuestionsLeft: "Hay preguntas nuevas ({}): corre «clio update» en una terminal.", "There are new questions ({}): run `clio update` in a terminal.";
 }
 

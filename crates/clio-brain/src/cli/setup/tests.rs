@@ -3354,6 +3354,86 @@ fn the_cloud_keys_of_0_21_are_drawn_with_clios_words() {
     }
 }
 
+// The two cloud questions that carry data in clio-memory's text (a device's name, a count) say
+// it in English too; a text of another shape is shown as clio-memory sent it, never a fixed
+// sentence that drops the data. In Spanish, always clio-memory's text.
+#[test]
+fn the_cloud_questions_with_data_keep_it_in_english() {
+    const TAKE: &str = "cloud.take_over";
+    const RESTORE: &str = "cloud.restore_without_secrets";
+    let cases = [
+        (
+            TAKE,
+            "¿Este equipo pasa a ser el que escribe? «ark» dejará de subir.",
+            "Does this device become the one that writes? «ark» stops uploading.",
+        ),
+        (
+            RESTORE,
+            "1 memoria parece llevar un secreto: ¿restaurar sin ella?",
+            "1 memory seems to carry a secret: restore without it?",
+        ),
+        (
+            RESTORE,
+            "3 memorias parecen llevar un secreto: ¿restaurar sin ellas?",
+            "3 memories seem to carry a secret: restore without them?",
+        ),
+        // another shape: clio-memory's words
+        (
+            TAKE,
+            "¿Este equipo escribe desde ahora? «ark» dejará de subir.",
+            "",
+        ),
+        (TAKE, "¿Este equipo pasa a ser el que escribe?", ""),
+        (
+            RESTORE,
+            "Algunas memorias parecen llevar un secreto: ¿restaurar sin ellas?",
+            "",
+        ),
+        (
+            RESTORE,
+            "1 memorias parecen llevar un secreto: ¿restaurar sin ellas?",
+            "",
+        ),
+    ];
+    for lang in [Lang::En, Lang::Es] {
+        let home = tempfile::tempdir().unwrap();
+        let d = dirs(home.path());
+        let mut body = vec![HELLO.to_owned()];
+        for (i, (key, text, _)) in cases.iter().enumerate() {
+            body.push(format!(
+                r#"Q{{"kind":"confirm","id":{i},"key":"{key}","text":"{text}","default":false}}"#
+            ));
+        }
+        body.push(r#"echo '{"kind":"done","ok":true}'"#.to_owned());
+        let body: Vec<&str> = body.iter().map(String::as_str).collect();
+        fake_memory(home.path(), &body);
+        let mut ui = FakeUi {
+            answers: cases.iter().map(|_| Answer::Choice(0)).collect(),
+            ..FakeUi::default()
+        };
+        super::questions::ask_pieces(&d, lang, &mut ui);
+        let drawn: Vec<&str> = ui
+            .qs
+            .iter()
+            .map(|q| match q {
+                Ask::Choice { title, .. } => title.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let want: Vec<&str> = cases
+            .iter()
+            .map(|(_, text, en)| {
+                if lang == Lang::En && !en.is_empty() {
+                    *en
+                } else {
+                    *text
+                }
+            })
+            .collect();
+        assert_eq!(drawn, want, "{lang:?}");
+    }
+}
+
 // The link code goes only to clio-memory's input: nothing Clio writes keeps it.
 #[test]
 fn the_link_code_lands_in_no_file() {
