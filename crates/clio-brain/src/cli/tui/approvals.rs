@@ -1019,6 +1019,32 @@ mod tests {
         ])
     }
 
+    // S-36: every row of what is asked (its head, then `BlockAsk::parts`: what a yes does, then
+    // each item's rows, several items, several rows each) is drawn in the chat, in order: none
+    // is dropped, first, middle or last.
+    #[test]
+    fn every_row_of_every_item_is_drawn_in_the_chat_in_order() {
+        let (a, _) = feed(idle(), vec![three()]);
+        let parts = a.confirm.as_ref().unwrap().block.as_ref().unwrap().parts();
+        // The chat's own head first, then every part.
+        let lines: Vec<String> = std::iter::once("Clio set aside 3 items.")
+            .chain(parts.iter().flat_map(|(_, t)| t.split('\n')))
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert!(lines.len() > 10, "{lines:?}");
+        let t = a.now_ms + 2_000;
+        let (_, seen, _) = read_to_the_end(a, 80, 16, t);
+        let seen = seen.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut at = 0;
+        for l in &lines {
+            let i = seen[at..]
+                .find(l.as_str())
+                .unwrap_or_else(|| panic!("{l:?} missing or out of order: {seen}"));
+            at += i + l.len();
+        }
+    }
+
     // S-36 S-70: three items of different kinds wait: ONE question, and the chat lists each whole,
     // as its own box shows it, under what a yes does; nothing answers before the quiet second;
     // then Enter answers all of them yes, once; then ONE turn.
