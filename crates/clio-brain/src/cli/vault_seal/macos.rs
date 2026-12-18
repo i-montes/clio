@@ -26,8 +26,12 @@ use crate::cli::timer::daemon_installed;
 use crate::cli::{Res, mkdir_private, write_private};
 
 /// Why this machine cannot seal.
-pub const UNAVAILABLE: &str =
-    "sealing needs /usr/bin/security and a login Keychain, and this Mac has neither";
+pub fn unavailable() -> &'static str {
+    crate::cli::words::pick(
+        "sellar necesita /usr/bin/security y un llavero de inicio de sesión, y este Mac no tiene ninguno",
+        "sealing needs /usr/bin/security and a login Keychain, and this Mac has neither",
+    )
+}
 
 /// The Keychain item: its service and account. Tests use their own, so a real Keychain test
 /// never touches the person's seal.

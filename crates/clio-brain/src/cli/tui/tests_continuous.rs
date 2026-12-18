@@ -1213,11 +1213,11 @@ fn bypass_is_offered_once_at_the_end_of_the_first_day() {
     // Its line, then what the question asks, whole.
     assert_eq!(
         a.chat.items.iter().rev().nth(1),
-        Some(&Item::Note(pending::BYPASS_OFFER.into()))
+        Some(&Item::Note(pending::bypass_offer_line().into()))
     );
     assert!(matches!(a.chat.items.last(), Some(Item::Detail(_))));
     assert_eq!(
-        pending::BYPASS_OFFER,
+        pending::bypass_offer_line(),
         "Clio can finish work without stopping at each step. This is the same switch as /bypass on:"
     );
     // Offered: the chat stops asking.

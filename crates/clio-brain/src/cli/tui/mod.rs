@@ -844,7 +844,11 @@ fn hand_summary(reference: &str) {
 
 /// The box of a waiting item, for `/pending`.
 fn pick(p: &clio_toolhost::pending::Pending, suspect: bool) -> commands::Pick {
-    let what = format!("{} {}", super::pending::label(p), super::pending::what(p));
+    let what = format!(
+        "{} {}",
+        super::pending::label(p),
+        super::pending::what_shown(p)
+    );
     let mut k = commands::Pick::new(&p.id, &what);
     k.block = ask::BlockAsk::new(p, suspect);
     k.secret = clio_toolhost::pending::secret_of(p)
@@ -879,7 +883,7 @@ pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Vec<String>> {
         if let Some(r) = s.first_day(&p.id) {
             acted.get_or_insert_with(Vec::new).push(match r {
                 Ok(n) => n,
-                Err(e) => format!("could not be done by itself: {e}; it asks you now"),
+                Err(e) => asks_now(&e),
             });
             continue;
         }
@@ -887,7 +891,7 @@ pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Vec<String>> {
         if let Some(r) = s.on_word(&p.id) {
             acted.get_or_insert_with(Vec::new).push(match r {
                 Ok(n) => n,
-                Err(e) => format!("could not be done by itself: {e}; it asks you now"),
+                Err(e) => asks_now(&e),
             });
             continue;
         }
@@ -897,20 +901,30 @@ pub(crate) fn grant_waiting(d: &Dirs, s: &dyn Session) -> Option<Vec<String>> {
         let note = match s.grant(&p.id) {
             Ok(n) => n,
             // An MCP call approved that could not run is closed: no box comes for it.
-            Err(e) if closed_not_run(d, &p.id) => format!(
+            Err(e) if closed_not_run(d, &p.id) => crate::tr!(
+                "no se pudo hacer sola: {e}; {}",
                 "could not be done by itself: {e}; {}",
-                clio_toolhost::pending::NOT_RUN_CLOSED
+                words::pick(
+                    "está cerrado, y la misma llamada pedida otra vez es un ítem nuevo",
+                    clio_toolhost::pending::NOT_RUN_CLOSED
+                )
             ),
             // Tried and failed: it asks the person from now on (`pending::tried`).
-            Err(e) if super::pending::tried(d, &p) => {
-                format!("could not be done by itself: {e}; it asks you now")
-            }
+            Err(e) if super::pending::tried(d, &p) => asks_now(&e),
             // Never tried (turned off meanwhile): no outcome to tell.
             Err(_) => continue,
         };
         acted.get_or_insert_with(Vec::new).push(note);
     }
     acted
+}
+
+/// What the chat says of an act Clio tried by herself and could not do: it asks the person now.
+fn asks_now(e: &str) -> String {
+    crate::tr!(
+        "no se pudo hacer sola: {e}; ahora te lo pregunta",
+        "could not be done by itself: {e}; it asks you now"
+    )
 }
 
 /// Held while the chat checks what waits (`Cmd::CheckApprovals`) or answers the person's own
@@ -2216,11 +2230,13 @@ impl Ctx {
                         let ended = match &session {
                             Some(s) if marks.suspect || marks.silent => match s.clear_marks() {
                                 Ok(e) if e.is_empty() => String::new(),
-                                Ok(e) => format!(
+                                Ok(e) => crate::tr!(
+                                    " Las marcas de esta conversación terminaron ({}).",
                                     " This conversation's marks ended ({}).",
                                     e.join(", ")
                                 ),
-                                Err(e) => format!(
+                                Err(e) => crate::tr!(
+                                    " Las marcas de esta conversación no se pudieron terminar ({e}): Clio sigue sin hacer aquí nada que te preguntaría. Prueba /bypass off y /bypass on de nuevo.",
                                     " This conversation's marks could not be ended ({e}): Clio still does nothing here that would ask you. Try /bypass off and /bypass on again."
                                 ),
                             },

@@ -1746,7 +1746,7 @@ pub(crate) mod tests {
         }
         assert_eq!(b.yes(), " yes, keep it");
         assert_eq!(
-            crate::cli::pending::service_no(&keep).unwrap(),
+            crate::cli::pending::service_no(&keep, crate::cli::setup::text::Lang::En).unwrap(),
             "the service «research» is not registered; the trial's files stay: clio undo 20261206-100000-ab12 takes them back"
         );
         let empty = agent_item(&d, &m, serde_json::json!({"trial": "", "verdict": "tried"}));

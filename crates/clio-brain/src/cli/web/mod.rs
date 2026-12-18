@@ -33,7 +33,7 @@ use tiny_http::{Header, Method, Request, Response};
 use super::doctor::{self, Report};
 use super::home::{Config, Dirs};
 use super::tui::sanitize;
-use super::{Args, Res, mcp_login};
+use super::{Args, Res, mcp_login, words};
 use crate::tr;
 use clio_brain::memory_daemon;
 use clio_brain::memory_link::EmbedModel;
@@ -61,7 +61,11 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     // address on the person's screen only.
     let chat = args.flag("--chat");
     if !args.rest()?.is_empty() {
-        return Err("usage: clio web [--logout] [--no-browser]".into());
+        return Err(words::pick(
+            "uso: clio web [--logout] [--no-browser]",
+            "usage: clio web [--logout] [--no-browser]",
+        )
+        .into());
     }
     // The person's own command (S-72): its output holds the way in. From the chat, the input is
     // still the person's terminal.
@@ -385,7 +389,13 @@ impl Server {
         let read = matches!(rq.method(), Method::Get | Method::Head);
         if path != "/api" && !path.starts_with("/api/") {
             if !read {
-                return (Reply::error(405, "method not allowed"), None);
+                return (
+                    Reply::error(
+                        405,
+                        words::pick("método no permitido", "method not allowed"),
+                    ),
+                    None,
+                );
             }
             return (static_file(path), None);
         }
@@ -402,7 +412,10 @@ impl Server {
                     .is_err()
                 || body.len() > MAX_BODY
             {
-                return (Reply::error(413, "too large"), None);
+                return (
+                    Reply::error(413, words::pick("demasiado grande", "too large")),
+                    None,
+                );
             }
         }
         if (rq.method(), path) == (&Method::Post, "/api/login") {
@@ -411,7 +424,10 @@ impl Server {
         let tokens = header(rq, "Cookie").map(auth::cookies).unwrap_or_default();
         let csrf = header(rq, auth::HEADER).unwrap_or("");
         if !auth::valid(&self.dirs, &tokens, csrf) {
-            return (Reply::error(401, "no session"), None);
+            return (
+                Reply::error(401, words::pick("sin sesión", "no session")),
+                None,
+            );
         }
         match (rq.method(), path) {
             (Method::Get, "/api/session") => (Reply::json(200, &json!({"ok": true})), None),
@@ -459,7 +475,10 @@ impl Server {
                 let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 match parts::route(&self.parts, &self.dirs, m.as_str(), path, &body) {
                     Some((status, v)) => (Reply::json(status, &v), None),
-                    None => (Reply::error(404, "not found"), None),
+                    None => (
+                        Reply::error(404, words::pick("no existe", "not found")),
+                        None,
+                    ),
                 }
             }
         }
@@ -481,8 +500,17 @@ impl Server {
                 }
                 Err(e) => (Reply::error(500, &e), None),
             },
-            auth::Login::Refused => (Reply::error(403, "wrong or expired code"), None),
-            auth::Login::Alarm => (Reply::error(403, "the code was used"), Some(Stop::Alarm)),
+            auth::Login::Refused => (
+                Reply::error(
+                    403,
+                    words::pick("código equivocado o vencido", "wrong or expired code"),
+                ),
+                None,
+            ),
+            auth::Login::Alarm => (
+                Reply::error(403, words::pick("el código ya se usó", "the code was used")),
+                Some(Stop::Alarm),
+            ),
         }
     }
 }
@@ -498,7 +526,7 @@ fn static_file(path: &str) -> Reply {
         return Reply::file(rel, b);
     }
     if rel.starts_with("assets/") {
-        return Reply::error(404, "not found");
+        return Reply::error(404, words::pick("no existe", "not found"));
     }
     match assets::find("index.html") {
         Some(b) => Reply::file("index.html", b),

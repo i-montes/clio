@@ -70,7 +70,13 @@ impl Explorer {
             }),
             (Method::Post, "/relations") => parse::<Link>(body).and_then(|r| {
                 let relation = r.relation().ok_or_else(|| {
-                    Fail::Bad("type: related, compatible, scoped or conflicts_with".into())
+                    Fail::Bad(
+                        crate::cli::words::pick(
+                            "type: related, compatible, scoped o conflicts_with",
+                            "type: related, compatible, scoped or conflicts_with",
+                        )
+                        .into(),
+                    )
                 })?;
                 write(dirs, |l| {
                     l.relate_as_person(MemoryId(r.source), MemoryId(r.target), relation)?;
@@ -88,7 +94,9 @@ impl Explorer {
         match out {
             Ok(v) => Reply::json(200, &v),
             Err(Fail::Bad(why)) => Reply::error(400, &why),
-            Err(Fail::Missing) => Reply::error(404, "not found"),
+            Err(Fail::Missing) => {
+                Reply::error(404, crate::cli::words::pick("no existe", "not found"))
+            }
             Err(Fail::Refused(why)) if why == explain(&Error::NotFound) => Reply::error(404, &why),
             Err(Fail::Refused(why)) => Reply::error(422, &why),
         }
@@ -117,7 +125,8 @@ impl Explorer {
             }),
             (Method::Post, Some("forget")) => write(dirs, |l| {
                 if let Some(block) = l.block_of(id)? {
-                    return Err(format!(
+                    return Err(crate::tr!(
+                        "esa memoria está en tu bloque '{block}': sácala de ahí",
                         "that memory is in your block '{block}': take it out there"
                     ));
                 }
@@ -437,10 +446,13 @@ struct Edit {
 /// `PATCH /api/memory/{id}`: the person's correction. A memory of a fixed block is corrected in
 /// its block, where it keeps its place.
 fn edit(dirs: &Dirs, id: MemoryId, e: &Edit) -> Out {
-    let category = match e.category.as_deref().filter(|c| !c.is_empty()) {
-        Some(c) => Some(Category::parse(c).ok_or_else(|| Fail::Bad(format!("no category {c:?}")))?),
-        None => None,
-    };
+    let category =
+        match e.category.as_deref().filter(|c| !c.is_empty()) {
+            Some(c) => Some(Category::parse(c).ok_or_else(|| {
+                Fail::Bad(crate::tr!("no hay categoría {c:?}", "no category {c:?}"))
+            })?),
+            None => None,
+        };
     write(dirs, |l| {
         if let Some(block) = l.block_of(id)? {
             let row = l.block_replace(block, id, &e.text)?;
@@ -449,9 +461,17 @@ fn edit(dirs: &Dirs, id: MemoryId, e: &Edit) -> Out {
         let o = l.update_as_person(id, &e.text, e.title.as_deref(), category)?;
         if o.kind != OpKind::Update {
             return Err(if o.memory == id {
-                "nothing changed: the memory keeps a title and a category with its text, so change the text too".into()
+                crate::cli::words::pick(
+                    "no cambió nada: la memoria guarda un título y una categoría con su texto, así que cambia también el texto",
+                    "nothing changed: the memory keeps a title and a category with its text, so change the text too",
+                )
+                .into()
             } else {
-                format!("that text is already memory m{}", o.memory.0)
+                crate::tr!(
+                    "ese texto ya es la memoria m{}",
+                    "that text is already memory m{}",
+                    o.memory.0
+                )
             });
         }
         Ok(json!({"ok": true, "id": o.memory.0, "op": o.op.0}))

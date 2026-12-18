@@ -1264,10 +1264,10 @@ fn key(app: &mut App, k: KeyEvent) -> Vec<Cmd> {
 fn undo_note(lines: &[String]) -> String {
     let first = lines.first().map_or("", |l| l.trim());
     if first.starts_with("nothing is left to undo") {
-        return "nothing to undo".to_owned();
+        return crate::cli::words::pick("nada que deshacer", "nothing to undo").to_owned();
     }
     if let Some(done) = first.strip_prefix("undone: ") {
-        return format!("undone: {done}");
+        return crate::tr!("deshecho: {done}", "undone: {done}");
     }
     fn said(l: &str) -> &str {
         l.trim().split(' ').next().unwrap_or("")
@@ -1283,9 +1283,15 @@ fn undo_note(lines: &[String]) -> String {
         .filter(|l| matches!(said(l), "left" | "could"))
         .count();
     if left == 0 {
-        format!("undone: {back} file(s) went back as they were")
+        crate::tr!(
+            "deshecho: {back} archivo(s) volvieron a como estaban",
+            "undone: {back} file(s) went back as they were"
+        )
     } else {
-        format!("undone: {back} file(s) went back as they were, {left} left alone")
+        crate::tr!(
+            "deshecho: {back} archivo(s) volvieron a como estaban, {left} se dejaron como están",
+            "undone: {back} file(s) went back as they were, {left} left alone"
+        )
     }
 }
 
@@ -2191,7 +2197,7 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             app.chat.first_day = false;
             app.offer_queued = true;
             app.chat.items.push(super::chat::Item::Note(
-                crate::cli::pending::BYPASS_OFFER.into(),
+                crate::cli::pending::bypass_offer_line().into(),
             ));
             background(app, Bg::Confirm(Ok(c)))
         }

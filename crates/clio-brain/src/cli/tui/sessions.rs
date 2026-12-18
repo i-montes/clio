@@ -196,10 +196,10 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
 pub fn ago(now_ms: i64, then_ms: i64) -> String {
     let s = (now_ms - then_ms).max(0) / 1000;
     match s {
-        0..=59 => "now".into(),
-        60..=3599 => format!("{} min ago", s / 60),
-        3600..=86_399 => format!("{} h ago", s / 3600),
-        _ => format!("{} d ago", s / 86_400),
+        0..=59 => crate::cli::words::pick("ahora", "now").into(),
+        60..=3599 => crate::tr!("hace {} min", "{} min ago", s / 60),
+        3600..=86_399 => crate::tr!("hace {} h", "{} h ago", s / 3600),
+        _ => crate::tr!("hace {} d", "{} d ago", s / 86_400),
     }
 }
 

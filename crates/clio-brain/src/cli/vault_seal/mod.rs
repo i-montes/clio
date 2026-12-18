@@ -21,7 +21,7 @@ use os::forget_item;
 /// `available`: whether this machine can seal. `seal`: seals `pass` (a failed seal never leaves
 /// half of one where a good one was). `unseal`: the passphrase sealed here, `None` when nothing
 /// was.
-pub use os::{UNAVAILABLE, available, seal, unseal};
+pub use os::{available, seal, unavailable, unseal};
 
 pub const UNSEAL_FAILED: &str = "the sealed passphrase does not open on this machine";
 

@@ -58,7 +58,7 @@ pub(crate) fn pending_list(d: &Dirs) -> Value {
                 "tool": sanitize::line(&p.tool),
                 "class": p.class.to_string(),
                 "reason": p.reason.as_deref().map(|r| clean(&s, &pending::reason_shown(r))),
-                "what": clean(&s, &pending::what(&p)),
+                "what": clean(&s, &pending::what_shown(&p)),
                 "rows": rows,
                 "secret": secret,
                 "suspect": suspect,
@@ -196,8 +196,8 @@ pub(crate) fn bypass(d: &Dirs) -> Value {
         "on": pending::bypass_now(d).map(|w| json!({ "since_ms": w.opened_ms })),
         "history": history(&s, pending::bypass_history(d, BYPASS_ACTS)),
         // The `/bypass on` box's own words, for the page's.
-        "box": pending::BYPASS_BOX,
-        "keeps": pending::BYPASS_KEEPS,
+        "box": pending::bypass_box(),
+        "keeps": pending::bypass_still_asks(),
         "judge": pending::judge_on(d),
     })
 }

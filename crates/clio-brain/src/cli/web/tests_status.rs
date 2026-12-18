@@ -202,3 +202,30 @@ fn the_acts_of_a_window_and_of_bypass_come_with_no_key() {
         assert!(acts.contains("curl -H 'x-api-key: "), "{path}: {acts}");
     }
 }
+
+// `/api/bypass` with `ui.language = es`: the page's box, its line and what still asks come in
+// the person's Spanish, not the server's English.
+#[test]
+fn the_page_reads_bypass_in_the_persons_language() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    std::fs::create_dir_all(pending::state(&d)).unwrap();
+    super::super::words::here(Some(super::super::setup::text::Lang::Es));
+    let v = super::status::bypass(&d);
+    super::super::words::here(None);
+    assert_eq!(v["line"], "bypass está apagado");
+    assert!(
+        v["box"]
+            .as_str()
+            .unwrap()
+            .starts_with("Con bypass encendido Clio no te pregunta nada"),
+        "{v}"
+    );
+    assert!(
+        v["keeps"]
+            .as_str()
+            .unwrap()
+            .starts_with("Lo que sigue preguntándote"),
+        "{v}"
+    );
+}

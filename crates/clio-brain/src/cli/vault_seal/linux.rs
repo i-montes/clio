@@ -15,8 +15,12 @@ use crate::cli::{Res, io_err, mkdir_private, set_mode};
 const SYSTEMD_CREDS: &str = "/usr/bin/systemd-creds";
 const CREDENTIAL: &str = "clio-vault";
 /// Why this machine cannot seal.
-pub const UNAVAILABLE: &str =
-    "sealing needs systemd-creds from systemd 256 or newer, and this machine has none";
+pub fn unavailable() -> &'static str {
+    crate::cli::words::pick(
+        "sellar necesita systemd-creds de systemd 256 o más nuevo, y esta máquina no lo tiene",
+        "sealing needs systemd-creds from systemd 256 or newer, and this machine has none",
+    )
+}
 /// `--user` credentials arrived in systemd 256.
 const MIN_SYSTEMD: u32 = 256;
 

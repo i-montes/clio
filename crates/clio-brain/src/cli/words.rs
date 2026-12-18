@@ -49,8 +49,17 @@ pub fn pick(es: &'static str, en: &'static str) -> &'static str {
 }
 
 /// `format!` in the screen's language: `tr!("hola {x}", "hello {x}")`, arguments shared.
+/// `tr!(@lang; "hola", "hello")` picks by `lang` instead: one function serves the person and,
+/// with `Lang::En`, the model.
 #[macro_export]
 macro_rules! tr {
+    (@$l:expr; $es:literal, $en:literal $($args:tt)*) => {
+        if $l == $crate::cli::setup::text::Lang::Es {
+            format!($es $($args)*)
+        } else {
+            format!($en $($args)*)
+        }
+    };
     ($es:literal, $en:literal $($args:tt)*) => {
         if $crate::cli::words::lang() == $crate::cli::setup::text::Lang::Es {
             format!($es $($args)*)

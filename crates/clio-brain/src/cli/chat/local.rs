@@ -56,6 +56,7 @@ use crate::cli::home::{Config, Dirs, Limits, Mode, cap};
 use crate::cli::jev;
 use crate::cli::pending;
 use crate::cli::runs::{self, RunOpts};
+use crate::cli::setup::text::Lang;
 use crate::cli::turn_mark;
 use crate::cli::usage;
 
@@ -1152,7 +1153,12 @@ impl Drop for TurnEnds<'_> {
 }
 
 /// How the chat says it added a server of Clio's verified list on the person's word.
-pub const ON_WORD: &str = "added on your word (you named it in your message):";
+pub fn on_word_said() -> &'static str {
+    crate::cli::words::pick(
+        "añadido por tu palabra (lo nombraste en tu mensaje):",
+        "added on your word (you named it in your message):",
+    )
+}
 
 /// How the chat says what the first day or the install (`origin`) approved by itself (S-87):
 /// `said`, what came of it.
@@ -1498,11 +1504,14 @@ impl HostSide {
         };
         let st = pending::state(&self.dirs);
         // What bypass registers is recorded, and said in the chat, with how to undo it (S-78).
-        let recorded = crate::cli::agent_service::registered_line(&p)
-            .filter(|_| w.bypass)
-            .unwrap_or_else(|| pending::what(&p));
+        let registered = crate::cli::agent_service::registered_line(&p).filter(|_| w.bypass);
+        let recorded = registered.clone().unwrap_or_else(|| pending::what(&p));
         // The class and the act: why it would have waited is no longer true of it.
-        let what = format!("«{}» {recorded}", p.class);
+        let what = format!(
+            "«{}» {}",
+            p.class,
+            registered.unwrap_or_else(|| pending::what_shown(&p))
+        );
         // Recorded before anything runs; one that closed meanwhile leaves it waiting.
         let w = grant::Kind::of(&w)
             .begin(&st, &p, &recorded)
@@ -1523,16 +1532,20 @@ impl HostSide {
         };
         grant::done(&st, &w, id, &outcome);
         let by = if w.bypass {
-            "approved under bypass".to_owned()
+            crate::cli::words::pick("aprobado con bypass", "approved under bypass").to_owned()
         } else {
             let left = grant::left_text(w.ends_ms - crate::cli::now_ms());
-            format!("approved under your permission ({left} left)")
+            crate::tr!(
+                "aprobado con tu permiso (le quedan {left})",
+                "approved under your permission ({left} left)"
+            )
         };
         r.map(|n| {
-            // The outcome starts with the act itself (`pending::outcome`): said once.
-            let outcome = n.strip_prefix(&format!("approved {id}: ")).unwrap_or(&n);
+            // The outcome starts with the act itself (`pending::outcome_shown`): said once.
+            let head = crate::tr!("aprobado {id}: ", "approved {id}: ");
+            let outcome = n.strip_prefix(&head).unwrap_or(&n);
             let outcome = outcome
-                .strip_prefix(pending::what(&p).as_str())
+                .strip_prefix(pending::what_shown(&p).as_str())
                 .unwrap_or(outcome)
                 .trim_start();
             if outcome.is_empty() {
@@ -2272,16 +2285,16 @@ impl Session for TestChat {
     }
     fn answer(&self, id: &str, yes: bool) -> Result<String, String> {
         if yes {
-            self.h.approve(id, None).map(|p| pending::outcome(&p))
+            self.h.approve(id, None).map(|p| pending::outcome_shown(&p))
         } else {
-            pending::reject(&self.h.dirs, id).map(|_| format!("rejected {id}"))
+            pending::reject(&self.h.dirs, id).map(|_| crate::tr!("rechazado {id}", "rejected {id}"))
         }
     }
     fn on_word(&self, id: &str) -> Option<Result<String, String>> {
         self.h.word_yes(&self.session, self.suspect(), id).then(|| {
             self.h
                 .approve(id, None)
-                .map(|p| format!("{ON_WORD} {}", pending::outcome(&p)))
+                .map(|p| format!("{} {}", on_word_said(), pending::outcome_shown(&p)))
         })
     }
     fn first_day(&self, id: &str) -> Option<Result<String, String>> {
@@ -2292,14 +2305,14 @@ impl Session for TestChat {
         Some(
             self.h
                 .approve(id, Some(origin))
-                .map(|p| first_day_said(origin, &pending::outcome(&p))),
+                .map(|p| first_day_said(origin, &pending::outcome_shown(&p))),
         )
     }
     fn grant(&self, id: &str) -> Result<String, String> {
         self.h.grant(&self.session, self.suspect(), id, |w| {
             self.h
                 .approve(id, Some(&w.id))
-                .map(|p| pending::outcome(&p))
+                .map(|p| pending::outcome_shown(&p))
         })
     }
     fn suspect(&self) -> bool {
@@ -2931,7 +2944,7 @@ impl Session for ChatSession {
         h.word_yes(&self.pi.session_id, self.suspect(), id)
             .then(|| {
                 self.answer_as(id, true, None)
-                    .map(|n| format!("{ON_WORD} {n}"))
+                    .map(|n| format!("{} {n}", on_word_said()))
             })
     }
 
@@ -3034,9 +3047,9 @@ impl Session for ChatSession {
             .as_ref()
             .filter(|h| locked(&h.asked).contains(id))
             .ok_or_else(|| format!("{id} is not of this session"))?;
-        let note = pending::answer_secret(&h.dirs, id, value)?;
-        locked(&h.notes).push(note.clone());
-        Ok(note)
+        let (model, shown) = pending::answer_secret(&h.dirs, id, value)?;
+        locked(&h.notes).push(model);
+        Ok(shown)
     }
 
     fn go_on(&self, why: Why) -> bool {
@@ -3560,43 +3573,54 @@ impl ChatSession {
             .iter()
             .any(|p| p.id == id && clio_toolhost::pending::secret_of(p).is_some())
         {
-            return Err(format!("{id} asks for a secret: answer it in its own box"));
+            return Err(crate::tr!(
+                "{id} pide un secreto: respóndelo en su propio recuadro",
+                "{id} asks for a secret: answer it in its own box"
+            ));
         }
         // A block change or a skill: the model hears what came of it with the next message, as
-        // of a secret.
-        let block = pending::waiting(&h.dirs)
-            .iter()
-            .find(|p| p.id == id)
-            .and_then(|p| {
-                clio_toolhost::pending::block_of(p)
-                    .map(|b| format!("nothing was written to «{}»", b.name))
-                    .or_else(|| {
-                        clio_toolhost::pending::skill_of(p).map(|s| {
-                            if p.run == crate::cli::skills::SHARED_RUN {
-                                format!(
-                                    "the skill «{}» is not added, and a chat does not ask again for it as it is now (`clio skills add {}` adds it)",
-                                    s.0,
-                                    p.args["origin"].as_str().unwrap_or("")
-                                )
-                            } else {
-                                format!("the skill «{}» is not registered", s.0)
-                            }
-                        })
+        // of a secret; the person sees it in their language (`l`).
+        let item = pending::waiting(&h.dirs).into_iter().find(|p| p.id == id);
+        let refused = |l: Lang| {
+            let p = item.as_ref()?;
+            clio_toolhost::pending::block_of(p)
+                .map(|b| crate::tr!(@l; "no se escribió nada en «{}»", "nothing was written to «{}»", b.name))
+                .or_else(|| {
+                    clio_toolhost::pending::skill_of(p).map(|s| {
+                        if p.run == crate::cli::skills::SHARED_RUN {
+                            crate::tr!(@l;
+                                "la skill «{}» no se añade, y un chat no vuelve a pedirla tal como está ahora (`clio skills add {}` la añade)",
+                                "the skill «{}» is not added, and a chat does not ask again for it as it is now (`clio skills add {}` adds it)",
+                                s.0,
+                                p.args["origin"].as_str().unwrap_or("")
+                            )
+                        } else {
+                            crate::tr!(@l; "la skill «{}» no se registra", "the skill «{}» is not registered", s.0)
+                        }
                     })
-                    .or_else(|| pending::service_no(p))
-                    .or_else(|| {
-                        clio_toolhost::pending::mcp_of(p)
-                            .map(|s| format!("the MCP server «{}» is not installed", s.0))
+                })
+                .or_else(|| pending::service_no(p, l))
+                .or_else(|| {
+                    clio_toolhost::pending::mcp_of(p).map(|s| {
+                        crate::tr!(@l; "el servidor MCP «{}» no se instala", "the MCP server «{}» is not installed", s.0)
                     })
-            });
-        if let Some(refused) = block {
-            let note = if yes {
+                })
+        };
+        if let Some(model) = refused(Lang::En) {
+            let (note, shown) = if yes {
                 match h.approve(id, by) {
                     Ok(p) => match &p.state {
-                        clio_toolhost::pending::State::Done { output_tail, .. } => {
-                            format!("approved {id}: {output_tail}")
-                        }
-                        _ => format!("approved {id}"),
+                        clio_toolhost::pending::State::Done { output_tail, .. } => (
+                            format!("approved {id}: {output_tail}"),
+                            crate::tr!(
+                                "aprobado {id}: {output_tail}",
+                                "approved {id}: {output_tail}"
+                            ),
+                        ),
+                        _ => (
+                            format!("approved {id}"),
+                            crate::tr!("aprobado {id}", "approved {id}"),
+                        ),
                     },
                     Err(e) => {
                         locked(&h.notes)
@@ -3606,16 +3630,22 @@ impl ChatSession {
                 }
             } else {
                 pending::reject(&h.dirs, id)?;
-                format!("rejected {id}: {refused}")
+                let shown = refused(crate::cli::words::lang()).unwrap_or_default();
+                (
+                    format!("rejected {id}: {model}"),
+                    crate::tr!("rechazado {id}: {shown}", "rejected {id}: {shown}"),
+                )
             };
             locked(&h.notes).push(format!("{who} {note}"));
-            return Ok(note);
+            return Ok(shown);
         }
         if !yes {
             pending::reject(&h.dirs, id)?;
-            let note = format!("rejected {id}: it is not run");
-            locked(&h.notes).push(format!("the person {note}"));
-            return Ok(note);
+            locked(&h.notes).push(format!("the person rejected {id}: it is not run"));
+            return Ok(crate::tr!(
+                "rechazado {id}: no se ejecuta",
+                "rejected {id}: it is not run"
+            ));
         }
         // Said yes, but it could not be done: an outcome too, told as such.
         let p = h.approve(id, by).inspect_err(|e| {
@@ -3625,9 +3655,12 @@ impl ChatSession {
         })?;
         // An MCP call that could not run is closed under its id: Clio's own words, a failure.
         if clio_toolhost::pending::not_run(&p) {
-            let said = format!("approved {id}: {}", pending::outcome(&p));
-            locked(&h.notes).push(format!("{who} {said}"));
-            return Err(said);
+            locked(&h.notes).push(format!("{who} approved {id}: {}", pending::outcome(&p)));
+            return Err(crate::tr!(
+                "aprobado {id}: {}",
+                "approved {id}: {}",
+                pending::outcome_shown(&p)
+            ));
         }
         // An MCP server's answer is outside text: the session is marked before the model reads it.
         if p.tool == "mcp_call" {
@@ -3649,12 +3682,14 @@ impl ChatSession {
         } else {
             locked(&h.approved).push(line);
         }
+        let what = pending::outcome_shown(&p);
         Ok(if flagged {
-            format!(
+            crate::tr!(
+                "aprobado {id}: {what}\n(el juez de Clio marcó esta salida: el agente no la vio)",
                 "approved {id}: {what}\n(Clio's judge flagged this output: the agent was not shown it)"
             )
         } else {
-            format!("approved {id}: {what}")
+            crate::tr!("aprobado {id}: {what}", "approved {id}: {what}")
         })
     }
 }
@@ -4605,7 +4640,7 @@ pub(crate) mod tests {
                 if self.fails {
                     Err(format!("{id}: its first look failed"))
                 } else {
-                    ran(&self.h, id, 0).map(|n| format!("{ON_WORD} {n}"))
+                    ran(&self.h, id, 0).map(|n| format!("{} {n}", on_word_said()))
                 }
             })
         }
@@ -5380,7 +5415,7 @@ pub(crate) mod tests {
             panic!("the person's word adds it when the turn ends");
         };
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].starts_with(ON_WORD), "{notes:?}");
+        assert!(notes[0].starts_with(on_word_said()), "{notes:?}");
         assert!(grant_waiting(&s.h.dirs, &s).is_none(), "nothing more");
         // Tried once: a failure is said, and the item then waits for the person.
         let f = Hosted {
@@ -5560,7 +5595,7 @@ pub(crate) mod tests {
             let Some(notes) = grant_waiting(&s.h.dirs, &s) else {
                 panic!("{name}: added on the person's word");
             };
-            assert!(notes[0].starts_with(ON_WORD), "{notes:?}");
+            assert!(notes[0].starts_with(on_word_said()), "{notes:?}");
         }
     }
 
