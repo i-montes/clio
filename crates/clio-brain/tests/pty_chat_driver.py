@@ -524,7 +524,15 @@ elif scenario == "skill_reload_fails":
     type_text(fd, cfg["ask3"])
     send(fd, ENTER)
     out["held"] = wait_screen(fd, cfg["held"], 10) and cfg["ask3"] in screen()
-    if not out["said"] or not out["unsent"] or not out["held"]:
+    # As the chat says: its row in the drawer opens it again, the composer's text kept, and it goes.
+    send(fd, CTRL_S)
+    out["drawer"] = wait_screen(fd, DRAWER, 15)
+    send(fd, b"j")
+    send(fd, ENTER)
+    out["reopened"] = wait_screen(fd, IDLE, 60, absent=DRAWER) and idle(fd, 60) and cfg["ask3"] in screen()
+    send(fd, ENTER)
+    out["answered3"] = wait_screen(fd, cfg["answer3"], 60) and idle(fd)
+    if not all(out.get(k) for k in ("said", "unsent", "held", "reopened", "answered3")):
         out["screen"] = screen()
     send(fd, CTRL_C)
     out["code"] = wait_exit(fd, pid)

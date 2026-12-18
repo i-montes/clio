@@ -585,14 +585,20 @@ const RELOAD_WAIT: Duration = Duration::from_secs(180);
 /// `verify_startup` let start: the same model and session, the same guard with the same tools and
 /// prompt, and only its commands and the folder's skills; anything else (Pi 1.4 answers "handled"
 /// even when the command failed) and Pi is killed.
-pub fn reload(c: &RpcClient, skills: &Path) -> Result<bool, PiError> {
+pub fn reload(
+    c: &RpcClient,
+    skills: &Path,
+    ours: &Path,
+    cancel: &super::rpc::Cancel,
+) -> Result<bool, PiError> {
     let guard = c
         .get_commands()?
         .iter()
         .find(|x| x["name"] == "clio-reload" && x["source"] == "extension")
         .and_then(|x| x["sourceInfo"]["path"].as_str().map(PathBuf::from));
-    // Never sent to a Pi that does not offer it: it would start a turn with those words.
-    let Some(guard) = guard else {
+    // Never sent to a Pi that does not offer it: it would start a turn with those words. Nor when
+    // the guard on disk (`ours`, just checked) is not the one Pi runs: it would load another.
+    let Some(guard) = guard.filter(|g| same_file(&g.to_string_lossy(), ours)) else {
         return Ok(false);
     };
     // The guard's `clio-guard.tools` entries: each runtime writes one when it starts.
@@ -614,7 +620,12 @@ pub fn reload(c: &RpcClient, skills: &Path) -> Result<bool, PiError> {
     let back = (|| {
         let (was, before) = (tools()?, state()?);
         // Taken as words instead (`queued`, `started`), it brings back no guard: checked below.
-        c.request_with("prompt", json!({"message": "/clio-reload"}), RELOAD_WAIT)?;
+        c.request_until(
+            "prompt",
+            json!({"message": "/clio-reload"}),
+            RELOAD_WAIT,
+            Some(cancel),
+        )?;
         let now = tools()?;
         if now.len() != was.len() + 1 || now.last() != was.last() {
             return bad("the guard did not come back with the same tools after the reload");

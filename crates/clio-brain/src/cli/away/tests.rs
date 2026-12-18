@@ -2972,3 +2972,17 @@ fn working_now_gives_the_live_run_and_nothing_for_a_dead_or_broken_file() {
     fs::write(&file, r#"{"run":"r1","why":"wa"#).unwrap();
     assert_eq!(working_now(&d), None, "half written");
 }
+
+// S-68: a wake turn whose skills could not be loaded again never reached the model: it waits.
+#[test]
+fn a_wake_turn_whose_reload_failed_waits_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = world(t.path());
+    put_wake(&d, "r1", T0, None);
+    let (turn, _) = fire(&d, "w1", &Fake::new(endless()));
+    let mut turn = turn.expect("it goes");
+    turn.start();
+    let e = clio_brain::pi::PiError::Reload(Box::new(clio_brain::pi::PiError::Cancelled));
+    assert_eq!(turn.end(Err(&e.to_string()), T0 + H), None);
+    assert_eq!(state_of(&d, "w1"), WakeState::Waiting);
+}

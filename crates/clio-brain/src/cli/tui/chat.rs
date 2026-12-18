@@ -346,7 +346,14 @@ impl Chat {
     /// A message that could not go out is back in the composer, in front of anything typed since,
     /// and out of the conversation.
     pub fn unsend(&mut self, text: String) {
-        self.items.retain(|i| *i != Item::User(text.clone()));
+        // The last one: an earlier message with the same words stays.
+        if let Some(i) = self
+            .items
+            .iter()
+            .rposition(|i| *i == Item::User(text.clone()))
+        {
+            self.items.remove(i);
+        }
         self.rendered.take();
         let typed = std::mem::take(&mut self.input);
         self.set_input(if typed.is_empty() {

@@ -67,6 +67,9 @@ pub enum PiError {
     Reload(Box<PiError>),
 }
 
+/// How `PiError::Reload` begins: the turn never reached the model.
+pub const RELOAD_FAILED: &str = "Pi could not load the skills again and was stopped";
+
 impl fmt::Display for PiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -87,7 +90,7 @@ impl fmt::Display for PiError {
             ),
             Self::Reload(e) => write!(
                 f,
-                "Pi could not load the skills again and was stopped ({e}): your message did not go out, it is back in the composer; open this conversation again to go on"
+                "{RELOAD_FAILED} ({e}): open this conversation again to go on"
             ),
         }
     }

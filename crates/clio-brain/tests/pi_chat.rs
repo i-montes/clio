@@ -796,13 +796,17 @@ fn a_skill_added_mid_session_is_there_from_the_next_message() {
 }
 
 // S-68: a reload that fails kills Pi (fail closed); the message it was for never reached the
-// model and is back in the composer, and the chat says how to go on.
+// model and is back in the composer, and the chat says how to go on: its row in the drawer opens it
+// again with that text kept, and it goes.
 #[test]
 fn a_failed_reload_gives_the_message_back() {
     if can_run("skill_reload_fails", true).is_none() {
         return;
     }
-    let script = json!([{"text": "notas leídas. ¿Sigo?", "usage": [50, 4]}]);
+    let script = json!([
+        {"text": "notas leídas. ¿Sigo?", "usage": [50, 4]},
+        {"text": "de vuelta. ¿Algo más?", "usage": [50, 4]},
+    ]);
     let w = World::new_with(&script.to_string(), &["--log-body"]);
     let md =
         "---\nname: hola-casa\ndescription: \"Greets in the house style.\"\n---\n\nSay hola.\n";
@@ -815,24 +819,43 @@ fn a_failed_reload_gives_the_message_back() {
             // The guard's prompt: without it the guard does not load (fails closed).
             "break": w.home().join(".local/share/clio/pi/prompts").display().to_string(),
             "ask2": "saluda", "error": "did not go out",
-            "ask3": "hola otra vez", "held": "not ready yet",
+            "ask3": "hola otra vez", "held": "not ready yet", "answer3": "de vuelta",
         }),
         &[],
         &decoy(),
     );
-    ok(&v, &["opened", "answered", "said", "unsent", "held"]);
+    ok(
+        &v,
+        &[
+            "opened",
+            "answered",
+            "said",
+            "unsent",
+            "held",
+            "drawer",
+            "reopened",
+            "answered3",
+        ],
+    );
     assert_eq!(v["code"], json!(0), "{v:#}");
     assert_eq!(v["procs_after_quit"], json!(0), "{v:#}");
-    let asked = w
-        ._provider
-        .requests()
-        .into_iter()
-        .filter(|r| {
-            let b = r["body"].to_string();
-            b.contains("saluda") || b.contains("hola otra vez")
-        })
-        .count();
-    assert_eq!(asked, 0, "neither message reached the model");
+    let asked = |t: &str| {
+        w._provider
+            .requests()
+            .into_iter()
+            .filter(|r| r["body"].to_string().contains(t))
+            .count()
+    };
+    assert_eq!(
+        asked("saluda"),
+        0,
+        "the message given back never reached the model"
+    );
+    assert_eq!(
+        asked("hola otra vez"),
+        1,
+        "the one kept went once it was opened again"
+    );
 }
 
 #[test]

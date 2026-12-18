@@ -513,9 +513,11 @@ pub enum Bg {
         notes: Vec<String>,
         started: bool,
     },
-    /// A message that never reached Pi, which is gone (`PiError::Reload`): back in the composer,
-    /// and the chat waits to be opened again.
+    /// A message that never reached Pi, which is gone (`PiError::Reload`): back in the composer
+    /// (none for a turn of Clio's own), and the chat waits to be opened again (its row keeps it).
     Unsent(String, String),
+    /// A message typed while a turn ran that Pi never took, and why.
+    SteerBack(String, String),
     /// The run ended; `refresh` is Pi's own totals if it could still give them.
     ChatSettled {
         result: Result<clio_brain::pi::rpc::RunSummary, String>,
@@ -2263,8 +2265,36 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             vec![]
         }
         Bg::Unsent(text, e) => {
-            app.chat.unsend(text);
-            app.chat.failed = Some(e);
+            // A turn of Clio's own has no message to give back.
+            app.chat.failed = Some(if text.is_empty() {
+                e
+            } else {
+                app.chat.unsend(text);
+                crate::tr!(
+                    "{e}; tu mensaje no salió: está de vuelta donde escribes",
+                    "{e}; your message did not go out: it is back in the composer"
+                )
+            });
+            vec![]
+        }
+        Bg::SteerBack(text, e) => {
+            // After what is there: the turn's own message, given back too, may come first or later.
+            let c = &mut app.chat;
+            if let Some(i) = c
+                .items
+                .iter()
+                .rposition(|i| *i == super::chat::Item::User(text.clone()))
+            {
+                c.items.remove(i);
+                c.rendered.take();
+            }
+            let typed = std::mem::take(&mut c.input);
+            c.set_input(if typed.is_empty() {
+                text
+            } else {
+                format!("{typed}\n{text}")
+            });
+            app.flash = Some(e);
             vec![]
         }
         Bg::ChatSettled { result, refresh } => {

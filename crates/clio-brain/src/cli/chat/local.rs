@@ -592,7 +592,7 @@ impl SessionSource for LocalSource {
             api_key: Some(key),
             cwd: work.clone(),
             name: None,
-            install,
+            install: install.clone(),
             node,
             paths,
             session,
@@ -720,6 +720,8 @@ impl SessionSource for LocalSource {
             findings: Mutex::default(),
             skills,
             skills_seen,
+            install,
+            reloading: Mutex::default(),
             skill_fails: Mutex::default(),
             skill_notes: Mutex::default(),
             skill_handed: Mutex::default(),
@@ -916,6 +918,10 @@ struct ChatSession {
     skills: Option<PathBuf>,
     /// The live skills as Pi last loaded them (`skills::stamp`).
     skills_seen: AtomicU64,
+    /// Pi's install: its guard is checked again before a reload.
+    install: clio_brain::pi::install::PiInstall,
+    /// Held while Pi reloads its skills: a steer waits for it.
+    reloading: Mutex<()>,
     /// Failed reviews in a row of each skill's drafts, by name.
     skill_fails: Mutex<std::collections::HashMap<String, u32>>,
     /// When the notes of a skill's review last went to the model, by name: once an hour.
@@ -2294,13 +2300,16 @@ impl Session for ChatSession {
             });
         }
         // Skills added, changed, turned off or removed since Pi loaded them are the model's from
-        // this message: Pi reloads them first (the turn's start: none runs). A guard that does not
-        // offer it keeps the old ones; a reload that fails killed Pi, and the message goes back.
+        // this message: Pi reloads them first (the turn's start: none runs). A guard on disk that
+        // is not the one Pi runs, or does not offer it, keeps the old ones; a reload that fails
+        // killed Pi, and the message goes back.
         if let Some(root) = &self.skills {
+            let _reloading = locked(&self.reloading);
             let live = clio_toolhost::skills::live(root);
             let now = crate::cli::skills::stamp(&live);
             if now != self.skills_seen.load(Ordering::SeqCst)
-                && launch::reload(&self.pi.client, &live)
+                && let Ok(ours) = ensure_guard(&self.install)
+                && launch::reload(&self.pi.client, &live, &ours, cancel)
                     .map_err(|e| PiError::Reload(Box::new(e)))?
             {
                 self.skills_seen.store(now, Ordering::SeqCst);
@@ -2925,6 +2934,8 @@ impl Session for ChatSession {
     }
 
     fn steer(&self, text: &str) -> Result<(), PiError> {
+        // After a reload that runs: Pi takes it then, or is gone and the text goes back.
+        drop(locked(&self.reloading));
         if let Some(h) = &self.host {
             h.person_added(text);
         }

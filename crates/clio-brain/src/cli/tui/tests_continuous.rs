@@ -1662,3 +1662,77 @@ fn a_read_that_could_not_start_does_not_stop_the_next() {
     let (_, cmds) = feed(a, vec![Input::Tick(t0 + 5_000)]);
     assert_eq!(loads(&cmds), 1, "{cmds:?}");
 }
+
+// S-68: a reload that failed killed Pi. The message is back in the composer (only it leaves the
+// conversation, not an earlier one with the same words), and the chat's own row opens it again
+// with that text kept. A turn of Clio's own (no text) gives back nothing and says nothing of one.
+#[test]
+fn a_chat_whose_reload_failed_opens_again_with_the_message_given_back() {
+    let (a, seq) = open_second();
+    let (mut a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(opened("b", vec![])),
+        })],
+    );
+    a.chat.items.push(Item::User("sí".into()));
+    a.chat.items.push(Item::Note("ok".into()));
+    a.chat.items.push(Item::User("sí".into()));
+    a.chat.set_input("y".into());
+    let (a, _) = feed(a, vec![Input::Bg(Bg::Unsent("sí".into(), "gone".into()))]);
+    assert_eq!(texts(&a), ["sí", "ok"]);
+    assert_eq!(a.chat.input, "sí\ny");
+    assert!(
+        a.chat
+            .failed
+            .as_deref()
+            .unwrap()
+            .contains("back in the composer")
+    );
+    let (mut a, cmds) = feed(a, vec![Input::Bg(Bg::Unsent(String::new(), "gone".into()))]);
+    assert!(cmds.is_empty());
+    assert_eq!(a.chat.input, "sí\ny");
+    a.chat.failed = None;
+    let (a, _) = feed(a, vec![Input::Bg(Bg::Unsent(String::new(), "gone".into()))]);
+    assert_eq!(
+        a.chat.failed.as_deref(),
+        Some("gone"),
+        "nothing said of a message"
+    );
+    // Its own row opens it again, with what the composer holds.
+    let (mut a, _) = feed(a, vec![Input::Bg(Bg::Unsent("sí".into(), "gone".into()))]);
+    a.screen = Screen::Sessions;
+    a.sessions.sel = 2;
+    let (a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
+    assert!(
+        matches!(&cmds[..], [Cmd::ChatOpen { target: OpenTarget::Existing { reference }, .. }] if reference == "/s/2_b.jsonl"),
+        "{cmds:?}"
+    );
+    assert_eq!(a.chat.input, "sí\nsí\ny");
+    assert!(a.chat.failed.is_none());
+}
+
+// A message typed while a turn runs (a steer) that Pi never took, its reload failed say: back in the
+// composer after what is there, out of the conversation, and why in a flash.
+#[test]
+fn a_steer_that_did_not_go_out_is_given_back() {
+    let (a, seq) = open_second();
+    let (mut a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(opened("b", vec![])),
+        })],
+    );
+    a.chat.items.push(Item::User("uno".into()));
+    a.chat.items.push(Item::User("dos".into()));
+    a.chat.set_input("uno".into());
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::SteerBack("dos".into(), "gone".into()))],
+    );
+    assert_eq!(texts(&a), ["uno"]);
+    assert_eq!(a.chat.input, "uno\ndos");
+    assert_eq!(a.flash.as_deref(), Some("gone"));
+}

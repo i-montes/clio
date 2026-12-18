@@ -574,19 +574,33 @@ fn a_reload_goes_on_only_with_the_same_guard_back() {
     }
     use clio_brain::pi::launch::reload;
     let skills = tempfile::tempdir().unwrap();
+    let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi_support/fake_pi.js");
+    let go = Cancel::default();
     let c = fake_reload("ok");
-    assert!(reload(&c, skills.path()).unwrap());
+    assert!(reload(&c, skills.path(), &js, &go).unwrap());
     assert!(c.get_state().is_ok(), "Pi goes on");
+    // The guard on disk is not the one Pi runs (another folder, a checkout's changed): not sent.
+    let c = fake_reload("ok");
+    let other = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    assert!(!reload(&c, skills.path(), &other, &go).unwrap());
+    assert!(c.get_state().is_ok(), "Pi goes on");
+    assert!(
+        reload(&c, skills.path(), &js, &go).unwrap(),
+        "it was not sent before"
+    );
     // No guard offers it: nothing is sent, no turn starts.
     let c = fake(None);
-    assert!(!reload(&c, skills.path()).unwrap());
+    assert!(!reload(&c, skills.path(), &js, &go).unwrap());
     assert!(c.next_event(Duration::from_millis(300)).unwrap().is_none());
     for mode in [
         "refuse", "broken", "extra", "fewer", "prompt", "queued", "model",
     ] {
         let c = fake_reload(mode);
         assert!(
-            matches!(reload(&c, skills.path()), Err(PiError::Verification(_))),
+            matches!(
+                reload(&c, skills.path(), &js, &go),
+                Err(PiError::Verification(_))
+            ),
             "{mode}"
         );
         assert!(c.get_state().is_err(), "{mode}: Pi was killed");
@@ -600,6 +614,29 @@ fn a_slow_reload_is_waited_for() {
         return;
     }
     let skills = tempfile::tempdir().unwrap();
+    let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi_support/fake_pi.js");
     let c = fake_reload("slow");
-    assert!(clio_brain::pi::launch::reload(&c, skills.path()).unwrap());
+    assert!(clio_brain::pi::launch::reload(&c, skills.path(), &js, &Cancel::default()).unwrap());
+}
+
+// Esc stops a reload that hangs: as any reload that did not come back, Pi is killed.
+#[test]
+fn a_reload_stops_when_cancelled() {
+    if need("a_reload_stops_when_cancelled", false).is_none() {
+        return;
+    }
+    let skills = tempfile::tempdir().unwrap();
+    let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi_support/fake_pi.js");
+    let c = fake_reload("slow");
+    let stop = Cancel::default();
+    let s = stop.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        s.cancel();
+    });
+    let t0 = Instant::now();
+    let r = clio_brain::pi::launch::reload(&c, skills.path(), &js, &stop);
+    assert!(matches!(r, Err(PiError::Cancelled)), "{r:?}");
+    assert!(t0.elapsed() < Duration::from_secs(10));
+    assert!(c.get_state().is_err(), "Pi was killed");
 }

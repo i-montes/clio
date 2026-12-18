@@ -2118,6 +2118,7 @@ impl Ctx {
             Cmd::SuggestionStarted(n) => super::suggestions::started(&self.dirs, n),
             Cmd::ChatSteer { text } => {
                 if let Some(session) = self.current_chat() {
+                    let back = text.clone();
                     self.spawn(
                         move |_, _| session.steer(&text).map_err(|e| e.to_string()),
                         |r| match r.and_then(|x| x) {
@@ -2126,7 +2127,8 @@ impl Ctx {
                                 "message sent to the agent",
                             )
                             .into())),
-                            Err(e) => Bg::Done(Err(e)),
+                            // Pi never took it: it is the person's again.
+                            Err(e) => Bg::SteerBack(back, e),
                         },
                     );
                 }

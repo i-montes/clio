@@ -106,7 +106,9 @@ fn open_selected(app: &mut App) -> Vec<Cmd> {
         app.notice = Some(why.clone());
         return vec![];
     }
-    if open_pos(app) == Some(app.sessions.sel) {
+    // A chat whose Pi is gone (`Chat::failed`) opens again from its own row.
+    let dead = app.chat.failed.is_some();
+    if open_pos(app) == Some(app.sessions.sel) && !dead {
         app.screen = Screen::Chat;
         return vec![];
     }
@@ -115,8 +117,15 @@ fn open_selected(app: &mut App) -> Vec<Cmd> {
     }
     let row = &app.sessions.rows[app.sessions.sel - 1];
     let (reference, title) = (row.reference.clone(), row.title.clone());
+    // What its composer holds (a message given back) comes with it.
+    let typed = if dead && open_pos(app) == Some(app.sessions.sel) {
+        std::mem::take(&mut app.chat.input)
+    } else {
+        String::new()
+    };
     app.chat_seq += 1;
     app.chat = Chat::opening(app.chat_seq, app.now_ms);
+    app.chat.set_input(typed);
     app.chat.title = title;
     app.chat.file = Some(reference.clone());
     app.screen = Screen::Chat;

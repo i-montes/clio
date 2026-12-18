@@ -177,25 +177,44 @@ fn embedded_guard(ext: &Path, files: &[(&str, &str)]) -> Result<PathBuf, String>
             .all(|(name, body)| std::fs::read_to_string(d.join(name)).is_ok_and(|b| b == *body))
     };
     if !whole(&dir) {
-        // Not this build's files (changed by hand): written again.
-        if dir.exists() {
+        sweep_built(ext);
+        // Changed by hand: written again. Checked once more, as another `clio` of this build may
+        // have just put it in place, whole.
+        if dir.exists() && !whole(&dir) {
             std::fs::remove_dir_all(&dir).map_err(text)?;
         }
         // Whole or not at all: built aside, then put in place.
         let tmp = ext.join(format!(".clio-guard-{}", random_token()?));
-        private_dir(&tmp).map_err(text)?;
-        for (name, body) in files {
-            write_private(&tmp.join(name), body.as_bytes()).map_err(text)?;
-        }
-        // Taken: another `clio` of this build put it in place first.
-        if std::fs::rename(&tmp, &dir).is_err() {
+        let built = private_dir(&tmp).map_err(text).and_then(|()| {
+            files.iter().try_for_each(|(name, body)| {
+                write_private(&tmp.join(name), body.as_bytes()).map_err(text)
+            })
+        });
+        // Not put in place (taken by another `clio` of this build): checked below.
+        if built.is_err() || std::fs::rename(&tmp, &dir).is_err() {
             let _ = std::fs::remove_dir_all(&tmp);
         }
+        built?;
         if !whole(&dir) {
             return Err(format!("could not write the guard in {}", dir.display()));
         }
     }
     dir.join("index.ts").canonicalize().map_err(text)
+}
+
+/// Guard folders left half built by a `clio` that died: one being built now is minutes younger.
+fn sweep_built(ext: &Path) {
+    let stale = |e: &std::fs::DirEntry| {
+        e.file_name().to_string_lossy().starts_with(".clio-guard-")
+            && e.metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|a| a > Duration::from_secs(600)))
+    };
+    for e in std::fs::read_dir(ext).into_iter().flatten().flatten() {
+        if stale(&e) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// The line of a chat prompt where the person's blocks go.
@@ -837,6 +856,47 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names.len(), 2, "{names:?}");
+    }
+
+    // A guard folder being built is never left behind: not by a write that failed, and one left
+    // by a crash a while ago is swept at the next write; one being built right now is not.
+    #[test]
+    fn a_guard_folder_being_built_is_never_left_behind() {
+        let ext = tempfile::tempdir().unwrap();
+        let old = ext.path().join(".clio-guard-old");
+        let now = ext.path().join(".clio-guard-now");
+        for d in [&old, &now] {
+            std::fs::create_dir(d).unwrap();
+        }
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+        assert!(embedded_guard(ext.path(), &[("no/such/folder.ts", "x")]).is_err());
+        let mut names: Vec<_> = std::fs::read_dir(ext.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, [".clio-guard-now"]);
+    }
+
+    // Chats of the same build that open at once: each gets the guard, none takes another's away.
+    #[test]
+    fn launches_of_one_build_at_once_all_get_the_guard() {
+        for _ in 0..300 {
+            let ext = tempfile::tempdir().unwrap();
+            let all: Vec<_> = (0..8)
+                .map(|_| {
+                    let ext = ext.path().to_owned();
+                    std::thread::spawn(move || embedded_guard(&ext, &GUARD_FILES))
+                })
+                .collect();
+            for t in all {
+                t.join().unwrap().unwrap();
+            }
+        }
     }
 
     #[test]
