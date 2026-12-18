@@ -42,6 +42,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 signal-hook = { version = "0.3.18", default-features = false }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
+# `clio web`: the page's server, on 127.0.0.1 only. Synchronous and small: Clio has no async runtime.
+tiny_http = "0.12.0"
 
 [dev-dependencies]
 clio-core = { path = "../clio-core", features = ["test-support"] }

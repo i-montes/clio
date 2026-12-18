@@ -798,7 +798,7 @@ fn runs_own(program: &str, args: &[String]) -> bool {
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
             | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "away" | "wakes"
             | "bypass" | "toolhost" | "pi-net" | "outside-guard" | "skills" | "pi" | "sessions"
-            | "ssh" | "close-session",
+            | "ssh" | "close-session" | "web",
             ..,
         ] => true,
         _ => false,
@@ -3737,6 +3737,8 @@ mod tests {
             "clio memory promote 12 --yes",
             "clio memory forget 12",
             "clio bypass off",
+            "clio web",
+            "clio web --logout",
             "clio vault put github-token --dest github:api.github.com",
             "clio connect claude --new-key",
             "clio init",

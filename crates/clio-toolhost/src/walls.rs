@@ -82,6 +82,9 @@ pub const WALLS: &[Wall] = &[
     w("~/.config/google-chrome", Hidden, &[]),
     w("~/.config/chromium", Hidden, &[]),
     w("~/.config/BraveSoftware", Hidden, &[]),
+    w("~/.config/microsoft-edge", Hidden, &[]),
+    w("~/.config/vivaldi", Hidden, &[]),
+    w("~/.config/opera", Hidden, &[]),
     // Other agents' credentials, inside their homes: no line opens them, the agent's own neither.
     f("~/.claude/.credentials.json", Hidden, &[]),
     f("~/.codex/auth.json", Hidden, &[]),
@@ -98,6 +101,15 @@ pub const WALLS: &[Wall] = &[
     w("~/Library/Application Support/BraveSoftware", Hidden, &[]),
     w("~/Library/Application Support/Microsoft Edge", Hidden, &[]),
     w("~/Library/Application Support/Firefox", Hidden, &[]),
+    w("~/Library/Application Support/Chromium", Hidden, &[]),
+    w("~/Library/Application Support/Vivaldi", Hidden, &[]),
+    w("~/Library/Application Support/Arc", Hidden, &[]),
+    w(
+        "~/Library/Application Support/com.operasoftware.Opera",
+        Hidden,
+        &[],
+    ),
+    w("~/Library/Containers/com.apple.Safari", Hidden, &[]),
     w("~/Library/Application Support/1Password", Hidden, &[]),
     w("~/Library/Safari", Hidden, &[]),
     w("~/Library/Cookies", Hidden, &[]),
@@ -1549,6 +1561,42 @@ mod tests {
         }
         // A named row that is not `~/.ssh` opens with the person's yes, as before.
         assert!(!closed(&h, &[], &[gh]).0.contains(&h.join(".config/gh")));
+    }
+
+    // S-75: every browser's profile (its cookies, `clio web`'s session among them) is hidden from
+    // every command, and no line opens one.
+    #[test]
+    fn every_browsers_profile_is_hidden_and_no_line_opens_it() {
+        let t = tempfile::tempdir().unwrap();
+        let h = t.path().canonicalize().unwrap();
+        let profiles = [
+            "~/.mozilla",
+            "~/.config/google-chrome",
+            "~/.config/chromium",
+            "~/.config/BraveSoftware",
+            "~/.config/microsoft-edge",
+            "~/.config/vivaldi",
+            "~/.config/opera",
+            "~/Library/Application Support/Google/Chrome",
+            "~/Library/Application Support/Chromium",
+            "~/Library/Application Support/BraveSoftware",
+            "~/Library/Application Support/Microsoft Edge",
+            "~/Library/Application Support/Firefox",
+            "~/Library/Application Support/Vivaldi",
+            "~/Library/Application Support/Arc",
+            "~/Library/Application Support/com.operasoftware.Opera",
+            "~/Library/Safari",
+            "~/Library/Cookies",
+            "~/Library/Containers/com.apple.Safari",
+        ];
+        let every: Vec<&str> = WALLS.iter().flat_map(|w| w.opens.iter().copied()).collect();
+        for p in profiles {
+            let row = &WALLS[index(p)];
+            assert!(row.closed == Hidden && row.opens.is_empty(), "{p}");
+            let real = h.join(p.trim_start_matches("~/"));
+            std::fs::create_dir_all(&real).unwrap();
+            assert!(closed(&h, &every, &[]).0.contains(&real), "{p}");
+        }
     }
 
     // S-76: a row inside a hidden one is hidden with it, never shown again read-only.

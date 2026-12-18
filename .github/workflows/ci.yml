@@ -191,6 +191,32 @@ jobs:
       - run: npm run check
         working-directory: adapters/pi
 
+  # `clio web`: the page's packages only from the lockfile, without install scripts, audited, its
+  # types and lint, and `web/dist` (which goes inside the binary) exactly what the source builds.
+  web-lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Node the committed web/dist was built with: its build must come out byte for byte.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: npm ci --ignore-scripts
+        working-directory: web
+      - run: |
+          npm install --package-lock-only --ignore-scripts
+          git diff --exit-code -- package-lock.json
+        working-directory: web
+      - run: npm audit --audit-level=high
+        working-directory: web
+      - run: npm run check
+        working-directory: web
+      - run: |
+          npm run build
+          git diff --exit-code -- dist
+          test -z "$(git status --porcelain -- dist)"
+        working-directory: web
+
   # S-42 and S-70: the same for the MCP bridge, the program that holds every remote server's
   # token: its SDK only from the lockfile, without install scripts, audited, and its own tests.
   bridge-lock:

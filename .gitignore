@@ -3,4 +3,5 @@
 /.claude/worktrees/
 /adapters/pi/node_modules/
 /mcp/bridge/node_modules/
+/web/node_modules/
 __pycache__/

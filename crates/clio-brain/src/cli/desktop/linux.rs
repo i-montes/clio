@@ -19,12 +19,13 @@ pub(crate) fn clipboard_bytes(out: Vec<u8>) -> Vec<u8> {
     out
 }
 
-/// `xdg-open`, in a desktop session (`DISPLAY`, `WAYLAND_DISPLAY`) that has it on the `PATH`.
+/// The system's `xdg-open` (`/usr/bin`, else `/bin`; never one the `PATH` finds first, which
+/// would be handed the address with `clio web`'s code), in a desktop session (`DISPLAY`,
+/// `WAYLAND_DISPLAY`).
 pub(crate) fn browser() -> Option<&'static str> {
     let desktop =
         std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
-    (desktop
-        && std::env::var_os("PATH")
-            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("xdg-open").is_file())))
-    .then_some("xdg-open")
+    ["/usr/bin/xdg-open", "/bin/xdg-open"]
+        .into_iter()
+        .find(|p| desktop && std::path::Path::new(p).is_file())
 }

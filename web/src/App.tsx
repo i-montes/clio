@@ -1,0 +1,78 @@
+import { CircleAlert } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Route, Routes } from "react-router";
+
+import { api, ApiError, closed, useClioState } from "./api/client";
+import { OkSchema } from "./api/schemas";
+import { Closed } from "./components/closed";
+import { Layout } from "./components/layout";
+import { useApplyTheme } from "./components/theme";
+import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
+import { useT } from "./i18n";
+import { Login } from "./pages/login";
+import { Soon } from "./pages/soon";
+import { Status } from "./pages/status";
+import { useUi } from "./store/ui";
+
+/** Everything but the login: the page while there is a server and a session. */
+function Shell() {
+  const t = useT();
+  const { data, error, mutate } = useClioState();
+  const [stopped, setStopped] = useState(false);
+  const setLang = useUi((s) => s.setLang);
+  useEffect(() => {
+    if (data) setLang(data.language);
+  }, [data, setLang]);
+  if (stopped) return <Closed why="stopped" />;
+  if (closed(error)) {
+    return (
+      <Closed
+        why={error instanceof ApiError && error.status === 401 ? "session" : undefined}
+        onRetry={() => void mutate()}
+      />
+    );
+  }
+  const stop = () => {
+    api("/api/shutdown", OkSchema, { method: "POST" })
+      .catch(() => undefined)
+      .finally(() => setStopped(true));
+  };
+  return (
+    <Routes>
+      <Route element={<Layout onStop={stop} />}>
+        <Route
+          index
+          element={
+            error ? (
+              <Alert variant="destructive">
+                <CircleAlert />
+                <AlertTitle>{t.error.title}</AlertTitle>
+                <AlertDescription className="break-all">
+                  {t.error.body} {error instanceof Error ? error.message : String(error)}
+                </AlertDescription>
+              </Alert>
+            ) : (
+              <Status />
+            )
+          }
+        />
+        <Route path="settings" element={<Soon page="settings" />} />
+        <Route path="parts" element={<Soon page="parts" />} />
+        <Route path="approvals" element={<Soon page="approvals" />} />
+        <Route path="keys" element={<Soon page="keys" />} />
+        <Route path="memory" element={<Soon page="memory" />} />
+        <Route path="*" element={<Status />} />
+      </Route>
+    </Routes>
+  );
+}
+
+export function App() {
+  useApplyTheme();
+  return (
+    <Routes>
+      <Route path="/login" element={<Login />} />
+      <Route path="/*" element={<Shell />} />
+    </Routes>
+  );
+}

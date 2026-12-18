@@ -1,0 +1,342 @@
+//! `clio web`: Clio's page, served on 127.0.0.1 while the command runs, in the foreground. It
+//! stops with Ctrl-C, from the page, or after `web.idle_minutes` without a request.
+//!
+//! The model's `bash` reaches 127.0.0.1 too, so the address protects nothing: every request
+//! proves it is the person's (`auth`): `Host` is exactly this server's, a session (cookie and
+//! CSRF key) for all of `/api` but the login, and `Origin` and a JSON body for what changes
+//! something. No CORS header is ever sent.
+
+mod api;
+mod assets;
+mod auth;
+#[cfg(test)]
+mod tests;
+
+use std::io::{IsTerminal, Read};
+use std::net::{Ipv4Addr, TcpListener};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tiny_http::{Header, Method, Request, Response};
+
+use super::doctor::{self, Report};
+use super::home::{Config, Dirs};
+use super::tui::sanitize;
+use super::{Args, Res, mcp_login};
+use crate::tr;
+
+/// How long the code of the address opened in the browser is good for.
+const CODE_TTL: Duration = Duration::from_secs(120);
+/// The most a request may send.
+const MAX_BODY: usize = 1 << 20;
+
+/// What every answer carries. No script or style but the page's own files: the page has none
+/// inline.
+const SECURITY: [(&str, &str); 3] = [
+    (
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    ),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+];
+
+pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
+    let mut args = Args::new(args);
+    let (logout, no_browser) = (args.flag("--logout"), args.flag("--no-browser"));
+    if !args.rest()?.is_empty() {
+        return Err("usage: clio web [--logout] [--no-browser]".into());
+    }
+    // The person's own command (S-72): its output holds the way in.
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return Err(tr!(
+            "clio web se abre solo en una terminal, como comando tuyo",
+            "clio web opens only at a terminal, as your own command"
+        ));
+    }
+    if logout {
+        auth::clear(dirs)?;
+        println!(
+            "{}",
+            tr!(
+                "cerradas todas las sesiones de la página",
+                "every session of the page is closed"
+            )
+        );
+        return Ok(0);
+    }
+    let cfg = Config::load(dirs)?.web;
+    let listener = listen(cfg.port)?;
+    let (code, secret) = auth::Code::new(CODE_TTL)?;
+    let url = format!("{}/login#{secret}", auth::origin(cfg.port));
+    println!(
+        "{}\n  {url}\n{}",
+        tr!(
+            "La página de Clio, en tu navegador:",
+            "Clio's page, in your browser:"
+        ),
+        tr!(
+            "La dirección sirve una vez y durante 2 minutos. Se apaga con Ctrl-C, desde la página o tras {} min sin uso.",
+            "The address works once and for 2 minutes. It stops with Ctrl-C, from the page, or after {} min unused.",
+            cfg.idle_minutes
+        )
+    );
+    if !no_browser {
+        mcp_login::open_browser(&url);
+    }
+    let opts = Opts {
+        port: cfg.port,
+        idle: Duration::from_secs(cfg.idle_minutes * 60),
+        doctor: |d| doctor::collect_with(d, false),
+        log: true,
+    };
+    match serve(listener, dirs.clone(), &opts, code)? {
+        Stop::Idle => println!(
+            "{}",
+            tr!(
+                "clio web se apagó: {} min sin uso",
+                "clio web stopped: {} min unused",
+                cfg.idle_minutes
+            )
+        ),
+        Stop::Asked => println!(
+            "{}",
+            tr!(
+                "clio web se apagó desde la página",
+                "clio web stopped from the page"
+            )
+        ),
+        Stop::Alarm => {
+            eprintln!(
+                "{}",
+                tr!(
+                    "clio web: el código de entrada se usó por segunda vez (o llegó otro tras el válido). Se cerraron todas las sesiones y la página se apagó. Si no lo abriste tú dos veces, algo en esta máquina leyó el código.",
+                    "clio web: the entry code was used a second time (or another came after the valid one). Every session is closed and the page stopped. If you did not open it twice, something on this machine read the code."
+                )
+            );
+            return Ok(1);
+        }
+    }
+    Ok(0)
+}
+
+/// 127.0.0.1 alone, never every address: `port`, or a clear word when it is taken.
+fn listen(port: u16) -> Res<TcpListener> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| {
+        tr!(
+            "el puerto {port} de 127.0.0.1 no está libre ({e}): ¿otro clio web? Cámbialo con web.port en config.json",
+            "port {port} of 127.0.0.1 is not free ({e}): another clio web? Change it with web.port in config.json"
+        )
+    })
+}
+
+pub(crate) struct Opts {
+    pub port: u16,
+    pub idle: Duration,
+    /// The doctor's checks (a test's own, so none runs the real one).
+    pub doctor: fn(&Dirs) -> Report,
+    /// The access log on the terminal: method, path and status, never a body or a cookie.
+    pub log: bool,
+}
+
+/// Why the server stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    Idle,
+    Asked,
+    Alarm,
+}
+
+/// An answer, before the headers every answer carries.
+struct Reply {
+    status: u16,
+    ctype: &'static str,
+    cache: &'static str,
+    body: Vec<u8>,
+    cookie: Option<String>,
+}
+
+impl Reply {
+    fn json(status: u16, v: &Value) -> Self {
+        Self {
+            status,
+            ctype: "application/json",
+            cache: "no-store",
+            body: v.to_string().into_bytes(),
+            cookie: None,
+        }
+    }
+
+    fn error(status: u16, why: &str) -> Self {
+        Self::json(status, &json!({ "error": why }))
+    }
+
+    fn file(path: &str, body: &[u8]) -> Self {
+        Self {
+            status: 200,
+            ctype: assets::mime(path),
+            cache: assets::cache(path),
+            body: body.to_vec(),
+            cookie: None,
+        }
+    }
+
+    fn into_response(self) -> Response<std::io::Cursor<Vec<u8>>> {
+        let mut headers = vec![
+            ("Content-Type", self.ctype.to_owned()),
+            ("Cache-Control", self.cache.to_owned()),
+        ];
+        headers.extend(SECURITY.iter().map(|(k, v)| (*k, (*v).to_owned())));
+        headers.extend(self.cookie.map(|c| ("Set-Cookie", c)));
+        headers.into_iter().fold(
+            Response::from_data(self.body).with_status_code(self.status),
+            |r, (k, v)| match Header::from_bytes(k.as_bytes(), v.as_bytes()) {
+                Ok(h) => r.with_header(h),
+                Err(()) => r,
+            },
+        )
+    }
+}
+
+struct Server {
+    dirs: Dirs,
+    port: u16,
+    code: auth::Code,
+    doctor: Arc<Mutex<api::Doctor>>,
+    collect: fn(&Dirs) -> Report,
+}
+
+/// Serves until the page asks to stop, nothing comes for `opts.idle`, or the code is used twice.
+pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts, code: auth::Code) -> Res<Stop> {
+    let http = tiny_http::Server::from_listener(listener, None).map_err(|e| e.to_string())?;
+    let mut s = Server {
+        dirs,
+        port: opts.port,
+        code,
+        doctor: Arc::default(),
+        collect: opts.doctor,
+    };
+    let mut last = std::time::Instant::now();
+    loop {
+        let left = opts.idle.saturating_sub(last.elapsed());
+        if left.is_zero() {
+            return Ok(Stop::Idle);
+        }
+        // A failed connection is that connection's: the server goes on.
+        let Ok(Some(mut rq)) = http.recv_timeout(left.min(Duration::from_secs(1))) else {
+            continue;
+        };
+        last = std::time::Instant::now();
+        let path = rq.url().split(['?', '#']).next().unwrap_or("").to_owned();
+        let (reply, stop) = s.answer(&mut rq, &path);
+        if opts.log {
+            // The path is whatever the request said: no escape of it reaches the terminal.
+            println!("{} {} {}", rq.method(), sanitize::line(&path), reply.status);
+        }
+        let _ = rq.respond(reply.into_response());
+        if let Some(stop) = stop {
+            if stop == Stop::Alarm {
+                auth::clear(&s.dirs)?;
+            }
+            return Ok(stop);
+        }
+    }
+}
+
+fn header<'a>(rq: &'a Request, name: &'static str) -> Option<&'a str> {
+    rq.headers()
+        .iter()
+        .find(|h| h.field.equiv(name))
+        .map(|h| h.value.as_str())
+}
+
+impl Server {
+    fn answer(&mut self, rq: &mut Request, path: &str) -> (Reply, Option<Stop>) {
+        if !auth::host_ok(header(rq, "Host"), self.port) {
+            return (Reply::error(403, "forbidden"), None);
+        }
+        let read = matches!(rq.method(), Method::Get | Method::Head);
+        if path != "/api" && !path.starts_with("/api/") {
+            if !read {
+                return (Reply::error(405, "method not allowed"), None);
+            }
+            return (static_file(path), None);
+        }
+        let mut body = Vec::new();
+        if !read {
+            if !auth::write_ok(header(rq, "Origin"), header(rq, "Content-Type"), self.port) {
+                return (Reply::error(403, "forbidden"), None);
+            }
+            if rq.body_length().is_some_and(|n| n > MAX_BODY)
+                || rq
+                    .as_reader()
+                    .take(MAX_BODY as u64 + 1)
+                    .read_to_end(&mut body)
+                    .is_err()
+                || body.len() > MAX_BODY
+            {
+                return (Reply::error(413, "too large"), None);
+            }
+        }
+        if (rq.method(), path) == (&Method::Post, "/api/login") {
+            return self.login(&body);
+        }
+        let tokens = header(rq, "Cookie").map(auth::cookies).unwrap_or_default();
+        let csrf = header(rq, auth::HEADER).unwrap_or("");
+        if !auth::valid(&self.dirs, &tokens, csrf) {
+            return (Reply::error(401, "no session"), None);
+        }
+        match (rq.method(), path) {
+            (Method::Get, "/api/session") => (Reply::json(200, &json!({"ok": true})), None),
+            (Method::Get, "/api/state") => {
+                let doctor = api::doctor(&self.doctor, &self.dirs, self.collect);
+                (Reply::json(200, &api::state(&self.dirs, doctor)), None)
+            }
+            (Method::Post, "/api/shutdown") => {
+                (Reply::json(200, &json!({"ok": true})), Some(Stop::Asked))
+            }
+            _ => (Reply::error(404, "not found"), None),
+        }
+    }
+
+    /// `POST /api/login {"code": …}`: a session for the code, once. The cookie goes in its
+    /// header, the CSRF key in the body: the page keeps it, and it is never handed out again.
+    fn login(&mut self, body: &[u8]) -> (Reply, Option<Stop>) {
+        let given = serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|v| v["code"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        match self.code.take(&given) {
+            auth::Login::Ok => match auth::open(&self.dirs) {
+                Ok((token, csrf)) => {
+                    let mut r = Reply::json(200, &json!({ "csrf": csrf }));
+                    r.cookie = Some(auth::set_cookie(&token));
+                    (r, None)
+                }
+                Err(e) => (Reply::error(500, &e), None),
+            },
+            auth::Login::Refused => (Reply::error(403, "wrong or expired code"), None),
+            auth::Login::Alarm => (Reply::error(403, "the code was used"), Some(Stop::Alarm)),
+        }
+    }
+}
+
+/// A file of the page; any other address is one of the page's own routes (`index.html`), but
+/// under `assets/`, where a missing file is missing.
+fn static_file(path: &str) -> Reply {
+    let rel = match path.trim_start_matches('/') {
+        "" => "index.html",
+        r => r,
+    };
+    if let Some(b) = assets::find(rel) {
+        return Reply::file(rel, b);
+    }
+    if rel.starts_with("assets/") {
+        return Reply::error(404, "not found");
+    }
+    match assets::find("index.html") {
+        Some(b) => Reply::file("index.html", b),
+        None => Reply::file("index.html", assets::NOT_BUILT.as_bytes()),
+    }
+}

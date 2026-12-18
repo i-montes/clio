@@ -947,6 +947,26 @@ In a host-mode conversation of yours, Clio can set an alarm for herself: a **wak
 
 **Notifications.** `notify` shows one line on the desktop with the title `Clio`, through the machine's own `/usr/bin/notify-send`. What goes out is cleaned first: a secret is crossed out and hidden characters are taken out, the text is one line of at most 120 characters, every link becomes `[link]` and `&`, `<` and `>` are escaped. Six an hour at most on the machine, counted for all your conversations; the seventh is refused and she is told to say it in her message instead. In a conversation that read outside text the judge reads what would go out, and if it flags it or does not answer, only `something waits for you` goes out (a flag also marks the conversation); a marked conversation notifies nothing. Where the machine has no `notify-send` the tool says so, and `clio doctor` warns. In an away run, the texts she showed come back in the run's notice (`she notified you: «…»`, see "Away"). A notification is the model's words: it never has a link, but read it like any message from her.
 
+## The page (`clio web`)
+
+```sh
+clio web                # opens Clio's page in your browser
+clio web --no-browser   # only prints its address
+clio web --logout       # closes every session of the page
+```
+
+`clio web` serves Clio's page on `http://127.0.0.1:7317` (`web.port` in `config.json`) while it runs, in the foreground, and only at a terminal: it is your own command, and a model's run of it waits for you like `clio bypass`. It listens on 127.0.0.1 alone; a port that is taken (another `clio web`?) is said and nothing opens. It stops with Ctrl-C, with the power button of the page, or after 30 minutes without a request (`web.idle_minutes`, 1 to 1440). The terminal shows one line per request: method, path and status, never a body or a cookie.
+
+How you come in: it prints an address `http://127.0.0.1:7317/login#<code>` and opens it in your browser (`open` on macOS, `xdg-open` from `/usr/bin` or `/bin` on Linux, only in a desktop session). The code is good **once and for 2 minutes**, is never written to a file, and leaves the address bar as soon as the page reads it. It buys a session of 30 days, so an installed page does not ask again: a cookie no script can read, and a key the page keeps in its own storage and sends with every call. The server keeps only their hashes, in `~/.local/share/clio/web/sessions.json` (0600). If the code is used a second time, or another code comes after it, `clio web` closes every session, stops and says so in the terminal: if you did not open it twice, something on the machine read it. Run `clio web` again for a new one.
+
+What it checks on every request: the `Host` is exactly `127.0.0.1:<port>`; every call of the API but the login carries the session's cookie and key; a call that changes something also comes from the page itself (`Origin`), as JSON. No other site can read its answers (no CORS), and its own scripts and styles are the only ones it runs (a strict CSP).
+
+What it shows today: **Status** (the version, the mode, the model and its connector, never a key; whether the vault is open; bypass and the permission window; how many things wait for your yes; and the summary of `clio doctor`, without host mode's console self-test, refreshed every 5 minutes), refreshed every 5 seconds while the page is visible. Settings, parts, approvals, keys and the vault, and the memory come next. It follows `ui.language` (Spanish or English) and your system's light or dark theme (the button at the bottom changes it). It installs as an app (a PWA) from the browser; without `clio web` running, the installed page says to open it.
+
+**From another machine**, forward the same port over ssh and open the address it prints there: `ssh -L 7317:127.0.0.1:7317 <server>`. Another local port does not work: the page answers only its own `Host`.
+
+**Building the page.** Its source is in `web/` (Vite, React, TypeScript, Tailwind and shadcn/ui); `web/dist`, the built page, is committed and goes inside the binary, so building `clio` needs no Node. After changing it: `npm ci --ignore-scripts && npm run check && npm run build` in `web/`, then build `clio`. `npm run dev` serves it on port 5173 with a proxy to a running `clio web` (it rewrites `Host` and `Origin` to the server's): come in by opening the address `clio web --no-browser` prints with `5173` in place of its port.
+
 ## Checking the machine
 
 ```sh
@@ -962,7 +982,7 @@ It checks: Node and Pi (see "Pi, the agent harness"), the jail (self-test, one l
 - **No long tasks with interactive approval of the contract**: since you wrote the instruction at the terminal, it counts as approval.
 - **In copy mode the agent deletes no files** (it has no tool for it); `apply` would know how to apply a deletion if one showed up in the copy.
 - No tool of the model sends a stored secret anywhere; a registered service can use one bound to `service:<host>` (see `/services`), and an MCP server you approved one bound to `mcp:<host>` (see `/mcp`). The vault is not connected to the agent in `run`; the secrets the copy leaves out simply do not exist for it.
-- There is no PWA. Background commands exist only in host mode (above). Memory across runs exists, but it is short and careful (see "Memory"); `clio memory purge` (deleting for real, the vectors too) will come separately, with PURGE. In copy mode the agent does not see changes you make to the original after the copy (that is why `apply` detects them by hash).
+- The page (`clio web`) only shows Clio's status for now. Background commands exist only in host mode (above). Memory across runs exists, but it is short and careful (see "Memory"); `clio memory purge` (deleting for real, the vectors too) will come separately, with PURGE. In copy mode the agent does not see changes you make to the original after the copy (that is why `apply` detects them by hash).
 
 ## Risks worth keeping in mind
 
