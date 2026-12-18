@@ -137,8 +137,8 @@ fn spanish(what: &str) -> Option<&'static str> {
         "open the memory" => "abrir la memoria",
         "check the installation" => "revisar la instalación",
         "keys and commands" => "teclas y comandos",
-        "let the chat take the mouse, or leave it to the terminal to select text" => {
-            "dejar que el chat use el ratón, o dejárselo a la terminal para seleccionar texto"
+        "the chat takes the mouse (on, by default), or the terminal does (off)" => {
+            "el chat usa el ratón (on, de fábrica), o la terminal (off)"
         }
         "close Clio" => "cerrar Clio",
         _ => return None,
@@ -372,7 +372,7 @@ pub const COMMANDS: &[Command] = &[
         "mouse",
         &[],
         "[on | off]",
-        "let the chat take the mouse, or leave it to the terminal to select text",
+        "the chat takes the mouse (on, by default), or the terminal does (off)",
         false,
         Run::Mouse,
     ),
@@ -1013,13 +1013,13 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
             _ => {
                 let said = if app.mouse {
                     pick(
-                        "el ratón está encendido: /mouse on deja que el chat lo use, /mouse off se lo deja a la terminal",
-                        "the mouse is on: /mouse on lets the chat take it, /mouse off leaves it to the terminal",
+                        "el ratón está encendido: el trackpad desplaza el chat y Option (Mac) o Shift y arrastrar selecciona texto; /mouse off se lo deja a la terminal",
+                        "the mouse is on: the trackpad scrolls the chat and Option (Mac) or Shift and drag selects text; /mouse off leaves it to the terminal",
                     )
                 } else {
                     pick(
-                        "el ratón está apagado: /mouse on deja que el chat lo use, /mouse off se lo deja a la terminal",
-                        "the mouse is off: /mouse on lets the chat take it, /mouse off leaves it to the terminal",
+                        "el ratón está apagado: la terminal selecciona texto; /mouse on deja que el chat lo use",
+                        "the mouse is off: the terminal selects text; /mouse on lets the chat take it",
                     )
                 };
                 app.flash = Some(said.into());
