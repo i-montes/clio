@@ -508,15 +508,26 @@ impl Default for ApprovalsCfg {
 }
 
 /// The chat's screen.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiCfg {
-    /// The chat takes the mouse (clicks, the wheel); off, the terminal selects and copies text.
-    #[serde(default)]
-    pub mouse: bool,
+    /// The chat takes the mouse (clicks, the wheel, the trackpad); off (`/mouse off`), the
+    /// terminal selects and copies text. Not `mouse`: every install wrote that one as `false`
+    /// without being asked, so it is not read.
+    #[serde(default = "yes")]
+    pub chat_mouse: bool,
     /// The language chosen when Clio was installed (`es` or `en`): the first conversation starts
     /// in it while the memory holds nothing of the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+}
+
+impl Default for UiCfg {
+    fn default() -> Self {
+        Self {
+            chat_mouse: true,
+            language: None,
+        }
+    }
 }
 
 /// The reviewer: a second agent that checks a piece of work (`/review`, or when the judge says so).
@@ -990,7 +1001,8 @@ pub fn home_folders(dirs: &Dirs) -> [PathBuf; 4] {
 /// returns whether it wrote it. No path in the file: an empty command is the adapter inside this
 /// binary, so the file keeps working when Clio is updated or moved to another machine. No
 /// `model.thinking` either: the key is the person's (`/effort`), so a written factory level never
-/// passes for a choice and a later factory level reaches this install.
+/// passes for a choice and a later factory level reaches this install; nor `ui.chat_mouse`, the
+/// person's (`/mouse`) for the same reason.
 pub fn write_default_config(dirs: &Dirs) -> Res<bool> {
     let cfg = dirs.config_file();
     if cfg.exists() {
@@ -1000,6 +1012,9 @@ pub fn write_default_config(dirs: &Dirs) -> Res<bool> {
         serde_json::to_value(Config::default_with(Vec::new())).map_err(|e| e.to_string())?;
     if let Some(m) = c["model"].as_object_mut() {
         m.remove("thinking");
+    }
+    if let Some(m) = c["ui"].as_object_mut() {
+        m.remove("chat_mouse");
     }
     let text = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?;
     write_private(&cfg, text.as_bytes())?;

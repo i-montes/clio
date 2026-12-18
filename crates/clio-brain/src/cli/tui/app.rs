@@ -239,7 +239,7 @@ pub enum Cmd {
     SetModel(String),
     SetConnector(String),
     SetEffort(String),
-    /// `/mouse on|off`: the terminal at once, `ui.mouse` in `config.json`.
+    /// `/mouse on|off`: the terminal at once, `ui.chat_mouse` in `config.json`.
     SetMouse(bool),
     SessionName(String),
     /// `/rewind`: back to before the person's message with this entry id, in the same session
@@ -741,7 +741,7 @@ pub struct App {
     pub last_key_ms: Option<u64>,
     /// The chat: the last key was a Ctrl-C that did not quit, so the next one quits.
     pub quit_armed: bool,
-    /// The chat takes the mouse (`ui.mouse`, `/mouse`); off, the terminal selects text.
+    /// The chat takes the mouse (`ui.chat_mouse`, `/mouse`); off, the terminal selects text.
     pub mouse: bool,
     /// When the judge's reviews of the last hour started (`review.max_per_hour`).
     pub reviews_at: Vec<u64>,
@@ -795,7 +795,7 @@ impl App {
             elsewhere: std::collections::HashMap::new(),
             last_key_ms: None,
             quit_armed: false,
-            mouse: false,
+            mouse: true,
             reviews_at: Vec::new(),
             flash: None,
             notice: None,

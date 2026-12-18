@@ -2136,7 +2136,10 @@ fn taking_the_terminal_asks_to_tell_keys_apart_and_giving_it_back_pops_that() {
     assert!(!off.contains("\x1b[>4"), "{off:?}");
     assert_eq!(on.matches("\x1b[>1u").count(), 2, "{on:?}");
     assert!(on.find("\x1b[>1u").unwrap() < alt && on.rfind("\x1b[>1u").unwrap() > alt);
-    assert!(!on.contains("\x1b[?1000h"), "no mouse unless asked: {on:?}");
+    assert!(
+        !on.contains("\x1b[?1000h"),
+        "no mouse when it is off: {on:?}"
+    );
     let alt = off.find("\x1b[?1049l").unwrap();
     assert_eq!(off.matches("\x1b[<1u").count(), 2, "{off:?}");
     assert!(off.find("\x1b[<1u").unwrap() < alt && off.rfind("\x1b[<1u").unwrap() > alt);

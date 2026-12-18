@@ -113,6 +113,32 @@ pub fn restore_terminal() {
     let _ = disable_raw_mode();
 }
 
+/// Whether the chat takes the mouse: yes unless the person said `/mouse off` (`ui.chat_mouse`).
+/// Then the trackpad scrolls the chat; Option (Mac) or Shift and drag selects text.
+fn chat_mouse(dirs: &Dirs) -> bool {
+    Config::load(dirs).is_ok_and(|c| c.ui.chat_mouse)
+}
+
+/// `/mouse on|off` saved in `config.json`, the old `ui.mouse` taken out (it is not read).
+fn save_mouse(dirs: &Dirs, on: bool) -> Res<String> {
+    super::connect::edit_section(dirs, "ui", true, |m| {
+        m.remove("mouse");
+        m.insert("chat_mouse".into(), on.into());
+    })?;
+    Ok(if on {
+        words::pick(
+            "ratón encendido: se guardó en config.json",
+            "mouse on: saved in config.json",
+        )
+    } else {
+        words::pick(
+            "ratón apagado: se guardó en config.json",
+            "mouse off: saved in config.json",
+        )
+    }
+    .to_owned())
+}
+
 /// What the TUI writes when it takes the terminal: the alternate screen, bracketed paste, the
 /// mouse if asked, and the kitty keyboard protocol's first flag alone ("disambiguate"), pushed on
 /// the screen it was on and on the alternate one (kitty keeps a stack for each): with it
@@ -274,9 +300,7 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
         signal_hook::flag::register(sig, crate::cli::turn_mark::LEAVING_BY_SIGNAL.clone())
             .map_err(|e| format!("signals: {e}"))?;
     }
-    // The chat takes the mouse only when the person asked (`ui.mouse`): the terminal's own
-    // selection works otherwise.
-    let mouse = harness == Harness::Pi && Config::load(&dirs).is_ok_and(|c| c.ui.mouse);
+    let mouse = harness == Harness::Pi && chat_mouse(&dirs);
     let (_guard, mut term) = Guard::enter(mouse)?;
     let (tx, rx) = channel::<Input>();
     let dirs = Arc::new(dirs);
@@ -2461,25 +2485,7 @@ impl Ctx {
                     execute!(out, crossterm::event::DisableMouseCapture)
                 };
                 self.spawn(
-                    move |d, _| {
-                        super::connect::edit_section(d, "ui", true, |m| {
-                            m.insert("mouse".into(), on.into());
-                        })
-                        .map(|()| {
-                            if on {
-                                words::pick(
-                                    "ratón encendido: se guardó en config.json",
-                                    "mouse on: saved in config.json",
-                                )
-                            } else {
-                                words::pick(
-                                    "ratón apagado: se guardó en config.json",
-                                    "mouse off: saved in config.json",
-                                )
-                            }
-                            .to_owned()
-                        })
-                    },
+                    move |d, _| save_mouse(d, on),
                     |r| Bg::Done(r.and_then(|x| x)),
                 );
             }

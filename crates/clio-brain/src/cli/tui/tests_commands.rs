@@ -1116,13 +1116,16 @@ fn usage_gets_the_agent_services_line() {
     assert!(!a.modal.unwrap().lines.iter().any(|l| l == line));
 }
 
-// The mouse is the terminal's unless the person gives it to the chat: `/mouse on|off` applies at
-// once (`Cmd::SetMouse`, which also saves `ui.mouse`), `/mouse` says how it is, and the help says
-// what each way does.
+// The mouse is the chat's unless the person leaves it to the terminal: `/mouse on|off` applies at
+// once (`Cmd::SetMouse`, which also saves `ui.chat_mouse`), `/mouse` says how it is, and the help
+// says what each way does and how to select text.
 #[test]
 fn mouse_on_and_off() {
-    assert!(!Config::default_with(vec![]).ui.mouse, "off by default");
+    assert!(Config::default_with(vec![]).ui.chat_mouse, "on by default");
     let a = open();
+    assert!(a.mouse);
+    let (a, cmds) = run(a, "/mouse off");
+    assert_eq!(cmds, vec![Cmd::SetMouse(false)]);
     assert!(!a.mouse);
     let (a, cmds) = run(a, "/mouse on");
     assert_eq!(cmds, vec![Cmd::SetMouse(true)]);
@@ -1150,9 +1153,35 @@ fn mouse_on_and_off() {
     a.mouse = true;
     let s = help(a);
     assert!(
-        s.contains("the mouse (on)") && s.contains("Shift and drag"),
+        s.contains("the mouse (on)") && s.contains("with Option (Mac) or Shift, selects text"),
         "{s}"
     );
+}
+
+// A new install gives the mouse to the chat without writing it down; `/mouse off` is saved and
+// remembered. The old key, `ui.mouse`, every install wrote as `false` without being asked, so it
+// is not read: such a config gets the mouse on, and `/mouse` takes the old key out.
+#[test]
+fn the_mouse_is_the_chats_from_the_factory_and_off_is_remembered() {
+    let (_t, d) = dirs_with_config();
+    std::fs::remove_file(d.config_file()).unwrap();
+    assert!(crate::cli::home::write_default_config(&d).unwrap());
+    let file = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(d.config_file()).unwrap()).unwrap()
+    };
+    assert_eq!(file()["ui"].get("chat_mouse"), None, "{}", file());
+    assert!(super::chat_mouse(&d), "on in a new install");
+    crate::cli::connect::edit_section(&d, "ui", true, |m| {
+        m.insert("mouse".into(), false.into());
+    })
+    .unwrap();
+    assert!(super::chat_mouse(&d), "an old ui.mouse: false is not read");
+    super::save_mouse(&d, false).unwrap();
+    assert_eq!(file()["ui"]["chat_mouse"], false);
+    assert_eq!(file()["ui"].get("mouse"), None, "{}", file());
+    assert!(!super::chat_mouse(&d), "/mouse off is remembered");
+    super::save_mouse(&d, true).unwrap();
+    assert!(super::chat_mouse(&d));
 }
 
 // S-70: `/mcp login` runs on a worker of its own (it may wait minutes for the browser, and the

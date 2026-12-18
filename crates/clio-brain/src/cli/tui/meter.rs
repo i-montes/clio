@@ -646,8 +646,11 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
                     pick("desplaza lo que está debajo", "scrolls what is under it"),
                 ),
                 (
-                    pick("Shift y arrastrar", "Shift and drag"),
-                    pick("selecciona texto", "selects text"),
+                    pick("arrastrar", "drag"),
+                    pick(
+                        "con Option (Mac) o Shift, selecciona texto",
+                        "with Option (Mac) or Shift, selects text",
+                    ),
                 ),
             ]),
             vec![
@@ -656,8 +659,8 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
                     "A click never answers a question: only the keys do.",
                 ),
                 pick(
-                    "/mouse off se lo deja a la terminal, para seleccionar y copiar texto.",
-                    "/mouse off leaves it to the terminal, to select and copy text.",
+                    "/mouse off se lo deja a la terminal (se guarda en config.json).",
+                    "/mouse off leaves it to the terminal (saved in config.json).",
                 ),
             ],
         )
@@ -671,8 +674,8 @@ fn chat_help(app: &App, w: u16) -> Vec<Line<'static>> {
                     "The terminal selects and copies text; everything here works with the keys.",
                 ),
                 pick(
-                    "/mouse on deja que el chat use los clics y la rueda (se guarda en config.json).",
-                    "/mouse on lets the chat take clicks and the wheel (saved in config.json).",
+                    "/mouse on deja que el chat use los clics, la rueda y el trackpad (se guarda en config.json).",
+                    "/mouse on lets the chat take clicks, the wheel and the trackpad (saved in config.json).",
                 ),
             ],
         )
