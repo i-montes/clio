@@ -3,7 +3,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 
 import type { Actor, Category } from "../../api/schemas";
 
-export type ColorBy = "category" | "group";
+export type ColorBy = "category" | "sector" | "group";
 
 export type Filters = {
   categories: Category[];
@@ -13,6 +13,8 @@ export type Filters = {
   pinnedOnly: boolean;
   /** Days back from now; `null` is any time. */
   days: number | null;
+  /** Only the memories of these sectors. */
+  sectors: number[];
 };
 
 export const noFilters: Filters = {
@@ -21,7 +23,13 @@ export const noFilters: Filters = {
   project: null,
   pinnedOnly: false,
   days: null,
+  sectors: [],
 };
+
+/** The sector dialog: a new one with its memories (a name and colour to start from), or one to edit. */
+export type SectorForm =
+  | { mode: "new"; members: number[]; name: string; color: string }
+  | { mode: "edit"; id: number; name: string; color: string };
 
 /** A short note at the bottom of the map, with an action (undo) when there is one. */
 export type Toast = { id: number; text: string; tone?: "error"; action?: { label: string; run: () => void } };
@@ -42,6 +50,11 @@ type MapState = {
   filters: Filters;
   /** A suggested group picked in the legend: its memories stand out. */
   group: number | null;
+  /** A sector picked in the legend: its memories stand out. */
+  sector: number | null;
+  /** The memories picked (Shift + click, or «Pick») for a sector. */
+  picked: string[];
+  sectorForm: SectorForm | null;
   toasts: Toast[];
   select: (id: string | null) => void;
   hover: (id: string | null) => void;
@@ -54,6 +67,10 @@ type MapState = {
   setNear: (n: boolean) => void;
   setFilters: (f: Partial<Filters>) => void;
   setGroup: (g: number | null) => void;
+  setSector: (s: number | null) => void;
+  togglePick: (key: string) => void;
+  setPicked: (keys: string[]) => void;
+  setSectorForm: (f: SectorForm | null) => void;
   toast: (t: Omit<Toast, "id">) => void;
   dismiss: (id: number) => void;
   /** Esc: lets go of whatever is held, one thing at a time. */
@@ -76,6 +93,9 @@ export const useMap = create<MapState>()(
       near: false,
       filters: noFilters,
       group: null,
+      sector: null,
+      picked: [],
+      sectorForm: null,
       toasts: [],
       select: (selected) => set({ selected, relateFrom: null }),
       hover: (hovered) => set({ hovered }),
@@ -90,7 +110,14 @@ export const useMap = create<MapState>()(
       setColorBy: (colorBy) => set({ colorBy }),
       setNear: (near) => set({ near }),
       setFilters: (f) => set({ filters: { ...get().filters, ...f } }),
-      setGroup: (group) => set({ group }),
+      setGroup: (group) => set({ group, sector: null }),
+      setSector: (sector) => set({ sector, group: null }),
+      togglePick: (k) => {
+        const p = get().picked;
+        set({ picked: p.includes(k) ? p.filter((x) => x !== k) : [...p, k] });
+      },
+      setPicked: (picked) => set({ picked }),
+      setSectorForm: (sectorForm) => set({ sectorForm }),
       toast: (t) => {
         const id = ++toastId;
         set({ toasts: [...get().toasts.slice(-2), { ...t, id }] });
@@ -103,6 +130,8 @@ export const useMap = create<MapState>()(
         else if (s.relateFrom) set({ relateFrom: null });
         else if (s.focus) set({ focus: null });
         else if (s.group !== null) set({ group: null });
+        else if (s.sector !== null) set({ sector: null });
+        else if (s.picked.length) set({ picked: [] });
         else set({ selected: null });
       },
     }),
@@ -110,6 +139,11 @@ export const useMap = create<MapState>()(
       name: "clio-memory-map",
       storage: createJSONStorage(() => localStorage),
       partialize: (s) => ({ colorBy: s.colorBy, near: s.near, filters: s.filters }),
+      // Filters saved before a field existed get it from the defaults.
+      merge: (saved, now) => {
+        const p = (saved ?? {}) as Partial<MapState>;
+        return { ...now, ...p, filters: { ...noFilters, ...p.filters } };
+      },
     },
   ),
 );

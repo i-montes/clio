@@ -39,7 +39,7 @@ const DAY = 86_400;
 /** Which memories the filters (and the focus) let through; `null` is all of them. */
 function visibleSet(g: MemoryGraph, f: Filters, focus: { node: string; hops: 1 | 2 } | null) {
   const now = Date.now() / 1000;
-  const any = f.categories.length || f.actors.length || f.pinnedOnly || f.days !== null;
+  const any = f.categories.length || f.actors.length || f.pinnedOnly || f.days !== null || f.sectors.length;
   let out: Set<string> | null = null;
   if (any) {
     out = new Set();
@@ -49,6 +49,7 @@ function visibleSet(g: MemoryGraph, f: Filters, focus: { node: string; hops: 1 |
       if (f.actors.length && !f.actors.includes(m.actor)) return;
       if (f.pinnedOnly && !m.pinned) return;
       if (f.days !== null && m.at < now - f.days * DAY) return;
+      if (f.sectors.length && !m.sectors.some((id) => f.sectors.includes(id))) return;
       out!.add(k);
     });
   }
@@ -161,6 +162,7 @@ type Props = {
 
 /** The map: sigma on WebGL, laid out in a worker, drawn from the store's choices. */
 export function MemoryMap(props: Props) {
+  const colors = useMemo(() => new Map(props.data.sectors.map((s) => [s.id, s.color])), [props.data.sectors]);
   // One graph for the page's life: new data is loaded into it, so the camera stays put.
   const [graph] = useState<MemoryGraph>(() => buildGraph({ ...props.data, nodes: [], edges: [] }, false, {}).graph);
   const settings = useMemo<Partial<Settings<NodeAttrs, EdgeAttrs>>>(
@@ -188,9 +190,9 @@ export function MemoryMap(props: Props) {
   return (
     <SigmaContainer<NodeAttrs, EdgeAttrs> graph={graph} settings={settings} className="memory-map">
       <Loader {...props} />
-      <Draw palette={props.palette} query={props.query} onShown={props.onShown} />
+      <Draw palette={props.palette} query={props.query} onShown={props.onShown} colors={colors} />
       <Events />
-      <Hulls palette={props.palette} />
+      <Hulls palette={props.palette} colors={colors} />
       <Camera />
       {props.children}
     </SigmaContainer>
@@ -284,10 +286,20 @@ function Loader({ data, near, relayout, onGroups, onLaying }: Props) {
 }
 
 /** The reducers: colour, size and what stands out, from the store's state. */
-function Draw({ palette, query, onShown }: { palette: Palette; query: string; onShown: (n: number) => void }) {
+function Draw({
+  palette,
+  query,
+  onShown,
+  colors,
+}: {
+  palette: Palette;
+  query: string;
+  onShown: (n: number) => void;
+  colors: Map<number, string>;
+}) {
   const sigma = useSigma<NodeAttrs, EdgeAttrs>();
   const g = sigma.getGraph();
-  const { hovered, selected, focus, filters, colorBy, group, relateFrom } = useMap();
+  const { hovered, selected, focus, filters, colorBy, group, sector, picked, relateFrom } = useMap();
   // Bumped when the data is loaded again or the groups arrive: what is visible may change.
   const [version, setVersion] = useState(0);
   useEffect(() => {
@@ -342,20 +354,24 @@ function Draw({ palette, query, onShown }: { palette: Palette; query: string; on
       g.forEachNeighbor(centre, (o) => lit.add(o));
     }
     let members: Set<string> | null = null;
-    if (group !== null) {
+    if (group !== null || sector !== null) {
       members = new Set();
       g.forEachNode((k, a) => {
-        if (a.group === group) members!.add(k);
+        if (group !== null ? a.group === group : a.memory.sectors.includes(sector!)) members!.add(k);
       });
     }
+    const pickedSet = new Set(picked);
     const spot = centre ? lit : (members ?? matches);
     const fewNeighbours = lit.size <= 12;
     const dimOther = (a: NodeAttrs) =>
       filters.project !== null && a.memory.place === "project" && a.memory.project !== filters.project;
+    // A memory in several sectors takes the colour of the first; its other envelopes show the rest.
     const base = (a: NodeAttrs) =>
       colorBy === "group"
         ? groupColor(a.group)
-        : a.memory.category
+        : colorBy === "sector"
+          ? (colors.get(a.memory.sectors[0] ?? -1) ?? NO_CATEGORY)
+          : a.memory.category
           ? CATEGORY_COLORS[a.memory.category]
           : NO_CATEGORY;
 
@@ -390,7 +406,7 @@ function Draw({ palette, query, onShown }: { palette: Palette; query: string; on
       out.color = fill;
       out.ring = ring;
       out.ringWidth = ringWidth;
-      if (k === selected || k === relateFrom) {
+      if (k === selected || k === relateFrom || pickedSet.has(k)) {
         out.highlighted = true;
         out.forceLabel = true;
         out.zIndex = 3;
@@ -428,7 +444,7 @@ function Draw({ palette, query, onShown }: { palette: Palette; query: string; on
       }
       return out as EdgeDisplayData;
     });
-  }, [sigma, g, palette, hovered, selected, relateFrom, colorBy, group, filters, visible, matches]);
+  }, [sigma, g, palette, hovered, selected, relateFrom, colorBy, group, sector, picked, colors, filters, visible, matches]);
   return null;
 }
 
@@ -460,6 +476,8 @@ function Events() {
         sigma.getContainer().style.cursor = "";
       },
       clickNode: (e) => {
+        // Shift + click picks memories for a sector (Shift + drag relates two).
+        if (e.event.original.shiftKey) return store().togglePick(e.node);
         const from = store().relateFrom;
         if (from && from !== e.node) store().setRelating({ from, to: e.node });
         else store().select(e.node);
@@ -513,11 +531,11 @@ function Events() {
   );
 }
 
-/** Soft outlines behind the suggested groups (all of them when colouring by group, else the
- * one picked in the legend). */
-function Hulls({ palette }: { palette: Palette }) {
+/** Soft outlines behind the suggested groups or the sectors (all of them when colouring by
+ * them, else the one picked in the legend). */
+function Hulls({ palette, colors }: { palette: Palette; colors: Map<number, string> }) {
   const sigma = useSigma<NodeAttrs, EdgeAttrs>();
-  const { colorBy, group, filters, focus } = useMap();
+  const { colorBy, group, sector, filters, focus } = useMap();
   useEffect(() => {
     const create = sigma.createCanvasContext as (
       this: Sigma<NodeAttrs, EdgeAttrs>,
@@ -533,32 +551,42 @@ function Hulls({ palette }: { palette: Palette }) {
       if (!ctx) return;
       const { width, height } = sigma.getDimensions();
       ctx.clearRect(0, 0, width, height);
-      const { colorBy, group } = useMap.getState();
-      if (colorBy !== "group" && group === null) return;
+      const { colorBy, group, sector } = useMap.getState();
+      const groups = group !== null || (sector === null && colorBy === "group");
+      const sectors = sector !== null || (group === null && colorBy === "sector");
+      if (!groups && !sectors) return;
+      const picked = groups ? group : sector;
       const pts = new Map<number, [number, number][]>();
+      const add = (id: number, x: number, y: number) => {
+        const list = pts.get(id) ?? [];
+        list.push([x, y]);
+        pts.set(id, list);
+      };
       g.forEachNode((k, a) => {
-        if (a.group < 0 || a.group >= 12 || (group !== null && a.group !== group)) return;
         const d = sigma.getNodeDisplayData(k);
         if (!d || d.hidden) return;
         const v = sigma.framedGraphToViewport(d);
-        const list = pts.get(a.group) ?? [];
-        list.push([v.x, v.y]);
-        pts.set(a.group, list);
+        if (groups) {
+          if (a.group >= 0 && a.group < 12 && (group === null || a.group === group)) add(a.group, v.x, v.y);
+        } else for (const s of a.memory.sectors) if (sector === null || s === sector) add(s, v.x, v.y);
       });
       ctx.lineJoin = "round";
+      ctx.lineCap = "round";
       for (const [gid, list] of pts) {
-        if (list.length < 3) continue;
+        // A sector of one or two memories still gets its envelope: a dot or a capsule.
+        if (list.length < (groups ? 3 : 1)) continue;
+        if (list.length === 1) list.push([list[0]![0] + 0.01, list[0]![1]]);
         // The group's body, without the few that hang far out on a thread of their own.
         const cx = list.reduce((t, p) => t + p[0], 0) / list.length;
         const cy = list.reduce((t, p) => t + p[1], 0) / list.length;
         const far = list.map((p) => Math.hypot(p[0] - cx, p[1] - cy)).sort((a, b) => a - b);
         const cut = far[Math.floor(far.length * 0.9)] ?? Infinity;
         const h = hull(list.length > 10 ? list.filter((p) => Math.hypot(p[0] - cx, p[1] - cy) <= cut) : list);
-        const color = groupColor(gid);
+        const color = groups ? groupColor(gid) : (colors.get(gid) ?? NO_CATEGORY);
         ctx.beginPath();
         h.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
         ctx.closePath();
-        const strong = group === gid;
+        const strong = picked === gid;
         ctx.fillStyle = alpha(color, strong ? 0.14 : 0.06);
         ctx.strokeStyle = alpha(color, strong ? 0.22 : 0.08);
         ctx.lineWidth = 28;
@@ -573,10 +601,10 @@ function Hulls({ palette }: { palette: Palette }) {
       // Gone already when sigma itself was killed first (the page left the map).
       if (sigma.getCanvases().hulls) sigma.killLayer("hulls");
     };
-  }, [sigma, palette]);
+  }, [sigma, palette, colors]);
   useEffect(() => {
     sigma.refresh({ skipIndexation: true });
-  }, [sigma, colorBy, group, filters, focus]);
+  }, [sigma, colorBy, group, sector, filters, focus]);
   return null;
 }
 
@@ -634,6 +662,7 @@ function Camera() {
   const sigma = useSigma<NodeAttrs, EdgeAttrs>();
   const center = useMap((s) => s.center);
   const group = useMap((s) => s.group);
+  const sector = useMap((s) => s.sector);
   const focus = useMap((s) => s.focus);
   useEffect(() => {
     const g = sigma.getGraph();
@@ -649,13 +678,26 @@ function Camera() {
   }, [center, sigma]);
   useEffect(() => {
     const g = sigma.getGraph();
-    let keys: string[] = [];
-    if (group !== null) keys = g.filterNodes((_, a) => a.group === group);
-    else if (focus && g.hasNode(focus.node)) keys = [focus.node, ...g.neighbors(focus.node)];
-    if (!keys.length) return;
-    const id = requestAnimationFrame(() => fitTo(sigma, keys));
-    return () => cancelAnimationFrame(id);
-  }, [group, focus, sigma]);
+    const keys = () => {
+      if (group !== null) return g.filterNodes((_, a) => a.group === group);
+      if (sector !== null) return g.filterNodes((_, a) => a.memory.sectors.includes(sector));
+      if (focus && g.hasNode(focus.node)) return [focus.node, ...g.neighbors(focus.node)];
+      return [];
+    };
+    let id = 0;
+    const fit = () => {
+      const k = keys();
+      if (k.length) id = requestAnimationFrame(() => fitTo(sigma, k));
+    };
+    const later = () => queueMicrotask(fit);
+    if (keys().length) fit();
+    // A sector just made has its memories once the map is read again.
+    else if (sector !== null) g.once("cleared", later);
+    return () => {
+      cancelAnimationFrame(id);
+      g.off("cleared", later);
+    };
+  }, [group, sector, focus, sigma]);
   return null;
 }
 

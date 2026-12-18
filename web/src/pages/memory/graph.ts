@@ -44,7 +44,7 @@ export const CATEGORY_COLORS: Record<Category, string> = {
 export const NO_CATEGORY = "#a8a29e";
 
 /** The colours of the twelve biggest suggested groups; the rest are small and grey. */
-const GROUP_COLORS = [
+export const GROUP_COLORS = [
   "#2563eb",
   "#16a34a",
   "#dc2626",
