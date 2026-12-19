@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::home::Dirs;
 use super::super::{Res, mkdir_private, now_ms, sha_hex, write_private};
+use super::tailnet;
 
 /// The session cookie's name.
 pub(crate) const COOKIE: &str = "clio_web";
@@ -167,18 +168,26 @@ pub(crate) fn origin(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-/// `Host` is this server's address and nothing else.
-pub(crate) fn host_ok(host: Option<&str>, port: u16) -> bool {
+/// `Host` is this server's address and nothing else: 127.0.0.1's, or the tailnet's when the page
+/// is served there (`tailscale serve` passes the browser's `Host` on as it came).
+pub(crate) fn host_ok(host: Option<&str>, port: u16, tailnet: Option<&str>) -> bool {
     host == Some(format!("127.0.0.1:{port}").as_str())
+        || tailnet.is_some_and(|dns| host == Some(format!("{dns}:{}", tailnet::PORT).as_str()))
 }
 
-/// A request that changes something: from the page itself (`Origin`), as JSON (which no plain
-/// form can send).
-pub(crate) fn write_ok(origin: Option<&str>, content_type: Option<&str>, port: u16) -> bool {
+/// A request that changes something: from the page itself (`Origin`, 127.0.0.1's or the
+/// tailnet's), as JSON (which no plain form can send).
+pub(crate) fn write_ok(
+    origin: Option<&str>,
+    content_type: Option<&str>,
+    port: u16,
+    tailnet: Option<&str>,
+) -> bool {
     let json = content_type.is_some_and(|c| {
         c.split(';')
             .next()
             .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
     });
-    json && origin == Some(self::origin(port).as_str())
+    json && (origin == Some(self::origin(port).as_str())
+        || tailnet.is_some_and(|dns| origin == Some(tailnet::origin(dns).as_str())))
 }

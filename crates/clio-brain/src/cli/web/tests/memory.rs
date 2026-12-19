@@ -675,6 +675,8 @@ fn near_edges_come_with_a_model() {
         doctor: doctor_says,
         log: |_| {},
         model: |_| EmbedModel::from_embedder(std::sync::Arc::new(Words)),
+        tailnet: None,
+        stop: Arc::default(),
     };
     let dd = d.clone();
     let done = std::thread::spawn(move || serve(lis, dd, &opts, code));

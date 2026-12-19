@@ -5,6 +5,7 @@
 mod chat;
 mod delicate;
 mod memory;
+mod tailnet;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -119,6 +120,8 @@ fn start_with(d: &Dirs, idle: Duration, ttl: Duration) -> Running {
         doctor: doctor_says,
         log: |l| LOG.lock().unwrap().push(l.to_owned()),
         model: |_| EmbedModel::none(),
+        tailnet: None,
+        stop: Arc::default(),
     };
     let d = d.clone();
     let done = std::thread::spawn(move || serve(l, d, &opts, code));

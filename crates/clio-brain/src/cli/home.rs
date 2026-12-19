@@ -321,6 +321,10 @@ pub struct WebCfg {
     /// It stops after this many minutes without a request.
     #[serde(default = "web_idle")]
     pub idle_minutes: u64,
+    /// Also on the machine's tailnet, when Tailscale runs (`tailscale serve`, never Funnel). Off
+    /// on a tailnet shared with others.
+    #[serde(default = "yes")]
+    pub tailnet: bool,
 }
 
 fn web_port() -> u16 {
@@ -343,6 +347,7 @@ impl Default for WebCfg {
         Self {
             port: web_port(),
             idle_minutes: web_idle(),
+            tailnet: true,
         }
     }
 }

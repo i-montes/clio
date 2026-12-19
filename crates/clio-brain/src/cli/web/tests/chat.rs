@@ -33,6 +33,11 @@ fn stand_in(dir: &Path, body: &str) -> PathBuf {
     exe
 }
 
+/// No Tailscale here.
+fn no_tailscale(_: &[&str]) -> Option<String> {
+    None
+}
+
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -60,7 +65,7 @@ fn web_from_the_chat_starts_clio_web_apart_and_brings_its_address_back() {
         );
         let (tx, rx) = channel();
         let note = Box::new(move |n: String| tx.send(n).unwrap());
-        let said = from_chat(&d, &exe, remote, note).unwrap();
+        let said = from_chat(&d, &exe, remote, note, no_tailscale).unwrap();
         assert!(said.contains(&format!("  {url}")), "{said}");
         assert!(said.contains("once and for 2 minutes"), "{said}");
         let tunnel = format!("ssh -L {port}:127.0.0.1:{port}");
@@ -88,14 +93,14 @@ fn web_from_the_chat_points_to_a_running_page_and_says_why_one_did_not_start() {
     let port = taken.local_addr().unwrap().port();
     with_port(&d, port);
     let exe = stand_in(t.path(), "echo started");
-    let said = from_chat(&d, &exe, false, Box::new(|_| {})).unwrap();
+    let said = from_chat(&d, &exe, false, Box::new(|_| {}), no_tailscale).unwrap();
     assert!(
         said.contains(&format!("already runs at http://127.0.0.1:{port}")),
         "{said}"
     );
     assert!(!said.contains("login#"), "{said}");
     assert!(!t.path().join("args").exists(), "nothing was started");
-    let said = from_chat(&d, &exe, true, Box::new(|_| {})).unwrap();
+    let said = from_chat(&d, &exe, true, Box::new(|_| {}), no_tailscale).unwrap();
     assert!(
         said.contains(&format!("ssh -L {port}:127.0.0.1:{port}")),
         "{said}"
@@ -106,6 +111,6 @@ fn web_from_the_chat_points_to_a_running_page_and_says_why_one_did_not_start() {
         t.path(),
         "echo 'clio web opens only at a terminal, as your own command' >&2\nexit 1",
     );
-    let err = from_chat(&d, &exe, false, Box::new(|_| {})).unwrap_err();
+    let err = from_chat(&d, &exe, false, Box::new(|_| {}), no_tailscale).unwrap_err();
     assert!(err.contains("opens only at a terminal"), "{err}");
 }
