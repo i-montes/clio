@@ -1,5 +1,6 @@
-//! `clio web`: Clio's page, served on 127.0.0.1 while the command runs, in the foreground. It
-//! stops with Ctrl-C, from the page, or after `web.idle_minutes` without a request.
+//! `clio web`: Clio's page, served on 127.0.0.1 while the command runs, in the foreground, and on
+//! the machine's tailnet when Tailscale runs there (`tailnet`). It stops with Ctrl-C, from the
+//! page, or after `web.idle_minutes` without a request.
 //!
 //! The model's `bash` reaches 127.0.0.1 too, so the address protects nothing: every request
 //! proves it is the person's (`auth`): `Host` is exactly this server's, a session (cookie and
@@ -13,6 +14,9 @@ mod config;
 mod memory;
 mod parts;
 mod status;
+mod tailnet;
+
+pub(crate) use tailnet::tailscale;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -24,6 +28,7 @@ mod tests_status;
 
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -88,8 +93,29 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
     }
     let cfg = Config::load(dirs)?.web;
     let listener = listen(cfg.port)?;
+    let (dns, taken) = match cfg
+        .tailnet
+        .then(|| tailnet::up(tailnet::tailscale, cfg.port))
+    {
+        Some(Ok(dns)) => (dns, None),
+        Some(Err(why)) => (None, Some(why)),
+        None => (None, None),
+    };
+    // Left up after clio web dies, the proxy would serve whatever binds the port next (the
+    // model's bash) under the tailnet origin, where the page's CSRF key lives and its cookie goes.
+    let _down = dns.as_ref().map(|_| Down(tailnet::tailscale));
+    let stop = Arc::new(AtomicBool::new(false));
+    if dns.is_some() {
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        for s in [SIGINT, SIGTERM, SIGHUP] {
+            let _ = signal_hook::flag::register(s, stop.clone());
+        }
+    }
     let (code, secret) = auth::Code::new(CODE_TTL)?;
-    let url = format!("{}/login#{secret}", auth::origin(cfg.port));
+    let shown = dns
+        .as_deref()
+        .map_or_else(|| auth::origin(cfg.port), tailnet::origin);
+    let url = format!("{shown}/login#{secret}");
     if chat {
         println!("{url}");
     } else {
@@ -106,6 +132,10 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
             )
         );
     }
+    // After the address: from the chat, a later line is a note on the person's screen.
+    if let Some(why) = taken {
+        println!("{why}");
+    }
     if !no_browser {
         mcp_login::open_browser(&url);
     }
@@ -116,6 +146,8 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
         // The chat shows no request log: it outlives what reads it.
         log: if chat { |_| {} } else { |l| println!("{l}") },
         model: |d| memory_daemon::shared(&d.data, EmbedModel::of_home(&d.home)),
+        tailnet: dns,
+        stop,
     };
     // From the chat nobody may read these any more (it closed): a write that fails is no panic.
     let say = |line: String| {
@@ -142,8 +174,18 @@ pub fn run(dirs: &Dirs, args: Vec<String>) -> Res<i32> {
             );
             return Ok(1);
         }
+        Stop::Signal => return Ok(130),
     }
     Ok(0)
+}
+
+/// Takes the page off the tailnet when `clio web` ends, however it ends.
+struct Down(tailnet::Run);
+
+impl Drop for Down {
+    fn drop(&mut self) {
+        tailnet::down(self.0);
+    }
 }
 
 /// `/web` in the chat: `clio web --chat` (`exe`) as a process of its own, so the chat goes on and
@@ -157,6 +199,7 @@ pub(crate) fn from_chat(
     exe: &std::path::Path,
     remote: bool,
     note: Box<dyn Fn(String) + Send>,
+    ts: tailnet::Run,
 ) -> Res<String> {
     let cfg = Config::load(dirs)?.web;
     let (port, idle) = (cfg.port, cfg.idle_minutes);
@@ -166,10 +209,14 @@ pub(crate) fn from_chat(
         "From another machine, on yours: ssh -L {port}:127.0.0.1:{port} <this machine>, then open the address there (another local port does not work)."
     );
     if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
+        let dns = cfg.tailnet.then(|| tailnet::served_to(ts, port)).flatten();
+        let at = dns
+            .as_deref()
+            .map_or_else(|| origin.clone(), tailnet::origin);
         return Ok(tr!(
-            "clio web ya corre en {origin} (o algo más usa el puerto {port}): ábrela ahí. Para entrar con un código nuevo, apágala desde la página y vuelve a escribir /web.{}",
-            "clio web already runs at {origin} (or something else uses port {port}): open it there. To come in with a new code, stop it from the page and type /web again.{}",
-            if remote {
+            "clio web ya corre en {at} (o algo más usa el puerto {port}): ábrela ahí. Para entrar con un código nuevo, apágala desde la página y vuelve a escribir /web.{}",
+            "clio web already runs at {at} (or something else uses port {port}): open it there. To come in with a new code, stop it from the page and type /web again.{}",
+            if remote && dns.is_none() {
                 format!("\n{tunnel}")
             } else {
                 String::new()
@@ -190,7 +237,7 @@ pub(crate) fn from_chat(
     let mut lines = std::io::BufReader::new(read).lines().map_while(Result::ok);
     let mut said = Vec::new();
     let Some(url) = lines.by_ref().find(|l| {
-        let hit = l.starts_with(&format!("{origin}/login#"));
+        let hit = l.starts_with(&format!("{origin}/login#")) || tailnet_login(l);
         if !hit {
             said.push(sanitize::line(l));
         }
@@ -227,10 +274,17 @@ pub(crate) fn from_chat(
             "It works once and for 2 minutes. The page stops from itself or after {idle} min unused."
         ),
     ];
-    if remote {
+    if remote && !tailnet_login(&url) {
         out.push(tunnel);
     }
     Ok(out.join("\n"))
+}
+
+/// The address `clio web` prints when the page is on the tailnet: `https://<name>:8443/login#…`.
+fn tailnet_login(line: &str) -> bool {
+    line.strip_prefix("https://")
+        .and_then(|r| r.split_once(&format!(":{}/login#", tailnet::PORT)))
+        .is_some_and(|(host, _)| !host.is_empty() && !host.contains('/'))
 }
 
 /// 127.0.0.1 alone, never every address: `port`, or a clear word when it is taken.
@@ -252,6 +306,10 @@ pub(crate) struct Opts {
     pub log: fn(&str),
     /// The memory's embedding model, for the map's «near» edges (loaded when first asked).
     pub model: fn(&Dirs) -> Arc<EmbedModel>,
+    /// The machine's tailnet name, when the page is served there too.
+    pub tailnet: Option<String>,
+    /// Set by a signal (Ctrl-C, the terminal closing): the server stops at its next turn.
+    pub stop: Arc<AtomicBool>,
 }
 
 /// Why the server stopped.
@@ -260,6 +318,7 @@ pub(crate) enum Stop {
     Idle,
     Asked,
     Alarm,
+    Signal,
 }
 
 /// An answer, before the headers every answer carries.
@@ -324,6 +383,7 @@ impl Reply {
 struct Server {
     dirs: Dirs,
     port: u16,
+    tailnet: Option<String>,
     code: auth::Code,
     doctor: Arc<Mutex<api::Doctor>>,
     collect: fn(&Dirs) -> Report,
@@ -338,6 +398,7 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts, code: auth::
     let mut s = Server {
         dirs,
         port: opts.port,
+        tailnet: opts.tailnet.clone(),
         code,
         doctor: Arc::default(),
         collect: opts.doctor,
@@ -349,6 +410,9 @@ pub(crate) fn serve(listener: TcpListener, dirs: Dirs, opts: &Opts, code: auth::
         let left = opts.idle.saturating_sub(last.elapsed());
         if left.is_zero() {
             return Ok(Stop::Idle);
+        }
+        if opts.stop.load(Ordering::SeqCst) {
+            return Ok(Stop::Signal);
         }
         // A failed connection is that connection's: the server goes on.
         let Ok(Some(mut rq)) = http.recv_timeout(left.min(Duration::from_secs(1))) else {
@@ -383,7 +447,7 @@ fn header<'a>(rq: &'a Request, name: &'static str) -> Option<&'a str> {
 
 impl Server {
     fn answer(&mut self, rq: &mut Request, path: &str) -> (Reply, Option<Stop>) {
-        if !auth::host_ok(header(rq, "Host"), self.port) {
+        if !auth::host_ok(header(rq, "Host"), self.port, self.tailnet.as_deref()) {
             return (Reply::error(403, "forbidden"), None);
         }
         let read = matches!(rq.method(), Method::Get | Method::Head);
@@ -401,7 +465,12 @@ impl Server {
         }
         let mut body = Vec::new();
         if !read {
-            if !auth::write_ok(header(rq, "Origin"), header(rq, "Content-Type"), self.port) {
+            if !auth::write_ok(
+                header(rq, "Origin"),
+                header(rq, "Content-Type"),
+                self.port,
+                self.tailnet.as_deref(),
+            ) {
                 return (Reply::error(403, "forbidden"), None);
             }
             if rq.body_length().is_some_and(|n| n > MAX_BODY)

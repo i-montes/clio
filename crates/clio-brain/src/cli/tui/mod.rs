@@ -2445,7 +2445,7 @@ impl Ctx {
                         .iter()
                         .any(|v| std::env::var_os(v).is_some())
                         || super::desktop::browser().is_none();
-                    super::web::from_chat(d, &exe, remote, Box::new(note))
+                    super::web::from_chat(d, &exe, remote, Box::new(note), super::web::tailscale)
                 },
                 |r| Bg::Granted(r.and_then(|x| x)),
             ),

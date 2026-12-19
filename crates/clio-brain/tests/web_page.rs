@@ -66,12 +66,15 @@ impl Got {
     }
 }
 
-/// One HTTP/1.1 request to 127.0.0.1:`port`, as the page's browser sends it.
+/// One HTTP/1.1 request to 127.0.0.1:`port`, as the page's browser sends it (`Host` is
+/// 127.0.0.1's unless `headers` names one).
 fn call(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Got {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-    let mut req =
-        format!("{method} {path} HTTP/1.1\r\nConnection: close\r\nHost: 127.0.0.1:{port}\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    if !headers.iter().any(|(k, _)| *k == "Host") {
+        req.push_str(&format!("Host: 127.0.0.1:{port}\r\n"));
+    }
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -156,6 +159,12 @@ impl Web {
 
     /// `start`, with `driver` and these arguments after `clio web --no-browser`.
     fn start_with(driver: &str, more: &[&str]) -> (Self, String) {
+        Self::start_on(driver, more, None)
+    }
+
+    /// `start_with`; with `tailscale`, the folder of a stand-in `tailscale` put first in `PATH`
+    /// and the tailnet on (off otherwise: no test runs the real one).
+    fn start_on(driver: &str, more: &[&str], tailscale: Option<&Path>) -> (Self, String) {
         let tmp = tempfile::tempdir().unwrap();
         let (home, run) = (tmp.path().join("home"), tmp.path().join("run"));
         std::fs::create_dir_all(&home).unwrap();
@@ -178,11 +187,19 @@ impl Web {
         let mut cfg: Value =
             serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
         // A minute: a server that should have refused to start stops by itself soon.
-        cfg["web"] = json!({"port": port, "idle_minutes": 1});
+        cfg["web"] = json!({"port": port, "idle_minutes": 1, "tailnet": tailscale.is_some()});
         std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
         let mut c = Command::new("python3");
         env(&mut c, &home, &run);
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        if let Some(dir) = tailscale {
+            let path = std::env::var("PATH").unwrap_or_default();
+            c.env("PATH", format!("{}:{path}", dir.display()));
+        }
+        let origin = match tailscale {
+            Some(_) => "https://box.tail0.ts.net:8443".to_owned(),
+            None => format!("http://127.0.0.1:{port}"),
+        };
         let mut child = c
             .args(["-I", "-c", driver, CLIO, "web", "--no-browser"])
             .args(more)
@@ -215,8 +232,8 @@ impl Web {
                 let address = line.trim();
                 assert_eq!(
                     address,
-                    format!("http://127.0.0.1:{port}/login#{}", code.trim()),
-                    "the address is 127.0.0.1 and this port"
+                    format!("{origin}/login#{}", code.trim()),
+                    "the address is 127.0.0.1 and this port, or the tailnet's"
                 );
                 break code.trim().to_owned();
             }
@@ -597,5 +614,82 @@ fn the_page_installs_and_its_service_worker_never_keeps_the_api() {
     assert_eq!(
         wb.header("Content-Type"),
         Some("text/javascript; charset=utf-8")
+    );
+}
+
+/// A stand-in `tailscale`: Tailscale running as `box.tail0.ts.net`, port 8443 free; every call
+/// is written to `calls` beside it.
+const FAKE_TAILSCALE: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/calls"
+case "$*" in
+  "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"box.tail0.ts.net."}}' ;;
+  "serve status --json") echo '{}' ;;
+esac
+"#;
+
+// S-88: with Tailscale running, the page is served on the tailnet (8443 alone, never Funnel), its
+// address is the tailnet's and answers its `Host` and `Origin`; and however `clio web` ends (from
+// the page, a signal), it takes 8443 off the tailnet: a proxy left up would serve whatever binds
+// the port next under the trusted name.
+#[test]
+fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = tempfile::tempdir().unwrap();
+    let exe = fake.path().join("tailscale");
+    std::fs::write(&exe, FAKE_TAILSCALE).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let calls = || std::fs::read_to_string(fake.path().join("calls")).unwrap_or_default();
+    let off = |n: usize| {
+        (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            calls().matches("serve --https=8443 off").count() == n
+        })
+    };
+
+    let (mut w, code) = Web::start_on(PTY, &[], Some(fake.path()));
+    let serve = format!("serve --bg --https=8443 http://127.0.0.1:{}", w.port);
+    assert!(calls().lines().any(|l| l == serve), "{}", calls());
+    let tailnet = "https://box.tail0.ts.net:8443";
+    let host = ("Host", "box.tail0.ts.net:8443");
+    let h = [
+        host,
+        ("Origin", tailnet),
+        ("Content-Type", "application/json"),
+    ];
+    let body = json!({ "code": code }).to_string();
+    let ok = call(w.port, "POST", "/api/login", &h, &body);
+    assert_eq!(ok.status, 200, "{}", ok.text());
+    let cookie = ok
+        .header("Set-Cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let csrf = ok.json()["csrf"].as_str().unwrap().to_owned();
+    let h = [
+        host,
+        ("Origin", tailnet),
+        ("Content-Type", "application/json"),
+        ("Cookie", cookie.as_str()),
+        ("X-Clio-Web", csrf.as_str()),
+    ];
+    assert_eq!(call(w.port, "POST", "/api/shutdown", &h, "{}").status, 200);
+    assert_eq!(w.child.wait().unwrap().code(), Some(0), "{}", w.seen);
+    assert!(off(1), "{}", calls());
+
+    // Stopped by a signal (the terminal closing, Ctrl-C, kill): taken off too.
+    let (w, _code) = Web::start_on(PTY, &[], Some(fake.path()));
+    let _ = Command::new("kill")
+        .args(["-TERM", "--", &format!("-{}", w.child.id())])
+        .status();
+    assert!(off(2), "{}", calls());
+    assert!(!calls().contains("funnel"), "{}", calls());
+    assert!(
+        calls()
+            .lines()
+            .all(|l| !l.starts_with("serve --") || l.contains("--https=8443")),
+        "no other port: {}",
+        calls()
     );
 }
