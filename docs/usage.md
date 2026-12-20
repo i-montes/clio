@@ -464,7 +464,7 @@ In a run's detail, the memory line says what it recalled and what it saved; `Tab
 
 ## Installing and setting up
 
-The one line (Linux x86_64 and aarch64; macOS is not supported yet):
+The one line (Linux x86_64 and aarch64, macOS on Apple Silicon):
 
 ```sh
 curl -fsSL https://github.com/i-montes/clio/releases/latest/download/install.sh | sh

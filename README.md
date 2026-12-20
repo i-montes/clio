@@ -30,7 +30,7 @@ just audit   # cargo-deny and cargo-audit (S-41)
 
 ## Using Clio on your machine
 
-Install with one line (Linux x86_64 and aarch64; macOS is not supported yet):
+Install with one line (Linux x86_64 and aarch64, macOS on Apple Silicon):
 
 ```sh
 curl -fsSL https://github.com/i-montes/clio/releases/latest/download/install.sh | sh
