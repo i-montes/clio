@@ -61,7 +61,7 @@ export const FieldSchema = z.object({
   optional: z.boolean(),
   sensitive: z.boolean(),
   unit: z
-    .enum(["micro_usd", "seconds", "minutes", "hours", "tokens", "bytes"])
+    .enum(["micro_usd", "seconds", "minutes", "hours", "tokens", "bytes", "ratio"])
     .nullable(),
   default: z.unknown(),
   value: z.unknown(),

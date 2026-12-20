@@ -673,27 +673,30 @@ pub struct SessionCfg {
     /// `clio` reopens the last conversation instead of a new session (`clio --new` does not).
     #[serde(default = "yes")]
     pub continuous: bool,
-    /// Between turns, a context over this many tokens is compacted (`/compact N` sets it).
-    #[serde(default = "context_cap", deserialize_with = "cap_in_range")]
-    pub context_cap_tokens: u64,
+    /// Between turns, a context over this fraction of the model's window is compacted
+    /// (`/compact N` sets it in percent). An older `context_cap_tokens` is ignored.
+    #[serde(default = "context_cap_ratio", deserialize_with = "cap_in_range")]
+    pub context_cap_ratio: f64,
 }
 
+/// The cap in tokens while the model's window is not known.
 pub const CONTEXT_CAP: u64 = 200_000;
+pub const CONTEXT_CAP_RATIO: f64 = 0.5;
 
-fn context_cap() -> u64 {
-    CONTEXT_CAP
+fn context_cap_ratio() -> f64 {
+    CONTEXT_CAP_RATIO
 }
 
-/// A cap edited by hand in `config.json` is held to what `/compact N` accepts (50k to 1M).
-fn cap_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    u64::deserialize(d).map(|n| n.clamp(50_000, 1_000_000))
+/// A cap edited by hand in `config.json` is held to what `/compact N` accepts (30 % to 80 %).
+fn cap_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    f64::deserialize(d).map(|n| n.clamp(0.3, 0.8))
 }
 
 impl Default for SessionCfg {
     fn default() -> Self {
         Self {
             continuous: true,
-            context_cap_tokens: CONTEXT_CAP,
+            context_cap_ratio: CONTEXT_CAP_RATIO,
         }
     }
 }
@@ -1129,19 +1132,31 @@ mod tests {
         );
     }
 
-    // A cap edited by hand is held to 50k–1M when read; a missing one is the default.
+    // A cap edited by hand is held to 0.3–0.8 of the window when read; a missing one is half.
     #[test]
     #[allow(clippy::unwrap_used)]
     fn the_context_cap_read_from_the_config_is_clamped() {
         let cap = |v: &str| {
             serde_json::from_str::<SessionCfg>(v)
                 .unwrap()
-                .context_cap_tokens
+                .context_cap_ratio
         };
-        assert_eq!(cap(r#"{"context_cap_tokens": 1}"#), 50_000);
-        assert_eq!(cap(r#"{"context_cap_tokens": 99999999999}"#), 1_000_000);
-        assert_eq!(cap(r#"{"context_cap_tokens": 300000}"#), 300_000);
-        assert_eq!(cap("{}"), CONTEXT_CAP);
+        assert_eq!(cap(r#"{"context_cap_ratio": 0.1}"#), 0.3);
+        assert_eq!(cap(r#"{"context_cap_ratio": 5}"#), 0.8);
+        assert_eq!(cap(r#"{"context_cap_ratio": 0.65}"#), 0.65);
+        assert_eq!(cap("{}"), 0.5);
+    }
+
+    // A config written before the cap was a fraction still loads: its token count is let go.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn an_old_cap_in_tokens_still_loads() {
+        let s: SessionCfg =
+            serde_json::from_str(r#"{"continuous": false, "context_cap_tokens": 300000}"#).unwrap();
+        assert!(!s.continuous);
+        assert_eq!(s.context_cap_ratio, CONTEXT_CAP_RATIO);
+        let back = serde_json::to_value(&s).unwrap();
+        assert_eq!(back.get("context_cap_tokens"), None, "{back}");
     }
 
     // A self-test's folder goes in Clio's runtime folder, else in its data folder, made private

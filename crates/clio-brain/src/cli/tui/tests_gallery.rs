@@ -32,7 +32,7 @@ pub(super) fn pi(host: bool) -> App {
         limits: RunLimits::default(),
         window: 200_000,
         window_known: true,
-        context_cap: 200_000,
+        context_cap_ratio: 0.5,
         review: crate::cli::home::ReviewCfg::default(),
         day: (0, 0),
         day_caps: (0, 0),

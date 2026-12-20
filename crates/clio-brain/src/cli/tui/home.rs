@@ -37,8 +37,8 @@ pub struct Header {
     pub limits: RunLimits,
     pub window: u64,
     pub window_known: bool,
-    /// `session.context_cap_tokens`.
-    pub context_cap: u64,
+    /// `session.context_cap_ratio`.
+    pub context_cap_ratio: f64,
     /// `review.*`.
     pub review: crate::cli::home::ReviewCfg,
     /// What this UTC day has counted (money in micro-USD, steps) and its caps; 0 is no cap.

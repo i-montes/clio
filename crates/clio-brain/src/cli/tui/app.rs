@@ -252,7 +252,7 @@ pub enum Cmd {
     },
     /// Pi's compaction, with the person's instructions (may be empty).
     Compact(String),
-    /// `/compact N`: the context cap, in tokens, saved in `config.json`.
+    /// `/compact N`: the context cap, in percent of the window, saved in `config.json`.
     SetCap(u64),
     /// What this session set aside and still waits.
     LoadPending {
@@ -424,7 +424,7 @@ pub enum Bg {
     Rewound(Result<Rewound, String>),
     /// What a compaction did, about how many tokens it left, and Pi's totals after it.
     Compacted(Result<String, String>, Option<u64>, Option<Refresh>),
-    /// The context cap `/compact N` saved.
+    /// The context cap `/compact N` saved, in percent of the window.
     CapSet(Result<u64, String>),
     /// This session's actions waiting, and how many of other sessions wait too.
     Pending(Result<Waiting, String>),
@@ -884,12 +884,28 @@ impl App {
         }
     }
 
-    /// Past this many tokens of context, Clio compacts between turns (`session.context_cap_tokens`).
+    /// Past this many tokens of context, Clio compacts between turns: `session.context_cap_ratio`
+    /// of the window Pi reports, else of the one the header knows, else `CONTEXT_CAP`.
     pub fn context_cap(&self) -> u64 {
+        let (window, known, _) = self.fallback();
+        let window = self
+            .chat
+            .meter
+            .context
+            .map(|c| c.window)
+            .filter(|w| *w > 0)
+            .or(known.then_some(window));
+        window.map_or(crate::cli::home::CONTEXT_CAP, |w| {
+            (w as f64 * self.context_cap_ratio()).round() as u64
+        })
+    }
+
+    /// `session.context_cap_ratio`.
+    pub fn context_cap_ratio(&self) -> f64 {
         self.home
             .header
             .as_ref()
-            .map_or(crate::cli::home::CONTEXT_CAP, |h| h.context_cap)
+            .map_or(crate::cli::home::CONTEXT_CAP_RATIO, |h| h.context_cap_ratio)
     }
 
     /// The window, the limits and the name of the model Clio is set up with, for what a run did
@@ -2017,8 +2033,8 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             if auto && ok && after.is_some_and(|n| n > cap) && !app.chat.over_cap_said {
                 app.chat.over_cap_said = true;
                 app.chat.items.push(super::chat::Item::Note(crate::tr!(
-                    "el contexto sigue por encima del tope de {} tokens tras compactar: /compact N lo sube a N mil",
-                    "the context is still over the cap of {} tokens after compacting: /compact N raises it to N thousand",
+                    "el contexto sigue por encima del tope de {} tokens tras compactar: /compact N lo sube a N % de la ventana (hasta 80)",
+                    "the context is still over the cap of {} tokens after compacting: /compact N raises it to N % of the window (up to 80)",
                     usage::tokens(cap)
                 )));
             }
@@ -2040,14 +2056,13 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         }
         Bg::CapSet(r) => {
             match r {
-                Ok(cap) => {
+                Ok(percent) => {
                     if let Some(h) = &mut app.home.header {
-                        h.context_cap = cap;
+                        h.context_cap_ratio = percent as f64 / 100.0;
                     }
                     app.chat.items.push(super::chat::Item::Note(crate::tr!(
-                        "tope de contexto: {} tokens; pasado él, Clio compacta entre turnos (se guarda en config.json)",
-                        "context cap: {} tokens; past it Clio compacts between turns (saved in config.json)",
-                        usage::tokens(cap)
+                        "tope de contexto: {percent} % de la ventana; pasado él, Clio compacta entre turnos (se guarda en config.json)",
+                        "context cap: {percent} % of the window; past it Clio compacts between turns (saved in config.json)"
                     )));
                 }
                 Err(e) => app.notice = Some(e),
