@@ -45,7 +45,19 @@ pub fn stopped_text(why: Why, turns: u8) -> String {
             "Clio retomó {turns} veces el turno que se cortó y aún no termina: di «sigue» para continuar",
             "Clio resumed the turn that was cut {turns} times and it is still not done: say \"go on\" to continue"
         ),
+        Why::TaskMissing => crate::tr!(
+            "Clio siguió sola {turns} veces: di «sigue» para continuar",
+            "Clio went on by herself {turns} times: say \"go on\" to continue"
+        ),
     }
+}
+
+/// The chat's line for the turn that puts long work on the person's board.
+pub fn note_task(n: u8, max: u8) -> String {
+    crate::tr!(
+        "Clio anota en tu tablero lo que pediste ({n} de {max})",
+        "Clio puts what you asked on your board ({n} of {max})"
+    )
 }
 
 /// The chat's line for an onward turn of the checklist (`n` of `max`).
@@ -92,6 +104,9 @@ pub struct Onward {
     /// The tool host was told the turns are Clio's own (`Cmd::OwnTurn`): the person's next
     /// message ends that (S-54).
     pub own: bool,
+    /// The next turn to settle is the one the person's message started (`arm` takes it): the
+    /// board's net (`Why::TaskMissing`) looks at that turn only.
+    pub person: bool,
 }
 
 impl Onward {
@@ -106,9 +121,42 @@ impl Onward {
     pub fn after(text: &str) -> Self {
         Self {
             stopped: stops(text),
+            person: true,
             ..Self::default()
         }
     }
+}
+
+/// Calls in one turn from which its work counts as long for the board's net (`untracked`).
+pub const TASK_CALLS: u32 = 8;
+
+/// The board's net (plan 2026-12-20, fase 3b, S-89): the turn that just settled (the chat's tool
+/// rows after the person's last message, `calls` in all) did work that takes time or must be come
+/// back to, and nothing put it on the board. Long: it kept a checklist (`todo_write`, 3 steps or
+/// more), handed work to `subagent`, looked at a background command (`job_output`, `job_stop`)
+/// or made `TASK_CALLS` calls or more. On the board: it touched a task tool, set a wake or set
+/// something aside (both make their own task).
+fn untracked(items: &[Item], calls: u32) -> bool {
+    use super::chat::ToolState;
+    let since = items
+        .iter()
+        .rposition(|i| matches!(i, Item::User(_)))
+        .map_or(0, |i| i + 1);
+    let tools: Vec<(&str, ToolState)> = items[since..]
+        .iter()
+        .filter_map(|i| match i {
+            Item::Tool { name, state, .. } => Some((name.as_str(), *state)),
+            _ => None,
+        })
+        .collect();
+    let tracked = tools
+        .iter()
+        .any(|(n, s)| n.starts_with("task_") || *n == "wake_set" || *s == ToolState::SetAside);
+    let long = calls >= TASK_CALLS
+        || tools
+            .iter()
+            .any(|(n, _)| ["todo_write", "subagent", "job_output", "job_stop"].contains(n));
+    long && !tracked
 }
 
 /// A message of the person's that stops the task: trimmed and lower-cased, with the punctuation
@@ -167,12 +215,21 @@ pub fn arm(app: &mut App, s: &RunSummary) {
     if s.handled {
         return;
     }
+    let host = app.host;
     let c = &mut app.chat;
     c.onward.capped |= s.stopped.is_some_and(|s| s != Stop::Repeats);
     let open = c.todo.iter().any(|(st, _)| *st != Status::Done);
     // The bound is the chat's: the person aborted, or stopped it, or the stop was already said.
     let capped = c.aborting || c.onward.stopped || c.onward.turns == u8::MAX;
-    c.onward.armed = next(s, open, capped);
+    // Once for each message of the person's, and only where the board is (host mode): the turn
+    // that settles first after it. `next` (the driver with nobody at the chat) never arms it.
+    let person = std::mem::take(&mut c.onward.person);
+    let fine = next(s, true, capped) == Some(Why::Checklist);
+    c.onward.armed = if person && host && fine && untracked(&c.items, s.tool_calls) {
+        Some(Why::TaskMissing)
+    } else {
+        next(s, open, capped)
+    };
 }
 
 /// What goes on after a turn settled with `s` (`open`: its checklist has an item not done):
@@ -470,6 +527,7 @@ pub fn started(app: &mut App, why: Why, started: bool) {
         Why::Checklist => note(n, max),
         Why::Repeats => note_repeats(n, max),
         Why::Resume => note_resume(n, max),
+        Why::TaskMissing => note_task(n, max),
     }));
     c.scroll.set(0);
 }
@@ -673,6 +731,130 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A host chat where the person said `asked` and the turn ran `tools` (with `state`).
+    fn asked_and_ran(tools: &[&str], state: super::super::chat::ToolState) -> App {
+        let mut a = idle();
+        a.host = true;
+        a.chat.onward = Onward::after("remind me on tuesday to call Ana");
+        a.chat.items.push(Item::User("remind me on tuesday".into()));
+        for (i, t) in tools.iter().enumerate() {
+            a.chat.items.push(Item::Tool {
+                id: format!("c{i}"),
+                name: (*t).into(),
+                summary: String::new(),
+                reason: String::new(),
+                state,
+                ms: None,
+            });
+        }
+        a
+    }
+
+    fn ran(text: &str, calls: u32) -> RunSummary {
+        RunSummary {
+            text: text.into(),
+            tool_calls: calls,
+            ..RunSummary::default()
+        }
+    }
+
+    // S-89 (plan 2026-12-20, fase 3b): a turn the person's message started that did long work
+    // (a checklist, a subagent, a background command, `TASK_CALLS` calls) and touched no task
+    // arms ONE turn to put it on the board; the next turn arms it no more.
+    #[test]
+    fn long_work_with_no_task_is_put_on_the_board_once() {
+        use super::super::chat::ToolState::Ok as Done;
+        for tools in [
+            &["read", "todo_write"][..],
+            &["subagent"],
+            &["bash", "job_output"],
+            &["job_stop"],
+        ] {
+            let mut a = asked_and_ran(tools, Done);
+            arm(&mut a, &ran("on it", 2));
+            assert_eq!(a.chat.onward.armed, Some(Why::TaskMissing), "{tools:?}");
+            // Once for the person's message: the turn it starts arms it no more.
+            a.chat.onward.armed = None;
+            arm(&mut a, &ran("on it", 2));
+            assert_eq!(a.chat.onward.armed, None, "{tools:?}");
+        }
+        let mut a = asked_and_ran(&["bash"], Done);
+        arm(&mut a, &ran("done", TASK_CALLS));
+        assert_eq!(a.chat.onward.armed, Some(Why::TaskMissing));
+        let mut a = asked_and_ran(&["bash"], Done);
+        arm(&mut a, &ran("done", TASK_CALLS - 1));
+        assert_eq!(a.chat.onward.armed, None, "a short job is no task");
+        // An open checklist goes on after it, in the next turn.
+        let mut a = listed(asked_and_ran(&["todo_write"], Done));
+        arm(&mut a, &ran("on it", 2));
+        assert_eq!(a.chat.onward.armed, Some(Why::TaskMissing));
+        arm(&mut a, &ran("noted", 1));
+        assert_eq!(a.chat.onward.armed, Some(Why::Checklist));
+        // Its turn is said, and counted as one of hers.
+        started(&mut a, Why::TaskMissing, true);
+        assert_eq!(notes(&a).last(), Some(&note_task(1, MAX_ONWARD)));
+    }
+
+    // S-89: a turn that touched the board, set a wake or set something aside (both make their own
+    // task) arms nothing; nor does one that is not the person's, nor one outside host mode (no
+    // board there), nor one that asked them something, was stopped, failed or was cut by a cap.
+    #[test]
+    fn the_board_net_holds_its_bounds() {
+        use super::super::chat::ToolState::{Ok as Done, SetAside};
+        for tools in [
+            &["todo_write", "task_add"][..],
+            &["todo_write", "task_update"],
+            &["todo_write", "task_list"],
+            &["todo_write", "wake_set"],
+        ] {
+            let mut a = asked_and_ran(tools, Done);
+            arm(&mut a, &ran("on it", 2));
+            assert_eq!(a.chat.onward.armed, None, "{tools:?}");
+        }
+        let mut a = asked_and_ran(&["todo_write"], SetAside);
+        arm(&mut a, &ran("set aside", 2));
+        assert_eq!(a.chat.onward.armed, None, "what is set aside has its task");
+        let mut a = asked_and_ran(&["todo_write"], Done);
+        a.host = false;
+        arm(&mut a, &ran("on it", 2));
+        assert_eq!(a.chat.onward.armed, None, "no board outside host mode");
+        let mut a = asked_and_ran(&["todo_write"], Done);
+        a.chat.onward.person = false;
+        arm(&mut a, &ran("on it", 2));
+        assert_eq!(a.chat.onward.armed, None, "a turn of Clio's own");
+        let mut a = asked_and_ran(&["todo_write"], Done);
+        arm(&mut a, &ran("Shall I go on?", 2));
+        assert_eq!(a.chat.onward.armed, None, "it asked the person");
+        let mut a = asked_and_ran(&["todo_write"], Done);
+        a.chat.onward = Onward::after("para");
+        arm(&mut a, &ran("ok", 2));
+        assert_eq!(a.chat.onward.armed, None, "the person's stop");
+        let mut a = asked_and_ran(&["todo_write"], Done);
+        let mut s = ran("", 2);
+        s.stopped = Some(Stop::Steps);
+        arm(&mut a, &s);
+        assert_eq!(a.chat.onward.armed, None, "a cap");
+        let mut a = asked_and_ran(&["todo_write"], Done);
+        a.chat.aborting = true;
+        arm(&mut a, &ran("", 2));
+        assert_eq!(a.chat.onward.armed, None, "an abort");
+        // The tools before the person's message are another turn's.
+        let mut a = asked_and_ran(&[], Done);
+        a.chat.items.insert(
+            0,
+            Item::Tool {
+                id: "old".into(),
+                name: "todo_write".into(),
+                summary: String::new(),
+                reason: String::new(),
+                state: Done,
+                ms: None,
+            },
+        );
+        arm(&mut a, &ran("hi", 0));
+        assert_eq!(a.chat.onward.armed, None, "a quick answer");
     }
 
     // A turn a restart cut is said as what it is, in the chat's notes, at the bound and when it

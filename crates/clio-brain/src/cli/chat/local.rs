@@ -39,7 +39,7 @@ use clio_brain::pi::launch::{self, Launch, PiProcess, Provider, SessionTarget, s
 use clio_brain::pi::level::{self, Assessor, run_assessed_with};
 use clio_brain::pi::preprompt::{
     APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, NEWS_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt,
-    RESUME_ASK, WAKE_ASK,
+    RESUME_ASK, TASK_MISSING_ASK, WAKE_ASK,
 };
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
@@ -1143,7 +1143,7 @@ fn onward_fits(why: Why, kept: Option<Stop>) -> bool {
         Why::Checklist => kept.is_none(),
         Why::Repeats => kept == Some(Stop::Repeats),
         // A turn cut by a restart kept no stop; one cut by a cap is the person's to continue.
-        Why::Resume => kept.is_none(),
+        Why::Resume | Why::TaskMissing => kept.is_none(),
     }
 }
 
@@ -2652,6 +2652,7 @@ impl Session for ChatSession {
             Some(Why::Checklist) => self.pre.reviewed(ONWARD_ASK),
             Some(Why::Repeats) => self.pre.reviewed(ONWARD_REPEATS_ASK),
             Some(Why::Resume) => self.pre.reviewed(RESUME_ASK),
+            Some(Why::TaskMissing) => self.pre.reviewed(TASK_MISSING_ASK),
             None => {}
         }
         // The last turn was cut by a cap: the model hears which first, with the person's next
@@ -3861,7 +3862,10 @@ pub(crate) mod tests {
         ] {
             assert!(!onward_fits(Why::Checklist, Some(s)), "{s:?}");
             assert!(!onward_fits(Why::Repeats, Some(s)), "{s:?}");
+            assert!(!onward_fits(Why::TaskMissing, Some(s)), "{s:?}");
         }
+        assert!(onward_fits(Why::TaskMissing, None));
+        assert!(!onward_fits(Why::TaskMissing, Some(Stop::Repeats)));
         assert!(!onward_fits(Why::Repeats, None));
         assert!(!onward_fits(Why::Checklist, Some(Stop::Repeats)));
     }

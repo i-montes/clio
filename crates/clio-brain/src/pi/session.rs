@@ -99,8 +99,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@31";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@31.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@32";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@32.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -1036,7 +1036,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 32\n"));
-        assert!(HOST_PROMPT.starts_with("version: 31\n"));
+        assert!(HOST_PROMPT.starts_with("version: 32\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1931,10 +1931,8 @@ mod tests {
     // settled and said, and the box at the end of the turn is only without bypass.
     #[test]
     fn the_host_prompt_31_asks_nothing_under_bypass() {
-        assert_eq!(HOST_PROMPT_NAME, "clio-host@31");
-        assert_eq!(HOST_PROMPT, file("clio-host@31.md"));
         assert_eq!(
-            HOST_PROMPT
+            file("clio-host@31.md")
                 .replacen("version: 31", "version: 30", 1)
                 .replacen(
                     " While the person's bypass is on it asks nothing: it says the person is not here.",
@@ -1953,6 +1951,28 @@ mod tests {
                     1
                 ),
             file("clio-host@30.md")
+        );
+    }
+
+    // S-89 (plan 2026-12-20, fase 3b): `clio-host@32` is `@31` with the tasks rule (what takes
+    // time or must be come back to is a task; a quick answer is not; the steps stay in
+    // `todo_write`; a reminder with no time gets one; a wake looks at the source again), and the
+    // box at the end of the turn becomes a card in the chat.
+    #[test]
+    fn the_host_prompt_32_makes_long_work_a_task() {
+        assert_eq!(HOST_PROMPT_NAME, "clio-host@32");
+        assert_eq!(HOST_PROMPT, file("clio-host@32.md"));
+        let tasks = "Tasks\n- What the person asks that takes time, or that someone has to come back to (a reminder, a follow-up, work that goes on after this turn, something that waits for them or for someone else), is a task on their board: add it with `task_add` when you start, and keep it current with `task_update` as it moves (its state, a line of what happened). When it is done, leave it `resuelta` with what you did: the person closes it. A quick answer, done in this turn, is not a task. The steps of one job stay in `todo_write`: the task is the job, the checklist its steps. Clio makes a task by herself for a wake and for what waits for the person's yes: look with `task_list` and update that one instead of adding another. Under bypass, note in the task each decision you took alone.\n- A reminder with no time from the person: pick a sensible time yourself, set the wake for its task, and say in one line when it is.\n- When a wake fires, look at the original source again (the mail, the page, the file, the calendar) before you act on it: things may have changed since you set it.\n\n";
+        assert_eq!(
+            HOST_PROMPT
+                .replacen("version: 32", "version: 31", 1)
+                .replacen(tasks, "", 1)
+                .replacen(
+                    "in one card in the chat for everything set aside, which they answer there or on their board whenever they like (under their bypass too: it holds nothing):",
+                    "in one box for everything set aside (under their bypass she opens no box: she lists it for them once):",
+                    1
+                ),
+            file("clio-host@31.md")
         );
     }
 
@@ -2150,7 +2170,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@31", "clio-agent@32")
+            ("clio-host@32", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);
