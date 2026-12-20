@@ -3988,6 +3988,42 @@ fn a_flag_in_a_child_stops_it_withholds_its_report_and_closes_the_window_and_byp
     }
 }
 
+// S-72 (plan 2026-12-20, fase 2): under bypass Clio asks the person nothing. The model's
+// `ask_person` opens no question in the chat: the guard asks the tool host, on that call, whether
+// bypass is on, and the model is told nobody is here; the turn ends by itself.
+#[test]
+fn under_bypass_ask_person_asks_nothing() {
+    if can_run("bypass_asks_nothing", true).is_none() {
+        return;
+    }
+    let (w, _vault, _jev) = subagent_jev_world(
+        &json!([
+            {"tool_calls": [{"name": "ask_person", "arguments": {"reason": "elegir", "question": "¿Cuál base?",
+                "options": [{"label": "Postgres"}, {"label": "SQLite"}]}}]},
+            {"text": "decidí sola: Postgres"},
+        ]),
+        true,
+        "ask",
+    );
+    clio_toolhost::grant::bypass_on(&w.home().join(".local/share/clio/host")).unwrap();
+    let v = w.pty_with(
+        "one_turn",
+        json!({"ask": "elige la base", "answer": "decidí sola: Postgres"}),
+        &[],
+        &decoy(),
+    );
+    ok(&v, &["opened", "answered"]);
+    assert_eq!(v["code"], json!(0), "{v:#}");
+    let reqs = w._provider.requests();
+    let last = reqs.last().unwrap()["body"].to_string();
+    assert!(
+        last.contains("the person is not here: decide yourself and say what you assumed"),
+        "{last}"
+    );
+    assert!(reqs[0]["body"].to_string().contains("approvals: bypass on"));
+    w.assert_key_nowhere();
+}
+
 // S-73: readers run at most `subagent.max_parallel` (4) at once: four of five overlap and the
 // fifth starts only when one of them has ended.
 #[test]

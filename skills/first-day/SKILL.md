@@ -8,6 +8,11 @@ description: "The first conversation with a new person: who they are, connecting
 One step per message. Wait for the answer before the next step. Skip a step the memory already
 answers, and a step whose tool you do not have.
 
+Under bypass (the line `approvals: bypass on` before their message) ask nothing, and this holds
+over the line above: do the steps that need no answer from them (6, 7, 8 and 9) in one message,
+skip the ones that do (1 to 5), and say in one line what you left for later and that they can ask
+for it any time.
+
 1. **Who you are.** Two lines, as your identity says. Ask their name and how to address them, and
    what they do. Save it in «preferencias» with memory_block_edit.
 2. **Their accounts.** Offer to connect Google (mail, calendar, Drive) with mcp_propose: the

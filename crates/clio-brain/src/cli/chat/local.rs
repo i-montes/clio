@@ -976,9 +976,9 @@ pub(crate) fn may_go_on(
     sign_ins: bool,
     bypass: bool,
 ) -> bool {
-    // Under bypass, items waiting do not hold her (what it set aside or keeps is the person's,
-    // asked at the end of the run): onward turns are bounded by `MAX_ONWARD_BYPASS`.
-    !round && !suspect && secrets == 0 && !sign_ins && (waiting == 0 || bypass)
+    // Under bypass, items waiting do not hold her, a secret neither (what it set aside or keeps is
+    // the person's, listed once, with no box): onward turns are bounded by `MAX_ONWARD_BYPASS`.
+    !round && !suspect && !sign_ins && ((waiting == 0 && secrets == 0) || bypass)
 }
 
 /// Most bytes of what came of approvals one turn sends the model: a yes to all of a full box
@@ -3713,12 +3713,17 @@ pub(crate) mod tests {
     }
 
     // S-55: under bypass items waiting do not hold the next turn (what bypass set aside or keeps
-    // is asked at the end); a secret, a sign-in, a flag or a round still do.
+    // is listed once, with no box), nor a secret, which opens no box under bypass (plan
+    // 2026-12-20, fase 2); a sign-in, a flag or a round still do.
     #[test]
     fn under_bypass_set_aside_items_do_not_hold_the_next_turn() {
         assert!(may_go_on(false, false, 3, 0, false, true));
         assert!(!may_go_on(false, false, 3, 0, false, false));
-        assert!(!may_go_on(false, false, 3, 1, false, true), "a secret");
+        assert!(may_go_on(false, false, 3, 1, false, true), "a secret");
+        assert!(
+            !may_go_on(false, false, 0, 1, false, false),
+            "a secret, no bypass"
+        );
         assert!(!may_go_on(false, false, 3, 0, true, true), "a sign-in");
         assert!(!may_go_on(false, true, 0, 0, false, true), "flagged");
         assert!(!may_go_on(true, false, 0, 0, false, true), "a round");
@@ -5114,7 +5119,7 @@ pub(crate) mod tests {
     #[test]
     fn the_check_tries_what_bypass_answers_once_and_tells_it_as_clios_own() {
         use crate::cli::tui::app::{Bg, Input};
-        use crate::cli::tui::{grant_waiting, offer};
+        use crate::cli::tui::{grant_waiting, note_under_bypass};
         let t = tempfile::tempdir().unwrap();
         let s = Hosted {
             h: host_side(t.path()),
@@ -5169,19 +5174,26 @@ pub(crate) mod tests {
         // One that came after the check tried what bypass answers.
         waits(&ok.h, "new2", "delete", "s1", now);
         let (tx, rx) = std::sync::mpsc::channel();
-        offer(&ok.h.dirs, "s1", &ok.waiting(), false, &tx);
+        assert!(note_under_bypass(
+            &ok.h.dirs,
+            "s1",
+            &ok.waiting(),
+            false,
+            &tx
+        ));
         drop(tx);
         let got: Vec<Input> = rx.iter().collect();
         let mut keeps: Vec<_> = got
             .iter()
             .filter_map(|i| match i {
-                Input::Bg(Bg::BypassKeeps(sid, k)) if sid == "s1" => Some(k.clone()),
+                Input::Bg(Bg::BypassNote(sid, k)) if sid == "s1" => Some(k.clone()),
                 _ => None,
             })
             .flatten()
+            .map(|(id, _, why)| (id, why))
             .collect();
         keeps.sort();
-        // Every item of the box has its reason: the note's count is the box's.
+        // No box under bypass (plan 2026-12-20, fase 2): one note, every item with its reason.
         let w = |id: &str, why: &str| (id.to_owned(), why.to_owned());
         assert_eq!(
             keeps,
@@ -5192,7 +5204,7 @@ pub(crate) mod tests {
                 w("per1", pending::PERSON_KEPT),
             ]
         );
-        assert!(matches!(got.last(), Some(Input::Bg(Bg::ChatAsks(..)))));
+        assert_eq!(got.len(), 1, "one note and nothing else");
     }
 
     // S-72 (attack-102): a yes to a hundred items sends the model at most 32 KB of what came of

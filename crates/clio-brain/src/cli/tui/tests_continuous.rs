@@ -1737,3 +1737,34 @@ fn a_steer_that_did_not_go_out_is_given_back() {
     assert_eq!(a.chat.input, "uno\ndos");
     assert_eq!(a.flash.as_deref(), Some("gone"));
 }
+
+// S-72 (plan 2026-12-20, fase 2): under bypass the check at the end of a turn opens no box for
+// what waits: it sends one note with each item and why it is the person's; bypass off, it leaves
+// the asking to `offer` as before.
+#[test]
+fn under_bypass_the_check_sends_a_note_and_no_box() {
+    let t = tempfile::tempdir().unwrap();
+    let d = first_day_dirs(t.path(), true, None);
+    let p = clio_toolhost::pending::set_aside_skill(
+        &pending::state(&d),
+        "r",
+        "s",
+        json!({"name": "n1"}),
+        "x",
+    )
+    .unwrap();
+    let waiting = vec![p.clone()];
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(!super::note_under_bypass(&d, "s", &waiting, false, &tx));
+    assert!(rx.try_recv().is_err(), "bypass off: nothing sent");
+    pending::bypass_on(&d, &Marks::default()).unwrap();
+    assert!(super::note_under_bypass(&d, "s", &waiting, false, &tx));
+    let Ok(Input::Bg(Bg::BypassNote(s, rows))) = rx.try_recv() else {
+        panic!("no note")
+    };
+    assert_eq!(s, "s");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, p.id);
+    assert!(!rows[0].2.is_empty(), "{rows:?}");
+    assert!(rx.try_recv().is_err(), "one message, no box");
+}

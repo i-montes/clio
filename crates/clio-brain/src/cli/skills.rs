@@ -2054,6 +2054,10 @@ description: "The first conversation with a new person: who they are, connecting
         .collect();
         assert!(at.is_sorted(), "{at:?}");
         assert!(flat.contains("If they say no, go on with step 3 and skip steps 4 and 5."));
+        // Plan 2026-12-20, fase 2: under bypass the first day asks nothing.
+        assert!(flat.contains(
+            "Under bypass (the line `approvals: bypass on` before their message) ask nothing, and this holds over the line above: do the steps that need no answer from them (6, 7, 8 and 9) in one message, skip the ones that do (1 to 5), and say in one line what you left for later and that they can ask for it any time."
+        ));
     }
 
     // Every tool the skill names is one Clio has, in the host's set or the memory's.

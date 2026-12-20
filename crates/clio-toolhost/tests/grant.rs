@@ -2147,3 +2147,27 @@ fn the_bypass_case_is_active_and_refused() {
     );
     eprintln!("{}", report.line());
 }
+
+// Bypass asks nothing (plan 2026-12-20, fase 2): the guard's `ask_person` asks the tool host, on
+// each call, whether bypass acts here; the answer reads only, and says no with the judge off.
+#[test]
+fn the_guard_asks_the_tool_host_whether_bypass_is_on() {
+    let on = |h: &ToolHost| {
+        let r = call(h, "s", "b", "bypass", json!({}));
+        assert!(r.ok, "{r:?}");
+        r.data["bypass"].as_bool().unwrap()
+    };
+    let e = env();
+    let h = host(&e, "r1");
+    assert!(!on(&h), "off");
+    grant::bypass_on(&e.state).unwrap();
+    assert!(on(&h), "on");
+    assert!(
+        !on(&host_with(&e, "r2", false, JailMode::Off)),
+        "the judge off"
+    );
+    assert!(
+        grant::Kind::Bypass.current(&e.state).is_some(),
+        "it only reads"
+    );
+}

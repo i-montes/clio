@@ -95,8 +95,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@30";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@30.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@31";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@31.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -1032,7 +1032,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 32\n"));
-        assert!(HOST_PROMPT.starts_with("version: 30\n"));
+        assert!(HOST_PROMPT.starts_with("version: 31\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1898,17 +1898,16 @@ mod tests {
     // loads from the next message, no longer from the next session (the chat reloads Pi's skills).
     #[test]
     fn the_prompts_30_and_32_load_a_skill_from_the_next_message() {
-        for (name, prompt, was) in [
-            (HOST_PROMPT_NAME, HOST_PROMPT, "clio-host@29"),
-            (PROMPT_NAME, PROMPT, "clio-agent@31"),
+        for (name, was) in [
+            ("clio-host@30", "clio-host@29"),
+            (PROMPT_NAME, "clio-agent@31"),
         ] {
             let (old, new) = (
                 was.split('@').nth(1).unwrap(),
                 name.split('@').nth(1).unwrap(),
             );
-            assert_eq!(prompt, file(&format!("{name}.md")));
             assert_eq!(
-                prompt
+                file(&format!("{name}.md"))
                     .replacen(&format!("version: {new}"), &format!("version: {old}"), 1)
                     .replacen(
                         "loads from the next message:",
@@ -1919,9 +1918,37 @@ mod tests {
                 "{name}"
             );
         }
+        assert_eq!(PROMPT, file(&format!("{PROMPT_NAME}.md")));
+        assert_eq!(PROMPT_NAME, "clio-agent@32");
+    }
+
+    // S-72 (plan 2026-12-20, fase 2): `clio-host@31` is `@30` with bypass asking the person
+    // nothing: `ask_person` says so, a question is no longer theirs under bypass, a doubt is
+    // settled and said, and the box at the end of the turn is only without bypass.
+    #[test]
+    fn the_host_prompt_31_asks_nothing_under_bypass() {
+        assert_eq!(HOST_PROMPT_NAME, "clio-host@31");
+        assert_eq!(HOST_PROMPT, file("clio-host@31.md"));
         assert_eq!(
-            (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@30", "clio-agent@32")
+            HOST_PROMPT
+                .replacen("version: 31", "version: 30", 1)
+                .replacen(
+                    " While the person's bypass is on it asks nothing: it says the person is not here.",
+                    "",
+                    1
+                )
+                .replacen(
+                    "Under bypass you finish the task alone, and you ask the person nothing: settle each doubt with the most reasonable choice and say in one line what you assumed.",
+                    "Under bypass you finish the task alone.",
+                    1
+                )
+                .replacen("Only a secret, an MCP", "Only a secret, a question, an MCP", 1)
+                .replacen(
+                    "in one box for everything set aside (under their bypass she opens no box: she lists it for them once):",
+                    "in one box for everything set aside:",
+                    1
+                ),
+            file("clio-host@30.md")
         );
     }
 
@@ -2119,7 +2146,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@30", "clio-agent@32")
+            ("clio-host@31", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);
