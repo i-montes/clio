@@ -31,7 +31,7 @@ use crate::cli::chat::local::OPEN_ELSEWHERE;
 use crate::cli::chat::{Opened, Refresh, Row};
 use crate::cli::doctor::Report;
 use crate::cli::runs::{RunInfo, RunSummary};
-use crate::cli::usage::{self, DEFAULT_WINDOW, RunLimits, RunUsage, Snapshot};
+use crate::cli::usage::{DEFAULT_WINDOW, RunLimits, RunUsage, Snapshot};
 use crate::cli::words::pick;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -451,8 +451,8 @@ pub enum Bg {
     /// The session's new title.
     Named(Result<String, String>),
     Rewound(Result<Rewound, String>),
-    /// What a compaction did, about how many tokens it left, and Pi's totals after it.
-    Compacted(Result<String, String>, Option<u64>, Option<Refresh>),
+    /// What a compaction did, and Pi's totals after it.
+    Compacted(Result<String, String>, Option<Refresh>),
     /// The context cap `/compact N` saved, in percent of the window.
     CapSet(Result<u64, String>),
     /// This session's actions waiting, and how many of other sessions wait too.
@@ -477,6 +477,12 @@ pub enum Bg {
     },
     /// What the permission window approved: a quiet note (or why it could not).
     Granted(Result<String, String>),
+    /// The judge flagged late text Clio had already read (`Session::late_news`): its note, and
+    /// the session is renewed with only the person's words.
+    Late(String),
+    /// `/connector`, or `/model` of another connector, was saved: its line. The open session keeps
+    /// its own, so Clio renews it once the chat is idle.
+    Switched(Result<String, String>),
     /// What the person is told of the permission window (opened by their yes, `/grant`): a
     /// quiet note, and what waits is looked at again (a window closed now is summed up).
     GrantSaid(Result<String, String>),
@@ -577,6 +583,8 @@ pub struct ChatInfo {
     pub news: Vec<String>,
     /// A host-mode chat whose first day may still end with the bypass offer (`pending::offer_due`).
     pub first_day: bool,
+    /// The note of a flag the judge found late while no chat was open (`Session::late_news`).
+    pub late: Option<String>,
 }
 
 impl From<&Opened> for ChatInfo {
@@ -594,6 +602,7 @@ impl From<&Opened> for ChatInfo {
             news: o.news.clone(),
             // Set by the runtime, which reads answers.json (`pending::offer_due`).
             first_day: false,
+            late: None,
         }
     }
 }
@@ -1505,9 +1514,6 @@ pub fn may_rotate(app: &App) -> bool {
 
 /// Clio renews the open session (`why`) when she may (`may_rotate`): the screen keeps all it
 /// shows, and what is typed meanwhile is queued for the new session.
-// Its triggers (the cap, a late flag, a new connector, hours idle) come in the next change: until
-// then only the tests start it.
-#[allow(dead_code)]
 pub fn rotate(app: &mut App, why: crate::cli::chat::carry::Why) -> Vec<Cmd> {
     use super::todo::Status;
     if !may_rotate(app) {
@@ -1564,29 +1570,46 @@ pub fn rotated_note(
     }
 }
 
-/// A turn ended: a context over the cap is compacted now, as `/compact` does, if nothing waits
-/// (a question, an approval, a message, an action still running). Once per turn that ends.
+/// Clio renews a host-mode session for `why` now if she may, else at the end of the next turn
+/// (`rotate_due`). A late flag outranks any other reason. Copy mode has no renewal.
+pub fn renew(app: &mut App, why: crate::cli::chat::carry::Why) -> Vec<Cmd> {
+    use crate::cli::chat::carry::Why;
+    if !app.host || app.chat.session_id.is_empty() {
+        return vec![];
+    }
+    let due = app.chat.rotate_due.get_or_insert(why);
+    if why == Why::Late {
+        *due = Why::Late;
+    }
+    let due = *due;
+    if may_rotate(app) {
+        rotate(app, due)
+    } else {
+        vec![]
+    }
+}
+
+/// The context holds more than the cap.
+fn over(app: &App) -> Option<u64> {
+    let tokens = app.chat.meter.context.and_then(|x| x.tokens)?;
+    (tokens > app.context_cap()).then_some(tokens)
+}
+
+/// A turn ended, or a session opened: in host mode a context over the cap, or a renewal that is
+/// due, renews the session; in copy mode a context over the cap is compacted, as `/compact` does.
+/// Only when nothing waits (a question, an approval, a message, an action still running).
 fn over_cap(app: &mut App) -> Vec<Cmd> {
-    let cap = app.context_cap();
-    let waits = chat_waits(app);
-    let c = &mut app.chat;
-    let Some(tokens) = c.meter.context.and_then(|x| x.tokens) else {
-        return vec![];
-    };
-    if tokens <= cap {
-        c.over_cap_said = false;
+    if app.host {
+        if over(app).is_some() {
+            return renew(app, crate::cli::chat::carry::Why::Cap);
+        }
+        return app.chat.rotate_due.map_or_else(Vec::new, |w| renew(app, w));
     }
-    if tokens <= cap || waits {
+    if over(app).is_none() || chat_waits(app) {
         return vec![];
     }
-    c.compacting = true;
-    c.auto_compact = true;
-    c.items.push(super::chat::Item::Note(crate::tr!(
-        "el contexto tiene {} tokens, más que el tope de {}: compactándolo automáticamente…",
-        "the context holds {} tokens, over the cap of {}: compacting it automatically…",
-        usage::tokens(tokens),
-        usage::tokens(cap)
-    )));
+    app.chat.compacting = true;
+    app.chat.auto_compact = true;
     vec![Cmd::Compact(String::new())]
 }
 
@@ -1878,6 +1901,12 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                         .extend(told.into_iter().map(super::chat::Item::Note));
                     // What waits from before: asked about once the chat is idle, if it is time.
                     app.chat.approvals.check = true;
+                    // A flag the judge found late while no chat was open: the session is renewed
+                    // as soon as the chat is idle.
+                    if let Some(note) = info.late {
+                        app.chat.items.push(super::chat::Item::Note(note));
+                        app.chat.rotate_due = Some(crate::cli::chat::carry::Why::Late);
+                    }
                     // A new session's first message: the presentation, if any, is asked in
                     // front of it (`PrePrompt`), so Clio introduces herself and answers.
                     if let Some(text) = queued {
@@ -1901,6 +1930,11 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                         return vec![Cmd::ChatResume {
                             run: app.chat.session_id.clone(),
                         }];
+                    }
+                    // Reopened over the cap (away or a wake made it grow), or flagged late: renewed
+                    // now, before the first message. Copy mode compacts at a turn's end only.
+                    if app.host {
+                        return over_cap(app);
                     }
                 }
                 Err(e) => {
@@ -1939,9 +1973,14 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                     let notes = info.notes.into_iter().map(super::chat::Item::Note);
                     c.items.splice(at..at, notes);
                     c.approvals.check = true;
+                    c.rotate_due = None;
                 }
                 Err(e) => {
                     c.opening = false;
+                    // Held back: tried again at the end of the next turn. A late flag's always is.
+                    if e != NOT_NOW && c.rotate_due != Some(crate::cli::chat::carry::Why::Late) {
+                        c.rotate_due = None;
+                    }
                     if e != NOT_NOW {
                         c.items.push(super::chat::Item::Note(crate::tr!(
                             "no se pudo renovar la sesión ({e}): sigue la misma",
@@ -2172,12 +2211,11 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 vec![]
             }
         },
-        Bg::Compacted(r, after, refresh) => {
+        Bg::Compacted(r, refresh) => {
             let c = &mut app.chat;
             c.compacting = false;
             let auto = std::mem::take(&mut c.auto_compact);
             let stopped = std::mem::take(&mut c.aborting) && auto;
-            let ok = r.is_ok();
             c.items.push(match r {
                 Ok(m) => super::chat::Item::Note(m),
                 Err(_) if stopped => super::chat::Item::Note(
@@ -2194,16 +2232,6 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             });
             if let Some(r) = refresh {
                 c.refresh(&r);
-            }
-            // Not tried again before another turn ends.
-            let cap = app.context_cap();
-            if auto && ok && after.is_some_and(|n| n > cap) && !app.chat.over_cap_said {
-                app.chat.over_cap_said = true;
-                app.chat.items.push(super::chat::Item::Note(crate::tr!(
-                    "el contexto sigue por encima del tope de {} tokens tras compactar: /compact N lo sube a N % de la ventana (hasta 80)",
-                    "the context is still over the cap of {} tokens after compacting: /compact N raises it to N % of the window (up to 80)",
-                    usage::tokens(cap)
-                )));
             }
             // A message sent meanwhile goes out now, after what the compaction said.
             let c = &mut app.chat;
@@ -2272,6 +2300,35 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 Err(e) => super::chat::Item::Error(e),
             });
             vec![]
+        }
+        Bg::Late(note) => {
+            app.chat.items.push(super::chat::Item::Note(note));
+            renew(app, crate::cli::chat::carry::Why::Late)
+        }
+        Bg::Switched(Err(e)) => {
+            app.notice = Some(e);
+            vec![]
+        }
+        Bg::Switched(Ok(m)) => {
+            let host = app.host && !app.chat.session_id.is_empty();
+            app.flash = Some(format!(
+                "{m} {}",
+                if host {
+                    pick(
+                        "Clio renueva la sesión en cuanto el chat quede quieto.",
+                        "Clio renews the session as soon as the chat is idle.",
+                    )
+                } else {
+                    pick(
+                        "Vale desde la próxima sesión.",
+                        "It applies from the next session.",
+                    )
+                }
+            ));
+            // As `Bg::Done`: the header shows the new model.
+            let mut cmds = vec![Cmd::LoadHome];
+            cmds.extend(renew(app, crate::cli::chat::carry::Why::Connector));
+            cmds
         }
         Bg::GrantSaid(r) => {
             app.chat.approvals.check = true;
@@ -2552,9 +2609,11 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
                 if app.chat.first_day {
                     cmds.push(Cmd::BypassOffer);
                 }
-                // Before the compaction: it would make the chat look busy.
+                // Before the compaction or the renewal: either would make the chat look busy.
                 cmds.extend(super::review::turn_ended(app));
-                if refreshed {
+                app.chat.idle_since_ms = app.now_ms;
+                // A renewal held back (`NOT_NOW`, a late flag mid-turn) is tried again here.
+                if refreshed || app.chat.rotate_due.is_some() {
                     cmds.extend(over_cap(app));
                 }
                 return cmds;

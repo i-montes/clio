@@ -1762,7 +1762,7 @@ impl ToolHost {
                 self.close_window_flagged();
             }
         }
-        // A reopened conversation whose flag came late (`late`) stays so: only `/new` ends it.
+        // A reopened conversation whose flag came late (`late`) stays so: only a fresh session ends it.
         if req.args.get("late").and_then(Value::as_bool) == Some(true) {
             self.mark(&req.session, "suspect");
             self.mark(&req.session, late::LATE);
