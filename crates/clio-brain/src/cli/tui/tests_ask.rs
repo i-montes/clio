@@ -1411,7 +1411,7 @@ fn bypass_on_is_its_box_under_the_approval_timing() {
     for want in [
         "Turn bypass on?",
         crate::cli::pending::bypass_box(),
-        "What still asks you",
+        "What still waits for you, without Clio asking",
         "an MCP server that is not in Clio's catalog",
         "Yes, turn bypass on",
     ] {

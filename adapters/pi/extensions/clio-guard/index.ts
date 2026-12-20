@@ -666,7 +666,7 @@ export default function clioGuard(pi: ExtensionAPI) {
 			"Ask the person up to 3 questions in one box, each with 2 to 4 short answers to pick from (put the one you recommend first); they can always type something else instead. Give one `question` with its `options`, or several in `questions`. At the start of a complex task for the doubts that change the work, or later for one that stops it; never for what your tools can find. Never to ask for a secret.",
 		promptSnippet: "Ask the person up to 3 questions, each with 2 to 4 answers to pick from (the first is the one you recommend).",
 		promptGuidelines: [
-			"ask_person: never for a simple task; at the start of a complex or unclear one, ask together in one call (at most 3, the most important first) the doubts whose answers change the work and your tools cannot find; later, only a doubt that stops the work; never for a secret (a key, a token, a password). The answer is the person's own words. If nobody answers, decide yourself and say what you assumed.",
+			"ask_person: never for a simple task; at the start of a complex or unclear one, ask together in one call (at most 3, the most important first) the doubts whose answers change the work and your tools cannot find; later, only a doubt that stops the work; never for a secret (a key, a token, a password). The answer is the person's own words. If nobody answers, decide yourself and say what you assumed. Under the person's bypass it asks nothing: it answers that nobody is here.",
 		],
 		parameters: {
 			type: "object",
@@ -683,9 +683,16 @@ export default function clioGuard(pi: ExtensionAPI) {
 			additionalProperties: false,
 		},
 		// biome-ignore lint/suspicious/noExplicitAny: Pi's tool context
-		execute: async (_id: string, params: any, signal: AbortSignal | undefined, _onUpdate: any, ctx: any) => {
+		execute: async (id: string, params: any, signal: AbortSignal | undefined, _onUpdate: any, ctx: any) => {
 			const say = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
 			if (!PERSON || !ctx?.hasUI) return say(NOBODY);
+			// Under bypass the person is asked nothing (plan 2026-12-20, fase 2). Asked on each call:
+			// bypass may turn on or off mid-session. A tool host that cannot say leaves the question.
+			const bypass = await host("bypass", {}, id, signal).then(
+				(r) => r.data?.bypass === true,
+				() => false,
+			);
+			if (bypass) return say(NOBODY);
 			const asked: unknown[] = Array.isArray(params?.questions) ? params.questions : [params];
 			const qs = asked.slice(0, 4).map((q: any) => ({
 				question: oneLine(q?.question, 300),

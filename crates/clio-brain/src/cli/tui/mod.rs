@@ -938,6 +938,35 @@ fn closed_not_run(d: &Dirs, id: &str) -> bool {
         .any(|q| q.id == id && clio_toolhost::pending::not_run(q))
 }
 
+/// Under bypass Clio asks nothing at the end of a turn (plan 2026-12-20, fase 2): no box, a
+/// secret's neither; one note lists what waits in `session` and why bypass leaves it to the person
+/// (`Bg::BypassNote`). The check tried what bypass answers (`grant_waiting`), so every item here
+/// is the person's. `false`: bypass is off, and `offer` asks as before.
+pub(crate) fn note_under_bypass(
+    d: &Dirs,
+    session: &str,
+    waiting: &[clio_toolhost::pending::Pending],
+    suspect: bool,
+    tx: &Sender<Input>,
+) -> bool {
+    if super::pending::bypass_now(d).is_none() {
+        return false;
+    }
+    let rows: Vec<_> = waiting
+        .iter()
+        .map(|p| {
+            let why = super::pending::bypass_keeps(d, p, suspect)
+                .unwrap_or(super::pending::NOT_DONE_KEPT);
+            let what = pick(&super::round::with_origin(d, p.clone()), suspect).what;
+            (p.id.clone(), what, why.to_owned())
+        })
+        .collect();
+    if !rows.is_empty() {
+        let _ = tx.send(Input::Bg(Bg::BypassNote(session.into(), rows)));
+    }
+    true
+}
+
 /// Clio asks about everything that waits in conversation `session`: the secrets each in their
 /// own box, the rest in ONE box (a block change, a skill, a service, an MCP server or a call
 /// shown whole). `suspect`: the chat's mark; an item a flagged round set aside is asked as
@@ -962,14 +991,11 @@ pub(crate) fn offer(
     if !secrets.is_empty() {
         let _ = tx.send(Input::Bg(Bg::ChatSecrets(session.into(), secrets, suspect)));
     }
-    // Why bypass leaves each to the person, from the facts it decided on: the box says it. This
-    // check tried what bypass answers (`grant_waiting`), so under bypass every item has a reason.
-    let on = super::pending::bypass_now(d).is_some();
+    // Why bypass would leave each to the person, from the facts it decides on: the box says it.
     let keeps: Vec<_> = aside
         .iter()
         .filter_map(|p| {
-            let why = super::pending::bypass_keeps(d, p, suspect)
-                .or(on.then_some(super::pending::NOT_DONE_KEPT))?;
+            let why = super::pending::bypass_keeps(d, p, suspect)?;
             Some((p.id.clone(), why.to_owned()))
         })
         .collect();
@@ -2723,7 +2749,9 @@ impl Ctx {
                         }
                         send_grant(d, &session, s.as_ref(), tx);
                         let waiting = s.waiting();
-                        offer(d, &session, &waiting, s.suspect(), tx);
+                        if !note_under_bypass(d, &session, &waiting, s.suspect(), tx) {
+                            offer(d, &session, &waiting, s.suspect(), tx);
+                        }
                         // A remote server bypass added (or was asked to sign in to) waits for
                         // its sign-in or key: Clio opens it on the person's screen.
                         open_sign_ins(d, (&s, &session), &slot, &logins, tx);

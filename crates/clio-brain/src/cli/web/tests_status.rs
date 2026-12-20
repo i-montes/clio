@@ -225,7 +225,7 @@ fn the_page_reads_bypass_in_the_persons_language() {
         v["keeps"]
             .as_str()
             .unwrap()
-            .starts_with("Lo que sigue preguntándote"),
+            .starts_with("Lo que te sigue esperando, sin que Clio te pregunte"),
         "{v}"
     );
 }

@@ -8,8 +8,9 @@
 //! service or an MCP server always asks, as in a `suspect` session or with the judge off. When
 //! the window ends Clio starts one turn to sum up what she did under it. Under bypass (`/bypass
 //! on`, its own box) what it may answer is approved by it the same way, what the judge reads in
-//! the person's place is answered as it is asked, and the box holds only what it leaves to the
-//! person; the status line says `bypass on`.
+//! the person's place is answered as it is asked, and what it leaves to the person opens no
+//! box: one note lists it (`bypass_note`), and `/pending` answers it; the status line says
+//! `bypass on`.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -64,6 +65,8 @@ pub struct Approvals {
     /// Id and reason of what bypass leaves to the person (`Bg::BypassKeeps`), until the one note
     /// that lists them (`decisions_note`) is written as the box for them opens.
     pub kept: Vec<(String, String)>,
+    /// What a bypass note (`bypass_note`) listed already: never listed twice.
+    pub noted: std::collections::HashSet<String>,
     /// A permission window ended and its record waits in the session: one turn sums it up.
     pub summary: bool,
 }
@@ -287,6 +290,26 @@ pub fn decisions_note(kept: &[(String, String, String)]) -> String {
         );
     }
     out
+}
+
+/// Under bypass Clio asks the person nothing (plan 2026-12-20, fase 2): what waits (`rows`: id,
+/// what, why) opens no box, a secret's neither. One note lists what no note listed before, and
+/// says where it is answered.
+pub fn bypass_note(app: &mut App, rows: Vec<(String, String, String)>) {
+    let a = &mut app.chat.approvals;
+    let new: Vec<_> = rows
+        .into_iter()
+        .filter(|(id, ..)| a.noted.insert(id.clone()))
+        .collect();
+    if new.is_empty() {
+        return;
+    }
+    let mut note = decisions_note(&new);
+    note += &crate::tr!(
+        "\nClio no te pregunta: respóndelas con /pending cuando quieras.",
+        "\nClio does not ask: answer them with /pending whenever you like."
+    );
+    app.chat.items.push(Item::Note(note));
 }
 
 fn open_box(app: &mut App, new: Vec<(String, String, Option<BlockAsk>)>) {
@@ -1780,36 +1803,26 @@ mod tests {
         assert!(!seen.contains("bypass"), "{seen}");
     }
 
-    // S-72 S-55 (attack-102): a hundred items bypass left to the person hide none of them: ONE note
-    // names the first 20 and says how many more, and the box holds all hundred, the one that
-    // matters too.
+    // S-72 S-55 (attack-102): a hundred items bypass left to the person hide none of them, and none
+    // opens a box (plan 2026-12-20, fase 2): ONE note names the first 20, says how many more and
+    // where all of them are answered (`/pending`).
     #[test]
     fn a_flood_of_kept_items_hides_none_of_them() {
-        let mut a = idle();
-        a.chat.approvals.bypass = true;
-        let ids: Vec<String> = (0..100).map(|i| format!("p{i}")).collect();
-        let keeps = ids
-            .iter()
-            .map(|i| (i.clone(), "it is a secret".to_owned()))
-            .collect();
-        let offered = ids
-            .iter()
+        let rows = (0..100)
             .map(|i| {
-                let what = if i == "p57" {
+                let what = if i == 57 {
                     "«control» systemd-run --user x"
                 } else {
                     "«delete» rm -r /srv/old"
                 };
-                (i.clone(), what.to_owned(), None)
+                (
+                    format!("p{i}"),
+                    what.to_owned(),
+                    "it is a secret".to_owned(),
+                )
             })
             .collect();
-        let (a, _) = feed(
-            a,
-            vec![
-                Input::Bg(Bg::BypassKeeps("sid".into(), keeps)),
-                Input::Bg(Bg::ChatAsks("sid".into(), offered)),
-            ],
-        );
+        let (a, _) = feed(idle(), vec![Input::Bg(Bg::BypassNote("sid".into(), rows))]);
         let n: Vec<String> = notes(&a)
             .into_iter()
             .filter(|n| n.starts_with("Decisions left to you"))
@@ -1817,12 +1830,61 @@ mod tests {
         assert_eq!(n.len(), 1, "{n:?}");
         let rows: Vec<&str> = n[0].lines().collect();
         assert_eq!(rows[0], "Decisions left to you (100):");
-        assert_eq!(rows.len(), 22, "{}", n[0]);
+        assert_eq!(rows.len(), 23, "{}", n[0]);
         assert_eq!(rows[21], "… and 80 more: /pending");
-        let c = a.confirm.as_ref().unwrap();
-        let all: Vec<&String> = std::iter::once(&c.id).chain(c.more.iter()).collect();
-        assert_eq!(all.len(), 100, "the box holds every item");
-        assert!(all.iter().any(|i| *i == "p57"), "the one that matters");
+        assert_eq!(
+            rows[22],
+            "Clio does not ask: answer them with /pending whenever you like."
+        );
+        assert!(a.confirm.is_none() && a.asks.is_empty(), "no box");
+        assert_eq!(a.chat.approvals.noted.len(), 100, "p57 among them");
+    }
+
+    // S-72 (plan 2026-12-20, fase 2): under bypass what waits opens no box, a secret's neither: a
+    // note lists it once, and a later check lists only what is new.
+    #[test]
+    fn under_bypass_what_waits_is_listed_once_and_asks_nothing() {
+        let rows = |ids: &[&str]| {
+            Input::Bg(Bg::BypassNote(
+                "sid".into(),
+                ids.iter()
+                    .map(|i| (i.to_string(), format!("«secret» {i}"), "a secret".into()))
+                    .collect(),
+            ))
+        };
+        let (a, _) = feed(
+            idle(),
+            vec![
+                rows(&["a1", "b2"]),
+                rows(&["a1", "b2"]),
+                rows(&["a1", "c3"]),
+            ],
+        );
+        assert!(a.confirm.is_none() && a.asks.is_empty(), "no box");
+        let n: Vec<String> = notes(&a)
+            .into_iter()
+            .filter(|n| n.starts_with("Decisions left to you"))
+            .collect();
+        assert_eq!(n.len(), 2, "{n:?}");
+        assert!(
+            n[0].starts_with("Decisions left to you (2):\n· a1 · «secret» a1 · a secret\n· b2"),
+            "{}",
+            n[0]
+        );
+        assert!(
+            n[1].starts_with("Decisions left to you (1):\n· c3"),
+            "{}",
+            n[1]
+        );
+        // Another conversation's note is not this one's.
+        let (a, _) = feed(
+            idle(),
+            vec![Input::Bg(Bg::BypassNote(
+                "other".into(),
+                vec![("x".into(), "y".into(), "z".into())],
+            ))],
+        );
+        assert!(notes(&a).is_empty());
     }
 
     // S-72 S-36 (attack-102): past 100 items waiting in a session the next is refused in the cap's

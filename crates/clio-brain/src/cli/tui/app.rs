@@ -410,6 +410,9 @@ pub enum Bg {
     /// Why bypass leaves each of what waits in conversation `.0` to the person (id, why): before
     /// `ChatAsks`.
     BypassKeeps(String, Vec<(String, String)>),
+    /// Under bypass, everything that waits in conversation `.0` (id, what, why): no box opens,
+    /// one note lists what is new (`approvals::bypass_note`).
+    BypassNote(String, Vec<(String, String, String)>),
     /// What came of an answer to one of them, and whether the person said yes.
     ChatAnswered(Result<String, String>, bool),
     /// The secrets conversation `.0` asked the person for: (id, (name, destination, why)) each,
@@ -1850,7 +1853,10 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         }
         // A check of another conversation that ended after the person opened this one: nothing
         // of it here. Its items still wait in the store and its next check offers them there.
-        Bg::ChatAsks(s, _) | Bg::BypassKeeps(s, _) | Bg::ChatSecrets(s, ..)
+        Bg::ChatAsks(s, _)
+        | Bg::BypassKeeps(s, _)
+        | Bg::BypassNote(s, _)
+        | Bg::ChatSecrets(s, ..)
             if s != app.chat.session_id =>
         {
             vec![]
@@ -1864,6 +1870,10 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
         // ONE box for everything that waits and is not in a box yet.
         Bg::ChatAsks(_, asks) => {
             super::approvals::offer_box(app, asks);
+            vec![]
+        }
+        Bg::BypassNote(_, rows) => {
+            super::approvals::bypass_note(app, rows);
             vec![]
         }
         Bg::BypassKeeps(_, keeps) => {

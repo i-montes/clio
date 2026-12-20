@@ -676,6 +676,29 @@ impl ToolHost {
             .is_some_and(|t| t.own_turn)
     }
 
+    /// Whether bypass acts here now (`bypass_here`): the guard's `ask_person` asks before each
+    /// question, since bypass may turn on or off mid-session, and under it asks the person nothing
+    /// (plan 2026-12-20, fase 2). It only reads.
+    fn bypass_op(&self, req: &Request) -> Response {
+        let on = self
+            .host
+            .as_ref()
+            .is_some_and(|h| self.bypass_here(&h.cfg.state));
+        Response {
+            id: req.id.clone(),
+            ok: true,
+            content: String::new(),
+            data: json!({ "bypass": on }),
+            decision: DecisionOut {
+                outcome: "allow".into(),
+                rule: "bypass".into(),
+                reason: "it only reads".into(),
+            },
+            tainted: self.is_tainted(&req.session),
+            external: false,
+        }
+    }
+
     /// The brain says a turn of `session` is Clio's own, or that it ended (`own_turn {token, on,
     /// chain?}`): only with its token, which the model never has, so the model cannot take the rule
     /// off. `chain` is how many wakes in a row led to this turn (a wake's own turn says it); an
@@ -1138,6 +1161,7 @@ impl ToolHost {
             // The person's yes is not kept waiting behind a command that runs.
             "clear_marks" => return self.clear_marks(&req, &map),
             "own_turn" => return self.own_turn_op(&req, &map),
+            "bypass" => return self.bypass_op(&req),
             "judge" => return self.judge_op(&req, &map),
             // `wake_set` waits for the judge when the conversation read outside text: no lock held.
             "wake_set" | "wake_list" | "wake_cancel" if !closing() => {
