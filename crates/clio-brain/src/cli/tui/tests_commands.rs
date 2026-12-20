@@ -1319,6 +1319,36 @@ fn slash_wakes_lists_every_wake_with_its_conversation() {
     );
 }
 
+// S-89: `/tareas` (and `/tasks`) shows the board while a turn runs too; `done <id>` closes one
+// and the list says so.
+#[test]
+fn slash_tareas_lists_the_board_and_closes_a_task() {
+    use clio_toolhost::tasks::{self, By, Task, TaskState};
+    let mut busy = open();
+    busy.chat.running = true;
+    let (_, cmds) = run(busy, "/tareas");
+    assert_eq!(cmds, vec![Cmd::Tasks(String::new())], "it only looks");
+    let (_, cmds) = run(open(), "/tasks done t1");
+    assert_eq!(cmds, vec![Cmd::Tasks("done t1".into())]);
+    let t = tempfile::tempdir().unwrap();
+    let d = crate::cli::services::tests::dirs_in(t.path());
+    let root = crate::cli::tasks::dir(&d);
+    tasks::add(
+        &root,
+        Task::new("pay the rent", "r1", TaskState::Trabajando, By::Person),
+        1,
+    )
+    .unwrap();
+    let m = crate::cli::tasks::chat_command(&d, "").unwrap();
+    assert_eq!(m.title, "tasks");
+    assert_eq!(m.lines, ["t1 · working · pay the rent"]);
+    let m = crate::cli::tasks::chat_command(&d, "done t1").unwrap();
+    assert_eq!(m.lines, ["no tasks"]);
+    assert_eq!(m.foot.as_deref(), Some("task «pay the rent» done"));
+    assert_eq!(tasks::get(&root, "t1").unwrap().state, TaskState::Cerrada);
+    assert!(crate::cli::tasks::chat_command(&d, "done").is_err());
+}
+
 // S-82: `/wakes cancel <id>` cancels it: the list says so, and it never runs.
 #[test]
 fn slash_wakes_cancel_cancels() {

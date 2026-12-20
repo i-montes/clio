@@ -663,7 +663,9 @@ impl Server {
                     return (Reply::json(status, &v), None);
                 }
                 let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                match parts::route(&self.parts, &self.dirs, m.as_str(), path, &body) {
+                match parts::route(&self.parts, &self.dirs, m.as_str(), path, &body)
+                    .or_else(|| parts::tasks_route(&self.dirs, m.as_str(), path))
+                {
                     Some((status, v)) => (Reply::json(status, &v), None),
                     None => (
                         Reply::error(404, words::pick("no existe", "not found")),

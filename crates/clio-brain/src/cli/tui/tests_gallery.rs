@@ -358,6 +358,11 @@ pub(super) fn with_panel() -> App {
         round_next: Some("15:00".into()),
         wakes: vec![("reunion".into(), "13:45".into(), "the build".into())],
         away: Some(("wake w3".into(), "13:30".into())),
+        tasks: vec![(
+            "t2".into(),
+            "ready for you".into(),
+            "Send the invoice".into(),
+        )],
         suggestions: vec![(1, "Tidy the notes".into())],
         ..super::panel::PanelData::default()
     });

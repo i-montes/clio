@@ -49,8 +49,9 @@ pub const GUARD_TOOLS: [&str; 24] = [
 ];
 /// What it registers on top in host mode (`HOST_TOOL_NAMES`): the background commands' tools,
 /// the services' (S-69), the MCP servers' (S-70), adding the skills the person wants (S-68), the
-/// wakes' three (S-82), the desktop notification (S-83) and the person's suggestions (S-85).
-pub const HOST_GUARD_TOOLS: [&str; 16] = [
+/// wakes' three (S-82), the desktop notification (S-83), the person's suggestions (S-85) and the
+/// person's board (S-89).
+pub const HOST_GUARD_TOOLS: [&str; 19] = [
     "job_output",
     "job_stop",
     "service_write",
@@ -67,6 +68,9 @@ pub const HOST_GUARD_TOOLS: [&str; 16] = [
     "wake_cancel",
     "notify",
     "suggest",
+    "task_add",
+    "task_update",
+    "task_list",
 ];
 /// A review's tools (`REVIEW_TOOL_NAMES`): the reading tools and `bash`, whatever the mode. A
 /// reading subagent's too (S-73).

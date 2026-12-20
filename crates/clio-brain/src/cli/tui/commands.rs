@@ -43,6 +43,7 @@ pub enum Run {
     Services,
     Round,
     Wakes,
+    Tasks,
     Suggestions,
     Start,
     Hide,
@@ -121,6 +122,9 @@ fn spanish(what: &str) -> Option<&'static str> {
         }
         "the wakes Clio set herself, in every conversation: list them, cancel one" => {
             "los despertares que Clio se puso, en todas las conversaciones: listarlos, cancelar uno"
+        }
+        "the person's board: what Clio works on and what waits for you; close one as done or cancelled" => {
+            "tu tablero: en qué trabaja Clio y qué te espera; cerrar una tarea como hecha o cancelada"
         }
         "the ideas Clio left you: /start N puts one in your message line, /hide N hides it" => {
             "las ideas que Clio te dejó: /start N pone una en tu línea de mensaje, /hide N la oculta"
@@ -321,6 +325,14 @@ pub const COMMANDS: &[Command] = &[
         "the wakes Clio set herself, in every conversation: list them, cancel one",
         false,
         Run::Wakes,
+    ),
+    c(
+        "tasks",
+        &["tareas"],
+        "[done | cancel | show <id>]",
+        "the person's board: what Clio works on and what waits for you; close one as done or cancelled",
+        false,
+        Run::Tasks,
     ),
     c(
         "suggestions",
@@ -960,6 +972,7 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
         },
         Run::Round => vec![Cmd::Round],
         Run::Wakes => vec![Cmd::Wakes(args.trim().to_owned())],
+        Run::Tasks => vec![Cmd::Tasks(args.trim().to_owned())],
         Run::Suggestions => vec![Cmd::Suggestions(String::new())],
         Run::Hide => vec![Cmd::Suggestions(format!("hide {args}"))],
         Run::Start => vec![Cmd::SuggestionStart(args.to_owned())],

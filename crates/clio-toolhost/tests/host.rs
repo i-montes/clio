@@ -779,6 +779,47 @@ fn a_listed_action_does_not_run_and_waits_and_the_task_goes_on() {
     }
 }
 
+// S-89: what is set aside puts a task on the person's board in `listo_para_ti`; the answer moves
+// it on: a task made only for it is resolved; Clio's own task goes on when approved, and is held
+// when rejected.
+#[test]
+fn what_is_set_aside_waits_on_the_board_and_the_answer_moves_it_on() {
+    use clio_toolhost::tasks::{self, TaskState};
+    let e = env();
+    let board = e.r.join("clio/data/tasks");
+    let approver = ToolHost::new(cfg(&e.r)).unwrap();
+    let id = aside_id(&write_backup(&e, "a.bak", "nuevo"), "delete");
+    let t = &tasks::list(&board)[0];
+    assert_eq!(
+        (t.title.as_str(), t.state, t.pending.clone()),
+        (
+            "Visto bueno: fs_write",
+            TaskState::ListoParaTi,
+            vec![id.clone()]
+        )
+    );
+    approver.approve(&id, now()).unwrap();
+    assert_eq!(tasks::list(&board)[0].state, TaskState::Resuelta);
+    // Clio's own task, which she is on: what is set aside joins it.
+    tasks::add(
+        &board,
+        tasks::Task::new(
+            "clean the backups",
+            "r1",
+            TaskState::Trabajando,
+            tasks::By::Person,
+        ),
+        now(),
+    )
+    .unwrap();
+    let id = aside_id(&write_backup(&e, "b.dump", "nuevo"), "delete");
+    assert_eq!(tasks::list(&board).len(), 2);
+    assert_eq!(tasks::list(&board)[1].pending, [id.as_str()]);
+    pending::reject(&e.state, &id).unwrap();
+    let t = &tasks::list(&board)[1];
+    assert_eq!((t.state, t.pending.len()), (TaskState::Detenida, 0));
+}
+
 #[test]
 fn approve_runs_once_and_reject_expired_or_changed_never_run() {
     let e = env();
