@@ -88,8 +88,8 @@ fn spanish(what: &str) -> Option<&'static str> {
         "start a new session" => "empezar una sesión nueva",
         "open the sessions drawer" => "abrir el panel de sesiones",
         "title the session" => "ponerle título a la sesión",
-        "summarise the conversation now; N: compact past N thousand tokens" => {
-            "resumir la conversación ahora; N: compactar pasados N mil tokens"
+        "summarise the conversation now; N: compact past N % of the window" => {
+            "resumir la conversación ahora; N: compactar pasado el N % de la ventana"
         }
         "how much context the session holds" => "cuánto contexto tiene la sesión",
         "tokens, cost, steps and time of the session" => {
@@ -214,7 +214,7 @@ pub const COMMANDS: &[Command] = &[
         "compact",
         &["compress"],
         "[instructions | N]",
-        "summarise the conversation now; N: compact past N thousand tokens",
+        "summarise the conversation now; N: compact past N % of the window",
         true,
         Run::Compact,
     ),
@@ -1058,17 +1058,17 @@ fn last_answer(app: &App) -> Option<String> {
     })
 }
 
-/// `/compact N`: past N thousand tokens Clio compacts between turns, from now on.
+/// `/compact N`: past N % of the model's window Clio compacts between turns, from now on.
 fn set_cap(app: &mut App, args: &str) -> Vec<Cmd> {
     app.chat.menu = None;
     app.chat.set_input(String::new());
     match args.parse::<u64>() {
-        Ok(n) if (50..=1000).contains(&n) => vec![Cmd::SetCap(n * 1000)],
+        Ok(n) if (30..=80).contains(&n) => vec![Cmd::SetCap(n)],
         _ => {
             app.chat.items.push(super::chat::Item::Note(crate::tr!(
-                "el tope va de 50 a 1000 mil tokens (/compact 300 es 300k): se queda en {}",
-                "the cap goes from 50 to 1000 thousand tokens (/compact 300 is 300k): it stays at {}",
-                crate::cli::usage::tokens(app.context_cap())
+                "el tope va de 30 a 80 % de la ventana (/compact 50 es la mitad): se queda en {} %",
+                "the cap goes from 30 to 80 % of the window (/compact 50 is half): it stays at {} %",
+                (app.context_cap_ratio() * 100.0).round()
             )));
             vec![]
         }
@@ -1100,14 +1100,15 @@ fn numbers(app: &App, context: bool) -> Modal {
                 c.meter.compactions
             ),
             crate::tr!(
-                "tope          {} tokens: pasado él, Clio compacta entre turnos",
-                "cap           {} tokens: past it Clio compacts between turns",
-                tokens(app.context_cap())
+                "tope          {} tokens ({} % de la ventana): pasado él, Clio compacta entre turnos",
+                "cap           {} tokens ({} % of the window): past it Clio compacts between turns",
+                tokens(app.context_cap()),
+                (app.context_cap_ratio() * 100.0).round()
             ),
             String::new(),
             pick(
-                "/compact resume la conversación y libera contexto; /compact N pone el tope en N mil tokens.",
-                "/compact summarises the conversation and frees context; /compact N sets the cap to N thousand tokens.",
+                "/compact resume la conversación y libera contexto; /compact N pone el tope en N % de la ventana (30 a 80).",
+                "/compact summarises the conversation and frees context; /compact N sets the cap to N % of the window (30 to 80).",
             )
             .to_owned(),
         ]

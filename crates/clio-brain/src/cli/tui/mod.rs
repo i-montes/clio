@@ -1043,13 +1043,13 @@ fn has_key(dirs: &Dirs, c: &clio_brain::connector::Connector) -> bool {
 }
 
 fn header(dirs: &Dirs) -> Header {
-    let mut context_cap = crate::cli::home::CONTEXT_CAP;
+    let mut context_cap_ratio = crate::cli::home::CONTEXT_CAP_RATIO;
     let mut review = crate::cli::home::ReviewCfg::default();
     let mut day_caps = (0, 0);
     let (provider, model, thinking, config_error, limits) = match Config::load(dirs) {
         Ok(c) => {
             let l = RunLimits::of(&c);
-            context_cap = c.session.context_cap_tokens;
+            context_cap_ratio = c.session.context_cap_ratio;
             review = c.review.clone();
             day_caps = (c.limits.day_cost_micro_usd, c.limits.day_steps);
             (c.model.provider, c.model.model, c.model.thinking, None, l)
@@ -1093,7 +1093,7 @@ fn header(dirs: &Dirs) -> Header {
         limits,
         window,
         window_known,
-        context_cap,
+        context_cap_ratio,
         review,
         day: clio_brain::control::today(&dirs.day_file(), crate::cli::now_ms()),
         day_caps,
@@ -1495,12 +1495,14 @@ fn set_effort(d: &Dirs, session: Option<&dyn Session>, level: &str) -> Result<St
     Ok(crate::tr!("esfuerzo: {level}", "effort: {level}"))
 }
 
-/// `/compact N`: `session.context_cap_tokens` in `config.json`, every other field kept.
-fn set_cap(d: &Dirs, cap: u64) -> Result<u64, String> {
+/// `/compact N` (N in percent): `session.context_cap_ratio` in `config.json`, every other field
+/// kept but the old cap in tokens.
+fn set_cap(d: &Dirs, percent: u64) -> Result<u64, String> {
     super::connect::edit_section(d, "session", true, |m| {
-        m.insert("context_cap_tokens".into(), cap.into());
+        m.remove("context_cap_tokens");
+        m.insert("context_cap_ratio".into(), (percent as f64 / 100.0).into());
     })?;
-    Ok(cap)
+    Ok(percent)
 }
 
 /// `/actions`: one row per action, the local time, the tool and the outcome in columns, and

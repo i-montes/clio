@@ -163,8 +163,8 @@ fn each_command_asks_for_its_own_work() {
         ),
         ("/compact", vec![Cmd::Compact(String::new())]),
         ("/compress", vec![Cmd::Compact(String::new())]),
-        ("/compact 300", vec![Cmd::SetCap(300_000)]),
-        ("/compress 1000", vec![Cmd::SetCap(1_000_000)]),
+        ("/compact 30", vec![Cmd::SetCap(30)]),
+        ("/compress 80", vec![Cmd::SetCap(80)]),
         ("/compact 300 words", vec![Cmd::Compact("300 words".into())]),
         ("/resume", vec![]),
         ("/context", vec![]),
@@ -885,34 +885,53 @@ fn the_factory_effort_is_not_written_until_the_person_sets_one() {
     assert_eq!(file()["model"]["thinking"], "high");
 }
 
-// `/compact N` saves the cap as `/effort` saves the level: in `config.json`, every other field
-// kept, the "session" section made if there is none; the chat uses it at once.
+// `/compact N` saves the cap as `/effort` saves the level: in `config.json`, as a fraction of the
+// window, every other field kept and the old cap in tokens let go; the chat uses it at once.
 #[test]
 fn the_context_cap_is_saved_and_used_at_once() {
     let (_t, d) = dirs_with_config();
-    assert_eq!(super::set_cap(&d, 300_000), Ok(300_000));
+    let mut v: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.config_file()).unwrap()).unwrap();
+    v["session"]["context_cap_tokens"] = json!(300_000);
+    std::fs::write(d.config_file(), v.to_string()).unwrap();
+    assert_eq!(super::set_cap(&d, 60), Ok(60));
     let cfg = Config::load(&d).unwrap();
-    assert_eq!(cfg.session.context_cap_tokens, 300_000);
+    assert_eq!(cfg.session.context_cap_ratio, 0.6);
     assert!(cfg.session.continuous);
     let v: Value =
         serde_json::from_str(&std::fs::read_to_string(d.config_file()).unwrap()).unwrap();
     assert_eq!(v["extra"], "se queda");
+    assert_eq!(v["session"].get("context_cap_tokens"), None, "{v}");
     let with_header = || {
         let mut a = open();
         a.home.header = super::tests_gallery::pi(true).home.header;
         a
     };
-    let (a, cmds) = feed(with_header(), vec![Input::Bg(Bg::CapSet(Ok(300_000)))]);
+    // Half of the 200k window the header knows.
+    assert_eq!(with_header().context_cap(), 100_000);
+    let (a, cmds) = feed(with_header(), vec![Input::Bg(Bg::CapSet(Ok(60)))]);
     assert!(cmds.is_empty());
-    assert_eq!(a.context_cap(), 300_000);
+    assert_eq!(a.context_cap(), 120_000);
     let Some(Item::Note(n)) = a.chat.items.last() else {
         panic!("{:?}", a.chat.items)
     };
-    assert!(n.contains("300k"), "{n}");
+    assert!(n.contains("60 %") && n.contains("compacts"), "{n}");
+    // The window Pi reports wins over the header's.
+    let mut b = a;
+    b.chat.meter.context = Some(clio_brain::pi::rpc::ContextUsage {
+        tokens: None,
+        window: 400_000,
+        percent: None,
+    });
+    assert_eq!(b.context_cap(), 240_000);
+    // No window known: the cap Clio always had.
+    let mut b = with_header();
+    b.home.header.as_mut().unwrap().window_known = false;
+    assert_eq!(b.context_cap(), crate::cli::home::CONTEXT_CAP);
     // Out of range: a note with the range, and nothing changes.
     for typed in [
         "/compact 20",
-        "/compact 1001",
+        "/compact 81",
         "/compress 99999999999999999999999",
     ] {
         let (b, cmds) = run(with_header(), typed);
@@ -920,15 +939,15 @@ fn the_context_cap_is_saved_and_used_at_once() {
         let Some(Item::Note(n)) = b.chat.items.last() else {
             panic!("{typed}")
         };
-        assert!(n.contains("50 to 1000") && n.contains("200k"), "{n}");
+        assert!(n.contains("30 to 80") && n.contains("50 %"), "{n}");
         assert!(b.chat.input.is_empty() && !b.chat.compacting);
-        assert_eq!(b.context_cap(), 200_000);
+        assert_eq!(b.context_cap(), 100_000);
     }
     // The cap waits for nothing: it is set while a turn runs.
     let mut b = with_header();
     b.chat.running = true;
-    let (_, cmds) = run(b, "/compact 120");
-    assert_eq!(cmds, vec![Cmd::SetCap(120_000)]);
+    let (_, cmds) = run(b, "/compact 45");
+    assert_eq!(cmds, vec![Cmd::SetCap(45)]);
 }
 
 #[test]

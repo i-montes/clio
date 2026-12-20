@@ -165,6 +165,8 @@ function unitHint(unit: Field["unit"], raw: Value): string | null {
       return `${num(n / 1000, 0)}k tokens`;
     case "bytes":
       return n >= 1 << 30 ? `${num(n / (1 << 30))} GiB` : `${num(n / (1 << 20))} MiB`;
+    case "ratio":
+      return `${num(n * 100, 0)} %`;
     default:
       return null;
   }

@@ -416,7 +416,8 @@ pub(super) fn settled(tokens: Option<u64>) -> Input {
             stats: SessionStats {
                 context: Some(ContextUsage {
                     tokens,
-                    window: 1_000_000,
+                    // Half of it is the 200k cap.
+                    window: 400_000,
                     percent: None,
                 }),
                 ..SessionStats::default()

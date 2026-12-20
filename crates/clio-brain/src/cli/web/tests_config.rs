@@ -188,9 +188,14 @@ fn what_load_would_refuse_or_change_is_refused_and_nothing_is_written() {
             Some((1024, 65535)),
         ),
         (
-            json!({"session": {"context_cap_tokens": 10}}),
+            json!({"session": {"context_cap_ratio": 0.9}}),
+            Some("session.context_cap_ratio"),
+            None,
+        ),
+        (
+            json!({"session": {"context_cap_tokens": 300_000}}),
             Some("session.context_cap_tokens"),
-            Some((50_000, 1_000_000)),
+            None,
         ),
         (
             json!({"subagent": {"max_per_call": 9}}),
@@ -290,6 +295,16 @@ fn the_schema_shows_loads_ranges_defaults_and_words() {
         (th["min"].as_f64(), th["max"].as_f64()),
         (Some(0.0), Some(1.0))
     );
+    let cap = field(&cfg, "session", "context_cap_ratio");
+    assert_eq!(
+        (
+            cap["min"].as_f64(),
+            cap["max"].as_f64(),
+            cap["default"].as_f64()
+        ),
+        (Some(0.3), Some(0.8), Some(0.5))
+    );
+    assert_eq!(cap["unit"], "ratio");
     let grant = field(&cfg, "approvals", "grant_hours");
     assert_eq!(grant["max"], 24);
     assert_eq!(grant["sensitive"], true);
