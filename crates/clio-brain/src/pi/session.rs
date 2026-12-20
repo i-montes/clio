@@ -50,8 +50,8 @@ pub const GUARD_TOOLS: [&str; 24] = [
 /// What it registers on top in host mode (`HOST_TOOL_NAMES`): the background commands' tools,
 /// the services' (S-69), the MCP servers' (S-70), adding the skills the person wants (S-68), the
 /// wakes' three (S-82), the desktop notification (S-83), the person's suggestions (S-85) and the
-/// person's board (S-89).
-pub const HOST_GUARD_TOOLS: [&str; 19] = [
+/// person's board (S-89) and the channels (S-90).
+pub const HOST_GUARD_TOOLS: [&str; 25] = [
     "job_output",
     "job_stop",
     "service_write",
@@ -71,6 +71,12 @@ pub const HOST_GUARD_TOOLS: [&str; 19] = [
     "task_add",
     "task_update",
     "task_list",
+    "channel_create",
+    "channel_list",
+    "channel_send",
+    "channel_archive",
+    "channel_rename",
+    "channel_read",
 ];
 /// A review's tools (`REVIEW_TOOL_NAMES`): the reading tools and `bash`, whatever the mode. A
 /// reading subagent's too (S-73).
@@ -492,6 +498,8 @@ pub struct ToolhostOpts<'a> {
     /// The person's conversation (`clio toolhost --suggestions <file>`, S-85): where `suggest` keeps
     /// the ideas it leaves them (`<data>/suggestions.json`).
     pub suggestions: Option<&'a Path>,
+    /// The person's conversation's channel (`clio toolhost --channel <key>`, S-90), with `wakes`.
+    pub channel: Option<&'a str>,
     /// A chat: it holds the model's `subagent` calls (`clio toolhost --subagents`, S-73).
     pub subagents: bool,
     /// An agent service's run (`clio toolhost --scope <file>`, with `--child write`): the scope
@@ -558,6 +566,7 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
         wakes,
         notify,
         suggestions,
+        channel,
         ..
     } = opts;
     let mut cmd = Flags(Vec::new());
@@ -609,6 +618,9 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
     }
     if let Some((dir, off)) = wakes {
         cmd.arg("--wakes").arg(dir).arg("--away-off").arg(off);
+        if let Some(c) = channel {
+            cmd.arg("--channel").arg(c);
+        }
     }
     if let Some(file) = suggestions {
         cmd.arg("--suggestions").arg(file);

@@ -1281,6 +1281,7 @@ fn two_wakes(t: &std::path::Path) -> Dirs {
             note: "look \u{1b}[31mat\u{1b}[0m the build".into(),
             created_ms: 0,
             chain: 0,
+            from: None,
             state: WakeState::Waiting,
         };
         clio_toolhost::wakes::set(&crate::cli::away::wakes_dir(&d), w, at - 3_600_000).unwrap();
@@ -1346,6 +1347,64 @@ fn slash_tareas_lists_the_board_and_closes_a_task() {
     assert_eq!(m.foot.as_deref(), Some("task «pay the rent» done"));
     assert_eq!(tasks::get(&root, "t1").unwrap().state, TaskState::Cerrada);
     assert!(crate::cli::tasks::chat_command(&d, "done").is_err());
+}
+
+// S-90: `/canal` lists the channels; `/canal <name>` opens that channel (its current session or
+// its first); a name that is not a channel's never reaches a path. The drawer's `x` on a channel
+// deletes nothing: only the person, by name.
+#[test]
+fn slash_canal_lists_and_goes_to_a_channel() {
+    use super::app::OpenTarget;
+    let (_, cmds) = run(open(), "/canal");
+    assert_eq!(cmds, vec![Cmd::Channels]);
+    let (a, cmds) = run(open(), "/canal contador");
+    assert!(
+        matches!(&cmds[..], [Cmd::ChatOpen { target: OpenTarget::Channel { key }, .. }] if key == "contador"),
+        "{cmds:?}"
+    );
+    assert_eq!(a.chat.title, "#contador");
+    let (a, cmds) = run(open(), "/canal ../x");
+    assert!(cmds.is_empty() && a.flash.is_some(), "{cmds:?}");
+    let t = tempfile::tempdir().unwrap();
+    let d = crate::cli::services::tests::dirs_in(t.path());
+    clio_toolhost::channels::create(
+        &crate::cli::channels::dir(&d),
+        "contador",
+        "facturas",
+        "",
+        1,
+    )
+    .unwrap();
+    let m = crate::cli::channels::modal(&d).unwrap();
+    assert_eq!(m.lines[0], "principal — your main conversation");
+    assert_eq!(m.lines[1], "contador — facturas · not opened yet");
+    assert_eq!(
+        crate::cli::channels::key_of(&d, "principal").unwrap(),
+        "principal"
+    );
+    assert!(crate::cli::channels::key_of(&d, "casa").is_err());
+    // The drawer: a channel row opens the channel; its `x` only says how.
+    let mut a = open();
+    a.sessions.set(vec![crate::cli::chat::Row {
+        kind: crate::cli::chat::RowKind::Channel,
+        title: "#contador · facturas".into(),
+        detail: String::new(),
+        messages: 0,
+        last_ms: None,
+        reference: "canal:contador".into(),
+        unavailable: None,
+    }]);
+    a.sessions.sel = 1;
+    a.screen = super::app::Screen::Sessions;
+    let x = crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char('x'));
+    assert!(super::sessions::key(&mut a, &x).is_empty());
+    assert!(a.flash.as_deref().unwrap().contains("clio channels delete"));
+    let enter = crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Enter);
+    let cmds = super::sessions::key(&mut a, &enter);
+    assert!(
+        matches!(&cmds[..], [Cmd::ChatOpen { target: OpenTarget::Channel { key }, .. }] if key == "contador"),
+        "{cmds:?}"
+    );
 }
 
 // S-82: `/wakes cancel <id>` cancels it: the list says so, and it never runs.

@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use clio_brain::control::Stop;
 use clio_brain::pi::launch::valid_id;
-use clio_brain::pi::preprompt::{NEWS_ASK, RESUME_ASK, WAKE_ASK};
+use clio_brain::pi::preprompt::{NEWS_ASK, NOTE_ASK, RESUME_ASK, WAKE_ASK};
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_toolhost::wakes::{self, Wake, WakeState};
 use serde::{Deserialize, Serialize};
@@ -1059,6 +1059,14 @@ pub(crate) fn local_stamp(ms: i64) -> String {
 /// its name, when it was set and due (each in the local time of its own instant: `offset_at(ms)` is
 /// seconds from UTC then), how late it runs past two minutes, and the note.
 pub fn wake_text(w: &Wake, now_ms: i64, offset_at: &dyn Fn(i64) -> i32) -> String {
+    // Its channel's name is `[a-z0-9-]` (the tool host wrote it).
+    if let Some(from) = &w.from {
+        return format!(
+            "note from channel «{from}» · left {}\n{}",
+            stamp(w.created_ms, offset_at(w.created_ms)),
+            w.note
+        );
+    }
     let late = now_ms - w.at_ms;
     let late = if late > 120_000 {
         format!(" · late by {} min", late / 60_000)
@@ -1072,6 +1080,11 @@ pub fn wake_text(w: &Wake, now_ms: i64, offset_at: &dyn Fn(i64) -> i32) -> Strin
         stamp(w.at_ms, offset_at(w.at_ms)),
         w.note
     )
+}
+
+/// What a wake's turn is asked: another channel's note is not Clio's own wake (S-90).
+pub fn wake_ask(w: &Wake) -> &'static str {
+    if w.from.is_some() { NOTE_ASK } else { WAKE_ASK }
 }
 
 /// What the person is told of a wake that was dropped (its name is a-z, 0-9 and «-»: no outside text).
@@ -1137,7 +1150,7 @@ fn wake_with(
             wakes::release(&root, id);
         }
     };
-    let o = match go(&wake_text(&w, now_ms, &offset), WAKE_ASK, w.chain) {
+    let o = match go(&wake_text(&w, now_ms, &offset), wake_ask(&w), w.chain) {
         Ok(o) => o,
         Err(e) => {
             failed();
@@ -1494,7 +1507,7 @@ pub fn chat_wake(
         return (None, notes);
     }
     let offset = |ms: i64| i32::try_from(clio_toolhost::services::local_offset(ms)).unwrap_or(0);
-    s.queue_findings(&wake_text(&w, now_ms, &offset), Some(false), WAKE_ASK);
+    s.queue_findings(&wake_text(&w, now_ms, &offset), Some(false), wake_ask(&w));
     let turn = WakeTurn {
         d: d.clone(),
         id: id.to_owned(),

@@ -253,6 +253,7 @@ impl ToolHost {
             note: note.to_owned(),
             created_ms: now,
             chain: own.unwrap_or(0),
+            from: None,
             state: WakeState::Waiting,
         };
         let w = match wakes::set(&cfg.root, w, now) {

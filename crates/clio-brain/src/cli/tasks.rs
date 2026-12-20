@@ -315,6 +315,7 @@ mod tests {
                 note: "call Ana".into(),
                 created_ms: 0,
                 chain: 0,
+                from: None,
                 state: wakes::WakeState::Waiting,
             },
             now,

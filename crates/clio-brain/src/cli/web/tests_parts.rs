@@ -279,6 +279,7 @@ fn services_wakes_and_away_change_what_the_command_line_changes() {
             note: "ask Ana about Friday".into(),
             created_ms: 0,
             chain: 0,
+            from: None,
             state: clio_toolhost::wakes::WakeState::Waiting,
         },
         now,

@@ -64,7 +64,7 @@ fn the_catalog_of_the_guard_is_one_jev_can_be_asked_about() {
     );
     // Host mode adds the background command tools, the services' (S-69), the MCP servers' (S-70)
     // the three that manage what Clio created, the one that adds the skills the person wants and the
-    // wakes' three (S-82), and the board's three (S-89).
+    // wakes' three (S-82), the board's three (S-89) and the channels' six (S-90).
     let host = use_when_of(&src, "export const HOST_USE_WHEN");
     assert_eq!(
         host.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
@@ -87,7 +87,13 @@ fn the_catalog_of_the_guard_is_one_jev_can_be_asked_about() {
             "suggest",
             "task_add",
             "task_update",
-            "task_list"
+            "task_list",
+            "channel_create",
+            "channel_list",
+            "channel_send",
+            "channel_archive",
+            "channel_rename",
+            "channel_read"
         ]
     );
     let catalog: Vec<_> = use_when(&src)
@@ -97,5 +103,5 @@ fn the_catalog_of_the_guard_is_one_jev_can_be_asked_about() {
         .collect();
     let hints = parse_catalog(&json!(catalog)).unwrap();
     let questions = tool_questions(&hints).unwrap();
-    assert_eq!(questions.len(), tool_names(&src).len() + 19);
+    assert_eq!(questions.len(), tool_names(&src).len() + 25);
 }

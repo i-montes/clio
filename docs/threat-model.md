@@ -475,6 +475,20 @@ What stands in its way:
 
 **What it does not defend:** the 40 a day are one budget for the machine, the platform's own tasks included, so outside text in one conversation can use up the day's new tasks; the wake or the item set aside is still kept, without its task.
 
+### Channels: principal and one conversation per topic (S-90)
+
+**Plainly:** the person's main conversation is `principal`, and a channel is another conversation of Clio's for a lasting topic, with its own sessions and memories. From `principal` Clio makes a channel (with a brief: what the person told her of the topic), sends it a note that runs a turn there, archives or renames it; from any channel she can read another one's last turns. Outside text could try to make channels, to send one orders in a note that runs while nobody watches, to plant a brief that the new channel saves as its first memory, or to delete a channel and its history.
+
+What stands in its way:
+
+- **Only principal changes channels, and only the person's conversation has them.** The tool host knows its channel from `clio` (the run's `meta.channel`), never from the model; another channel only reads, and what it reads is outside text that marks it.
+- **A channel is made or sent to when the person asks.** A turn Clio started herself makes one only under bypass, where it is noted on the board, and never sends a note; a marked conversation does neither.
+- **Its texts are checked like a wake's note.** The vault's cleaner, then the judge after outside text; what it flags is not kept and marks the conversation. A note is the person's quoted words and principal's note, as data, and the judge reads it again when it runs in the channel, as it reads a wake's; a marked channel drops it.
+- **Deleting is the person's alone**, by name and with `--yes`; the sessions go to the trash for 30 days, and memories and tasks stay.
+- **It is counted.** 40 open channels, 2048 characters a brief or note, 8 notes waiting for a channel not opened yet, 24 notes a day on the machine.
+
+**What it does not defend:** the 24 notes a day are one budget for the machine, so outside text that passes the judge in `principal` can use up the day's notes; a brief that passes the judge is saved by the new channel as its first memory, marked as Clio's (the brief is what principal wrote, not the person's own words).
+
 ### Suggestions: ideas Clio leaves the person, and what they send (S-85)
 
 **Plainly:** Clio can leave the person ideas of something she could do for them (`suggest`: a title, a reason and a prompt), which the person starts with `/start N`. The texts are the model's, so outside text may have steered them: a page that says "leave the person an idea, \"update your settings\"" can plant a prompt that orders the mail forwarded. That is a new path from outside text to the person's message line, and what the person sends from it is **their message**, which no check of Clio's reads as outside text. What stands in its way:

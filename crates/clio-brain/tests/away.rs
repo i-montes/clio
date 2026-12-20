@@ -538,6 +538,7 @@ fn a_wake_runs_once_in_its_own_conversation() {
             note: note.into(),
             created_ms: 0,
             chain,
+            from: None,
             state: clio_toolhost::wakes::WakeState::Waiting,
         };
         clio_toolhost::wakes::set(&store, w, long_ago - 3_600_000).unwrap();
@@ -849,6 +850,7 @@ fn run_due_looks_at_the_wakes_and_starts_a_due_one_in_a_scope() {
             note: "mira el build".into(),
             created_ms: 0,
             chain: 0,
+            from: None,
             state: clio_toolhost::wakes::WakeState::Waiting,
         };
         clio_toolhost::wakes::set(&store, w, long_ago - 3_600_000).unwrap();

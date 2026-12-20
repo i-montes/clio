@@ -316,7 +316,14 @@ impl Drop for Guard {
 }
 
 /// Opens the TUI and returns the exit code. `new`: a new session, not the last conversation.
-pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: bool) -> Res<i32> {
+/// `(new, channel)`: `clio --new` (a draft), `clio --canal <name>` (that channel, S-90).
+pub fn run(
+    dirs: Dirs,
+    debug: bool,
+    harness: Harness,
+    mode: Option<Mode>,
+    (new, canal): (bool, Option<String>),
+) -> Res<i32> {
     install_panic_hook();
     // SIGTERM and SIGHUP (the window closes, `kill`) leave through the normal way out, so the
     // guard gives the terminal back; a handler cannot do that itself, it only sets this.
@@ -361,7 +368,9 @@ pub fn run(dirs: Dirs, debug: bool, harness: Harness, mode: Option<Mode>, new: b
             .or_else(|| cfg.as_ref().map(|c| c.mode))
             .unwrap_or_default()
             == Mode::Host;
-        if !new && cfg.is_some_and(|c| c.session.continuous) {
+        if let Some(c) = &canal {
+            resume = sessions::open_channel(&mut app, c);
+        } else if !new && cfg.is_some_and(|c| c.session.continuous) {
             resume = sessions::resume(&mut app);
         }
     }
@@ -2100,6 +2109,15 @@ impl Ctx {
                                     .and_then(|s| s.last(&expand(&project, &d.home)))
                                     .ok_or(NOTHING_TO_REOPEN)?,
                             },
+                            // A channel's current session, as the drawer opens it; none yet: its
+                            // first (S-90).
+                            OpenTarget::Channel { key } => {
+                                let key = super::channels::key_of(d, &key)?;
+                                match crate::cli::chat::local::channel_head(d, &key) {
+                                    Some((_, reference)) => OpenTarget::Existing { reference },
+                                    None => OpenTarget::Channel { key },
+                                }
+                            }
                             t => t,
                         };
                         // The history first, from the session's file: on screen before Pi is up.
@@ -2125,6 +2143,7 @@ impl Ctx {
                                 project: expand(&project, &d.home),
                             },
                             OpenTarget::Existing { reference } => Target::Existing { reference },
+                            OpenTarget::Channel { key } => Target::Channel { key },
                             // Turned into the session it names above.
                             OpenTarget::Last { .. } => return Err(NOTHING_TO_REOPEN.into()),
                         };
@@ -2277,6 +2296,10 @@ impl Ctx {
             }
             Cmd::Wakes(args) => self.spawn(
                 move |d, _| super::wakes::chat_command(d, &args),
+                |r| Bg::Modal(r.and_then(|x| x)),
+            ),
+            Cmd::Channels => self.spawn(
+                move |d, _| super::channels::modal(d),
                 |r| Bg::Modal(r.and_then(|x| x)),
             ),
             Cmd::Tasks(args) => self.spawn(

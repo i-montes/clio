@@ -676,6 +676,7 @@ fn the_other_commands_speak_the_language_saved_at_install() {
         note: "build".into(),
         created_ms: 0,
         chain: 0,
+        from: None,
         state: clio_toolhost::wakes::WakeState::Waiting,
     };
     clio_toolhost::wakes::set(&e.home().join(".local/share/clio/wakes"), w, at - 3_600_000)
@@ -2549,6 +2550,7 @@ fn clio_wakes_lists_and_cancels() {
         note: "look at the \u{1b}]52;c;aGk=\u{7}build".into(),
         created_ms: 0,
         chain: 0,
+        from: None,
         state: clio_toolhost::wakes::WakeState::Waiting,
     };
     let store = e.home().join(".local/share/clio/wakes");
