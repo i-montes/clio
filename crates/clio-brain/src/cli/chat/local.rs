@@ -5223,7 +5223,7 @@ pub(crate) mod tests {
     #[test]
     fn the_check_tries_what_bypass_answers_once_and_tells_it_as_clios_own() {
         use crate::cli::tui::app::{Bg, Input};
-        use crate::cli::tui::{grant_waiting, note_under_bypass};
+        use crate::cli::tui::{grant_waiting, note_under_bypass, offer};
         let t = tempfile::tempdir().unwrap();
         let s = Hosted {
             h: host_side(t.path()),
@@ -5278,6 +5278,8 @@ pub(crate) mod tests {
         // One that came after the check tried what bypass answers.
         waits(&ok.h, "new2", "delete", "s1", now);
         let (tx, rx) = std::sync::mpsc::channel();
+        // No secret waits: no note (plan 2026-12-20, fase 3b); the rest is the chat's card, each
+        // item with why bypass leaves it (one it did not get to says so in the card).
         assert!(note_under_bypass(
             &ok.h.dirs,
             "s1",
@@ -5285,30 +5287,32 @@ pub(crate) mod tests {
             false,
             &tx
         ));
+        offer(&ok.h.dirs, "s1", &ok.waiting(), false, &tx);
         drop(tx);
         let got: Vec<Input> = rx.iter().collect();
         let mut keeps: Vec<_> = got
             .iter()
             .filter_map(|i| match i {
-                Input::Bg(Bg::BypassNote(sid, k)) if sid == "s1" => Some(k.clone()),
+                Input::Bg(Bg::BypassKeeps(sid, k)) if sid == "s1" => Some(k.clone()),
                 _ => None,
             })
             .flatten()
-            .map(|(id, _, why)| (id, why))
             .collect();
         keeps.sort();
-        // No box under bypass (plan 2026-12-20, fase 2): one note, every item with its reason.
         let w = |id: &str, why: &str| (id.to_owned(), why.to_owned());
         assert_eq!(
             keeps,
             [
                 w("mcp1", pending::TRIED_KEPT),
-                w("new2", pending::NOT_DONE_KEPT),
                 w("own1", grant::NOT_JUDGED_NOW),
                 w("per1", pending::PERSON_KEPT),
             ]
         );
-        assert_eq!(got.len(), 1, "one note and nothing else");
+        assert!(
+            matches!(&got[..], [Input::Bg(Bg::BypassKeeps(..)), Input::Bg(Bg::ChatAsks(_, a))] if a.len() == 4),
+            "no note, one card for the four: {} inputs",
+            got.len()
+        );
     }
 
     // S-72 (attack-102): a yes to a hundred items sends the model at most 32 KB of what came of

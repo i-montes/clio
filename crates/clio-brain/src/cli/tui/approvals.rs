@@ -1,16 +1,21 @@
-//! The approvals in the chat. When a turn ends with items waiting, ONE question asks for every
-//! waiting item of this conversation the window cannot answer: each item goes whole into the chat
-//! (an item the model never sees), with what a yes does, and the question waits where the
-//! composer was, its options `Sí` (marked), `Sí, y durante 4 h…` and `No`. The first approves all
-//! of it; the second also lets Clio approve by herself, for `approvals.grant_hours`, what ends
-//! with the act (delete, spend, send, an `ask` MCP call, a skill), with a summary when they end. Under an open window what was set aside after it opened
-//! and it may answer is approved by it (`Session::grant`); control, a secret, a block change, a
-//! service or an MCP server always asks, as in a `suspect` session or with the judge off. When
-//! the window ends Clio starts one turn to sum up what she did under it. Under bypass (`/bypass
-//! on`, its own box) what it may answer is approved by it the same way, what the judge reads in
-//! the person's place is answered as it is asked, and what it leaves to the person opens no
-//! box: one note lists it (`bypass_note`), and `/pending` answers it; the status line says
-//! `bypass on`.
+//! The approvals in the chat. When a turn ends with items waiting, ONE card in the chat asks for
+//! every waiting item of this conversation the window cannot answer (plan 2026-12-20, fase 3b):
+//! each item goes whole into the chat (an item the model never sees), with what a yes does, and
+//! its answers are numbered rows under it: `Aprobar`, `Sí, y durante 4 h…` (where a window would
+//! open) and `Rechazar`. Nothing covers the chat: the composer keeps working, and a message that is
+//! exactly a number, `s`/`y` or `n`, begun after the card's quiet second, answers it
+//! (`card_reply`); anything else goes to Clio. The card is the same item as the board's task: an
+//! answer in either place leaves the other at the next check. The first answer approves all of
+//! it; the second also lets Clio approve by herself, for `approvals.grant_hours`, what ends with
+//! the act (delete, spend, send, an `ask` MCP call, a skill), with a summary when they end. Under
+//! an open window what was set aside after it opened and it may answer is approved by it
+//! (`Session::grant`); control, a secret, a block change, a service or an MCP server always asks,
+//! as in a `suspect` session or with the judge off. When the window ends Clio starts one turn to
+//! sum up what she did under it. Under bypass (`/bypass on`, its own box) what it may answer is
+//! approved by it the same way, what the judge reads in the person's place is answered as it is
+//! asked, and what it leaves to the person is the card too, each item saying why (a secret, which
+//! asks in its own input, is listed in one note, `bypass_note`, and `/pending` asks it); the status
+//! line says `bypass on`.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -55,15 +60,17 @@ pub struct Approvals {
     pub suspect: bool,
     /// The judge is off (`jev.enabled`): no window opens.
     pub judge_off: bool,
-    /// Bypass is on: the status line says so, and a box holds only what it never answers.
+    /// Bypass is on: the status line says so, and the card holds only what it never answers.
     pub bypass: bool,
     /// Why bypass leaves each item to the person, by id (`grant::bypass_keeps`), as of the last
     /// check: the box says it.
     pub keeps: std::collections::HashMap<String, String>,
-    /// What a check offered while bypass held the box (`holds_box`): offered when it ends.
-    pub held: Vec<(String, String, Option<BlockAsk>)>,
-    /// Id and reason of what bypass leaves to the person (`Bg::BypassKeeps`), until the one note
-    /// that lists them (`decisions_note`) is written as the box for them opens.
+    /// The card in the chat for what waits (plan 2026-12-20, fase 3b): ONE for every item the last
+    /// check offered, answered by a message that is exactly one of its answers (`card_reply`). It
+    /// holds nothing: the composer keeps working, and Clio's own turns go as the items let them.
+    pub card: Option<Confirm>,
+    /// Id and reason of what bypass leaves to the person (`Bg::BypassKeeps`), until the card that
+    /// shows them is written.
     pub kept: Vec<(String, String)>,
     /// What a bypass note (`bypass_note`) listed already: never listed twice.
     pub noted: std::collections::HashSet<String>,
@@ -167,9 +174,14 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
 /// runtime looks at what waits and at the window (`Cmd::CheckApprovals`).
 pub fn check(app: &mut App) -> Vec<Cmd> {
     let a = &app.chat.approvals;
+    let every = if a.card.is_some() {
+        CARD_RECHECK_MS
+    } else {
+        RECHECK_MS
+    };
     let due = a
         .last_ms
-        .is_some_and(|t| app.now_ms.saturating_sub(t) >= RECHECK_MS);
+        .is_some_and(|t| app.now_ms.saturating_sub(t) >= every);
     let ended = a
         .grant_ends
         .is_some_and(|e| i64::try_from(app.now_ms).is_ok_and(|n| n >= e));
@@ -197,9 +209,18 @@ pub fn checked(app: &mut App, session: &str, waiting: usize, n: u64) {
         app.chat.approvals.waiting = waiting;
         app.chat.approvals.checking = false;
         if waiting == 0 {
-            // The runtime offers nothing then: what bypass kept no longer waits.
-            app.chat.approvals.held.clear();
+            // The runtime offers nothing then: what bypass kept no longer waits, nor what the
+            // card asked (answered on the board, in `/pending`, at `clio approve`, or by bypass).
             app.chat.approvals.kept.clear();
+            if app.chat.approvals.card.take().is_some() {
+                app.chat.items.push(Item::Note(
+                    crate::cli::words::pick(
+                        "la tarjeta ya no espera nada: se respondió en otro lugar",
+                        "the card waits for nothing now: it was answered somewhere else",
+                    )
+                    .into(),
+                ));
+            }
         }
     }
 }
@@ -226,39 +247,129 @@ pub fn grant_state(
     a.bypass = bypass;
 }
 
-/// Bypass is on and Clio goes on by herself (an onward turn is armed or runs): the box for what
-/// waits does not open yet, or her next turn would never start (`chat_waits`). It opens when this
-/// ends: the list closes, the cap is reached or the person writes. Secrets and sign-ins ask at once.
-/// Not while a flag or a failure keeps her from going on (`onward::deliver` refuses for them).
-pub fn holds_box(app: &App) -> bool {
-    let (c, a) = (&app.chat, &app.chat.approvals);
-    a.bypass && !a.suspect && c.failed.is_none() && (c.onward.armed.is_some() || c.onward.live)
-}
-
-/// What a check offered (`Bg::ChatAsks`): ONE box, or kept (`held`) while `holds_box`.
+/// What a check offered (`Bg::ChatAsks`): every item of the conversation that waits, less what a
+/// box of its own asks (a secret). They go in ONE card in the chat, written again only when what
+/// waits changed (an item came, or was answered somewhere else).
 pub fn offer_box(app: &mut App, asks: Vec<(String, String, Option<BlockAsk>)>) {
     let new: Vec<_> = asks
         .into_iter()
         .filter(|(id, ..)| !app.asking(id))
         .collect();
-    if holds_box(app) {
-        app.chat.approvals.held = new;
-        return;
+    let mut ids: Vec<String> = new.iter().map(|(id, ..)| id.clone()).collect();
+    ids.sort_unstable();
+    if app.chat.approvals.card.as_ref().map(card_ids) != Some(ids.clone()) {
+        app.chat.approvals.kept.retain(|(k, _)| !ids.contains(k));
+        if let Some(c) = one_box(app, new) {
+            show_card(app, c);
+        }
     }
-    open_box(app, new);
+    // What waits behind it (a question, another session's) is looked at again.
+    super::app::next_ask(app);
 }
 
-/// What `holds_box` kept is offered once it no longer holds.
-pub fn release_box(app: &mut App) {
-    if app.chat.approvals.held.is_empty() || holds_box(app) {
-        return;
-    }
-    let held = std::mem::take(&mut app.chat.approvals.held);
-    let new = held
+/// The ids a card answers, sorted.
+fn card_ids(c: &Confirm) -> Vec<String> {
+    let mut ids: Vec<String> = std::iter::once(&c.id).chain(&c.more).cloned().collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// An idle chat with a card looks again this often: what was answered on the board, in
+/// `/pending` or at `clio approve` leaves the card soon.
+const CARD_RECHECK_MS: u64 = 30_000;
+
+/// `c` (an approval, `one_box`) becomes the chat's card, in place of any before it: what it asks
+/// goes whole into the chat (`to_chat`, S-36) with its answers under it, in the same item.
+pub fn show_card(app: &mut App, mut c: Confirm) {
+    c.shown_ms = app.now_ms;
+    c.ready = false;
+    to_chat(app, &c);
+    let mut rows: Vec<(Part, String)> = c
+        .choices()
         .into_iter()
-        .filter(|(id, ..)| !app.asking(id))
+        .enumerate()
+        .map(|(i, r)| (Part::Label, format!("{}  {}", i + 1, card_words(&c, r))))
         .collect();
-    open_box(app, new);
+    rows.push((
+        Part::Text,
+        crate::cli::words::pick(
+            "Responde escribiendo su número, s o n, y Enter. Mientras tanto puedes seguir escribiendo: lo demás le llega a Clio.",
+            "Answer by typing its number, y or n, and Enter. Meanwhile you can go on typing: anything else goes to Clio.",
+        )
+        .into(),
+    ));
+    if let Some(Item::Detail(d)) = app.chat.items.last_mut() {
+        d.extend(
+            rows.into_iter()
+                .map(|(p, t)| (p, super::sanitize::multiline(&t))),
+        );
+    }
+    app.chat.approvals.card = Some(c);
+}
+
+/// An answer of the card, as its row says it: «Aprobar» and «Rechazar» first.
+fn card_words(c: &Confirm, r: Reply) -> String {
+    match r {
+        Reply::Yes => crate::tr!("Aprobar: {}", "Approve: {}", reply_words(c, r)),
+        Reply::No => crate::tr!("Rechazar: {}", "Reject: {}", reply_words(c, r)),
+        Reply::Window => reply_words(c, r),
+    }
+}
+
+/// The quiet rule of a card (S-36), after each key in the composer (`was_empty`: before it): a
+/// text answers the card only when it was begun in an empty composer once the card had been on
+/// screen for `QUIET_MS`. An emptied composer lets go of it; a paste never begins one.
+pub fn typed(app: &mut App, was_empty: bool) {
+    let (empty, now) = (app.chat.input.is_empty(), app.now_ms);
+    if let Some(c) = app.chat.approvals.card.as_mut() {
+        if empty {
+            c.ready = false;
+        } else if was_empty {
+            c.ready = now.saturating_sub(c.shown_ms) >= super::app::QUIET_MS;
+        }
+    }
+}
+
+/// A message the person sends while a card waits: exactly the number of one of its answers, `s`,
+/// `y` or `n`, it answers the card instead of going to Clio (`None`: it is a message). One begun
+/// before the card's quiet second (`typed`) answers nothing and goes nowhere: they type it again.
+pub fn card_reply(app: &mut App, text: &str) -> Option<Vec<Cmd>> {
+    let c = app.chat.approvals.card.as_ref()?;
+    let choices = c.choices();
+    let reply = match text.trim().to_lowercase().as_str() {
+        "s" | "y" => Reply::Yes,
+        "n" => Reply::No,
+        d => *choices.get(d.parse::<usize>().ok()?.checked_sub(1)?)?,
+    };
+    if !c.ready {
+        app.flash = Some(
+            crate::cli::words::pick(
+                "la tarjeta apareció mientras escribías: escribe tu respuesta otra vez",
+                "the card came up while you were typing: type your answer again",
+            )
+            .into(),
+        );
+        return Some(vec![]);
+    }
+    let c = app.chat.approvals.card.take()?;
+    let (yes, window) = (reply != Reply::No, reply == Reply::Window);
+    app.chat.items.push(Item::Note(crate::tr!(
+        "respondiste a la tarjeta: {}",
+        "you answered the card: {}",
+        card_words(&c, reply)
+    )));
+    let mut ids = vec![c.id];
+    ids.extend(c.more);
+    app.answering += ids.len();
+    Some(vec![if ids.len() == 1 {
+        Cmd::ChatAnswer {
+            id: ids.remove(0),
+            yes,
+            window,
+        }
+    } else {
+        Cmd::ChatAnswers { ids, yes, window }
+    }])
 }
 
 /// Most decisions the note lists; the rest are counted.
@@ -292,9 +403,9 @@ pub fn decisions_note(kept: &[(String, String, String)]) -> String {
     out
 }
 
-/// Under bypass Clio asks the person nothing (plan 2026-12-20, fase 2): what waits (`rows`: id,
-/// what, why) opens no box, a secret's neither. One note lists what no note listed before, and
-/// says where it is answered.
+/// Under bypass the secrets that wait (`rows`: id, what, why) open no box (plan 2026-12-20, fase
+/// 2); the rest is the card (fase 3b). One note lists what no note listed before, and says where
+/// it is answered.
 pub fn bypass_note(app: &mut App, rows: Vec<(String, String, String)>) {
     let a = &mut app.chat.approvals;
     let new: Vec<_> = rows
@@ -310,25 +421,6 @@ pub fn bypass_note(app: &mut App, rows: Vec<(String, String, String)>) {
         "\nClio does not ask: answer them with /pending whenever you like."
     );
     app.chat.items.push(Item::Note(note));
-}
-
-fn open_box(app: &mut App, new: Vec<(String, String, Option<BlockAsk>)>) {
-    let kept = &mut app.chat.approvals.kept;
-    let left: Vec<_> = new
-        .iter()
-        .filter_map(|(id, what, _)| {
-            let (_, why) = kept.iter().find(|(k, _)| k == id)?;
-            Some((id.clone(), what.clone(), why.clone()))
-        })
-        .collect();
-    if !left.is_empty() {
-        kept.retain(|(k, _)| !left.iter().any(|(id, ..)| id == k));
-        app.chat.items.push(Item::Note(decisions_note(&left)));
-    }
-    if let Some(c) = one_box(app, new) {
-        app.asks.push_back(c);
-    }
-    super::app::next_ask(app);
 }
 
 /// What a yes does, in plain words: the first row of what the chat shows of the items, above the
@@ -740,12 +832,19 @@ mod tests {
     use super::super::chat::Item;
     use super::super::commands::{Modal, Pick};
     use super::super::tests::ch;
-    use super::super::tests::{feed, key};
+    use super::super::tests::{feed, key, sent_at};
     use super::super::tests_ask::{mcp_call_ask, read_to_the_end};
     use super::super::tests_continuous::settled;
     use super::super::tests_gallery::{mcp_ask, screen_text, skill_ask, skill_md};
-    use super::super::tests_review::idle;
     use super::decisions_note;
+
+    /// `tests_review::idle`, its wakes looked at for good: a card keeps the chat idle, and these
+    /// tests' ticks would otherwise look at them again.
+    fn idle() -> App {
+        let mut a = super::super::tests_review::idle();
+        a.chat.wakes.checked_ms = Some(u64::MAX);
+        a
+    }
 
     fn found(waiting: usize) -> Input {
         Input::Bg(Bg::Approvals {
@@ -816,22 +915,31 @@ mod tests {
         assert!(m.lines[1].contains("interrupted: it may have run in part"));
     }
 
-    // A box already on screen or in line is not opened again, from a check or from `/pending`:
-    // what a later check finds goes in a box of its own, and `/pending` brings an item's box to
-    // the front instead of a second one.
+    /// The chat's card.
+    fn card(a: &App) -> &super::Confirm {
+        a.chat.approvals.card.as_ref().expect("a card")
+    }
+
+    /// The details written in the chat (a card is one).
+    fn cards_written(a: &App) -> usize {
+        a.chat
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Detail(_)))
+            .count()
+    }
+
+    // Plan 2026-12-20, fase 3b: ONE card for what waits, never a box. A check that finds the same
+    // items writes nothing again; one that finds more writes the card again with all of them;
+    // `/pending` on an item the card has writes nothing, and on another shows its own card.
     #[test]
     fn an_item_is_never_in_two_boxes() {
-        let (a, _) = feed(
-            idle(),
-            vec![deletes(&["a1", "b2"]), deletes(&["a1", "b2", "c3"])],
-        );
-        let c = a.confirm.as_ref().unwrap();
-        assert_eq!(
-            (c.id.as_str(), c.more.as_slice()),
-            ("a1", &["b2".to_owned()][..])
-        );
-        let queued: Vec<&str> = a.asks.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(queued, ["c3"]);
+        let (a, _) = feed(idle(), vec![deletes(&["a1", "b2"]), deletes(&["b2", "a1"])]);
+        assert!(a.confirm.is_none() && a.asks.is_empty());
+        assert_eq!((card(&a).id.as_str(), cards_written(&a)), ("a1", 1));
+        let (a, _) = feed(a, vec![deletes(&["a1", "b2", "c3"])]);
+        assert_eq!(card(&a).more, ["b2", "c3"]);
+        assert_eq!(cards_written(&a), 2);
         let pending = |mut a: App, id: &str| {
             let mut m = Modal::text(
                 crate::cli::words::pick("Pendientes", "Pending"),
@@ -843,19 +951,13 @@ mod tests {
         };
         let a = pending(a, "b2");
         assert_eq!(
-            a.confirm.as_ref().unwrap().id,
-            "a1",
-            "b2 is on screen already"
+            (card(&a).id.as_str(), cards_written(&a)),
+            ("a1", 2),
+            "b2 is in it"
         );
-        assert_eq!(a.asks.len(), 1);
-        let mut a = a;
-        a.confirm = None;
-        a.asks.push_front(a.asks[0].clone());
-        a.asks[0].id = "x9".into();
-        let a = pending(a, "c3");
-        assert_eq!(a.confirm.as_ref().unwrap().id, "c3");
-        let queued: Vec<&str> = a.asks.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(queued, ["x9"]);
+        let a = pending(a, "x9");
+        assert_eq!((card(&a).id.as_str(), cards_written(&a)), ("x9", 3));
+        assert!(card(&a).more.is_empty() && a.confirm.is_none());
         let (a, _) = feed(a, vec![secrets_of(&["k1"]), secrets_of(&["k1"])]);
         let n = a.prompts.len() + usize::from(a.prompt.is_some());
         assert_eq!(n, 1);
@@ -982,26 +1084,26 @@ mod tests {
         let mut p = Pick::new("e5f6", "«skill» register the skill «disk-report»");
         p.block = Some(skill_ask(&skill_md("1. Say hello."), &[], "outside", false));
         let a = modal(p);
-        let c = a.confirm.as_ref().unwrap();
+        let c = card(&a);
         assert_eq!((c.action, c.id.as_str()), (Action::Approve, "e5f6"));
         assert!(screen_text(&a, 100, 60).contains("--- SKILL.md ---"));
 
         let a = modal(Pick::new("a1b2", "«delete» rm -r /srv/old"));
-        let c = a.confirm.as_ref().unwrap();
+        let c = card(&a);
         assert_eq!((c.id.as_str(), c.more.is_empty()), ("a1b2", true));
         let text = screen_text(&a, 100, 30);
         assert!(text.contains("rm -r /srv/old"), "{text}");
         assert!(text.contains("for 4 h don't ask me"), "{text}");
 
-        // S-70: an MCP server's proposal opens its whole box, facts and grants.
+        // S-70: an MCP server's proposal shows its whole card, facts and grants.
         let mut p = Pick::new("e7f8", "«mcp» install the MCP server «github»");
         p.block = Some(mcp_ask());
         let a = modal(p);
-        let c = a.confirm.as_ref().unwrap();
+        let c = card(&a);
         assert_eq!((c.action, c.id.as_str()), (Action::Approve, "e7f8"));
 
         // An MCP tool's call puts its whole arguments in the chat from `/pending` too, and the
-        // question keeps the quiet second.
+        // card keeps the quiet second.
         let long: serde_json::Map<_, _> = (0..40)
             .map(|i| (format!("k{i:02}"), serde_json::json!(format!("value {i}"))))
             .collect();
@@ -1011,14 +1113,14 @@ mod tests {
         );
         p.block = Some(mcp_call_ask(&serde_json::Value::Object(long)));
         let a = modal(p);
-        let c = a.confirm.as_ref().unwrap();
+        let c = card(&a);
         assert_eq!((c.action, c.id.as_str()), (Action::Approve, "c1d2e3f4"));
         let t0 = a.now_ms;
-        let (a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
+        let (a, cmds) = feed(a, sent_at(t0, "y"));
         assert!(cmds.is_empty(), "{cmds:?}");
         let (a, seen, t) = read_to_the_end(a, 70, 16, t0 + 2_000);
         assert!(seen.contains("\"k39\": \"value 39\""), "{seen}");
-        let (_, cmds) = feed(a, vec![Input::Tick(t + 2_000), key(KeyCode::Enter)]);
+        let (_, cmds) = feed(a, sent_at(t + 2_000, "y"));
         assert_eq!(
             cmds,
             vec![Cmd::ChatAnswer {
@@ -1051,7 +1153,7 @@ mod tests {
     #[test]
     fn every_row_of_every_item_is_drawn_in_the_chat_in_order() {
         let (a, _) = feed(idle(), vec![three()]);
-        let parts = a.confirm.as_ref().unwrap().block.as_ref().unwrap().parts();
+        let parts = card(&a).block.as_ref().unwrap().parts();
         // The chat's own head first, then every part.
         let lines: Vec<String> = std::iter::once("Clio set aside 3 items.")
             .chain(parts.iter().flat_map(|(_, t)| t.split('\n')))
@@ -1077,8 +1179,8 @@ mod tests {
     #[test]
     fn one_box_holds_every_waiting_item_and_is_answered_once() {
         let (a, _) = feed(idle(), vec![three(), three()]);
-        assert!(a.asks.is_empty(), "never twice");
-        let c = a.confirm.as_ref().unwrap();
+        assert!(a.asks.is_empty() && cards_written(&a) == 1, "never twice");
+        let c = card(&a);
         assert_eq!(c.id, "a1b2");
         assert_eq!(c.more, ["e7f8", "c1d2e3f4"]);
         let t0 = a.now_ms;
@@ -1094,15 +1196,15 @@ mod tests {
         ] {
             assert!(seen.contains(s), "{s}: {seen}");
         }
-        let (a, cmds) = feed(a, vec![ch('y'), key(KeyCode::Enter)]);
-        assert!(
-            cmds.is_empty() && !a.confirm.as_ref().unwrap().ready,
-            "quiet second"
-        );
-        let (mut a, cmds) = feed(a, vec![Input::Tick(t + 2_000), key(KeyCode::Enter)]);
+        let (mut a, cmds) = feed(a, sent_at(t + 2_000, "1"));
         assert_eq!(cmds, all_three(true, false));
         assert_eq!(a.answering, 3);
-        assert!(a.confirm.is_none());
+        assert!(a.chat.approvals.card.is_none());
+        assert!(
+            notes(&a)
+                .iter()
+                .any(|n| n.contains("you answered the card"))
+        );
         a.answering = 3;
         let (_, cmds) = feed(
             a,
@@ -1116,12 +1218,27 @@ mod tests {
         );
         assert_eq!(approvals_turns(&cmds), 1, "{cmds:?}");
 
-        // `n` (and Esc) is no to all, after the quiet second.
-        for k in [ch('n'), key(KeyCode::Esc)] {
+        // `n` (and the last number) is no to all, after the quiet second; `2` opens the window.
+        for (k, want) in [
+            ("n", all_three(false, false)),
+            ("3", all_three(false, false)),
+            ("2", all_three(true, true)),
+        ] {
             let (a, _) = feed(idle(), vec![three()]);
             let t = a.now_ms + 2_000;
-            let (_, cmds) = feed(a, vec![Input::Tick(t), k]);
-            assert_eq!(cmds, all_three(false, false));
+            let (_, cmds) = feed(a, sent_at(t, k));
+            assert_eq!(cmds, want, "{k}");
+        }
+        // Anything else is a message to Clio: the card stays.
+        for k in ["4", "0", "sí", "yes", "no", "s, pero antes mira x"] {
+            let (a, _) = feed(idle(), vec![three()]);
+            let t = a.now_ms + 2_000;
+            let (a, cmds) = feed(a, sent_at(t, k));
+            assert!(
+                matches!(&cmds[..], [Cmd::ChatSend { text }] if text == k),
+                "{k}: {cmds:?}"
+            );
+            assert!(a.chat.approvals.card.is_some() && a.answering == 0, "{k}");
         }
     }
 
@@ -1715,13 +1832,14 @@ mod tests {
         assert_eq!(row, format!("· p · {}… · r", "x".repeat(79)));
     }
 
-    // S-72: no note when no item of the box was left by bypass.
+    // S-72 (plan 2026-12-20, fase 3b): under bypass what waits is a card, no box, and no note:
+    // the card says why bypass leaves each item.
     #[test]
     fn a_turn_with_nothing_left_writes_no_note() {
         let mut a = idle();
         a.chat.approvals.bypass = true;
         let (a, _) = feed(a, vec![deletes(&["a1", "b2"])]);
-        assert!(a.confirm.is_some());
+        assert!(a.chat.approvals.card.is_some() && a.confirm.is_none());
         assert!(
             !a.chat
                 .items
@@ -1997,7 +2115,8 @@ mod tests {
         a.confirm.is_some()
             || !a.asks.is_empty()
             || !a.prompts.is_empty()
-            || p.kept.len() + p.keeps.len() + p.held.len() > 0
+            || p.kept.len() + p.keeps.len() > 0
+            || p.card.is_some()
             || p.acted
             || notes(a) != before
             || !cmds.is_empty()
@@ -2081,12 +2200,8 @@ mod tests {
         let (a, _) = feed(a, found.collect());
         let p = a.prompt.as_ref().unwrap();
         assert_eq!(p.session(), "a-sid");
-        assert!(a.asks.iter().any(|c| c.id == "a1" && c.session == "a-sid"));
-        assert!(
-            notes(&a)
-                .iter()
-                .any(|n| n.starts_with("Decisions left to you (1):"))
-        );
+        let c = card(&a);
+        assert_eq!((c.id.as_str(), c.session.as_str()), ("a1", "a-sid"));
         // Told once: opening A again says it no more.
         assert!(a.elsewhere.is_empty());
     }
@@ -2110,77 +2225,54 @@ mod tests {
         }]
     }
 
-    // S-36: the question waits where the composer was, its options marked by ↑/↓ or picked by
-    // their digit, `Sí` first and marked: after the quiet second Enter is option 1, a yes that
-    // opens no window; option 2 is the yes that opens one; 3, `n` or Esc say no.
+    // S-36 (plan 2026-12-20, fase 3b): the card's answers are rows in the chat, numbered, `Aprobar`
+    // first; the composer stays where it was, with nothing over it. Keys alone (Enter, ↓, Esc,
+    // a digit, `y`) answer nothing: only a message that is an answer does. A paste never answers.
     #[test]
     fn the_question_under_the_chat_answers_with_its_options() {
-        for (keys, want) in [
-            (vec![key(KeyCode::Enter)], all_three(true, false)),
-            (vec![ch('1')], all_three(true, false)),
-            (vec![ch('y')], all_three(true, false)),
-            (
-                vec![key(KeyCode::Down), key(KeyCode::Enter)],
-                all_three(true, true),
-            ),
-            (vec![ch('2')], all_three(true, true)),
-            (vec![ch('3')], all_three(false, false)),
-            (vec![ch('n')], all_three(false, false)),
-            (vec![key(KeyCode::Esc)], all_three(false, false)),
-            (
-                vec![
-                    key(KeyCode::Down),
-                    key(KeyCode::Down),
-                    key(KeyCode::Down),
-                    key(KeyCode::Enter),
-                ],
-                all_three(false, false),
-            ),
-        ] {
-            let (a, _) = feed(idle(), vec![three()]);
-            let mut inputs = vec![Input::Tick(a.now_ms + 2_000)];
-            inputs.extend(keys);
-            let (a, cmds) = feed(a, inputs);
-            assert_eq!(cmds, want);
-            assert!(a.confirm.is_none());
-        }
-        // Before the quiet second neither Enter nor 1 answers; a key within it starts it again.
         let (a, _) = feed(idle(), vec![three()]);
         let t0 = a.now_ms;
         let text = screen_text(&a, 100, 30);
+        assert!(
+            text.contains("Type a message, or answer the card: 1-3, y or n"),
+            "{text}"
+        );
+        assert!(!text.contains("wait a second"), "{text}");
+        let (a, seen, _) = read_to_the_end(a, 100, 30, t0);
+        let seen = seen.split_whitespace().collect::<Vec<_>>().join(" ");
         for s in [
-            "Clio asks for your OK on 3 things, above in the chat",
-            "1  Yes to all",
-            "2  Yes, and for 4 h don't ask me about things like this",
-            "3  No to all",
-            "wait a second without typing to answer",
+            "1 Approve: Yes to all",
+            "2 Yes, and for 4 h don't ask me about things like this",
+            "3 Reject: No to all",
+            "Answer by typing its number, y or n, and Enter",
         ] {
-            assert!(text.contains(s), "{s}\n{text}");
+            assert!(seen.contains(s), "{s}\n{seen}");
         }
         let (a, cmds) = feed(
             a,
             vec![
+                Input::Tick(t0 + 2_000),
                 key(KeyCode::Enter),
-                ch('1'),
-                Input::Tick(t0 + 900),
+                key(KeyCode::Down),
                 key(KeyCode::Enter),
-                Input::Tick(t0 + 1_500),
-                key(KeyCode::Enter),
+                key(KeyCode::Esc),
                 ch('1'),
             ],
         );
-        assert!(cmds.is_empty() && a.confirm.is_some(), "{cmds:?}");
-        let (_, cmds) = feed(a, vec![Input::Tick(t0 + 3_000), key(KeyCode::Enter)]);
+        assert!(
+            cmds.is_empty() && a.chat.approvals.card.is_some(),
+            "{cmds:?}"
+        );
+        assert_eq!(a.chat.input, "1", "a digit is typed, not taken");
+        let (a, cmds) = feed(a, vec![key(KeyCode::Backspace), Input::Paste("1".into())]);
+        assert!(cmds.is_empty(), "{cmds:?}");
+        let (a, cmds) = feed(a, vec![key(KeyCode::Enter)]);
+        assert!(
+            cmds.is_empty() && a.chat.approvals.card.is_some(),
+            "{cmds:?}"
+        );
+        let (_, cmds) = feed(a, sent_at(t0 + 3_000, "1"));
         assert_eq!(cmds, all_three(true, false));
-        // After the quiet second a stray key (the start of a word) takes nothing and the quiet
-        // second starts again: the rest of the word never answers.
-        let (a, _) = feed(idle(), vec![three()]);
-        let t = a.now_ms + 2_000;
-        let (a, cmds) = feed(a, vec![Input::Tick(t), ch('h'), ch('e'), ch('y')]);
-        assert!(cmds.is_empty() && a.confirm.is_some(), "{cmds:?}");
-        // A paste never answers.
-        let (a, cmds) = feed(a, vec![Input::Tick(t + 2_000), Input::Paste("1\n".into())]);
-        assert!(cmds.is_empty() && a.confirm.is_some(), "{cmds:?}");
     }
 
     // The window's option is there only where a yes would open one today: hours over 0, a
@@ -2190,7 +2282,7 @@ mod tests {
     fn the_window_option_is_offered_only_where_a_window_would_open() {
         let label = "don't ask me about things like this";
         let (a, _) = feed(idle(), vec![deletes(&["a1"])]);
-        assert_eq!(a.confirm.as_ref().unwrap().window, Some(4));
+        assert_eq!(card(&a).window, Some(4));
         assert!(screen_text(&a, 100, 30).contains(label));
         let sets: [fn(&mut App); 4] = [
             |a| a.chat.approvals.suspect = true,
@@ -2205,7 +2297,7 @@ mod tests {
                 feed(a, vec![deletes(&["a1"])]).0
             };
             let a = open();
-            assert_eq!(a.confirm.as_ref().unwrap().window, None);
+            assert_eq!(card(&a).window, None);
             let text = screen_text(&a, 100, 30);
             assert!(!text.contains(label), "{text}");
             let t = a.now_ms + 2_000;
@@ -2214,22 +2306,20 @@ mod tests {
                 yes: false,
                 window: false,
             }];
-            let (_, cmds) = feed(a, vec![Input::Tick(t), ch('2')]);
+            let (_, cmds) = feed(a, sent_at(t, "2"));
             assert_eq!(cmds, no);
-            let (_, cmds) = feed(
-                open(),
-                vec![Input::Tick(t), key(KeyCode::Down), key(KeyCode::Enter)],
-            );
-            assert_eq!(cmds, no);
+            // No third answer: `3` is a message.
+            let (_, cmds) = feed(open(), sent_at(t, "3"));
+            assert!(matches!(&cmds[..], [Cmd::ChatSend { .. }]), "{cmds:?}");
         }
-        // An item from a flagged session flags the whole question.
+        // An item from a flagged session flags the whole card.
         let mut b = skill_ask(&skill_md("1. Say hello."), &[], "outside", true);
         b.suspect = true;
         let (a, _) = feed(
             idle(),
             vec![asks(vec![("e5f6", "«skill» register", Some(b))])],
         );
-        assert_eq!(a.confirm.as_ref().unwrap().window, None);
+        assert_eq!(card(&a).window, None);
     }
 
     // S-36: what is approved is in the chat, whole, as its own item: the chat jumps to its start;
@@ -2264,20 +2354,20 @@ mod tests {
             a,
             vec![wheel(crossterm::event::MouseEventKind::ScrollDown, 50, 5)],
         );
-        assert!(cmds.is_empty() && a.confirm.is_some());
+        assert!(cmds.is_empty() && a.chat.approvals.card.is_some());
         assert_eq!(a.chat.scroll.get(), s0);
         let (a, cmds) = feed(a, vec![key(KeyCode::PageDown)]);
-        assert!(cmds.is_empty() && a.confirm.is_some());
+        assert!(cmds.is_empty() && a.chat.approvals.card.is_some());
         assert!(a.chat.scroll.get() < s0);
         let (a, cmds) = feed(a, vec![key(KeyCode::PageUp)]);
-        assert!(cmds.is_empty() && a.confirm.is_some());
+        assert!(cmds.is_empty() && a.chat.approvals.card.is_some());
         assert_eq!(a.chat.scroll.get(), s0);
         // A click anywhere, on the options too, answers nothing.
         let text = screen_text(&a, 100, 24);
         let (x, y) = text
             .lines()
             .enumerate()
-            .find_map(|(y, l)| Some((l.find("Yes to all")?, y)))
+            .find_map(|(y, l)| Some((l.find("Clio set aside 3 items.")?, y)))
             .unwrap();
         let mut a = a;
         for (x, y) in [(x, y), (50, 5)] {
@@ -2292,7 +2382,10 @@ mod tests {
                     ),
                 ],
             );
-            assert!(cmds.is_empty() && n.confirm.is_some(), "{cmds:?}");
+            assert!(
+                cmds.is_empty() && n.chat.approvals.card.is_some(),
+                "{cmds:?}"
+            );
             a = n;
         }
     }
@@ -2399,12 +2492,19 @@ mod tests {
             text.contains(&format!("bypass te lo deja a ti: {es}")),
             "{text}"
         );
-        let note = notes(&a).join("\n");
-        assert!(note.contains(&es), "{note}");
-        assert!(
-            !text.contains(kept) && !note.contains(kept),
-            "{text}\n{note}"
+        assert!(!text.contains(kept), "{text}");
+        // The note of what bypass leaves (a secret's, now) is Spanish too.
+        crate::cli::words::here(Some(crate::cli::setup::text::Lang::Es));
+        let (a, _) = feed(
+            idle(),
+            vec![Input::Bg(Bg::BypassNote(
+                "sid".into(),
+                vec![("k1".into(), "«secret» T".into(), kept.into())],
+            ))],
         );
+        crate::cli::words::here(None);
+        let note = notes(&a).join("\n");
+        assert!(note.contains(&es) && !note.contains(kept), "{note}");
     }
 
     // The detail of what is approved is the person's to read: it never goes to the model, in
@@ -2417,7 +2517,7 @@ mod tests {
             Some(Item::Detail(rows)) if rows.iter().any(|(_, r)| r.contains("rm -r /srv/old"))
         ));
         let t = a.now_ms + 2_000;
-        let (a, mut cmds) = feed(a, vec![Input::Tick(t), key(KeyCode::Enter)]);
+        let (a, mut cmds) = feed(a, sent_at(t, "y"));
         let (mut a, more) = feed(a, vec![answered(Ok("approved a1b2: done"))]);
         cmds.extend(more);
         assert_eq!(approvals_turns(&cmds), 1, "{cmds:?}");

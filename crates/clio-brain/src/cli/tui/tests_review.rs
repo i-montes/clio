@@ -770,7 +770,7 @@ fn a_skill_draft_is_reviewed_and_its_outcome_reaches_the_person_and_the_model() 
             vec![("e5f6".into(), what.into(), Some(b))],
         ))],
     );
-    let c = a.confirm.as_ref().unwrap();
+    let c = a.chat.approvals.card.as_ref().unwrap();
     assert_eq!((c.action, c.id.as_str()), (Action::Approve, "e5f6"));
     let s = screen_text(&a, 100, 30);
     assert!(

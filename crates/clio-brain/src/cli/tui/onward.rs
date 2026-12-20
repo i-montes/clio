@@ -96,9 +96,6 @@ pub struct Onward {
     /// A cap stopped a turn since the person's last message (not the anti-loop: `Stop::Repeats`
     /// keeps its own turn): Clio starts no turn by herself until they write (S-47).
     pub capped: bool,
-    /// An onward turn Clio started runs (sent by `deliver`, until its turn settles): with
-    /// `armed`, what the approvals' box waits on while bypass goes on (`approvals::holds_box`).
-    pub live: bool,
     /// While it `holds`, the chat said that what Clio did waits for the person (`ACTS_HELD`).
     pub held_said: bool,
     /// The tool host was told the turns are Clio's own (`Cmd::OwnTurn`): the person's next
@@ -211,7 +208,6 @@ pub fn stops(text: &str) -> bool {
 /// arms nothing: a cap hands control back to the person. A turn that ran nothing (`handled`)
 /// leaves what was armed; past the bound, nothing is armed until the person writes.
 pub fn arm(app: &mut App, s: &RunSummary) {
-    app.chat.onward.live = false;
     if s.handled {
         return;
     }
@@ -324,7 +320,6 @@ pub fn deliver(app: &mut App) -> Vec<Cmd> {
         return vec![];
     }
     // The note and the count wait for the runtime's yes (`started`).
-    c.onward.live = true;
     c.start_turn(app.now_ms);
     vec![Cmd::ChatOnward { why }]
 }
@@ -511,7 +506,6 @@ pub fn started(app: &mut App, why: Why, started: bool) {
     if !started {
         // What made it refuse shows now, not at the next periodic check.
         c.running = false;
-        c.onward.live = false;
         c.approvals.check = true;
         // A cut turn that does not go on is said: the person says "go on" themselves.
         if why == Why::Resume {
@@ -1619,40 +1613,64 @@ mod tests {
         );
         assert_eq!(a.chat.approvals.waiting, 2, "what waits is not lost");
         assert_eq!(a.chat.onward.turns, 0);
-        // Their message releases the box for what waits; once it is answered the count is new.
-        let mut a = a;
-        assert!(a.confirm.take().is_some());
+        // The card for what waits stayed in the chat all along; once it is answered the count is
+        // new.
+        assert!(a.chat.approvals.card.is_some() && a.confirm.is_none());
         let (a, cmds) = turn_ends_waiting(a, "working", 0);
         assert_eq!(onward(&cmds), vec![Why::Checklist], "{cmds:?}");
         assert_eq!(notes(&a).last(), Some(&note(1, 12)));
     }
 
-    // S-55: what the check offered while Clio goes on under bypass is not lost: the cap, the list
-    // closing or the person writing each release it as the box.
+    /// The details written in the chat (a card is one).
+    fn cards_written(a: &App) -> usize {
+        a.chat
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Detail(_)))
+            .count()
+    }
+
+    // S-55 (plan 2026-12-20, fase 3b): what the check offers while Clio goes on under bypass is a
+    // card in the chat at once, and she goes on with it there: it holds nothing. The same items
+    // write it once; one answered meanwhile writes it again with the rest; none left takes it away.
     #[test]
-    fn what_bypass_held_is_offered_when_going_on_ends() {
-        let mut a = bypassing();
-        for _ in 0..MAX_ONWARD_BYPASS {
-            a = turn_ends_waiting(a, "working", 2).0;
-        }
-        assert!(a.confirm.is_none() && a.asks.is_empty());
-        // The cap: the note, and the box.
-        let (capped, _) = turn_ends_waiting(a, "working", 2);
-        assert!(capped.confirm.is_some(), "the cap releases the box");
-        // The list closes.
-        let (mut a, _) = turn_ends_waiting(bypassing(), "working", 2);
-        a.chat.todo = vec![(Status::Done, "a".into())];
-        // One of the two was answered meanwhile.
-        let (a, cmds) = turn_ends_waiting(a, "done", 1);
-        assert!(onward(&cmds).is_empty(), "{cmds:?}");
-        assert!(a.confirm.is_some(), "the list closing releases the box");
-        assert!(a.asks.is_empty(), "nothing stale is asked: {:?}", a.asks);
-        // The person writes.
-        let (mut a, _) = turn_ends_waiting(bypassing(), "working", 2);
-        assert!(a.confirm.is_none());
-        a.chat.set_input("go on".into());
-        let (a, _) = feed(a, vec![key(KeyCode::Enter)]);
-        assert!(a.confirm.is_some(), "their message releases the box");
+    fn what_bypass_leaves_is_a_card_at_once_and_clio_goes_on() {
+        let (a, cmds) = turn_ends_waiting(bypassing(), "working", 2);
+        assert_eq!(onward(&cmds), vec![Why::Checklist], "{cmds:?}");
+        assert!(a.confirm.is_none() && a.asks.is_empty(), "no box");
+        let c = a.chat.approvals.card.as_ref().unwrap();
+        assert_eq!(
+            (c.id.as_str(), c.more.as_slice()),
+            ("p0", &["p1".to_owned()][..])
+        );
+        let (a, cmds) = turn_ends_waiting(a, "working", 2);
+        assert_eq!(onward(&cmds), vec![Why::Checklist], "{cmds:?}");
+        assert_eq!(cards_written(&a), 1, "the same items, written once");
+        // One of the two was answered meanwhile: the card is written again with the other.
+        let a = feed(
+            a,
+            vec![
+                settle("working", None),
+                tick(),
+                Input::Bg(Bg::ChatAsks(
+                    "sid".into(),
+                    vec![("p1".into(), "«delete» rm -r /srv/old".into(), None)],
+                )),
+            ],
+        )
+        .0;
+        assert_eq!(cards_written(&a), 2);
+        assert!(a.chat.approvals.card.as_ref().unwrap().more.is_empty());
+        // None waits: the card goes, said once.
+        let (a, _) = feed(a, vec![found(0)]);
+        assert!(a.chat.approvals.card.is_none());
+        assert!(
+            notes(&a)
+                .last()
+                .is_some_and(|n| n.contains("answered somewhere else")),
+            "{:?}",
+            notes(&a)
+        );
     }
 
     /// `turn_ends_waiting`, bypass leaving `p0` and `p1` to the person (`Bg::BypassKeeps`).
@@ -1687,9 +1705,8 @@ mod tests {
             .collect()
     }
 
-    // S-72: what bypass leaves to the person is listed in ONE note when Clio stops going on by
-    // herself (the list closes, the cap, the person writes), then the box is offered: nothing is
-    // written or opened while she goes on.
+    // S-72 (plan 2026-12-20, fase 3b): what bypass leaves to the person is in the card at once,
+    // each item with why, and no note lists it again while Clio goes on, nor when she stops.
     #[test]
     fn the_decisions_list_waits_until_clio_stops_going_on() {
         let mut a = bypassing();
@@ -1697,69 +1714,28 @@ mod tests {
             a = turn_ends_keeping(a);
             assert!(decisions(&a).is_empty(), "{:?}", notes(&a));
             assert!(a.confirm.is_none() && a.asks.is_empty());
-            assert_eq!(a.chat.approvals.kept.len(), 2, "kept once, not per turn");
+            assert!(a.chat.approvals.kept.is_empty(), "the card shows them");
         }
-        // The list closes.
+        let rows: Vec<String> = a
+            .chat
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Detail(d) => Some(d.iter().map(|(_, r)| r.clone()).collect::<Vec<_>>()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        for s in [
+            "1 of 2 · p0 · «delete» · bypass leaves it to you: it touches Clio's own setup",
+            "2 of 2 · p1 · «delete» · bypass leaves it to you: it is a secret",
+        ] {
+            assert!(rows.iter().any(|r| r == s), "{s}: {rows:?}");
+        }
         a.chat.todo = vec![(Status::Done, "a".into())];
         let a = turn_ends_keeping(a);
-        let n = decisions(&a);
-        assert_eq!(n.len(), 1, "{n:?}");
-        let rows: Vec<&str> = n[0].lines().collect();
-        assert_eq!(rows[0], "Decisions left to you (2):");
-        assert_eq!(
-            rows[1],
-            "· p0 · «delete» rm -r /srv/old · it touches Clio's own setup"
-        );
-        assert_eq!(rows[2], "· p1 · «delete» rm -r /srv/old · it is a secret");
-        assert!(a.confirm.is_some(), "then the box");
-        assert!(
-            a.chat.approvals.kept.is_empty(),
-            "{:?}",
-            a.chat.approvals.kept
-        );
-        // The cap does the same.
-        let mut b = bypassing();
-        for _ in 0..MAX_ONWARD_BYPASS {
-            b = turn_ends_keeping(b);
-        }
-        assert!(decisions(&b).is_empty());
-        let b = turn_ends_keeping(b);
-        assert_eq!(decisions(&b).len(), 1, "{:?}", notes(&b));
-        assert!(b.confirm.is_some());
-    }
-
-    // S-55: the box is held only while Clio really goes on: a flag of the judge or a failure that
-    // stops her releases what was kept at the next look.
-    #[test]
-    fn the_box_is_not_held_when_clio_does_not_go_on() {
-        for flag in [
-            |a: &mut App| a.chat.approvals.suspect = true,
-            |a: &mut App| {
-                a.chat.failed = Some("no model".into());
-            },
-        ] {
-            let (mut a, _) = turn_ends_waiting(bypassing(), "working", 2);
-            assert!(a.confirm.is_none(), "held while she goes on");
-            flag(&mut a);
-            let (a, cmds) = feed(a, vec![tick()]);
-            assert!(onward(&cmds).is_empty(), "{cmds:?}");
-            assert!(a.confirm.is_some(), "the box opens: she does not go on");
-        }
-    }
-
-    // S-55: an onward turn that fails (`Err`) goes on no more: what was kept is offered.
-    #[test]
-    fn a_failed_onward_turn_releases_the_box() {
-        let (a, _) = turn_ends_waiting(bypassing(), "working", 2);
-        assert!(a.confirm.is_none());
-        let (a, _) = feed(
-            a,
-            vec![Input::Bg(Bg::ChatSettled {
-                result: Err("provider down".into()),
-                refresh: None,
-            })],
-        );
-        assert!(a.confirm.is_some(), "the box opens after the failure");
+        assert!(decisions(&a).is_empty() && a.confirm.is_none());
+        assert_eq!(cards_written(&a), 1);
     }
 
     // S-55: items that stopped waiting during the run are not asked: the check that finds none

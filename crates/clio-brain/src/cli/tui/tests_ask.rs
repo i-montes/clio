@@ -189,18 +189,20 @@ fn a_question_and_an_approval_wait_for_each_other_and_a_turn_end_drops_the_quest
             )),
         ],
     );
-    assert!(a.confirm.is_none() && a.asks.len() == 1);
+    // The approval is a card in the chat (plan 2026-12-20, fase 3b): the question takes the
+    // composer's place, and its keys never answer the card.
+    assert!(a.confirm.is_none() && a.asks.is_empty() && a.prompt.is_some());
+    assert!(a.chat.approvals.card.is_some());
     let (a, cmds) = feed(a, vec![Input::Tick(2_000), ch('1')]);
     assert_eq!(cmds, vec![ui("q1", Some(OPTIONS[0]))]);
-    assert_eq!(a.confirm.as_ref().unwrap().action, Action::Approve);
-    // And the reverse: a question behind the approval on screen.
+    assert!(a.chat.approvals.card.is_some() && a.chat.input.is_empty());
+    // A question that comes with the card there is shown at once.
     let (a, _) = feed(a, vec![select("q2", "Which?", &OPTIONS)]);
-    assert!(a.prompt.is_none() && a.prompts.len() == 1);
-    let (a, _) = feed(a, vec![Input::Tick(4_000), key(KeyCode::Esc)]);
-    assert!(a.confirm.is_none() && a.prompt.is_some());
-    // The digit of a question never approves: the approval's keys mean nothing here.
+    assert!(a.prompt.is_some() && a.prompts.is_empty());
+    // The `s` of the card never answers the question, nor the question's Enter the card.
     let (a, cmds) = feed(a, vec![Input::Tick(6_000), ch('s'), key(KeyCode::Enter)]);
     assert_eq!(cmds, vec![ui("q2", Some(OPTIONS[0]))]);
+    assert!(a.chat.approvals.card.is_some());
     // A question still open when the turn settles is gone: Pi already answered it.
     let (a, _) = feed(a, vec![select("q3", "Which?", &OPTIONS)]);
     let (a, _) = feed(
@@ -772,7 +774,7 @@ fn a_block_change_box_shows_the_whole_change_in_order_and_clean() {
                 vec![("c3d4".into(), "«memory» replace m12".into(), Some(b))],
             ))],
         );
-        let screen = screen_text(&a, 100, 30);
+        let screen = screen_text(&a, 100, 40);
         super::tests::assert_clean(&screen);
         assert!(!screen.contains("[2J"), "{screen}");
         let rows = chat_rows(&screen).join("\n");
@@ -785,7 +787,7 @@ fn a_block_change_box_shows_the_whole_change_in_order_and_clean() {
             "Eres Clio, breve",
             "the entry it replaces, as it reads now:",
             "Eres Clio",
-            "1  Yes, write it",
+            "1 Approve: Yes, write it",
         ];
         let mut at = 0;
         for want in order {
@@ -824,19 +826,28 @@ fn a_long_block_change_is_whole_in_the_chat_and_enter_approves_it() {
     let first = chat_rows(&screen_text(&a, 80, 24)).join("\n");
     assert!(first.contains("Clio set aside c3d4."), "{first}");
     assert!(a.chat.scroll.get() > 0, "longer than the window: {first}");
-    // Before the quiet second nothing answers; a paste never does.
+    // Before the quiet second nothing answers; a paste never does, after it either.
+    let (a, cmds) = feed(a, vec![ch('y'), key(KeyCode::Enter)]);
+    assert!(cmds.is_empty(), "{cmds:?}");
     let (a, cmds) = feed(
         a,
-        vec![ch('y'), Input::Paste("y\n".into()), key(KeyCode::Enter)],
+        vec![
+            Input::Tick(5_000),
+            Input::Paste("y".into()),
+            key(KeyCode::Enter),
+        ],
     );
-    assert!(cmds.is_empty(), "{cmds:?}");
-    let (a, seen, t) = read_to_the_end(a, 80, 24, 2_000);
+    assert!(
+        cmds.is_empty() && a.chat.approvals.card.is_some(),
+        "{cmds:?}"
+    );
+    let (a, seen, t) = read_to_the_end(a, 80, 24, 6_000);
     // Every word of the text was on screen, whole.
     let words: String = seen.split_whitespace().collect::<Vec<_>>().join(" ");
     for w in LONG_ENTRY.split_whitespace() {
         assert!(words.contains(w), "{w} never shown");
     }
-    let (_, cmds) = feed(a, vec![Input::Tick(t + 2_000), key(KeyCode::Enter)]);
+    let (_, cmds) = feed(a, super::tests::sent_at(t + 2_000, "y"));
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswer {
@@ -885,16 +896,16 @@ fn a_block_change_queues_with_the_commands_and_the_secrets() {
         ],
     );
     assert!(matches!(a.prompt, Some(Prompt::Secret(_))));
-    assert_eq!(a.asks.len(), 1, "the three in one box");
-    let (a, cmds) = feed(a, vec![Input::Tick(2_000), key(KeyCode::Esc)]);
-    assert!(matches!(&cmds[..], [Cmd::ChatSecret { id, value: None, .. }] if id == "s1"));
-    let c = a.confirm.as_ref().unwrap();
+    assert!(a.asks.is_empty(), "the three in one card, not a box");
+    let c = a.chat.approvals.card.as_ref().unwrap();
     assert_eq!(
         (c.id.as_str(), c.more.as_slice()),
         ("a1", &["c3d4".to_owned(), "b2".to_owned()][..])
     );
+    let (a, cmds) = feed(a, vec![Input::Tick(2_000), key(KeyCode::Esc)]);
+    assert!(matches!(&cmds[..], [Cmd::ChatSecret { id, value: None, .. }] if id == "s1"));
     let _ = screen_text(&a, 100, 30);
-    let (a, cmds) = feed(a, vec![Input::Tick(4_000), ch('n')]);
+    let (a, cmds) = feed(a, super::tests::sent_at(4_000, "n"));
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswers {
@@ -903,7 +914,7 @@ fn a_block_change_queues_with_the_commands_and_the_secrets() {
             window: false,
         }]
     );
-    assert!(a.confirm.is_none() && a.asks.is_empty());
+    assert!(a.chat.approvals.card.is_none() && a.confirm.is_none());
 }
 
 // S-68 / S-36: a skill waiting for the person is shown whole and clean in the chat: what it is
@@ -964,7 +975,7 @@ fn a_skill_is_shown_whole_in_the_chat_and_waits_for_the_quiet_second() {
             assert!(words.contains(want), "{want}\n{seen}");
         }
         assert_eq!(words.contains("tried to give orders"), suspect, "{seen}");
-        let (_, cmds) = feed(a, vec![Input::Tick(t + 2_000), key(KeyCode::Enter)]);
+        let (_, cmds) = feed(a, super::tests::sent_at(t + 2_000, "y"));
         assert_eq!(
             cmds,
             vec![Cmd::ChatAnswer {
@@ -1027,7 +1038,8 @@ fn a_service_shows_everything_it_grants_in_the_chat_and_waits_for_the_quiet_seco
             key(KeyCode::Enter),
             wheel(MouseEventKind::Down(MouseButton::Left)),
             wheel(MouseEventKind::ScrollDown),
-            Input::Paste("y\n".into()),
+            Input::Paste("y".into()),
+            key(KeyCode::Enter),
         ],
     );
     assert!(c.is_empty(), "{c:?}");
@@ -1056,17 +1068,18 @@ fn a_service_shows_everything_it_grants_in_the_chat_and_waits_for_the_quiet_seco
     ] {
         assert!(words.contains(want), "{want}\n{seen}");
     }
-    // A click or a paste still answer nothing; Enter approves.
+    // A click or a paste still answer nothing; a typed `y` approves.
     let (a, c) = feed(
         a,
         vec![
             Input::Tick(t + 2_000),
             wheel(MouseEventKind::Down(MouseButton::Left)),
-            Input::Paste("y\n".into()),
+            Input::Paste("y".into()),
+            key(KeyCode::Enter),
         ],
     );
     assert!(c.is_empty(), "{c:?}");
-    let (_, cmds) = feed(a, vec![Input::Tick(t + 4_000), key(KeyCode::Enter)]);
+    let (_, cmds) = feed(a, super::tests::sent_at(t + 4_000, "y"));
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswer {
@@ -1114,7 +1127,12 @@ fn an_mcp_server_shows_what_it_grants_in_the_chat_and_waits_for_the_quiet_second
     );
     let (n, c) = feed(
         a,
-        vec![ch('y'), key(KeyCode::Enter), Input::Paste("y\n".into())],
+        vec![
+            ch('y'),
+            key(KeyCode::Enter),
+            Input::Paste("y".into()),
+            key(KeyCode::Enter),
+        ],
     );
     assert!(c.is_empty(), "{c:?}");
     let (a, seen, t) = read_to_the_end(n, 80, 24, 2_000);
@@ -1138,7 +1156,7 @@ fn an_mcp_server_shows_what_it_grants_in_the_chat_and_waits_for_the_quiet_second
     ] {
         assert!(words.contains(want), "{want}\n{seen}");
     }
-    let (_, cmds) = feed(a, vec![Input::Tick(t + 2_000), key(KeyCode::Enter)]);
+    let (_, cmds) = feed(a, super::tests::sent_at(t + 2_000, "y"));
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswer {
@@ -1179,7 +1197,7 @@ pub(super) fn read_to_the_end(mut a: App, w: u16, h: u16, mut t: u64) -> (App, S
         let (n, cmds) = feed(a, vec![Input::Tick(t), key(KeyCode::PageDown)]);
         assert!(cmds.is_empty(), "{cmds:?}");
         a = n;
-        assert!(a.confirm.is_some());
+        assert!(a.confirm.is_some() || a.chat.approvals.card.is_some());
         t += 2_000;
     }
     assert_eq!(a.chat.scroll.get(), 0);
@@ -1249,7 +1267,7 @@ fn an_mcp_call_shows_its_whole_arguments_in_the_chat() {
         assert!(words.contains(want), "{want}\n{seen}");
     }
     assert!(!seen.contains('\u{1b}'));
-    let (_, cmds) = feed(a, vec![Input::Tick(t + 2_000), key(KeyCode::Enter)]);
+    let (_, cmds) = feed(a, super::tests::sent_at(t + 2_000, "y"));
     assert_eq!(
         cmds,
         vec![Cmd::ChatAnswer {

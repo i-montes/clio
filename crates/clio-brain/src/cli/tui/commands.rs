@@ -1518,7 +1518,9 @@ pub fn modal_key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
             app.modal = None;
             // Already in a box: that box comes to the front, it is not asked twice.
             let mine = |c: &super::app::Confirm| c.id == p.id || c.more.contains(&p.id);
-            if app.confirm.as_ref().is_some_and(mine) {
+            if app.confirm.as_ref().is_some_and(mine)
+                || app.chat.approvals.card.as_ref().is_some_and(mine)
+            {
                 return vec![];
             }
             if let Some(c) = app
@@ -1540,12 +1542,11 @@ pub fn modal_key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
                 app.offer(super::ask::Prompt::Secret(s));
                 return vec![];
             }
-            // Its box as when Clio asks by herself, with what a yes does: it opens a window too.
+            // Its card as when Clio asks by herself, with what a yes does: it opens a window too.
             app.chat.approvals.suspect |= p.suspect;
             if let Some(c) = super::approvals::one_box(app, vec![(p.id, p.what, p.block)]) {
-                app.asks.push_front(c);
+                super::approvals::show_card(app, c);
             }
-            super::app::next_ask(app);
         }
         KeyCode::Enter => app.modal = None,
         KeyCode::Up if picks > 0 => m.sel = m.sel.saturating_sub(1),

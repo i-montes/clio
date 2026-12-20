@@ -572,7 +572,15 @@ pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str) -> Option<Out> {
     Some(match (w.as_slice(), method) {
         ([], "GET") => (
             200,
-            json!({ "tasks": tasks::open(d).iter().map(tasks::json_of).collect::<Vec<_>>() }),
+            json!({
+                "tasks": tasks::open(d).iter().map(tasks::json_of).collect::<Vec<_>>(),
+                // Clio's ideas (S-85): not tasks until the person starts one.
+                "suggestions": super::super::suggestions::open(d).iter().map(|s| json!({
+                    "id": s.id,
+                    "title": sanitize::line(&s.title),
+                    "why": sanitize::line(&s.why),
+                })).collect::<Vec<_>>(),
+            }),
         ),
         ([id, "done"], "POST") => said(tasks::close(d, id, true)),
         ([id, "cancel"], "POST") => said(tasks::close(d, id, false)),

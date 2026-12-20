@@ -938,10 +938,11 @@ fn closed_not_run(d: &Dirs, id: &str) -> bool {
         .any(|q| q.id == id && clio_toolhost::pending::not_run(q))
 }
 
-/// Under bypass Clio asks nothing at the end of a turn (plan 2026-12-20, fase 2): no box, a
-/// secret's neither; one note lists what waits in `session` and why bypass leaves it to the person
-/// (`Bg::BypassNote`). The check tried what bypass answers (`grant_waiting`), so every item here
-/// is the person's. `false`: bypass is off, and `offer` asks as before.
+/// Under bypass Clio asks nothing at the end of a turn (plan 2026-12-20, fases 2 y 3b): a secret
+/// opens no box; one note lists the secrets that wait in `session` and why bypass leaves them to
+/// the person (`Bg::BypassNote`). The rest goes in the chat's card, which asks nothing either.
+/// The check tried what bypass answers (`grant_waiting`), so every item here is the person's.
+/// `false`: bypass is off.
 pub(crate) fn note_under_bypass(
     d: &Dirs,
     session: &str,
@@ -954,6 +955,7 @@ pub(crate) fn note_under_bypass(
     }
     let rows: Vec<_> = waiting
         .iter()
+        .filter(|p| clio_toolhost::pending::secret_of(p).is_some())
         .map(|p| {
             let why = super::pending::bypass_keeps(d, p, suspect)
                 .unwrap_or(super::pending::NOT_DONE_KEPT);
@@ -968,8 +970,8 @@ pub(crate) fn note_under_bypass(
 }
 
 /// Clio asks about everything that waits in conversation `session`: the secrets each in their
-/// own box, the rest in ONE box (a block change, a skill, a service, an MCP server or a call
-/// shown whole). `suspect`: the chat's mark; an item a flagged round set aside is asked as
+/// own box, the rest in ONE card in the chat (a block change, a skill, a service, an MCP server
+/// or a call shown whole). `suspect`: the chat's mark; an item a flagged round set aside is asked as
 /// `suspect` too.
 pub(crate) fn offer(
     d: &Dirs,
@@ -2876,9 +2878,13 @@ impl Ctx {
                         }
                         send_grant(d, &session, s.as_ref(), tx);
                         let waiting = s.waiting();
-                        if !note_under_bypass(d, &session, &waiting, s.suspect(), tx) {
-                            offer(d, &session, &waiting, s.suspect(), tx);
-                        }
+                        let bypass = note_under_bypass(d, &session, &waiting, s.suspect(), tx);
+                        let asked: Vec<_> = waiting
+                            .iter()
+                            .filter(|p| !bypass || clio_toolhost::pending::secret_of(p).is_none())
+                            .cloned()
+                            .collect();
+                        offer(d, &session, &asked, s.suspect(), tx);
                         // A remote server bypass added (or was asked to sign in to) waits for
                         // its sign-in or key: Clio opens it on the person's screen.
                         open_sign_ins(d, (&s, &session), &slot, &logins, tx);

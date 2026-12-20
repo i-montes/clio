@@ -18,26 +18,27 @@ pub fn file(d: &Dirs) -> PathBuf {
     d.data.join("suggestions.json")
 }
 
-fn open(d: &Dirs) -> Vec<suggest::Suggestion> {
+pub(crate) fn open(d: &Dirs) -> Vec<suggest::Suggestion> {
     suggest::open(&file(d), super::now_ms())
 }
 
-/// One line per open suggestion, oldest first: `N · title — why`.
+/// One suggestion, cleaned: `N · title — why`.
+pub(crate) fn line(s: &suggest::Suggestion) -> String {
+    format!(
+        "{} · {} — {}",
+        s.id,
+        sanitize::line(&s.title),
+        sanitize::line(&s.why)
+    )
+}
+
+/// One line per open suggestion, oldest first.
 fn lines(d: &Dirs) -> Vec<String> {
     let all = open(d);
     if all.is_empty() {
         return vec!["no suggestions".into()];
     }
-    all.iter()
-        .map(|s| {
-            format!(
-                "{} · {} — {}",
-                s.id,
-                sanitize::line(&s.title),
-                sanitize::line(&s.why)
-            )
-        })
-        .collect()
+    all.iter().map(line).collect()
 }
 
 fn number(n: &str) -> Result<u32, String> {
