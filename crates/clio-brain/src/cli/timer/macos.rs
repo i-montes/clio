@@ -394,6 +394,11 @@ pub(crate) fn web_install(
     super::write_unit(&p, &text)
 }
 
+/// A LaunchAgent stops at logout and comes back at the next login: nothing to tell.
+pub(crate) fn web_after_logout() -> Option<String> {
+    None
+}
+
 /// Loads the page's LaunchAgent anew (out first: loading twice fails), which starts it.
 pub(crate) fn web_restart(home: &Path, launchctl: Option<&Path>) -> Res<()> {
     let _ = call(launchctl, &["bootout", &web_target()]);

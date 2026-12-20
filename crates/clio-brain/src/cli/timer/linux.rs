@@ -222,6 +222,17 @@ pub(crate) fn web_install(
     call(systemctl, &["enable", WEB_UNIT])
 }
 
+/// With lingering off the person's user manager, and the page with it, stops at their logout:
+/// what they run to keep it (Clio does not).
+pub(crate) fn web_after_logout() -> Option<String> {
+    let sys = crate::cli::setup::Sys::from_env();
+    let u = sys.user.clone().filter(|_| sys.linger_off())?;
+    Some(crate::tr!(
+        "lingering está apagado para {u}: la página se detiene cuando cierras la sesión. Para que siga, corre esto tú (Clio no lo hace): loginctl enable-linger {u}",
+        "lingering is off for {u}: the page stops when you log out. To keep it running, run this yourself (Clio does not): loginctl enable-linger {u}"
+    ))
+}
+
 /// Starts the page's service, or starts it again with its file as it is now.
 pub(crate) fn web_restart(_home: &Path, systemctl: Option<&Path>) -> Res<()> {
     call(systemctl, &["restart", WEB_UNIT])

@@ -160,8 +160,9 @@ pub(crate) fn open(
     let cfg = Config::load(dirs)?.web;
     let Some(sc) = sc.filter(|s| super::timer::ready(s)) else {
         return Err(tr!(
-            "la página corre como servicio de tu usuario, y aquí no hay gestor de servicios que responda (systemctl --user, launchctl)",
-            "the page runs as a service of your user, and no service manager answers here (systemctl --user, launchctl)"
+            "la página corre como servicio de tu usuario, y aquí no hay gestor de servicios que responda ({})",
+            "the page runs as a service of your user, and no service manager answers here ({})",
+            super::timer::TOOL
         ));
     };
     // The person's own `/web` turns the page on again, whatever turned it off.
@@ -224,15 +225,7 @@ pub(crate) fn open(
             "From another machine, on yours: ssh -L {port}:127.0.0.1:{port} <this machine>, then open the address there (another local port does not work)."
         ));
     }
-    let sys = super::setup::Sys::from_env();
-    if sys.linger_off()
-        && let Some(u) = sys.user
-    {
-        out.push(tr!(
-            "lingering está apagado para {u}: la página se detiene cuando cierras la sesión. Para que siga, corre esto tú (Clio no lo hace): loginctl enable-linger {u}",
-            "lingering is off for {u}: the page stops when you log out. To keep it running, run this yourself (Clio does not): loginctl enable-linger {u}"
-        ));
-    }
+    out.extend(super::timer::web_after_logout());
     Ok(out.join("\n"))
 }
 

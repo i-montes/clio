@@ -716,7 +716,10 @@ echo "$*" >> "$D/calls"
 case "$*" in
   "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"box.tail0.ts.net."}}' ;;
   "serve status --json") cat "$D/serving" 2>/dev/null || echo '{}' ;;
-  "serve --bg --https=8443 "*) printf '{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail0.ts.net:8443":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "${*##* }" > "$D/serving" ;;
+  "serve --bg --https=8443 "*)
+    # The last argument, the target (not `${*##* }`: bash, macOS's sh, strips each argument).
+    for a in "$@"; do target="$a"; done
+    printf '{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail0.ts.net:8443":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$target" > "$D/serving" ;;
   "serve --https=8443 off") rm -f "$D/serving" ;;
 esac
 "#;

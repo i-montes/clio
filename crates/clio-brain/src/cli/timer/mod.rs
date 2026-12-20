@@ -26,7 +26,8 @@ pub(crate) use os::{daemon, daemon_installed, session_after_restart};
 /// The page's service (`clio web --serve`), beside the timer and set up the same way:
 /// `web_install` writes its file and tells the system (`None`: the file only), `web_restart`
 /// (re)starts it with that file, `web_on` says whether it runs, `web_remove` takes it away.
-pub(crate) use os::{web_install, web_on, web_remove, web_restart};
+/// `web_after_logout`: what to tell the person when it would stop at their logout.
+pub(crate) use os::{web_after_logout, web_install, web_on, web_remove, web_restart};
 
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
