@@ -143,6 +143,7 @@ pub(crate) fn synthetic(d: &Dirs, n: usize, edges: usize) -> Vec<MemoryId> {
                 valid_to: None,
                 title: Some(format!("{topic}: {w1} y {w2} ({i})")),
                 category: Some(category),
+                channel: None,
             })
             .unwrap();
         assert_eq!(o.state, State::Active);
@@ -281,6 +282,7 @@ fn a_memory_comes_whole_and_clean() {
             valid_to: None,
             title: None,
             category: None,
+            channel: None,
         })
         .unwrap()
         .memory;

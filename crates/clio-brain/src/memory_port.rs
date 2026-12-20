@@ -40,6 +40,8 @@ pub struct LinkPort {
     /// The project of the session, decided by the brain: its scope is read with the person's and
     /// the lessons', and what belongs to it is written there.
     project: Option<String>,
+    /// The channel of the session, decided by `clio` (none: another agent's, as before channels).
+    channel: Option<String>,
 }
 
 impl LinkPort {
@@ -52,7 +54,15 @@ impl LinkPort {
             link: Mutex::new(None),
             judge: None,
             project: None,
+            channel: None,
         }
+    }
+
+    /// In a channel (`clio`'s, never the model's).
+    #[must_use]
+    pub fn in_channel(mut self, channel: Option<String>) -> Self {
+        self.channel = channel;
+        self
     }
 
     /// Its vectors from the clio-memory daemon ([`crate::memory_daemon::shared`]). Not in the tool
@@ -95,7 +105,7 @@ impl LinkPort {
         });
         if slot.is_none() || stale {
             match MemoryLink::open_read_in(&self.data, &self.model, self.project.as_deref()) {
-                Ok(Some(link)) => *slot = Some(link),
+                Ok(Some(link)) => *slot = Some(link.with_channel(self.channel.as_deref())),
                 Ok(None) => return Err("the memory does not exist yet".into()),
                 Err(why) => {
                     // The detail names a path of the person's: it goes to the service's log, not
@@ -112,17 +122,19 @@ impl LinkPort {
 impl LinkPort {
     /// Opened for writing for this one call (it waits a few seconds for another writer).
     fn writer(&self) -> Result<MemoryLink, String> {
-        MemoryLink::open_write_in(&self.data, &self.model, self.project.as_deref()).map_err(|why| {
-            eprintln!("clio-toolhost: memory: {why}");
-            "the memory cannot be opened for writing now".to_owned()
-        })
+        MemoryLink::open_write_in(&self.data, &self.model, self.project.as_deref())
+            .map(|l| l.with_channel(self.channel.as_deref()))
+            .map_err(|why| {
+                eprintln!("clio-toolhost: memory: {why}");
+                "the memory cannot be opened for writing now".to_owned()
+            })
     }
 
     /// Reads without holding the writer: what Jev is asked about must not keep the person's own
     /// writes waiting.
     fn reader(&self) -> Result<MemoryLink, String> {
         match MemoryLink::open_read_in(&self.data, &EmbedModel::none(), self.project.as_deref()) {
-            Ok(Some(link)) => Ok(link),
+            Ok(Some(link)) => Ok(link.with_channel(self.channel.as_deref())),
             _ => Err(NOT_READABLE.to_owned()),
         }
     }
@@ -331,6 +343,7 @@ impl MemoryPort for LinkPort {
                     .filter(|r| r.state == State::Active && r.kind == MemoryType::Semantic)
                     .ok_or_else(|| NOT_READABLE.to_owned())?;
                 not_in_a_block(&link, r.id)?;
+                link.may_change(&r)?;
                 if first.as_ref().is_some_and(|f| f.scope != r.scope) {
                     return Err("only memories of the same place are merged".into());
                 }
@@ -393,6 +406,10 @@ impl MemoryPort for LinkPort {
     fn forget(&self, id: i64, _judging: &Judging) -> Result<(), String> {
         let link = self.writer()?;
         not_in_a_block(&link, MemoryId(id))?;
+        // Another channel's says why; any other refusal is the same as a memory that is not there.
+        if let Ok(row) = link.get(MemoryId(id)) {
+            link.may_change(&row)?;
+        }
         link.forget_as_agent(MemoryId(id))
             .map(|_| ())
             .map_err(|_| NOT_READABLE.to_owned())
@@ -526,11 +543,15 @@ impl MemoryPort for LinkPort {
             let home = link
                 .scope_of(Place::Project)
                 .unwrap_or_else(|| link.scope());
+            // Far enough back for the channel's own summary however much the others wrote since.
             let recent = engine
-                .recent(home, 30)
+                .recent(home, SUMMARY_LOOKBACK)
                 .map_err(|_| "the memory could not be read".to_owned())?;
             let mut out: Vec<MemoryRow> = Vec::new();
-            if let Some(summary) = recent.iter().find(|r| r.kind == MemoryType::Episodic) {
+            if let Some(summary) = recent
+                .iter()
+                .find(|r| r.kind == MemoryType::Episodic && link.is_own(r))
+            {
                 out.push(summary.clone());
             }
             for scope in link.reading_scopes() {
@@ -585,6 +606,10 @@ fn embed_now(link: &MemoryLink) {
 const JEV_TYPES: &[Relation] = &[Relation::ConflictsWith];
 const JEV_SURE: f32 = 0.9;
 const JEV_NEIGHBORS: usize = 3;
+
+/// How many of the newest memories of the session's place the context looks through for the
+/// channel's last summary (as clio-memory's `CONTEXT_LOOKBACK`).
+const SUMMARY_LOOKBACK: usize = 300;
 
 /// Neighbors given with a memory read in full, and with each search result (only their ids show).
 const NEAR_GET: usize = 5;

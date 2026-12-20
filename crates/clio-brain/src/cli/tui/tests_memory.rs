@@ -454,6 +454,7 @@ fn a_36_escape_sequences_stored_in_the_file_do_not_reach_the_terminal() {
                 valid_to: None,
                 title: None,
                 category: None,
+                channel: None,
             })
             .unwrap();
     }
