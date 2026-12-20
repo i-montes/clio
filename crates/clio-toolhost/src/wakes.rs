@@ -353,6 +353,24 @@ pub fn cancel(root: &Path, id: &str) -> Result<Wake, String> {
     Ok(w)
 }
 
+/// A renewed conversation: the wakes still waiting in run `from` (not being fired) go on in run
+/// `to`, set by its session `session`. How many moved.
+pub fn rebind(root: &Path, from: &str, to: &str, session: &str) -> Result<usize, String> {
+    let _guard = lock(root)?;
+    let mut moved = 0;
+    for mut w in list(root) {
+        if w.run == from && w.state == WakeState::Waiting && !fired_of(root, &w.id).exists() {
+            w.run = to.to_owned();
+            w.session = session.to_owned();
+            save(root, &w)?;
+            moved += 1;
+        }
+    }
+    // Its tasks too (S-89): a wake keeps its task by the wake's id, which does not change.
+    crate::tasks::rebind(&crate::tasks::beside(root), from, to, crate::host::now_ms());
+    Ok(moved)
+}
+
 /// The wakes whose time has come, not claimed: what a process may try to claim.
 pub fn due(root: &Path, now_ms: i64) -> Vec<Wake> {
     list(root)
@@ -819,6 +837,40 @@ mod tests {
         cancel(&root, "w2").unwrap();
         assert!(!claim(&root, "w2"), "a cancelled wake is not claimed");
         assert!(!root.join("w2.fired").exists());
+    }
+
+    // A renewed conversation: its waiting wakes go on in the new run, set by its session; one
+    // being fired, one settled and another conversation's stay where they are.
+    #[test]
+    fn a_renewed_conversation_takes_its_waiting_wakes_along() {
+        let (_t, root) = store();
+        for run in ["old", "old", "old", "old", "other"] {
+            put(&root, run, NOW + H, NOW);
+        }
+        assert!(claim(&root, "w2"));
+        cancel(&root, "w3").unwrap();
+        // Its tasks go along, the one a wake holds still held by it; a closed one stays.
+        let tasks = crate::tasks::beside(&root);
+        crate::tasks::hold_for_wake(&tasks, None, ("w1", "x"), "old", NOW + H, NOW).unwrap();
+        crate::tasks::hold_for_wake(&tasks, None, ("w4", "y"), "old", NOW + H, NOW).unwrap();
+        crate::tasks::close(&tasks, "t2", "done", NOW).unwrap();
+        assert_eq!(rebind(&root, "old", "new", "s2"), Ok(2));
+        let task = |id: &str| crate::tasks::get(&tasks, id).unwrap();
+        assert_eq!(
+            (task("t1").run.as_str(), task("t1").wake.as_deref()),
+            ("new", Some("w1"))
+        );
+        assert_eq!(task("t2").run, "old");
+        let at = |id: &str| {
+            let w = get(&root, id).unwrap();
+            (w.run, w.session)
+        };
+        assert_eq!(at("w1"), ("new".into(), "s2".into()));
+        assert_eq!(at("w4"), ("new".into(), "s2".into()));
+        assert_eq!(at("w2").0, "old", "being fired");
+        assert_eq!(at("w3").0, "old", "settled");
+        assert_eq!(at("w5").0, "other");
+        assert_eq!(rebind(&root, "old", "new", "s2"), Ok(0));
     }
 
     // S-82

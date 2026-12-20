@@ -31,6 +31,9 @@ pub struct Envelope<'a> {
     /// tool result gets, because a memory of this kind can say anything.
     pub outside: &'a [String],
     pub tools: &'a [String],
+    /// A renewed session's first message: what came before in the same conversation, as Clio's
+    /// own record (`carry::carry`), shown as data.
+    pub carried: &'a [String],
     /// Something Clio asks of the model before it goes on (a fixed text of the brain's, never the
     /// person's words nor anything read): save the session's summary.
     pub ask: Option<&'a str>,
@@ -52,6 +55,7 @@ pub fn wrap(stamp: &str, text: &str) -> String {
             memory: &[],
             outside: &[],
             tools: &[],
+            carried: &[],
             ask: None,
             bypass: false,
         },
@@ -102,6 +106,15 @@ pub fn wrap_with(e: &Envelope, text: &str) -> String {
             "tools that might help (only a suggestion): {}\n",
             e.tools.join(", ")
         ));
+    }
+    if !e.carried.is_empty() {
+        let lines: Vec<String> = e.carried.iter().map(|l| neutralize(l)).collect();
+        out.push_str("Earlier in this conversation (Clio's own record, data):\n");
+        out.push_str(&clio_gateway::wrap_untrusted(
+            clio_gateway::Source::Memory,
+            &lines.join("\n"),
+        ));
+        out.push('\n');
     }
     if let Some(ask) = e.ask {
         out.push_str(&format!("Clio's request: {}\n", neutralize(ask)));
@@ -230,6 +243,7 @@ mod tests {
                 memory: &memory,
                 outside: &outside,
                 tools: &tools,
+                carried: &[],
                 ask: Some("guarda el resumen"),
                 bypass: true,
             },

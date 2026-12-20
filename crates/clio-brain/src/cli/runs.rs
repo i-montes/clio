@@ -46,6 +46,9 @@ pub struct Meta {
     /// A host-mode session: no copy, the tools acted on the machine (`workspace` is the home).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host: bool,
+    /// A renewed conversation (`Target::Next`): the Pi file of the session it goes on from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
 }
 
 impl Run {
@@ -403,6 +406,7 @@ pub fn prepare_host(dirs: &Dirs, instruction: &str) -> Res<String> {
             instruction: instruction.into(),
             created_ms: started,
             host: true,
+            previous: None,
         },
     )?;
     Ok(id)
@@ -491,6 +495,7 @@ pub fn prepare(dirs: &Dirs, o: &RunOpts) -> Res<Prepared> {
             instruction: o.instruction.clone(),
             created_ms: started,
             host: false,
+            previous: None,
         },
     )?;
     let (window, window_known) = usage::window_for(dirs, &cfg.model.provider, &cfg.model.model);
@@ -1436,6 +1441,7 @@ mod tests {
                     instruction: "x".into(),
                     created_ms: 0,
                     host: false,
+                    previous: None,
                 },
             )
             .unwrap();
