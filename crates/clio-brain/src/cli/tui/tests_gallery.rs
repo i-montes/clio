@@ -770,22 +770,11 @@ pub(super) fn states() -> Vec<(&'static str, App)> {
         Some(40),
     );
     out.push(("reopened conversation, earlier messages and a summary", a));
-    // The turn ended over the cap: Clio compacts by itself.
-    let over = || {
-        let mut a = conversation(true);
-        a.chat.running = true;
-        super::app::update(a, super::tests_continuous::settled(Some(246_000))).0
-    };
-    out.push(("automatic compaction over the cap", over()));
-    let (a, _) = super::app::update(
-        over(),
-        super::app::Input::Bg(super::app::Bg::Compacted(
-            Ok("context compacted: from 246k to about 212k tokens".into()),
-            Some(212_000),
-            None,
-        )),
-    );
-    out.push(("automatic compaction, still over the cap", a));
+    // The turn ended over the cap: in copy mode Clio compacts by herself.
+    let mut a = conversation(false);
+    a.chat.running = true;
+    let (a, _) = super::app::update(a, super::tests_continuous::settled(Some(246_000)));
+    out.push(("automatic compaction over the cap", a));
     let mut a = pi(false);
     a.home.header.as_mut().unwrap().key = KeyState::Missing;
     a.home.doctor = Some((30, 2, 2));

@@ -200,7 +200,7 @@ fn findings_reach_the_model_only_when_idle_after_the_queued_message_and_that_tur
     assert!(reviews(&cmds).is_empty(), "{cmds:?}");
     let (a, cmds) = feed(
         a,
-        vec![Input::Bg(Bg::Compacted(Ok("compacted".into()), None, None))],
+        vec![Input::Bg(Bg::Compacted(Ok("compacted".into()), None))],
     );
     assert_eq!(
         cmds,

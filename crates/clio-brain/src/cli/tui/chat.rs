@@ -203,8 +203,11 @@ pub struct Chat {
     pub compacting: bool,
     /// The compaction running is Clio's own, the context being over the cap.
     pub auto_compact: bool,
-    /// "Still over the cap" was said: not again until the context is back under it.
-    pub over_cap_said: bool,
+    /// Clio renews the session (host mode) once she may: tried at the end of each turn until it
+    /// is done. A late flag outranks any other reason.
+    pub rotate_due: Option<crate::cli::chat::carry::Why>,
+    /// When the last turn of this chat ended (`0`: none yet): hours idle renew before a message.
+    pub idle_since_ms: u64,
     /// The model's checklist (`todo_write`), pinned above the status line.
     pub todo: Vec<super::todo::Item>,
     /// Host mode: commands running in the background, as of the last turn's end.
@@ -299,7 +302,8 @@ impl Chat {
             customs: vec![],
             compacting: false,
             auto_compact: false,
-            over_cap_said: false,
+            rotate_due: None,
+            idle_since_ms: 0,
             todo: vec![],
             jobs: 0,
             streamed: false,
@@ -1212,16 +1216,37 @@ pub fn send_text(app: &mut App, text: String) -> Vec<Cmd> {
     // Their words end the turns that were Clio's own (S-54), before anything of theirs goes out.
     let own = std::mem::take(&mut c.onward.own);
     c.onward = super::onward::Onward::after(&text);
-    let mut cmds = if c.running {
-        vec![Cmd::ChatSteer { text }]
+    // Hours idle with a large context: a fresh session takes the message.
+    let mut cmds = if idle_long(app) {
+        super::app::rotate(app, crate::cli::chat::carry::Why::Idle)
+    } else {
+        vec![]
+    };
+    let c = &mut app.chat;
+    if !cmds.is_empty() {
+        c.queued = Some(text);
+    } else if c.running {
+        cmds = vec![Cmd::ChatSteer { text }];
     } else {
         c.start_turn(app.now_ms);
-        vec![Cmd::ChatSend { text }]
-    };
+        cmds = vec![Cmd::ChatSend { text }];
+    }
     if own {
         cmds.insert(0, Cmd::OwnTurn { on: false });
     }
     cmds
+}
+
+/// The last turn of this chat ended `IDLE_RENEW_MS` ago or more and the context holds over a
+/// quarter of the window: below that a renewal is not worth it.
+fn idle_long(app: &App) -> bool {
+    const IDLE_RENEW_MS: u64 = 3 * 60 * 60 * 1000;
+    let c = &app.chat;
+    let big = c
+        .meter
+        .context
+        .is_some_and(|x| x.window > 0 && x.tokens.is_some_and(|t| t * 4 > x.window));
+    app.host && big && c.idle_since_ms > 0 && app.now_ms >= c.idle_since_ms + IDLE_RENEW_MS
 }
 
 /// Plain characters go in at the cursor. Nothing that could drive the terminal or hide text is
@@ -2754,6 +2779,7 @@ mod tests {
                 resume: false,
                 news: vec![],
                 first_day: false,
+                late: None,
             };
             update(
                 app,
@@ -3444,6 +3470,7 @@ mod tests {
             resume: false,
             news: vec![],
             first_day: false,
+            late: None,
         };
         let (app, cmds) = update(
             app,

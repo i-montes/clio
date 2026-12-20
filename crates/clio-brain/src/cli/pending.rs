@@ -95,8 +95,8 @@ pub struct Marks {
     pub suspect: bool,
     /// The conversation is `unjudged`.
     pub silent: bool,
-    /// The judge flagged a text Clio had already read, or an act of her own: only `/new` ends
-    /// that.
+    /// The judge flagged a text Clio had already read, or an act of her own: only a fresh
+    /// session ends that, which Clio opens by herself.
     pub late: bool,
     /// `suspect` came (also) from another agent's instruction file that hides what it asks to
     /// run (S-77): Clio read it, under a notice.
@@ -304,7 +304,7 @@ const BYPASS_BOX: &str = "With bypass on Clio asks you nothing, with no end, unt
 const BYPASS_KEEPS: &str = "What still waits for you, without Clio asking: a secret only you can type, a change to your blocks from a conversation that read outside text, and an MCP server that is not in Clio's catalog. Clio notes it once in the chat and goes on with the rest; you answer it with /pending whenever you like. A round's items still wait for you. What the judge flags is refused and turns bypass off; what it did not read or answer for waits for you, and is done later by itself only if the judge's mark ends and bypass answers that kind of act.";
 
 /// Why bypass is not turned on from a chat: the judge off, or a conversation whose flag came
-/// late (Clio had read the text: only `/new` ends that).
+/// late (Clio had read the text: only a fresh session ends that, which Clio opens by herself).
 fn bypass_refused(dirs: &Dirs, late: bool) -> Res<()> {
     if !judge_on(dirs) {
         return Err(pick(
@@ -315,8 +315,8 @@ fn bypass_refused(dirs: &Dirs, late: bool) -> Res<()> {
     }
     if late {
         return Err(pick(
-            "el juez marcó texto que Clio ya había leído en esta conversación: bypass no se enciende desde ella. /new empieza una conversación sin esa marca",
-            "the judge flagged text Clio had already read in this conversation: bypass is not turned on from it. /new starts a conversation without that mark",
+            "el juez marcó texto que Clio ya había leído en esta conversación: bypass no se enciende desde ella. Clio renueva la sesión sola; desde la nueva puedes encenderlo",
+            "the judge flagged text Clio had already read in this conversation: bypass is not turned on from it. Clio renews the session by herself; from the new one you can turn it on",
         )
         .into());
     }
@@ -3063,14 +3063,22 @@ pub(crate) mod tests {
         );
         assert!(grant::Kind::Bypass.current(&st).is_none());
         with_cfg(&d, 4, true);
-        // After a flag found late (Clio had read the text) it is not turned on: only `/new`.
+        // After a flag found late (Clio had read the text) it is not turned on: only from the
+        // fresh session Clio opens by herself.
         let late = Marks {
             suspect: true,
             late: true,
             ..Marks::default()
         };
-        assert!(bypass_ask(&d, &late, None).unwrap_err().contains("/new"));
-        assert!(bypass_on(&d, &late).unwrap_err().contains("/new"));
+        for e in [
+            bypass_ask(&d, &late, None).unwrap_err(),
+            bypass_on(&d, &late).unwrap_err(),
+        ] {
+            assert!(
+                e.contains("Clio renews the session by herself") && !e.contains("/new"),
+                "{e}"
+            );
+        }
         assert!(grant::Kind::Bypass.current(&st).is_none());
         let c = bypass_ask(&d, &Marks::default(), None).unwrap();
         assert_eq!(c.action, super::super::tui::app::Action::Bypass);

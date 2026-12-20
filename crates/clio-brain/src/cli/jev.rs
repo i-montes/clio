@@ -357,7 +357,7 @@ pub fn taint_session(socket: &Path, session: &str, suspect: bool) -> bool {
 }
 
 /// A reopened conversation whose flag came late (Clio had read the text) is marked so again:
-/// only `/new` ends that.
+/// only a fresh session ends that, which Clio opens by herself.
 pub fn taint_late(socket: &Path, session: &str) -> bool {
     taint_with(socket, session, &json!({"suspect": true, "late": true}))
 }

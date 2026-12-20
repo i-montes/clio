@@ -1346,7 +1346,7 @@ impl ToolHost {
 
     /// The judge flagged an act of Clio's own (`(tool, what)` of conversation `(run, session)`):
     /// she acted on orders she read. The conversation is `suspect` and `late` (no text was
-    /// withheld, so the person's yes does not end this; only `/new`), the permission window and
+    /// withheld, so the person's yes does not end this; only a fresh session), the permission window and
     /// bypass close for every conversation, and the action log says so under `rule`.
     pub(crate) fn flagged(
         &self,

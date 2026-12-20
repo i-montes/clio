@@ -519,7 +519,8 @@ fn the_taint_op_only_adds() {
     assert!(has(&e, "late"));
 }
 
-// S-72: a flag found late (the model read the text) ends only with `/new`.
+// S-72: a flag found late (the model read the text) ends only with a fresh session, which Clio
+// opens by herself: the refusal never asks the person to start one.
 #[test]
 fn a_late_flag_is_not_cleared() {
     let e = env();
@@ -529,7 +530,12 @@ fn a_late_flag_is_not_cleared() {
     h.start_reader();
     assert!(until(8, || has(&e, "late")));
     let r = clear(&h, json!(TOKEN));
-    assert!(!r.ok && r.content.contains("/new"), "{r:?}");
+    assert!(
+        !r.ok
+            && r.content.contains("only a fresh session ends that")
+            && !r.content.contains("/new"),
+        "{r:?}"
+    );
     assert!(has(&e, "late") && has(&e, "suspect"));
 }
 
@@ -808,7 +814,7 @@ fn a_kept_text_with_orders_is_flagged_late_after_the_persons_yes_too() {
 }
 
 // S-72: the judge flags an act of Clio's own under bypass: she was acting on orders she read.
-// That is no text withheld: the person's yes does not end it, only `/new`.
+// That is no text withheld: the person's yes does not end it, only a fresh session.
 #[test]
 fn a_flag_on_clios_own_act_under_bypass_ends_only_with_new() {
     let e = env();
@@ -829,7 +835,12 @@ fn a_flag_on_clios_own_act_under_bypass_ends_only_with_new() {
     );
     assert!(has(&e, "suspect") && has(&e, "late"), "{:?}", marks(&e));
     let r = clear(&h, json!(TOKEN));
-    assert!(!r.ok && r.content.contains("/new"), "{r:?}");
+    assert!(
+        !r.ok
+            && r.content.contains("only a fresh session ends that")
+            && !r.content.contains("/new"),
+        "{r:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

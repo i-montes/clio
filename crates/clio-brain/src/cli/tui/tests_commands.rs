@@ -461,7 +461,6 @@ fn a_command_that_changes_the_session_waits_and_one_that_reads_does_not() {
         vec![Input::Bg(Bg::Compacted(
             Ok("context compacted".into()),
             None,
-            None,
         ))],
     );
     assert_eq!(

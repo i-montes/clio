@@ -1393,9 +1393,7 @@ fn levels(session: Option<&dyn Session>) -> Result<Vec<String>, String> {
 /// and as the default from now on.
 fn set_model(d: &Dirs, session: Option<&dyn Session>, name: &str) -> Result<String, String> {
     // `<connector> <model>`: another connector's model is `/connector` and that model.
-    if let Some((cn, model)) = name.trim().split_once(' ')
-        && let Some(c) = clio_brain::connector::by_name(cn)
-    {
+    if let Some((c, model)) = other_connector(name) {
         let (known, _) = models(d, None, c)?;
         let model = model.trim();
         if !known.iter().any(|m| m == model) {
@@ -1444,6 +1442,12 @@ fn set_connector(d: &Dirs, name: &str) -> Result<String, String> {
     switch_connector(d, name, None)
 }
 
+/// `/model <connector> <model>`: that connector and its model (`set_model` switches to it).
+fn other_connector(name: &str) -> Option<(&'static clio_brain::connector::Connector, &str)> {
+    let (cn, model) = name.trim().split_once(' ')?;
+    Some((clio_brain::connector::by_name(cn)?, model))
+}
+
 /// `set_connector`, with `model` instead of the one last chosen for it.
 fn switch_connector(d: &Dirs, name: &str, model: Option<&str>) -> Result<String, String> {
     let c = clio_brain::connector::by_name(name.trim()).ok_or_else(|| {
@@ -1464,8 +1468,8 @@ fn switch_connector(d: &Dirs, name: &str, model: Option<&str>) -> Result<String,
     });
     super::connect::edit_model(d, |m| super::connect::set_model(m, c.provider, &model))?;
     Ok(crate::tr!(
-        "conector: {} · {model}. Vale desde la próxima sesión: /new la empieza",
-        "connector: {} · {model}. It applies from the next session: /new starts it",
+        "conector: {} · {model}.",
+        "connector: {} · {model}.",
         c.name
     ))
 }
@@ -1752,6 +1756,10 @@ impl Ctx {
                     if matches!(e, clio_brain::pi::rpc::Event::ToolEnd { .. }) {
                         for n in session.granted_news() {
                             let _ = tx.send(Input::Bg(Bg::Granted(Ok(n))));
+                        }
+                        // A flag the judge found late: its own signal, never read from a text.
+                        if let Some(n) = session.late_news() {
+                            let _ = tx.send(Input::Bg(Bg::Late(n)));
                         }
                     }
                 };
@@ -2151,6 +2159,7 @@ impl Ctx {
                         info.notes.extend(notes);
                         info.subagents = opened.session.subagents();
                         info.first_day = super::pending::offer_due(d, opened.host);
+                        info.late = opened.session.late_news();
                         // Done as the chat opens: its notes; the model hears them with the next
                         // message.
                         info.notes
@@ -2664,14 +2673,18 @@ impl Ctx {
             }
             Cmd::SetModel(name) => {
                 let session = self.current_chat();
+                let switched = other_connector(&name).is_some();
                 self.spawn(
                     move |d, _| set_model(d, session.as_deref(), &name),
-                    |r| Bg::Done(r.and_then(|x| x)),
+                    move |r| match r.and_then(|x| x) {
+                        Ok(m) if switched => Bg::Switched(Ok(m)),
+                        r => Bg::Done(r),
+                    },
                 );
             }
             Cmd::SetConnector(name) => self.spawn(
                 move |d, _| set_connector(d, &name),
-                |r| Bg::Done(r.and_then(|x| x)),
+                |r| Bg::Switched(r.and_then(|x| x)),
             ),
             Cmd::SetMouse(on) => {
                 let mut out = std::io::stdout();
@@ -2760,7 +2773,6 @@ impl Ctx {
                                 )
                                 .to_owned()),
                                 None,
-                                None,
                             );
                         };
                         let fields = if instructions.trim().is_empty() {
@@ -2768,9 +2780,7 @@ impl Ctx {
                         } else {
                             serde_json::json!({ "customInstructions": instructions })
                         };
-                        let mut after = None;
                         let done = s.command("compact", fields).map(|v| {
-                            after = v["estimatedTokensAfter"].as_u64();
                             let n = |k: &str| v[k].as_u64().map(usage::tokens);
                             match (n("tokensBefore"), n("estimatedTokensAfter")) {
                                 (Some(a), Some(b)) => {
@@ -2783,11 +2793,11 @@ impl Ctx {
                                     .to_owned(),
                             }
                         });
-                        (done, after, s.refresh().ok())
+                        (done, s.refresh().ok())
                     },
                     |r| match r {
-                        Ok((done, after, refresh)) => Bg::Compacted(done, after, refresh),
-                        Err(e) => Bg::Compacted(Err(e), None, None),
+                        Ok((done, refresh)) => Bg::Compacted(done, refresh),
+                        Err(e) => Bg::Compacted(Err(e), None),
                     },
                 );
             }

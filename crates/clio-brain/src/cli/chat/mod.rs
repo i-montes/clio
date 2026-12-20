@@ -234,6 +234,11 @@ pub trait Session: Send + Sync {
     fn granted_news(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The note of a flag the judge found late in this session, once: a signal of its own, so
+    /// the chat renews the session (host mode) without reading any text to know it.
+    fn late_news(&self) -> Option<String> {
+        None
+    }
     /// The remote MCP servers whose sign-in (or key's box) Clio opens by herself now, one after
     /// another (`SignIns::due`): this conversation added, called or asked to sign in to each, and
     /// each waits for it.
