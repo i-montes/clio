@@ -378,6 +378,20 @@ pub fn hold_for_wake(
     }
 }
 
+/// A renewed conversation: its open tasks go on in run `to`, so what the new session sets aside
+/// joins them. Best effort, as `wake_settled`: the wakes are what moves.
+pub fn rebind(root: &Path, from: &str, to: &str, now_ms: i64) {
+    let Ok(_guard) = lock(root) else { return };
+    for t in list(root) {
+        if t.run == from && t.state != TaskState::Cerrada {
+            let _ = change(root, t, now_ms, |t| {
+                t.run = to.to_owned();
+                Ok(())
+            });
+        }
+    }
+}
+
 /// Wake `wake_id` was settled as `s`: its open tasks are taken up again when it fired; that it was
 /// dropped or cancelled goes in their history. Best effort: the wake is what counts.
 pub fn wake_settled(root: &Path, wake_id: &str, s: &WakeState, now_ms: i64) {

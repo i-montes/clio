@@ -69,6 +69,9 @@ pub enum OpenTarget {
 
 /// Why the last conversation was not reopened when there was none: no note, a plain draft.
 pub const NOTHING_TO_REOPEN: &str = "no conversation to reopen";
+/// Why a renewal did not happen when something of the old session still waits: no note, it is
+/// tried again later.
+pub const NOT_NOW: &str = "the session still has something waiting";
 
 /// Something to do outside of `update`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +129,14 @@ pub enum Cmd {
     ChatOpen {
         seq: u64,
         target: OpenTarget,
+    },
+    /// Renew the open conversation's session (`rotate`): a new one under the same conversation
+    /// (`Target::Next`) carrying what `carry::carry` gives (`todo`: the open checklist's lines);
+    /// the old one closes with its summary. `Bg::Rotated` answers.
+    Rotate {
+        seq: u64,
+        why: crate::cli::chat::carry::Why,
+        todo: Vec<String>,
     },
     ChatSend {
         text: String,
@@ -343,13 +354,17 @@ pub enum Cmd {
 /// began and never finished; and how many of other sessions wait.
 pub type Waiting = (Vec<(String, super::commands::Pick)>, Vec<String>, usize);
 
+/// A page of a session's file as the chat reads it: the file, the page, and the session a
+/// renewed conversation went on from when the page is the file's first (`local::previous_of`).
+pub type Page = (
+    String,
+    Result<clio_brain::pi::sessions::History, String>,
+    Option<String>,
+);
+
 /// A rewind: when the conversation went back, what the message said (back in the composer) and
 /// the history as the file has it now; what was done to the files, one line each; Pi's totals.
-pub type Rewound = (
-    Option<(String, Result<clio_brain::pi::sessions::History, String>)>,
-    Vec<String>,
-    Option<Refresh>,
-);
+pub type Rewound = (Option<(String, Page)>, Vec<String>, Option<Refresh>);
 
 /// What a worker thread reports back.
 pub enum Bg {
@@ -394,16 +409,25 @@ pub enum Bg {
         seq: u64,
         result: Result<Box<ChatInfo>, String>,
     },
+    /// The session of chat `seq` was renewed (`Cmd::Rotate`): the new one, its notes the line
+    /// that says so first; or why not (`NOT_NOW`: something of it still waits), the old one
+    /// still open.
+    Rotated {
+        seq: u64,
+        result: Result<Box<ChatInfo>, String>,
+    },
     /// A quiet note while chat `seq` opens (away is finishing before it gives the conversation up).
     OpenNote {
         seq: u64,
         note: String,
     },
-    /// A page of the history of the chat `seq`, read from its session file.
+    /// A page of the history of the chat `seq`, read from its session file; `previous`: the
+    /// session a renewed conversation went on from, when the page is the file's first.
     History {
         seq: u64,
         file: String,
         page: Result<clio_brain::pi::sessions::History, String>,
+        previous: Option<String>,
     },
     ChatEvent(clio_brain::pi::rpc::Event),
     /// Host mode: what the turn of conversation `.0` set aside, one question each: (id, «class»
@@ -1467,6 +1491,79 @@ pub fn chat_waits(app: &App) -> bool {
         || !app.prompts.is_empty()
 }
 
+/// Whether Clio may renew the session now: nothing `chat_waits` counts, no review, no command in
+/// the background and no subagent at work. What waits in the tool host (set aside, away) the
+/// runtime looks at (`NOT_NOW`). Otherwise its trigger tries again later.
+pub fn may_rotate(app: &App) -> bool {
+    let c = &app.chat;
+    !chat_waits(app)
+        && c.failed.is_none()
+        && c.review.running.is_none()
+        && c.jobs == 0
+        && c.subagents.live.is_none()
+}
+
+/// Clio renews the open session (`why`) when she may (`may_rotate`): the screen keeps all it
+/// shows, and what is typed meanwhile is queued for the new session.
+// Its triggers (the cap, a late flag, a new connector, hours idle) come in the next change: until
+// then only the tests start it.
+#[allow(dead_code)]
+pub fn rotate(app: &mut App, why: crate::cli::chat::carry::Why) -> Vec<Cmd> {
+    use super::todo::Status;
+    if !may_rotate(app) {
+        return vec![];
+    }
+    let c = &mut app.chat;
+    c.opening = true;
+    let open = c.todo.iter().any(|(s, _)| *s != Status::Done);
+    let todo = c
+        .todo
+        .iter()
+        .filter(|_| open)
+        .map(|(s, t)| {
+            let mark = match s {
+                Status::Done => "[x]",
+                Status::InProgress => "[>]",
+                Status::Pending => "[ ]",
+            };
+            format!("{mark} {t}")
+        })
+        .collect();
+    vec![Cmd::Rotate {
+        seq: c.seq,
+        why,
+        todo,
+    }]
+}
+
+/// The one line the person sees when Clio renewed the session (`run`: the old one's).
+pub fn rotated_note(
+    why: crate::cli::chat::carry::Why,
+    connector: &str,
+    model: &str,
+    run: &str,
+) -> String {
+    use crate::cli::chat::carry::Why;
+    match why {
+        Why::Cap | Why::Idle => pick(
+            "Sesión renovada: seguí con los últimos mensajes y la memoria.",
+            "Session renewed: I went on with the last messages and the memory.",
+        )
+        .to_owned(),
+        Why::Connector => crate::tr!(
+            "Sesión renovada con {} · {}.",
+            "Session renewed with {} · {}.",
+            connector,
+            model
+        ),
+        Why::Late => crate::tr!(
+            "Sesión renovada: el texto que marcó el juez se quedó en la anterior (`clio actions --run {}` muestra lo que hizo).",
+            "Session renewed: the text the judge flagged stayed in the previous one (`clio actions --run {}` shows what it did).",
+            run
+        ),
+    }
+}
+
 /// A turn ended: a context over the cap is compacted now, as `/compact` does, if nothing waits
 /// (a question, an approval, a message, an action still running). Once per turn that ends.
 fn over_cap(app: &mut App) -> Vec<Cmd> {
@@ -1824,15 +1921,70 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             }
             vec![]
         }
-        Bg::History { seq, file, page } => {
+        Bg::Rotated { seq, result } => {
+            if seq != app.chat.seq {
+                return match result {
+                    Ok(info) if !info.news.is_empty() => vec![Cmd::GiveBack { news: info.news }],
+                    _ => vec![],
+                };
+            }
+            let queued = app.chat.queued.take();
+            let c = &mut app.chat;
+            match result {
+                Ok(info) => {
+                    // Everything on screen stays: the new session goes on below it.
+                    c.renewed(info.id, info.workspace, info.refresh, app.now_ms);
+                    // Its line goes above a message typed meanwhile, which the new session takes.
+                    let at = c.items.len().saturating_sub(usize::from(queued.is_some()));
+                    let notes = info.notes.into_iter().map(super::chat::Item::Note);
+                    c.items.splice(at..at, notes);
+                    c.approvals.check = true;
+                }
+                Err(e) => {
+                    c.opening = false;
+                    if e != NOT_NOW {
+                        c.items.push(super::chat::Item::Note(crate::tr!(
+                            "no se pudo renovar la sesión ({e}): sigue la misma",
+                            "could not renew the session ({e}): the same one goes on"
+                        )));
+                    }
+                }
+            }
+            // A message sent meanwhile goes out now, in whichever session is open.
+            queued.map_or_else(Vec::new, |text| {
+                app.chat.start_turn(app.now_ms);
+                app.chat.onward = super::onward::Onward::after(&text);
+                vec![Cmd::ChatSend { text }]
+            })
+        }
+        Bg::History {
+            seq,
+            file,
+            page,
+            previous,
+        } => {
             if seq != app.chat.seq {
                 return vec![];
             }
             let c = &mut app.chat;
             let earlier = std::mem::replace(&mut c.loading_earlier, false);
             match page {
-                Ok(h) => c.add_page(&h.entries, h.more.then_some(h.first)),
+                Ok(h) => {
+                    // A page of the session this conversation went on from: a line between.
+                    if c.file.as_ref().is_some_and(|f| *f != file) {
+                        let hint = super::chat::Item::Note(super::chat::earlier_note().into());
+                        if c.items.first() == Some(&hint) {
+                            c.items.remove(0);
+                        }
+                        let line = super::chat::renewed_note().into();
+                        c.items.insert(0, super::chat::Item::Note(line));
+                    }
+                    c.previous = previous;
+                    c.add_page(&h.entries, h.more.then_some(h.first));
+                }
                 Err(e) if earlier => {
+                    // Not asked again at every scroll: the conversation shows from here.
+                    c.previous = None;
                     app.flash = Some(crate::tr!(
                         "no se pudieron leer los mensajes anteriores: {e}",
                         "could not read the earlier messages: {e}"
@@ -1968,11 +2120,14 @@ fn background(app: &mut App, bg: Bg) -> Vec<Cmd> {
             let c = &mut app.chat;
             match r {
                 Ok((back, said, refresh)) => {
-                    if let Some((text, page)) = back {
+                    if let Some((text, (file, page, previous))) = back {
                         c.items.clear();
                         c.rendered.take();
                         c.scroll.set(0);
                         c.earlier = None;
+                        // The open session's file: after a renewal, not the one paged before.
+                        c.file = Some(file);
+                        c.previous = previous;
                         match page {
                             Ok(h) => c.add_page(&h.entries, h.more.then_some(h.first)),
                             Err(e) => c.items.push(super::chat::Item::Note(crate::tr!(

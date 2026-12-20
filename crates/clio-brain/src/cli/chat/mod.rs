@@ -9,6 +9,7 @@
 //!   `remote: pending`.
 //! - [`run`]: `clio run --harness pi`, a whole prompt without a terminal.
 
+pub mod carry;
 pub mod local;
 pub mod review;
 pub mod run;
@@ -98,6 +99,11 @@ pub enum Target {
     New { project: PathBuf },
     /// A listed one (`Row::reference`).
     Existing { reference: String },
+    /// The same conversation in a fresh session (host mode only): `previous` is the listed file
+    /// of the one it goes on from, written in the new run's `meta.previous`. `clean`: a renewal
+    /// for a late flag, whose new session starts unmarked (it carries only the person's words);
+    /// any other takes the old session's marks along, as it carries Clio's own words too.
+    Next { previous: String, clean: bool },
 }
 
 /// What the status bar needs after a run: Pi's own totals and whether the guard marked the session
@@ -180,6 +186,9 @@ pub trait Session: Send + Sync {
     /// The closing turn: asks the model, under a short cap, to save the session's summary. The
     /// chat that closed the conversation decided it was due (`wants_summary`). Runs once.
     fn summarize_anyway(&self) {}
+    /// A renewed session (`Target::Next`): what it carries from the one before
+    /// (`carry::carry`) goes in front of its first message, as data (`PrePrompt::carried`).
+    fn carry(&self, _lines: Vec<String>, _late: bool) {}
     /// The session's file, as `SessionSource::open` takes it (`Target::Existing`).
     fn reference(&self) -> Option<String> {
         None

@@ -75,6 +75,21 @@ pub fn last_run(d: &Dirs) -> Option<String> {
         .map(|s| s.id)
 }
 
+/// The session a renewed conversation's session `file` goes on from (its run's `meta.previous`),
+/// when that one is still in Pi's sessions folder: where its history goes on, further up.
+pub fn previous_of(d: &Dirs, file: &str) -> Option<String> {
+    let list = list_sessions(&crate::cli::pi::paths(d).sessions_dir()).sessions;
+    let s = list
+        .iter()
+        .find(|s| s.path.display().to_string() == file && valid_id(&s.id))?;
+    let previous = runs::read_json::<runs::Meta>(&d.runs.join(&s.id).join("meta.json"))
+        .ok()?
+        .previous?;
+    list.iter()
+        .any(|p| p.path.display().to_string() == previous)
+        .then_some(previous)
+}
+
 /// Whether outside text queued with Clio's request `ask` is read strictly by the judge (a judge
 /// that does not answer withholds it): a round's own data (S-71), a wake's note (S-82) and the
 /// round's findings of a news turn (S-84), whoever is at the chat.
@@ -291,10 +306,56 @@ impl LocalSource {
 
     /// The newest host-mode conversation: the one `clio` reopens in host mode, wherever it is run.
     fn last_host(&self) -> Option<SessionInfo> {
-        list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir())
+        let list = list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir()).sessions;
+        let renewed = self.renewed(&list);
+        list.into_iter()
+            .find(|s| self.is_host(s) && !renewed.contains(&s.path.display().to_string()))
+    }
+
+    /// The files of `sessions` a newer host session goes on from (its `meta.previous`): the
+    /// drawer lists, and `clio` reopens, only the last session of a renewed conversation.
+    fn renewed(&self, sessions: &[SessionInfo]) -> std::collections::HashSet<String> {
+        sessions
+            .iter()
+            .filter(|s| self.is_host(s))
+            .filter_map(|s| {
+                runs::read_json::<runs::Meta>(&self.dirs.runs.join(&s.id).join("meta.json"))
+                    .ok()?
+                    .previous
+            })
+            .collect()
+    }
+
+    /// The run of a renewed conversation's next session (`Target::Next`): `previous` must be a
+    /// listed host-mode session of Clio's; its run is written in the new run's `meta.previous`.
+    /// Unless `clean`, the old session's marks are the new one's from its start (its
+    /// `tainted.json`, which the tool host reads): a mark that cannot be copied opens nothing.
+    /// The new run's id, and the old one's.
+    fn next_run(&self, previous: &str, clean: bool) -> Result<(String, String), String> {
+        let d = &*self.dirs;
+        let list = list_sessions(&crate::cli::pi::paths(d).sessions_dir());
+        let s = list
             .sessions
-            .into_iter()
-            .find(|s| self.is_host(s))
+            .iter()
+            .find(|s| s.path.display().to_string() == previous)
+            .ok_or("that session is no longer in Pi's sessions folder")?;
+        if !self.is_host(s) {
+            return Err("only a host-mode conversation is renewed".into());
+        }
+        clean_old_runs(d);
+        let id = runs::prepare_host(d, "Pi session")?;
+        let run = d.runs.join(&id);
+        let meta = run.join("meta.json");
+        let mut m: runs::Meta = runs::read_json(&meta)?;
+        m.previous = Some(previous.to_owned());
+        runs::write_json(&meta, &m)?;
+        let marks = d.runs.join(&s.id).join("toolhost/tainted.json");
+        if !clean && marks.exists() {
+            let text = std::fs::read(&marks).map_err(text)?;
+            crate::cli::mkdir_private(&run.join("toolhost"))?;
+            crate::cli::write_private(&run.join("toolhost/tainted.json"), &text)?;
+        }
+        Ok((id, s.id.clone()))
     }
 
     fn is_copy(&self, s: &SessionInfo) -> bool {
@@ -317,8 +378,10 @@ impl LocalSource {
 impl SessionSource for LocalSource {
     fn list(&self) -> Vec<Row> {
         let list = list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir());
+        let renewed = self.renewed(&list.sessions);
         list.sessions
             .iter()
+            .filter(|s| !renewed.contains(&s.path.display().to_string()))
             .map(|s| Row {
                 kind: RowKind::Session,
                 title: s.title.clone(),
@@ -382,6 +445,10 @@ impl SessionSource for LocalSource {
         )?;
         // 1. the working copy
         let (id, session, host) = match target {
+            Target::Next { previous, clean } => {
+                let (id, _) = self.next_run(previous, *clean)?;
+                (id.clone(), SessionTarget::New { id: Some(id) }, true)
+            }
             Target::New { .. } if self.mode.unwrap_or(cfg.mode) == Mode::Host => {
                 clean_old_runs(d);
                 let id = runs::prepare_host(
@@ -447,8 +514,13 @@ impl SessionSource for LocalSource {
         // A file Pi can write: if it is not as Clio left it, what it says is outside content.
         let session_file = match target {
             Target::Existing { reference } => Some(PathBuf::from(reference)),
-            Target::New { .. } => None,
+            Target::New { .. } | Target::Next { .. } => None,
         };
+        // A renewed session goes on with a conversation: no presentation, its system prompt new.
+        let (renewed, fresh) = (
+            matches!(target, Target::Next { .. }),
+            !matches!(target, Target::Existing { .. }),
+        );
         let changed = session_file
             .as_deref()
             .is_some_and(|f| changed_since_close(d, &run_dir, f));
@@ -622,7 +694,7 @@ impl SessionSource for LocalSource {
             &run_dir,
             project.as_deref(),
             // Only a new session: an old one is the middle of a conversation, but for the first day.
-            self.presentation && (first_day || matches!(target, Target::New { .. })),
+            self.presentation && (first_day || fresh),
             cfg.ui.language.as_deref(),
             crate::cli::setup::questions::phrase_unseen(d),
             first_day,
@@ -630,7 +702,7 @@ impl SessionSource for LocalSource {
         pre.set_summaries(cfg.memory.session_summary);
         // A new session's prompt holds the blocks: they are not sent again in the message. A
         // reopened one may keep the prompt it began with (the Claude bridge does): as before.
-        if matches!(target, Target::New { .. }) {
+        if fresh {
             pre.in_prompt(blocks.into_iter().map(|(t, _)| t).collect());
         }
         // A session that was marked before (the service leaves the mark in the run folder) is
@@ -768,9 +840,10 @@ impl SessionSource for LocalSource {
             (Vec::new(), false, Vec::new())
         };
         notes.extend(opening);
-        let presentation = presents(s.pre.presenting(), resume, first_day, || {
-            crate::cli::setup::questions::first_day_open(d)
-        });
+        let presentation = !renewed
+            && presents(s.pre.presenting(), resume, first_day, || {
+                crate::cli::setup::questions::first_day_open(d)
+            });
         if !presentation {
             s.pre.no_presentation();
         }
@@ -3122,6 +3195,10 @@ impl Session for ChatSession {
 
     fn reference(&self) -> Option<String> {
         self.session_file.as_ref().map(|f| f.display().to_string())
+    }
+
+    fn carry(&self, lines: Vec<String>, late: bool) {
+        self.pre.carried(lines, late);
     }
 
     fn summarize_anyway(&self) {
@@ -6832,6 +6909,73 @@ pub(crate) mod tests {
         cfg.mode = Mode::Copy;
         std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(last_run(&d), None, "copy mode");
+    }
+
+    // A renewed conversation (`Target::Next`): the next session's run names the one before
+    // (`meta.previous`) and takes its marks along (a late renewal does not); the drawer lists the
+    // last session alone, `clio` reopens it even though the old file was written later (its
+    // closing summary), and the history goes on from it into the old file. Only a listed
+    // host-mode session is renewed.
+    #[test]
+    fn a_renewed_conversation_is_one_row_and_reopens_at_its_last_session() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        let (src, sessions) = local_source(&home);
+        let d = (*src.dirs).clone();
+        let run = |id: &str, host: bool, ws: &Path| {
+            let r = d.runs.join(id);
+            std::fs::create_dir_all(r.join("sandbox")).unwrap();
+            let meta = json!({"id": id, "workspace": ws, "instruction": "x", "created_ms": 0,
+                "host": host});
+            std::fs::write(r.join("meta.json"), meta.to_string()).unwrap();
+            r.join("sandbox")
+        };
+        let file = |f: &str| sessions.join(f).display().to_string();
+        run("20261101-aaaa", true, &home);
+        plant(&sessions, "a.jsonl", "20261101-aaaa", &home);
+        let marks = r#"{"sources":["late","suspect"]}"#;
+        std::fs::create_dir_all(d.runs.join("20261101-aaaa/toolhost")).unwrap();
+        std::fs::write(d.runs.join("20261101-aaaa/toolhost/tainted.json"), marks).unwrap();
+        let (id, old) = src.next_run(&file("a.jsonl"), false).unwrap();
+        assert_eq!(old, "20261101-aaaa");
+        let meta: runs::Meta = runs::read_json(&d.runs.join(&id).join("meta.json")).unwrap();
+        assert!(meta.host && meta.workspace == home.display().to_string());
+        assert_eq!(meta.previous, Some(file("a.jsonl")));
+        let copied = d.runs.join(&id).join("toolhost/tainted.json");
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), marks);
+        // Pi writes the new session's file; the old one is written after it (its summary).
+        plant(&sessions, "b.jsonl", &id, &home);
+        for (n, f) in ["b", "a"].iter().enumerate() {
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 * (n as u64 + 1));
+            std::fs::File::options()
+                .write(true)
+                .open(sessions.join(format!("{f}.jsonl")))
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        let rows = src.list();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].reference, file("b.jsonl"));
+        let host = local_source(&home).0.with_mode(Some(Mode::Host));
+        assert_eq!(host.last(&home), Some(file("b.jsonl")));
+        assert_eq!(previous_of(&d, &file("b.jsonl")), Some(file("a.jsonl")));
+        assert_eq!(previous_of(&d, &file("a.jsonl")), None);
+        // A late renewal starts unmarked: only the person's words go to it.
+        let (clean, _) = src.next_run(&file("b.jsonl"), true).unwrap();
+        assert!(!d.runs.join(&clean).join("toolhost/tainted.json").exists());
+        // A copy-mode session, or one not listed, is not renewed.
+        let proj = home.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        plant(
+            &sessions,
+            "c.jsonl",
+            "20261101-cccc",
+            &run("20261101-cccc", false, &proj),
+        );
+        let e = src.next_run(&file("c.jsonl"), false).unwrap_err();
+        assert!(e.contains("only a host-mode conversation"), "{e}");
+        assert!(src.next_run(&file("z.jsonl"), false).is_err());
     }
 
     // A session file is Pi's to write: reopened, it must be as Clio left it when it closed. A run

@@ -1579,6 +1579,112 @@ impl Drop for Ctx {
     }
 }
 
+/// Closes session `s` on a thread of its own, counted in `closing`: its summary, when due, goes
+/// to a `clio close-session` once it is down.
+fn close_later(closing: &Closing, s: Arc<dyn Session>) {
+    let h = std::thread::spawn(move || {
+        let hand = s.wants_summary().then(|| s.reference()).flatten();
+        s.shutdown();
+        if let Some(r) = hand {
+            hand_summary(&r);
+        }
+    });
+    if let Ok(mut v) = closing.lock() {
+        v.retain(|h| !h.is_finished());
+        v.push(h);
+    }
+}
+
+/// The page of session `file` before line `before` (`None`: its last), and, when it is the
+/// file's first, the session a renewed conversation went on from.
+fn history_page(d: &Dirs, file: String, before: Option<usize>) -> app::Page {
+    let page = read_history(Path::new(&file), before, HISTORY_TURNS);
+    let previous = page
+        .as_ref()
+        .is_ok_and(|h| !h.more)
+        .then(|| super::chat::local::previous_of(d, &file))
+        .flatten();
+    (file, page, previous)
+}
+
+/// Turns of the old session read for what a renewed one carries (`carry::carry` keeps fewer).
+const CARRY_TURNS: usize = 12;
+
+/// Renews the open session of chat `seq` (`Cmd::Rotate`): the same conversation goes on in a new
+/// session (`Target::Next`) that carries what `carry::carry` gives; the old one closes as when
+/// the person leaves it (its summary is handed to `clio close-session`) and keeps its marks, its
+/// run and what waits in it. Its waiting wakes go along, but after a late flag. Nothing changes
+/// while something of the old one waits for the person (`NOT_NOW`), but after a late flag, which
+/// leaves that in `clio pending`; nor if the chat moved on meanwhile.
+fn rotate_session(
+    d: &Dirs,
+    sources: &[Box<dyn SessionSource>],
+    slot: &Mutex<Slot>,
+    closing: &Closing,
+    (seq, why, todo): (u64, super::chat::carry::Why, &[String]),
+) -> Result<Box<ChatInfo>, String> {
+    let (old, old_id) = {
+        let g = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (g.session.clone().ok_or("no session is open")?, g.id.clone())
+    };
+    let late = why == super::chat::carry::Why::Late;
+    let reference = old.reference().ok_or("the session has no file")?;
+    if (!late && !old.waiting().is_empty()) || super::away::working_on_file(d, &reference) {
+        return Err(app::NOT_NOW.into());
+    }
+    let history: Vec<serde_json::Value> = read_history(Path::new(&reference), None, CARRY_TURNS)?
+        .entries
+        .into_iter()
+        .filter(|e| e["type"] == "message")
+        .map(|mut e| e["message"].take())
+        .collect();
+    let lines = super::chat::carry::carry(&history, why, todo);
+    let opened = sources
+        .first()
+        .ok_or("no session source")?
+        .open(&Target::Next {
+            previous: reference,
+            clean: late,
+        })?;
+    opened.session.carry(lines, late);
+    let mut g = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if g.latest != seq {
+        drop(g);
+        opened.session.shutdown();
+        super::away::give_back(d, &opened.news);
+        return Err("cancelled".into());
+    }
+    g.session = Some(opened.session.clone());
+    g.id.clone_from(&opened.id);
+    drop(g);
+    close_later(closing, old);
+    let mut info = ChatInfo::from(&opened);
+    let (connector, model) = Config::load(d).map_or(("?", String::new()), |c| {
+        let name = clio_brain::connector::by_provider(&c.model.provider).map_or("?", |x| x.name);
+        (name, c.model.model)
+    });
+    info.notes
+        .insert(0, app::rotated_note(why, connector, &model, &old_id));
+    if !late
+        && let Err(e) = clio_toolhost::wakes::rebind(
+            &super::away::wakes_dir(d),
+            &old_id,
+            &opened.id,
+            &opened.id,
+        )
+    {
+        info.notes.push(crate::tr!(
+            "los despertares se quedaron en la sesión anterior: {e}",
+            "the wakes stayed with the earlier session: {e}"
+        ));
+    }
+    Ok(Box::new(info))
+}
+
 impl Ctx {
     /// Makes `latest` the current open and takes the open session out, if any.
     fn take_chat(&self, latest: u64) -> Option<Arc<dyn Session>> {
@@ -1604,17 +1710,7 @@ impl Ctx {
     /// Stops the session on its own thread (shutting down can take a moment).
     fn stop_chat_later(&self, latest: u64) {
         if let Some(s) = self.take_chat(latest) {
-            let h = std::thread::spawn(move || {
-                let hand = s.wants_summary().then(|| s.reference()).flatten();
-                s.shutdown();
-                if let Some(r) = hand {
-                    hand_summary(&r);
-                }
-            });
-            if let Ok(mut v) = self.closing.lock() {
-                v.retain(|h| !h.is_finished());
-                v.push(h);
-            }
+            close_later(&self.closing, s);
         }
     }
 
@@ -1998,11 +2094,12 @@ impl Ctx {
                         };
                         // The history first, from the session's file: on screen before Pi is up.
                         if let OpenTarget::Existing { reference } = &target {
-                            let page = read_history(Path::new(reference), None, HISTORY_TURNS);
+                            let (file, page, previous) = history_page(d, reference.clone(), None);
                             let _ = tx.send(Input::Bg(Bg::History {
                                 seq,
-                                file: reference.clone(),
+                                file,
                                 page,
+                                previous,
                             }));
                         }
                         // Away works in it and will give it up: said while the chat waits (S-81).
@@ -2065,6 +2162,20 @@ impl Ctx {
                         Ok(Box::new(info))
                     },
                     move |r| Bg::ChatOpened {
+                        seq,
+                        result: r.and_then(|x| x),
+                    },
+                );
+            }
+            Cmd::Rotate { seq, why, todo } => {
+                let (sources, slot, closing) = (
+                    self.sources.clone(),
+                    self.chat.clone(),
+                    self.closing.clone(),
+                );
+                self.spawn(
+                    move |d, _| rotate_session(d, &sources, &slot, &closing, (seq, why, &todo)),
+                    move |r| Bg::Rotated {
                         seq,
                         result: r.and_then(|x| x),
                     },
@@ -2628,7 +2739,7 @@ impl Ctx {
                                 "la sesión no tiene archivo",
                                 "the session has no file",
                             ))?;
-                            Some((typed, read_history(Path::new(&file), None, HISTORY_TURNS)))
+                            Some((typed, history_page(d, file, None)))
                         } else {
                             None
                         };
@@ -2782,13 +2893,22 @@ impl Ctx {
                 |r| Bg::SessionUndone(r.and_then(|x| x)),
             ),
             Cmd::LoadHistory { seq, file, before } => {
-                let path = PathBuf::from(&file);
+                let asked = file.clone();
                 self.spawn(
-                    move |_, _| read_history(&path, Some(before), HISTORY_TURNS),
-                    move |r| Bg::History {
-                        seq,
-                        file,
-                        page: r.and_then(|x| x),
+                    move |d, _| history_page(d, file, Some(before)),
+                    move |r| match r {
+                        Ok((file, page, previous)) => Bg::History {
+                            seq,
+                            file,
+                            page,
+                            previous,
+                        },
+                        Err(e) => Bg::History {
+                            seq,
+                            file: asked,
+                            page: Err(e),
+                            previous: None,
+                        },
                     },
                 );
             }

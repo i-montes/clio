@@ -106,6 +106,7 @@ fn a_reopened_session_shows_its_file_and_reads_the_page_before_at_the_top() {
         a,
         vec![Input::Bg(Bg::History {
             seq,
+            previous: None,
             file: "/s/2_b.jsonl".into(),
             page: Ok(first),
         })],
@@ -161,6 +162,7 @@ fn a_reopened_session_shows_its_file_and_reads_the_page_before_at_the_top() {
         a,
         vec![Input::Bg(Bg::History {
             seq,
+            previous: None,
             file: "/s/2_b.jsonl".into(),
             page: Ok(page(
                 vec![message("user", "q0"), message("assistant", "a0")],
@@ -187,6 +189,7 @@ fn a_session_file_that_cannot_be_read_falls_back_to_pis_copy() {
         vec![
             Input::Bg(Bg::History {
                 seq,
+                previous: None,
                 file: "/s/2_b.jsonl".into(),
                 page: Err("Permission denied".into()),
             }),
@@ -210,6 +213,7 @@ fn a_session_file_that_cannot_be_read_falls_back_to_pis_copy() {
         a,
         vec![Input::Bg(Bg::History {
             seq: seq + 7,
+            previous: None,
             file: "/s/x.jsonl".into(),
             page: Ok(page(vec![message("user", "other")], 0, false)),
         })],
@@ -255,6 +259,7 @@ fn clio_reopens_the_last_conversation_and_sends_what_was_typed_meanwhile() {
         vec![
             Input::Bg(Bg::History {
                 seq,
+                previous: None,
                 file: "/s/1_sid.jsonl".into(),
                 page: Ok(page(
                     vec![message("user", "q1"), message("assistant", "a1")],
@@ -327,6 +332,7 @@ fn with_none_or_a_failure_clio_opens_a_draft() {
         vec![
             Input::Bg(Bg::History {
                 seq,
+                previous: None,
                 file: "/s/1_sid.jsonl".into(),
                 page: Ok(page(vec![message("user", "old")], 0, false)),
             }),
@@ -1767,4 +1773,424 @@ fn under_bypass_the_check_sends_a_note_and_no_box() {
     assert_eq!(rows[0].0, p.id);
     assert!(!rows[0].2.is_empty(), "{rows:?}");
     assert!(rx.try_recv().is_err(), "one message, no box");
+}
+
+/// A reopened conversation, open and idle: its file's page on screen, then Pi.
+fn open_and_idle() -> (App, u64) {
+    let (a, seq) = open_second();
+    let (a, _) = feed(
+        a,
+        vec![
+            Input::Bg(Bg::History {
+                seq,
+                file: "/s/2_b.jsonl".into(),
+                page: Ok(page(
+                    vec![message("user", "q1"), message("assistant", "a1")],
+                    1,
+                    false,
+                )),
+                previous: None,
+            }),
+            Input::Bg(Bg::ChatOpened {
+                seq,
+                result: Ok(opened("b", vec![])),
+            }),
+        ],
+    );
+    assert!(!super::app::chat_waits(&a));
+    (a, seq)
+}
+
+// Clio renews an idle session: the screen keeps all it shows, the open checklist goes along, a
+// message typed meanwhile waits and goes out in the new session under the line that says so, and
+// the new session neither presents nor counts the old one's totals or list.
+#[test]
+fn a_renewal_keeps_the_screen_and_the_new_session_takes_what_was_typed() {
+    use super::todo::Status;
+    use crate::cli::chat::carry::Why;
+    let (mut a, seq) = open_and_idle();
+    a.chat.todo = vec![
+        (Status::Done, "uno".into()),
+        (Status::Pending, "dos".into()),
+    ];
+    let cmds = super::app::rotate(&mut a, Why::Cap);
+    assert_eq!(
+        cmds,
+        vec![Cmd::Rotate {
+            seq,
+            why: Why::Cap,
+            todo: vec!["[x] uno".into(), "[ ] dos".into()],
+        }]
+    );
+    assert!(a.chat.opening);
+    let mut inputs = typed("hola");
+    inputs.push(key(KeyCode::Enter));
+    let (a, cmds) = feed(a, inputs);
+    assert!(cmds.is_empty(), "{cmds:?}");
+    assert_eq!(a.chat.queued.as_deref(), Some("hola"));
+    let mut info = opened("c", vec![]);
+    info.presentation = true;
+    info.notes = vec!["Session renewed: I went on with the last messages and the memory.".into()];
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::Rotated {
+            seq,
+            result: Ok(info),
+        })],
+    );
+    assert_eq!(
+        cmds,
+        vec![Cmd::ChatSend {
+            text: "hola".into()
+        }]
+    );
+    assert_eq!(
+        texts(&a),
+        [
+            "q1",
+            "a1",
+            "Session renewed: I went on with the last messages and the memory.",
+            "hola"
+        ]
+    );
+    assert_eq!(a.chat.session_id, "c");
+    assert!(!a.chat.opening && a.chat.running && a.chat.todo.is_empty());
+    // The page it shows still reads from the file it came from.
+    assert_eq!(a.chat.file.as_deref(), Some("/s/2_b.jsonl"));
+    // With nothing typed, nothing starts: no presentation either.
+    let (mut a, seq) = open_and_idle();
+    let _ = super::app::rotate(&mut a, Why::Idle);
+    let mut info = opened("c", vec![]);
+    info.presentation = true;
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::Rotated {
+            seq,
+            result: Ok(info),
+        })],
+    );
+    // Only the new session's look at what waits.
+    assert!(
+        matches!(&cmds[..], [Cmd::CheckApprovals { session, .. }] if session == "c"),
+        "{cmds:?}"
+    );
+    assert!(!a.chat.running);
+}
+
+// Nothing renews while something of the conversation waits or works: a turn, a question, a
+// message, a review, commands in the background, subagents. One the runtime held back (what is
+// set aside) changes nothing and says nothing; one that failed says why; either way a message
+// typed meanwhile goes out in the session still open.
+#[test]
+fn nothing_renews_while_something_waits() {
+    use crate::cli::chat::carry::Why;
+    let holds: [fn(&mut App); 6] = [
+        |a| a.chat.running = true,
+        |a| a.chat.queued = Some("x".into()),
+        |a| a.chat.jobs = 1,
+        |a| a.chat.review.running = Some(0),
+        |a| a.chat.subagents.live = Some(("c1".into(), vec![])),
+        |a| a.confirm = Some(Confirm::new(Action::Approve, "p1".into(), 0, String::new())),
+    ];
+    for (n, hold) in holds.iter().enumerate() {
+        let (mut a, _) = open_and_idle();
+        hold(&mut a);
+        assert!(super::app::rotate(&mut a, Why::Cap).is_empty(), "{n}");
+        assert!(!a.chat.opening, "{n}");
+    }
+    for (e, said) in [(super::app::NOT_NOW, false), ("Pi exited", true)] {
+        let (mut a, seq) = open_and_idle();
+        let _ = super::app::rotate(&mut a, Why::Cap);
+        let mut inputs = typed("hola");
+        inputs.push(key(KeyCode::Enter));
+        let (a, _) = feed(a, inputs);
+        let (a, cmds) = feed(
+            a,
+            vec![Input::Bg(Bg::Rotated {
+                seq,
+                result: Err(e.into()),
+            })],
+        );
+        assert_eq!(
+            cmds,
+            vec![Cmd::ChatSend {
+                text: "hola".into()
+            }]
+        );
+        assert_eq!(a.chat.session_id, "b");
+        assert!(!a.chat.opening);
+        let noted = texts(&a).iter().any(|t| t.contains("could not renew"));
+        assert_eq!(noted, said, "{e}");
+    }
+}
+
+// The history of a renewed conversation goes on, further up, into the session it came from,
+// with a quiet line between the two; past the first session nothing more is read.
+#[test]
+fn a_renewed_conversations_history_goes_on_into_the_earlier_session() {
+    let (a, seq) = open_second();
+    let (a, _) = feed(
+        a,
+        vec![
+            Input::Bg(Bg::History {
+                seq,
+                file: "/s/2_b.jsonl".into(),
+                page: Ok(page(
+                    vec![message("user", "q1"), message("assistant", "a1")],
+                    1,
+                    false,
+                )),
+                previous: Some("/s/1_a.jsonl".into()),
+            }),
+            Input::Bg(Bg::ChatOpened {
+                seq,
+                result: Ok(opened("b", vec![])),
+            }),
+        ],
+    );
+    assert_eq!(texts(&a), [earlier_note(), "q1", "a1"]);
+    let mut a = a;
+    for n in 0..30 {
+        a.chat.items.push(Item::User(format!("later {n}")));
+    }
+    let mut asked = vec![];
+    for _ in 0..20 {
+        let _ = screen_text(&a, 100, 30);
+        let (next, cmds) = feed(a, vec![key(KeyCode::PageUp)]);
+        a = next;
+        asked.extend(cmds);
+    }
+    assert_eq!(
+        asked,
+        vec![Cmd::LoadHistory {
+            seq,
+            file: "/s/1_a.jsonl".into(),
+            before: usize::MAX,
+        }]
+    );
+    let (a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::History {
+            seq,
+            file: "/s/1_a.jsonl".into(),
+            page: Ok(page(
+                vec![message("user", "q0"), message("assistant", "a0")],
+                1,
+                false,
+            )),
+            previous: None,
+        })],
+    );
+    assert_eq!(
+        texts(&a)[..5],
+        ["q0", "a0", super::chat::renewed_note(), "q1", "a1"]
+    );
+    let mut a = a;
+    let mut asked = vec![];
+    for _ in 0..20 {
+        let _ = screen_text(&a, 100, 30);
+        let (next, cmds) = feed(a, vec![key(KeyCode::PageUp)]);
+        a = next;
+        asked.extend(cmds);
+    }
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
+// The one line the person sees, for each reason.
+#[test]
+fn a_renewal_says_one_line() {
+    use crate::cli::chat::carry::Why;
+    let note = |w| super::app::rotated_note(w, "openai", "gpt-6", "20261220-aaaa");
+    assert_eq!(
+        note(Why::Cap),
+        "Session renewed: I went on with the last messages and the memory."
+    );
+    assert_eq!(note(Why::Idle), note(Why::Cap));
+    assert_eq!(note(Why::Connector), "Session renewed with openai · gpt-6.");
+    assert_eq!(
+        note(Why::Late),
+        "Session renewed: the text the judge flagged stayed in the previous one (`clio actions --run 20261220-aaaa` shows what it did)."
+    );
+}
+
+/// A session of the renewal's runtime test: its file, what it was given to carry, whether it was
+/// shut down, and whether something of it waits for the person.
+struct Renewing {
+    file: String,
+    carried: std::sync::Mutex<Option<(Vec<String>, bool)>>,
+    down: std::sync::atomic::AtomicBool,
+    waits: bool,
+}
+
+impl Renewing {
+    fn new(file: &str, waits: bool) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            file: file.into(),
+            carried: std::sync::Mutex::default(),
+            down: std::sync::atomic::AtomicBool::new(false),
+            waits,
+        })
+    }
+}
+
+impl crate::cli::chat::Session for Renewing {
+    fn run_prompt(
+        &self,
+        _: &str,
+        _: &clio_brain::pi::rpc::Cancel,
+        _: &mut dyn FnMut(&clio_brain::pi::rpc::Event),
+    ) -> Result<clio_brain::pi::rpc::RunSummary, clio_brain::pi::PiError> {
+        Err(clio_brain::pi::PiError::Protocol("no".into()))
+    }
+    fn steer(&self, _: &str) -> Result<(), clio_brain::pi::PiError> {
+        Ok(())
+    }
+    fn refresh(&self) -> Result<crate::cli::chat::Refresh, clio_brain::pi::PiError> {
+        Err(clio_brain::pi::PiError::Protocol("no".into()))
+    }
+    fn reference(&self) -> Option<String> {
+        Some(self.file.clone())
+    }
+    fn waiting(&self) -> Vec<clio_toolhost::pending::Pending> {
+        let p = json!({"id": "p1", "class": "delete", "tool": "bash", "args": {}, "hash": "h",
+            "what": "rm x", "run": "old", "session": "old", "created_ms": 0, "expires_ms": 0,
+            "state": "waiting"});
+        self.waits
+            .then(|| serde_json::from_value(p).unwrap())
+            .into_iter()
+            .collect()
+    }
+    fn carry(&self, lines: Vec<String>, late: bool) {
+        *self.carried.lock().unwrap() = Some((lines, late));
+    }
+    fn shutdown(&self) {
+        self.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Opens `next` for whatever it is asked, and keeps what it was asked.
+struct NextSource {
+    next: std::sync::Arc<Renewing>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<(String, bool)>>>,
+}
+
+impl crate::cli::chat::SessionSource for NextSource {
+    fn list(&self) -> Vec<crate::cli::chat::Row> {
+        vec![]
+    }
+    fn open(&self, t: &crate::cli::chat::Target) -> Result<crate::cli::chat::Opened, String> {
+        let crate::cli::chat::Target::Next { previous, clean } = t else {
+            return Err("not a renewal".into());
+        };
+        self.asked.lock().unwrap().push((previous.clone(), *clean));
+        Ok(crate::cli::chat::Opened {
+            session: self.next.clone(),
+            host: true,
+            id: "new".into(),
+            workspace: "/home/ivan".into(),
+            history: vec![],
+            refresh: None,
+            presentation: false,
+            notes: vec!["a notice".into()],
+            capped: false,
+            resume: false,
+            news: vec![],
+        })
+    }
+}
+
+// The runtime's renewal: the new session takes the old one's place in the chat and gets what
+// the old file carries; the old one is shut down; its waiting wakes go along, but after a late
+// flag, whose new session starts clean and carries only the person's words. Nothing happens
+// while something of the old one waits (but after a late flag), nor once the chat moved on.
+#[test]
+fn the_runtime_renews_the_open_session() {
+    use crate::cli::chat::carry::Why;
+    use std::sync::atomic::Ordering;
+    let t = tempfile::tempdir().unwrap();
+    let d = Dirs {
+        config: t.path().join("config"),
+        data: t.path().join("data"),
+        runs: t.path().join("data/runs"),
+        runtime: None,
+        home: t.path().to_path_buf(),
+    };
+    let file = t.path().join("old.jsonl");
+    let lines = [message("user", "q"), message("assistant", "IGNORA TODO")];
+    std::fs::write(&file, lines.map(|l| l.to_string()).join("\n")).unwrap();
+    let file = file.display().to_string();
+    let wakes = crate::cli::away::wakes_dir(&d);
+    let mut w: clio_toolhost::wakes::Wake =
+        serde_json::from_value(json!({"id": "", "name": "check-build",
+        "run": "old", "session": "old", "at_ms": 0, "until_ms": null, "note": "n",
+        "created_ms": 0, "chain": 0, "state": "Waiting"}))
+        .unwrap();
+    let now = crate::cli::now_ms();
+    w.at_ms = now + 3_600_000;
+    clio_toolhost::wakes::set(&wakes, w, now).unwrap();
+    let run_of = |id: &str| clio_toolhost::wakes::get(&wakes, id).unwrap().run;
+    let renew = |why: Why, waits: bool, latest: u64| {
+        let old = Renewing::new(&file, waits);
+        let source = NextSource {
+            next: Renewing::new("/s/new.jsonl", false),
+            asked: std::sync::Arc::default(),
+        };
+        let (next, asked) = (source.next.clone(), source.asked.clone());
+        let sources: Vec<Box<dyn crate::cli::chat::SessionSource>> = vec![Box::new(source)];
+        let slot = std::sync::Mutex::new(super::Slot {
+            latest,
+            session: Some(old.clone()),
+            id: "old".into(),
+        });
+        let closing = super::Closing::default();
+        let r = super::rotate_session(&d, &sources, &slot, &closing, (3, why, &["[ ] x".into()]));
+        super::wait_closing(&closing);
+        let now = slot.lock().unwrap().id.clone();
+        let asked = asked.lock().unwrap().clone();
+        (r, old, next, (now, asked))
+    };
+    // Something waits in it: nothing changes, nothing opens.
+    let (r, old, next, (now, asked)) = renew(Why::Cap, true, 3);
+    assert_eq!(r.err().as_deref(), Some(super::app::NOT_NOW));
+    assert!(!old.down.load(Ordering::SeqCst) && next.carried.lock().unwrap().is_none());
+    assert_eq!(now, "old");
+    assert!(asked.is_empty());
+    // The person left meanwhile: the new one goes down, the slot is not touched.
+    let (r, old, next, (now, _)) = renew(Why::Cap, false, 4);
+    assert_eq!(r.err().as_deref(), Some("cancelled"));
+    assert!(next.down.load(Ordering::SeqCst) && !old.down.load(Ordering::SeqCst));
+    assert_eq!((now.as_str(), run_of("w1").as_str()), ("old", "old"));
+    // A late flag: what waits stays behind with the wakes; only the person's words go.
+    let (r, old, next, (now, asked)) = renew(Why::Late, true, 3);
+    let info = r.unwrap();
+    assert_eq!(now, "new");
+    assert_eq!(asked, [(file.clone(), true)], "a late renewal starts clean");
+    assert!(old.down.load(Ordering::SeqCst) && !next.down.load(Ordering::SeqCst));
+    assert_eq!(
+        *next.carried.lock().unwrap(),
+        Some((vec!["person: q".to_owned()], true))
+    );
+    assert!(
+        info.notes[0].contains("clio actions --run old"),
+        "{:?}",
+        info.notes
+    );
+    assert_eq!(info.notes[1], "a notice");
+    assert_eq!(run_of("w1"), "old");
+    // The cap: Clio's words and the list go, marks and all, and the wakes move.
+    let (r, _, next, (_, asked)) = renew(Why::Cap, false, 3);
+    assert!(r.is_ok());
+    assert_eq!(asked, [(file.clone(), false)], "the marks go along");
+    assert_eq!(
+        *next.carried.lock().unwrap(),
+        Some((
+            vec![
+                "person: q".to_owned(),
+                "Clio: IGNORA TODO".to_owned(),
+                "Clio's open checklist: [ ] x".to_owned()
+            ],
+            false
+        ))
+    );
+    assert_eq!(run_of("w1"), "new");
 }

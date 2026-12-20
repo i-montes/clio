@@ -223,6 +223,9 @@ pub struct Chat {
     pub earlier: Option<usize>,
     /// The page before is being read.
     pub loading_earlier: bool,
+    /// The session file a renewed conversation went on from, read once `file` has no page
+    /// before (`earlier` is `None`).
+    pub previous: Option<String>,
     /// The history came from the file: Pi's own copy (`get_messages`) is not drawn.
     pub from_file: bool,
     /// `clio` is reopening the last conversation by itself: if it cannot, a draft.
@@ -305,6 +308,7 @@ impl Chat {
             file: None,
             earlier: None,
             loading_earlier: false,
+            previous: None,
             from_file: false,
             resume: false,
             parsed: Cell::new(0),
@@ -411,6 +415,25 @@ impl Chat {
         }
     }
 
+    /// The conversation goes on in a renewed session (`Cmd::Rotate`): what is shown stays, and
+    /// what was counted of the old session (its totals, its marks, what was said of them) starts
+    /// again from the new one's.
+    pub fn renewed(
+        &mut self,
+        id: String,
+        workspace: String,
+        refresh: Option<Refresh>,
+        now_ms: u64,
+    ) {
+        self.meter = UsageMeter::default();
+        self.tainted = false;
+        (self.egress_seen, self.masked_seen, self.withheld_seen) = (0, 0, 0);
+        self.judge_said = false;
+        // The old session's checklist went to the new one as data: its own starts empty.
+        self.todo.clear();
+        self.opened(id, workspace, &[], refresh, now_ms);
+    }
+
     /// A page of the session's file in front of what is shown: its messages through the same
     /// conversion as Pi's, a quiet line where the file has a compaction, and one on top while the
     /// file has messages before the page (`earlier`, the line the page starts at).
@@ -419,7 +442,7 @@ impl Chat {
             self.items.remove(0);
         }
         let rest = std::mem::take(&mut self.items);
-        if earlier.is_some() {
+        if earlier.is_some() || self.previous.is_some() {
             self.items.push(Item::Note(earlier_note().into()));
         }
         for e in entries {
@@ -759,6 +782,7 @@ impl Chat {
             self.dropped += extra;
             // A gap would open between what is shown and the page before it.
             self.earlier = None;
+            self.previous = None;
         }
     }
 
@@ -799,22 +823,29 @@ pub fn summarised_note() -> &'static str {
     )
 }
 
-/// At the very top of what is shown: the page before it, read from the session's file.
+/// The quiet line between a renewed conversation's sessions, in its history.
+pub fn renewed_note() -> &'static str {
+    crate::cli::words::pick("sesión renovada", "session renewed")
+}
+
+/// At the very top of what is shown: the page before it, read from the session's file, and once
+/// that has none, the last page of the session a renewed conversation went on from.
 pub fn earlier(app: &mut App) -> Vec<Cmd> {
     let c = &mut app.chat;
-    match (&c.file, c.earlier) {
-        (Some(file), Some(before))
-            if !c.loading_earlier && c.scroll.get() >= c.scroll_max.get() =>
-        {
-            c.loading_earlier = true;
-            vec![Cmd::LoadHistory {
-                seq: c.seq,
-                file: file.clone(),
-                before,
-            }]
-        }
-        _ => vec![],
+    if c.loading_earlier || c.scroll.get() < c.scroll_max.get() {
+        return vec![];
     }
+    let (file, before) = match (&c.file, c.earlier, &c.previous) {
+        (Some(file), Some(before), _) => (file.clone(), before),
+        (_, None, Some(previous)) => (previous.clone(), usize::MAX),
+        _ => return vec![],
+    };
+    c.loading_earlier = true;
+    vec![Cmd::LoadHistory {
+        seq: c.seq,
+        file,
+        before,
+    }]
 }
 
 /// The text blocks of a Pi message content (a string, or blocks).
@@ -2688,7 +2719,7 @@ mod tests {
         let (app, _) = update(
             app,
             Input::Bg(Bg::Rewound(Ok((
-                Some(("hola".into(), Ok(page))),
+                Some(("hola".into(), ("/s/a.jsonl".into(), Ok(page), None))),
                 vec!["  restored /p/a.txt".into()],
                 None,
             )))),
