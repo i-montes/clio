@@ -1588,6 +1588,10 @@ impl Run<'_> {
             return Ok(Out::Skip(self.t(M::NoteSkipped)));
         };
         let home = &self.dirs.home;
+        // A page that runs serves the replaced binary's: it starts again with the new one.
+        if self.opts.update && crate::cli::timer::web_on(home, Some(&sc)) {
+            let _ = crate::cli::timer::web_restart(home, Some(&sc));
+        }
         let on = crate::cli::timer::on(home, Some(&sc));
         if !on && crate::cli::services::timer_kept_off(&self.dirs) {
             return Ok(Out::Skip(self.t(M::NoteKeptOff)));
@@ -1637,6 +1641,8 @@ impl Run<'_> {
 
     fn remove_timer(&mut self) -> FRes<Out> {
         let sc = self.sys.find(crate::cli::timer::TOOL);
+        // The page's service goes with the timer, set up the same way.
+        crate::cli::timer::web_remove(&self.dirs.home, sc.as_deref()).map_err(Fail::Other)?;
         let r = crate::cli::timer::disable_in(&self.dirs.home, sc.as_deref());
         // The scheduler not answering (no user session) is said; the files are gone either way.
         Ok(match r {

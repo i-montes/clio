@@ -8,9 +8,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
+use super::super::super::home::Dirs;
 use super::super::super::services::tests::dirs_in;
 use super::super::tailnet::{self, Serve, dns, serve_state};
-use super::super::{CODE_TTL, Opts, Stop, auth, from_chat, serve};
+use super::super::{CODE_TTL, Opts, Stop, auth, open, serve};
 use super::{Running, call, doctor_says, stopped};
 use clio_brain::memory_link::EmbedModel;
 
@@ -228,23 +229,23 @@ fn up_serves_8443_alone_and_never_funnels() {
     assert_eq!(calls().last().unwrap(), "status --json --peers=false");
 }
 
-/// A page served with `tailnet` set and a stop flag the test holds.
-fn start_on(tailnet: Option<&str>, stop: Arc<AtomicBool>) -> Running {
-    let t = tempfile::tempdir().unwrap();
-    let d = dirs_in(Box::leak(Box::new(t)).path());
+/// A page served with `tailnet` (a stand-in `tailscale`) and a stop flag the test holds, on a
+/// port of its own, in `d` (with a fresh code).
+fn start_on(d: &Dirs, tailnet: Option<tailnet::Run>, stop: Arc<AtomicBool>) -> Running {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
-    let (code, secret) = auth::Code::new(CODE_TTL).unwrap();
+    PAGE.store(port, Ordering::SeqCst);
+    let secret = auth::mint(d, CODE_TTL).unwrap();
     let opts = Opts {
         port,
-        idle: Duration::from_secs(60),
         doctor: doctor_says,
         log: |_| {},
         model: |_| EmbedModel::none(),
-        tailnet: tailnet.map(str::to_owned),
+        tailnet,
         stop,
     };
-    let done = std::thread::spawn(move || serve(l, d, &opts, code));
+    let d = d.clone();
+    let done = std::thread::spawn(move || serve(l, d, &opts));
     Running {
         port,
         code: secret,
@@ -252,13 +253,22 @@ fn start_on(tailnet: Option<&str>, stop: Arc<AtomicBool>) -> Running {
     }
 }
 
+fn dirs() -> Dirs {
+    let t = tempfile::tempdir().unwrap();
+    dirs_in(Box::leak(Box::new(t)).path())
+}
+
 // S-88: through `tailscale serve` the browser's `Host` and `Origin` are the tailnet's: the page
-// answers them, and only when it is on the tailnet. A signal stops it as the page's button does.
+// answers them, and only when it is on the tailnet. A signal stops it as the page's button does,
+// and takes it off the tailnet: a proxy left up would serve whatever binds the port next under
+// the name the browser trusts.
 #[test]
-fn the_page_answers_its_tailnet_name_and_stops_on_a_signal() {
+fn the_page_answers_its_tailnet_name_and_comes_off_it_when_it_stops() {
+    let _one = ONE.lock().unwrap();
+    calls();
     let host = [("Host", "vps.tail1234.ts.net:8443")];
     let stop = Arc::new(AtomicBool::new(false));
-    let r = start_on(Some(DNS), stop.clone());
+    let r = start_on(&dirs(), Some(free), stop.clone());
     assert_eq!(call(r.port, "GET", "/", &host, "").status, 200);
     let login = |origin: &str| {
         let h = [
@@ -273,66 +283,77 @@ fn the_page_answers_its_tailnet_name_and_stops_on_a_signal() {
     assert_eq!(login("https://vps.tail1234.ts.net:8443"), 200);
     let other = [("Host", "other.tail1234.ts.net:8443")];
     assert_eq!(call(r.port, "GET", "/", &other, "").status, 403);
+    let port = r.port;
     stop.store(true, Ordering::SeqCst);
     assert_eq!(stopped(r), Stop::Signal);
+    assert_eq!(
+        calls(),
+        [
+            "status --json --peers=false".to_owned(),
+            "serve status --json".into(),
+            format!("serve --bg --https=8443 http://127.0.0.1:{port}"),
+            "serve --https=8443 off".into(),
+        ]
+    );
 
-    let r = start_on(None, Arc::default());
+    let r = start_on(&dirs(), None, Arc::default());
     assert_eq!(call(r.port, "GET", "/", &host, "").status, 403);
+    assert!(
+        calls().is_empty(),
+        "web.tailnet off: tailscale is never asked"
+    );
 }
 
-// From the chat: the tailnet's address is taken as the page's, with no ssh tunnel to explain; a
-// page already running names its tailnet address when 8443 serves it, with no code.
-#[test]
-fn from_the_chat_the_tailnet_address_needs_no_tunnel() {
-    use super::super::super::home::Config;
-    use std::os::unix::fs::PermissionsExt;
-    let _one = ONE.lock().unwrap();
-    let t = tempfile::tempdir().unwrap();
-    let d = dirs_in(t.path());
-    let free_port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let mut cfg = Config::default_with(Vec::new());
-    cfg.web.port = free_port;
-    std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
-    let exe = t.path().join("clio");
-    let url = "https://vps.tail1234.ts.net:8443/login#c0ffee";
-    std::fs::write(&exe, format!("#!/bin/sh\necho \"{url}\"\nsleep 0.2\n")).unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let said = from_chat(&d, &exe, true, Box::new(|_| {}), none).unwrap();
-    assert!(said.contains(&format!("  {url}")), "{said}");
-    assert!(!said.contains("ssh -L"), "{said}");
+/// Whether the stand-in Tailscale of `later` is up yet.
+static UP: AtomicBool = AtomicBool::new(false);
 
-    // A page running, served on the tailnet.
-    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = taken.local_addr().unwrap().port();
-    PAGE.store(port, Ordering::SeqCst);
-    cfg.web.port = port;
-    std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
-    let said = from_chat(&d, &exe, true, Box::new(|_| {}), ours).unwrap();
+/// Tailscale not running until `UP` (a boot where the page starts first), then as `free`.
+fn later(args: &[&str]) -> Option<String> {
+    if UP.load(Ordering::SeqCst) {
+        free(args)
+    } else {
+        none(args)
+    }
+}
+
+// After a boot the page may start before Tailscale: it serves on 127.0.0.1 and tries the tailnet
+// again until it is up, then answers its name there too.
+#[test]
+fn the_page_goes_on_the_tailnet_once_tailscale_is_up() {
+    let _one = ONE.lock().unwrap();
+    UP.store(false, Ordering::SeqCst);
+    let host = [("Host", "vps.tail1234.ts.net:8443")];
+    let stop = Arc::new(AtomicBool::new(false));
+    let r = start_on(&dirs(), Some(later), stop.clone());
+    assert_eq!(call(r.port, "GET", "/", &[], "").status, 200);
+    assert_eq!(call(r.port, "GET", "/", &host, "").status, 403);
+    UP.store(true, Ordering::SeqCst);
+    let on = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        call(r.port, "GET", "/", &host, "").status == 200
+    });
+    assert!(on, "{:?}", calls());
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(stopped(r), Stop::Signal);
+    assert_eq!(calls().last().unwrap(), "serve --https=8443 off");
+}
+
+// `/web` with the page on the tailnet: its tailnet address, with no ssh tunnel to explain.
+#[test]
+fn web_shows_the_tailnet_address_with_no_tunnel() {
+    let _one = ONE.lock().unwrap();
+    let d = dirs();
+    let r = start_on(&d, Some(free), Arc::default());
+    let (sc, _log) = super::open::fake_systemctl(&d);
+    super::open::with_web(&d, r.port, true);
+    let exe = std::path::Path::new("/usr/local/bin/clio");
+    let said = open(&d, exe, Some(&sc), None, false, Duration::from_secs(2)).unwrap();
     assert!(
-        said.contains("already runs at https://vps.tail1234.ts.net:8443 "),
+        said.contains("  https://vps.tail1234.ts.net:8443/login#"),
         "{said}"
     );
     assert!(
-        !said.contains("ssh -L") && !said.contains("login#"),
+        !said.contains("ssh -L") && !said.contains("127.0.0.1"),
         "{said}"
     );
-    // The tailnet off: neither asked nor named.
-    cfg.web.tailnet = false;
-    std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
-    calls();
-    let said = from_chat(&d, &exe, true, Box::new(|_| {}), ours).unwrap();
-    assert!(
-        said.contains(&format!("already runs at http://127.0.0.1:{port} ")),
-        "{said}"
-    );
-    assert!(
-        said.contains(&format!("ssh -L {port}:127.0.0.1:{port}")),
-        "{said}"
-    );
-    assert!(calls().is_empty());
-    drop(taken);
 }

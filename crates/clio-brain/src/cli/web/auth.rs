@@ -10,7 +10,7 @@
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -47,39 +47,71 @@ pub(crate) enum Login {
     Alarm,
 }
 
-/// The one-time code of this `clio web`. Only its hash is kept; it is never written anywhere.
-pub(crate) struct Code {
+/// The one-time code `/web` (or `clio web`) made at the person's terminal, as the page's service
+/// finds it in `<data>/web/code.json` (0600, beside the sessions): its hash, until when it is
+/// good, and whether it was used. The code itself is never written anywhere.
+#[derive(Debug, Serialize, Deserialize)]
+struct Code {
     hash: String,
-    made: Instant,
-    ttl: Duration,
+    until_ms: i64,
     used: bool,
 }
 
-impl Code {
-    /// A new code valid for `ttl`, and its value (for the terminal and the browser only).
-    pub(crate) fn new(ttl: Duration) -> Res<(Self, String)> {
-        let value = random_hex()?;
-        let code = Self {
-            hash: sha_hex(value.as_bytes()),
-            made: Instant::now(),
-            ttl,
-            used: false,
-        };
-        Ok((code, value))
-    }
+fn code_file(dirs: &Dirs) -> PathBuf {
+    dirs.data.join("web/code.json")
+}
 
-    /// Valid once and for its time. Hashes are compared, so the comparison's time tells nothing
-    /// about the code.
-    pub(crate) fn take(&mut self, given: &str) -> Login {
-        if self.used {
-            return Login::Alarm;
-        }
-        if sha_hex(given.as_bytes()) != self.hash || self.made.elapsed() > self.ttl {
-            return Login::Refused;
-        }
-        self.used = true;
-        Login::Ok
+fn write_json<T: Serialize>(path: &std::path::Path, v: &T) -> Res<()> {
+    if let Some(dir) = path.parent() {
+        mkdir_private(dir)?;
     }
+    let text = serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?;
+    write_private(path, &text)
+}
+
+/// A new code, good once for `ttl`, in place of any other: its value, for the person's screen
+/// and browser only.
+pub(crate) fn mint(dirs: &Dirs, ttl: Duration) -> Res<String> {
+    let value = random_hex()?;
+    let until_ms = now_ms() + i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX);
+    let code = Code {
+        hash: sha_hex(value.as_bytes()),
+        until_ms,
+        used: false,
+    };
+    write_json(&code_file(dirs), &code)?;
+    Ok(value)
+}
+
+fn read_code(dirs: &Dirs) -> Option<Code> {
+    serde_json::from_slice(&std::fs::read(code_file(dirs)).ok()?).ok()
+}
+
+/// Valid once and for its time. Hashes are compared, so the comparison's time tells nothing
+/// about the code. No code, or one that cannot be marked used, opens nothing (fails closed).
+pub(crate) fn take(dirs: &Dirs, given: &str) -> Login {
+    let Some(mut code) = read_code(dirs) else {
+        return Login::Refused;
+    };
+    if code.used {
+        return Login::Alarm;
+    }
+    if sha_hex(given.as_bytes()) != code.hash || now_ms() > code.until_ms {
+        return Login::Refused;
+    }
+    code.used = true;
+    match write_json(&code_file(dirs), &code) {
+        Ok(()) => Login::Ok,
+        Err(_) => Login::Refused,
+    }
+}
+
+/// What the page's service answers `/web` to show it is Clio's own, run with `seen` (its port,
+/// its tailnet and its version): a hash of the code's hash, which only Clio's processes read, so
+/// a program that took the port cannot answer it, and the code is never shown for its page.
+pub(crate) fn proof(dirs: &Dirs, seen: &str) -> Option<String> {
+    let code = read_code(dirs)?;
+    Some(sha_hex(format!("{}\n{seen}", code.hash).as_bytes()))
 }
 
 /// A session as the server keeps it: hashes only, never the cookie or the key.
@@ -108,12 +140,7 @@ fn read(dirs: &Dirs) -> Vec<Session> {
 }
 
 fn write(dirs: &Dirs, sessions: &[Session]) -> Res<()> {
-    let path = file(dirs);
-    if let Some(dir) = path.parent() {
-        mkdir_private(dir)?;
-    }
-    let text = serde_json::to_vec_pretty(sessions).map_err(|e| e.to_string())?;
-    write_private(&path, &text)
+    write_json(&file(dirs), &sessions)
 }
 
 /// A new session: its cookie and its CSRF key, each handed out once.

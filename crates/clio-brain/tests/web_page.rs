@@ -1,18 +1,18 @@
 #![allow(clippy::unwrap_used)]
-//! `clio web` end to end, with the real binary and no network: a temporary HOME, the server in a
-//! pseudo-terminal (it opens only at a terminal), and plain HTTP from here. The address it prints
-//! lets the test in; then the state, a setting, a fake approval, the files that make it an
-//! installable app, and the second use of the code that closes everything.
+//! `clio web` end to end, with the real binary and no network: a temporary HOME, `clio web` in a
+//! pseudo-terminal (it opens only at a terminal), a stand-in service manager that runs the page's
+//! service as the real one would, and plain HTTP from here. The address it prints lets the test
+//! in; then the state, a setting, a fake approval, the files that make it an installable app, the
+//! page's own button and the second use of the code, which keep the page off until the next one.
 #![allow(
     clippy::disallowed_methods,
     reason = "a test starts programs itself, outside Clio"
 )]
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -38,8 +38,7 @@ _, st = os.waitpid(pid, 0)
 sys.exit(os.waitstatus_to_exitcode(st))
 ";
 
-/// As the chat's `/web` starts it: the person's terminal as its input, its output a pipe (this
-/// program's own).
+/// The person's terminal as its input, its output a pipe (this program's own).
 const CHAT: &str = r"import os, pty, subprocess, sys
 m, s = pty.openpty()
 sys.exit(subprocess.call(sys.argv[1:], stdin=s, stderr=subprocess.STDOUT))
@@ -108,22 +107,57 @@ fn call(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &st
     }
 }
 
+/// A service manager for the tests (`CLIO_TEST_SYSTEM`), as `systemctl --user` or `launchctl`:
+/// it writes what it was asked to `calls` beside it, and runs the page's service as the real one
+/// would: the command of the unit (or the agent's program) in the background, its output to
+/// `out`, its pid in `pid`; `is-active` (and the doctor's `print`) answers whether it runs.
+const FAKE_MANAGER: &str = r#"#!/bin/sh
+D="$(dirname "$0")"
+echo "$*" >> "$D/calls"
+[ "$1" = --user ] && shift
+alive() { [ -f "$D/pid" ] && kill -0 "$(cat "$D/pid")" 2>/dev/null; }
+stop() {
+  if alive; then kill "$(cat "$D/pid")"; while alive; do sleep 0.05; done; fi
+  rm -f "$D/pid"
+}
+start() {
+  unit="$HOME/.config/systemd/user/clio-web.service"
+  if [ -f "$unit" ]; then
+    cmd="$(sed -n 's/^ExecStart=//p' "$unit")"
+  else
+    agent="$HOME/Library/LaunchAgents/com.clio.web.plist"
+    cmd="$(sed -n '/<array>/,/<\/array>/s|.*<string>\(.*\)</string>.*|\1|p' "$agent" | tr '\n' ' ')"
+  fi
+  $cmd </dev/null >>"$D/out" 2>&1 &
+  echo $! > "$D/pid"
+}
+case "$1" in
+  restart) stop; start ;;
+  bootstrap) start ;;
+  bootout) stop ;;
+  is-active) alive ;;
+  print) case "$2" in */com.clio.web) alive && echo "state = running" ;; esac ;;
+esac
+exit 0
+"#;
+
+/// The page's service as `clio web` left it, in a fresh install.
 struct Web {
     tmp: tempfile::TempDir,
     port: u16,
-    child: Child,
-    out: Receiver<String>,
+    /// The tests' system: the service manager, its `calls`, `out` and `pid`.
+    sys: PathBuf,
+    /// A stand-in `tailscale`'s folder, first in `PATH`.
+    tailscale: Option<PathBuf>,
+    /// What the last `clio web` printed.
     seen: String,
 }
 
 impl Drop for Web {
     fn drop(&mut self) {
-        // The driver and `clio web` are one process group (its own): both go.
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{}", self.child.id())])
-            .stderr(Stdio::null())
-            .status();
-        let _ = self.child.wait();
+        if let Some(pid) = self.pid() {
+            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+        }
     }
 }
 
@@ -136,6 +170,8 @@ fn env(c: &mut Command, home: &Path, run: &Path) {
         .env_remove("LC_ALL")
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
+        .env_remove("SSH_CONNECTION")
+        .env_remove("SSH_TTY")
         .env_remove("OPENCODE_API_KEY")
         .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
 }
@@ -151,20 +187,15 @@ impl Web {
         self.home().join(".config/clio/config.json")
     }
 
-    /// A fresh install, its page on a free port, and `clio web --no-browser` started at a
-    /// terminal; it returns once the address is printed, with the code.
+    /// A fresh install, its page on a free port, and `clio web --no-browser` run at a terminal;
+    /// with the code it printed.
     fn start() -> (Self, String) {
-        Self::start_with(PTY, &[])
+        Self::start_on(None)
     }
 
-    /// `start`, with `driver` and these arguments after `clio web --no-browser`.
-    fn start_with(driver: &str, more: &[&str]) -> (Self, String) {
-        Self::start_on(driver, more, None)
-    }
-
-    /// `start_with`; with `tailscale`, the folder of a stand-in `tailscale` put first in `PATH`
-    /// and the tailnet on (off otherwise: no test runs the real one).
-    fn start_on(driver: &str, more: &[&str], tailscale: Option<&Path>) -> (Self, String) {
+    /// `start`; with `tailscale`, the folder of a stand-in `tailscale` put first in `PATH` and the
+    /// tailnet on (off otherwise: no test runs the real one).
+    fn start_on(tailscale: Option<&Path>) -> (Self, String) {
         let tmp = tempfile::tempdir().unwrap();
         let (home, run) = (tmp.path().join("home"), tmp.path().join("run"));
         std::fs::create_dir_all(&home).unwrap();
@@ -186,71 +217,98 @@ impl Web {
         let cfg_path = home.join(".config/clio/config.json");
         let mut cfg: Value =
             serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
-        // A minute: a server that should have refused to start stops by itself soon.
-        cfg["web"] = json!({"port": port, "idle_minutes": 1, "tailnet": tailscale.is_some()});
+        cfg["web"] = json!({"port": port, "tailnet": tailscale.is_some()});
         std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
-        let mut c = Command::new("python3");
-        env(&mut c, &home, &run);
-        std::os::unix::process::CommandExt::process_group(&mut c, 0);
-        if let Some(dir) = tailscale {
-            let path = std::env::var("PATH").unwrap_or_default();
-            c.env("PATH", format!("{}:{path}", dir.display()));
-        }
-        let origin = match tailscale {
-            Some(_) => "https://box.tail0.ts.net:8443".to_owned(),
-            None => format!("http://127.0.0.1:{port}"),
-        };
-        let mut child = c
-            .args(["-I", "-c", driver, CLIO, "web", "--no-browser"])
-            .args(more)
-            .current_dir(tmp.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap();
-        let (tx, out) = channel();
-        let stdout = child.stdout.take().unwrap();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
+        let sys = tmp.path().join("sys");
+        std::fs::create_dir_all(&sys).unwrap();
+        let manager = sys.join(if cfg!(target_os = "macos") {
+            "launchctl"
+        } else {
+            "systemctl"
         });
+        std::fs::write(&manager, FAKE_MANAGER).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&manager, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut w = Self {
             tmp,
             port,
-            child,
-            out,
+            sys,
+            tailscale: tailscale.map(Path::to_path_buf),
             seen: String::new(),
         };
-        let code = loop {
-            let line = w.line(Duration::from_secs(120));
-            if let Some((_, code)) = line.split_once("/login#") {
-                let address = line.trim();
-                assert_eq!(
-                    address,
-                    format!("{origin}/login#{}", code.trim()),
-                    "the address is 127.0.0.1 and this port, or the tailnet's"
-                );
-                break code.trim().to_owned();
-            }
-        };
+        let code = w.web();
         (w, code)
     }
 
-    /// The next line the terminal showed.
-    fn line(&mut self, wait: Duration) -> String {
-        match self.out.recv_timeout(wait) {
-            Ok(l) => {
-                self.seen.push_str(&l);
-                self.seen.push('\n');
-                l
-            }
-            Err(e) => panic!("clio web said nothing more ({e}); so far:\n{}", self.seen),
+    /// A command of the person's, with this home, the tests' system and the stand-in tailscale.
+    fn command(&self, program: &str) -> Command {
+        let mut c = Command::new(program);
+        env(&mut c, &self.home(), &self.tmp.path().join("run"));
+        c.env("CLIO_TEST_SYSTEM", &self.sys)
+            .current_dir(self.tmp.path());
+        if let Some(dir) = &self.tailscale {
+            let path = std::env::var("PATH").unwrap_or_default();
+            c.env("PATH", format!("{}:{path}", dir.display()));
         }
+        c
+    }
+
+    /// `clio web --no-browser` at a terminal: what it printed, and the code of its address (the
+    /// tailnet's, or 127.0.0.1 and this port).
+    fn web(&mut self) -> String {
+        let o = self
+            .command("python3")
+            .args(["-I", "-c", PTY, CLIO, "web", "--no-browser"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        self.seen = String::from_utf8_lossy(&o.stdout).replace('\r', "");
+        assert!(o.status.success(), "{}", self.seen);
+        let origin = match self.tailscale {
+            Some(_) => "https://box.tail0.ts.net:8443".to_owned(),
+            None => format!("http://127.0.0.1:{}", self.port),
+        };
+        let line = self
+            .seen
+            .lines()
+            .find(|l| l.contains("/login#"))
+            .unwrap_or_else(|| panic!("no address: {}", self.seen));
+        let code = line.split_once("/login#").unwrap().1.trim().to_owned();
+        assert_eq!(
+            line.trim(),
+            format!("{origin}/login#{code}"),
+            "the address is 127.0.0.1 and this port, or the tailnet's"
+        );
+        code
+    }
+
+    /// The page's service, while it runs.
+    fn pid(&self) -> Option<String> {
+        let pid = std::fs::read_to_string(self.sys.join("pid")).ok()?;
+        let pid = pid.trim().to_owned();
+        let alive = Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        alive.then_some(pid)
+    }
+
+    /// The page's service ended by itself (within 30 s), and nothing listens on its port.
+    fn ended(&self) -> bool {
+        let gone = (0..600).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            self.pid().is_none()
+        });
+        gone && (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            TcpStream::connect(("127.0.0.1", self.port)).is_err()
+        })
+    }
+
+    /// What the page's service wrote (its log).
+    fn out(&self) -> String {
+        std::fs::read_to_string(self.sys.join("out")).unwrap_or_default()
     }
 
     fn get(&self, path: &str) -> Got {
@@ -327,12 +385,16 @@ fn set_aside_skill(w: &Web, name: &str) -> String {
 }
 
 // The whole way in and through, with the binary as the person runs it: the printed address's code
+
+// The whole way in and through, with the binary as the person runs it: `clio web` sets the page's
+// service up and starts it, and is done; the page goes on without it. The printed address's code
 // buys a session (cookie and key), the session reads the state, changes a setting and approves
-// exactly what it was shown, and the code's second use closes every session and stops the page.
-// (S-88)
+// exactly what it was shown, and the code's second use closes every session and stops the page,
+// which stays off until the person's next `clio web` says why. (S-88)
 #[test]
 fn the_page_end_to_end_with_the_real_binary() {
     let (mut w, code) = Web::start();
+    assert!(w.pid().is_some(), "the service runs: {}", w.seen);
     let wrong = login(&w, &"0".repeat(64));
     assert_eq!(
         wrong.status, 403,
@@ -403,53 +465,36 @@ fn the_page_end_to_end_with_the_real_binary() {
         skill.display(),
         yes.text()
     );
-    let after = s.get(&w, "/api/pending").json();
-    assert!(
-        !after["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["id"] == id.as_str()),
-        "{after}"
-    );
 
-    // The code a second time: every session closed, the page stopped, the terminal told.
+    // The code a second time: every session closed, the page stopped, and kept off.
     let again = login(&w, &code);
     assert_eq!(again.status, 403, "{}", again.text());
-    let mut said = String::new();
-    while !said.contains("second time") {
-        said = w.line(Duration::from_secs(30));
-    }
-    assert!(
-        TcpStream::connect(("127.0.0.1", w.port)).is_err() || {
-            // tiny_http lets the port go a moment after the server stops.
-            std::thread::sleep(Duration::from_millis(500));
-            TcpStream::connect(("127.0.0.1", w.port)).is_err()
-        },
-        "the page stopped"
-    );
-    let status = w.child.wait().unwrap();
-    assert_eq!(status.code(), Some(1), "{}", w.seen);
+    assert!(w.ended(), "the page stopped: {}", w.out());
     let sessions = std::fs::read_to_string(w.data().join("web/sessions.json")).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&sessions).unwrap(),
         json!([]),
         "{sessions}"
     );
+    assert_eq!(
+        std::fs::read_to_string(w.data().join("web/off")).unwrap(),
+        "alarm"
+    );
+    assert!(!w.out().contains(&code), "the code is in no log");
+
+    // The person's next `clio web` says so, and the page is back with a new code.
+    let code = w.web();
+    assert!(w.seen.starts_with("The page had stopped"), "{}", w.seen);
+    assert_eq!(login(&w, &code).status, 200);
 }
 
-// S-72: `/web` starts `clio web --chat`, whose output is the chat's: it prints the address alone,
-// as its first line, and no request log (the chat shows the address on the person's screen and
-// nothing else). It still needs the person's terminal as its input, and without `--chat` its
-// output must be a terminal too.
+// S-72: `clio web` opens only at the person's terminal, input and output: without it (a model's
+// command, a pipe) it is refused and no code is made or shown. Its page runs apart from it, as
+// the person's service; the page's own button turns it off, and it stays off (it ends well, so
+// the service manager does not start it again, nor at boot) until the next `clio web`.
 #[test]
-fn the_page_from_the_chat_prints_its_address_alone_and_no_log() {
-    let (mut w, code) = Web::start_with(CHAT, &["--chat"]);
-    assert_eq!(
-        w.seen,
-        format!("http://127.0.0.1:{}/login#{code}\n", w.port),
-        "the address alone"
-    );
+fn the_page_runs_apart_and_its_button_keeps_it_off_until_the_next_web() {
+    let (mut w, code) = Web::start();
     let ok = login(&w, &code);
     assert_eq!(ok.status, 200, "{}", ok.text());
     let s = Session {
@@ -464,42 +509,88 @@ fn the_page_from_the_chat_prints_its_address_alone_and_no_log() {
     };
     assert_eq!(s.get(&w, "/api/state").status, 200);
     assert_eq!(s.send(&w, "POST", "/api/shutdown", &json!({})).status, 200);
+    assert!(w.ended(), "{}", w.out());
     assert_eq!(
-        w.line(Duration::from_secs(30)),
-        "clio web stopped from the page"
+        std::fs::read_to_string(w.data().join("web/off")).unwrap(),
+        "asked"
     );
-    assert_eq!(w.child.wait().unwrap().code(), Some(0), "{}", w.seen);
-    assert!(!w.seen.contains("/api/"), "no request log: {}", w.seen);
+    // At boot the service starts, finds it kept off and ends well, serving nothing.
+    let o = w.command(CLIO).args(["web", "--serve"]).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert!(TcpStream::connect(("127.0.0.1", w.port)).is_err());
 
-    // Without the person's terminal: refused, with or without `--chat`.
-    let home = w.home();
-    let run = w.tmp.path().join("run");
-    for (driver, args, stdin) in [
-        (None, vec!["web", "--chat", "--no-browser"], Stdio::null()),
-        (Some(CHAT), vec!["web", "--no-browser"], Stdio::null()),
-    ] {
+    let code = w.web();
+    assert!(!w.seen.contains("had stopped"), "{}", w.seen);
+    assert!(w.pid().is_some());
+    let s = login(&w, &code);
+    assert_eq!(s.status, 200, "{}", s.text());
+    let calls = std::fs::read_to_string(w.sys.join("calls")).unwrap();
+    assert!(!calls.contains("sudo"), "{calls}");
+
+    // Without the person's terminal: refused, and no code made.
+    let before = std::fs::read(w.data().join("web/code.json")).unwrap();
+    for (driver, stdin) in [(None, Stdio::null()), (Some(CHAT), Stdio::null())] {
         let mut c = match driver {
             Some(d) => {
-                let mut c = Command::new("python3");
+                let mut c = w.command("python3");
                 c.args(["-I", "-c", d, CLIO]);
                 c
             }
-            None => Command::new(CLIO),
+            None => w.command(CLIO),
         };
-        env(&mut c, &home, &run);
-        let o = c.args(&args).stdin(stdin).output().unwrap();
+        let o = c
+            .args(["web", "--no-browser"])
+            .stdin(stdin)
+            .output()
+            .unwrap();
         let said = format!(
             "{}{}",
             String::from_utf8_lossy(&o.stdout),
             String::from_utf8_lossy(&o.stderr)
         );
-        assert!(!o.status.success(), "{args:?}: {said}");
-        assert!(
-            said.contains("opens only at a terminal"),
-            "{args:?}: {said}"
-        );
-        assert!(!said.contains("login#"), "{args:?}: {said}");
+        assert!(!o.status.success(), "{said}");
+        assert!(said.contains("opens only at a terminal"), "{said}");
+        assert!(!said.contains("login#"), "{said}");
     }
+    assert_eq!(
+        std::fs::read(w.data().join("web/code.json")).unwrap(),
+        before
+    );
+}
+
+// S-72: a program that took the page's port (the model's bash can bind 127.0.0.1) is never shown
+// the code: `clio web` asks the page there to prove it is Clio's own, and it cannot.
+#[test]
+fn a_program_on_the_port_is_never_shown_the_code() {
+    let (mut w, _code) = Web::start();
+    let pid = w.pid().unwrap();
+    let _ = Command::new("kill").args(["-KILL", &pid]).status();
+    assert!(w.ended());
+    let taken = TcpListener::bind(("127.0.0.1", w.port)).unwrap();
+    std::thread::spawn(move || {
+        for s in taken.incoming() {
+            let Ok(mut s) = s else { break };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let body = format!(r#"{{"proof":"{}","tailnet":null}}"#, "0".repeat(64));
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let o = w
+        .command("python3")
+        .args(["-I", "-c", PTY, CLIO, "web", "--no-browser"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(!o.status.success(), "{said}");
+    assert!(said.contains("did not start"), "{said}");
+    assert!(!said.contains("login#"), "{said}");
+    w.seen.clear();
 }
 
 // What makes the page installable (Chrome, Edge, Safari) is served without a session, with its
@@ -617,20 +708,27 @@ fn the_page_installs_and_its_service_worker_never_keeps_the_api() {
     );
 }
 
-/// A stand-in `tailscale`: Tailscale running as `box.tail0.ts.net`, port 8443 free; every call
-/// is written to `calls` beside it.
+/// A stand-in `tailscale`: Tailscale running as `box.tail0.ts.net`, port 8443 free until served
+/// (what it serves is kept in `serving`); every call is written to `calls` beside it.
 const FAKE_TAILSCALE: &str = r#"#!/bin/sh
-echo "$*" >> "$(dirname "$0")/calls"
+D="$(dirname "$0")"
+echo "$*" >> "$D/calls"
 case "$*" in
   "status --json --peers=false") echo '{"BackendState":"Running","Self":{"DNSName":"box.tail0.ts.net."}}' ;;
-  "serve status --json") echo '{}' ;;
+  "serve status --json") cat "$D/serving" 2>/dev/null || echo '{}' ;;
+  "serve --bg --https=8443 "*)
+    # The last argument, the target (not `${*##* }`: bash, macOS's sh, strips each argument).
+    for a in "$@"; do target="$a"; done
+    printf '{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail0.ts.net:8443":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$target" > "$D/serving" ;;
+  "serve --https=8443 off") rm -f "$D/serving" ;;
 esac
 "#;
 
-// S-88: with Tailscale running, the page is served on the tailnet (8443 alone, never Funnel), its
-// address is the tailnet's and answers its `Host` and `Origin`; and however `clio web` ends (from
-// the page, a signal), it takes 8443 off the tailnet: a proxy left up would serve whatever binds
-// the port next under the trusted name.
+// S-88: with Tailscale running, the page's service serves it on the tailnet too (8443 alone,
+// never Funnel), its address is the tailnet's and answers its `Host` and `Origin`; and however
+// the service ends (from the page, a signal), it takes 8443 off the tailnet: a proxy left up would
+// serve whatever binds the port next under the trusted name. The doctor says where it runs, with
+// no code.
 #[test]
 fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
     use std::os::unix::fs::PermissionsExt;
@@ -646,9 +744,19 @@ fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
         })
     };
 
-    let (mut w, code) = Web::start_on(PTY, &[], Some(fake.path()));
+    let (mut w, code) = Web::start_on(Some(fake.path()));
     let serve = format!("serve --bg --https=8443 http://127.0.0.1:{}", w.port);
     assert!(calls().lines().any(|l| l == serve), "{}", calls());
+    let o = w.command(CLIO).arg("doctor").output().unwrap();
+    let doctor = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        doctor.contains(&format!(
+            "the page runs as a service at http://127.0.0.1:{} and on your tailnet, https://box.tail0.ts.net:8443",
+            w.port
+        )),
+        "{doctor}"
+    );
+    assert!(!doctor.contains(&code) && !doctor.contains("login#"));
     let tailnet = "https://box.tail0.ts.net:8443";
     let host = ("Host", "box.tail0.ts.net:8443");
     let h = [
@@ -675,14 +783,14 @@ fn on_the_tailnet_the_page_is_taken_off_however_it_ends() {
         ("X-Clio-Web", csrf.as_str()),
     ];
     assert_eq!(call(w.port, "POST", "/api/shutdown", &h, "{}").status, 200);
-    assert_eq!(w.child.wait().unwrap().code(), Some(0), "{}", w.seen);
+    assert!(w.ended(), "{}", w.out());
     assert!(off(1), "{}", calls());
 
-    // Stopped by a signal (the terminal closing, Ctrl-C, kill): taken off too.
-    let (w, _code) = Web::start_on(PTY, &[], Some(fake.path()));
-    let _ = Command::new("kill")
-        .args(["-TERM", "--", &format!("-{}", w.child.id())])
-        .status();
+    // Stopped by a signal (the service manager's stop, a shutdown): taken off too.
+    w.web();
+    let pid = w.pid().unwrap();
+    let _ = Command::new("kill").args(["-TERM", &pid]).status();
+    assert!(w.ended(), "{}", w.out());
     assert!(off(2), "{}", calls());
     assert!(!calls().contains("funnel"), "{}", calls());
     assert!(

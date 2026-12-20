@@ -183,16 +183,6 @@ fn what_load_would_refuse_or_change_is_refused_and_nothing_is_written() {
     let sha0 = sha(&d);
     let cases = [
         (
-            json!({"web": {"idle_minutes": 0}}),
-            Some("web.idle_minutes"),
-            Some((1, 1440)),
-        ),
-        (
-            json!({"web": {"idle_minutes": 1441}}),
-            Some("web.idle_minutes"),
-            Some((1, 1440)),
-        ),
-        (
             json!({"web": {"port": 80}}),
             Some("web.port"),
             Some((1024, 65535)),
@@ -280,7 +270,7 @@ fn what_load_would_refuse_or_change_is_refused_and_nothing_is_written() {
         assert_eq!(sha(&d), sha0, "{body} wrote the file");
     }
     // The edges themselves are taken.
-    let got = p.patch(&json!({"web": {"idle_minutes": 1440}, "subagent": {"max_per_call": 8}}));
+    let got = p.patch(&json!({"web": {"port": 65535}, "subagent": {"max_per_call": 8}}));
     assert_eq!(got.status, 200, "{}", got.body);
 }
 
@@ -428,7 +418,7 @@ fn the_config_shows_no_key() {
     let cfg = json_of(&got);
     assert_eq!(field(&cfg, "model", "command")["set"], true);
     // Nor does an answer to a change.
-    let got = p.patch(&json!({"web": {"idle_minutes": 5}}));
+    let got = p.patch(&json!({"subagent": {"max_per_call": 5}}));
     assert_eq!(got.status, 200);
     assert!(!got.body.contains("Z9Z9"));
 }
@@ -442,7 +432,7 @@ fn the_settings_need_the_session() {
     let sha0 = sha(&d);
     assert_eq!(get(&p.r, "/api/config", &p.cookie, "").status, 401);
     assert_eq!(get(&p.r, "/api/config", "", &p.csrf).status, 401);
-    let body = json!({"web": {"idle_minutes": 5}}).to_string();
+    let body = json!({"subagent": {"max_per_call": 5}}).to_string();
     let (c, k) = (
         ("Cookie", p.cookie.as_str()),
         (auth::HEADER, p.csrf.as_str()),

@@ -23,6 +23,11 @@ pub(crate) use os::{TOOL, disable_in, enable_in, files_exist, on, ready, restart
 /// `session_after_restart`: a restart opens the person's session by itself (macOS: FileVault or
 /// automatic login; Linux has no login window to wait at, lingering is its question).
 pub(crate) use os::{daemon, daemon_installed, session_after_restart};
+/// The page's service (`clio web --serve`), beside the timer and set up the same way:
+/// `web_install` writes its file and tells the system (`None`: the file only), `web_restart`
+/// (re)starts it with that file, `web_on` says whether it runs, `web_remove` takes it away.
+/// `web_after_logout`: what to tell the person when it would stop at their logout.
+pub(crate) use os::{web_after_logout, web_install, web_on, web_remove, web_restart};
 
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
@@ -34,15 +39,24 @@ use crate::cli::{Res, io_err};
 /// more than a path.
 fn plain_exe(exe: &Path) -> Res<String> {
     let e = exe.display().to_string();
-    if !exe.is_absolute()
-        || e.chars()
-            .any(|c| c.is_whitespace() || c.is_control() || "%\\\"'$;<>&".contains(c))
-    {
+    if !exe.is_absolute() || !plain(&e) {
         return Err(format!(
             "{e}: the timer needs a plain absolute path to clio"
         ));
     }
     Ok(e)
+}
+
+/// Nothing a unit file or a plist could read as more than text.
+fn plain(s: &str) -> bool {
+    !s.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || "%\\\"'$;<>&".contains(c))
+}
+
+/// The `PATH` of the page's service, which starts the person's programs (`tailscale`, an MCP
+/// server): theirs when it is plain, else none (the system's).
+fn plain_path(path: Option<&str>) -> Option<&str> {
+    path.filter(|p| !p.is_empty() && plain(p))
 }
 
 /// A unit file (or the vault's file seal on macOS), 0600, written as a new file beside it (`O_EXCL|O_NOFOLLOW`) and renamed over

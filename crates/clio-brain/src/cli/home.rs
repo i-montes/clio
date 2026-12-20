@@ -318,9 +318,6 @@ pub struct WebCfg {
     /// Its port on 127.0.0.1. Fixed, because an installed page remembers its exact address.
     #[serde(default = "web_port")]
     pub port: u16,
-    /// It stops after this many minutes without a request.
-    #[serde(default = "web_idle")]
-    pub idle_minutes: u64,
     /// Also on the machine's tailnet, when Tailscale runs (`tailscale serve`, never Funnel). Off
     /// on a tailnet shared with others.
     #[serde(default = "yes")]
@@ -330,15 +327,11 @@ pub struct WebCfg {
 fn web_port() -> u16 {
     7317
 }
-fn web_idle() -> u64 {
-    30
-}
 
 impl WebCfg {
-    /// As `RoundCfg::clamp`: no port a system keeps for itself, and from a minute to a day idle.
+    /// As `RoundCfg::clamp`: no port a system keeps for itself.
     fn clamp(&mut self) {
         self.port = self.port.max(1024);
-        self.idle_minutes = self.idle_minutes.clamp(1, 1440);
     }
 }
 
@@ -346,7 +339,6 @@ impl Default for WebCfg {
     fn default() -> Self {
         Self {
             port: web_port(),
-            idle_minutes: web_idle(),
             tailnet: true,
         }
     }
@@ -1249,19 +1241,15 @@ mod tests {
             }
             std::fs::write(dirs.config_file(), v.to_string()).unwrap();
             let w = Config::load(&dirs).unwrap().web;
-            (w.port, w.idle_minutes)
+            w.port
         };
-        assert_eq!(load(None), (7317, 30));
+        assert_eq!(load(None), 7317);
+        // `idle_minutes` of a page that stopped by itself is read as nothing.
         assert_eq!(
             load(Some(serde_json::json!({"port": 80, "idle_minutes": 0}))),
-            (1024, 1)
+            1024
         );
-        assert_eq!(
-            load(Some(
-                serde_json::json!({"port": 8080, "idle_minutes": 99_999})
-            )),
-            (8080, 1440)
-        );
+        assert_eq!(load(Some(serde_json::json!({"port": 8080}))), 8080);
     }
 
     #[test]
