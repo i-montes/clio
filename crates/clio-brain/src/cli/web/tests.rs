@@ -2,9 +2,9 @@
 //! home: requests are written by hand, as a hostile local program would write them.
 #![allow(clippy::unwrap_used)]
 
-mod chat;
 mod delicate;
 mod memory;
+mod open;
 mod tailnet;
 
 use std::io::{Read, Write};
@@ -110,13 +110,12 @@ pub(super) struct Running {
     pub(super) done: JoinHandle<Res<Stop>>,
 }
 
-fn start_with(d: &Dirs, idle: Duration, ttl: Duration) -> Running {
+fn start_with(d: &Dirs, ttl: Duration) -> Running {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
-    let (code, secret) = auth::Code::new(ttl).unwrap();
+    let secret = auth::mint(d, ttl).unwrap();
     let opts = Opts {
         port,
-        idle,
         doctor: doctor_says,
         log: |l| LOG.lock().unwrap().push(l.to_owned()),
         model: |_| EmbedModel::none(),
@@ -124,7 +123,7 @@ fn start_with(d: &Dirs, idle: Duration, ttl: Duration) -> Running {
         stop: Arc::default(),
     };
     let d = d.clone();
-    let done = std::thread::spawn(move || serve(l, d, &opts, code));
+    let done = std::thread::spawn(move || serve(l, d, &opts));
     Running {
         port,
         code: secret,
@@ -133,7 +132,7 @@ fn start_with(d: &Dirs, idle: Duration, ttl: Duration) -> Running {
 }
 
 pub(super) fn start(d: &Dirs) -> Running {
-    start_with(d, Duration::from_secs(60), CODE_TTL)
+    start_with(d, CODE_TTL)
 }
 
 pub(super) fn json_post(port: u16) -> Vec<(&'static str, String)> {
@@ -143,7 +142,7 @@ pub(super) fn json_post(port: u16) -> Vec<(&'static str, String)> {
     ]
 }
 
-fn login_with(r: &Running, code: &str) -> Got {
+pub(super) fn login_with(r: &Running, code: &str) -> Got {
     let h = json_post(r.port);
     let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
     call(
@@ -176,7 +175,7 @@ pub(super) fn get(r: &Running, path: &str, cookie: &str, csrf: &str) -> Got {
 }
 
 /// The server is gone: nothing listens on its port any more.
-fn stopped(r: Running) -> Stop {
+pub(super) fn stopped(r: Running) -> Stop {
     let stop = r.done.join().unwrap().unwrap();
     // tiny_http's own thread lets the port go a moment after the server is dropped.
     let gone = (0..100).any(|_| {
@@ -274,7 +273,7 @@ fn a_write_needs_origin_json_the_key_and_the_cookie() {
 fn the_code_works_once_and_expires() {
     let t = tempfile::tempdir().unwrap();
     let d = dirs_in(t.path());
-    let r = start_with(&d, Duration::from_secs(60), Duration::from_millis(300));
+    let r = start_with(&d, Duration::from_millis(300));
     assert_eq!(login_with(&r, &"a".repeat(64)).status, 403);
     assert_eq!(login_with(&r, "").status, 403);
     std::thread::sleep(Duration::from_millis(400));
@@ -432,16 +431,6 @@ fn the_state_tells_how_clio_stands_and_holds_no_key() {
             {"level": "warn", "msg": "the timer is off", "hint": "clio services enable"}
         ]})
     );
-}
-
-// Nothing comes for its idle time: the page stops by itself.
-#[test]
-fn the_page_stops_after_its_idle_time() {
-    let t = tempfile::tempdir().unwrap();
-    let r = start_with(&dirs_in(t.path()), Duration::from_millis(300), CODE_TTL);
-    let at = std::time::Instant::now();
-    assert_eq!(stopped(r), Stop::Idle);
-    assert!(at.elapsed() < Duration::from_secs(3));
 }
 
 // A route of the page is `index.html`; an unknown address of the API or of `assets/` is a 404,

@@ -324,10 +324,168 @@ pub(crate) fn daemon(exe: &Path, file: bool) -> Res<Vec<String>> {
     ])
 }
 
+/// The page's service: a LaunchAgent of its own, `~/Library/LaunchAgents/com.clio.web.plist`.
+const WEB_LABEL: &str = "com.clio.web";
+
+fn web_plist_path(home: &Path) -> PathBuf {
+    home.join("Library/LaunchAgents")
+        .join(format!("{WEB_LABEL}.plist"))
+}
+
+fn web_target() -> String {
+    format!("{}/{WEB_LABEL}", domain())
+}
+
+/// `clio web --serve`, loaded with the person's session (at every login) and started again when
+/// it fails; its own stop (the page's button, the code's alarm) ends well and stays.
+fn web_plist(exe: &Path, path: Option<&str>) -> Res<String> {
+    let e = super::plain_exe(exe)?;
+    let env = super::plain_path(path)
+        .map(|p| {
+            format!(
+                "\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>{p}</string>\n  </dict>"
+            )
+        })
+        .unwrap_or_default();
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by `clio web` (or /web in the chat); `clio uninstall` removes it. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{WEB_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{e}</string>
+    <string>web</string>
+    <string>--serve</string>
+  </array>{env}
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>Umask</key>
+  <integer>63</integer>
+</dict>
+</plist>
+"#
+    ))
+}
+
+/// Writes the page's LaunchAgent (0600): launchd loads it at every login. Loading it now is
+/// `web_restart`'s.
+pub(crate) fn web_install(
+    home: &Path,
+    exe: &Path,
+    path: Option<&str>,
+    _launchctl: Option<&Path>,
+) -> Res<()> {
+    let text = web_plist(exe, path)?;
+    let p = web_plist_path(home);
+    if let Some(dir) = p.parent() {
+        fs::create_dir_all(dir).map_err(|e| io_err(dir, &e))?;
+    }
+    super::write_unit(&p, &text)
+}
+
+/// Loads the page's LaunchAgent anew (out first: loading twice fails), which starts it.
+pub(crate) fn web_restart(home: &Path, launchctl: Option<&Path>) -> Res<()> {
+    let _ = call(launchctl, &["bootout", &web_target()]);
+    let p = web_plist_path(home).display().to_string();
+    call(launchctl, &["bootstrap", &domain(), &p])
+}
+
+/// The page's LaunchAgent is there and launchd says it runs (loaded is not enough: after the
+/// page's button it stays loaded, stopped).
+pub(crate) fn web_on(home: &Path, launchctl: Option<&Path>) -> bool {
+    fs::symlink_metadata(web_plist_path(home)).is_ok_and(|m| m.file_type().is_file())
+        && launchctl.is_some_and(|l| {
+            clio_core::child::command(l)
+                .args(["print", &web_target()])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .is_ok_and(|o| {
+                    o.status.success()
+                        && String::from_utf8_lossy(&o.stdout).contains("state = running")
+                })
+        })
+}
+
+/// Unloads the page's LaunchAgent and removes exactly its file (`clio uninstall`).
+pub(crate) fn web_remove(home: &Path, launchctl: Option<&Path>) -> Res<()> {
+    let _ = call(launchctl, &["bootout", &web_target()]);
+    let p = web_plist_path(home);
+    match fs::remove_file(&p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_err(&p, &e)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    // The page's LaunchAgent runs `clio web --serve` with the person's plain PATH, at load and
+    // again when it fails (never when it ends well: the page's button, the code's alarm), 0600; a
+    // path that is not plain writes nothing. Restarting loads it anew in the person's GUI domain
+    // (no sudo), `web_on` asks whether it runs, and removing takes exactly its file.
+    #[test]
+    fn the_page_agent_serves_at_load_and_after_a_failure_only() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let (fake, log) = launchd_like(t.path());
+        let exe = Path::new("/usr/local/bin/clio");
+        web_install(&home, exe, Some("/opt/homebrew/bin:/usr/bin"), Some(&fake)).unwrap();
+        let p = web_plist_path(&home);
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let text = fs::read_to_string(&p).unwrap();
+        for want in [
+            "<string>com.clio.web</string>",
+            "<string>/usr/local/bin/clio</string>\n    <string>web</string>\n    <string>--serve</string>",
+            "<key>PATH</key>\n    <string>/opt/homebrew/bin:/usr/bin</string>",
+            "<key>RunAtLoad</key>\n  <true/>",
+            "<key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>",
+            "<key>Umask</key>\n  <integer>63</integer>",
+        ] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        if Path::new("/usr/bin/plutil").is_file() {
+            let st = std::process::Command::new("/usr/bin/plutil")
+                .arg("-lint")
+                .arg(&p)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+        assert!(!web_plist(exe, Some("/a<b")).unwrap().contains("PATH"));
+        assert!(!web_plist(exe, None).unwrap().contains("PATH"));
+        assert!(web_plist(Path::new("/opt/x</string>/clio"), None).is_err());
+        assert!(!log.exists(), "writing it loads nothing");
+        web_restart(&home, Some(&fake)).unwrap();
+        let uid = clio_core::sys::uid();
+        assert_eq!(
+            fs::read_to_string(&log).unwrap(),
+            format!(
+                "bootout gui/{uid}/com.clio.web\nbootstrap gui/{uid} {}\n",
+                p.display()
+            )
+        );
+        web_remove(&home, Some(&fake)).unwrap();
+        assert!(!p.exists() && !web_on(&home, Some(&fake)));
+        assert!(!fs::read_to_string(&log).unwrap().contains("sudo"));
+    }
 
     /// A fake launchctl that logs its arguments and answers like launchd: `print` of the agent
     /// once bootstrapped, not after `bootout`; `print` of the domain always.

@@ -308,8 +308,8 @@ pub enum Cmd {
     Mcp(String),
     /// `/mcp confirm <name>`: its tools are read, then asked about (`Action::ConfirmMcp`).
     McpConfirm(String),
-    /// `/web`: Clio's page, `clio web` as a process of its own; the address with its one-time
-    /// code goes to the chat's notes (the person's screen), never to Pi (`web::from_chat`).
+    /// `/web`: Clio's page, a service of the person's that outlives the chat; the address with
+    /// its one-time code goes to the chat's notes (the person's screen), never to Pi (`web::from_chat`).
     Web,
     /// `/mcp login ...`: the person signs in to a remote server, on a worker (it may wait for the
     /// browser for minutes); its boxes are the secret box (`mcp_login::ASK_ID`).

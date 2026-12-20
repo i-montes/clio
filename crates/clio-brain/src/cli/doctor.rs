@@ -1644,6 +1644,8 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     if let Some(w) = super::round::timer_warning(dirs) {
         o.say(Level::Warn, w, Some("clio services enable".into()));
     }
+    let (warn, page) = super::web::doctor_line(dirs);
+    o.say(if warn { Level::Warn } else { Level::Pass }, page, None);
     t.next(&o, Some(pick("la memoria", "the memory")));
     memory_report(&mut o, dirs);
     questions_line(&mut o, dirs);
