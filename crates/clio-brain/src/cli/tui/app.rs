@@ -162,6 +162,8 @@ pub enum Cmd {
     },
     /// `/wakes [cancel <id>]`: the person's.
     Wakes(String),
+    /// `/tareas [done|cancel|show <id>]` (S-89): the person's.
+    Tasks(String),
     /// `/suggestions` or `/hide N` (S-85): the person's.
     Suggestions(String),
     /// `/start N`: suggestion N's prompt, for the composer (`Bg::SuggestionStart`).

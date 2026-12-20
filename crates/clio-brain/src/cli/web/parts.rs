@@ -13,7 +13,7 @@ use super::super::home::Dirs;
 use super::super::skills::{self, Kind};
 use super::super::tui::ask::Part;
 use super::super::tui::sanitize;
-use super::super::{Res, away, mcp_login, mcp_servers, now_ms, round, services, wakes};
+use super::super::{Res, away, mcp_login, mcp_servers, now_ms, round, services, tasks, wakes};
 
 /// What runs on a worker while the page asks how it goes: a sign-in, a round, a service's run.
 #[derive(Default)]
@@ -557,6 +557,27 @@ fn service_run(live: &Live, d: &Dirs, n: &str) -> Out {
         )));
     }
     (200, json!({ "said": crate::tr!("arrancó", "started") }))
+}
+
+// ---- the board (S-89) --------------------------------------------------------------------------
+
+/// `GET /api/tasks` (the open ones; `?all=1` is not offered: the page shows the board) and
+/// `POST /api/tasks/:id/{done,cancel}`, which close a task as `clio tasks` does. `None`: not one
+/// of them.
+pub(crate) fn tasks_route(d: &Dirs, method: &str, path: &str) -> Option<Out> {
+    let rest = path
+        .strip_prefix("/api/tasks")
+        .filter(|r| r.is_empty() || r.starts_with('/'))?;
+    let w: Vec<&str> = rest.split('/').skip(1).collect();
+    Some(match (w.as_slice(), method) {
+        ([], "GET") => (
+            200,
+            json!({ "tasks": tasks::open(d).iter().map(tasks::json_of).collect::<Vec<_>>() }),
+        ),
+        ([id, "done"], "POST") => said(tasks::close(d, id, true)),
+        ([id, "cancel"], "POST") => said(tasks::close(d, id, false)),
+        _ => not_found(),
+    })
 }
 
 // ---- wakes and the round -----------------------------------------------------------------------

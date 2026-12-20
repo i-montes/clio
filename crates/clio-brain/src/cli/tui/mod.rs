@@ -2129,6 +2129,10 @@ impl Ctx {
                 move |d, _| super::wakes::chat_command(d, &args),
                 |r| Bg::Modal(r.and_then(|x| x)),
             ),
+            Cmd::Tasks(args) => self.spawn(
+                move |d, _| super::tasks::chat_command(d, &args),
+                |r| Bg::Modal(r.and_then(|x| x)),
+            ),
             Cmd::Suggestions(args) => self.spawn(
                 move |d, _| super::suggestions::chat_command(d, &args),
                 |r| Bg::Modal(r.and_then(|x| x)),

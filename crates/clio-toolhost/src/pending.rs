@@ -872,7 +872,23 @@ fn save(state: &Path, p: &Pending) -> Result<(), String> {
         }
     }
     let text = serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?;
-    write_private(&file(state, &p.id)?, &text)
+    write_private(&file(state, &p.id)?, &text)?;
+    // Its task waits for the person, or goes on once answered (S-89).
+    let answer = match p.state {
+        State::Waiting => None,
+        State::Done { .. } => Some(!not_run(&p)),
+        State::Stored => Some(true),
+        State::Rejected | State::Expired => Some(false),
+    };
+    crate::tasks::pending_saved(
+        &crate::tasks::beside(state),
+        &p.id,
+        &p.run,
+        &p.tool,
+        answer,
+        now_ms(),
+    );
+    Ok(())
 }
 
 fn load(state: &Path, id: &str) -> Result<Pending, String> {

@@ -1,9 +1,9 @@
 //! What the panel shows, read from disk off the drawing: today's spend, the services, the next
-//! round, the wakes, the away run, the suggestions. Each source is read on its own: one that
+//! round, the wakes, the away run, the tasks, the suggestions. Each source is read on its own: one that
 //! cannot be read leaves its own field empty and the others stay.
 //!
-//! Text that did not come from Clio (wake names, conversation titles, service names, suggestion
-//! titles) is kept raw here: the drawing cleans it (`sanitize::line`) and cuts it to the width.
+//! Text that did not come from Clio (wake names, conversation titles, service names, task and
+//! suggestion titles) is kept raw here: the drawing cleans it (`sanitize::line`) and cuts it to the width.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -18,7 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use super::super::home::Dirs;
-use super::super::{away, pi, round, services, suggestions, usage};
+use super::super::{away, pi, round, services, suggestions, tasks, usage};
 use super::app::{App, section};
 use super::theme::Theme;
 use super::todo::Status;
@@ -37,6 +37,8 @@ pub struct PanelData {
     pub wakes: Vec<(String, String, String)>,
     /// The away run working now: (why, since).
     pub away: Option<(String, String)>,
+    /// Open ones, those waiting for the person first: (id, state as said, title).
+    pub tasks: Vec<(String, String, String)>,
     /// Open ones: (number, title).
     pub suggestions: Vec<(u32, String)>,
     pub at_ms: i64,
@@ -87,6 +89,10 @@ pub fn load(d: &Dirs, now_ms: i64, known: &BTreeMap<String, String>) -> PanelDat
         round_next: round::next_ms(d, now_ms).map(|at| when(at, now_ms, local_offset)),
         wakes,
         away: away::working_now(d).map(|(why, since)| (why, when(since, now_ms, local_offset))),
+        tasks: tasks::open(d)
+            .into_iter()
+            .map(|t| (t.id, tasks::state_word(t.state).to_owned(), t.title))
+            .collect(),
         suggestions: suggest::open(&suggestions::file(d), now_ms)
             .into_iter()
             .map(|s| (s.id, s.title))
@@ -258,6 +264,12 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         plain(format!("{id} {dot} {why}"))
     }));
 
+    let board = p
+        .tasks
+        .iter()
+        .map(|(id, state, title)| plain(format!("{id} {dot} {state} {dot} {title}")))
+        .collect();
+
     let suggestions = p
         .suggestions
         .iter()
@@ -266,10 +278,11 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
 
     let mut lines = vec![];
     let pick = crate::cli::words::pick;
-    let last = 4;
+    let last = 5;
     for (i, (title, rows)) in [
         (pick("Contexto", "Context"), context),
         (pick("Lista", "Checklist"), checklist),
+        (pick("Tareas", "Tasks"), board),
         (pick("En segundo plano", "Background"), background),
         (
             pick("Decisiones que te quedan", "Decisions left to you"),
@@ -424,7 +437,7 @@ mod draw_tests {
     #[test]
     fn on_a_narrow_terminal_the_panel_takes_the_conversations_place_and_the_composer_stays() {
         let s = screen_text(&with_panel(), 90, 30);
-        assert!(s.contains("Context") && s.contains("Suggestions"), "{s}");
+        assert!(s.contains("Context") && s.contains("Tasks"), "{s}");
         assert!(!s.contains("What weighs most"), "{s}");
         let rows: Vec<&str> = s.lines().collect();
         // The composer (its last row) and the footer stay under it.
@@ -478,6 +491,8 @@ mod draw_tests {
             "✓ read the config",
             "→ move the pool size",
             "• run the tests",
+            "Tasks",
+            "t2 · ready for you · Send the invoice",
             "Background",
             "sub · scout · running",
             "job · 2 running",
@@ -497,7 +512,8 @@ mod draw_tests {
         // The order of the sections.
         let at = |t: &str| s.find(t).unwrap();
         assert!(at("Context") < at("Checklist"));
-        assert!(at("Checklist") < at("Background"));
+        assert!(at("Checklist") < at("Tasks"));
+        assert!(at("Tasks") < at("Background"));
         assert!(at("Background") < at("Decisions left to you"));
         assert!(at("Decisions left to you") < at("Suggestions"));
         // The item in progress, in the accent color.
@@ -526,6 +542,7 @@ mod draw_tests {
         let s = panel_text(&a, 42, 40);
         for title in [
             "Checklist",
+            "Tasks",
             "Background",
             "Decisions left to you",
             "Suggestions",
@@ -946,7 +963,34 @@ mod tests {
         suggest_one(&d, "Tidy the notes");
         me_running(&d);
         approve(&d, &manifest("hourly", "true"), &[]);
+        // S-89: the open tasks, what waits for the person first; a closed one is not shown.
+        {
+            use clio_toolhost::tasks::{self as board, By, Task, TaskState};
+            let root = crate::cli::tasks::dir(&d);
+            for (title, state) in [
+                ("Pay the rent", TaskState::Trabajando),
+                ("Send the invoice", TaskState::ListoParaTi),
+                ("Old", TaskState::Trabajando),
+            ] {
+                board::add(&root, Task::new(title, "r1", state, By::Person), NOW).unwrap();
+            }
+            board::close(&root, "t4", "done", NOW).unwrap();
+        }
         let p = load(&d, NOW, &BTreeMap::new());
+        // (The service approved above made a task of its own, resolved.)
+        assert_eq!(
+            p.tasks[0],
+            (
+                "t3".into(),
+                "ready for you".into(),
+                "Send the invoice".into()
+            )
+        );
+        let titles: Vec<_> = p.tasks.iter().map(|t| t.2.as_str()).collect();
+        assert!(
+            titles.contains(&"Pay the rent") && !titles.contains(&"Old"),
+            "{titles:?}"
+        );
         assert_eq!(p.today, Some((1_250_000, 37)));
         assert_eq!(
             p.wakes,

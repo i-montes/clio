@@ -48,6 +48,7 @@ pub mod skills;
 pub mod ssh;
 pub mod subagent;
 pub mod suggest;
+pub mod tasks;
 mod wake_tools;
 pub mod wakes;
 pub mod walls;
@@ -198,7 +199,7 @@ pub const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
 /// Why a round's change to a unit waits for the person.
 pub const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
-const ROUND_REFUSED: [&str; 19] = [
+const ROUND_REFUSED: [&str; 22] = [
     "fs_write",
     "fs_mkdir",
     "skill_write",
@@ -219,6 +220,10 @@ const ROUND_REFUSED: [&str; 19] = [
     "wake_set",
     "wake_list",
     "wake_cancel",
+    // Tasks are the person's conversation's too (S-89).
+    "task_add",
+    "task_update",
+    "task_list",
     // A round tells the person in its notice: nothing a person is shown at once.
     "notify",
     // Suggestions are the person's conversation's (S-85): a round leaves what it found in its notice.
@@ -1142,6 +1147,10 @@ impl ToolHost {
             // `wake_set` waits for the judge when the conversation read outside text: no lock held.
             "wake_set" | "wake_list" | "wake_cancel" if !closing() => {
                 return self.wake_op(&req, &map);
+            }
+            // The judge may be asked for a task's texts: no lock held.
+            "task_add" | "task_update" | "task_list" if !closing() => {
+                return self.task_op(&req, &map);
             }
             // The judge may be asked for the text of a notification: no lock held.
             "notify" if !closing() => return self.notify_op(&req, &map),

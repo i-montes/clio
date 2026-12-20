@@ -797,8 +797,8 @@ fn runs_own(program: &str, args: &[String]) -> bool {
         [
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
             | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "away" | "wakes"
-            | "bypass" | "toolhost" | "pi-net" | "outside-guard" | "skills" | "pi" | "sessions"
-            | "ssh" | "close-session" | "web",
+            | "tasks" | "bypass" | "toolhost" | "pi-net" | "outside-guard" | "skills" | "pi"
+            | "sessions" | "ssh" | "close-session" | "web",
             ..,
         ] => true,
         _ => false,
@@ -3651,6 +3651,22 @@ mod tests {
         ] {
             assert_eq!(r.classify_command(c), Some(Control), "{c}");
             assert_eq!(item_reason(Control, c, false), Some(OWN_COMMAND), "{c}");
+            assert!(persons_own(c), "{c}");
+        }
+    }
+
+    // S-89: the board is the person's: the model has `task_list` and `task_update`, and only the
+    // person closes a task, so `clio tasks …` is one of their own commands.
+    #[test]
+    fn the_tasks_commands_are_the_persons_own() {
+        let r = HostRules::factory();
+        for c in [
+            "clio tasks",
+            "clio tasks list",
+            "clio tasks done t1",
+            "clio tasks cancel t1",
+        ] {
+            assert_eq!(r.classify_command(c), Some(Control), "{c}");
             assert!(persons_own(c), "{c}");
         }
     }

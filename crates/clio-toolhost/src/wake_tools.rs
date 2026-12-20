@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::host::now_ms;
 use crate::judge::one_line;
+use crate::tasks::TaskState;
 use crate::wakes::{self, MAX_CHAIN, MAX_SET_PER_OWN_TURN, Wake, WakeState};
 use crate::{DecisionOut, Request, Response, TextVerdict, ToolHost, lock};
 
@@ -172,6 +173,17 @@ impl ToolHost {
         if let Err(why) = wakes::check_text(name, note) {
             return no("wakes/limit", &why);
         }
+        // The task it holds (S-89): an open one, said before anything is set.
+        let tasks = crate::tasks::beside(&cfg.root);
+        let task = arg("task");
+        if let Some(id) = task
+            && !crate::tasks::get(&tasks, id).is_some_and(|t| t.state != TaskState::Cerrada)
+        {
+            return no(
+                "wakes/task",
+                &format!("there is no open task «{}»", one_line(&self.clean(id))),
+            );
+        }
         // A turn Clio started by herself (or a tool host made for one, `--away`, which counts as
         // one even if `own_turn` never came): how long the chain is and how many it set. Taken
         // before the judge is asked and given back when a later step refuses, so two calls cannot
@@ -255,11 +267,18 @@ impl ToolHost {
             .until_ms
             .map(|u| format!(", dropped if it has not run by {}", local(u)))
             .unwrap_or_default();
+        // The wake is kept whatever comes of its task.
+        let held =
+            match crate::tasks::hold_for_wake(&tasks, task, (&w.id, &w.name), &w.run, w.at_ms, now)
+            {
+                Ok(t) => format!("; task {} waits for it", t.id),
+                Err(why) => format!("; no task holds it: {why}"),
+            };
         self.wake_yes(
             req,
             "wakes/set",
             format!(
-                "wake set: «{}», {}, id {}{until}",
+                "wake set: «{}», {}, id {}{until}{held}",
                 w.name,
                 local(w.at_ms),
                 w.id

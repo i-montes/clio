@@ -765,11 +765,12 @@ clio sessions restore [id] # the trash of deleted conversations: with no id it l
 
 - **Context**: the context of this conversation as `used / cap tokens (NN% of cap)`, with the percentage of the compaction cap (`session.context_cap_tokens`, 200k by default, `/compact N` sets it), not of the model's window, which is what the context meter in the help (`F1`) divides by, so the two numbers can differ; then `today`, the spend and steps of the host-mode day (what Clio counts between sessions, which subagents and agent services also spend from; `today —` when the day's file cannot be read, which is not a day with nothing spent), and `session`, this conversation's cost.
 - **Checklist**: the agent's own checklist (`todo_write`), with the same marks as the pinned strip: done, in progress, to do.
+- **Tasks**: your board's open tasks (see "Tasks: your board"), `id · state · title`, those that wait for you (`ready for you`) first, then the most recently changed.
 - **Background**: what goes on without you. `sub`, the agent's subagents working now, with their state; `job`, how many host-mode commands were running in the background when the last turn ended; `away`, an away run working now and since when (not one whose process is gone); `wake`, each wake Clio set for herself that waits, soonest first, with its time, its name and the title of its conversation; `svc`, each service that is on and when it runs next (one that is due now shows the time of now, one waiting for the vault or a secret when it is tried again); `round`, when the next round comes, only if rounds are on and not blocked (`round.every_hours`). A time is local: `HH:MM` today, `tomorrow HH:MM`, `yesterday HH:MM`, the weekday within a week, and `MM-DD HH:MM` further.
 - **Decisions left to you**: `N waiting`, what waits for your answer in this conversation (the same count as the status line), and, below, one line for each thing that bypass left to you with its reason, until the note that lists them is written, when only the count remains.
 - **Suggestions**: the ideas Clio left you that are neither hidden nor started, `N · title`, oldest first, and under them `/start N`, which puts one in your message line.
 
-**Where each piece comes from.** The context, the checklist, the subagents, the jobs and the decisions are what the chat already has. The rest is read from Clio's own files: the day's budget, the wakes, the services and the round's state, the away run's and the suggestions' files. The reading is done off the drawing, so a slow disk never freezes the screen, and each source on its own: one that cannot be read (half written, empty, unreadable) shows `—` in its section and the others are drawn. It is read when you open the panel and again every 5 seconds while the panel is open and the chat is on screen; what is on screen is the last reading, so a wake that fires can show for up to 5 seconds. Text that Clio did not write (suggestion titles, wake and service names, conversation titles, what an away run or a bypass note says) is cleaned of control characters and escape sequences before it is drawn, and cut to the panel's width with `…`.
+**Where each piece comes from.** The context, the checklist, the subagents, the jobs and the decisions are what the chat already has. The rest is read from Clio's own files: the day's budget, the tasks, the wakes, the services and the round's state, the away run's and the suggestions' files. The reading is done off the drawing, so a slow disk never freezes the screen, and each source on its own: one that cannot be read (half written, empty, unreadable) shows `—` in its section and the others are drawn. It is read when you open the panel and again every 5 seconds while the panel is open and the chat is on screen; what is on screen is the last reading, so a wake that fires can show for up to 5 seconds. Text that Clio did not write (suggestion titles, wake and service names, conversation titles, what an away run or a bypass note says) is cleaned of control characters and escape sequences before it is drawn, and cut to the panel's width with `…`.
 
 ### Chat commands
 
@@ -798,6 +799,7 @@ A `/` as the first letter of an empty message opens, over the box you type in, t
 | `/mcp [list \| get \| on \| off \| confirm \| remove \| logs \| login \| logout <name> \| allow \| ask <name> <tool> \| add \| add-json …]` |  | MCP servers: list them, add one, sign in to a remote one, look at their tools (confirm is optional), turn one on or off, choose which tools ask |
 | `/round` |  | Clio's rounds: when she last looked by herself, and what she told you |
 | `/wakes [cancel <id>]` |  | the wakes Clio set herself, in every conversation: list them, cancel one |
+| `/tasks [done \| cancel \| show <id>]` | `/tareas` | the person's board: what Clio works on and what waits for you; close one as done or cancelled |
 | `/suggestions` |  | the ideas Clio left you: /start N puts one in your message line, /hide N hides it |
 | `/start <N>` |  | put suggestion N in your message line, to read, change and send |
 | `/hide <N>` |  | hide suggestion N: Clio does not suggest it again for 30 days |
@@ -949,6 +951,28 @@ In a host-mode conversation of yours, Clio can set an alarm for herself: a **wak
 **You see them and you cancel them.** `/wakes` in the chat and `clio wakes` list every wake, of every conversation, with its local time, its state (`waiting`, `ran …`, `dropped: …`, `cancelled`) and the title of its conversation. `/wakes cancel <id>` and `clio wakes cancel <id>` cancel a waiting one; `clio wakes show <id>` prints its note. All of that is yours: a model's run of `clio wakes` waits for you. Starting a new conversation (`/new`) takes no wakes away: a wake stays with its conversation and runs in it. The note is never written to the action log (it holds the wake's name and id), and a settled wake is cleaned away about a week later.
 
 **Notifications.** `notify` shows one line on the desktop with the title `Clio`, through the machine's own `/usr/bin/notify-send`. What goes out is cleaned first: a secret is crossed out and hidden characters are taken out, the text is one line of at most 120 characters, every link becomes `[link]` and `&`, `<` and `>` are escaped. Six an hour at most on the machine, counted for all your conversations; the seventh is refused and she is told to say it in her message instead. In a conversation that read outside text the judge reads what would go out, and if it flags it or does not answer, only `something waits for you` goes out (a flag also marks the conversation); a marked conversation notifies nothing. Where the machine has no `notify-send` the tool says so, and `clio doctor` warns. In an away run, the texts she showed come back in the run's notice (`she notified you: «…»`, see "Away"). A notification is the model's words: it never has a link, but read it like any message from her.
+
+## Tasks: your board
+
+What you ask that takes time, or that someone has to come back to, is a **task** on one board for the whole machine (S-89), kept in `<data>/tasks/` (one file per task, readable only by you). A quick answer is not a task, and the steps of a job stay in the checklist (`todo_write`), which is another thing. A task has a title, a note, its state, when it is due, who asked for it (you or Clio), its history, and its channel (`principal` for now: channels come later). The states:
+
+| State | Means |
+|---|---|
+| `trabajando` (working) | Clio is on it |
+| `listo_para_ti` (ready for you) | it waits for you: to look, approve or answer |
+| `detenida` (on hold) | blocked, or waiting for someone else or for a date |
+| `siguiente` (next) | yours to do |
+| `resuelta` (resolved) | Clio finished it; you close it |
+| `cerrada` (closed) | closed by you; it goes after 90 days |
+
+**Clio keeps it.** In your own host-mode conversation (never in a round, a review, a subagent, an agent service or `clio run`) she has `task_add`, `task_update` and `task_list`; the list shows every conversation's tasks. She never closes one: she leaves it `resuelta` and you close it. Its texts go through the vault's cleaner (one with something shaped like a secret is not kept) and, in a conversation that read outside text, the judge; a conversation the judge marked writes none. At most 200 open and 40 new in a day, a title of 120 characters in one line, a note of 2048 and a line of history of 300 (the last 50 lines are kept).
+
+**The board keeps itself in step**, whatever the model remembers:
+
+- **A reminder is a task.** `wake_set` holds the task it is given (`task`), or a new one named after the wake, `detenida` until the wake's time; when the wake fires it goes back to `trabajando`. A wake dropped or cancelled only says so in the task's history.
+- **What waits for your yes is a task.** What is set aside for your approval joins the newest open task Clio is on in that conversation (or a new one, `Visto bueno: <tool>`, named by the tool alone) and puts it in `listo_para_ti`. When nothing of it waits any more, Clio's task goes back to `trabajando` if you approved, or to `detenida` if you rejected it or it expired; a task made only for it is left `resuelta`, for you to close. You still answer the item itself where you always did (`/pending`, the box, the page): the task only shows it.
+
+**You see it and you close it.** `/tasks` (or `/tareas`) in the chat and `clio tasks` list the open ones, those that wait for you first; `clio tasks list --all` adds the closed ones, and `clio tasks show <id>` (or `/tasks show <id>`) prints its note and history. `done <id>` and `cancel <id>` close one (as done or as cancelled), and cancel its wake if it still waits. The panel (`Ctrl-T`) has a **Tasks** section. The page reads the same board: `GET /api/tasks` gives the open ones, and `POST /api/tasks/<id>/done` and `/cancel` close one, with the page's session and key (S-88). All of it is yours: a model's run of `clio tasks` waits for your yes.
 
 ## The page (`clio web`)
 

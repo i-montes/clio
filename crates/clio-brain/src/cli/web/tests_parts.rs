@@ -13,7 +13,7 @@ use super::super::{away, mcp_servers, services, skills};
 use super::auth;
 use super::tests::{Got, Running, call, get, json_post, login, start};
 
-const READS: [&str; 7] = [
+const READS: [&str; 8] = [
     "/api/parts/mcp",
     "/api/parts/mcp/srv",
     "/api/parts/skills",
@@ -21,9 +21,10 @@ const READS: [&str; 7] = [
     "/api/parts/wakes",
     "/api/parts/round",
     "/api/parts/away",
+    "/api/tasks",
 ];
 
-const WRITES: [&str; 12] = [
+const WRITES: [&str; 14] = [
     "/api/parts/mcp/srv/on",
     "/api/parts/mcp/srv/confirm",
     "/api/parts/mcp/srv/remove",
@@ -36,6 +37,8 @@ const WRITES: [&str; 12] = [
     "/api/parts/wakes/w1/cancel",
     "/api/parts/round/now",
     "/api/parts/away/off",
+    "/api/tasks/t1/done",
+    "/api/tasks/t1/cancel",
 ];
 
 pub(super) struct Page {
@@ -299,6 +302,46 @@ fn services_wakes_and_away_change_what_the_command_line_changes() {
     assert!(!away::is_off(&d));
     // Nothing works away now: nothing to stop, and it says so.
     assert_eq!(p.post("/api/parts/away/stop", &json!({})).status, 422);
+}
+
+// S-89: the board comes from the store `clio tasks` reads, what waits for the person first, its
+// texts cleaned; closing a task from the page is closing it from the command line.
+#[test]
+fn the_board_is_read_and_closed_from_the_page() {
+    use clio_toolhost::tasks::{self, By, Task, TaskState};
+    let t = tempfile::tempdir().unwrap();
+    let d = dirs_in(t.path());
+    let root = super::super::tasks::dir(&d);
+    let now = super::super::now_ms();
+    tasks::add(
+        &root,
+        Task::new("pay the rent", "r1", TaskState::Trabajando, By::Person),
+        now,
+    )
+    .unwrap();
+    let mut yours = Task::new("send\u{1b}[2J it", "r1", TaskState::ListoParaTi, By::Clio);
+    yours.note = "to Ana".into();
+    tasks::add(&root, yours, now).unwrap();
+    let p = Page::new(&d);
+    let board = p.get("/api/tasks");
+    let all = board["tasks"].as_array().unwrap();
+    assert_eq!(all.len(), 2, "{board}");
+    assert_eq!(all[0]["id"], "t2");
+    assert_eq!(all[0]["state"], "listo_para_ti");
+    assert_eq!(all[0]["note"], "to Ana");
+    assert!(
+        !all[0]["title"].as_str().unwrap().contains('\u{1b}'),
+        "{board}"
+    );
+    p.ok("/api/tasks/t1/done", &json!({}));
+    assert_eq!(tasks::get(&root, "t1").unwrap().state, TaskState::Cerrada);
+    p.ok("/api/tasks/t2/cancel", &json!({}));
+    assert!(p.get("/api/tasks")["tasks"].as_array().unwrap().is_empty());
+    // Closed already, or not there: refused; another verb or a deeper path: not found.
+    assert_eq!(p.post("/api/tasks/t1/done", &json!({})).status, 422);
+    assert_eq!(p.post("/api/tasks/t9/cancel", &json!({})).status, 422);
+    assert_eq!(p.post("/api/tasks/t1/reopen", &json!({})).status, 404);
+    assert_eq!(p.post("/api/tasksx", &json!({})).status, 404);
 }
 
 // A round from the page runs on a worker; the page asks until it ends and gets what it came to,

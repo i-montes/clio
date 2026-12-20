@@ -505,7 +505,8 @@ fn a_persons_turn_starts_the_chain_at_zero() {
     assert_eq!(stored(&e)[1].chain, 0);
 }
 
-// S-82: the reply says the name, the local time and the id; the wake waits.
+// S-82: the reply says the name, the local time and the id, and the task it holds (S-89); the
+// wake waits.
 #[test]
 fn the_reply_names_the_wake_its_local_time_and_its_id() {
     let e = env();
@@ -521,7 +522,10 @@ fn the_reply_names_the_wake_its_local_time_and_its_id() {
     assert!(r.ok, "{}", r.content);
     assert_eq!(
         r.content,
-        format!("wake set: «check-build», {}, id w1", at.replace('T', " "))
+        format!(
+            "wake set: «check-build», {}, id w1; task t1 waits for it",
+            at.replace('T', " ")
+        )
     );
     let w = &stored(&e)[0];
     assert_eq!(
@@ -546,7 +550,7 @@ fn until_is_told_and_bounded() {
     assert!(r.ok, "{}", r.content);
     assert!(
         r.content.ends_with(&format!(
-            ", dropped if it has not run by {}",
+            ", dropped if it has not run by {}; task t1 waits for it",
             until.replace('T', " ")
         )),
         "{}",

@@ -344,6 +344,12 @@ pub fn cancel(root: &Path, id: &str) -> Result<Wake, String> {
     }
     w.state = WakeState::Cancelled;
     save(root, &w)?;
+    crate::tasks::wake_settled(
+        &crate::tasks::beside(root),
+        id,
+        &w.state,
+        crate::host::now_ms(),
+    );
     Ok(w)
 }
 
@@ -417,7 +423,15 @@ pub fn settle_as(root: &Path, id: &str, who: &Claimant, s: WakeState) -> Result<
         return Err(format!("wake «{id}» is firing in another process"));
     }
     w.state = s;
-    save(root, &w)
+    save(root, &w)?;
+    // Its task goes on, or its history says why not (S-89).
+    crate::tasks::wake_settled(
+        &crate::tasks::beside(root),
+        id,
+        &w.state,
+        crate::host::now_ms(),
+    );
+    Ok(())
 }
 
 fn alive(c: &Claimant) -> bool {
