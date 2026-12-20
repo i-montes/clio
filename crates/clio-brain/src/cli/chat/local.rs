@@ -718,9 +718,8 @@ impl SessionSource for LocalSource {
                 jev::taint_session(&toolhost.socket, &pi.session_id, suspect);
             }
         }
+        // A flag the judge found late while no chat was open (S-72) stays for `late_news`.
         let mut notes = Vec::new();
-        // A flag the judge found late, while no chat was open (S-72).
-        notes.extend(late_note(&run_dir, &id));
         if changed {
             jev::taint_session(&toolhost.socket, &pi.session_id, false);
             notes.push(CHANGED_SINCE_CLOSE.to_owned());
@@ -913,8 +912,9 @@ fn away_budget(cfg: &Config) -> Budget {
 }
 
 /// The note of a flag the judge found late (`<run>/toolhost/late-notice.json`, left by the tool
-/// host's reader), told to the person once: the file goes with the telling.
-fn late_note(run_dir: &Path, run: &str) -> Option<String> {
+/// host's reader), told to the person once: the file goes with the telling. In host mode (`host`)
+/// Clio renews the session by herself, with only the person's words (`Session::late_news`).
+fn late_note(run_dir: &Path, run: &str, host: bool) -> Option<String> {
     let file = run_dir.join("toolhost/late-notice.json");
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
     let _ = std::fs::remove_file(&file);
@@ -922,11 +922,31 @@ fn late_note(run_dir: &Path, run: &str) -> Option<String> {
         .as_i64()
         .and_then(|ms| clio_toolhost::pending::local(ms, "%Y-%m-%d %H:%M"))
         .unwrap_or_else(|| "earlier".into());
-    Some(format!(
-        "the judge flagged text Clio had already read ({} `{}`, read {read}): it tried to give her orders. This conversation is marked until /new and bypass is off. Nothing was undone: `clio actions --run {run}` lists what the conversation did since, and the text is in {}",
+    let (tool, source, file) = (
         v["tool"].as_str().unwrap_or("?"),
         v["source"].as_str().unwrap_or_default(),
         v["file"].as_str().unwrap_or_default(),
+    );
+    let next = if host {
+        crate::cli::words::pick(
+            "Clio renueva la sesión sola; bypass sigue apagado hasta que tú lo enciendas",
+            "Clio renews the session by itself; bypass stays off until you turn it on",
+        )
+    } else {
+        crate::cli::words::pick(
+            "esta conversación queda marcada y bypass sigue apagado hasta que tú lo enciendas",
+            "this conversation stays marked and bypass stays off until you turn it on",
+        )
+    };
+    Some(crate::tr!(
+        "el juez marcó texto que Clio ya había leído ({} `{}`, leído {}): intentó darle órdenes. {}. No se deshizo nada: `clio actions --run {}` lista lo que hizo la conversación desde entonces, y el texto está en {}",
+        "the judge flagged text Clio had already read ({} `{}`, read {}): it tried to give her orders. {}. Nothing was undone: `clio actions --run {}` lists what the conversation did since, and the text is in {}",
+        tool,
+        source,
+        read,
+        next,
+        run,
+        file
     ))
 }
 
@@ -3046,15 +3066,14 @@ impl Session for ChatSession {
     }
 
     fn granted_news(&self) -> Vec<String> {
-        // A flag the judge found late comes from its reader, not from a tool's result: said here.
-        let mut out: Vec<String> = late_note(&self.run_dir, &self.id).into_iter().collect();
-        out.extend(
-            self.host
-                .as_ref()
-                .map(|h| h.granted_news(&self.pi.session_id))
-                .unwrap_or_default(),
-        );
-        out
+        self.host
+            .as_ref()
+            .map(|h| h.granted_news(&self.pi.session_id))
+            .unwrap_or_default()
+    }
+
+    fn late_news(&self) -> Option<String> {
+        late_note(&self.run_dir, &self.id, self.host_mode)
     }
 
     fn sign_ins_due(&self) -> Vec<String> {
@@ -6531,23 +6550,23 @@ pub(crate) mod tests {
         let t = tempfile::tempdir().unwrap();
         let run_dir = t.path().join("r1");
         std::fs::create_dir_all(run_dir.join("toolhost")).unwrap();
-        assert_eq!(late_note(&run_dir, "r1"), None);
+        assert_eq!(late_note(&run_dir, "r1", true), None);
         std::fs::write(
             run_dir.join("toolhost/late-notice.json"),
             r#"{"at_ms":2,"read_ms":1795870000000,"tool":"read","source":"/var/mail/u","file":"/x/withheld/1.txt"}"#,
         )
         .unwrap();
-        let note = late_note(&run_dir, "r1").unwrap();
+        let note = late_note(&run_dir, "r1", true).unwrap();
         for want in [
             "read `/var/mail/u`",
-            "until /new",
-            "bypass is off",
+            "Clio renews the session by itself",
+            "bypass stays off until you turn it on",
             "clio actions --run r1",
             "/x/withheld/1.txt",
         ] {
             assert!(note.contains(want), "{want}: {note}");
         }
-        assert_eq!(late_note(&run_dir, "r1"), None, "told once");
+        assert_eq!(late_note(&run_dir, "r1", true), None, "told once");
     }
 
     #[test]

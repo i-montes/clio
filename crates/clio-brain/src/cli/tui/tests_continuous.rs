@@ -45,6 +45,7 @@ pub(super) fn opened(id: &str, history: Vec<Value>) -> Box<ChatInfo> {
         resume: false,
         news: vec![],
         first_day: false,
+        late: None,
     })
 }
 
@@ -404,9 +405,14 @@ fn a_drawer_session_that_fails_to_open_gives_the_message_back() {
     assert!(!a.chat.items.contains(&Item::User("hola".into())));
 }
 
-/// A Pi session open on `sid`, a turn running.
+/// A host-mode Pi session open on `sid`, a turn running.
 fn turn_running() -> App {
-    let mut a = pi(true);
+    turn_running_in(true)
+}
+
+/// `turn_running`, in host mode or not.
+fn turn_running_in(host: bool) -> App {
+    let mut a = pi(host);
     a.chat = super::chat::Chat::opening(1, 0);
     a.chat.opened("sid".into(), "/w".into(), &[], None, 0);
     a.chat.running = true;
@@ -445,12 +451,11 @@ fn last_note(a: &App) -> String {
     }
 }
 
-// Past the cap, the turn that ends is followed by the compaction `/compact` sends, with a quiet
-// note; what the person types meanwhile stays in the composer. One that leaves it still over the
-// cap says so once, and nothing tries again before another turn ends.
+// Copy mode, past the cap: the turn that ends is followed by the compaction `/compact` sends, and
+// its result is the one line it leaves; what the person types meanwhile stays in the composer.
 #[test]
 fn a_context_over_the_cap_is_compacted_when_the_turn_ends() {
-    let (a, cmds) = feed(turn_running(), vec![settled(Some(150_000))]);
+    let (a, cmds) = feed(turn_running_in(false), vec![settled(Some(150_000))]);
     assert_eq!(cmds, vec![Cmd::LoadSessions, check()]);
     assert!(!a.chat.compacting);
     let mut a = a;
@@ -458,10 +463,9 @@ fn a_context_over_the_cap_is_compacted_when_the_turn_ends() {
     let (a, cmds) = feed(a, vec![settled(Some(240_000))]);
     assert_eq!(cmds, vec![Cmd::LoadSessions, Cmd::Compact(String::new())]);
     assert!(a.chat.compacting && a.chat.auto_compact);
-    let n = last_note(&a);
     assert!(
-        n.contains("240k") && n.contains("200k") && n.contains("automatically"),
-        "{n}"
+        !a.chat.items.iter().any(|i| matches!(i, Item::Note(_))),
+        "no line before"
     );
     // Keys still go to the composer, at once.
     let (a, cmds) = feed(a, typed("sigo"));
@@ -471,7 +475,6 @@ fn a_context_over_the_cap_is_compacted_when_the_turn_ends() {
         a,
         vec![Input::Bg(Bg::Compacted(
             Ok("context compacted: from 240k to about 210k tokens".into()),
-            Some(210_000),
             None,
         ))],
     );
@@ -481,10 +484,10 @@ fn a_context_over_the_cap_is_compacted_when_the_turn_ends() {
         "{cmds:?}"
     );
     assert!(!a.chat.compacting && !a.chat.auto_compact);
-    let n = last_note(&a);
-    assert!(
-        n.contains("still over the cap") && n.contains("/compact N"),
-        "{n}"
+    assert_eq!(
+        last_note(&a),
+        "context compacted: from 240k to about 210k tokens",
+        "its result only"
     );
     assert_eq!(a.chat.input, "sigo");
     // The person's own `/compact`, over the cap or not, says only what it did.
@@ -494,42 +497,10 @@ fn a_context_over_the_cap_is_compacted_when_the_turn_ends() {
         a,
         vec![Input::Bg(Bg::Compacted(
             Ok("context compacted".into()),
-            Some(210_000),
             None,
         ))],
     );
     assert_eq!(last_note(&a), "context compacted");
-}
-
-// "Still over the cap" is said once, not after every turn's compaction; once the context is back
-// under the cap, a later one says it again.
-#[test]
-fn still_over_the_cap_is_said_once() {
-    let compacted = || {
-        Input::Bg(Bg::Compacted(
-            Ok("context compacted".into()),
-            Some(210_000),
-            None,
-        ))
-    };
-    let said = |a: &App| {
-        a.chat
-            .items
-            .iter()
-            .filter(|i| matches!(i, Item::Note(n) if n.contains("still over the cap")))
-            .count()
-    };
-    let (mut a, _) = feed(turn_running(), vec![settled(Some(240_000)), compacted()]);
-    assert_eq!(said(&a), 1);
-    a.chat.running = true;
-    let (mut a, cmds) = feed(a, vec![settled(Some(230_000)), compacted()]);
-    assert!(cmds.contains(&Cmd::Compact(String::new())), "{cmds:?}");
-    assert_eq!(said(&a), 1, "not again");
-    a.chat.running = true;
-    let (mut a, _) = feed(a, vec![settled(Some(100_000))]);
-    a.chat.running = true;
-    let (a, _) = feed(a, vec![settled(Some(240_000)), compacted()]);
-    assert_eq!(said(&a), 2, "back under the cap, then over again");
 }
 
 // An automatic compaction does not keep the person from quitting (Ctrl-C, /quit), and Esc stops
@@ -539,17 +510,17 @@ fn still_over_the_cap_is_said_once() {
 fn an_automatic_compaction_can_be_left_or_stopped() {
     use crossterm::event::{KeyEvent, KeyModifiers};
     let ctrl_c = || Input::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
-    let (a, _) = feed(turn_running(), vec![settled(Some(240_000))]);
+    let (a, _) = feed(turn_running_in(false), vec![settled(Some(240_000))]);
     assert!(a.chat.compacting && a.chat.auto_compact);
     let (q, _) = feed(a, vec![ctrl_c()]);
     assert!(q.quit, "Ctrl-C quits");
-    let (a, _) = feed(turn_running(), vec![settled(Some(240_000))]);
+    let (a, _) = feed(turn_running_in(false), vec![settled(Some(240_000))]);
     let mut inputs = typed("/quit");
     inputs.push(key(KeyCode::Enter));
     let (q, _) = feed(a, inputs);
     assert!(q.quit, "/quit quits");
 
-    let (a, _) = feed(turn_running(), vec![settled(Some(240_000))]);
+    let (a, _) = feed(turn_running_in(false), vec![settled(Some(240_000))]);
     let (a, cmds) = feed(a, vec![key(KeyCode::Esc)]);
     assert_eq!(cmds, vec![Cmd::CompactAbort]);
     assert_eq!(last_note(&a), "stopping the automatic compaction…");
@@ -560,14 +531,13 @@ fn an_automatic_compaction_can_be_left_or_stopped() {
         vec![Input::Bg(Bg::Compacted(
             Err("Compaction cancelled".into()),
             None,
-            None,
         ))],
     );
     assert_eq!(last_note(&a), "the automatic compaction was stopped");
     assert!(!a.chat.compacting && !a.chat.aborting);
 
     // The person's own `/compact`: waited for.
-    let (mut a, _) = feed(turn_running(), vec![settled(Some(100_000))]);
+    let (mut a, _) = feed(turn_running_in(false), vec![settled(Some(100_000))]);
     a.chat.compacting = true;
     let (a, cmds) = feed(a, vec![key(KeyCode::Esc), ctrl_c()]);
     assert!(cmds.is_empty() && !a.quit, "{cmds:?}");
@@ -598,13 +568,13 @@ fn nothing_is_compacted_by_itself_while_something_waits() {
         ("held", |a| a.chat.queued = Some("hola".into())),
     ];
     for (what, set) in cases {
-        let mut a = turn_running();
+        let mut a = turn_running_in(false);
         set(&mut a);
         let (a, cmds) = feed(a, vec![settled(Some(900_000))]);
         assert_eq!(cmds, vec![Cmd::LoadSessions], "{what}");
         assert!(!a.chat.compacting, "{what}");
     }
-    let (_, cmds) = feed(turn_running(), vec![settled(None)]);
+    let (_, cmds) = feed(turn_running_in(false), vec![settled(None)]);
     assert_eq!(cmds, vec![Cmd::LoadSessions, check()]);
 }
 
@@ -2193,4 +2163,203 @@ fn the_runtime_renews_the_open_session() {
         ))
     );
     assert_eq!(run_of("w1"), "new");
+}
+
+/// What of `cmds` renews the session, and why.
+fn rotates(cmds: &[Cmd]) -> Vec<crate::cli::chat::carry::Why> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            Cmd::Rotate { why, .. } => Some(*why),
+            _ => None,
+        })
+        .collect()
+}
+
+// Host mode, past the cap: the turn that ends renews the session instead of compacting it, with
+// no line before (the renewal says its own); under the cap nothing.
+#[test]
+fn over_the_cap_a_host_session_is_renewed_and_not_compacted() {
+    use crate::cli::chat::carry::Why;
+    let (a, cmds) = feed(turn_running(), vec![settled(Some(150_000))]);
+    assert!(rotates(&cmds).is_empty() && !a.chat.opening, "{cmds:?}");
+    let (a, cmds) = feed(turn_running(), vec![settled(Some(240_000))]);
+    assert_eq!(rotates(&cmds), [Why::Cap], "{cmds:?}");
+    assert!(!cmds.contains(&Cmd::Compact(String::new())));
+    assert!(a.chat.opening && !a.chat.compacting);
+    assert!(!a.chat.items.iter().any(|i| matches!(i, Item::Note(_))));
+}
+
+// A conversation reopened over the cap (away or a wake made it grow) is renewed as it opens,
+// before the first message; under the cap, or in copy mode, it is not.
+#[test]
+fn a_conversation_reopened_over_the_cap_is_renewed_at_once() {
+    use crate::cli::chat::carry::Why;
+    use clio_brain::pi::rpc::{ContextUsage, SessionStats};
+    let reopen = |tokens: u64, host: bool| {
+        let (mut a, seq) = open_second();
+        a.host = host;
+        let mut info = opened("b", vec![]);
+        info.refresh = Some(crate::cli::chat::Refresh {
+            stats: SessionStats {
+                context: Some(ContextUsage {
+                    tokens: Some(tokens),
+                    window: 400_000,
+                    percent: None,
+                }),
+                ..SessionStats::default()
+            },
+            tainted: false,
+            egress_denied: vec![],
+            masked: 0,
+            withheld: vec![],
+            judge_silent: false,
+            jobs: 0,
+        });
+        feed(
+            a,
+            vec![Input::Bg(Bg::ChatOpened {
+                seq,
+                result: Ok(info),
+            })],
+        )
+        .1
+    };
+    assert_eq!(rotates(&reopen(240_000, true)), [Why::Cap]);
+    assert!(rotates(&reopen(100_000, true)).is_empty());
+    assert!(rotates(&reopen(240_000, false)).is_empty());
+}
+
+// A flag the judge found late is its own signal (`Bg::Late`), never read from a text: its line,
+// then the session is renewed with only the person's words, at once when the chat is idle, at the
+// end of the turn otherwise. It outranks any other reason; a renewal held back (`NOT_NOW`) is
+// tried again when the next turn ends; one that failed is not dropped either.
+#[test]
+fn a_late_flag_renews_the_session_with_only_the_persons_words() {
+    use crate::cli::chat::carry::Why;
+    let (a, _) = open_and_idle();
+    let (a, cmds) = feed(a, vec![Input::Bg(Bg::Late("flagged".into()))]);
+    assert_eq!(rotates(&cmds), [Why::Late]);
+    assert!(texts(&a).contains(&"flagged".to_owned()));
+    // Mid-turn: at the turn's end; Late outranks a new connector and the cap.
+    let switched = Input::Bg(Bg::Switched(Ok("connector: openai · gpt-6.".into())));
+    let (a, cmds) = feed(
+        turn_running(),
+        vec![switched, Input::Bg(Bg::Late("flagged".into()))],
+    );
+    assert!(rotates(&cmds).is_empty());
+    let (mut a, cmds) = feed(a, vec![settled(Some(240_000))]);
+    assert_eq!(rotates(&cmds), [Why::Late]);
+    // Held back, and failed: tried again when the next turn ends.
+    for e in [super::app::NOT_NOW, "Pi exited"] {
+        let seq = a.chat.seq;
+        let (b, _) = feed(
+            a,
+            vec![Input::Bg(Bg::Rotated {
+                seq,
+                result: Err(e.into()),
+            })],
+        );
+        assert_eq!(b.chat.rotate_due, Some(Why::Late), "{e}");
+        let mut b = b;
+        b.chat.running = true;
+        let (b, cmds) = feed(b, vec![settled(Some(100_000))]);
+        assert_eq!(rotates(&cmds), [Why::Late], "{e}");
+        a = b;
+    }
+    // Done: nothing more.
+    let seq = a.chat.seq;
+    let (mut a, _) = feed(
+        a,
+        vec![Input::Bg(Bg::Rotated {
+            seq,
+            result: Ok(opened("c", vec![])),
+        })],
+    );
+    assert_eq!(a.chat.rotate_due, None);
+    a.chat.running = true;
+    let (_, cmds) = feed(a, vec![settled(Some(100_000))]);
+    assert!(rotates(&cmds).is_empty());
+    // Copy mode has no renewal: the line only.
+    let (mut a, _) = open_and_idle();
+    a.host = false;
+    let (a, cmds) = feed(a, vec![Input::Bg(Bg::Late("flagged".into()))]);
+    assert!(rotates(&cmds).is_empty() && a.chat.rotate_due.is_none());
+    // Flagged while no chat was open: said and renewed as the chat opens.
+    let (a, seq) = open_second();
+    let mut info = opened("b", vec![]);
+    info.late = Some("flagged".into());
+    let (a, cmds) = feed(
+        a,
+        vec![Input::Bg(Bg::ChatOpened {
+            seq,
+            result: Ok(info),
+        })],
+    );
+    assert_eq!(rotates(&cmds), [Why::Late]);
+    assert!(texts(&a).contains(&"flagged".to_owned()));
+}
+
+// Another connector (or another connector's model) is saved: its line says Clio renews the
+// session once the chat is idle, never to type `/new`, and she does; a cap's reason does not
+// override it, a held-back one waits for the end of the turn.
+#[test]
+fn a_new_connector_renews_the_session_once_the_chat_is_idle() {
+    use crate::cli::chat::carry::Why;
+    let switched = || Input::Bg(Bg::Switched(Ok("connector: openai · gpt-6.".into())));
+    let (a, _) = open_and_idle();
+    let (a, cmds) = feed(a, vec![switched()]);
+    assert_eq!(rotates(&cmds), [Why::Connector]);
+    let flash = a.flash.clone().unwrap();
+    assert_eq!(
+        flash,
+        "connector: openai · gpt-6. Clio renews the session as soon as the chat is idle."
+    );
+    assert!(!flash.contains("/new"));
+    let (a, cmds) = feed(turn_running(), vec![switched()]);
+    assert!(rotates(&cmds).is_empty());
+    let (_, cmds) = feed(a, vec![settled(Some(100_000))]);
+    assert_eq!(rotates(&cmds), [Why::Connector]);
+    // With no session open the next one takes it, and nothing is renewed.
+    let mut a = pi(true);
+    a.chat = super::chat::Chat::draft(0);
+    let (a, cmds) = feed(a, vec![switched()]);
+    assert!(rotates(&cmds).is_empty());
+    assert!(
+        a.flash
+            .as_deref()
+            .is_some_and(|f| f.ends_with("It applies from the next session."))
+    );
+}
+
+// Hours idle: the person writes 3 hours or more after the last turn ended, the context over a
+// quarter of the window: the message waits for a fresh session and goes there. Less time, or a
+// small context, and it goes out at once.
+#[test]
+fn hours_idle_with_a_large_context_renew_before_the_message() {
+    use crate::cli::chat::carry::Why;
+    const H: u64 = 60 * 60 * 1000;
+    let idle = |tokens: u64, hours: u64| {
+        let mut a = turn_running();
+        a.now_ms = 1_800_000_000_000;
+        let (mut a, _) = feed(a, vec![settled(Some(tokens))]);
+        a.now_ms = a.chat.idle_since_ms + hours * H;
+        let mut inputs = typed("hola");
+        inputs.push(key(KeyCode::Enter));
+        feed(a, inputs)
+    };
+    // 120k of a 400k window is over a quarter.
+    let (a, cmds) = idle(120_000, 3);
+    assert_eq!(rotates(&cmds), [Why::Idle], "{cmds:?}");
+    assert!(!cmds.iter().any(|c| matches!(c, Cmd::ChatSend { .. })));
+    assert_eq!(a.chat.queued.as_deref(), Some("hola"));
+    for (tokens, hours) in [(120_000, 2), (90_000, 5)] {
+        let (_, cmds) = idle(tokens, hours);
+        assert!(rotates(&cmds).is_empty(), "{tokens} {hours}");
+        assert!(
+            cmds.contains(&Cmd::ChatSend {
+                text: "hola".into()
+            }),
+            "{cmds:?}"
+        );
+    }
 }

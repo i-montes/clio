@@ -1780,7 +1780,7 @@ fn a_write_is_refused_on_its_own_arguments_or_a_secret() {
 
 // ---------------------------------------------------------------- the person's blocks
 
-const OUTSIDE: &str = "this session read content from outside: identity and what is watched are only changed in a clean session. Open a new session and ask for it there.";
+const OUTSIDE: &str = "this session read content from outside: identity and what is watched are only changed in a clean session. It waits for a clean session, which Clio opens by herself; say it is left for then and never ask the person to open one.";
 
 fn edit(e: &Env, session: &str, args: Value) -> Response {
     call(e, session, "memory_block_edit", args)

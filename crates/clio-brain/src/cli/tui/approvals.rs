@@ -2054,6 +2054,7 @@ mod tests {
             resume: false,
             news: vec![],
             first_day: false,
+            late: None,
         };
         let seq = a.chat_seq;
         let (a, cmds) = feed(

@@ -5,8 +5,6 @@
 use serde_json::Value;
 
 /// Why Clio renews the session.
-// Its triggers come in the next change (`tui::app::rotate`): until then only the tests name them.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
     /// The context passed the cap.

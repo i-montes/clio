@@ -4,7 +4,8 @@
 //! few windows. So a chat's host keeps each such text (`<run_dir>/unjudged/`), and one reader
 //! thread of the session's service finishes judging them the patient way (`verdict_paced`). Read
 //! clean, the conversation's `unjudged` mark ends. With orders in it, the flag comes late: the
-//! model read it already, the conversation is `suspect` and `late`, and only `/new` ends that.
+//! model read it already, the conversation is `suspect` and `late`, and only a fresh session
+//! ends that (Clio opens it by herself, with only the person's words).
 
 use std::fs;
 use std::io::Write;
@@ -30,7 +31,7 @@ const WAIT: Duration = Duration::from_secs(10);
 /// The mark beside `suspect` when it came from another agent's instruction file that hides what
 /// it asks to run (S-77): a list's flag, on a file Clio read under a notice.
 pub const CONCEALS: &str = "conceals";
-/// The mark a flag found late leaves beside `suspect` (`tainted.json`): it ends only with `/new`.
+/// The mark a flag found late leaves beside `suspect` (`tainted.json`): only a fresh session ends it.
 pub const LATE: &str = "late";
 
 const IDLE: u8 = 0;
@@ -395,14 +396,14 @@ impl ToolHost {
     }
 
     /// The judge flagged text this conversation had already read (`flag_late`), or an act of
-    /// Clio's own under bypass: only `/new` ends that.
+    /// Clio's own under bypass: only a fresh session ends that.
     pub(crate) fn is_late(&self) -> bool {
         self.marked(LATE)
     }
 
     /// The person's yes in the `/bypass on` box ends what the judge cannot settle: `suspect`
     /// (a text withheld, which the model never read) and `unjudged` (texts not all kept). Only
-    /// the brain asks, with its token; never after a late flag, which ends with `/new` alone.
+    /// the brain asks, with its token; never after a late flag, which only a fresh session ends.
     /// What was kept stays for the reader, and a flag it finds later is a flag found late.
     pub(crate) fn clear_marks(
         &self,
@@ -426,7 +427,7 @@ impl ToolHost {
             return self.refuse(
                 &req.id,
                 "clear-marks",
-                "the judge flagged text Clio had already read, or an act of her own: only /new ends that"
+                "the judge flagged text Clio had already read, or an act of her own: only a fresh session ends that: Clio opens one by itself; never ask the person to start one"
                     .into(),
                 tainted,
             );

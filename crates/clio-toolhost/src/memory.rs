@@ -91,7 +91,7 @@ const BLOCK_EDIT_DESCRIPTION: &str = "Change one of the person's blocks as the p
 /// What a session that read outside content hears when it tries to change a block and nobody can
 /// be asked (no person, as in `clio run`): the person's own words only enter from a clean session
 /// or with the person's approval (S-05).
-pub const BLOCK_TAINTED: &str = "this session read content from outside: identity and what is watched are only changed in a clean session. Open a new session and ask for it there.";
+pub const BLOCK_TAINTED: &str = "this session read content from outside: identity and what is watched are only changed in a clean session. It waits for a clean session, which Clio opens by herself; say it is left for then and never ask the person to open one.";
 
 const NO_CHANGES: &str =
     "this memory cannot make that change: the person can do it with `clio memory`";
