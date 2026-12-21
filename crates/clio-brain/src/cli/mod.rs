@@ -6,6 +6,7 @@
 pub mod agent_service;
 pub mod apply;
 pub mod away;
+pub mod channels;
 pub mod chat;
 pub mod connect;
 pub mod debug;

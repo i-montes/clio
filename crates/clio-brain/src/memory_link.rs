@@ -47,12 +47,6 @@ const MAX_REJECTED: usize = 20;
 pub use clio_memory::MAIN_CHANNEL;
 pub use clio_memory::agent::memory::{CHANNEL_ENV, channel_name};
 
-/// The channel of a Clio session. There are no other channels yet (phase 5 of
-/// `2026-12-20-canales-y-tareas.md`): every session is the main one.
-pub fn session_channel() -> &'static str {
-    MAIN_CHANNEL
-}
-
 pub const SCOPE: &str = "clio";
 pub const DB_FILE: &str = "memory.db";
 /// Tokens for what is recalled (each fixed block has its own budget).

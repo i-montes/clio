@@ -65,6 +65,10 @@ pub enum OpenTarget {
     Last {
         project: String,
     },
+    /// Channel `key` (S-90): its current session, or its first one.
+    Channel {
+        key: String,
+    },
 }
 
 /// Why the last conversation was not reopened when there was none: no note, a plain draft.
@@ -175,6 +179,8 @@ pub enum Cmd {
     Wakes(String),
     /// `/tareas [done|cancel|show <id>]` (S-89): the person's.
     Tasks(String),
+    /// `/canal` with no name (S-90): the person's channels.
+    Channels,
     /// `/suggestions` or `/hide N` (S-85): the person's.
     Suggestions(String),
     /// `/start N`: suggestion N's prompt, for the composer (`Bg::SuggestionStart`).

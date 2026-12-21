@@ -48,6 +48,16 @@ fn clip(s: &str) -> String {
 /// the last 10 turns: nothing Clio said, read or listed.
 pub fn carry(history: &[Value], why: Why, todo: &[String]) -> Vec<String> {
     let late = why == Why::Late;
+    let mut out = said(history, if late { LATE_TURNS } else { TURNS }, late);
+    if !late && !todo.is_empty() {
+        out.push(format!("Clio's open checklist: {}", todo.join(" · ")));
+    }
+    out
+}
+
+/// The last `turns` turns of `history` as `person: …` and `Clio: …` lines (only the person's when
+/// `late`), text only, cut as `carry` cuts them: what `channel_read` shows too.
+pub fn said(history: &[Value], turns: usize, late: bool) -> Vec<String> {
     let lines: Vec<(bool, String)> = history
         .iter()
         .filter_map(|m| {
@@ -60,13 +70,12 @@ pub fn carry(history: &[Value], why: Why, todo: &[String]) -> Vec<String> {
         })
         .filter(|(_, t)| !t.is_empty())
         .collect();
-    let turns = if late { LATE_TURNS } else { TURNS };
     let start = lines
         .iter()
         .enumerate()
         .rev()
         .filter(|(_, (person, _))| *person)
-        .nth(turns - 1)
+        .nth(turns.max(1) - 1)
         .map_or(0, |(i, _)| i);
     let mut out = Vec::new();
     let mut total = 0;
@@ -79,9 +88,6 @@ pub fn carry(history: &[Value], why: Why, todo: &[String]) -> Vec<String> {
         out.push(line);
     }
     out.reverse();
-    if !late && !todo.is_empty() {
-        out.push(format!("Clio's open checklist: {}", todo.join(" · ")));
-    }
     out
 }
 

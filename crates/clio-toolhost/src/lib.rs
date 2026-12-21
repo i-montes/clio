@@ -26,6 +26,8 @@
 
 pub mod ask;
 pub mod catalog;
+mod channel_tools;
+pub mod channels;
 pub mod cli;
 pub mod grant;
 pub mod host;
@@ -71,6 +73,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+pub use channel_tools::{ChannelPort, ChannelsCfg};
 pub use host::HostCfg;
 /// The windows the judge reads of a long text (the judge's probe asks the same ones).
 pub use judge::windows as judge_windows;
@@ -199,7 +202,7 @@ pub const ROUND_REACHES: &str = "a round reaches nothing outside by itself";
 /// Why a round's change to a unit waits for the person.
 pub const ROUND_UNITS: &str = "a round changes no service";
 /// The tools a round never uses: each changes something, or needs the person.
-const ROUND_REFUSED: [&str; 22] = [
+const ROUND_REFUSED: [&str; 28] = [
     "fs_write",
     "fs_mkdir",
     "skill_write",
@@ -228,6 +231,13 @@ const ROUND_REFUSED: [&str; 22] = [
     "notify",
     // Suggestions are the person's conversation's (S-85): a round leaves what it found in its notice.
     "suggest",
+    // Channels are the person's conversation's (S-90).
+    "channel_create",
+    "channel_list",
+    "channel_send",
+    "channel_archive",
+    "channel_rename",
+    "channel_read",
 ];
 
 /// Whether a round's call (`tool`, `args`) changes something: a refused tool, a manage act but
@@ -322,6 +332,9 @@ pub struct Config {
     /// The person's conversation (`--suggestions`, S-85): `<data>/suggestions.json`, where `suggest`
     /// keeps the ideas it leaves them. `None`: nothing here suggests.
     pub suggestions: Option<PathBuf>,
+    /// The person's conversation (`--channel`, S-90): its channel, and the person's `clio` that
+    /// knows the conversations. Its tools exist only with `wakes`.
+    pub channel: ChannelsCfg,
 }
 
 impl Config {
@@ -355,6 +368,7 @@ impl Config {
             wakes: None,
             notify: None,
             suggestions: None,
+            channel: ChannelsCfg::default(),
         }
     }
 }
@@ -441,6 +455,7 @@ pub struct ToolHost {
     wakes: Option<WakesCfg>,
     notify: Option<NotifyCfg>,
     suggestions: Option<PathBuf>,
+    channel: ChannelsCfg,
 }
 
 /// The folders host-mode commands see read-only: the enabled skills (`skills::live`), beside the
@@ -665,6 +680,7 @@ impl ToolHost {
             wakes: cfg.wakes,
             notify: cfg.notify,
             suggestions: cfg.suggestions,
+            channel: cfg.channel,
         })
     }
 
@@ -1175,6 +1191,13 @@ impl ToolHost {
             // The judge may be asked for a task's texts: no lock held.
             "task_add" | "task_update" | "task_list" if !closing() => {
                 return self.task_op(&req, &map);
+            }
+            // The judge may be asked for a channel's texts: no lock held.
+            "channel_create" | "channel_list" | "channel_send" | "channel_archive"
+            | "channel_rename" | "channel_read"
+                if !closing() =>
+            {
+                return self.channel_op(&req, &map);
             }
             // The judge may be asked for the text of a notification: no lock held.
             "notify" if !closing() => return self.notify_op(&req, &map),

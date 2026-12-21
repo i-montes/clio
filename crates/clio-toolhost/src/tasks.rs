@@ -34,8 +34,8 @@ pub const MAX_LOG_LINE: usize = 300;
 pub const MAX_LOG: usize = 50;
 /// A closed task stays this long after its last change, then `add` takes it.
 pub const KEEP_CLOSED_MS: i64 = 90 * DAY_MS;
-/// The channel of every task until channels exist.
-pub const MAIN_CHANNEL: &str = "principal";
+/// The person's main conversation: a task of a run without a channel is its.
+pub const MAIN_CHANNEL: &str = crate::channels::MAIN;
 const DAY_MS: i64 = 86_400_000;
 /// The title of a task made for what waits for the person's yes, before the tool's name.
 pub const ASIDE_TITLE: &str = "Visto bueno: ";
@@ -294,11 +294,29 @@ fn add_locked(root: &Path, mut t: Task, now_ms: i64) -> Result<Task, String> {
     t.id = format!("t{n}");
     t.created_ms = now_ms;
     t.updated_ms = now_ms;
-    if t.channel.is_empty() {
-        t.channel = MAIN_CHANNEL.into();
+    if t.channel.is_empty() || t.channel == MAIN_CHANNEL {
+        t.channel = run_channel(root, &t.run);
     }
     save(root, &t)?;
     Ok(t)
+}
+
+/// The channel of conversation `run` (S-90): what its `meta.json` says, `principal` without one.
+/// So a task the platform makes by itself (a wake's, what waits for a yes) is in its channel too.
+fn run_channel(root: &Path, run: &str) -> String {
+    let meta = root.with_file_name("runs").join(run).join("meta.json");
+    // A plain name, never a path.
+    let plain = !run.is_empty()
+        && run
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    plain
+        .then(|| fs::read_to_string(meta).ok())
+        .flatten()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|m| m["channel"].as_str().map(str::to_owned))
+        .filter(|c| crate::channels::valid_name(c))
+        .unwrap_or_else(|| MAIN_CHANNEL.into())
 }
 
 /// A new task: `id`, `created_ms` and `updated_ms` are given here. Never a closed one.
@@ -621,6 +639,7 @@ impl ToolHost {
                 by,
             );
             t.note = text("note").unwrap_or_default();
+            t.channel.clone_from(&self.channel.key);
             if let Some(l) = text("log") {
                 t.log.push(Entry {
                     at_ms: now,
@@ -961,6 +980,22 @@ mod tests {
         other.id = "t9".into();
         fs::write(root.join("t2.json"), serde_json::to_string(&other).unwrap()).unwrap();
         assert!(get(&root, "t2").is_none());
+    }
+
+    // S-90: what the platform makes by itself is in its conversation's channel.
+    #[test]
+    fn a_task_is_in_its_runs_channel() {
+        let (_t, root) = store();
+        let run = root.with_file_name("runs").join("r7");
+        fs::create_dir_all(&run).unwrap();
+        fs::write(run.join("meta.json"), r#"{"channel":"contador"}"#).unwrap();
+        let t = hold_for_wake(&root, None, ("w1", "x"), "r7", NOW + 1, NOW).unwrap();
+        assert_eq!(t.channel, "contador");
+        // No meta, a bad name, or a run that is a path: principal.
+        fs::write(run.join("meta.json"), r#"{"channel":"../x"}"#).unwrap();
+        for r in ["r7", "r8", "../runs/r7"] {
+            assert_eq!(put(&root, r, NOW).channel, MAIN_CHANNEL, "{r}");
+        }
     }
 
     // S-89

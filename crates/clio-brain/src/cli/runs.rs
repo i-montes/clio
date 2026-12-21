@@ -49,6 +49,19 @@ pub struct Meta {
     /// A renewed conversation (`Target::Next`): the Pi file of the session it goes on from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<String>,
+    /// The channel the session is in (its key, S-90); none: `principal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+}
+
+impl Meta {
+    /// The channel's key: `principal` when it names none, or none that could be one.
+    pub fn channel(&self) -> &str {
+        self.channel
+            .as_deref()
+            .filter(|c| clio_toolhost::channels::valid_name(c))
+            .unwrap_or(clio_toolhost::channels::MAIN)
+    }
 }
 
 impl Run {
@@ -407,6 +420,7 @@ pub fn prepare_host(dirs: &Dirs, instruction: &str) -> Res<String> {
             created_ms: started,
             host: true,
             previous: None,
+            channel: None,
         },
     )?;
     Ok(id)
@@ -496,6 +510,7 @@ pub fn prepare(dirs: &Dirs, o: &RunOpts) -> Res<Prepared> {
             created_ms: started,
             host: false,
             previous: None,
+            channel: None,
         },
     )?;
     let (window, window_known) = usage::window_for(dirs, &cfg.model.provider, &cfg.model.model);
@@ -1442,6 +1457,7 @@ mod tests {
                     created_ms: 0,
                     host: false,
                     previous: None,
+                    channel: None,
                 },
             )
             .unwrap();

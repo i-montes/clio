@@ -89,11 +89,16 @@ pub struct McpDirs {
 /// Builds the MCP servers' port of the person's `clio`.
 pub type McpFactory<'a> = &'a dyn Fn(McpDirs) -> Result<Arc<dyn McpPort>, String>;
 
+/// Builds what the person's `clio` knows of the conversations (S-90), from its data folder and
+/// the home: the channel tools' port.
+pub type ChannelFactory<'a> = &'a dyn Fn(&Path, &Path) -> Option<Arc<dyn crate::ChannelPort>>;
+
 pub fn run(args: Vec<String>) -> Result<(), String> {
     run_with(
         args,
         &|_, _| Err("this binary has no memory".into()),
         &|_| Err("this binary has no MCP servers".into()),
+        &|_, _| None,
     )
 }
 
@@ -140,6 +145,7 @@ pub fn run_with(
     args: Vec<String>,
     memory: MemoryFactory<'_>,
     mcp: McpFactory<'_>,
+    channels: ChannelFactory<'_>,
 ) -> Result<(), String> {
     let mut args = args.into_iter();
     let (mut dir, mut work, mut scratch, mut run_dir) = (None, None, None, None);
@@ -154,6 +160,7 @@ pub fn run_with(
     let (mut wakes_dir, mut away_off) = (None, None);
     let (mut notify, mut notify_env) = (None, Vec::new());
     let mut suggestions = None;
+    let mut channel = None;
     let (mut child, mut subagents) = (None, false);
     let (mut skills, mut scope) = (None, None);
     let mut shows = Vec::new();
@@ -196,6 +203,7 @@ pub fn run_with(
                 notify_env.push((k.to_owned(), val.to_owned()));
             }
             "--suggestions" => suggestions = Some(PathBuf::from(value()?)),
+            "--channel" => channel = Some(value()?),
             "--subagents" => subagents = true,
             "--child" => {
                 let v = value()?;
@@ -423,6 +431,17 @@ pub fn run_with(
         .transpose()?;
     cfg.shows = shows;
     cfg.host = host;
+    // The channel goes with the wakes: the person's conversation's (S-90).
+    if let Some(key) = channel {
+        if !crate::channels::valid_name(&key) {
+            return Err(format!("--channel: {key:?} is not a channel's name"));
+        }
+        let (Some(w), Some(h)) = (&cfg.wakes, &cfg.host) else {
+            return Err("--channel goes with --wakes".into());
+        };
+        cfg.channel.key = key;
+        cfg.channel.port = w.root.parent().and_then(|data| channels(data, &h.home));
+    }
     cfg.jail = jail;
     cfg.vault = vault.map(|p| VaultClient::new(&p));
     cfg.said_token = std::env::var("CLIO_SAID_TOKEN")

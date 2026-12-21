@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use clio_core::SystemClock;
+use clio_toolhost::channels::MAIN;
 use clio_toolhost::grant;
 use clio_toolhost::pending::Pending;
 use clio_toolhost::services::AgentLimits;
@@ -38,8 +39,8 @@ use clio_brain::pi::install;
 use clio_brain::pi::launch::{self, Launch, PiProcess, Provider, SessionTarget, start, valid_id};
 use clio_brain::pi::level::{self, Assessor, run_assessed_with};
 use clio_brain::pi::preprompt::{
-    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, NEWS_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK, PrePrompt,
-    RESUME_ASK, TASK_MISSING_ASK, WAKE_ASK,
+    APPROVALS_ASK, GRANT_ASK, MANAGE_ASK, NEWS_ASK, NOTE_ASK, ONWARD_ASK, ONWARD_REPEATS_ASK,
+    PrePrompt, RESUME_ASK, TASK_MISSING_ASK, WAKE_ASK,
 };
 use clio_brain::pi::rpc::{Cancel, Event, RunSummary};
 use clio_brain::pi::session::{
@@ -75,6 +76,16 @@ pub fn last_run(d: &Dirs) -> Option<String> {
         .map(|s| s.id)
 }
 
+/// A drawer row of a channel not opened yet: this and its key (S-90).
+pub const CHANNEL_REF: &str = "canal:";
+
+/// Channel `key`'s current session (S-90): the last of its chain, as (its run, its Pi file).
+pub fn channel_head(d: &Dirs, key: &str) -> Option<(String, String)> {
+    LocalSource::new(Arc::new(d.clone()))
+        .head_of(key)
+        .map(|s| (s.id, s.path.display().to_string()))
+}
+
 /// The session a renewed conversation's session `file` goes on from (its run's `meta.previous`),
 /// when that one is still in Pi's sessions folder: where its history goes on, further up.
 pub fn previous_of(d: &Dirs, file: &str) -> Option<String> {
@@ -94,7 +105,7 @@ pub fn previous_of(d: &Dirs, file: &str) -> Option<String> {
 /// that does not answer withholds it): a round's own data (S-71), a wake's note (S-82) and the
 /// round's findings of a news turn (S-84), whoever is at the chat.
 fn strict(round: bool, ask: &str) -> bool {
-    round || ask == WAKE_ASK || ask == NEWS_ASK
+    round || ask == WAKE_ASK || ask == NEWS_ASK || ask == NOTE_ASK
 }
 
 /// Can Pi run here at all: Node 22.19+ and the pinned install?
@@ -304,12 +315,58 @@ impl LocalSource {
             && s.cwd_path.as_ref().and_then(|c| c.canonicalize().ok()) == home
     }
 
-    /// The newest host-mode conversation: the one `clio` reopens in host mode, wherever it is run.
+    /// The newest host-mode conversation of `principal`: the one `clio` reopens in host mode,
+    /// wherever it is run.
     fn last_host(&self) -> Option<SessionInfo> {
+        self.head_of(MAIN)
+    }
+
+    /// The channel of run `id` (S-90): `principal` when its meta names none.
+    fn channel_of(&self, id: &str) -> String {
+        runs::read_json::<runs::Meta>(&self.dirs.runs.join(id).join("meta.json"))
+            .map_or_else(|_| MAIN.into(), |m| m.channel().to_owned())
+    }
+
+    /// The drawer's rows with the channels first (S-90): each open channel once, as `#name`, at its
+    /// current session (`CHANNEL_REF` + its key when it has none yet); then the rest.
+    fn channel_rows(&self, rows: Vec<Row>) -> Vec<Row> {
+        let all = crate::cli::channels::all(&self.dirs);
+        let mut first: Vec<Row> = Vec::new();
+        let mut rest = rows;
+        for c in all.iter().filter(|c| !c.archived && c.key != MAIN) {
+            let head = self.head_of(&c.key).map(|s| s.path.display().to_string());
+            let at = head
+                .as_ref()
+                .and_then(|h| rest.iter().position(|r| &r.reference == h));
+            let mut row = at.map_or_else(
+                || Row {
+                    kind: RowKind::Channel,
+                    title: String::new(),
+                    detail: String::new(),
+                    messages: 0,
+                    last_ms: None,
+                    reference: format!("{CHANNEL_REF}{}", c.key),
+                    unavailable: None,
+                },
+                |i| rest.remove(i),
+            );
+            row.kind = RowKind::Channel;
+            row.title = format!("#{} · {}", c.name, c.purpose);
+            first.push(row);
+        }
+        first.extend(rest);
+        first
+    }
+
+    /// Channel `key`'s newest host-mode session that no other goes on from: its current one.
+    fn head_of(&self, key: &str) -> Option<SessionInfo> {
         let list = list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir()).sessions;
         let renewed = self.renewed(&list);
-        list.into_iter()
-            .find(|s| self.is_host(s) && !renewed.contains(&s.path.display().to_string()))
+        list.into_iter().find(|s| {
+            self.is_host(s)
+                && !renewed.contains(&s.path.display().to_string())
+                && self.channel_of(&s.id) == key
+        })
     }
 
     /// The files of `sessions` a newer host session goes on from (its `meta.previous`): the
@@ -348,6 +405,10 @@ impl LocalSource {
         let meta = run.join("meta.json");
         let mut m: runs::Meta = runs::read_json(&meta)?;
         m.previous = Some(previous.to_owned());
+        // The same conversation: the same channel (S-90).
+        m.channel = runs::read_json::<runs::Meta>(&d.runs.join(&s.id).join("meta.json"))
+            .ok()
+            .and_then(|o| o.channel);
         runs::write_json(&meta, &m)?;
         let marks = d.runs.join(&s.id).join("toolhost/tainted.json");
         if !clean && marks.exists() {
@@ -379,7 +440,8 @@ impl SessionSource for LocalSource {
     fn list(&self) -> Vec<Row> {
         let list = list_sessions(&crate::cli::pi::paths(&self.dirs).sessions_dir());
         let renewed = self.renewed(&list.sessions);
-        list.sessions
+        let rows = list
+            .sessions
             .iter()
             .filter(|s| !renewed.contains(&s.path.display().to_string()))
             .map(|s| Row {
@@ -393,8 +455,8 @@ impl SessionSource for LocalSource {
                     "not a working copy of Clio's (another tool made it): it does not open here"
                         .to_owned()
                 }),
-            })
-            .collect()
+            });
+        self.channel_rows(rows.collect())
     }
 
     fn last(&self, project: &Path) -> Option<String> {
@@ -447,6 +509,18 @@ impl SessionSource for LocalSource {
         let (id, session, host) = match target {
             Target::Next { previous, clean } => {
                 let (id, _) = self.next_run(previous, *clean)?;
+                (id.clone(), SessionTarget::New { id: Some(id) }, true)
+            }
+            Target::Channel { key } => {
+                if !clio_toolhost::channels::valid_name(key) || self.round || self.agent.is_some() {
+                    return Err("a channel's session is the person's conversation".into());
+                }
+                clean_old_runs(d);
+                let id = runs::prepare_host(d, "Pi session")?;
+                let meta = d.runs.join(&id).join("meta.json");
+                let mut m: runs::Meta = runs::read_json(&meta)?;
+                m.channel = (key != MAIN).then(|| key.clone());
+                runs::write_json(&meta, &m)?;
                 (id.clone(), SessionTarget::New { id: Some(id) }, true)
             }
             Target::New { .. } if self.mode.unwrap_or(cfg.mode) == Mode::Host => {
@@ -514,7 +588,7 @@ impl SessionSource for LocalSource {
         // A file Pi can write: if it is not as Clio left it, what it says is outside content.
         let session_file = match target {
             Target::Existing { reference } => Some(PathBuf::from(reference)),
-            Target::New { .. } | Target::Next { .. } => None,
+            Target::New { .. } | Target::Next { .. } | Target::Channel { .. } => None,
         };
         // A renewed session goes on with a conversation: no presentation, its system prompt new.
         let (renewed, fresh) = (
@@ -557,18 +631,18 @@ impl SessionSource for LocalSource {
         };
         // The project of the session, for the memory: decided here from the person's own folder
         // (the copy has no history), never by the model.
-        let project = runs::read_json::<runs::Meta>(&run_dir.join("meta.json"))
-            .ok()
+        let meta = runs::read_json::<runs::Meta>(&run_dir.join("meta.json")).ok();
+        let project = meta
+            .as_ref()
             .and_then(|m| clio_brain::project::settle(&d.data, Path::new(&m.workspace)))
             .map(|(name, _, _)| name);
+        // Its channel (S-90), decided by `clio` from the run, never by the model.
+        let channel = meta.as_ref().map_or(MAIN, runs::Meta::channel).to_owned();
         let mut service_env = jev::toolhost_env(d, &cfg.jev);
         if let Some(p) = &project {
             service_env.push(("CLIO_MEMORY_PROJECT".into(), p.clone()));
         }
-        service_env.push((
-            clio_brain::memory_link::CHANNEL_ENV.into(),
-            clio_brain::memory_link::session_channel().into(),
-        ));
+        service_env.push((clio_brain::memory_link::CHANNEL_ENV.into(), channel.clone()));
         // 2. the toolhost
         let exe = std::env::current_exe().map_err(text)?;
         // The service has Pi's HOME, so it cannot find the vector model by itself.
@@ -611,6 +685,7 @@ impl SessionSource for LocalSource {
                     wakes: Some((wakes.as_path(), away_off.as_path())),
                     notify: Some((notify_program.as_path(), notify_env.as_slice())),
                     suggestions: Some(suggestions.as_path()),
+                    channel: Some(&channel),
                     skills: skills.as_deref(),
                     mcp: Some(McpOpts {
                         config: &d.config,
@@ -696,7 +771,7 @@ impl SessionSource for LocalSource {
             &toolhost,
             &pi.session_id,
             &run_dir,
-            project.as_deref(),
+            (project.as_deref(), &channel),
             // Only a new session: an old one is the middle of a conversation, but for the first day.
             self.presentation && (first_day || fresh),
             cfg.ui.language.as_deref(),
@@ -704,6 +779,10 @@ impl SessionSource for LocalSource {
             first_day,
         );
         pre.set_summaries(cfg.memory.session_summary);
+        // A new session of a channel is told which, and gets what waited for it (S-90).
+        if fresh && let Some((ask, lines)) = crate::cli::channels::intro(d, &channel) {
+            pre.channel(ask, lines);
+        }
         // A new session's prompt holds the blocks: they are not sent again in the message. A
         // reopened one may keep the prompt it began with (the Claude bridge does): as before.
         if fresh {
@@ -6884,6 +6963,7 @@ pub(crate) mod tests {
     #[test]
     fn what_is_judged_strictly() {
         assert!(strict(false, WAKE_ASK));
+        assert!(strict(false, NOTE_ASK));
         assert!(strict(false, NEWS_ASK));
         assert!(strict(true, MANAGE_ASK));
         assert!(!strict(false, MANAGE_ASK));
@@ -6940,6 +7020,81 @@ pub(crate) mod tests {
         cfg.mode = Mode::Copy;
         std::fs::write(d.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(last_run(&d), None, "copy mode");
+    }
+
+    // S-90: a channel's sessions are its own: `clio` reopens principal's (the runs of before, which
+    // name no channel), `channel_head` gives each channel its last session, and a renewal stays
+    // in its channel. A channel's session lists the channel it is in, and no other.
+    #[test]
+    fn each_channel_has_its_own_last_session() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        let (src, sessions) = local_source(&home);
+        let d = (*src.dirs).clone();
+        let run = |id: &str, channel: Option<&str>| {
+            let r = d.runs.join(id);
+            std::fs::create_dir_all(r.join("sandbox")).unwrap();
+            let mut meta = json!({"id": id, "workspace": home, "instruction": "x",
+                "created_ms": 0, "host": true});
+            if let Some(c) = channel {
+                meta["channel"] = json!(c);
+            }
+            std::fs::write(r.join("meta.json"), meta.to_string()).unwrap();
+        };
+        let file = |f: &str| sessions.join(f).display().to_string();
+        run("20261101-aaaa", None);
+        plant(&sessions, "a.jsonl", "20261101-aaaa", &home);
+        run("20261102-bbbb", Some("contador"));
+        plant(&sessions, "b.jsonl", "20261102-bbbb", &home);
+        // The channel's is the newest file: `clio` still reopens principal's.
+        for (n, f) in ["a", "b"].iter().enumerate() {
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 * (n as u64 + 1));
+            std::fs::File::options()
+                .write(true)
+                .open(sessions.join(format!("{f}.jsonl")))
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        let host = local_source(&home).0.with_mode(Some(Mode::Host));
+        assert_eq!(host.last(&home), Some(file("a.jsonl")));
+        assert_eq!(
+            channel_head(&d, "principal"),
+            Some(("20261101-aaaa".into(), file("a.jsonl")))
+        );
+        assert_eq!(
+            channel_head(&d, "contador"),
+            Some(("20261102-bbbb".into(), file("b.jsonl")))
+        );
+        assert_eq!(channel_head(&d, "casa"), None);
+        // Renewed, the channel goes on in its new session.
+        let (id, _) = src.next_run(&file("b.jsonl"), false).unwrap();
+        let meta: runs::Meta = runs::read_json(&d.runs.join(&id).join("meta.json")).unwrap();
+        assert_eq!(meta.channel(), "contador");
+        plant(&sessions, "c.jsonl", &id, &home);
+        assert_eq!(channel_head(&d, "contador"), Some((id, file("c.jsonl"))));
+        // The drawer: each channel first, once, at its current session or as not opened yet.
+        let root = crate::cli::channels::dir(&d);
+        clio_toolhost::channels::create(&root, "contador", "facturas", "", 1).unwrap();
+        clio_toolhost::channels::create(&root, "casa", "la casa", "", 1).unwrap();
+        let rows = src.list();
+        let seen: Vec<_> = rows.iter().map(|r| (r.title.as_str(), r.kind)).collect();
+        assert_eq!(rows.len(), 3, "{seen:?}");
+        assert_eq!(rows[0].kind, RowKind::Channel);
+        assert_eq!(rows[1].kind, RowKind::Channel);
+        assert_eq!(rows[2].reference, file("a.jsonl"));
+        assert!(
+            rows.iter()
+                .any(|r| r.reference == "canal:casa" && r.title == "#casa · la casa")
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.reference == file("c.jsonl") && r.title == "#contador · facturas")
+        );
+        // A channel name that could be a path is principal's.
+        run("20261101-aaaa", Some("../x"));
+        let meta: runs::Meta = runs::read_json(&d.runs.join("20261101-aaaa/meta.json")).unwrap();
+        assert_eq!(meta.channel(), "principal");
     }
 
     // A renewed conversation (`Target::Next`): the next session's run names the one before

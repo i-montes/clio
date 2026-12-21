@@ -77,6 +77,9 @@ pub fn resolve(flag: Option<&str>, dirs: &Dirs) -> Res<Harness> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowKind {
     Session,
+    /// One of the person's channels (S-90): its current session, or (`local::CHANNEL_REF`) the
+    /// channel not opened yet.
+    Channel,
     /// A row of the remote source, once it lists any (the drawer already draws them).
     #[allow(dead_code)]
     Remote,
@@ -107,6 +110,8 @@ pub enum Target {
     /// for a late flag, whose new session starts unmarked (it carries only the person's words);
     /// any other takes the old session's marks along, as it carries Clio's own words too.
     Next { previous: String, clean: bool },
+    /// The first session of channel `key` (host mode only, S-90): its run's `meta.channel`.
+    Channel { key: String },
 }
 
 /// What the status bar needs after a run: Pi's own totals and whether the guard marked the session

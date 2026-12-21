@@ -797,8 +797,8 @@ fn runs_own(program: &str, args: &[String]) -> bool {
         [
             "init" | "setup" | "update" | "run" | "vault" | "connect" | "memory" | "approve"
             | "reject" | "apply" | "undo" | "services" | "mcp" | "round" | "away" | "wakes"
-            | "tasks" | "bypass" | "toolhost" | "pi-net" | "outside-guard" | "skills" | "pi"
-            | "sessions" | "ssh" | "close-session" | "web",
+            | "tasks" | "channels" | "bypass" | "toolhost" | "pi-net" | "outside-guard" | "skills"
+            | "pi" | "sessions" | "ssh" | "close-session" | "web",
             ..,
         ] => true,
         _ => false,
@@ -3665,6 +3665,21 @@ mod tests {
             "clio tasks list",
             "clio tasks done t1",
             "clio tasks cancel t1",
+        ] {
+            assert_eq!(r.classify_command(c), Some(Control), "{c}");
+            assert!(persons_own(c), "{c}");
+        }
+    }
+
+    // S-90: deleting a channel is the person's alone, so `clio channels …` is one of their own
+    // commands (Clio lists channels with `channel_list`).
+    #[test]
+    fn the_channels_commands_are_the_persons_own() {
+        let r = HostRules::factory();
+        for c in [
+            "clio channels",
+            "clio channels list --all",
+            "clio channels delete contador --yes",
         ] {
             assert_eq!(r.classify_command(c), Some(Control), "{c}");
             assert!(persons_own(c), "{c}");

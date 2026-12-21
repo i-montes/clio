@@ -53,6 +53,10 @@ const USAGE: &str = "clio: a personal agent that works on your machine (or on a 
                                               cancel one, read one's note
   clio tasks [list [--all] | show|done|cancel <id>] the person's board: what Clio works on, what waits for
                                               you; done/cancel close a task (and cancel its wake)
+  clio --canal <name>                         the chat, in that channel (principal: your main conversation)
+  clio channels [list [--all] | delete <name> --yes]
+                                              principal and Clio's channels; delete (only yours) sends a channel's
+                                              sessions to the trash and keeps its memories and tasks
   clio mcp [list | get [--schema]|on|off|confirm|remove|logs <name> | allow|ask <name> <tool> | add [<name>]] [--yes]
   clio mcp add <name> <url> [-t http|sse] [-H \"<header>: <value>\" | --bearer] [--client-id <id> [--callback-port <port>]]
   clio mcp add <name> -- npx -y <package>@<version> [args…] | add-json <name> <json|->
@@ -117,7 +121,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
     if it.peek().is_none_or(|a| {
         matches!(
             a.as_str(),
-            "--debug" | "--harness" | "--host" | "--copy" | "--new"
+            "--debug" | "--harness" | "--host" | "--copy" | "--new" | "--canal"
         )
     }) {
         let mut args = Args::new(it.collect());
@@ -125,15 +129,23 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
         let harness = args.value("--harness")?;
         let mode = Mode::from_flags(args.flag("--host"), args.flag("--copy"))?;
         let new = args.flag("--new");
+        // A channel (S-90): its current session, or its first.
+        let channel = args.value("--canal")?;
+        if channel
+            .as_deref()
+            .is_some_and(|c| !clio_toolhost::channels::valid_name(c))
+        {
+            return Err("--canal <name>: a channel's name is a-z, 0-9 and -".into());
+        }
         if !args.rest()?.is_empty() {
-            return Err("--debug, --harness, --host, --copy and --new go alone (they open the interface) or after a command: clio run --debug \"...\"".into());
+            return Err("--debug, --harness, --host, --copy, --new and --canal go alone (they open the interface) or after a command: clio run --debug \"...\"".into());
         }
         if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
             let dirs = Dirs::from_env()?;
             cli::words::init(&dirs);
             let h = harness_for(harness.as_deref(), mode, &dirs)?;
             vault::start_before_chat(&dirs);
-            return tui::run(dirs, dbg, h, mode, new);
+            return tui::run(dirs, dbg, h, mode, (new, channel));
         }
         println!("{USAGE}");
         return Ok(0);
@@ -173,6 +185,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             | "away"
             | "wakes"
             | "tasks"
+            | "channels"
             | "mcp"
             | "vault"
             | "connect"
@@ -222,7 +235,11 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
             cli::mcp_servers::Port::new(dirs, m.node)
                 .map(|p| std::sync::Arc::new(p) as std::sync::Arc<dyn clio_toolhost::mcp::McpPort>)
         };
-        return clio_toolhost::cli::run_with(args.into_raw(), &memory, &mcp).map(|()| 0);
+        // What it cannot read itself of the conversations (S-90): this `clio`'s.
+        let channels = |data: &std::path::Path, home: &std::path::Path| {
+            Some(cli::channels::Port::of(data, home))
+        };
+        return clio_toolhost::cli::run_with(args.into_raw(), &memory, &mcp, &channels).map(|()| 0);
     }
     // Internal: inside Pi's jail, the forwarder to the egress proxy that starts Pi (ADR 0009).
     if cmd == "pi-net" {
@@ -367,6 +384,7 @@ fn dispatch(argv: Vec<String>) -> Res<i32> {
         "away" => cli::away::cmd(&dirs, &args.rest()?)?,
         "wakes" => cli::wakes::cmd(&dirs, &args.rest()?)?,
         "tasks" => cli::tasks::cmd(&dirs, &args.rest()?)?,
+        "channels" => cli::channels::cmd(&dirs, &args.rest()?)?,
         // Its own words (Claude Code's and Codex's options, `--` before a package's command).
         "mcp" => cli::mcp_servers::cmd(&dirs, &args.into_raw())?,
         "setup" => {
@@ -472,6 +490,7 @@ mod tests {
             "away",
             "wakes",
             "tasks",
+            "channels",
             "mcp",
             "vault",
             "connect",

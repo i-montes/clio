@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_WAITING_WAKES: usize = 8;
 /// Wakes made in the last 24 hours, on the machine (cancelled and fired ones count).
 pub const MAX_SET_PER_DAY: usize = 12;
+/// Notes sent to channels (`Wake::from`, S-90) in a rolling day, on the machine: their own budget.
+pub const MAX_NOTES_PER_DAY: usize = 24;
 /// The soonest a wake may be set for.
 pub const MIN_LEAD_MS: i64 = 60_000;
 /// The farthest: thirty days.
@@ -56,6 +58,10 @@ pub struct Wake {
     pub created_ms: i64,
     pub chain: u8,
     pub state: WakeState,
+    /// A note another channel left (`channel_send`, S-90): the channel it came from. It runs at
+    /// once and is read as that channel's note, never as Clio's own wake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// Who holds a claim: a process, told from a later one that got its pid, and its boot.
@@ -250,7 +256,11 @@ pub fn set(root: &Path, mut w: Wake, now_ms: i64) -> Result<Wake, String> {
         return Err("a wake belongs to a conversation".into());
     }
     let lead = w.at_ms - now_ms;
-    if lead < MIN_LEAD_MS {
+    // A channel's note runs now: it is not a wake for later.
+    if w.from.is_some() && lead != 0 {
+        return Err("a channel's note runs now".into());
+    }
+    if lead < MIN_LEAD_MS && w.from.is_none() {
         return Err("a wake is for a minute from now at the soonest".into());
     }
     if lead > MAX_HORIZON_MS {
@@ -274,15 +284,19 @@ pub fn set(root: &Path, mut w: Wake, now_ms: i64) -> Result<Wake, String> {
         ));
     }
     // A rolling day; one made "in the future" (a clock put back) counts too.
+    // Notes are the person's asks, not Clio's own wakes: they take none of these places.
+    let (cap, what) = if w.from.is_none() {
+        (MAX_SET_PER_DAY, "wakes were set")
+    } else {
+        (MAX_NOTES_PER_DAY, "notes were sent to channels")
+    };
     if all
         .iter()
-        .filter(|o| o.created_ms > now_ms - DAY_MS)
+        .filter(|o| o.from.is_none() == w.from.is_none() && o.created_ms > now_ms - DAY_MS)
         .count()
-        >= MAX_SET_PER_DAY
+        >= cap
     {
-        return Err(format!(
-            "{MAX_SET_PER_DAY} wakes were set in the last day: no more today"
-        ));
+        return Err(format!("{cap} {what} in the last day: no more today"));
     }
     let last = all.iter().filter_map(|o| number(&o.id)).max().unwrap_or(0);
     let counter = fs::read_to_string(root.join("next"))
@@ -538,6 +552,7 @@ mod tests {
             note: "look at the build, then tell the person".into(),
             created_ms: 0,
             chain: 0,
+            from: None,
             state: WakeState::Waiting,
         }
     }
@@ -624,6 +639,18 @@ mod tests {
         // back) does count: the budget never opens by turning the clock back.
         let back = NOW - DAY_MS;
         assert!(set(&root, wake("fresh", back + H), back).is_err());
+        // S-90: a channel's note runs now and takes none of the wakes' places: it has its own
+        // budget, which the wakes do not use.
+        let note = |run: &str, at: i64| Wake {
+            from: Some("principal".into()),
+            ..wake(run, at)
+        };
+        assert!(set(&root, note("n", later + H), later).is_err(), "only now");
+        for i in 0..MAX_NOTES_PER_DAY {
+            set(&root, note(&format!("n{i}"), later), later).unwrap();
+        }
+        let e = set(&root, note("n", later), later).unwrap_err();
+        assert!(e.contains("24 notes"), "{e}");
     }
 
     // S-82

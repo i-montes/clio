@@ -50,8 +50,8 @@ pub const GUARD_TOOLS: [&str; 24] = [
 /// What it registers on top in host mode (`HOST_TOOL_NAMES`): the background commands' tools,
 /// the services' (S-69), the MCP servers' (S-70), adding the skills the person wants (S-68), the
 /// wakes' three (S-82), the desktop notification (S-83), the person's suggestions (S-85) and the
-/// person's board (S-89).
-pub const HOST_GUARD_TOOLS: [&str; 19] = [
+/// person's board (S-89) and the channels (S-90).
+pub const HOST_GUARD_TOOLS: [&str; 25] = [
     "job_output",
     "job_stop",
     "service_write",
@@ -71,6 +71,12 @@ pub const HOST_GUARD_TOOLS: [&str; 19] = [
     "task_add",
     "task_update",
     "task_list",
+    "channel_create",
+    "channel_list",
+    "channel_send",
+    "channel_archive",
+    "channel_rename",
+    "channel_read",
 ];
 /// A review's tools (`REVIEW_TOOL_NAMES`): the reading tools and `bash`, whatever the mode. A
 /// reading subagent's too (S-73).
@@ -99,8 +105,8 @@ pub fn scrub_json(key: &str) -> String {
     json!({ crate::connector::MODEL_KEY_NAME: key }).to_string()
 }
 
-pub const HOST_PROMPT_NAME: &str = "clio-host@32";
-pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@32.md");
+pub const HOST_PROMPT_NAME: &str = "clio-host@33";
+pub const HOST_PROMPT: &str = include_str!("../../../../prompts/system/clio-host@33.md");
 /// The prompt of a subagent (S-73), reader or writer.
 pub const SUBAGENT_PROMPT_NAME: &str = "clio-subagent@2";
 pub const SUBAGENT_PROMPT: &str = include_str!("../../../../prompts/system/clio-subagent@2.md");
@@ -492,6 +498,8 @@ pub struct ToolhostOpts<'a> {
     /// The person's conversation (`clio toolhost --suggestions <file>`, S-85): where `suggest` keeps
     /// the ideas it leaves them (`<data>/suggestions.json`).
     pub suggestions: Option<&'a Path>,
+    /// The person's conversation's channel (`clio toolhost --channel <key>`, S-90), with `wakes`.
+    pub channel: Option<&'a str>,
     /// A chat: it holds the model's `subagent` calls (`clio toolhost --subagents`, S-73).
     pub subagents: bool,
     /// An agent service's run (`clio toolhost --scope <file>`, with `--child write`): the scope
@@ -558,6 +566,7 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
         wakes,
         notify,
         suggestions,
+        channel,
         ..
     } = opts;
     let mut cmd = Flags(Vec::new());
@@ -609,6 +618,9 @@ pub fn flags(opts: &ToolhostOpts<'_>) -> Vec<std::ffi::OsString> {
     }
     if let Some((dir, off)) = wakes {
         cmd.arg("--wakes").arg(dir).arg("--away-off").arg(off);
+        if let Some(c) = channel {
+            cmd.arg("--channel").arg(c);
+        }
     }
     if let Some(file) = suggestions {
         cmd.arg("--suggestions").arg(file);
@@ -1036,7 +1048,7 @@ mod tests {
         // The model once took "Jev" (the judge) for the person's name: the judge is not named to it.
         assert!(!PROMPT.contains("Jev"));
         assert!(PROMPT.starts_with("version: 32\n"));
-        assert!(HOST_PROMPT.starts_with("version: 32\n"));
+        assert!(HOST_PROMPT.starts_with("version: 33\n"));
         for t in ["skill_write", "skill_report"] {
             assert!(PROMPT.contains(&format!("`{t}`")) && HOST_PROMPT.contains(&format!("`{t}`")));
         }
@@ -1960,11 +1972,9 @@ mod tests {
     // box at the end of the turn becomes a card in the chat.
     #[test]
     fn the_host_prompt_32_makes_long_work_a_task() {
-        assert_eq!(HOST_PROMPT_NAME, "clio-host@32");
-        assert_eq!(HOST_PROMPT, file("clio-host@32.md"));
         let tasks = "Tasks\n- What the person asks that takes time, or that someone has to come back to (a reminder, a follow-up, work that goes on after this turn, something that waits for them or for someone else), is a task on their board: add it with `task_add` when you start, and keep it current with `task_update` as it moves (its state, a line of what happened). When it is done, leave it `resuelta` with what you did: the person closes it. A quick answer, done in this turn, is not a task. The steps of one job stay in `todo_write`: the task is the job, the checklist its steps. Clio makes a task by herself for a wake and for what waits for the person's yes: look with `task_list` and update that one instead of adding another. Under bypass, note in the task each decision you took alone.\n- A reminder with no time from the person: pick a sensible time yourself, set the wake for its task, and say in one line when it is.\n- When a wake fires, look at the original source again (the mail, the page, the file, the calendar) before you act on it: things may have changed since you set it.\n\n";
         assert_eq!(
-            HOST_PROMPT
+            file("clio-host@32.md")
                 .replacen("version: 32", "version: 31", 1)
                 .replacen(tasks, "", 1)
                 .replacen(
@@ -1974,6 +1984,30 @@ mod tests {
                 ),
             file("clio-host@31.md")
         );
+    }
+
+    // S-90 (plan 2026-12-20, fase 5): `clio-host@33` is `@32` with the channels rule (principal
+    // and a channel per lasting topic; make one when the person asks, or recommend it once at a
+    // task's close; a note only when the person asks; its answer stays in that channel).
+    #[test]
+    fn the_host_prompt_33_has_the_channels_rule() {
+        assert_eq!(HOST_PROMPT_NAME, "clio-host@33");
+        assert_eq!(HOST_PROMPT, file("clio-host@33.md"));
+        let channels = "Channels\n- The person has one main conversation, principal, and channels for topics that last (their invoices, a project), each a conversation of its own with its own memories and tasks; `channel_list` lists them. From principal: make one with `channel_create` only when the person asks for it, or recommend one in the last line when you close a task and several tasks turn on one live topic no channel covers (once per topic; if they say no, let it rest; if a channel already covers it, offer to move the work there); under bypass make it yourself and note it as a task. Its brief is what the person told you of the topic and what they gave for it, never the whole conversation.\n- Send a channel a note with `channel_send` only when the person asks you to; quote their words exactly. Its answer stays in that channel: tell the person to go there (/canal <name>).\n- In a channel other than principal: stay on its purpose; read another channel with `channel_read` only when you need it. Only principal makes, sends to or changes channels; deleting one is the person's alone.\n\n";
+        assert_eq!(
+            HOST_PROMPT
+                .replacen("version: 33", "version: 32", 1)
+                .replacen(channels, "", 1),
+            file("clio-host@32.md")
+        );
+        for t in [
+            "channel_list",
+            "channel_create",
+            "channel_send",
+            "channel_read",
+        ] {
+            assert!(HOST_PROMPT.contains(&format!("`{t}`")), "{t}");
+        }
     }
 
     // `clio-host@29` is `@28` with one change in its bypass line: the decisions heading is written
@@ -2170,7 +2204,7 @@ mod tests {
     fn a_prompt_without_blocks_loses_its_placeholder() {
         assert_eq!(
             (HOST_PROMPT_NAME, PROMPT_NAME),
-            ("clio-host@32", "clio-agent@32")
+            ("clio-host@33", "clio-agent@32")
         );
         for p in [HOST_PROMPT, PROMPT] {
             assert_eq!(p.matches(PERSON_BLOCKS).count(), 1);

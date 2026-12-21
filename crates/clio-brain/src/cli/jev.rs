@@ -196,7 +196,7 @@ pub struct MemoryRecall {
     /// The session's project: its memories are read with the person's and the lessons.
     project: Option<String>,
     /// The session's channel: its memories come first.
-    channel: &'static str,
+    channel: String,
 }
 
 impl MemoryRecall {
@@ -208,13 +208,20 @@ impl MemoryRecall {
                 EmbedModel::with_dirs(model_dirs.to_vec()),
             ),
             project: project.map(str::to_owned),
-            channel: clio_brain::memory_link::session_channel(),
+            channel: clio_brain::memory_link::MAIN_CHANNEL.into(),
         }
+    }
+
+    /// The session's channel (S-90): its memories come first.
+    #[must_use]
+    pub fn in_channel(mut self, channel: &str) -> Self {
+        channel.clone_into(&mut self.channel);
+        self
     }
 
     fn with_link<T>(&self, f: impl FnOnce(&MemoryLink) -> Option<T>) -> Option<T> {
         match MemoryLink::open_read_in(&self.data, &self.model, self.project.as_deref()) {
-            Ok(Some(link)) => f(&link.with_channel(Some(self.channel))),
+            Ok(Some(link)) => f(&link.with_channel(Some(&self.channel))),
             _ => None,
         }
     }
@@ -556,14 +563,15 @@ pub fn preprompt(
     toolhost: &Toolhost,
     session: &str,
     run_dir: &Path,
-    project: Option<&str>,
+    (project, channel): (Option<&str>, &str),
     presentation: bool,
     language: Option<&str>,
     generated_phrase: bool,
     first_day: bool,
 ) -> PrePrompt {
     let models = MemoryLink::model_dirs(&dirs.home);
-    let recall: Arc<dyn Recall> = Arc::new(MemoryRecall::new(&dirs.data, &models, project));
+    let recall: Arc<dyn Recall> =
+        Arc::new(MemoryRecall::new(&dirs.data, &models, project).in_channel(channel));
     let scrub = scrubber(dirs);
     let (socket, id) = (toolhost.socket.clone(), session.to_owned());
     let log_file = run_dir.join("memory-inject.jsonl");

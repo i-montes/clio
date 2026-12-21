@@ -879,6 +879,28 @@ fn vault_opens_line(o: &mut Report, dirs: &Dirs, gap: Option<(String, String)>) 
 /// cheaper to guess for whoever gets the file.
 /// The memory as the person sees it: whether it opens (an old file is upgraded on first open),
 /// its places, what waits for review and what is past its review cycle.
+/// The clio-memory program installed (`have`) against the library Clio is built with: an older
+/// program and this Clio disagree on the memory's schema, and one of the two refuses to open it
+/// (`SchemaTooNew`). What to tell the person, `None` when it is the same, newer or not there.
+fn memory_binary_line(have: Option<&str>) -> Option<(String, String)> {
+    use super::setup::fetch::version;
+    let lib = clio_brain::memory_daemon::LIBRARY;
+    let have = have?;
+    (version(have)? < version(lib)?).then(|| {
+        (
+            tr!(
+                "clio-memory: el programa instalado es {have} y Clio usa {lib}; con versiones distintas uno de los dos no abre la memoria",
+                "clio-memory: the program installed is {have} and Clio uses {lib}; with different versions one of the two cannot open the memory"
+            ),
+            pick(
+                "Corre `clio update` (o `clio-memory update`).",
+                "Run `clio update` (or `clio-memory update`).",
+            )
+            .into(),
+        )
+    })
+}
+
 fn memory_report(o: &mut Report, dirs: &Dirs) {
     use clio_brain::memory_link::{EmbedModel, MemoryLink};
     // A look only: an old file is not upgraded from here (that takes the writer and changes it).
@@ -1648,6 +1670,10 @@ pub fn collect_live(dirs: &Dirs, host_self_test: bool, f: &mut dyn FnMut(Live<'_
     o.say(if warn { Level::Warn } else { Level::Pass }, page, None);
     t.next(&o, Some(pick("la memoria", "the memory")));
     memory_report(&mut o, dirs);
+    let have = super::setup::fetch::memory_installed(&dirs.home.join(".local/bin"));
+    if let Some((msg, hint)) = memory_binary_line(have.as_deref()) {
+        o.say(Level::Warn, msg, Some(hint));
+    }
     questions_line(&mut o, dirs);
     away_line(&mut o, dirs);
     round_connectors_line(&mut o, dirs);
@@ -1934,6 +1960,22 @@ pub fn doctor(dirs: &Dirs, json: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // An older clio-memory program than the library warns, with what to run; the same, a newer
+    // one or none says nothing.
+    #[test]
+    fn an_older_clio_memory_program_is_said() {
+        let lib = clio_brain::memory_daemon::LIBRARY;
+        let (msg, hint) = memory_binary_line(Some("0.22.0")).unwrap();
+        assert!(msg.contains("0.22.0") && msg.contains(lib), "{msg}");
+        assert!(
+            hint.contains("clio update") && hint.contains("clio-memory update"),
+            "{hint}"
+        );
+        assert_eq!(memory_binary_line(Some(lib)), None);
+        assert_eq!(memory_binary_line(Some("99.0.0")), None);
+        assert_eq!(memory_binary_line(None), None);
+    }
 
     // S-38: loopback and tailscale's 100.x are where Clio may listen; anything else is public,
     // a v4 address written as IPv6 included.

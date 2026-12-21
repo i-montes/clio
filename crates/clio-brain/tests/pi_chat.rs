@@ -4505,6 +4505,7 @@ fn wake_world(
         note: note.into(),
         created_ms: 0,
         chain: 0,
+        from: None,
         state: clio_toolhost::wakes::WakeState::Waiting,
     };
     let store = w.home().join(".local/share/clio/wakes");

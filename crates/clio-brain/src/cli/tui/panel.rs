@@ -837,6 +837,7 @@ mod tests {
             note: "n".into(),
             created_ms: 0,
             chain: 0,
+            from: None,
             state: WakeState::Waiting,
         };
         wakes::set(&away::wakes_dir(d), w, NOW).unwrap()

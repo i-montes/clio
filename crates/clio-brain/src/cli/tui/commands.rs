@@ -44,6 +44,7 @@ pub enum Run {
     Round,
     Wakes,
     Tasks,
+    Channel,
     Suggestions,
     Start,
     Hide,
@@ -125,6 +126,9 @@ fn spanish(what: &str) -> Option<&'static str> {
         }
         "the person's board: what Clio works on and what waits for you; close one as done or cancelled" => {
             "tu tablero: en qué trabaja Clio y qué te espera; cerrar una tarea como hecha o cancelada"
+        }
+        "go to one of your channels (principal: your main conversation); with no name, list them" => {
+            "ir a uno de tus canales (principal: tu conversación principal); sin nombre, listarlos"
         }
         "the ideas Clio left you: /start N puts one in your message line, /hide N hides it" => {
             "las ideas que Clio te dejó: /start N pone una en tu línea de mensaje, /hide N la oculta"
@@ -333,6 +337,14 @@ pub const COMMANDS: &[Command] = &[
         "the person's board: what Clio works on and what waits for you; close one as done or cancelled",
         false,
         Run::Tasks,
+    ),
+    c(
+        "channel",
+        &["canal"],
+        "[name]",
+        "go to one of your channels (principal: your main conversation); with no name, list them",
+        true,
+        Run::Channel,
     ),
     c(
         "suggestions",
@@ -973,6 +985,22 @@ pub fn start(app: &mut App, target: Target, args: &str) -> Vec<Cmd> {
         Run::Round => vec![Cmd::Round],
         Run::Wakes => vec![Cmd::Wakes(args.trim().to_owned())],
         Run::Tasks => vec![Cmd::Tasks(args.trim().to_owned())],
+        Run::Channel => match args.trim() {
+            "" => vec![Cmd::Channels],
+            name if clio_toolhost::channels::valid_name(name) => {
+                super::sessions::open_channel(app, name)
+            }
+            _ => {
+                app.flash = Some(
+                    pick(
+                        "un canal se nombra con a-z, 0-9 y -",
+                        "a channel's name is a-z, 0-9 and -",
+                    )
+                    .into(),
+                );
+                vec![]
+            }
+        },
         Run::Suggestions => vec![Cmd::Suggestions(String::new())],
         Run::Hide => vec![Cmd::Suggestions(format!("hide {args}"))],
         Run::Start => vec![Cmd::SuggestionStart(args.to_owned())],

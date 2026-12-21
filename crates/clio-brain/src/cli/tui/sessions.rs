@@ -80,6 +80,22 @@ pub fn resume(app: &mut App) -> Vec<Cmd> {
     }]
 }
 
+/// Channel `key` in the chat (`/canal`, `clio --canal`, the drawer; S-90): its current session,
+/// or its first.
+pub fn open_channel(app: &mut App, key: &str) -> Vec<Cmd> {
+    if app.busy() {
+        return vec![];
+    }
+    app.chat_seq += 1;
+    app.chat = Chat::opening(app.chat_seq, app.now_ms);
+    app.chat.title = format!("#{key}");
+    app.screen = Screen::Chat;
+    vec![Cmd::ChatOpen {
+        seq: app.chat_seq,
+        target: OpenTarget::Channel { key: key.into() },
+    }]
+}
+
 /// The row of the session open in the chat: found by its id in Pi's file name
 /// (`<time>_<id>.jsonl`), or "new session" while the new one is a draft or not listed yet; none
 /// while one is still opening.
@@ -117,6 +133,10 @@ fn open_selected(app: &mut App) -> Vec<Cmd> {
     }
     let row = &app.sessions.rows[app.sessions.sel - 1];
     let (reference, title) = (row.reference.clone(), row.title.clone());
+    // A channel not opened yet: its first session (S-90).
+    if let Some(key) = reference.strip_prefix(crate::cli::chat::local::CHANNEL_REF) {
+        return open_channel(app, key);
+    }
     // What its composer holds (a message given back) comes with it.
     let typed = if dead && open_pos(app) == Some(app.sessions.sel) {
         std::mem::take(&mut app.chat.input)
@@ -162,6 +182,13 @@ pub fn key(app: &mut App, k: &KeyEvent) -> Vec<Cmd> {
         // Its question would come over the chat's own (a set-aside action) while it works.
         Act::Delete if app.busy() => {}
         Act::Delete => match app.sessions.selected() {
+            // Deleting a channel takes all its sessions: only the person, by name (S-90).
+            Some(row) if row.kind == RowKind::Channel => {
+                app.flash = Some(crate::tr!(
+                    "un canal se borra entero con `clio channels delete <nombre> --yes`",
+                    "a channel is deleted whole with `clio channels delete <name> --yes`"
+                ));
+            }
             Some(_) if open_pos(app) == Some(app.sessions.sel) => {
                 app.flash = Some(
                     crate::cli::words::pick(

@@ -766,7 +766,7 @@ pub fn wizard(
     if opens_chat(opts.new_install, &end) {
         // The person types nothing else: this process becomes the chat.
         let h = crate::cli::chat::resolve(None, dirs)?;
-        return tui::run(dirs.clone(), false, h, None, false);
+        return tui::run(dirs.clone(), false, h, None, (false, None));
     }
     Ok(0)
 }
